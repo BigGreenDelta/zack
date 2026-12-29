@@ -1,6 +1,7 @@
 //! The roadmap from quarters down to days, driven with real pinches, wheels, keys and drags.
 use rune::{Env, Key, KeyEvent, MagnifyEvent, Mods, Runtime, WheelEvent};
 use zack_app::model::*;
+use zack_app::state::plan::{Do, Scale};
 use zack_app::state::{Act, Overlay, PTab, Screen, State};
 use zack_app::{keys, views};
 
@@ -41,6 +42,13 @@ impl Ui {
         let e = all.iter().find(|e| e.key.as_deref() == Some(key));
         e.unwrap_or_else(|| panic!("no {key}")).rect
     }
+    fn words(&self, text: &str) {
+        let all = self.0.elements();
+        assert!(
+            all.iter().any(|e| e.text.as_deref() == Some(text)),
+            "no {text}"
+        );
+    }
     fn labels(&self) -> Vec<String> {
         self.0
             .elements()
@@ -68,6 +76,24 @@ impl Ui {
     fn target(&self) -> (Option<i32>, String) {
         let p = self.0.state.db.project("checkout").unwrap();
         (p.to, p.target.clone())
+    }
+    fn act(&mut self, act: Do) {
+        self.0.update(|s, tx| s.run(act.into(), tx));
+        self.frames();
+    }
+    /// Drags the middle of an element this many days to the side, `high` points below its top.
+    fn drag(&mut self, key: &str, high: f32, days: i32) {
+        let [x, y, w, _] = self.rect(key);
+        let (from, y) = (x + w / 2.0, y + high);
+        let to = from + self.at(days) - self.at(0);
+        self.0.pointer_move(from, y);
+        self.0.pointer_down(from, y);
+        for n in 1..=4 {
+            self.0.pointer_move(from + (to - from) * n as f32 / 4.0, y);
+            self.frames();
+        }
+        self.0.pointer_up(to, y);
+        self.frames();
     }
     /// Takes the end of the bar of Checkout to another day and holds it there.
     fn pull(&mut self, day: i32) -> (f32, f32) {
@@ -100,21 +126,126 @@ fn a_pinch_keeps_the_day_under_the_pointer() {
 }
 
 #[test]
-fn plus_and_minus_go_from_quarters_to_days() {
+fn plus_and_minus_go_from_years_to_days() {
     for size in SIZES {
         let mut ui = Ui::new(size);
         ui.keys("----------");
-        assert_eq!(ui.0.state.span.days, 731.0);
-        let names: Vec<String> = ui.scale().into_iter().map(|n| n.0).collect();
-        assert!(
-            names.iter().any(|n| n == "2027" || n == "2026"),
-            "{names:?}"
-        );
-        assert!(names.iter().any(|n| n.starts_with('Q')), "{names:?}");
+        assert_eq!(ui.0.state.span.days, 3653.0);
+        let names = |ui: &Ui| -> Vec<String> { ui.scale().into_iter().map(|n| n.0).collect() };
+        let years = names(&ui);
+        assert!(years.iter().any(|n| n == "2028"), "{years:?}");
+        assert!(!years.iter().any(|n| n.starts_with('Q')), "{years:?}");
+        ui.keys("++++");
+        let quarters = names(&ui);
+        assert!(quarters.iter().any(|n| n.starts_with('Q')), "{quarters:?}");
         ui.keys("++++++++++++++++");
-        assert_eq!(ui.0.state.span.days, 7.0);
-        assert!(ui.scale().len() >= 5, "{size:?}: {:?}", ui.scale());
+        assert_eq!(ui.0.state.span.days, 5.0);
+        assert!(ui.scale().len() >= 4, "{size:?}: {:?}", ui.scale());
     }
+}
+
+/// Every scale has its button, and T brings today back.
+#[test]
+fn a_scale_shows_its_days_and_t_goes_back_to_today() {
+    for size in SIZES {
+        let mut ui = Ui::new(size);
+        for scale in Scale::ALL {
+            ui.act(Do::Scale(scale));
+            let days = ui.0.state.span.days;
+            assert!((days - scale.days()).abs() < 0.5, "{scale:?}: {days}");
+            assert_eq!(Scale::of(ui.0.state.span), scale);
+            let [x, _, w, _] = ui.rect("chart");
+            let today = ui.at(ui.0.state.db.timeline.today);
+            assert!(x <= today && today <= x + w, "{scale:?} lost today");
+        }
+        (0..8).for_each(|_| ui.key(Key::Right));
+        ui.keys("t");
+        let [x, _, w, _] = ui.rect("chart");
+        let today = ui.at(ui.0.state.db.timeline.today);
+        assert!(x < today && today < x + w, "{size:?}");
+    }
+}
+
+/// Whatever can be dragged: the days it had, the drag, and the days it has then.
+#[test]
+fn a_drag_moves_the_start_the_whole_and_a_milestone() {
+    let days = |ui: &Ui| {
+        let p = ui.0.state.db.project("checkout").unwrap();
+        (p.started, p.from, p.to, p.ms[0].day)
+    };
+    let ui = Ui::new(SIZES[1]);
+    let (_, from, to, stone) = days(&ui);
+    let to = to.unwrap();
+    let id = ui.0.state.db.project("checkout").unwrap().ms[0].id.clone();
+    let stone_key = format!("milestone-{id}");
+    for (key, high, by, want) in [
+        ("start-checkout", 3.0, 7, (true, from + 7, Some(to), stone)),
+        (
+            "bar-checkout",
+            3.0,
+            5,
+            (true, from + 5, Some(to + 5), stone),
+        ),
+        (&*stone_key, 6.0, 9, (true, from, Some(to), stone + 9)),
+    ] {
+        let mut ui = Ui::with(SIZES[1], |s| {
+            s.db.projects.row(|p| p.id == "checkout").unwrap().started = true;
+        });
+        let before = days(&ui);
+        ui.drag(key, high, by);
+        assert_eq!(days(&ui), want, "{key}");
+        assert!(
+            ui.0.state.proj.is_none() && ui.0.state.ov.is_none(),
+            "{key}"
+        );
+        ui.keys("z");
+        assert_eq!(days(&ui), before, "{key}");
+    }
+}
+
+/// An open project shows its issues, and their days are drawn, pulled and moved like its own.
+#[test]
+fn the_issues_of_a_project_have_bars_of_their_own() {
+    let day = |d: &Option<Due>| d.as_ref().map(|d| d.day);
+    let mut ui = Ui::new(SIZES[1]);
+    let (id, due) = {
+        let db = &ui.0.state.db;
+        let open = |i: &&std::sync::Arc<Issue>| {
+            i.project == "checkout" && !i.draft && i.st != St::Done && i.due.is_some()
+        };
+        let i = db.issues.iter().find(open).unwrap();
+        (i.id.clone(), i.due.as_ref().unwrap().day)
+    };
+    let of = |ui: &Ui| {
+        let i = ui.0.state.db.issue(&id).unwrap();
+        (day(&i.planned), day(&i.due))
+    };
+    ui.act(Do::Unfold("checkout".into()));
+    ui.act(Do::Scale(Scale::Weeks));
+    let key = ui.0.state.db.issue(&id).unwrap().lasting().to_string();
+    ui.drag(&format!("issue-end-{key}"), 8.0, 3);
+    assert_eq!(of(&ui), (None, Some(due + 3)));
+    // A bar is long enough now for a start of its own.
+    ui.0.update(|s, _| {
+        s.db.issue_mut(&id).unwrap().planned = Some(Due {
+            label: "x".into(),
+            day: due,
+        })
+    });
+    ui.frames();
+    ui.drag(&format!("issue-start-{key}"), 8.0, -2);
+    assert_eq!(of(&ui), (Some(due - 2), Some(due + 3)));
+    ui.drag(&format!("issue-bar-{key}"), 8.0, 4);
+    assert_eq!(of(&ui), (Some(due + 2), Some(due + 7)));
+    // Without a day the row waits for somebody to draw one.
+    ui.0.update(|s, _| {
+        let i = s.db.issue_mut(&id).unwrap();
+        (i.planned, i.due) = (None, None);
+    });
+    ui.frames();
+    ui.drag(&format!("draw-{key}"), 8.0, 3);
+    let (a, b) = of(&ui);
+    assert_eq!(b.unwrap() - a.unwrap(), 3);
 }
 
 #[test]
@@ -286,4 +417,70 @@ fn a_gap_ends_where_something_is_due() {
     });
     ui.frames();
     assert!(!ui.labels().iter().any(|l| l == gap));
+}
+
+/// How much is done stands in words as on Overview, a gap says that it is one, and the legend names the marks.
+#[test]
+fn the_roadmap_says_what_its_marks_are() {
+    for size in SIZES {
+        let ui = Ui::new(size);
+        let all = ui.0.elements();
+        for p in &ui.0.state.db.projects {
+            let (done, n) = ui.0.state.db.progress(&p.id);
+            let words = format!("{done} of {n} done");
+            let shown = all.iter().any(|e| e.text.as_deref() == Some(&*words));
+            assert_eq!(shown, n > 0, "{size:?}: {words}");
+        }
+        for l in ["Milestone reached", "Open milestone", "Issue due"] {
+            ui.words(l);
+        }
+        // What a gap says is never cut, and a hole too small for it only has its help.
+        let mut said = 0;
+        for w in all
+            .iter()
+            .filter(|e| e.text.as_deref() == Some("Nothing due"))
+        {
+            let [x, y, width, _] = w.rect;
+            let hole = all.iter().any(|e| {
+                let [l, t, r, h] = e.rect;
+                e.key.as_deref().is_some_and(|k| k.starts_with("gap-"))
+                    && l <= x
+                    && x + width <= l + r
+                    && t <= y
+                    && y <= t + h
+            });
+            assert!(hole, "{size:?}: {:?}", w.rect);
+            said += 1;
+        }
+        assert!(said > 0 || size.0 < 1280.0, "{size:?}");
+    }
+}
+
+/// An empty stretch says so once, however many milestones lie in it. Only something due ends it.
+#[test]
+fn one_empty_stretch_says_it_once() {
+    for (due, times) in [(None, 1), (Some(83), 2)] {
+        let ui = Ui::with(SIZES[2], |s| {
+            for i in &mut s.db.issues {
+                if i.project == "mobile" {
+                    std::sync::Arc::make_mut(i).due = None;
+                }
+            }
+            let i = s.db.issue_mut("Z-58").unwrap();
+            i.project = if due.is_some() { "mobile" } else { "importer" }.into();
+            i.due.as_mut().unwrap().day = due.unwrap_or(60);
+        });
+        let all = ui.0.elements();
+        let [_, y, _, h] = ui.rect("bar-mobile");
+        let inside = |r: [f32; 4]| y <= r[1] && r[1] + r[3] <= y + h;
+        let gaps = all.iter().filter(|e| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.starts_with("gap-") && inside(e.rect)
+        });
+        assert!(gaps.count() >= 2);
+        let said = all
+            .iter()
+            .filter(|e| e.text.as_deref() == Some("Nothing due"));
+        assert_eq!(said.filter(|e| inside(e.rect)).count(), times, "{due:?}");
+    }
 }

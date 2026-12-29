@@ -192,6 +192,27 @@ pub async fn begin(
     })
 }
 
+/// Whether nobody took back the key of this call. Its time may be over: the answer came before that.
+pub async fn stands(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    connection: Id,
+    key: &str,
+) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM key_calls k
+           JOIN key_leases l ON l.workspace_id=k.workspace_id AND l.id=k.lease_id AND l.revoked_at IS NULL
+           JOIN key_leases r ON r.workspace_id=l.workspace_id AND r.id=l.root_id AND r.revoked_at IS NULL
+         WHERE k.workspace_id=$1 AND k.connection_id=$2 AND k.idempotency_key=$3)",
+    )
+    .bind(workspace)
+    .bind(connection)
+    .bind(key)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+
 /// The status of the service, once its answer begins.
 pub async fn answered(
     tx: &mut Tx<'_>,

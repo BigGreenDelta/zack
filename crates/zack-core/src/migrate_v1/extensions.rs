@@ -1,4 +1,4 @@
-//! The second migration chain in extended v1 databases. See docs/V1_EXTENSIONS.md.
+//! The second migration chain in extended v1 databases.
 //! Only exact names are recognised. Use the original primary keys for replay, including
 //! reservations and joins that have no id column.
 use super::{
@@ -127,6 +127,15 @@ pub(super) fn prepare(values: &mut Rows, report: &mut MigrationReport) -> Result
             }
             true
         });
+    }
+    for table in ["ours_project_prefix", "ours_prefix_claim"] {
+        if let Some(rows) = values.get_mut(table) {
+            for row in rows {
+                if let Some(prefix) = row["prefix"].as_str() {
+                    row["prefix"] = json!(prefix.to_ascii_uppercase());
+                }
+            }
+        }
     }
     // v1 creates this singleton on first vault use. A restored copy without a vault
     // must choose the same workspace on every run. Never invent an encryption identity.
@@ -555,19 +564,15 @@ pub(super) async fn check_target(
 
 pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
     for (project, keys) in project_keys(mapper.source)? {
-        if let Err(reason) = super::validate_issue_prefixes(keys.current, &keys.previous) {
+        if let Err(reason) =
+            super::issue_keys::validate_issue_prefixes(keys.current, &keys.previous)
+        {
             mapper.report.block("project", &project.to_string(), reason);
         }
     }
-    if mapper.source.tables.contains("ours_task_number") {
+    if mapper.source.tables.contains("ours_task_number") || !mapper.drafts.is_empty() {
         aliases(mapper)?;
     }
-    let chats: HashSet<_> = mapper
-        .items
-        .iter()
-        .filter(|i| i.table == "saved_chats")
-        .filter_map(|i| uuid(&i.row, "id"))
-        .collect();
     for &(table, fields) in ARCHIVE {
         for row in mapper.source.rows(table) {
             let parts: Vec<_> = fields.iter().map(|f| &row[*f]).collect();
@@ -590,14 +595,16 @@ pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
                 })
                 .transpose()?;
             let mut data = row.clone();
-            // A pending request or answer can copy a private transcript.
-            // Keep only the job details in the workspace archive.
+            // Wiki jobs name only pages. Their serialized prompts and answers can
+            // include private evidence without any reference back to the chat.
             if table == "ours_chore"
-                && row["subject"]["kind"] == "file"
-                && uuid(&row["subject"], "source").is_some_and(|id| chats.contains(&id))
+                && !mapper.chats.ids.is_empty()
+                && (row["subject"]["kind"] == "wiki"
+                    || mapper.chats.citation(&row["subject"]).is_some())
             {
                 data["request"] = Value::Null;
                 data["answer"] = Value::Null;
+                data["reason"] = Value::Null;
             }
             mapper.report.rest.removed_secrets += archive::scrub(&mut data);
             let record = json!({"id":id,"source_table":table,"source_id":name,
@@ -626,6 +633,7 @@ fn aliases(mapper: &mut Mapper<'_>) -> Result<(), String> {
         .filter_map(|item| Some((item.id.parse::<Id>().ok()?, item.target.clone())))
         .collect();
     let mut seen = HashSet::new();
+    let mut missing = vec![];
     let mut add = |source: &'static str, name: String, target: &Ref| {
         if !seen.insert((source, name.clone())) {
             mapper.report.block(source, "", "ambiguous task alias");
@@ -672,17 +680,22 @@ fn aliases(mapper: &mut Mapper<'_>) -> Result<(), String> {
             found = true;
         }
         if !found {
-            return Err(format!("task {task} has a number without a prefix claim"));
+            missing.push(task);
         }
+    }
+    for task in missing {
+        mapper
+            .report
+            .block("task", &task.to_string(), "a number has no prefix claim");
     }
     Ok(())
 }
 
 #[derive(Default)]
-struct ProjectKeys<'a> {
-    current: Option<&'a str>,
-    previous: Vec<String>,
-    numbers: Vec<(Id, u32)>,
+pub(super) struct ProjectKeys<'a> {
+    pub(super) current: Option<&'a str>,
+    pub(super) previous: Vec<String>,
+    pub(super) numbers: Vec<(Id, u32)>,
 }
 
 fn project_keys(
@@ -731,28 +744,113 @@ fn project_keys(
     Ok(keys)
 }
 
+/// Compare both directions before writing. Reservations for deleted issues
+/// have no issue or spelling to compare in migration_map.
+pub(super) async fn conflicts(
+    tx: &mut crate::Tx<'_>,
+    report: &mut MigrationReport,
+    source: &Source,
+) -> Result<(), String> {
+    if !source.tables.contains("ours_task_number") {
+        return Ok(());
+    }
+    let ws = report.workspace;
+    let problem = |e: sqlx::Error| fail("checking reserved project keys", &e);
+    let existing: Vec<(Id, Id, i64)> =
+        sqlx::query_as("SELECT project_id,issue_id,number FROM issue_keys WHERE workspace_id=$1")
+            .bind(ws)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(problem)?;
+    let mut issues = HashMap::new();
+    let mut numbers = HashMap::new();
+    for (project, issue, n) in existing {
+        issues.insert((project, issue), n);
+        numbers.insert((project, n), issue);
+    }
+    let mut prefixes: HashMap<String, Id> =
+        sqlx::query_as("SELECT prefix,project_id FROM project_prefixes WHERE workspace_id=$1")
+            .bind(ws)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(problem)?
+            .into_iter()
+            .collect();
+    for (project, keys) in project_keys(source)? {
+        for (issue, n) in keys.numbers {
+            let n = i64::from(n);
+            if issues
+                .insert((project, issue), n)
+                .is_some_and(|old| old != n)
+                || numbers
+                    .insert((project, n), issue)
+                    .is_some_and(|old| old != issue)
+            {
+                report.block(
+                    "project",
+                    &project.to_string(),
+                    &format!("number {n} conflicts with an existing reservation"),
+                );
+            }
+        }
+        for prefix in keys
+            .current
+            .into_iter()
+            .chain(keys.previous.iter().map(String::as_str))
+        {
+            if prefixes
+                .insert(prefix.to_owned(), project)
+                .is_some_and(|old| old != project)
+            {
+                report.block(
+                    "project",
+                    &project.to_string(),
+                    "a prefix is reserved by another project",
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn restore_keys(
     tx: &mut crate::Tx<'_>,
     workspace: Id,
     source: &Source,
 ) -> Result<u64, String> {
-    let mut changed = 0;
-    for (project, keys) in project_keys(source)? {
-        changed += super::issue_keys::restore(
-            tx,
-            workspace,
-            project,
-            keys.current,
-            &keys.previous,
-            &keys.numbers,
-        )
-        .await
-        .map_err(|(code, number)| match number {
-            Some(n) => format!("restoring v1 project {project} number {n}: {code:?}"),
-            None => format!("restoring v1 project {project} keys: {code:?}"),
-        })?;
+    super::issue_keys::restore(tx, workspace, project_keys(source)?).await
+}
+
+/// Only the current version has a check in v1. An automatic fact scan
+/// does not say a person checked the page.
+pub(super) fn review(doc: &Value, mapper: &mut Mapper<'_>) -> Value {
+    let checked_at = time(doc, "verified_at");
+    let checked_by = uuid(doc, "verified_by").filter(|id| mapper.owners.contains_key(id));
+    if !doc["verified_by"].is_null() && checked_by.is_none() {
+        mapper
+            .report
+            .note("page checkers known only to the archive");
     }
-    Ok(changed)
+    let anchor = checked_at
+        .or_else(|| time(doc, "stand_updated_at"))
+        .or_else(|| time(doc, "updated_at"));
+    let due = !doc["stale_flagged_at"].is_null()
+        || super::text(doc, "fact_flag").is_some()
+        || anchor
+            .zip(doc["verify_every_days"].as_i64())
+            .is_some_and(|(at, days)| {
+                mapper.source.now.signed_duration_since(at).num_days() >= days
+            });
+    let fixed = doc["fixed"] == true;
+    if !fixed && !due && checked_at.is_none() && checked_by.is_none() {
+        return Value::Null;
+    }
+    json!(zack_proto::PageReview {
+        checked_at,
+        checked_by,
+        fixed,
+        due
+    })
 }
 
 #[cfg(test)]

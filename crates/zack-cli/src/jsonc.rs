@@ -284,6 +284,12 @@ fn insert(text: &str, object: &Node, members: &[Member], key: &str, value: &Valu
         ","
     };
     let value = pretty(value, &indent);
+    // Whoever writes one after the last value gets it back.
+    let trailing = if last.is_some() && has_comma(tail) {
+        ","
+    } else {
+        ""
+    };
     let kept_end = after + tail.len();
     let gap = &text[kept_end..close];
     let gap = if gap.contains('\n') {
@@ -292,7 +298,7 @@ fn insert(text: &str, object: &Node, members: &[Member], key: &str, value: &Valu
         format!("\n{outer}")
     };
     format!(
-        "{}{comma}{tail}\n{indent}{key}: {value}{gap}{}",
+        "{}{comma}{tail}\n{indent}{key}: {value}{trailing}{gap}{}",
         &text[..after],
         &text[close..]
     )
@@ -356,10 +362,22 @@ pub fn prune_value(
 /// Removes `section.key` and nothing else. With `made`, the section goes too once not even a
 /// comment is in it.
 pub fn remove(text: &str, section: &str, key: &str, made: bool) -> Parsed<String> {
-    let one = |text: &str, path: &[&str]| -> Parsed<String> {
+    take(text, section, &|at, _| at == [section, key], made)
+}
+/// The same for a string in a list.
+pub fn remove_item(text: &str, list: &str, item: &str, made: bool) -> Parsed<String> {
+    take(text, list, &|at, v| at == [list, "[]"] && v == item, made)
+}
+fn take(
+    text: &str,
+    section: &str,
+    gone: &dyn Fn(&[&str], &Value) -> bool,
+    made: bool,
+) -> Parsed<String> {
+    let one = |text: &str, gone: &dyn Fn(&[&str], &Value) -> bool| -> Parsed<String> {
         let mut cut = Cut {
             text,
-            gone: &|at, _| at == path,
+            gone,
             emptied: false,
             edits: vec![],
             count: 0,
@@ -367,18 +385,18 @@ pub fn remove(text: &str, section: &str, key: &str, made: bool) -> Parsed<String
         cut.inside(&parse(text)?, &mut vec![]);
         Ok(cut.done())
     };
-    let out = one(text, &[section, key])?;
+    let out = one(text, gone)?;
     let root = parse(&out)?;
     let Kind::Object(members) = &root.kind else {
         return Ok(out);
     };
     let bare = members.iter().any(|m| {
-        let object = matches!(m.value.kind, Kind::Object(_));
-        let inside = out[m.value.start..m.value.end].trim_matches(['{', '}']);
-        m.key == section && object && inside.trim().is_empty()
+        let holds = !matches!(m.value.kind, Kind::Scalar(_));
+        let inside = out[m.value.start..m.value.end].trim_matches(['{', '}', '[', ']']);
+        m.key == section && holds && inside.trim().is_empty()
     });
     if made && bare {
-        one(&out, &[section])
+        one(&out, &|at, _| at == [section])
     } else {
         Ok(out)
     }
@@ -514,7 +532,7 @@ mod tests {
             ),
             (
                 "{\n  \"m\": {\n    \"x\": 1, /* c */\n  },\n}\n",
-                "{\n  \"m\": {\n    \"x\": 1, /* c */\n    \"zack\": {\n      \"command\": \"/z\"\n    }\n  },\n}\n",
+                "{\n  \"m\": {\n    \"x\": 1, /* c */\n    \"zack\": {\n      \"command\": \"/z\"\n    },\n  },\n}\n",
             ),
             (
                 "{\"m\": {\"zack\": 7, \"y\": 1}}",

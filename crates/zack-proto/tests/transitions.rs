@@ -266,6 +266,33 @@ fn ask_fallback_and_deadlines() {
     );
     assert!(step(Some(fallback), Sweep, c).is_err());
 }
+/// What only tells somebody something is put away by whom it tells. Nothing else is.
+#[test]
+fn only_a_notice_is_ended_by_its_target() {
+    use request::{Event::*, step};
+    for kind in [
+        RequestKind::Ask,
+        RequestKind::Approval,
+        RequestKind::Key,
+        RequestKind::Handoff,
+    ] {
+        for tells in [false, true] {
+            let mut c = participant();
+            let mut s = step(None, open(kind), c).unwrap().0;
+            s.tells = tells;
+            c.requester_owner = false;
+            for (who, human) in [(id(2), true), (id(2), false), (id(3), true)] {
+                (c.auth.actor, c.auth.human) = (who, human);
+                let may = kind == RequestKind::Ask && tells && who == id(2) && human;
+                let stopped = step(Some(s), Stop, c);
+                assert_eq!(stopped.is_ok(), may, "{kind:?} {tells} {who} {human}");
+                if !may {
+                    assert_eq!(stopped, Err(ErrorCode::Forbidden));
+                }
+            }
+        }
+    }
+}
 #[test]
 fn human_decisions_and_key_approval_are_distinct() {
     use RequestState::{Approved, Rejected, Revoked};
@@ -738,5 +765,25 @@ fn long_lease_durations_do_not_truncate() {
             expires_at,
             auth().now + Duration::minutes(15 + i64::from(u16::from(minutes)))
         );
+    }
+}
+
+/// What offers the steps of an issue asks the rule that takes them.
+#[test]
+fn a_person_is_offered_what_the_server_takes() {
+    use Status::*;
+    let all = [Triage, Backlog, Todo, InProgress, InReview, Done, Canceled];
+    let to = |from, blocked| {
+        let taken = |to: &Status| issue::takes(from, *to, blocked);
+        all.into_iter().filter(taken).collect::<Vec<_>>()
+    };
+    for blocked in [false, true] {
+        assert_eq!(to(Done, blocked), [Todo]);
+        assert_eq!(to(Canceled, blocked), [Todo]);
+        for from in [Triage, Backlog, Todo, InProgress, InReview] {
+            let mut want = all.to_vec();
+            want.retain(|s| *s != from && !(blocked && *s == InProgress));
+            assert_eq!(to(from, blocked), want, "{from:?}");
+        }
     }
 }

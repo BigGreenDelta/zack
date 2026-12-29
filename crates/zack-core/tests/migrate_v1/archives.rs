@@ -2,7 +2,12 @@ use super::*;
 use serde_json::Value;
 use zack_proto::{ErrorCode, Seq, SyncPage};
 
-async fn call(core: &Core, who: Principal, op: &str, input: Value) -> Result<Value, ErrorCode> {
+pub(super) async fn call(
+    core: &Core,
+    who: Principal,
+    op: &str,
+    input: Value,
+) -> Result<Value, ErrorCode> {
     let envelope = Envelope {
         input: operation(op)
             .unwrap()

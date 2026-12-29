@@ -37,7 +37,7 @@ async fn privacy_survives_disable_exclusion_and_reinstall() {
                 .fetch_one(&l.db)
                 .await
                 .unwrap();
-                disconnect(&l.app, l.ws, cid, rev, "disconnected")
+                disconnect(&l.app, l.ws, cid, rev, "disconnected", None)
                     .await
                     .unwrap();
                 if case == "different_bot" {

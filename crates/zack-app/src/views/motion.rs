@@ -1,8 +1,9 @@
 //! Everything that moves. An action lands whole in its own frame (`tx.instant()` in every handler), so
 //! nothing fades or slides unless it is wrapped here, and only when the pointer asked for it. This is
 //! the only file that names a curve or a duration, see DESIGN_SYSTEM §5.
-use rune::{Anim, Color, Curve, Easing, El, Spring, Transition, Tx, Vec2};
+use rune::{Anim, AnimExt, Color, Curve, Easing, El, Spring, Transition, Tween, Tx, Vec2};
 use std::f32::consts::FRAC_PI_2;
+use std::time::Duration;
 
 const EASE_OUT: Easing = Easing::cubic(0.23, 1.0, 0.32, 1.0);
 /// Something held by the pointer, a popover.
@@ -91,6 +92,37 @@ impl Held for El {
         self.press_fill(c)
             .press_motion(Anim::INSTANT, Anim::INSTANT)
     }
+}
+/// The tail of a light on the map: how far each piece reaches back from its head, in points.
+pub const TAIL: [f32; 10] = [90.0, 78.0, 66.0, 55.0, 45.0, 36.0, 28.0, 20.0, 13.0, 7.0];
+/// One light along a road of this length, and the seconds after which the next one may follow. It runs
+/// at one speed, since something is on its way there and nothing on screen changes its place.
+pub fn light(len: f32) -> (Vec<Tween<[f32; 2]>>, f32) {
+    let len = len.max(1.0);
+    let seconds = (0.5 + 0.0009 * len).min(1.4);
+    let end = len + TAIL[0];
+    let piece = |back: &f32| {
+        let (from, to) = ([-back / len, 0.0], [(end - back) / len, end / len]);
+        Tween::linear(from, to, Duration::from_secs_f32(seconds))
+    };
+    (TAIL.iter().map(piece).collect(), seconds.max(1.0))
+}
+const RING: f32 = 0.60;
+const GROW: f32 = 0.42;
+const AFTER_RING: f32 = 0.26;
+/// The seconds until a released key is open.
+pub const OPENS: f32 = AFTER_RING + GROW;
+/// The ring of a released key closes.
+pub fn ring(e: El) -> El {
+    drawn(e, out(RING))
+}
+/// Then its road grows from the agent to the place.
+pub fn grow(e: El) -> El {
+    drawn(e, out(GROW).delay(AFTER_RING))
+}
+fn drawn(e: El, by: Anim) -> El {
+    e.transition(Transition::draw())
+        .transition_motion(by, Anim::INSTANT)
 }
 /// Everything in here lands at once, whatever asked for it: focus, for one, moves without a handler.
 pub fn still(e: El) -> El {

@@ -3,7 +3,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use zack_app::actions::{self, On};
 use zack_app::model::*;
 use zack_app::state::lists::{By, Group, When};
-use zack_app::state::{Act, Overlay, Prop, Screen, State};
+use zack_app::state::{Act, Glyph, Overlay, Screen, State};
 use zack_app::{keys, views};
 
 struct Ui(Runtime<State>);
@@ -108,7 +108,7 @@ fn cmd_k_finds_the_same_actions_and_runs_them_on_the_selection() {
     let two: Vec<String> = ui.s().sel.iter().cloned().collect();
     assert!(two.len() == 2 && two.contains(&first));
     ui.act(Act::Palette);
-    ui.keys("delete");
+    ui.keys("cancel");
     let found = ui.s().results();
     let found: Vec<&str> = found.iter().flatten().map(|i| i.text.as_str()).collect();
     assert_eq!(found[0], "Cancel 2 issues");
@@ -145,11 +145,11 @@ fn another_date_goes_to_everything_selected_while_one_of_it_is_open() {
     let ids = vec!["Z-38".to_string(), "Z-42".to_string()];
     ui.act(Act::Open(ids[0].clone()));
     ids.iter().for_each(|id| ui.act(Act::Pick(id.clone())));
-    ui.act(Act::OtherDay(Prop::Due, ids.clone()));
+    ui.act(Act::OtherDay(ids.clone()));
     ui.keys("fridai");
     ui.key(Key::Enter);
     assert!(matches!(ui.s().ov, Some(Overlay::Palette { .. })));
-    ui.act(Act::OtherDay(Prop::Due, ids.clone()));
+    ui.act(Act::OtherDay(ids.clone()));
     ui.keys("jan 8");
     ui.key(Key::Enter);
     for id in &ids {
@@ -245,7 +245,7 @@ fn enter_takes_the_name_after_an_at_and_sends_nothing() {
 fn the_list_comes_back_as_it_was_left() {
     let dir = std::env::temp_dir().join(format!("zack-list-{}", uuid::Uuid::new_v4()));
     let again = || State::mock().with_prefs(dir.join("theme"));
-    let shown = |s: &State| (s.board, s.group, s.sort);
+    let shown = |s: &State| (s.shape().board, s.shape().group, s.shape().sort);
     let mut ui = Ui::new();
     ui.0.state = again();
     for (act, want) in [
@@ -297,40 +297,146 @@ fn a_project_in_the_sidebar_answers_a_right_click_like_its_row() {
     assert_ne!(claim("nav-Views"), "app");
 }
 
+/// The menu, its keys and Cmd K offer the steps the server takes, from every status there is.
 #[test]
-fn planning_keeps_the_deadline_and_can_be_cleared() {
+fn the_status_menu_offers_what_the_server_takes() {
+    use Stored::*;
+    use zack_app::state::Prop;
+    let offered = |ui: &mut Ui, ids: &[&str]| {
+        let ids = ids.iter().map(|i| i.to_string()).collect();
+        ui.act(Act::PropMenu(Prop::Status, ids));
+        let Some(Overlay::Menu(m)) = &ui.s().ov else {
+            panic!("no menu");
+        };
+        let names = m.items.iter().map(|i| i.text.clone()).collect::<Vec<_>>();
+        ui.act(Act::Close);
+        names
+    };
+    let open = ["Working", "Todo", "Backlog", "Done"];
+    for blocked in [false, true] {
+        for stored in [Triage, Backlog, Todo, InProgress, InReview, Done, Canceled] {
+            let mut ui = Ui::new();
+            ui.0.update(|s, _| {
+                let i = s.db.issue_mut("Z-38").unwrap();
+                (i.stored, i.held) = (stored, blocked);
+                s.db.derive();
+            });
+            let want = match stored {
+                Done => vec!["Todo", "Done"],
+                Canceled => vec!["Todo"],
+                // It says what it is, also while something blocks it.
+                InProgress => open.to_vec(),
+                _ if blocked => open[1..].to_vec(),
+                _ => open.to_vec(),
+            };
+            assert_eq!(offered(&mut ui, &["Z-38"]), want, "{stored:?} {blocked}");
+            let row = names(ui.s(), &one("Z-38")).contains(&"Cancel issue".into());
+            assert_eq!(row, !matches!(stored, Done | Canceled), "{stored:?}");
+        }
+    }
+    // Several have the steps that all of them take.
     let mut ui = Ui::new();
-    let id = ui.s().cur.clone();
-    let today = ui.s().db.timeline.today;
-    ui.keys("d2t1");
-    assert_eq!(ui.issue(&id).planned.as_ref().unwrap().day, today);
-    ui.keys("t5");
-    ui.keys("jan 8");
-    ui.key(Key::Enter);
-    assert_eq!(ui.issue(&id).planned.as_ref().unwrap().day, today + 12);
-    ui.keys("t6");
-    assert!(ui.issue(&id).planned.is_none());
-    assert_eq!(ui.issue(&id).due.as_ref().unwrap().day, today + 1);
-    ui.keys("gt");
-    assert_eq!(ui.s().screen, Screen::Today);
+    ui.0.update(|s, _| {
+        s.db.issue_mut("Z-38").unwrap().stored = Done;
+        s.db.issue_mut("Z-42").unwrap().stored = InProgress;
+        s.db.derive();
+    });
+    assert_eq!(offered(&mut ui, &["Z-38", "Z-42"]), ["Todo", "Done"]);
+}
+
+/// Six issues with the word in their title hid the page that has exactly this title.
+#[test]
+fn a_page_with_the_typed_title_comes_before_issues_that_contain_it() {
+    let mut ui = Ui::new();
+    ui.0.update(|s, _| {
+        s.db.page_mut("payments").unwrap().name = "Refund rules".into();
+        for i in s.db.issues.iter_mut().take(8) {
+            Arc::make_mut(i).title = "Write down the refund rules".into();
+        }
+    });
+    let groups = |ui: &mut Ui, typed: &str| -> Vec<&'static str> {
+        ui.act(Act::Palette);
+        ui.keys(typed);
+        let found = ui.s().results();
+        ui.act(Act::CloseOverlay);
+        found.into_iter().filter_map(Result::err).collect()
+    };
+    let all = groups(&mut ui, "refund rules");
+    let at = |g: &str| all.iter().position(|x| *x == g);
+    assert!(at("Pages") < at("Issues"), "{all:?}");
+    assert_eq!(all.iter().filter(|g| **g == "Pages").count(), 1);
+    // A part of the title is no reason to go first.
+    let all = groups(&mut ui, "refund");
+    assert!(all.iter().position(|g| *g == "Issues") < all.iter().position(|g| *g == "Pages"));
 }
 
 #[test]
-fn plan_can_start_an_issue_title_in_cmd_k() {
+fn the_assign_menu_has_you_then_people_then_your_agents_then_others_by_name() {
     let mut ui = Ui::new();
-    let offers_new = |ui: &Ui| {
-        ui.s()
-            .results()
-            .iter()
-            .flatten()
-            .any(|i| matches!(i.act, Act::New(_)))
+    ui.0.update(|s, _| s.db.who.reverse());
+    ui.keys("a");
+    let Some(Overlay::Menu(m)) = &ui.s().ov else {
+        panic!("no menu")
     };
-    ui.act(Act::Palette);
-    ui.keys("plan ");
-    assert!(!offers_new(&ui));
-    ui.keys("the offsite");
-    assert!(offers_new(&ui));
-    ui.act(Act::OtherDay(Prop::Plan, vec![ui.s().cur.clone()]));
-    ui.keys("jan 8");
-    assert!(!offers_new(&ui));
+    let d = &ui.s().db;
+    let shown: Vec<_> = m
+        .items
+        .iter()
+        .filter_map(|i| match &i.glyph {
+            Glyph::Badge(id) => d.person(id),
+            _ => None,
+        })
+        .map(|w| {
+            let others = !w.human && !d.is_mine(&w.id);
+            (w.id != d.me, !w.human, others, w.name.to_lowercase())
+        })
+        .collect();
+    assert!(shown.len() > 3 && !shown[0].0);
+    assert!(shown.is_sorted(), "{shown:?}");
+}
+
+/// What the panel of an issue says about its end, and about words of somebody who is gone.
+#[test]
+fn an_issue_says_when_it_leaves_the_backlog_and_asks_nothing_once_done() {
+    let mut ui = Ui::new();
+    let words = |ui: &Ui, text: &str| {
+        let all = ui.0.elements();
+        all.iter()
+            .any(|e| e.text.as_ref().is_some_and(|t| t.contains(text)))
+    };
+    let stand = Stand {
+        done: "The table exists".into(),
+        next: "Fill it".into(),
+        needs: "Who owns it?".into(),
+        ..Stand::default()
+    };
+    for (stored, asks) in [(Stored::Backlog, true), (Stored::Done, false)] {
+        ui.0.update(|s, _| {
+            let i = s.db.issue_mut("Z-38").unwrap();
+            (i.stored, i.stand) = (stored, Some(stand.clone()));
+            i.ends = (stored == Stored::Backlog).then(|| "2027-01-12".parse().unwrap());
+            i.act = vec![Activity {
+                text: "This is what I found".into(),
+                say: true,
+                ..Activity::default()
+            }];
+            s.db.derive();
+        });
+        ui.act(Act::Open("Z-38".into()));
+        assert_eq!(words(&ui, "Who owns it?"), asks, "{stored:?}");
+        assert_eq!(words(&ui, "Leaves the backlog on Jan 12, 2027"), asks);
+        assert!(words(&ui, "Someone who left"));
+        ui.act(Act::Close);
+    }
+}
+
+#[test]
+fn today_opens_with_g_d_and_leaves_the_board_alone() {
+    let mut ui = Ui::new();
+    ui.act(Act::Board(true));
+    ui.keys("gd");
+    assert_eq!(ui.s().screen, Screen::Today);
+    assert!(!ui.s().is_board());
+    ui.keys("ga");
+    assert!(ui.s().is_board());
 }

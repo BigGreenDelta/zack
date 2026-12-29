@@ -12,7 +12,7 @@ use crate::{
     error::{Context, Error, Result},
 };
 use pulldown_cmark::{Event, Options, Parser, Tag};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, btree_map::Entry},
@@ -23,9 +23,9 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
-    Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List, Milestone,
-    Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody, Scope,
-    Status, Time, Vouched,
+    Answer, Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List,
+    Milestone, Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody,
+    Scope, Status, Time, TimeEntry, Vouched, read_reply, sheet,
 };
 
 #[derive(clap::Args)]
@@ -111,9 +111,9 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
 }
 
 /// The answer of a read operation.
-async fn read<T: DeserializeOwned>(client: &Client, op: &str, input: &Value) -> Result<T> {
+async fn read<T: Answer>(client: &Client, op: &str, input: &Value) -> Result<T> {
     let data = client.call_op(op, input, None).await?.body["data"].take();
-    serde_json::from_value(data).map_err(|_| unreadable())
+    read_reply(&data).map_err(|_| unreadable())
 }
 
 /// Every version of a page that may be read, newest first. They go into `data/` on the way.
@@ -123,7 +123,7 @@ async fn versions(client: &Client, data: &mut Data, page: Id) -> Result<Vec<Page
         let list: List<Value> = read(client, "page.history", &input).await?;
         for item in &list.items {
             data.append("page_version", item)?;
-            all.push(PageVersion::deserialize(item).map_err(|_| unreadable())?);
+            all.push(read_reply(item).map_err(|_| unreadable())?);
         }
         let Some(cursor) = list.cursor else {
             return Ok(all);
@@ -218,7 +218,7 @@ impl Data {
         }
         Ok(())
     }
-    fn get<T: DeserializeOwned>(&self, kind: &str, id: Id) -> Result<T> {
+    fn get<T: Answer>(&self, kind: &str, id: Id) -> Result<T> {
         let kind = &self.kinds[kind];
         let (at, len) = kind.rows[&id];
         let mut line = vec![0; len];
@@ -229,9 +229,9 @@ impl Data {
             .and_then(|()| file.seek(SeekFrom::End(0)))
             .at("data")?;
         let row: Value = serde_json::from_slice(&line).map_err(|_| unreadable())?;
-        T::deserialize(&row["data"]).map_err(|_| unreadable())
+        read_reply(&row["data"]).map_err(|_| unreadable())
     }
-    fn each<'a, T: DeserializeOwned + 'a>(
+    fn each<'a, T: Answer + 'a>(
         &'a self,
         kind: &'a str,
     ) -> impl Iterator<Item = Result<(Id, T)>> + 'a {
@@ -256,6 +256,8 @@ struct Book {
     names: HashMap<Id, String>,
     /// Every way a text writes a reference, to the name and the place of what it means.
     refs: HashMap<String, (String, String)>,
+    /// A citation can have a label of its own. Keep the current key beside it.
+    issue_keys: HashMap<String, String>,
     /// The lists in a project's, an issue's or, under `Id::nil()`, the first file, by heading.
     lists: HashMap<(Id, &'static str), String>,
     /// File names that are taken.
@@ -286,11 +288,11 @@ impl Book {
         for (id, place) in &projects {
             write(root, place, &self.project(data, *id, place)?)?;
         }
-        write(
-            root,
-            "memory/facts.md",
-            &self.facts(data, &client.profile().origin)?,
-        )?;
+        write(root, "memory/facts.md", &self.facts(data)?)?;
+        let times = self.times(data)?;
+        if times.lines().count() > 1 {
+            write(root, "time.csv", &times)?;
+        }
         let counts = [
             count(issues.len(), "issue"),
             count(projects.len(), "project"),
@@ -370,6 +372,7 @@ impl Book {
             // Numbers are unique, so these names are too.
             let number = issue.number;
             let key = issue.display_key();
+            self.issue_keys.insert(format!("issue:{id}"), key.clone());
             let file = format!("{key} {}", clean(&issue.title));
             let place = format!("{folder}{}.md", file.trim_end());
             let label = format!("{key} {}", plain(&issue.title));
@@ -443,6 +446,9 @@ impl Book {
         for row in data.each::<Comment>("comment") {
             let (id, comment) = row?;
             let (_, place) = self.owner("issue", Some(comment.issue));
+            if let Some(key) = self.issue_keys.get(&format!("issue:{}", comment.issue)) {
+                self.issue_keys.insert(format!("comment:{id}"), key.clone());
+            }
             let label = format!("a comment by {}", self.person(comment.author));
             self.refer([format!("comment:{id}")], &label, &place);
             let list = self.comments.entry(comment.issue).or_default();
@@ -477,6 +483,40 @@ impl Book {
         }
         self.requests(data)?;
         self.contacts(data)
+    }
+
+    /// Worked time as one table for a spreadsheet, the same one the app writes. Money is in it for whom
+    /// the server sends it.
+    fn times(&self, data: &Data) -> Result<String> {
+        let projects = data.each::<Project>("project");
+        let projects: HashMap<Id, Project> = projects.collect::<Result<_>>()?;
+        let issues = data.each::<Issue>("issue");
+        let issues: HashMap<Id, Issue> = issues.collect::<Result<_>>()?;
+        let entries = data.each::<TimeEntry>("time_entry");
+        let mut entries = entries.collect::<Result<Vec<_>>>()?;
+        entries.sort_by_cached_key(|(_, e)| (e.day, self.person(e.person).to_lowercase(), e.start));
+        let money = entries.iter().any(|(_, e)| e.rate_cents.is_some());
+        let rows = entries.into_iter().map(|(_, e)| {
+            let issue = e.issue.and_then(|id| issues.get(&id));
+            let project = e.project.and_then(|id| projects.get(&id));
+            sheet::Hours {
+                settled: sheet::Settled::of(&e),
+                day: e.day,
+                person: self.person(e.person),
+                author: self.person(e.author),
+                agent: e.agent,
+                project: project.map(|p| p.name.clone()).unwrap_or_default(),
+                issue: issue.map(Issue::display_key).unwrap_or_default(),
+                title: issue.map(|i| i.title.clone()).unwrap_or_default(),
+                note: e.note.unwrap_or_default(),
+                start: e.start,
+                end: e.end,
+                offsets: [e.offset, e.end_offset.unwrap_or(e.offset)],
+                billable: e.billable,
+                rate: e.rate_cents.zip(e.currency),
+            }
+        });
+        Ok(sheet::table(rows, chrono::Utc::now(), money))
     }
 
     /// Questions and their answers, under their issue or in the first file.
@@ -711,7 +751,7 @@ impl Book {
         Ok(text)
     }
 
-    fn facts(&self, data: &Data, origin: &str) -> Result<String> {
+    fn facts(&self, data: &Data) -> Result<String> {
         let mut pages: BTreeMap<Id, Vec<Fact>> = BTreeMap::new();
         for row in data.each::<Fact>("fact") {
             let (_, fact) = row?;
@@ -739,18 +779,13 @@ impl Book {
                 }
                 let reference = fact.source_ref.to_string();
                 let source = match (&fact.source, self.refs.get(&reference)) {
-                    (Some(label), _) if reference.starts_with("saved:") => format!(
-                        "[{}]({origin}/wiki/saved/{})",
-                        plain(label),
-                        &reference[6..]
-                    ),
-                    (Some(label), _)
-                        if label.starts_with("Saved chat, ")
-                            && reference == format!("page:{page}") =>
-                    {
-                        plain(label)
+                    (Some(label), Some((_, place))) => {
+                        let mut label = plain(label);
+                        if let Some(key) = self.issue_keys.get(&reference) {
+                            label = format!("{key} · {label}");
+                        }
+                        link(&label, from, place)
                     }
-                    (Some(label), Some((_, place))) => link(&plain(label), from, place),
                     (Some(label), None) => format!("{} ({})", plain(label), plain(&reference)),
                     (None, _) => self.source(from, &reference),
                 };
@@ -968,6 +1003,7 @@ mod tests {
     fn links_change_outside_code_only() {
         let link = |inner: &str| (inner != "gone").then(|| format!("<{inner}>"));
         for (text, expected) in [
+            ("[[MAR-1]] and {B2-7}", "<MAR-1> and <B2-7>"),
             ("see [[a|b]] and {Z-12}.", "see <a|b> and <Z-12>."),
             ("`[[a]]` ``{Z-1} ` `` [[b]]", "`[[a]]` ``{Z-1} ` `` <b>"),
             ("\\[[a]] [[gone]] {x}", "\\[[a]] [[gone]] {x}"),

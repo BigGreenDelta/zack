@@ -3,7 +3,7 @@
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::collections::HashMap;
 use zack_app::model::{St, Stage};
-use zack_app::state::{Screen, State};
+use zack_app::state::{Act, Screen, State};
 use zack_app::{keys, views};
 
 const DT: f64 = 1.0 / 60.0;
@@ -246,9 +246,13 @@ fn only_what_the_pointer_opened_comes_in() {
         ),
         (
             "the theme popover",
-            |_| {},
-            |ui| ui.click("Theme"),
-            &["theme-popover", "nav-Theme"],
+            |ui| {
+                ui.0.update(|s, tx| s.run(Act::Palette, tx));
+                ui.0.frame(DT);
+                ui.keys("theme");
+            },
+            |ui| ui.click("Theme and accent"),
+            &["theme-popover"],
         ),
         (
             "the question after an answer",
@@ -406,6 +410,7 @@ fn only_one_file_knows_how_things_move() {
                 ".press_motion(",
                 ".hover_scale(",
                 ".animated()",
+                "Tween::",
             ] {
                 if text.contains(word) {
                     bad.push(format!("{} names {word}", path.display()));

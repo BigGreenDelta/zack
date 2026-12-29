@@ -137,7 +137,7 @@ pub(crate) struct Post {
 impl Post {
     pub fn new() -> Self {
         Self {
-            http: reqwest::Client::builder()
+            http: zack_proto::http::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(10))
                 .build()

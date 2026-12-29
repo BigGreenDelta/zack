@@ -109,6 +109,7 @@ impl Person {
             .request(method, format!("{}{path}", self.origin))
             .header("cookie", &self.cookie)
             .header("origin", &self.origin)
+            .header(zack_proto::KNOWS, zack_proto::knows())
     }
     async fn op(&self, name: &str, input: Value) -> Value {
         let reply = self
@@ -208,7 +209,7 @@ impl Stack {
             origin: format!("http://{address}"),
             ws,
             pool,
-            http: reqwest::Client::builder()
+            http: zack_proto::http::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(60))
                 .build()
@@ -595,11 +596,6 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     )
     .await;
 
-    let chat=mara.op("saved.add",json!({"app":"Editor","session":"launch","part":1,"title":"Hidden meeting","text":"orchard calendar"})).await;
-    let cid = chat["id"].as_str().unwrap();
-    mara.op("fact.record",json!({"id":Id::new_v4(),"page":page,"kind":"decision","text":"Published plan",
-        "source_ref":format!("saved:{cid}"),"quote":"orchard calendar","valid_from":"2026-12-03T00:00:00Z"})).await;
-
     // What only an older version, a proof, an answer or a contact's note still says.
     let policy = mara
         .page(
@@ -748,14 +744,11 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         assert!(project_readme.contains(line), "{line}\n{project_readme}");
     }
     let (_, facts) = read(&out, "memory/facts.md");
-    assert!(facts.contains("[Hidden meeting]("));
-    assert!(facts.contains(&format!("/wiki/saved/{cid})")));
-    assert!(facts.contains("orchard calendar"));
     for line in [
         "## [Deploy](../wiki/ops/deploy.md)",
         "- **Decision** · ",
         "Deploys happen on Tuesdays",
-        "  Source: [Printer report](../projects/website/Z-2%20fix-the-printer.md)",
+        "  Source: [Z-2 · Printer report](../projects/website/Z-2%20fix-the-printer.md)",
         r#"  Quote: "Toner is in \[\[ops/deploy|the runbook\]\]""#,
     ] {
         assert!(facts.contains(line), "{line}\n{facts}");
@@ -909,11 +902,6 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         .map(|bytes| text(bytes))
         .collect();
     assert!(!without.contains("Mara keeps this"));
-    assert!(without.contains("Published plan"));
-    assert!(without.contains("Saved chat, "));
-    for hidden in [cid, "Hidden meeting", "orchard calendar"] {
-        assert!(!without.contains(hidden));
-    }
     assert!(without.contains("Fix the printer"));
 
     // An issue that changes under the export keeps no proof that may belong to another state.

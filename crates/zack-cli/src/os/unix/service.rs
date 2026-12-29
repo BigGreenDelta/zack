@@ -17,6 +17,14 @@ fn unit_quote(value: &str) -> String {
         .replace('%', "%%");
     format!("\"{escaped}\"")
 }
+/// A shell on this computer may ask for more rights with `sudo`, as after every other sign-in. Without
+/// visitors the listener does not need that, and nothing that it starts can get them.
+fn rights(store: &Store, id: &str) -> &'static str {
+    match crate::road::is_in(store, id) {
+        true => "",
+        false => "NoNewPrivileges=true\n",
+    }
+}
 pub fn unit_text(store: &Store, id: &str, exe: &Path) -> Result<String> {
     let paths = [exe.to_str(), store.root().to_str()];
     let [Some(exe), Some(root)] = paths else {
@@ -28,12 +36,83 @@ pub fn unit_text(store: &Store, id: &str, exe: &Path) -> Result<String> {
         ));
     }
     Ok(format!(
-        "[Unit]\nDescription=Zack listener {id}\n\n[Service]\nEnvironment={}\nExecStart={} --profile {id} daemon --foreground\nRestart=on-failure\nRestartSec=5\nKillMode=process\nRestartPreventExitStatus={}\nNoNewPrivileges=true\nUMask=0077\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription=Zack listener {id}\n\n[Service]\nEnvironment={}\nExecStart={} --profile {id} daemon --foreground\nRestart=on-failure\nRestartSec=5\nKillMode=process\nRestartPreventExitStatus={}\n{}UMask=0077\n\n[Install]\nWantedBy=default.target\n",
         unit_quote(&format!("ZACK_HOME={root}")),
         unit_quote(&exe.replace('$', "$$")),
         crate::error::EXIT_RECONNECT,
+        rights(store, id),
     ))
 }
+/// Whether 0.1 wrote this unit. It kept no receipt, and its program may have been in another folder.
+pub fn from_0_1(store: &Store, id: &str, unit: &[u8]) -> bool {
+    let (Ok(unit), Some(root)) = (std::str::from_utf8(unit), store.root().to_str()) else {
+        return false;
+    };
+    let start = unit.lines().find(|line| line.starts_with("ExecStart="));
+    let end = format!(" --profile {id} daemon --foreground");
+    let Some(exe) = start.and_then(|line| line.strip_prefix("ExecStart=")?.strip_suffix(&end))
+    else {
+        return false;
+    };
+    // One program in quotes, and no second word behind it.
+    let inner = exe.strip_prefix('"').and_then(|e| e.strip_suffix('"'));
+    if inner.is_none_or(|e| e.is_empty() || e.replace("\\\"", "").contains('"')) {
+        return false;
+    }
+    let home = unit_quote(&format!("ZACK_HOME={root}"));
+    let code = crate::error::EXIT_RECONNECT;
+    unit == format!(
+        "[Unit]\nDescription=Zack listener {id}\n\n[Service]\nEnvironment={home}\nExecStart={exe}{end}\nRestart=on-failure\nRestartSec=5\nRestartPreventExitStatus={code}\nNoNewPrivileges=true\nUMask=0077\n\n[Install]\nWantedBy=default.target\n"
+    )
+}
+fn linger_state() -> Result<(String, bool), String> {
+    let user = std::process::Command::new("id").arg("-un").output();
+    let user = user.map_err(|e| e.to_string())?.stdout;
+    let user = String::from_utf8_lossy(&user).trim().to_owned();
+    let is = PathBuf::from("/var/lib/systemd/linger")
+        .join(&user)
+        .exists();
+    Ok((user, is))
+}
+
+pub fn lingers() -> bool {
+    cfg!(target_os = "linux") && linger_state().is_ok_and(|(_, on)| on)
+}
+
+/// Has the system start the listener without a sign-in. `Ok(true)`: it did not before.
+pub fn linger(on: bool) -> std::result::Result<bool, String> {
+    if cfg!(target_os = "macos") {
+        return Err("A Mac starts it once somebody has signed in.".into());
+    }
+    if on
+        && std::path::Path::new("/run/systemd/system")
+            .symlink_metadata()
+            .is_err()
+    {
+        return Err("This system has no systemd.".into());
+    }
+    let (user, is) = linger_state()?;
+    if is == on {
+        return Ok(false);
+    }
+    let verb = if on {
+        "enable-linger"
+    } else {
+        "disable-linger"
+    };
+    // Nobody can type a password for it here.
+    match call("loginctl", &["--no-ask-password", verb, &user]) {
+        Ok(()) => Ok(true),
+        Err(_) => Err(linger_advice(verb, &user)),
+    }
+}
+fn linger_advice(verb: &str, user: &str) -> String {
+    if verb == "enable-linger" {
+        return zack_i18n::t!("credentials.linger", user = user);
+    }
+    format!("An administrator can change that with: loginctl {verb} {user}")
+}
+
 /// Has the service manager start what `service_file` describes, unless this is a test home.
 /// `changed`: the file is new. `restart`: the one that runs has an older sign-in.
 pub async fn start(
@@ -284,6 +363,14 @@ mod tests {
         },
     };
     use zack_proto::Id;
+
+    #[test]
+    fn enabling_linger_also_needs_a_sign_in_on_file() {
+        let advice = linger_advice("enable-linger", "alex");
+        assert!(advice.contains("loginctl enable-linger alex"));
+        assert!(advice.contains("zack disconnect") && advice.contains("zack computer add"));
+        assert!(!linger_advice("disable-linger", "alex").contains("--store"));
+    }
 
     fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         mutex.lock().unwrap_or_else(PoisonError::into_inner)

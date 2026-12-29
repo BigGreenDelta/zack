@@ -1,8 +1,8 @@
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '1min';
 
--- Only the filing result changes while a chat is kept.
-CREATE TABLE saved_chats (
+-- The digest stays the same after a redaction so a retry cannot put the text back.
+CREATE TABLE IF NOT EXISTS saved_chats (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
     id uuid NOT NULL DEFAULT gen_random_uuid(),
     owner_id uuid NOT NULL,
@@ -30,10 +30,10 @@ CREATE TABLE saved_chats (
     UNIQUE (workspace_id,owner_id,session,part,digest),
     CHECK (started_at <= ended_at)
 );
-CREATE INDEX saved_newest ON saved_chats(workspace_id,owner_id,created_at DESC,id DESC);
+CREATE INDEX IF NOT EXISTS saved_newest ON saved_chats(workspace_id,owner_id,created_at DESC,id DESC);
 
 -- No text survives here, including the original session name.
-CREATE TABLE deleted_saved_sessions (
+CREATE TABLE IF NOT EXISTS deleted_saved_sessions (
     workspace_id uuid NOT NULL,
     owner_id uuid NOT NULL,
     session_hash bytea NOT NULL,
@@ -41,13 +41,26 @@ CREATE TABLE deleted_saved_sessions (
     FOREIGN KEY (workspace_id,owner_id) REFERENCES actors(workspace_id,id)
 );
 
+-- A fact may be shared. Only its author sees where the words came from.
+CREATE TABLE IF NOT EXISTS saved_citations (
+    workspace_id uuid NOT NULL,
+    fact_id uuid NOT NULL,
+    chat_id uuid NOT NULL,
+    location text,
+    PRIMARY KEY (workspace_id,fact_id),
+    FOREIGN KEY (workspace_id,fact_id) REFERENCES memory_facts(workspace_id,id) ON DELETE CASCADE,
+    FOREIGN KEY (workspace_id,chat_id) REFERENCES saved_chats(workspace_id,id) ON DELETE CASCADE
+);
+ALTER TABLE saved_citations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE saved_citations FORCE ROW LEVEL SECURITY;
+
 -- The same agent can have two installations with different grants. The operation
 -- sets its connection for this transaction only. Nothing else sees these rows.
 ALTER TABLE saved_chats ENABLE ROW LEVEL SECURITY;
 ALTER TABLE saved_chats FORCE ROW LEVEL SECURITY;
 ALTER TABLE deleted_saved_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE deleted_saved_sessions FORCE ROW LEVEL SECURITY;
-CREATE FUNCTION zack_saved_reader(ws uuid, person uuid) RETURNS boolean
+CREATE OR REPLACE FUNCTION zack_saved_reader(ws uuid, person uuid) RETURNS boolean
 LANGUAGE sql STABLE AS $$
     SELECT
     ws=zack_current_workspace() AND EXISTS (
@@ -60,17 +73,24 @@ LANGUAGE sql STABLE AS $$
           AND o.kind='human' AND o.enabled AND o.archived_at IS NULL
           AND (a.id=o.id OR (a.kind='agent' AND a.owner_id=o.id AND 'private'=ANY(c.scopes))))
 $$;
-CREATE POLICY reader ON saved_chats USING (zack_saved_reader(workspace_id,owner_id));
-CREATE POLICY owner_delete ON saved_chats AS RESTRICTIVE FOR DELETE
-    USING (owner_id=zack_current_actor());
-CREATE POLICY reader ON deleted_saved_sessions FOR SELECT
-    USING (zack_saved_reader(workspace_id,owner_id));
-CREATE POLICY owner_insert ON deleted_saved_sessions FOR INSERT
-    WITH CHECK (owner_id=zack_current_actor() AND zack_saved_reader(workspace_id,owner_id));
+DO $$ BEGIN
+    CREATE POLICY citation ON saved_citations USING (EXISTS (
+        SELECT FROM saved_chats c WHERE c.workspace_id=saved_citations.workspace_id AND c.id=chat_id
+    ));
+    CREATE POLICY reader ON saved_chats USING (zack_saved_reader(workspace_id,owner_id));
+    CREATE POLICY owner_delete ON saved_chats AS RESTRICTIVE FOR DELETE
+        USING (owner_id=zack_current_actor());
+    CREATE POLICY reader ON deleted_saved_sessions FOR SELECT
+        USING (zack_saved_reader(workspace_id,owner_id));
+    CREATE POLICY owner_insert ON deleted_saved_sessions FOR INSERT
+        WITH CHECK (owner_id=zack_current_actor() AND zack_saved_reader(workspace_id,owner_id));
+
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 
 DO $$ BEGIN
     IF EXISTS (SELECT FROM pg_roles WHERE rolname='zack_runtime') THEN
-        GRANT SELECT, INSERT ON deleted_saved_sessions TO zack_runtime;
-        GRANT SELECT, INSERT, DELETE, UPDATE (state,result,page_ids,rev,updated_at) ON saved_chats TO zack_runtime;
+        GRANT SELECT, INSERT ON saved_citations, deleted_saved_sessions TO zack_runtime;
+        GRANT SELECT, INSERT, DELETE, UPDATE (transcript,note,title,folder,state,result,page_ids,rev,updated_at) ON saved_chats TO zack_runtime;
     END IF;
 END $$;

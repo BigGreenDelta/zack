@@ -162,7 +162,8 @@ allowed) if [ -e "$HOME/ask" ]; then echo '[false,false,false,false]'; else echo
 trash)
   if [ -e "$HOME/locked" ]; then echo '{"why":"You have no permission."}'; exit; fi
   mkdir -p "$HOME/.Trash"; to=$HOME/.Trash/${1##*/}; while [ -e "$to" ]; do to=$to.2; done
-  mv "$1" "$to" && echo "{\"to\":\"$to\"}";;
+  mv "$1" "$to" && [ ! -e "$HOME/dies" ] || kill -SEGV $$
+  echo "{\"to\":\"$to\"}";;
 esac"#;
         program(&bin.join("osascript"), script);
         let found = r#"[ ! -d "$HOME/Downloads" ] || find "$HOME/Downloads" -name Zack.app"#;
@@ -180,6 +181,7 @@ esac"#;
             .replace("@KEY@", key.trim_end())
             .replace("@SSH_KEY@", "")
             .replace("@FROM@", &origin)
+            .replace("@CODE@", "")
             .replace("@ORIGIN@", &origin);
         fs::write(dir.join("install.sh"), text).unwrap();
         Release { dir, origin }
@@ -406,6 +408,18 @@ impl Life {
         let mut found = BTreeMap::new();
         for (path, entry) in of("clients") {
             let launch = &entry["launch"];
+            if launch["args"][0] == "hook" {
+                // With as much around it as was not there yet.
+                let one = format!(
+                    "hooks type command command {} args {} timeout {}",
+                    launch["command"],
+                    launch["args"],
+                    zack_cli::window::PATIENCE
+                );
+                let around = ["", "PermissionRequest", "hooks PermissionRequest"];
+                found.insert(name(&path), around.map(|a| format!("{a} {one}")).into());
+                continue;
+            }
             let base = format!("zack command {} args {}", launch["command"], launch["args"]);
             // OpenCode has one list and two fields more.
             let one = format!(

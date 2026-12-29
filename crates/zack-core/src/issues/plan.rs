@@ -96,17 +96,13 @@ pub(crate) async fn next(
         issue_columns!(),
         ",
             CASE WHEN i.due_on < $5 THEN 1 WHEN i.due_on = $5 THEN 2
-                 WHEN i.status='in_progress' THEN 3 WHEN i.planned_on < $5 THEN 4
-                 WHEN i.planned_on = $5 THEN 5 WHEN i.planned_on IS NULL THEN 6 ELSE 7 END AS rank
-         FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2
-           AND i.status NOT IN ('done','canceled') AND NOT i.withdrawn
-           AND ($6 OR i.status<>'in_review') AND ",
-        issue_live!(),
+                 WHEN i.planned_on < $5 THEN 3 WHEN i.planned_on = $5 THEN 4
+                 WHEN i.planned_on IS NULL THEN 5 ELSE 6 END AS rank
+         FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND NOT i.withdrawn AND ",
+        issue_ready!(),
         " AND ",
         issue_visible!(),
-        " AND i.id NOT IN (",
-        blocked_issues!(),
-        ")
+        "
          ORDER BY rank,array_position(ARRAY['urgent','high','medium','low','none'],i.priority),
            i.due_on,i.planned_on,i.number LIMIT 1"
     ))
@@ -115,19 +111,17 @@ pub(crate) async fn next(
     .bind(viewer.owner)
     .bind(viewer.delegated)
     .bind(day)
-    .bind(viewer.human)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
     let reason = match row.as_ref().map(|r| r.get::<i32, _>("rank")) {
-        Some(1) => "Overdue",
-        Some(2) => "Due today",
-        Some(3) => "Already in progress",
-        Some(4) => "Carried over",
-        Some(5) => "Planned for today",
-        Some(6) => "Highest priority without a planned day",
-        Some(_) => "Only work planned for later is available",
-        None => "No open, unblocked issue assigned to you",
+        Some(1) => "overdue",
+        Some(2) => "due_today",
+        Some(3) => "carried",
+        Some(4) => "planned_today",
+        Some(5) => "unplanned",
+        Some(_) => "later",
+        None => "none",
     };
     Ok(IssueNextOutput {
         issue: row.as_ref().map(issue).transpose()?,

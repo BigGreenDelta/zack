@@ -29,17 +29,17 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
             Some(id) => (
                 format!("/issues/{issue}/comments/{id}"),
                 format!("/issues/{issue}#comments"),
-                "Edit comment",
-                "Your text",
-                "Save comment",
+                t!("edit.comment"),
+                t!("edit.yours"),
+                t!("edit.save_comment"),
                 " required",
             ),
             None => (
                 format!("/issues/{issue}/details"),
                 format!("/issues/{issue}"),
-                "Edit issue",
-                "Details",
-                "Save issue",
+                t!("edit.issue"),
+                t!("overlays.details"),
+                t!("edit.save_issue"),
                 "",
             ),
         };
@@ -57,7 +57,7 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
             let sql = match comment {
                 Some(_) => format!(
                     "SELECT NULL::text,c.body,c.rev FROM comments c WHERE c.workspace_id=$1 AND c.author_id=$2
-                     AND c.issue_id=$5 AND c.id=$6 AND c.archived_at IS NULL AND {}",
+                     AND c.issue_id=$5 AND c.id=$6 AND c.archived_at IS NULL AND coalesce(c.github_origin,'') NOT LIKE 'in:%' AND {}",
                     open_sql("'issue'", "c.issue_id")
                 ),
                 None => format!(
@@ -79,6 +79,9 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?
+                .filter(|(_, body, _): &(Option<String>, String, i64)| {
+                    comment.is_none() || !zack_core::rooms::handed_on(body)
+                })
                 .ok_or(ErrorCode::NotFound)
         };
         let draw = async |caller: &Caller, status, message: &str| {
@@ -97,33 +100,36 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
                     &title
                 };
                 if typed != &title {
-                    let _ = write!(current, "<h2>Current title</h2><p>{}</p>", tagless(&title));
+                    let _ = write!(
+                        current,
+                        "<h2>{}</h2><p>{}</p>",
+                        t!("edit.current_title"),
+                        tagless(&title)
+                    );
                 }
                 title_field = format!(
-                    r#"{}{}<label class="f">Title<input class="t" name="title" value="{}" required></label>"#,
+                    r#"{}{}<label class="f">{}<input class="t" name="title" value="{}" required></label>"#,
                     original("title", &title),
                     original("text", &body),
+                    t!("inspector.title"),
                     editable(typed)
                 );
             }
             if post && draft != &body {
                 let what = if comment.is_some() {
-                    "comment"
+                    t!("edit.current_comment")
                 } else {
-                    "details"
+                    t!("edit.current_details")
                 };
-                let _ = write!(
-                    current,
-                    "<h2>Current {what}</h2><pre>{}</pre>",
-                    tagless(&body)
-                );
+                let _ = write!(current, "<h2>{what}</h2><pre>{}</pre>", tagless(&body));
             }
             let main = format!(
                 r#"<article class="card">{}<h1>{heading}</h1>{current}{}<input type="hidden" name="rev" value="{rev}">{title_field}<label class="f">{label}<textarea class="t" rows="6" name="text"{required}>
-{}</textarea></label><button class="p">{save}</button> <a href="{back}">Cancel</a></form></article>"#,
+{}</textarea></label><button class="p">{save}</button> <a href="{back}">{}</a></form></article>"#,
                 note((!message.is_empty()).then_some(message)),
                 opening(&app, caller, &path),
-                editable(draft)
+                editable(draft),
+                t!("overlays.cancel")
             );
             Ok(shell(
                 status,
@@ -134,6 +140,9 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
             ))
         };
         let Some(caller) = person(&app, &parts).await? else {
+            if !post {
+                return Ok(front(&path).show(&app, &parts, 200, None));
+            }
             let door = SignIn {
                 kept: form.kept(),
                 ..front(&path)
@@ -145,7 +154,7 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
             return draw(&caller, 200, "").await;
         }
         if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
-            return draw(&caller, 403, OLD).await;
+            return draw(&caller, 403, t!("phone.this_page_was_open_too")).await;
         }
         let expected = form.rev.ok_or(ErrorCode::InvalidInput)?;
         let input = if let Some(id) = comment {
@@ -153,7 +162,7 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
                 return draw(&caller, 413, &wrong).await;
             }
             if text.trim().is_empty() {
-                return draw(&caller, 400, "Write a comment first.").await;
+                return draw(&caller, 400, t!("phone.write_a_comment_first")).await;
             }
             Input::CommentEdit(Box::new(CommentEditInput {
                 id,
@@ -181,7 +190,7 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
             if !same_title {
                 let title = form.title.trim();
                 if title.is_empty() {
-                    return draw(&caller, 400, "Give the issue a title.").await;
+                    return draw(&caller, 400, t!("phone.give_the_issue_a_title")).await;
                 }
                 if let Some(wrong) = too_long(title, TITLE) {
                     return draw(&caller, 413, &wrong).await;
@@ -202,19 +211,16 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
             }))
         };
         match write(&app, &caller, &form, input).await {
-            Ok(reply) if reply.staged() => draw(&caller, 200, APPROVAL).await,
+            Ok(reply) if reply.staged() => {
+                draw(&caller, 200, t!("phone.the_owner_of_this_agent")).await
+            }
             Ok(_) => Ok(redirect(&back)),
             Err(ErrorCode::NotFound | ErrorCode::Forbidden) => Err(ErrorCode::NotFound),
-            Err(ErrorCode::InvalidInput) => draw(&caller, 400, "Change the text first.").await,
+            Err(ErrorCode::InvalidInput) => draw(&caller, 400, t!("edit.change")).await,
             Err(code @ (ErrorCode::StaleRevision | ErrorCode::IdempotencyConflict))
                 if comment.is_some() =>
             {
-                draw(
-                    &caller,
-                    code.http_status(),
-                    "This comment changed while the page was open. Check the current text before saving again.",
-                )
-                .await
+                draw(&caller, code.http_status(), t!("edit.changed")).await
             }
             Err(code) => draw(&caller, code.http_status(), refused(code)).await,
         }

@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "zack_proto::http::client brings the crypto provider and the roots along" },
+    { path = "reqwest::Client::builder", reason = "zack_proto::http::builder brings the crypto provider and the roots along" },
+]

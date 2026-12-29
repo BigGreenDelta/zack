@@ -91,6 +91,10 @@ impl Relay {
     }
 
     async fn receive(&self, starttls: bool, recipient: &str) -> String {
+        self.receive_with_login(starttls, recipient, 235).await
+    }
+
+    async fn receive_with_login(&self, starttls: bool, recipient: &str, status: u16) -> String {
         let (mut socket, _) = self.accept().await;
         if starttls {
             expect(&mut socket, "220 ready", "EHLO ").await;
@@ -112,8 +116,8 @@ impl Relay {
             keys::unb64(login.trim_start_matches("AUTH PLAIN ").trim()).unwrap(),
             b"\0team\0never-print-this"
         );
-        if recipient.is_empty() {
-            tls.write_all(b"535 refused never-print-this\r\n")
+        if status != 235 {
+            tls.write_all(format!("{status} refused never-print-this\r\n").as_bytes())
                 .await
                 .unwrap();
             return String::new();
@@ -171,14 +175,17 @@ async fn test_mail_checks_the_certificate_and_never_prints_the_relays_reply() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("TLS"));
 
-    for recipient in ["", "ben@example.test"] {
+    for status in [535, 550, 235] {
         let mut cmd = send();
-        let (output, data) = tokio::join!(cmd.output(), relay.receive(false, recipient));
+        let (output, data) = tokio::join!(
+            cmd.output(),
+            relay.receive_with_login(false, "ben@example.test", status)
+        );
         let output = output.unwrap();
         let all = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
         assert!(!all.contains("never-print-this"));
-        assert_eq!(output.status.success(), !recipient.is_empty(), "{all}");
-        if recipient.is_empty() {
+        assert_eq!(output.status.success(), status == 235, "{all}");
+        if status != 235 {
             assert!(all.contains("SMTP_USER"));
         } else {
             assert!(all.contains("accepted"));
@@ -195,7 +202,7 @@ async fn only_a_member_gets_a_code_and_only_an_owner_can_mail_an_invitation() {
     let owner = lab.owner().await;
     let (_, member) = lab.colleague(&owner, "Noor", "member").await;
     let server = start(relay.configure(program(&lab.admin, &lab.database), "starttls")).await;
-    let http = reqwest::Client::new();
+    let http = zack_proto::http::client();
     let ask = async |email: &str| {
         let reply = http
             .post(format!("{}/api/auth/email", server.origin))
@@ -249,10 +256,12 @@ async fn only_a_member_gets_a_code_and_only_an_owner_can_mail_an_invitation() {
 async fn a_relay_without_starttls_gets_neither_login_nor_mail() {
     let relay = Relay::new().await;
     let mut cmd = relay.configure(mail::server(), "starttls");
-    cmd.args(mail::TEST);
+    cmd.env("ZACK_PUBLIC_ORIGIN", "https://board.example.test:8443")
+        .args(mail::TEST);
     let plain = async {
         let (mut socket, _) = relay.accept().await;
-        expect(&mut socket, "220 ready", "EHLO ").await;
+        let hello = expect(&mut socket, "220 ready", "EHLO ").await;
+        assert_eq!(hello.trim(), "EHLO board.example.test");
         socket
             .write_all(b"250-relay\r\n250 AUTH PLAIN\r\n")
             .await
@@ -265,4 +274,65 @@ async fn a_relay_without_starttls_gets_neither_login_nor_mail() {
     let output = output.unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("TLS"));
+}
+
+#[tokio::test]
+async fn extra_data_after_starttls_is_an_unexpected_reply() {
+    let relay = Relay::new().await;
+    let mut cmd = relay.configure(mail::server(), "starttls");
+    cmd.args(mail::TEST);
+    let extra = async {
+        let (mut socket, _) = relay.accept().await;
+        expect(&mut socket, "220 ready", "EHLO ").await;
+        expect(&mut socket, "250-relay\r\n250 STARTTLS", "STARTTLS").await;
+        socket
+            .write_all(b"220 go ahead\r\n250 never-print-this\r\n")
+            .await
+            .unwrap();
+    };
+    let (output, ()) = tokio::join!(cmd.output(), extra);
+    let output = output.unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("unexpected SMTP reply"), "{error}");
+    assert!(!error.contains("never-print-this"));
+}
+
+#[tokio::test]
+async fn the_morning_mail_goes_to_the_same_relay() {
+    let relay = Relay::new().await;
+    let lab = Lab::new().await;
+    let owner = lab.owner().await;
+    let mara = lab.person("Mara").await;
+    let issue = json!({"id": Id::new_v4(), "mode": "commit",
+        "fields": {"title": "Pay the printer", "assignee": mara, "due_on": "2020-01-01"}});
+    lab.own_op(&owner, "issue.create", issue).await.is(200);
+    // Pick a UTC offset that makes it a weekday morning even when the test runs on Sunday.
+    lab.exec(
+        "UPDATE actors SET digest=true, digest_zone=(
+        SELECT zone FROM (SELECT 'UTC' || n AS zone FROM generate_series(-48,48) n) offsets
+        WHERE extract(isodow FROM now() AT TIME ZONE zone)<6
+        AND extract(hour FROM now() AT TIME ZONE zone)=9 LIMIT 1) WHERE name='Mara'",
+    )
+    .await;
+    let server = start(relay.configure(program(&lab.admin, &lab.database), "tls")).await;
+    let digest = relay.receive(false, "mara@example.test").await;
+    assert!(digest.contains("Subject: 1 issue is due"));
+    assert!(digest.contains("Pay the printer"));
+    drop(server.child);
+    lab.done().await;
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn the_test_mail_follows_the_language_of_the_machine() {
+    let relay = Relay::new().await;
+    let mut cmd = relay.configure(mail::server(), "tls");
+    cmd.env("LANG", "de_DE.UTF-8").args(mail::TEST);
+    let (output, data) = tokio::join!(cmd.output(), relay.receive(false, "ben@example.test"));
+    let output = output.unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Posteingang"));
+    assert!(data.contains("Subject: Testmail von Zack"));
+    assert!(data.contains("Dies ist eine Testmail"));
 }

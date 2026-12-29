@@ -46,7 +46,7 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
     let faults = Arc::new(Mutex::new(Faults::default()));
     let rules = faults.clone();
     let origin = stack.origin.clone();
-    let client = reqwest::Client::new();
+    let client = zack_proto::http::client();
     let app = Router::new().fallback(
         move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
             let (origin, client, rules) = (origin.clone(), client.clone(), rules.clone());
@@ -127,6 +127,8 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                     .await
                     .unwrap();
                 let status = response.status();
+                // Without it the window takes the server for an older one.
+                let knows = response.headers()[zack_proto::KNOWS].clone();
                 let mut value = response.json::<Value>().await.unwrap();
                 if path.ends_with("/sync") && status.is_success() {
                     // Verify our server before exercising a newer server's additions.
@@ -211,6 +213,7 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
                 }
                 Response::builder()
                     .status(status)
+                    .header(zack_proto::KNOWS, knows)
                     .body(Body::from(value.to_string()))
                     .unwrap()
             }
@@ -370,7 +373,7 @@ async fn vault_refusal_does_not_lock_issues_or_poll_on_every_edit() {
     })
     .await;
     assert_eq!(rules.lock().unwrap().vault_reads, reads);
-    ui.state.apply(Act::OpenVault);
+    ui.state.apply(Act::Go(Screen::Access));
     until(&mut ui, "vault warning", |s| {
         s.vault_unavailable && rules.lock().unwrap().vault_reads > reads
     })

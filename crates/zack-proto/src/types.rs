@@ -165,6 +165,14 @@ macro_rules! counter {
 counter!(Seq);
 counter!(Rev);
 
+/// Only a well-formed key can become part of a file name or branch.
+pub fn issue_key(number: i64, key: Option<&str>) -> String {
+    match key.and_then(|s| s.parse().ok()) {
+        Some(Ref::IssueKey(key)) => key,
+        _ => format!("Z-{number}"),
+    }
+}
+
 /// A project prefix after folding to uppercase. Z and ZCK name workspace issues.
 pub fn valid_issue_prefix(prefix: &str) -> bool {
     (2..=10).contains(&prefix.len())
@@ -245,6 +253,12 @@ impl Ref {
         let plain = !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit());
         digits.parse().ok().filter(|n| plain && *n > 0)
     }
+}
+/// The page a Markdown link of version 1 leads to: `/wiki/ops/deploy`, also with a place in it.
+pub fn wiki_address(url: &str) -> Option<&str> {
+    let name = url.strip_prefix("/wiki/")?;
+    let name = name.split(['#', '?']).next()?.trim_end_matches('/');
+    (slug(name, true) && name.len() <= 120).then_some(name)
 }
 impl fmt::Display for Ref {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -2,7 +2,7 @@
 use crate::{
     App, AppRef, Problem,
     auth::{self, Caller, Needs},
-    db, is_json, json, not_json, problem, read, text,
+    db, is_json, json, not_json, problem, read, text, web,
 };
 use axum::{
     Router,
@@ -22,8 +22,9 @@ use zack_core::{
     sync,
 };
 use zack_proto::{
-    ApiError, ApiReply, Card, ErrorCode, Id, Input, KNOWS, Kind, OpChannel, Operation, OpsInput,
-    Proposal, Rev, Seq, leave_out, operation, ops_for_agents,
+    ApiError, ApiReply, Card, ErrorCode, Filter, Id, Input, KNOWS, Kind, OpChannel, Operation,
+    OpsInput, Proposal, Rev, Seq, ViewSaveInput, is_field, leave_out, operation, ops_for_agents,
+    parts, unknown_fields, web_operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -31,7 +32,6 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/op/{name}", routing::post(op))
         .route("/api/v1/ops", routing::get(ops))
-        .route("/api/v1/files/{id}", routing::get(crate::files::download))
 }
 
 /// Longer than the 12 s wait ceiling, short enough to free a stuck client.
@@ -99,7 +99,7 @@ pub(crate) async fn run(
     app: &App,
     caller: &Caller,
     op: &Operation,
-    mut input: Input,
+    input: Input,
     key: Option<String>,
     deadline: Deadline,
     source: Source,
@@ -111,10 +111,16 @@ pub(crate) async fn run(
     if !caller.permits(op) || !caller.may_send(&input) {
         return Err(ErrorCode::Forbidden);
     }
-    // Do not leave file bytes in an offloaded result after a link disappears.
-    if mcp && let Input::FileGet(part) = &mut input {
-        part.limit = Some(part.limit.unwrap_or(3072).min(3072));
-    }
+    let mut input = input;
+    let off = match &input {
+        Input::Search(_) | Input::Ops(_) => hidden(app, caller).await?,
+        _ => vec![],
+    };
+    let nothing_left = match &mut input {
+        Input::Search(v) => !parts::narrow(v, &off),
+        _ => false,
+    };
+    crate::gate::word(app, caller, &input).await?;
     let read = op.kind == Kind::Read;
     // Taken before a read, so the data is at least as new as its sequence.
     let before = if read {
@@ -123,14 +129,28 @@ pub(crate) async fn run(
         None
     };
     if let Input::Ops(input) = &input {
+        named(app, caller, input).await?;
         let told = if mcp {
-            ops_for_agents(input).ok_or(ErrorCode::NotFound)?
+            ops_for_agents(input, web::Web::access(app.web.as_ref()), &off)
+                .ok_or(ErrorCode::NotFound)?
         } else {
-            let page = sync::ops(caller.principal, input)?;
+            let page = sync::ops(
+                caller.principal,
+                input,
+                web::Web::access(app.web.as_ref()),
+                &off,
+            )?;
             serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?
         };
         return Ok(Reply {
             data: Output::Public(told),
+            seq: before.unwrap_or_default(),
+            event: None,
+        });
+    }
+    if nothing_left {
+        return Ok(Reply {
+            data: Output::Public(serde_json::json!({ "items": [], "total_count": 0 })),
             seq: before.unwrap_or_default(),
             event: None,
         });
@@ -154,6 +174,35 @@ pub(crate) async fn run(
         }),
     }
 }
+/// Refuses the fields of an operation that belongs to a part that is off.
+async fn named(app: &App, caller: &Caller, input: &OpsInput) -> Result<(), ErrorCode> {
+    let Some(name) = &input.name else {
+        return Ok(());
+    };
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    zack_core::parts::check(&mut tx, p.workspace, name).await
+}
+/// What to say if something was refused because its part is off.
+fn off_text() -> Option<String> {
+    match why()? {
+        Why::Off(part) => Some(part.switched_off()),
+        _ => None,
+    }
+}
+/// The refusal of a part that is off.
+pub(crate) fn off_error(code: ErrorCode) -> Option<ApiError> {
+    let mut error = problem(code, Some(off_text()?));
+    error.next_step =
+        "Nothing in it is deleted. An owner or an admin switches it on in the Settings.".into();
+    Some(error)
+}
+/// The parts that this company does not use.
+pub(crate) async fn hidden(app: &App, caller: &Caller) -> Result<Vec<parts::Part>, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    zack_core::parts::off(&mut tx, p.workspace).await
+}
 /// The answer to a committed write, with the sequence and event its receipt keeps.
 async fn written(app: &App, caller: &Caller, data: Output, key: &str) -> Result<Reply, ErrorCode> {
     let data = match data {
@@ -173,7 +222,18 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
             "Use name, kind, output, limit and cursor.",
         )
     })?;
-    let page = sync::ops(caller.principal, &input)?;
+    let refused = named(&app, &caller, &input).await;
+    refused.map_err(|code| match off_text() {
+        Some(why) => Problem::new(code, why),
+        None => code.into(),
+    })?;
+    let off = hidden(&app, &caller).await?;
+    let page = sync::ops(
+        caller.principal,
+        &input,
+        web::Web::access(app.web.as_ref()),
+        &off,
+    )?;
     let reply = ApiReply::Success {
         data: page,
         seq: head(&app, &caller).await?,
@@ -183,6 +243,8 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
     Ok(json(200, body))
 }
 
+pub(crate) const DRIVEN: &str = "An agent uses this computer now, so no yes counts from here.";
+pub(crate) const DRIVEN_NEXT: &str = "Say yes on your phone or on another computer, or stop the agent: press Escape twice, or Stop under Computers.";
 /// Names the offending field without repeating any submitted value.
 pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
     let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -207,8 +269,8 @@ pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
     });
     let odd = misfit(&value).filter(|_| missing.is_none() && unknown.is_none());
     let detail = match (missing, unknown, odd) {
-        (Some(name), ..) => format!("{} needs the field {name}.", op.name),
-        (_, Some(name), _) => format!("{} has no field {name}.", op.name),
+        (Some(name), ..) => format!("{} needs the field {name}. {}", op.name, takes(&schema)),
+        (_, Some(name), _) => format!("{} has no field {name}. {}", op.name, takes(&schema)),
         (.., Some(name)) => format!("{} does not accept this value for {name}.", op.name),
         _ => format!(
             "A field of {} has the wrong type, value or a duplicate.",
@@ -224,6 +286,32 @@ pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
     };
     error.next_step = format!("Read ops with name {} and {step}.", op.name);
     error
+}
+/// Every field at once, so that nobody finds them one refusal after the other. `?` may be left out.
+fn takes(schema: &serde_json::Map<String, serde_json::Value>) -> String {
+    let schema = serde_json::Value::from(schema.clone());
+    let fields = schema["properties"].as_object();
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str())
+        .collect();
+    let needed = required.iter().map(|name| {
+        let field = &schema["properties"][*name];
+        let shared = field["$ref"].as_str().and_then(|r| r.rsplit('/').next());
+        let field = shared.map_or(field, |r| &schema["$defs"][r]);
+        let pattern = field["pattern"].as_str().unwrap_or_default();
+        match field["format"].as_str() {
+            Some("uuid") => format!("{name} (UUID)"),
+            _ if pattern.starts_with("^((Z|") => format!("{name} (like Z-1 or page:ID)"),
+            _ => (*name).to_owned(),
+        }
+    });
+    let free = fields.into_iter().flat_map(|all| all.keys());
+    let free = free.filter(|name| !required.contains(&name.as_str()));
+    let all: Vec<String> = needed.chain(free.map(|name| format!("{name}?"))).collect();
+    format!("It takes {}.", all.join(", "))
 }
 /// The text of a write that is empty or too long, by the limits that all operations share.
 fn misfit(sent: &serde_json::Value) -> Option<&'static str> {
@@ -254,11 +342,10 @@ pub(crate) async fn failure(
     id: Option<Id>,
     wanted: Option<&Outline>,
 ) -> ApiError {
-    let mut error = problem(code, None);
-    if code == ErrorCode::TooLarge && op.name == "page.save" {
-        error.message = "A page cannot be restored if it or any version exceeds 256 KiB.".into();
-        error.next_step = "Keep the original in the archive.".into();
+    if let Some(error) = off_error(code) {
+        return error;
     }
+    let mut error = problem(code, None);
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (
@@ -291,7 +378,11 @@ pub(crate) async fn failure(
         let origin = &app.core.public_origin;
         let (message, next) = match (needs, op.name, id) {
             // The card of a request or a batch has its id.
-            (Needs::Browser, "key.grant" | "request.answer", Some(id)) => (
+            (Needs::Browser, "request.answer", Some(id)) => (
+                "Keys are released and access is given in the browser, by a signed-in person.",
+                format!("Decide it in the browser: {origin}/approve/{id}"),
+            ),
+            (Needs::Browser, "key.grant", Some(id)) => (
                 "Keys are released in the browser, by a signed-in person.",
                 format!("Release keys in the browser: {origin}/approve/{id}"),
             ),
@@ -318,8 +409,21 @@ pub(crate) async fn failure(
         };
         (error.message, error.next_step) = (message.into(), next);
     }
+    if why() == Some(Why::Driven) {
+        (error.message, error.next_step) = (DRIVEN.into(), DRIVEN_NEXT.into());
+        return error;
+    }
+    if let (Some(Why::Words), Some(id)) = (why(), id) {
+        error.message = "This asks for access, and access is given in the browser.".into();
+        error.next_step = format!(
+            "Decide it in the browser: {}/approve/{id}. Here only a no counts.",
+            app.core.public_origin
+        );
+        return error;
+    }
     if let (true, false, Some(message)) = (
-        code == ErrorCode::Forbidden && !matches!(why(), Some(Why::Switch | Why::Link)),
+        code == ErrorCode::Forbidden
+            && !matches!(why(), Some(Why::Switch | Why::Link | Why::Giver)),
         caller.human,
         match op.name {
             "key.collection" => Some(
@@ -340,15 +444,30 @@ pub(crate) async fn failure(
             _ => format!("Ask a person to do it in the browser: {page}"),
         };
     }
+    let p = caller.principal;
+    // The blocker may be hidden from this caller, so it stays unnamed.
+    if code == ErrorCode::InvalidTransition
+        && op.name == "issue.transition"
+        && let Some(id) = id
+        && let Ok(mut tx) = app.scoped(p.workspace, p.actor).await
+        && zack_core::ready::blocked(&mut tx, p.workspace, id).await == Ok(true)
+    {
+        error.message = "Another open issue blocks this one.".into();
+        error.next_step = "Take other work. This can start once its blocker is done.".into();
+    }
     if code == ErrorCode::InvalidTransition && op.name == "event.undo" {
         error.message = stuck(app, caller, id).await.into();
     }
     let told = match (op.name, code) {
         // The switch decides before any rule about the record does.
-        _ if matches!(why(), Some(Why::Switch | Why::Link)) => None,
+        _ if matches!(why(), Some(Why::Switch | Why::Link | Why::Giver)) => None,
         ("page.save", ErrorCode::InvalidInput) if !caller.human => Some((
             "The evidence is missing or does not fit, or another page has this slug.",
             zack_proto::PAGE_PROOF,
+        )),
+        ("page.save", ErrorCode::TooLarge) => Some((
+            zack_i18n::t!("wiki.page_limit"),
+            zack_i18n::t!("wiki.restore_limit"),
         )),
         ("page.save", ErrorCode::NotFound) if !caller.human => Some((
             "The page, its project or the source of its evidence is not visible to you.",
@@ -377,6 +496,22 @@ pub(crate) async fn failure(
         ("note.save", ErrorCode::InvalidTransition) => Some((
             "A removed note cannot be changed.",
             "Bring it back as it was with archived false, then change it.",
+        )),
+        ("time.save", ErrorCode::Forbidden) if !caller.meets(Needs::Person) => Some((
+            "An agent changes only the time it wrote down itself, may stop the timer of its person, and never says that hours are billable.",
+            "Add an entry of its own, without billable.",
+        )),
+        ("time.save", ErrorCode::Forbidden) => Some((
+            "Everybody changes only their own time. Rates, budgets and locks are for admins.",
+            "Ask whose time it is, or an admin.",
+        )),
+        ("time.save", ErrorCode::InvalidTransition) => Some((
+            "This day is locked, or another timer runs or ran since.",
+            "An admin can open the days again. For more time, add an entry with a start and an end.",
+        )),
+        ("time.save", ErrorCode::InvalidInput) => Some((
+            "The end is before the start, the day is still to come, the time zone is unknown, or the issue and the project do not fit.",
+            "Name a start and an end that are over, a zone like Europe/Berlin, and an issue you can read, without its project.",
         )),
         _ => None,
     };
@@ -424,8 +559,9 @@ pub(crate) async fn failure(
         "label.save" => "labels",
         "view.save" => "saved_views",
         "contact.save" => "contacts",
-        "note.save" => "contact_notes",
         "comment.edit" => "comments",
+        "note.save" => "contact_notes",
+        "time.save" => "time_entries",
         "page.save" | "page.review" => "pages",
         "key.collection" => "key_collections",
         "connector.save" => "connectors",
@@ -491,16 +627,34 @@ async fn repeated(app: &App, caller: &Caller, wanted: Option<&Outline>, error: &
         error.next_step = format!("Wait for the decision on proposal {first}.");
     }
 }
+/// Closed to an agent whose person wants to approve what it does.
+pub(crate) fn switched(app: &App) -> ApiError {
+    let message =
+        "Your person turned on “Require my approval” for you, and this cannot wait for one.";
+    let mut error = problem(ErrorCode::Forbidden, Some(message.into()));
+    error.next_step = format!(
+        "Ask them to do it, or to change the switch at {}/agents.",
+        app.core.public_origin
+    );
+    error
+}
 /// What an agent has to do instead, where the bare code would leave it guessing.
 fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
     if code == ErrorCode::Forbidden && why() == Some(Why::Switch) {
-        error.message =
-            "Your person turned on “Require my approval” for you, and this cannot wait for one."
+        *error = switched(app);
+        return;
+    }
+    if why() == Some(Why::Giver) {
+        error.message = "The person in to cannot decide this. An owner or admin decides about a service, and a folder belongs to one person.".into();
+        error.next_step =
+            "Ask one of them instead. file.find says whose a folder is, and directory has the ids."
                 .into();
-        error.next_step = format!(
-            "Ask them to do it, or to change the switch at {}/agents.",
-            app.core.public_origin
-        );
+        return;
+    }
+    if why() == Some(Why::Gives) {
+        error.message =
+            "Only a session that Zack started for this issue can send gives_issue.".into();
+        error.next_step = "Send the handoff again without gives_issue.".into();
         return;
     }
     if why() == Some(Why::Link) {
@@ -536,7 +690,14 @@ pub(crate) fn object_id(body: &[u8]) -> Option<Id> {
         #[serde(alias = "event_id")]
         id: Id,
     }
-    serde_json::from_slice::<Object>(body).ok().map(|o| o.id)
+    /// Time is saved as an entry, a project, a lock or an import.
+    #[derive(Deserialize)]
+    struct Entry {
+        entry: Object,
+    }
+    let inside = || serde_json::from_slice::<Entry>(body).map(|e| e.entry);
+    let object = serde_json::from_slice::<Object>(body).or_else(|_| inside());
+    object.ok().map(|o| o.id)
 }
 
 pub(crate) fn unknown_op(name: &str) -> ApiError {
@@ -564,6 +725,27 @@ async fn op(
     }
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
+    if let Some(op) = web_operation(&name) {
+        let reply = ApiReply::Success {
+            data: app
+                .while_signed_in(
+                    caller.principal.connection,
+                    web::answer(
+                        &app,
+                        &caller,
+                        op,
+                        &body,
+                        text(&parts.headers, "idempotency-key"),
+                    ),
+                )
+                .await?
+                .map_err(Problem)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
     let op = operation(&name).ok_or_else(|| Problem(unknown_op(&name)))?;
     let parsed = op.parse(&body, caller.principal.private);
     let id = object_id(&body);
@@ -613,6 +795,80 @@ async fn op(
             _ => return Err(ErrorCode::InvalidInput.into()),
         }
     };
+    let mut input = input;
+    if let Input::ViewSave(view) = &mut input {
+        let known = text(&parts.headers, KNOWS).unwrap_or_default();
+        keep_filter(&app, &caller, known, view).await?;
+    }
+    // The old app draws suggestions from its replica, which leaves out the prefix.
+    // It may reject one, but cannot approve a change it did not show.
+    if let Input::ProposalResolve(answer) = &input
+        && answer.decision == zack_proto::Review::Approve
+        && caller.meets(Needs::Person)
+        && !zack_proto::names(
+            text(&parts.headers, KNOWS).unwrap_or_default(),
+            zack_proto::ISSUE_KEYS,
+        )
+    {
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let hidden: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM proposals WHERE workspace_id=$1 AND id=$2
+             AND reviewer_id=$3 AND state='pending' AND op='project.save' AND frozen_input ? 'prefix')",
+        )
+        .bind(p.workspace)
+        .bind(answer.id)
+        .bind(p.actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if hidden {
+            return Err(ErrorCode::Forbidden.into());
+        }
+    }
+    if let Input::ToolCall(input) = input {
+        let key = key.unwrap_or_default();
+        let call = crate::hub::call(&app, &caller, *input, &key);
+        let answer = app
+            .while_signed_in(caller.principal.connection, call)
+            .await?;
+        let reply = ApiReply::Success {
+            data: answer.map_err(Problem)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
+    // Nothing of a file is written here, and nothing else changes by looking.
+    let look = async {
+        match &input {
+            Input::FileFind(input) => Some(
+                crate::folders::find(&app, &caller, *input.clone())
+                    .await
+                    .map(serde_json::to_value),
+            ),
+            Input::FileRead(input) => Some(
+                crate::folders::read(&app, &caller, *input.clone())
+                    .await
+                    .map(serde_json::to_value),
+            ),
+            _ => None,
+        }
+    };
+    let connection = caller.principal.connection;
+    let looked = app.while_signed_in(connection, look).await?;
+    if let Some(answer) = looked {
+        let reply = ApiReply::Success {
+            data: answer
+                .map_err(Problem)?
+                .map_err(|_| ErrorCode::Unavailable)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
     let deadline = Deadline::now() + DEADLINE;
     let wanted = rights::outline(&input);
     let needs = auth::needs(&input);
@@ -635,6 +891,48 @@ async fn op(
             failure(&app, &caller, (op, needs), code, id, wanted.as_ref()).await,
         )),
     }
+}
+/// A client that cannot show a part of a filter leaves it out when it saves the view, and nobody
+/// there meant to take it away.
+async fn keep_filter(
+    app: &App,
+    caller: &Caller,
+    known: &str,
+    view: &mut ViewSaveInput,
+) -> Result<(), ErrorCode> {
+    let gone = unknown_fields("view.save", known);
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let old: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT filter FROM saved_views WHERE workspace_id=$1 AND id=$2")
+            .bind(p.workspace)
+            .bind(view.id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+    let Some(old) = old else {
+        return Ok(());
+    };
+    let old: Filter = serde_json::from_value(old).map_err(|_| ErrorCode::Unavailable)?;
+    let new = &mut view.filter;
+    let lacks = |name: &str| gone.iter().any(|field| is_field(field, "filter", name));
+    if lacks("projects") {
+        // One that it chose itself counts instead.
+        if new.project.is_none() {
+            new.projects = new.projects.take().or(old.projects);
+        }
+        if new.assignee.is_none() {
+            new.assignees = new.assignees.take().or(old.assignees);
+        }
+        new.due = new.due.or(old.due);
+    }
+    if lacks("ready") {
+        new.ready = new.ready.or(old.ready);
+    }
+    Ok(())
 }
 /// Private request bytes are cleared as soon as the typed input exists.
 fn wipe(op: &Operation, body: Bytes) {
@@ -685,11 +983,17 @@ mod tests {
     fn explanations_name_fields_only() {
         let op = operation("page.get").unwrap();
         let text = |body: &str| explain(op, body.as_bytes()).message;
-        assert_eq!(text("{}"), "page.get needs the field ref.");
+        assert_eq!(
+            text("{}"),
+            "page.get needs the field ref. It takes ref (like Z-1 or page:ID), version?."
+        );
         assert_eq!(
             text(r#"{"ref":"x","color":"s3cret"}"#),
-            "page.get has no field color."
+            "page.get has no field color. It takes ref (like Z-1 or page:ID), version?."
         );
+        let comment = explain(operation("issue.comment").unwrap(), b"{}").message;
+        let all = "It takes id (UUID), issue (UUID), body, evidence?, link_pr?.";
+        assert_eq!(comment, format!("issue.comment needs the field id. {all}"));
         assert!(!text(r#"{"ref":"s3cret"}"#).contains("s3cret"));
         assert!(!unknown_op("<script>").message.contains('<'));
     }

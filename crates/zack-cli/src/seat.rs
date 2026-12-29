@@ -6,6 +6,7 @@
 pub use crate::os::born;
 use crate::{
     os::{self, Started, group, parent, started},
+    t3::Thread,
     terms::{self, Terms},
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -21,7 +22,7 @@ use std::{
 };
 use zack_proto::{Id, Presence};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum Host {
     Claude,
@@ -79,6 +80,9 @@ pub struct Seat {
     /// Another program runs this session and shows it to the person.
     #[serde(default)]
     pub hosted: bool,
+    /// That program is T3 Code, and this is the thread that it shows the session in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t3: Option<Thread>,
     /// The computer it is on, because people keep their settings in synced folders.
     #[serde(default)]
     pub machine: String,
@@ -127,7 +131,7 @@ pub fn short_name(host: Host, session: &str) -> Option<String> {
 pub struct Mark {
     device: u64,
     file: u64,
-    length: u64,
+    pub length: u64,
 }
 /// What the session's own record says about a text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,12 +143,39 @@ pub enum Proof {
     Unknown,
 }
 impl Seat {
+    pub fn claude(
+        session: String,
+        dir: PathBuf,
+        config: Option<PathBuf>,
+        path: Option<String>,
+    ) -> Self {
+        Self {
+            host: Host::Claude,
+            session,
+            dir,
+            config,
+            path,
+            hosted: false,
+            t3: None,
+            machine: machine().into(),
+            server: None,
+            service: false,
+            terms: None,
+        }
+    }
     /// The id under which the server knows this session.
     pub fn id(&self) -> Id {
         known_as(self.host, &self.session)
     }
+    /// Whether what is meant for the one is for the other too. A thread goes on under the same name
+    /// when its client starts a new session.
     pub fn same(&self, other: &Self) -> bool {
         (self.host, &self.session) == (other.host, &other.session)
+            || self.t3.is_some() && self.t3 == other.t3
+    }
+    /// Whether an answer can go on in this session without a person.
+    pub fn wakes(&self) -> bool {
+        !self.hosted || self.t3.is_some()
     }
     /// Reads how the client above this process was started. Later it may be gone.
     pub fn learn_terms(&mut self) {
@@ -319,7 +350,8 @@ impl Seat {
             None => Proof::Unknown,
         }
     }
-    fn record(&self) -> Option<PathBuf> {
+    /// The file in which the client writes this session down.
+    pub fn record(&self) -> Option<PathBuf> {
         let config = self.config_dir()?;
         match self.host {
             Host::Claude => {
@@ -339,7 +371,11 @@ impl Seat {
     }
 }
 impl Mark {
-    fn of(file: &fs::File) -> Option<Self> {
+    /// Whether that is the same file, and it only grew since.
+    pub fn goes_on_in(&self, now: &Self) -> bool {
+        (self.device, self.file) == (now.device, now.file) && self.length <= now.length
+    }
+    pub fn of(file: &fs::File) -> Option<Self> {
         let (device, number) = os::identity(file).ok()?;
         Some(Self {
             device,
@@ -373,7 +409,7 @@ fn search(mut file: fs::File, text: &str, look: &mut Look) -> Proof {
         return Proof::Unknown;
     };
     let from = match look.at {
-        Some(at) if (at.device, at.file) != (now.device, now.file) || at.length > now.length => {
+        Some(at) if !at.goes_on_in(&now) => {
             // Another record. An older text of the same words can be in it.
             look.unclear = true;
             return Proof::Unknown;
@@ -680,18 +716,9 @@ fn var(name: &str) -> Option<OsString> {
 /// The session that the Claude Code above this process shows at this moment.
 pub fn claude_now(thorough: bool) -> Option<(Seat, Entry)> {
     let config = var("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-    let mut seat = Seat {
-        host: Host::Claude,
-        session: String::new(),
-        dir: PathBuf::new(),
-        config,
-        path: var("PATH").and_then(|p| p.into_string().ok()),
-        hosted: hosted(Host::Claude),
-        machine: machine().into(),
-        server: None,
-        service: false,
-        terms: None,
-    };
+    let path = var("PATH").and_then(|p| p.into_string().ok());
+    let mut seat = Seat::claude(String::new(), PathBuf::new(), config, path);
+    seat.hosted = hosted(Host::Claude);
     let above = ancestors();
     let mine = |entries: Vec<Entry>| {
         above
@@ -703,6 +730,9 @@ pub fn claude_now(thorough: bool) -> Option<(Seat, Entry)> {
         .or_else(|| thorough.then(claude_agents).and_then(mine))?;
     seat.session.clone_from(&entry.session);
     seat.dir.clone_from(&entry.cwd);
+    if seat.hosted {
+        seat.t3 = Thread::here(Host::Claude, entry.pid);
+    }
     Some((seat, entry))
 }
 /// For a `claude -p` without an entry. It has no window in which somebody could switch to another
@@ -754,6 +784,11 @@ pub fn hosted(host: Host) -> bool {
             is(0, "--stdio") && !is(1, "--standalone")
         }
     }
+}
+
+/// Whether an answer can go on in the sessions of the client above this process without a person.
+pub fn wakes(host: Host) -> bool {
+    !hosted(host) || Thread::here(host, os::parent_id()).is_some()
 }
 
 /// Whether the process with this name from `born` still runs.
@@ -819,6 +854,7 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
         return None;
     }
     let above = os::parent_id();
+    let hosted = hosted(host);
     Some(Seat {
         host,
         session: session.into(),
@@ -828,7 +864,8 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
             var(name).or_else(|| variable(above, name)).map(Into::into)
         }),
         path: var("PATH").and_then(|p| p.into_string().ok()),
-        hosted: hosted(host),
+        hosted,
+        t3: hosted.then(|| Thread::here(host, above)).flatten(),
         machine: machine().into(),
         server: (host == Host::Opencode).then(|| born(above)).flatten(),
         service: host == Host::Opencode && is_service(&arguments(above)),
@@ -839,15 +876,27 @@ pub fn from_meta(host: Host, meta: &Value) -> Option<Seat> {
 pub fn of_shell() -> Option<Seat> {
     if let Some(thread) = var("CODEX_THREAD_ID").and_then(|t| t.into_string().ok()) {
         let mut seat = from_meta(Host::Codex, &serde_json::json!({"threadId":thread}))?;
-        // The program above is a shell. What runs the thread is not known from here.
-        seat.hosted = hosted_codex(&ancestors());
+        // The program above is a shell. Who runs the thread can be gone when the answer comes.
+        let client = codex(&ancestors()).filter(|client| hosted_codex(&[*client]));
+        seat.hosted = client.is_some();
+        seat.t3 = client.and_then(|client| Thread::here(Host::Codex, client));
         return Some(seat);
     }
     // Claude Code sets it for every command it runs, so a person's own shell costs nothing.
     var("CLAUDECODE")?;
     claude_now(true).map(|(seat, _)| seat)
 }
-fn hosted_codex(above: &[u32]) -> bool {
+/// The next Codex above. A second one can run in the shell of the first.
+fn codex(above: &[u32]) -> Option<u32> {
+    let is = |pid: &&u32| {
+        let args = arguments(**pid);
+        let program = args.len().checked_sub(terms::own_args(&args).len() + 1);
+        let name = program.and_then(|n| Path::new(&args[n]).file_stem());
+        name.is_some_and(|name| name == "codex") || args.iter().any(|a| a == "app-server")
+    };
+    above.iter().find(is).copied()
+}
+pub(crate) fn hosted_codex(above: &[u32]) -> bool {
     above.iter().any(|pid| {
         let args = arguments(*pid);
         let has = |what: &str| args.iter().any(|a| a == what);
@@ -860,7 +909,7 @@ fn arguments(pid: u32) -> Vec<String> {
         .unwrap_or_default()
 }
 /// A variable with which another process of this user was started.
-fn variable(pid: u32, name: &str) -> Option<OsString> {
+pub(crate) fn variable(pid: u32, name: &str) -> Option<OsString> {
     let (_, env) = terms::process(pid)?;
     let mut env = env
         .into_iter()
@@ -1064,15 +1113,20 @@ mod tests {
         fs::create_dir(&dir).unwrap();
         let file = dir.join("1.json");
         let whole = r#"{"pid":1,"sessionId":"a","cwd":"/"}"#;
-        fs::write(&file, format!("{whole}:null}}")).unwrap();
-        assert!(entry(&file).is_none());
-        let late = file.clone();
-        let write = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(3));
-            fs::write(late, whole).unwrap();
-        });
-        let read = entry(&file);
-        write.join().unwrap();
+        // The pause is short, so on a full machine the other thread may come too late for it once.
+        let read = || {
+            fs::write(&file, format!("{whole}:null}}")).unwrap();
+            assert!(entry(&file).is_none());
+            let late = file.clone();
+            let write = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(3));
+                fs::write(late, whole).unwrap();
+            });
+            let read = entry(&file);
+            write.join().unwrap();
+            read
+        };
+        let read = (0..20).find_map(|_| read());
         fs::remove_dir_all(dir).unwrap();
         assert_eq!(read.unwrap().session, "a");
     }

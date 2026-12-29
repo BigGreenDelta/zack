@@ -1,18 +1,24 @@
 use super::{Error, Scrub, flat};
+use zack_i18n::t;
 use zack_proto::ErrorCode;
 
 pub(super) fn failure(error: Error) -> Error {
     let reason = match error {
-        Error::Api(ref api) if api.code == ErrorCode::Forbidden =>
-            "This connection needs private access and permission to write. Run zack connect --switch, sign in as the same person and allow access to private issues and pages.".into(),
-        Error::Api(ref api) if api.code == ErrorCode::NotFound =>
-            "Check that the server supports saved.add. If this chat was deleted, start a new conversation.".into(),
-        Error::Network(message) => format!("{} Retry the same save.", message.split(" The change may have been saved.").next().unwrap_or_default()),
+        Error::Api(ref api) if api.code == ErrorCode::Forbidden => t!("saved.forbidden").into(),
+        Error::Api(ref api) if api.code == ErrorCode::NotFound => t!("saved.missing").into(),
+        Error::Network(message) => format!(
+            "{} {}",
+            message
+                .split(" The change may have been saved.")
+                .next()
+                .unwrap_or_default(),
+            t!("saved.retry")
+        ),
         other => other.to_string(),
     };
     let reason: String = flat(&Scrub::new().clean(&reason))
         .chars()
         .take(400)
         .collect();
-    Error::invalid(format!("NOT SAVED: {reason}"))
+    Error::invalid(t!("saved.failure", why = reason))
 }

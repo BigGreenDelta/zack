@@ -135,16 +135,15 @@ pub async fn record(
     auth: AuthContext,
     input: FactRecordInput,
 ) -> Result<FactRecordOutput, ErrorCode> {
-    let mut output = record_for_log(tx, auth, input).await?;
-    saved::citations(tx, auth, std::slice::from_mut(&mut output)).await?;
-    Ok(output)
+    record_with_grant(tx, auth, input, false).await
 }
 
-/// The dispatcher adds any private citation after writing the event and receipt.
-pub async fn record_for_log(
+/// The grant comes from the owner's policy for the caller's connection.
+pub async fn record_with_grant(
     tx: &mut Tx<'_>,
     auth: AuthContext,
     input: FactRecordInput,
+    writes_pages: bool,
 ) -> Result<FactRecordOutput, ErrorCode> {
     nonblank(&input.text)?;
     let (from, until) = (micros(input.valid_from), input.valid_until.map(micros));
@@ -155,25 +154,29 @@ pub async fn record_for_log(
     let caller = scope::caller(tx, viewer).await?;
     let page = scope::resolve(tx, viewer, &object_ref("page", input.page)).await?;
     let private = scope::is_private(tx, viewer.workspace, &page).await?;
-    if private && !caller.may_change_private(viewer) {
+    if private
+        && caller.kind == ActorKind::Agent
+        && !(writes_pages && caller.owner == Some(viewer.reader))
+    {
         return Err(ErrorCode::Forbidden);
     }
-    if let Some(label) = &input.source {
-        nonblank(label)?;
-        if label.chars().count() > 400 {
+    let (reference, label, quote, citation) = if let Some(chat) = saved::id(&input.source_ref) {
+        // A saved title and passage are read privately from the live transcript.
+        if input.source.is_some() {
             return Err(ErrorCode::InvalidInput);
         }
-    }
-    let (reference, label, quote) = if let Some(chat) = saved::id(&input.source_ref) {
-        let verified = saved::verify(tx, viewer, chat, input.quote.as_deref()).await?;
-        if caller.kind == ActorKind::Agent {
-            crate::pages::direct(tx, viewer, &caller, input.page).await?;
-        }
-        verified
+        let (chat, location) = saved::verify(tx, viewer, chat, input.quote.as_deref()).await?;
+        (page.canonical(), None, None, Some((chat, location)))
     } else {
         let source = scope::resolve(tx, viewer, &input.source_ref).await?;
         if !private && scope::is_private(tx, viewer.workspace, &source).await? {
             return Err(ErrorCode::Forbidden);
+        }
+        if let Some(label) = &input.source {
+            nonblank(label)?;
+            if label.chars().count() > 400 {
+                return Err(ErrorCode::InvalidInput);
+            }
         }
         if let Some(quote) = &input.quote {
             nonblank(quote)?;
@@ -183,11 +186,10 @@ pub async fn record_for_log(
                 return Err(ErrorCode::InvalidInput);
             }
         }
-        (
-            source.canonical(),
-            input.source.unwrap_or(source.title),
-            input.quote,
-        )
+        let label = input
+            .source
+            .unwrap_or_else(|| source.title.chars().take(400).collect());
+        (source.canonical(), Some(label), input.quote, None)
     };
     let taken: Option<bool> = sqlx::query_scalar(&format!(
         "SELECT {}<2 FROM memory_facts f WHERE f.workspace_id=$1 AND f.id=$3",
@@ -229,12 +231,23 @@ pub async fn record_for_log(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    if let Some((chat, location)) = citation {
+        sqlx::query(
+            "INSERT INTO saved_citations(workspace_id,fact_id,chat_id,location)
+                     VALUES($1,$2,$3,$4)",
+        )
+        .bind(viewer.workspace)
+        .bind(id)
+        .bind(chat)
+        .bind(location)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    }
     for id in old.into_iter().chain([id]) {
         index::refresh(tx, viewer.workspace, EntityKind::Fact, id).await?;
     }
-    let mut output = fact(row)?;
-    saved::neutral(&mut output);
-    Ok(output)
+    fact(row)
 }
 
 /// Closes the predecessor at the successor's start. Its text never changes.

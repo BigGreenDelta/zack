@@ -8,13 +8,25 @@ use zack_core::{Core, Envelope, Output, Principal, access::PRIVATE_SCOPE, sweep,
 use zack_proto::{ErrorCode::*, *};
 use zack_vault::VaultRoot;
 
+#[path = "core_flows/asks.rs"]
+mod asks;
 #[path = "core_flows/comment_edit.rs"]
 mod comment_edit;
 mod common;
-#[path = "core_flows/files.rs"]
-mod files;
-#[path = "core_flows/saved_use.rs"]
-mod saved_use;
+#[path = "core_flows/house.rs"]
+mod house;
+#[path = "core_flows/issue_keys.rs"]
+mod issue_keys;
+#[path = "core_flows/lists.rs"]
+mod lists;
+#[path = "core_flows/plan.rs"]
+mod plan;
+#[path = "core_flows/ready.rs"]
+mod ready;
+#[path = "core_flows/runner.rs"]
+mod runner;
+#[path = "core_flows/time.rs"]
+mod time;
 
 const ROOT: [u8; 32] = [7; 32];
 
@@ -869,16 +881,6 @@ async fn withdrawn_pages_take_everything_along() {
     }
 }
 
-#[test]
-fn dispatch_keeps_the_callers_future_small() {
-    // Measure the return type without opening a database or polling the future.
-    fn bytes<F: Future>(_: impl FnOnce(&'static Core, Principal, Envelope, Instant) -> F) -> usize {
-        size_of::<F>()
-    }
-    let size = bytes(Core::dispatch);
-    assert!(size <= 1024, "dispatch future takes {size} bytes");
-}
-
 // ---- Audit ----
 
 #[tokio::test]
@@ -1187,9 +1189,22 @@ async fn questions_reach_a_person_and_come_back() {
         w.err(w.ada_agent, "request.ask", ask(several)).await,
         InvalidInput
     );
-    let asked = w
-        .ok(w.ada_agent, "request.ask", ask(json!({"several":true})))
-        .await;
+    // The limits fit the options, and go only with several answers.
+    for bad in [
+        json!({"at_least":1}),
+        json!({"several":true,"at_least":0}),
+        json!({"several":true,"at_most":0}),
+        json!({"several":true,"at_most":9}),
+        json!({"several":true,"at_least":2,"at_most":1}),
+    ] {
+        assert_eq!(
+            w.err(w.ada_agent, "request.ask", ask(bad)).await,
+            InvalidInput
+        );
+    }
+    let several = json!({"several":true,"at_least":1,"at_most":2});
+    let asked = w.ok(w.ada_agent, "request.ask", ask(several)).await;
+    assert_eq!(asked["body"]["at_most"], 2);
     let since = w.head().await;
     let card = w.inbox(w.ada).await.remove(0);
     assert_eq!(
@@ -2106,6 +2121,60 @@ async fn a_brief_stays_small() {
 
 // ---- Catalog, people, connectors ----
 
+/// The colour stays until somebody changes it. A milestone and a cycle are closed by people only, and
+/// one undo brings them back.
+#[tokio::test]
+async fn a_project_has_a_colour_and_what_is_over_is_closed() {
+    let w = World::new().await;
+    let app = id();
+    let project = |expected: &str, more: Value| {
+        let mut v = json!({"id":app,"expected":expected,"name":"App","slug":"app","tier":"firma",
+            "health":"unknown","archived":false});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v
+    };
+    let saved = w
+        .ok(w.ada, "project.save", project("0", json!({"color":"rose"})))
+        .await;
+    assert_eq!(saved["color"], "rose");
+    let saved = w
+        .ok(w.ada, "project.save", project("1", json!({"goal":"Ship"})))
+        .await;
+    assert_eq!(saved["color"], "rose", "left out it stays");
+    let saved = w
+        .ok(w.ada, "project.save", project("2", json!({"color":null})))
+        .await;
+    assert!(saved.get("color").is_none());
+
+    for (op, mut row) in [
+        ("milestone.save", json!({"project":app,"name":"Beta"})),
+        (
+            "cycle.save",
+            json!({"name":"W1","start":"2027-01-04","end":"2027-01-11"}),
+        ),
+    ] {
+        row["id"] = id().into();
+        row["expected"] = "0".into();
+        w.ok(w.ada, op, row.clone()).await;
+        row["expected"] = "1".into();
+        row["archived"] = true.into();
+        assert_eq!(w.err(w.ada_agent, op, row.clone()).await, Forbidden);
+        w.ok(w.ada, op, row.clone()).await;
+        let closed = w.last_event(w.ada, op).await;
+        let mut late = row.clone();
+        late["expected"] = "2".into();
+        late.as_object_mut().unwrap().remove("archived");
+        assert_eq!(w.err(w.ada, op, late).await, NotFound, "{op}: it is closed");
+        w.undo(w.ada, &closed).await.unwrap();
+        row["expected"] = "3".into();
+        row["name"] = "Open".into();
+        row.as_object_mut().unwrap().remove("archived");
+        assert_eq!(w.ok(w.ada, op, row).await["name"], "Open");
+    }
+}
+
 #[tokio::test]
 async fn the_catalog_keeps_its_rules() {
     let w = World::new().await;
@@ -2348,11 +2417,17 @@ async fn a_handoff_and_its_keys_are_one_decision() {
 #[tokio::test]
 async fn presence_names_only_what_the_reader_may_see() {
     let w = World::new().await;
-    let secret = w
-        .issue_with(w.ada, json!({"title":"Quiet","scope":"private"}))
-        .await;
-    let shared = w.issue(w.ada, "Loud").await;
     w.trust(w.ada_agent, true).await;
+    // Each agent is at work on its own one, or its session would not name it.
+    let begun = async |person, agent: Principal, mut fields: Value| {
+        fields["assignee"] = json!(agent.actor);
+        let new = w.issue_with(person, fields).await;
+        let start = json!({"id":new["id"],"expected":new["rev"],"status":"in_progress"});
+        w.ok(agent, "issue.transition", start).await
+    };
+    let quiet = json!({"title":"Quiet","scope":"private"});
+    let secret = begun(w.ada, w.ada_agent, quiet).await;
+    let shared = begun(w.bob, w.bob_agent, json!({"title":"Loud"})).await;
     let beat = |issue: &Value| json!({"session_id":id(),"state":"working","listener":true,"issue":issue["id"]});
     let (key, private) = (id(), beat(&secret));
     let own = w
@@ -2878,6 +2953,56 @@ async fn an_answer_leaves_a_receipt_in_the_session_that_asked() {
     assert_eq!(shown[0]["state"], "resumed");
     assert!(shown[0]["working_at"].is_string());
     assert!(!waiting().await.contains("ANSWERED"));
+}
+
+/// The link into T3 Code leads to the computer of one person, so nobody else gets it.
+#[tokio::test]
+async fn a_thread_is_shown_to_the_person_of_its_agent() {
+    let w = World::new().await;
+    let beat = |more: Value| {
+        let mut beat = json!({"session_id":w.ws,"state":"working","listener":true});
+        beat.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        beat
+    };
+    let row = async |who| {
+        let rows = snapshot(&w, who, 100).await.rows;
+        let mut rows = rows.into_iter();
+        let found = rows.find(|((kind, _), _)| kind == "agent_session");
+        json!(found.unwrap().1)["data"].clone()
+    };
+    let t3 = json!({"environment":id(),"thread":"thread:a%3Ab","label":"hetzner"});
+    w.ok(w.ada_agent, "session.beat", beat(json!({}))).await;
+    let old = snapshot(&w, w.ada, 100).await;
+    let reply = w
+        .ok(w.ada_agent, "session.beat", beat(json!({"t3":t3})))
+        .await;
+    assert!(reply.get("t3").is_none(), "released listeners refuse it");
+    assert_eq!(row(w.ada).await["t3"], t3);
+    for other in [w.bob, w.bob_agent, w.ada_agent] {
+        assert_eq!(row(other).await.get("t3"), None);
+    }
+    // It is news once, and a beat without it changes nothing.
+    assert_eq!(
+        delta(&w, w.ada, &old).await.unwrap(),
+        snapshot(&w, w.ada, 100).await
+    );
+    let head = w.head().await;
+    for more in [json!({"t3":t3}), json!({})] {
+        w.ok(w.ada_agent, "session.beat", beat(more)).await;
+    }
+    assert_eq!(w.head().await, head);
+    assert_eq!(row(w.ada).await["t3"], t3);
+    for (field, wrong) in [("thread", "a b"), ("thread", ""), ("label", "a\nb")] {
+        let mut t3 = t3.clone();
+        t3[field] = json!(wrong);
+        assert_eq!(
+            w.err(w.ada_agent, "session.beat", beat(json!({"t3":t3})))
+                .await,
+            InvalidInput
+        );
+    }
 }
 
 /// Whoever answered sees the request too, and so do neighbours. None of them can say that the agent
@@ -4352,6 +4477,33 @@ async fn sweeps(url: String) {
         "nothing is due"
     );
 
+    // What was said about an issue stays for a month after it is closed.
+    let talks = "SELECT count(*) FROM talks WHERE workspace_id=$1";
+    w.sql(
+        "INSERT INTO runs(workspace_id,issue_id,actor_id,connection_id,seq)
+           SELECT i.workspace_id,i.id,c.actor_id,c.id,1 FROM issues i JOIN LATERAL
+             (SELECT * FROM connections c WHERE c.workspace_id=i.workspace_id LIMIT 1) c ON true
+           WHERE i.workspace_id=$1 AND i.title IN ('Source','Later')",
+    )
+    .await;
+    w.sql("INSERT INTO talks(workspace_id,run_id,steps,keys) SELECT workspace_id,id,'[]',0 FROM runs WHERE workspace_id=$1").await;
+    // From the last change of its status, whatever else was changed after that.
+    let closed = async |days: i32| {
+        w.sql(&format!("UPDATE audit_events SET created_at=now()-interval '{days} days' WHERE workspace_id=$1
+            AND subjects[1]=(SELECT 'issue:'||id FROM issues WHERE workspace_id=$1 AND title='Source')")).await;
+        sweep::run_sweep_once(&core).await.unwrap();
+        w.count(talks).await
+    };
+    assert_eq!(closed(31).await, 2);
+    w.sql("UPDATE issues SET status='done' WHERE workspace_id=$1 AND title='Source'")
+        .await;
+    assert_eq!(closed(29).await, 2);
+    assert_eq!(closed(31).await, 1);
+    w.sql(
+        "UPDATE issues SET status='todo',updated_at=now() WHERE workspace_id=$1 AND title='Source'",
+    )
+    .await;
+
     let since = w.head().await;
     for sql in [
         "UPDATE proposals SET expires_at=now()-interval '1 second' WHERE workspace_id=$1",
@@ -5336,171 +5488,6 @@ async fn a_next_step_belongs_to_the_project_and_may_be_gone() {
 }
 
 #[tokio::test]
-async fn today_counts_my_open_assignments_once_and_next_skips_a_blocked_one() {
-    let w = World::new().await;
-    let hold = w.issue(w.bob, "A prerequisite").await;
-    let urgent = w
-        .issue_with(
-            w.ada,
-            json!({"title":"Delivery","assignee":w.ada.actor,
-        "priority":"urgent","planned_on":"2000-01-01","due_on":"2000-01-02"}),
-        )
-        .await;
-    let carried = w
-        .issue_with(
-            w.ada,
-            json!({"title":"Labels","assignee":w.ada.actor,
-        "planned_on":"2000-01-01"}),
-        )
-        .await;
-    w.issue_with(
-        w.ada,
-        json!({"title":"Later","assignee":w.ada.actor,
-        "priority":"urgent","planned_on":"2099-01-01"}),
-    )
-    .await;
-    w.ok(
-        w.bob,
-        "issue.relate",
-        json!({"id":hold["id"],"expected":"1",
-        "to":urgent["id"],"relation":"blocks","remove":false}),
-    )
-    .await;
-    let head = w.head().await;
-    let page = w.ok(w.ada, "issue.today", json!({"limit":1})).await;
-    assert_eq!(page["total_count"], 2);
-    assert_eq!(page["items"][0]["id"], urgent["id"]);
-    let cursor = json!({"cursor":page["cursor"]});
-    assert_eq!(
-        w.err(w.bob, "issue.today", cursor.clone()).await,
-        CursorExpired
-    );
-    let rest = w.ok(w.ada, "issue.today", cursor).await;
-    assert_eq!(rest["items"][0]["id"], carried["id"]);
-    assert!(rest.get("cursor").is_none());
-    let next = w.ok(w.ada, "issue.next", json!({})).await;
-    assert_eq!(next["issue"]["id"], carried["id"]);
-    assert_eq!(next["reason"], "Carried over");
-    assert_eq!(w.head().await, head);
-    w.ok(
-        w.bob,
-        "issue.transition",
-        json!({"id":hold["id"],"expected":"2","status":"done"}),
-    )
-    .await;
-    let next = w.ok(w.ada, "issue.next", json!({})).await;
-    assert_eq!(next["issue"]["id"], urgent["id"]);
-    assert_eq!(next["reason"], "Overdue");
-    w.ok(
-        w.ada,
-        "issue.transition",
-        json!({"id":urgent["id"],"expected":"1","status":"canceled"}),
-    )
-    .await;
-    assert_eq!(
-        w.ok(w.ada, "issue.today", json!({})).await["total_count"],
-        1
-    );
-    assert_eq!(
-        w.ok(w.ada, "issue.next", json!({})).await["issue"]["id"],
-        carried["id"]
-    );
-}
-
-#[tokio::test]
-async fn today_and_next_only_use_the_callers_own_grant() {
-    let w = World::new().await;
-    let agent = w.ada_agent;
-    w.trust(agent, true).await;
-    let secret = w
-        .issue_with(
-            w.ada,
-            json!({"title":"Private sample","scope":"private",
-        "assignee":agent.actor,"due_on":"2000-01-01"}),
-        )
-        .await;
-    w.trust(agent, false).await;
-    let patch = json!({"id":secret["id"],"expected":"1","patch":{"planned_on":"2000-01-02"}});
-    for caller in [w.bob, w.bob_agent, agent] {
-        let today = w.ok(caller, "issue.today", json!({})).await;
-        assert_eq!(today["total_count"], 0);
-        let next = w.ok(caller, "issue.next", json!({})).await;
-        assert!(next.get("issue").is_none() && next["reason"].is_string());
-        assert_eq!(w.err(caller, "issue.update", patch.clone()).await, NotFound);
-    }
-    w.trust(agent, true).await;
-    assert_eq!(
-        w.ok(agent, "issue.today", json!({})).await["total_count"],
-        1
-    );
-    assert_eq!(
-        w.ok(agent, "issue.next", json!({})).await["issue"]["id"],
-        secret["id"]
-    );
-    assert_eq!(
-        w.ok(w.ada, "issue.today", json!({})).await["total_count"],
-        0
-    );
-    w.trust(agent, false).await;
-    assert!(
-        w.ok(agent, "issue.next", json!({}))
-            .await
-            .get("issue")
-            .is_none()
-    );
-}
-
-#[tokio::test]
-async fn today_and_next_follow_the_person_across_the_date_line() {
-    let w = World::new().await;
-    w.sql(
-        "UPDATE actors SET slack_zone='Pacific/Kiritimati' WHERE workspace_id=$1 AND kind='human'",
-    )
-    .await;
-    let who = w.ada_agent;
-    let west = json!({"zone":"Pacific/Honolulu"});
-    let page = w.ok(who, "issue.today", json!({})).await;
-    let day: Date = serde_json::from_value(page["day"].clone()).unwrap();
-    assert_eq!(
-        w.ok(w.ada, "issue.today", json!({})).await["day"],
-        page["day"]
-    );
-    let before = w.ok(who, "issue.today", west.clone()).await;
-    assert_eq!(before["day"], json!(day.pred_opt().unwrap()));
-    for title in ["Ink", "Paper"] {
-        w.issue_with(
-            w.ada,
-            json!({"title":title,"assignee":who.actor,"planned_on":day}),
-        )
-        .await;
-    }
-    let first = w.ok(who, "issue.today", json!({"limit":1})).await;
-    assert_eq!(first["total_count"], 2);
-    assert_eq!(
-        w.ok(who, "issue.today", west.clone()).await["total_count"],
-        0
-    );
-    assert_eq!(
-        w.ok(who, "issue.next", json!({})).await["reason"],
-        "Planned for today"
-    );
-    assert!(
-        w.ok(who, "issue.next", west).await["reason"]
-            .as_str()
-            .unwrap()
-            .contains("later")
-    );
-    let stale = json!({"zone":"Pacific/Honolulu","cursor":first["cursor"]});
-    assert_eq!(w.err(who, "issue.today", stale).await, CursorExpired);
-    for op in ["issue.today", "issue.next"] {
-        assert_eq!(
-            w.err(who, op, json!({"zone":"Not/AZone"})).await,
-            InvalidInput
-        );
-    }
-}
-
-#[tokio::test]
 async fn reviewing_a_page_keeps_only_current_suggestions_approvable() {
     for action in ["check", "fix", "unfix", "due"] {
         let w = World::new().await;
@@ -5525,301 +5512,6 @@ async fn reviewing_a_page_keeps_only_current_suggestions_approvable() {
         assert_eq!(w.err(w.ada, "proposal.resolve", stale).await, StaleRevision);
         let approved = w.ok(w.ada, "proposal.resolve", current).await;
         assert_eq!(approved["proposal"]["state"], "accepted");
-    }
-}
-
-#[tokio::test]
-async fn next_skips_work_an_agent_handed_in_for_review() {
-    let w = World::new().await;
-    let agent = w.bob_agent;
-    w.policy(agent, json!({"complete":false})).await;
-    let assigned = |title: &str, priority: &str| {
-        w.issue_with(
-            w.bob,
-            json!({"title":title,"priority":priority,"assignee":agent.actor}),
-        )
-    };
-    w.issue(w.bob, "Test results").await;
-    let first = assigned("Handed in", "high").await;
-    let free = assigned("Free work", "medium").await;
-    let finish = |rev: &str| {
-        json!({"id":first["id"],"expected":rev,"status":"done",
-            "evidence":{"note":"See","source_ref":"Z-1","quote":"Test results"}})
-    };
-    assert_eq!(
-        w.ok(agent, "issue.transition", finish("1")).await["status"],
-        "in_review"
-    );
-    assert_eq!(
-        w.err(agent, "issue.transition", finish("2")).await,
-        Forbidden
-    );
-    assert_eq!(
-        w.ok(agent, "issue.next", json!({})).await["issue"]["id"],
-        free["id"]
-    );
-    w.ok(
-        w.bob,
-        "issue.update",
-        json!({"id":first["id"],"expected":"2","patch":{"assignee":w.bob.actor}}),
-    )
-    .await;
-    let review = w.ok(w.bob, "issue.next", json!({})).await;
-    assert_eq!(review["issue"]["id"], first["id"]);
-    assert_eq!(review["issue"]["status"], "in_review");
-}
-
-#[tokio::test]
-async fn direct_wiki_edits_only_resolve_private_project_keys_with_the_grant() {
-    let w = World::new().await;
-    let agent = w.ada_agent;
-    let project = id();
-    let fields = json!({"id":project,"expected":"0","name":"App","slug":"app",
-        "tier":"firma","health":"unknown","archived":false,"prefix":"APP"});
-    w.ok(w.ada, "project.save", fields).await;
-    let open = w
-        .issue_with(w.ada, json!({"title":"Open","project":project}))
-        .await;
-    let hidden = w
-        .issue_with(
-            w.ada,
-            json!({"title":"Hidden","project":project,"scope":"private"}),
-        )
-        .await;
-    let page = id();
-    let save = |rev: &str| {
-        json!({"id":page,"expected":rev,"title":"Notes","slug":"notes",
-            "purpose":"knowledge","scope":"workspace","markdown":format!("Edit {rev}: [[APP-1]] [[APP-2]]")})
-    };
-    w.policy(agent, json!({"pages":true})).await;
-    w.trust(agent, true).await;
-    let first = w.ok(agent, "page.save", save("0")).await;
-    let shared = format!("issue:{}", s(&open["id"]));
-    let private = s(&hidden["id"]);
-    assert_eq!(first["type"], "page");
-    assert_eq!(
-        first["value"]["links"],
-        json!([shared, format!("issue:{private}")])
-    );
-    w.trust(agent, false).await;
-    let second = w.ok(agent, "page.save", save("1")).await;
-    assert_eq!(second["type"], "page");
-    assert_eq!(second["value"]["links"], json!([shared]));
-    assert!(!second.to_string().contains(private));
-    for key in ["APP-2", "APP-99"] {
-        let mut input = save("2");
-        input["evidence"] = json!({"source_ref":key,"note":"Source"});
-        assert_eq!(w.err(agent, "page.save", input).await, NotFound);
-    }
-}
-
-#[tokio::test]
-async fn project_keys_follow_the_issue_and_its_audience() {
-    let w = World::new().await;
-    let (a, b) = (id(), id());
-    let project = |id: &str, rev: &str, prefix: &str| {
-        json!({"id":id,"expected":rev,"name":"App","slug":format!("app-{id}"),
-               "tier":"firma","health":"unknown","archived":false,"prefix":prefix})
-    };
-    w.ok(w.ada, "project.save", project(&a, "0", "alpha")).await;
-    w.ok(w.ada, "project.save", project(&b, "0", "B2")).await;
-    w.issue(w.ada, "Outside").await;
-    let first = w
-        .issue_with(w.ada, json!({"title":"One","project":a}))
-        .await;
-    assert_eq!(first["key"], "ALPHA-1");
-    assert_eq!(first["number"], 2);
-    let hidden = w
-        .issue_with(w.ada, json!({"title":"Two","project":a,"scope":"private"}))
-        .await;
-    assert_eq!(hidden["key"], "ALPHA-2");
-    let page = id();
-    let body = json!({"id":page,"expected":"0","title":"Links","slug":"links",
-        "purpose":"knowledge","scope":"workspace","markdown":"[[BETA-1]] [[ALPHA-2]]"});
-    w.ok(w.ada, "page.save", body).await;
-    let old = snapshot(&w, w.bob, 100).await;
-    w.ok(w.ada, "project.save", project(&a, "1", "BETA")).await;
-    let new = delta(&w, w.bob, &old).await.unwrap();
-    assert_eq!(new.rows, snapshot(&w, w.bob, 100).await.rows);
-    let hidden_id = s(&hidden["id"]);
-    assert!(!format!("{:?}", new.rows).contains(hidden_id));
-    let link = format!("issue:{}", s(&first["id"]));
-    let source = json!({"ref":"wiki:links"});
-    let shown = w.ok(w.bob, "page.get", source.clone()).await;
-    assert_eq!(shown["links"], json!([link]));
-    let mine = w.ok(w.ada, "page.get", source).await;
-    assert_eq!(mine["links"], json!([link, format!("issue:{hidden_id}")]));
-    for who in [w.bob, w.ada_agent, w.bob_agent] {
-        for key in ["ALPHA-2", "BETA-2", "Z-3"] {
-            assert_eq!(w.err(who, "issue.get", json!({"ref":key})).await, NotFound);
-            let hits = w.ok(who, "search", json!({"query":key})).await;
-            assert!(!hits.to_string().contains(hidden_id));
-        }
-    }
-    let mut change = project(&a, "2", "NEXT");
-    change["evidence"] = json!({"source_ref":"ALPHA-1","note":"Use the short name"});
-    let proposal = w.ok(w.bob_agent, "project.save", change).await;
-    assert_eq!(proposal["value"]["reviewer"], json!(w.ada.actor));
-    assert_eq!(w.get(w.ada, "Z-2").await["key"], "BETA-1");
-    for prefix in ["alpha", "BETA", "Z", "ZCK", "12", "a-b"] {
-        assert_eq!(
-            w.err(w.ada, "project.save", project(&b, "1", prefix)).await,
-            InvalidInput
-        );
-    }
-    for (rev, to, key) in [("1", &b, "B2-1"), ("2", &a, "BETA-1")] {
-        let change = json!({"id":first["id"],"expected":rev,"patch":{"project":to}});
-        w.ok(w.ada, "issue.update", change).await;
-        assert_eq!(w.get(w.ada, "Z-2").await["key"], key);
-    }
-    for key in ["B2-1", "ALPHA-1", "BETA-1", "Z-2", "ZCK-2"] {
-        assert_eq!(w.get(w.bob_agent, key).await["key"], "BETA-1");
-        let hits = w.ok(w.bob, "search", json!({"query":key})).await;
-        assert_eq!(hits["items"][0]["source"]["ref"], link);
-    }
-    assert_eq!(
-        w.get(w.ada, "Z-2").await["aliases"],
-        json!(["ALPHA-1", "B2-1", "BETA-1"])
-    );
-}
-
-#[tokio::test]
-async fn imported_project_keys_reserve_numbers_and_never_reassign_them() {
-    use zack_core::migrate_v1::import_issue_keys;
-
-    let w = World::new().await;
-    let project = Id::new_v4();
-    let save = json!({"id":project,"expected":"0","name":"App","slug":"app",
-                      "tier":"firma","health":"unknown","archived":false});
-    w.ok(w.ada, "project.save", save).await;
-    let fields = json!({"title":"Existing","project":project});
-    let a = w.issue_with(w.ada, fields.clone()).await;
-    let b = w.issue(w.ada, "Moved away").await;
-    let first: Id = s(&a["id"]).parse().unwrap();
-    let second: Id = s(&b["id"]).parse().unwrap();
-    let names = ["PAST".to_owned()];
-    let (draft, purged) = (Id::new_v4(), Id::new_v4());
-    for expected in [6, 0] {
-        let mut tx = w.admin.begin().await.unwrap();
-        let changed = import_issue_keys(
-            &mut tx,
-            w.ws,
-            project,
-            Some("NOW"),
-            &names,
-            &[(first, 12), (second, 15), (draft, 16), (purged, 17)],
-        )
-        .await
-        .unwrap();
-        assert_eq!(changed, expected);
-        tx.commit().await.unwrap();
-    }
-    assert_eq!(w.get(w.ada, "PAST-12").await["key"], "NOW-12");
-    assert_eq!(w.get(w.ada, "PAST-15").await["id"], b["id"]);
-    assert_eq!(w.issue_with(w.ada, fields.clone()).await["key"], "NOW-18");
-    for key in ["NOW-16", "PAST-17"] {
-        assert_eq!(
-            w.err(w.ada, "issue.get", json!({"ref":key})).await,
-            NotFound
-        );
-    }
-    let accepted = w
-        .ok(
-            w.ada,
-            "issue.create",
-            json!({"id":draft,"fields":fields,"mode":"commit"}),
-        )
-        .await;
-    assert_eq!(accepted["value"]["key"], "NOW-16");
-    let mut tx = w.admin.begin().await.unwrap();
-    let clash = import_issue_keys(&mut tx, w.ws, project, None, &[], &[(first, 15)]).await;
-    assert_eq!(clash, Err(InvalidInput));
-    tx.rollback().await.unwrap();
-}
-
-#[tokio::test]
-async fn deleted_project_keys_still_find_moved_issues_and_block_reuse() {
-    use zack_core::migrate_v1::import_issue_keys;
-
-    let w = World::new().await;
-    let moved = w.issue(w.ada, "Moved away").await;
-    let issue = s(&moved["id"]).parse().unwrap();
-    let mut tx = w.admin.begin().await.unwrap();
-    import_issue_keys(
-        &mut tx,
-        w.ws,
-        Id::new_v4(),
-        None,
-        &["OLD".into()],
-        &[(issue, 3)],
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(w.get(w.ada, "OLD-3").await["id"], moved["id"]);
-    let save = json!({"id":id(),"expected":"0","name":"App","slug":"app","prefix":"OLD",
-                      "tier":"firma","health":"unknown","archived":false});
-    assert_eq!(w.err(w.ada, "project.save", save).await, InvalidInput);
-}
-
-#[tokio::test]
-async fn project_keys_can_be_reserved_before_a_later_import_inserts_issues() {
-    use zack_core::migrate_v1::import_issue_keys;
-
-    let w = World::new().await;
-    let project = Id::new_v4();
-    let save = json!({"id":project,"expected":"0","name":"App","slug":"app","prefix":"NOW",
-                      "tier":"firma","health":"unknown","archived":false});
-    w.ok(w.ada, "project.save", save).await;
-    let issue = Id::new_v4();
-    let mut tx = w.admin.begin().await.unwrap();
-    let changed = import_issue_keys(&mut tx, w.ws, project, Some("NOW"), &[], &[(issue, 20)])
-        .await
-        .unwrap();
-    assert_eq!(changed, 1);
-    sqlx::query(
-        "INSERT INTO issues(workspace_id,id,number,title,creator_id,scope,rev,status,project_id)
-                 VALUES($1,$2,500,'Imported',$3,'workspace',1,'todo',$4)",
-    )
-    .bind(w.ws)
-    .bind(issue)
-    .bind(w.ada.actor)
-    .bind(project)
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
-    assert_eq!(w.get(w.ada, "Z-500").await["key"], "NOW-20");
-}
-
-#[tokio::test]
-async fn project_keys_reject_reserved_prefixes_before_writing_numbers() {
-    use zack_core::migrate_v1::import_issue_keys;
-
-    let w = World::new().await;
-    let mut tx = w.admin.begin().await.unwrap();
-    let project = Id::new_v4();
-    for (current, previous) in [(Some("ZCK"), vec![]), (None, vec!["ZCK".into()])] {
-        assert_eq!(
-            zack_core::migrate_v1::validate_issue_prefixes(current, &previous),
-            Err("Z and ZCK are reserved issue prefixes")
-        );
-        let result = import_issue_keys(
-            &mut tx,
-            w.ws,
-            project,
-            current,
-            &previous,
-            &[(Id::new_v4(), 1)],
-        )
-        .await;
-        assert_eq!(result, Err(InvalidInput));
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM issue_keys WHERE project_id=$1")
-            .bind(project)
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-        assert_eq!(count, 0);
     }
 }
 

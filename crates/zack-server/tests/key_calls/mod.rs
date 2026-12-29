@@ -10,26 +10,30 @@ use tokio_rustls::{
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     },
 };
-use zack_server::calls::Outside;
+use zack_server::outside::Outside;
 
 const KEY: &str = "sk_live/CANARY+9948271";
 const HOST: &str = "api.pay.test";
 
 /// A certificate authority that lives as long as one test.
-struct Pki {
-    root: Vec<u8>,
+pub(super) struct Pki {
+    pub root: Vec<u8>,
     leaf: Vec<u8>,
     key: Vec<u8>,
 }
 impl Pki {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("zack-pki-{}", Id::new_v4().simple()));
         std::fs::create_dir(&dir).unwrap();
         let config = format!(
             "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=Zack test\n\
              [ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n\
              [leaf]\nbasicConstraints=critical,CA:FALSE\n\
-             subjectAltName=DNS:{HOST},DNS:other.test,DNS:inside.test,DNS:mixed.test\n"
+             subjectAltName=DNS:{HOST},DNS:other.test,DNS:inside.test,DNS:mixed.test,\
+             DNS:mcp.railway.com,DNS:backboard.railway.com,DNS:mcp.context7.com,\
+             DNS:oauth2.googleapis.com,DNS:gmailmcp.googleapis.com,\
+             DNS:www.googleapis.com,DNS:drive.google.com,DNS:docs.google.com,\
+             DNS:drive.usercontent.google.com,DNS:doc-1.googleusercontent.com\n"
         );
         std::fs::write(dir.join("c.cnf"), config).unwrap();
         let openssl = |args: &str| {
@@ -52,6 +56,21 @@ impl Pki {
         };
         std::fs::remove_dir_all(&dir).unwrap();
         pki
+    }
+    pub fn acceptor(&self) -> TlsAcceptor {
+        // Deprecated for its missing post-quantum key exchange, which a test does without.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(&self.leaf).unwrap()],
+                PrivateKeyDer::from_pem_slice(&self.key).unwrap(),
+            )
+            .unwrap();
+        TlsAcceptor::from(Arc::new(config))
     }
 }
 
@@ -76,19 +95,7 @@ struct Service {
 }
 impl Service {
     async fn start(pki: &Pki) -> Self {
-        // Deprecated for its missing post-quantum key exchange, which a test does without.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from_pem_slice(&pki.leaf).unwrap()],
-                PrivateKeyDer::from_pem_slice(&pki.key).unwrap(),
-            )
-            .unwrap();
-        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let acceptor = pki.acceptor();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let service = Self {
             at: listener.local_addr().unwrap(),
@@ -202,6 +209,7 @@ async fn serve(
                 .await?;
             return tls.flush().await;
         }
+        "/long" => whole("200 OK", "", &"LONG_BODY ".repeat(2000)),
         "/huge" => whole("200 OK", "", &"x".repeat(1024 * 1024 + 1)),
         "/silent" => {
             go.notified().await;
@@ -483,7 +491,7 @@ async fn the_agent_uses_a_key_it_never_gets() {
     assert!(shop.service.seen().is_empty());
 
     let (batch, page) = shop.release(false).await;
-    let says = "It may call api.pay.test. It never sees this key.";
+    let says = "Codex can call api.pay.test without seeing the key.";
     assert_eq!(batch["says"], json!([says]));
     assert!(page.contains(says), "{page}");
     assert!(!page.contains("receives"));
@@ -582,8 +590,8 @@ async fn a_shown_key_is_announced_as_such() {
     let shop = Shop::new("bearer").await;
     let (batch, page) = shop.release(true).await;
     assert_eq!(batch["show"], true);
-    assert!(page.contains("It receives this value."), "{page}");
-    assert!(!page.contains("never sees"), "{page}");
+    assert!(page.contains("Codex receives the key."), "{page}");
+    assert!(!page.contains("without seeing"), "{page}");
     let redeem = json!({ "refs": [shop.key], "leases": [shop.lease().await["id"]] });
     let value = shop
         .agent
@@ -1049,8 +1057,8 @@ async fn each_key_on_a_card_says_one_thing() {
     ];
     let (batch, page) = shop.release_all(&refs, false).await;
     let (gets, calls) = (
-        "It receives this value.",
-        "It may call api.pay.test. It never sees this key.",
+        "Codex receives the key.",
+        "Codex can call api.pay.test without seeing the key.",
     );
     assert_eq!(batch["says"], json!([gets, calls]));
     for (collection, says) in [("ops", gets), ("pay", calls)] {
@@ -1153,10 +1161,32 @@ async fn a_call_works_over_mcp() {
     assert!(!failed, "{value}");
     assert_eq!(value["data"]["body_base64"], "//4A");
 
+    // What is too long to be sent at once waits, and goes when somebody takes the key back.
+    let long =
+        json!({ "op": "key.call", "input": get("/long"), "idempotency_key": "mcp-call-00000004" });
+    let (kept, failed) = shop.tool("/mcp", "zack_write", long).await;
+    assert!(!failed, "{kept}");
+    let uri = json!({ "uri": kept["file"].as_str().expect("a kept answer") });
+    let read = async || {
+        let read = shop
+            .agent
+            .rpc(&shop.lab, "/mcp", "resources/read", uri.clone());
+        read.await.to_string().contains("LONG_BODY")
+    };
+    assert!(read().await);
+
     // One value of any size does not fit an agent.
     let input = get("/huge");
     let large = json!({ "op": "key.call", "input": input, "idempotency_key": "mcp-call-00000003" });
     let (value, failed) = shop.tool("/mcp", "zack_write", large).await;
     assert!(failed, "{value}");
     assert!(value.to_string().contains("too large"), "{value}");
+
+    let lease = shop.lease().await;
+    let end = json!({ "id": lease["id"], "expected": lease["rev"] });
+    shop.app
+        .op(&shop.lab, "key.revoke", end, "takes-the-key-back-1")
+        .await
+        .is(200);
+    assert!(!read().await, "the answer is still read");
 }

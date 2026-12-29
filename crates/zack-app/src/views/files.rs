@@ -1,324 +1,230 @@
-//! Only a local file id can ask for a preview. Keep normal text fields unchanged
-//! until they contain a file, and keep the source editable in that case too.
+//! Pictures and files of the open issue: small in the panel and in a comment, one of them large.
+use super::inspector::section;
+use super::overlays::layer;
 use super::widgets::*;
 use crate::icons;
-use crate::state::{State, ToastAct};
-use rune::{El, FileDialogOptions, TextStyle, Tx, col, el, row, text_input};
-use rune_markdown::{Event, Options, Parser, Tag};
-use std::ops::Range;
-use zack_proto::Id;
+use crate::state::files::{Do, Item, in_text, on_disk, pasted, size};
+use crate::state::{Act, State};
+use rune::{El, SurfaceFit, col, el, row};
 
-struct Link {
-    id: Id,
-    range: Range<usize>,
-    label: String,
-    width: Option<u16>,
-}
+const SMALL: f32 = 96.0;
+const HIGH: f32 = 72.0;
 
-fn links(text: &str) -> impl Iterator<Item = Link> + '_ {
-    Parser::new_ext(text, Options::empty())
-        .into_offset_iter()
-        .filter_map(move |(event, range)| {
-            let (url, title) = match event {
-                Event::Start(
-                    Tag::Image {
-                        dest_url, title, ..
-                    }
-                    | Tag::Link {
-                        dest_url, title, ..
-                    },
-                ) => (dest_url, title),
-                _ => return None,
-            };
-            let raw = url.strip_prefix("/api/v1/files/")?;
-            let id = Id::parse_str(raw).ok()?;
-            if raw != id.to_string() {
-                return None;
-            }
-            let width = title
-                .strip_prefix('=')
-                .filter(|n| (2..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|n| n.parse().ok())
-                .filter(|n| *n > 0);
-            let label = text[range.clone()]
-                .trim_start_matches('!')
-                .strip_prefix('[')?
-                .split_once("](")?
-                .0
-                .trim();
-            let label = if label.is_empty() { "Picture" } else { label }.to_owned();
-            Some(Link {
-                id,
-                range,
-                label,
-                width,
-            })
-        })
-}
-
-pub(super) fn plain(s: &State, text: &str, style: TextStyle, place: &str) -> Option<El> {
-    body(s, text, place, |t| {
-        para(t, style, s.t.ink).wrap_anywhere().selectable(true)
+/// Takes files that are dropped on it. `comment`: they go with the comment being written.
+pub fn takes(e: El, comment: bool) -> El {
+    e.on_drop_files(move |s: &mut State, files, tx| {
+        s.run(Act::Files(Do::Add(on_disk(files), comment)), tx);
     })
+    .on_drop_hover(|s: &mut State, over, _| s.files.over = over)
+}
+/// A paste of a picture or of files. False leaves the text to the field.
+pub fn paste(s: &mut State, c: &rune::ClipboardContent, tx: &mut rune::Tx, comment: bool) -> bool {
+    let new = pasted(c);
+    let some = !new.is_empty();
+    if some {
+        s.run(Act::Files(Do::Add(new, comment)), tx);
+    }
+    some
 }
 
-pub(super) fn body(s: &State, text: &str, place: &str, draw: impl Fn(&str) -> El) -> Option<El> {
-    if !text.contains("/api/v1/files/") {
-        return None;
-    }
-    let words = |t: &str| draw(t.trim_matches('\n'));
-    let mut out = col().gap(8.0).min_w(0.0);
-    let mut start = 0;
-    for link in links(text) {
-        if link.range.start < start {
-            continue;
-        }
-        let before = &text[start..link.range.start];
-        if !before.trim().is_empty() {
-            out = out.child(words(before));
-        }
-        start = link.range.end;
-        let id = link.id;
-        let key = format!("file-{place}-{id}-{start}");
-        let gone = key.clone();
-        out = out.child(
-            col()
-                .key(key.clone())
-                .on_visible(move |s: &mut State, on, tx| {
-                    // Keep the measured height until unmount. Expanding a placeholder
-                    // can itself move half of the picture below the viewport.
-                    if on {
-                        s.files.visible(&key, id, true);
-                    }
-                    tx.live_only();
-                })
-                .on_unmount(move |s: &mut State, tx| {
-                    s.files.visible(&gone, id, false);
-                    tx.live_only();
-                })
-                .child(file(s, link)),
-        );
-    }
-    if start == 0 {
-        return None;
-    }
-    if !text[start..].trim().is_empty() {
-        out = out.child(words(&text[start..]));
-    }
-    Some(out)
-}
-
-fn size(n: u32) -> String {
-    match n {
-        0..1024 => format!("{n} B"),
-        1024..1048576 => format!("{:.1} KB", n as f32 / 1024.0),
-        _ => format!("{:.1} MB", n as f32 / 1048576.0),
-    }
-}
-
-fn save(s: &State, id: Id, tx: &mut Tx) {
-    let Some(file) = s.files.previews.get(&id) else {
-        return;
-    };
-    // Neither the Markdown nor a server name selects a path.
-    let name = file.name.replace(['/', '\\', ':'], "_");
-    let options = FileDialogOptions {
-        title: "Save a copy".into(),
-        file_name: (!name.is_empty() && name != "." && name != "..").then_some(name),
-        ..Default::default()
-    };
-    tx.save_file(options, move |s: &mut State, path, _| match path {
-        Ok(Some(path)) if s.files.previews.contains_key(&id) => {
-            s.files.save = Some((id, path));
-            crate::app::wake();
-        }
-        Ok(Some(_)) => s.warn("File not saved. It is no longer available.", ToastAct::None),
-        Err(_) => s.warn("Could not open the save dialog.", ToastAct::None),
-        Ok(None) => {}
-    });
-}
-
-fn file(s: &State, link: Link) -> El {
-    let id = link.id;
+fn thumb(s: &State, x: &Item, place: &str) -> El {
     let t = &s.t;
-    let preview = s.files.previews.get(&id);
-    let name = preview.map_or(link.label.as_str(), |f| &f.name);
-    if let Some(p) = preview.and_then(|f| f.picture.as_ref()) {
-        let (w, h) = p.pixels.size();
-        let cap = link.width.map_or(p.width, |n| p.width.min(u32::from(n)));
-        let picture = el()
-            .w_full()
-            .max_w(cap as f32)
-            .aspect_ratio(w as f32 / h as f32)
-            .pixels(&p.pixels)
-            .clip_rounded(6.0)
-            .role("button")
-            .label(format!("Enlarge {name}"))
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                tx.instant();
-                if s.files.previews.contains_key(&id) {
-                    s.files.large = Some(id);
-                }
-            });
-        return col().items_start().child(focusable(picture, t));
+    let f = &x.file;
+    let key = format!("{place}-{}", f.id);
+    let small = s.picture(f.id);
+    let e = match small {
+        // Its real shape, so nothing of it is cut off before somebody looks at it.
+        Some(p) => el()
+            .size(SMALL, HIGH)
+            .pixels_fit(&p.pixels, SurfaceFit::Fill)
+            .clip_rounded(6.0),
+        None => col()
+            .size(SMALL, HIGH)
+            .px(8.0)
+            .py(8.0)
+            .child(ic(&icons::PAGE, 14.0, t.ink3))
+            .child(gap())
+            .child(cut(&f.name, META, t.ink2)),
+    };
+    let e = e.radius(6.0).border(1.0, t.line).key(key).label(&*f.name);
+    let about = match (x.sending, f.size) {
+        (true, _) => format!("{}, on its way", f.name),
+        (_, 0) => f.name.clone(),
+        (_, n) => format!("{}, {}", f.name, size(n)),
+    };
+    let e = e.help(about);
+    if x.sending {
+        return e.opacity(0.5).role("image");
     }
-    let line = row()
-        .items_center()
-        .gap(8.0)
-        .px(10.0)
-        .h(34.0)
-        .radius(6.0)
-        .border(1.0, t.line)
-        .child(ic(&icons::PAGE, 14.0, t.ink3))
-        .child(cut(name, MEDIUM, if preview.is_some() { t.ink } else { t.ink3 }).grow(1.0));
-    if let Some(f) = preview {
-        let line = line
-            .children(f.note.map(|note| txt(note, META, t.ink3)))
-            .child(txt(size(f.size), META, t.ink3));
-        if !f.can_save() {
-            return line;
-        }
-        focusable(
-            line.hover_fill(t.hover)
-                .role("button")
-                .label(format!("Save {name}"))
-                .on_press(move |s: &mut State, tx: &mut Tx| save(s, id, tx)),
-            t,
-        )
-    } else {
-        line
-    }
+    let act = match small {
+        Some(_) => Act::Files(Do::Show(f.id)),
+        None => Act::SaveFile(f.id),
+    };
+    focusable(e.role("button").on_press(on(act)), t)
+}
+fn grid<'a>(s: &State, items: impl Iterator<Item = &'a Item>, place: &str) -> El {
+    let all: Vec<El> = items.map(|x| thumb(s, x, place)).collect();
+    row().flex_wrap().gap(8.0).children(all)
 }
 
-pub(super) fn large(s: &State, (w, h): (f32, f32)) -> Option<El> {
-    let id = s.files.large?;
-    let file = s.files.previews.get(&id)?;
-    let p = &file.picture.as_ref()?.pixels;
-    let (x, y) = p.size();
-    let scale = ((w - 64.0) / x as f32).min((h - 100.0) / y as f32).min(1.0);
-    let close = |s: &mut State, tx: &mut Tx| {
-        tx.instant();
-        s.files.large = None;
-    };
-    let bar = row()
-        .items_center()
-        .gap(8.0)
-        .px(6.0)
-        .py(6.0)
-        .child(cut(&file.name, MEDIUM, s.t.ink).grow(1.0).ml(6.0))
-        .child(button_press(
-            &s.t,
-            Kind::Quiet,
-            None,
-            "Save a copy",
-            "",
-            move |s, tx| save(s, id, tx),
-        ))
-        .child(icon_press(&s.t, &icons::X, "Close, Esc", close));
-    let card = col()
-        .key("picture")
-        .role("dialog")
-        .label(file.name.clone())
-        .modal_tx(true, close)
-        .fill(s.t.canvas)
-        .radius(8.0)
-        .items_center()
-        .child(bar.w((x as f32 * scale).max(320.0)))
-        .child(el().size(x as f32 * scale, y as f32 * scale).pixels(p));
-    Some(
-        col()
-            .absolute(0.0, 0.0)
-            .size(w, h)
-            .raise()
+/// All files of the issue. Nothing without one, but while something is held over the panel it says
+/// what happens.
+pub fn files(s: &State) -> Option<El> {
+    let t = &s.t;
+    let list = s.files();
+    if s.files.over {
+        let hint = row()
+            .h(HIGH)
             .items_center()
             .justify_center()
-            .fill(s.t.scrim)
-            .child(card),
-    )
+            .radius(8.0)
+            .border(1.0, t.idle)
+            .border_dash(3.0, 3.0)
+            .child(txt(t!("linear-edit.drop_to_add"), BODY, t.ink2));
+        return Some(
+            section(s, t!("linear-edit.files_2"), "")
+                .key("files")
+                .child(hint),
+        );
+    }
+    let failed = s.files.failed && list.is_empty();
+    if failed {
+        let words = t!("linear-edit.the_files_cannot_be_loaded_right");
+        let e = section(s, t!("linear-edit.files_2"), "").key("files");
+        return Some(e.child(para(words, BODY, t.ink3)));
+    }
+    if list.is_empty() {
+        return None;
+    }
+    let note = list.len().to_string();
+    let e = section(s, t!("linear-edit.files_2"), &note).key("files");
+    Some(e.child(grid(s, list.iter(), "file")))
 }
 
-pub(super) use crate::files::Field;
-
-pub(super) fn description(s: &State) -> El {
-    let mut actions = row().gap(4.0).mt(4.0);
-    let text = if !s.desc_edit.focused
-        && let Some(preview) = plain(s, &s.desc_edit.text, CONTEXT, "details")
-    {
-        actions = actions.child(button_press(
-            &s.t,
-            Kind::Quiet,
-            None,
-            "Edit details",
-            "",
-            |s, tx| {
-                s.desc_edit.focused = true;
-                tx.focus_when_shown("issue-desc", false);
-            },
-        ));
-        preview.on_drop_files(|s: &mut State, paths, _| s.drop_file(Field::Details, paths))
-    } else {
-        let input = text_input(&s.desc_edit, CONTEXT)
-            .key("issue-desc")
-            .label("Description")
-            .placeholder("Add details", s.t.ink3)
-            .color(s.t.ink)
-            .wrap()
-            .return_inserts_newline(true)
-            .on_edit(|s: &mut State| &mut s.desc_edit);
-        editor(input, Field::Details)
-    };
-    col()
-        .child(text)
-        .child(actions.child(attach(s, Field::Details)))
-}
-
-pub(super) fn editor(input: El, field: Field) -> El {
-    input
-        .on_drop_files(move |s: &mut State, paths, _| s.drop_file(field, paths))
-        .on_input_paste(move |s: &mut State, content, _| s.paste_picture(field, content))
-}
-
-pub(super) fn attach(s: &State, field: Field) -> El {
+/// Above the field: what goes with the comment.
+pub fn with_comment(s: &State) -> Option<El> {
     let t = &s.t;
-    if let Some(n) = s.uploading(field) {
-        return row()
-            .items_center()
-            .gap(4.0)
-            .child(txt(format!("Uploading {n}%"), META, t.ink2).role("status"))
-            .child(icon_press(t, &icons::X, "Cancel upload", |s, tx| {
-                tx.instant();
-                s.cancel_upload();
-            }));
+    let list = s.files_with();
+    if list.is_empty() {
+        return None;
     }
-    let pick = move |s: &mut State, tx: &mut Tx| s.pick_file(field, tx);
-    let e = if field == Field::Comment {
-        icon_press(t, &icons::PLUS, "Attach a file", pick)
-    } else {
-        button_press(
-            t,
-            Kind::Quiet,
-            Some(&icons::PLUS),
-            "Attach a file",
-            "",
-            pick,
-        )
-    };
-    e.preserve_focus_on_press(true)
+    let all = list.into_iter().map(|x| {
+        let id = x.file.id;
+        row()
+            .h(24.0)
+            .pl(8.0)
+            .pr(2.0)
+            .gap(4.0)
+            .items_center()
+            .radius(6.0)
+            .max_w(200.0)
+            .border(1.0, t.line)
+            .child(cut(
+                &x.file.name,
+                META,
+                if x.sending { t.ink3 } else { t.ink },
+            ))
+            .child(
+                icon_button(
+                    t,
+                    &icons::X,
+                    &t!("linear-edit.leave_out_of_the_comment", a = x.file.name),
+                    Act::Files(Do::Without(id)),
+                )
+                .size(20.0, 20.0),
+            )
+            .key(format!("with-{id}"))
+    });
+    Some(row().flex_wrap().gap(6.0).mb(8.0).children(all))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn local_files_keep_their_place_and_width() {
-        let id = Id::nil();
-        let md =
-            format!("Before ![](/api/v1/files/{id} \"=480\") after [Report](/api/v1/files/{id})");
-        let found = links(&md).collect::<Vec<_>>();
-        assert_eq!(found.len(), 2);
-        assert_eq!(found[0].width, Some(480));
-        assert_eq!(found[1].label, "Report");
-        assert_eq!(&md[found[0].range.end..found[1].range.start], " after ");
-        assert_eq!(links(&format!("![a](https://example.com/api/v1/files/{id}) `[b](/api/v1/files/{id})` ![c](/api/v1/files/{id}?x)")).count(),0);
+/// A comment: its words, and below them the files it names.
+pub fn said(s: &State, text: &str) -> El {
+    let t = &s.t;
+    let (words, ids) = in_text(text);
+    let mut e = col();
+    if !words.is_empty() {
+        e = e.child(super::wiki::written(s, &words).selectable(true));
     }
+    if ids.is_empty() {
+        return e;
+    }
+    let found: Vec<&Item> = ids.iter().filter_map(|id| s.file(*id)).collect();
+    // One that was taken away since leaves a word, or the comment would make no sense.
+    let gone = ids.len() - found.len();
+    let gone = (gone > 0).then(|| {
+        let words = match (s.files_known(), gone) {
+            (false, 1) => t!("linear-edit.one_file").to_string(),
+            (false, n) => t!("linear-edit.files", n = n),
+            (_, 1) => t!("linear-edit.one_file_was_removed").into(),
+            (_, n) => t!("linear-edit.files_were_removed", n = n),
+        };
+        txt(words, META, t.ink3)
+    });
+    e.child(grid(s, found.into_iter(), &format!("said-{}", ids[0])).mt(6.0))
+        .children(gone)
+}
+
+/// One picture, as large as the window lets it be.
+pub fn large(s: &State, room: (f32, f32), id: zack_proto::Id) -> Option<El> {
+    let t = &s.t;
+    let x = s.file(id)?;
+    let p = s.picture(id)?;
+    let (w, h) = (p.size[0] as f32, p.size[1] as f32);
+    let most = (room.0 - 96.0, room.1 - 136.0);
+    // Never larger than it is: a small picture blown up shows nothing more.
+    let share = (most.0 / w).min(most.1 / h).min(1.0);
+    let (w, h) = ((w * share).round(), (h * share).round());
+    let sure = s.files.sure == Some(id);
+    let remove = s.removes(x).then(|| {
+        let word = if sure {
+            t!("linear-edit.remove_for_good")
+        } else {
+            t!("contacts.remove")
+        };
+        ghost(
+            t,
+            word,
+            if sure { t.needs.ink } else { t.ink2 },
+            Act::Files(Do::Remove(id)),
+        )
+        .key("file-remove")
+    });
+    let bar = row()
+        .h(44.0)
+        .px(12.0)
+        .gap(8.0)
+        .items_center()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
+        .child(cut(&x.file.name, MEDIUM, t.ink).grow(1.0))
+        .child(txt(size(x.file.size), num(META), t.ink3))
+        .children(remove)
+        .child(ghost(t, t!("phone.save"), t.ink2, Act::SaveFile(id)).key("file-save"))
+        .child(icon_button(
+            t,
+            &icons::X,
+            t!("contacts.close_esc"),
+            Act::CloseOverlay,
+        ));
+    let picture = el()
+        .size(w, h)
+        .pixels_fit(&p.pixels, SurfaceFit::Fit)
+        .role("image")
+        .label(&*x.file.name);
+    let body = col()
+        .key("file-large")
+        .min_w(360.0)
+        .role("dialog")
+        .label(&*x.file.name)
+        .child(bar)
+        .child(row().justify_center().px(16.0).py(16.0).child(picture))
+        .modal_tx(true, |s: &mut State, tx| s.run(Act::CloseOverlay, tx));
+    let scrim = col()
+        .absolute(0.0, 0.0)
+        .size(room.0, room.1)
+        .items_center()
+        .justify_center()
+        .fill(t.scrim)
+        .child(overlay(t, body));
+    Some(layer(room, scrim))
 }

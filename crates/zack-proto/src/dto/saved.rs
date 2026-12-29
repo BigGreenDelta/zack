@@ -24,6 +24,8 @@ record! {
         pub transcript: u32,
         pub note: u32,
         pub title: u32,
+        pub folder: u32,
+        pub result: u32,
     }
     /// Save one part of a private chat. Remove secrets before sending it.
     /// Repeating the same session, part and text keeps the original metadata.

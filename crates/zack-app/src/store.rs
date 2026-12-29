@@ -263,7 +263,6 @@ pub(crate) fn full_fields(op: &str) -> &'static [&'static str] {
         "project.save" => &[
             "name",
             "slug",
-            "prefix",
             "tier",
             "side",
             "goal",
@@ -272,8 +271,12 @@ pub(crate) fn full_fields(op: &str) -> &'static [&'static str] {
             "target_date",
             "health",
             "archived",
+            "color",
         ],
         "page.save" => &["slug", "title", "markdown", "project", "purpose", "scope"],
+        "milestone.save" => &["project", "name", "due_on", "archived"],
+        "cycle.save" => &["project", "name", "start", "end", "archived"],
+        "label.save" => &["name", "color"],
         _ => &[],
     }
 }
@@ -288,7 +291,7 @@ impl Pending {
     pub(crate) fn is_save(&self) -> bool {
         matches!(
             self.op.as_str(),
-            "contact.save" | "note.save" | "comment.edit"
+            "contact.save" | "note.save" | "comment.edit" | "time.save" | "time.worth"
         ) || !full_fields(&self.op).is_empty()
     }
 
@@ -301,13 +304,6 @@ impl Pending {
     /// The request as the server gets it. What the window notes in a page for itself stays here.
     pub(crate) fn request(&self) -> Value {
         let mut input = self.input.clone();
-        // The local patch keeps an explicit clear. Project saves replace the entire record.
-        if self.op == "project.save"
-            && input["prefix"].is_null()
-            && let Some(o) = input.as_object_mut()
-        {
-            o.remove("prefix");
-        }
         if self.op == "page.save"
             && let Some(o) = input.as_object_mut()
         {
@@ -377,7 +373,12 @@ impl Pending {
                     self.input["project"].is_string() && self.input["name"].is_string()
                 }
                 "note.save" => self.input["contact"].is_string() && self.input["text"].is_string(),
-                "project.save" => self.input["name"].is_string(),
+                "project.save" | "label.save" => self.input["name"].is_string(),
+                "milestone.save" => {
+                    self.input["project"].is_string() && self.input["name"].is_string()
+                }
+                "cycle.save" => self.input["start"].is_string() && self.input["end"].is_string(),
+                "time.save" => self.input["start"].is_string(),
                 _ => false,
             }
     }
@@ -391,8 +392,10 @@ impl Pending {
             "issue.comment" | "comment.edit" => vec![&v["body"]],
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
+            "milestone.save" | "cycle.save" | "label.save" | "view.save" => vec![&v["name"]],
             "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
             "note.save" => vec![&v["text"]],
+            "time.save" => vec![&v["note"]],
             "request.ask" => vec![&v["question"]],
             "request.answer" => vec![&v["reply"]["text"]],
             _ => vec![],
@@ -443,14 +446,18 @@ impl Pending {
                     }
                 }
             }
+            "time.save" => {
+                // It only decides which day this is.
+                fields.remove("zone");
+                for key in ["start", "end"] {
+                    if let Some(at) = fields.get_mut(key).filter(|at| !at.is_null()) {
+                        *at = instant(at)?;
+                    }
+                }
+            }
             "note.save" => {
                 if let Some(at) = fields.get_mut("at") {
-                    // UTC +00:00 and Z denote the same instant. Postgres
-                    // timestamps have microsecond precision.
-                    let time = at.as_str()?.parse::<zack_proto::Time>().ok()?;
-                    *at = serde_json::json!(zack_proto::Time::from_timestamp_micros(
-                        time.timestamp_micros()
-                    )?);
+                    *at = instant(at)?;
                 }
                 if let Some(names) = fields.get_mut("attendees") {
                     let all = names
@@ -472,17 +479,60 @@ impl Pending {
             "issue.create" => "issue",
             "issue.comment" => "comment",
             "key.grant" => "request",
+            "time.lock" => "time_lock",
             op => replacement(op).or(self.decision_kind()).unwrap_or(op),
+        }
+    }
+
+    /// The operation and its input as the server gets them. An entry and what a project is worth are
+    /// two kinds of rows here and one operation there.
+    pub(crate) fn wire(&self) -> (&str, Value) {
+        let mut input = self.input.clone();
+        match self.op.as_str() {
+            "time.save" => {
+                // A stop holds whatever the server knows of the timer by now, as long as it is there.
+                let stop = |o: &serde_json::Map<String, Value>| {
+                    o.len() == 3 && o.get("end").is_some_and(Value::is_string)
+                };
+                if input["expected"] == "0" && input.as_object().is_some_and(stop) {
+                    input["expected"] = "1".into();
+                }
+                ("time.save", serde_json::json!({ "entry": input }))
+            }
+            "time.worth" => ("time.save", serde_json::json!({ "project": input })),
+            "time.lock" => ("time.save", serde_json::json!({ "lock": input })),
+            "time.import" => ("time.save", serde_json::json!({ "import": input })),
+            op => (op, input),
         }
     }
 
     pub fn subject(&self) -> &str {
         self.input["issue"]
             .as_str()
+            // An entry only mentions its issue.
+            .filter(|_| self.op != "time.save")
             .or_else(|| self.input["id"].as_str())
             .unwrap_or_default()
     }
 
+    /// The day of the hours in this write, if it says one.
+    fn day(&self) -> Option<chrono::NaiveDate> {
+        let at = self.input["start"].as_str().or(self.input["end"].as_str());
+        let at = at?.parse::<chrono::DateTime<chrono::Utc>>().ok()?;
+        Some(at.with_timezone(&chrono::Local).date_naive())
+    }
+    /// Closes one of these days. An unknown one counts as closed, and so does the day after: a clock
+    /// that was ahead can have said it.
+    fn closes_any(&self, days: &[Option<chrono::NaiveDate>]) -> bool {
+        let opens = self.input["archived"] == true || self.input["state"] == "returned";
+        if self.op != "time.lock" || opens {
+            return false;
+        }
+        let day = |k: &str| self.input[k].as_str()?.parse::<chrono::NaiveDate>().ok();
+        let (from, until) = (day("from"), day("until").and_then(|d| d.succ_opt()));
+        days.iter()
+            .any(|d| d.is_none_or(|d| from.is_none_or(|f| f <= d) && until.is_none_or(|u| d <= u)))
+    }
     fn waits_for(&self, blocked: &std::collections::HashSet<String>) -> bool {
         fn references(value: &Value, ids: &std::collections::HashSet<String>) -> bool {
             match value {
@@ -507,7 +557,19 @@ pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("project.save", "project"),
     ("contact.save", "contact"),
     ("note.save", "contact_note"),
+    ("milestone.save", "milestone"),
+    ("cycle.save", "cycle"),
+    ("label.save", "label"),
+    ("view.save", "saved_view"),
+    ("time.save", "time_entry"),
+    ("time.worth", "time_project"),
 ];
+/// UTC +00:00 and Z denote the same instant. Postgres timestamps have microsecond precision.
+fn instant(at: &Value) -> Option<Value> {
+    let time = at.as_str()?.parse::<zack_proto::Time>().ok()?;
+    let time = zack_proto::Time::from_timestamp_micros(time.timestamp_micros())?;
+    Some(serde_json::json!(time))
+}
 pub(crate) fn replacement(op: &str) -> Option<&'static str> {
     REPLACEMENTS
         .iter()
@@ -526,13 +588,8 @@ impl Legacy {
     pub fn notice(&self) -> String {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         match self.unsent {
-            Some(n) => format!(
-                "{n} unsent offline edit{} found in legacy cache {name} — export or inspect before discarding",
-                if n == 1 { "" } else { "s" }
-            ),
-            None => format!(
-                "Legacy cache {name} cannot be read and may hold unsent offline edits — inspect before discarding"
-            ),
+            Some(n) => tn!("store.unsent_in_legacy_cache", n, name = name),
+            None => t!("store.legacy_cache_cannot_be_read", name = name),
         }
     }
 }
@@ -846,7 +903,7 @@ impl Store {
         self.db
             .query_row(
                 "SELECT seq,epoch FROM checkpoint WHERE workspace=?1 AND kinds=?2",
-                [ws, REPLICA_KINDS],
+                params![ws, replica_format()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -999,9 +1056,14 @@ impl Store {
         )?;
         let mut rows = q.query([])?;
         let mut waiting = blocked.clone();
+        // The days of hours that wait. Nobody closes these days before the hours are there.
+        let mut held: Vec<Option<chrono::NaiveDate>> = vec![];
         while let Some(row) = rows.next()? {
             let p = pending_row(row)?;
-            if p.waits_for(&waiting) {
+            if p.waits_for(&waiting) || p.closes_any(&held) {
+                if p.op == "time.save" {
+                    held.push(p.day());
+                }
                 // Older inverses cannot pass an outstanding newer receipt.
                 if row.get::<_, bool>(6)? {
                     waiting.insert(String::new());
@@ -1064,6 +1126,8 @@ impl Store {
             // Old queues have no saved base. Never guess what the user saw.
             if let Some(old) = before {
                 if replacement(&p.op) == Some("issue")
+                    // A yes or a no to finished work counts only for what was read.
+                    && !(p.op == "issue.transition" && old["status"] == "in_review")
                     && fields
                         .iter()
                         .all(|(k, v)| current[k] == *v || old.get(k) == Some(&current[k]))
@@ -1073,8 +1137,10 @@ impl Store {
                         before: old,
                     });
                 }
-                if matches!(p.op.as_str(), "contact.save" | "note.save" | "project.save")
-                    && current["archived"] != true
+                if matches!(
+                    p.op.as_str(),
+                    "contact.save" | "note.save" | "project.save" | "time.save" | "time.worth"
+                ) && current["archived"] != true
                     && let Some(changes) = p.changes(&old, &current)
                     && changes.keys().all(|k| current[k] == old[k])
                 {
@@ -1171,6 +1237,105 @@ impl Store {
         queue(&self.db)
     }
 
+    /// Timers that wait here may come from a clock that was ahead. Nobody sends anything before that
+    /// clock is right again, so what lies in the future now shows how far it was off. All of them move
+    /// by the same amount: how long something took is what somebody knows best. If one still runs, no
+    /// clock knows how long already. Then they all wait, by their IDs, until a person says when it
+    /// began, and that says for all of them how far the clock was off. The write keeps in `asks` that
+    /// it waits for this, because a moment later its start is in the future no more. Answers whether
+    /// something changed, and who waits.
+    pub(crate) fn set_clocks_back(
+        &mut self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(bool, std::collections::HashSet<String>)> {
+        type At = chrono::DateTime<chrono::Utc>;
+        type Waits = (String, Value, &'static str, At);
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let write = |key: &str, input: &Value| {
+            tx.execute(
+                "UPDATE pending SET input=?2 WHERE key=?1",
+                params![key, input.to_string()],
+            )
+        };
+        let time = |v: &Value| v.as_str().and_then(|t| t.parse::<At>().ok());
+        let rows = tx
+            .prepare_cached("SELECT key,input FROM pending WHERE op='time.save' AND sent_on='' ORDER BY order_no")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, json(r.get(1)?))))?
+            .collect::<Result<Vec<_>>>()?;
+        let mut waiting: Vec<Waits> = vec![];
+        let mut changed = false;
+        for (key, input) in &rows {
+            let mut same = rows.iter().filter(|r| r.1["id"] == input["id"]);
+            if same.any(|r| r.1["archived"] == true) {
+                // Somebody threw it away, so its start is no question any more.
+                if input["asks"] == true {
+                    let mut input = input.clone();
+                    input["start"] = serde_json::json!(time(&input["start"]).map(|t| t.min(now)));
+                    input.as_object_mut().and_then(|o| o.remove("asks"));
+                    write(key, &input)?;
+                    changed = true;
+                }
+                continue;
+            }
+            let starts = input["start"].is_string() && input["end"].is_null();
+            let stops = input["end"].is_string() && input.as_object().is_some_and(|o| o.len() == 3);
+            let field = if starts { "start" } else { "end" };
+            if let Some(at) = time(&input[field]).filter(|_| starts || stops) {
+                waiting.push((key.clone(), input.clone(), field, at));
+            }
+        }
+        let ids = |all: &[Waits]| {
+            let all = all.iter().filter_map(|w| w.1["id"].as_str());
+            all.map(String::from).collect()
+        };
+        let asks = waiting.iter().find(|w| w.1["asks"] == true);
+        // Every start ends the timer before it, so only the last one can still run.
+        let mut seen = std::collections::HashSet::new();
+        let last = waiting.iter().filter(|w| seen.insert(w.1["id"].as_str()));
+        let last = last.filter(|w| w.2 == "start").max_by_key(|w| w.3);
+        let runs = asks.or(last.filter(|w| {
+            let mut all = waiting.iter().filter(|o| o.1["id"] == w.1["id"]);
+            all.all(|o| o.2 == "start") && (w.3 - now).num_seconds() > 60
+        }));
+        let (ahead, said) = match runs.cloned() {
+            Some((key, mut input, _, at)) => {
+                let later = rows
+                    .iter()
+                    .filter(|r| r.0 != key && r.1["id"] == input["id"]);
+                let mut said = later.filter_map(|r| Some((r.0.clone(), time(&r.1["start"])?)));
+                let Some((said, began)) = said.next_back().filter(|said| said.1 <= now) else {
+                    let new = input["asks"] != true;
+                    if new {
+                        input["asks"] = true.into();
+                        write(&key, &input)?;
+                    }
+                    tx.commit()?;
+                    return Ok((changed || new, ids(&waiting)));
+                };
+                for w in waiting.iter_mut().filter(|w| w.0 == key) {
+                    if w.1.as_object_mut().and_then(|o| o.remove("asks")).is_some() {
+                        write(&key, &w.1)?;
+                        changed = true;
+                    }
+                }
+                (Some(at - began), Some(said))
+            }
+            None => (waiting.iter().map(|w| w.3 - now).max(), None),
+        };
+        if let Some(ahead) = ahead.filter(|d| *d > chrono::Duration::zero()) {
+            waiting.retain(|w| Some(&w.0) != said.as_ref());
+            for (key, mut input, field, at) in waiting {
+                input[field] = serde_json::json!(at - ahead);
+                write(&key, &input)?;
+                changed = true;
+            }
+        }
+        tx.commit()?;
+        Ok((changed, Default::default()))
+    }
+
     /// The work on one page, read, changed by `f` and written back in one step. Nothing else touches it.
     pub(crate) fn work<T>(&mut self, page: &str, f: impl FnOnce(&mut Work) -> T) -> Result<T> {
         let tx = self
@@ -1179,6 +1344,23 @@ impl Store {
         let out = work(&tx, page, f)?;
         tx.commit()?;
         Ok(out)
+    }
+
+    /// The edit of one page goes on as an edit of another one, in one step: it is never on neither.
+    pub(crate) fn hand_over(
+        &mut self,
+        from: &str,
+        to: &str,
+        take: impl FnOnce(&mut Work) -> Option<Held>,
+        put: impl FnOnce(&mut Work, Held),
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(held) = work(&tx, from, take)? {
+            work(&tx, to, |w| put(w, held))?;
+        }
+        tx.commit()
     }
 
     fn inverse(tx: &Connection, receipt: &UndoReceipt, position: Option<i64>) -> Result<()> {
@@ -1394,6 +1576,12 @@ impl Store {
             None => db.execute("DELETE FROM conflicts WHERE key=?1", [DRAFTS]),
         }
         .map(drop)
+    }
+
+    /// Drop a write that made no sense without an earlier one that was refused.
+    pub fn forget(&self, key: &str) -> Result<()> {
+        self.db.execute("DELETE FROM pending WHERE key=?1", [key])?;
+        Ok(())
     }
 
     pub fn conflicts(&self) -> Result<Vec<(String, Value, Value)>> {
@@ -1643,6 +1831,10 @@ fn json(s: String) -> Value {
 pub(crate) fn known_kind(kind: &str) -> bool {
     REPLICA_KINDS.split_ascii_whitespace().any(|k| k == kind)
 }
+/// A new kind or a field left out for an older app needs a fresh snapshot.
+fn replica_format() -> String {
+    format!("{REPLICA_KINDS}:{}", zack_proto::knows())
+}
 fn put(tx: &Connection, r: &Row) -> Result<()> {
     if !known_kind(&r.kind) {
         return Ok(());
@@ -1671,7 +1863,7 @@ fn checkpoint(
     tx.execute(
         "INSERT INTO checkpoint(workspace,seq,epoch,kinds,restores) VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(workspace) DO UPDATE SET seq=excluded.seq,epoch=excluded.epoch,kinds=excluded.kinds,restores=excluded.restores",
-        params![ws, seq, epoch, REPLICA_KINDS,restores],
+        params![ws, seq, epoch, replica_format(), restores],
     )?;
     Ok(())
 }
@@ -1694,12 +1886,170 @@ mod tests {
         }
     }
 
+    /// The clock was an hour ahead while nothing could be sent. Now it is right, and half an hour of
+    /// work is still half an hour.
+    #[test]
+    fn a_clock_that_was_ahead_moves_start_and_end_alike() {
+        let mut s = Store::open(None).unwrap();
+        let push = |s: &mut Store, key: &str, input: Value| {
+            let write = Pending {
+                op: "time.save".into(),
+                key: key.into(),
+                input,
+                base_rev: "0".into(),
+            };
+            s.push(&write).unwrap();
+        };
+        let start = json!({"id":A,"expected":"0","start":"2026-12-21T11:00:00Z","note":"Call"});
+        push(&mut s, "start", start);
+        let stop = json!({"id":A,"expected":"0","end":"2026-12-21T11:30:00Z"});
+        push(&mut s, "stop", stop);
+        let by_hand = json!({"id":B,"expected":"0","start":"2026-12-21T11:00:00Z","end":"2026-12-21T12:00:00Z"});
+        push(&mut s, "by hand", by_hand.clone());
+        let now = "2026-12-21T10:30:00Z".parse().unwrap();
+        assert!(s.set_clocks_back(now).unwrap().0);
+        let all = s.pending().unwrap();
+        assert_eq!(all[0].input["start"], "2026-12-21T10:00:00Z");
+        assert_eq!(all[0].input["note"], "Call");
+        assert_eq!(all[1].input["end"], "2026-12-21T10:30:00Z");
+        assert_eq!(all[2].input, by_hand);
+        // It is right now, so nothing moves twice.
+        assert_eq!(s.set_clocks_back(now).unwrap(), Default::default());
+    }
+    /// One of them still runs. Nobody but the person knows when it began, and then all are right.
+    #[test]
+    fn a_timer_of_a_wrong_clock_waits_for_its_person() {
+        let dir = std::env::temp_dir().join(format!("zack-clock-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("store.db");
+        let mut s = Store::open(Some(&path)).unwrap();
+        let push = |s: &mut Store, key: &str, input: Value| {
+            let write = Pending {
+                op: "time.save".into(),
+                key: key.into(),
+                input,
+                base_rev: "0".into(),
+            };
+            s.push(&write).unwrap();
+        };
+        // An hour ahead: the first one ran from ten to half past nine, as the sun has it.
+        push(
+            &mut s,
+            "first",
+            json!({"id":B,"expected":"0","start":"2026-12-21T10:30:00Z"}),
+        );
+        push(
+            &mut s,
+            "second",
+            json!({"id":A,"expected":"0","start":"2026-12-21T11:00:00Z","note":"Call"}),
+        );
+        let now = "2026-12-21T10:30:00Z".parse().unwrap();
+        let (moved, waits) = s.set_clocks_back(now).unwrap();
+        assert!(moved && waits.contains(A) && waits.contains(B));
+        assert!(s.next_write(&waits).unwrap().is_none());
+        // Nobody answers, the window opens again, and by now that start is over. It still waits.
+        drop(s);
+        let mut s = Store::open(Some(&path)).unwrap();
+        let later = "2026-12-21T11:00:00Z".parse().unwrap();
+        let (moved, waits) = s.set_clocks_back(later).unwrap();
+        assert!(!moved && waits.contains(A) && waits.contains(B));
+        assert!(s.next_write(&waits).unwrap().is_none());
+        let timer = s.pending().unwrap().remove(1).input;
+        assert_eq!(
+            (&timer["start"], &timer["asks"]),
+            (&json!("2026-12-21T11:00:00Z"), &json!(true))
+        );
+        push(
+            &mut s,
+            "said",
+            json!({"id":A,"expected":"0","start":"2026-12-21T10:00:00Z"}),
+        );
+        let (moved, waits) = s.set_clocks_back(later).unwrap();
+        assert!(moved && waits.is_empty());
+        assert!(
+            s.pending()
+                .unwrap()
+                .iter()
+                .all(|p| p.input["asks"].is_null())
+        );
+        let starts: Vec<_> = s
+            .pending()
+            .unwrap()
+            .iter()
+            .map(|p| p.input["start"].clone())
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                "2026-12-21T09:30:00Z",
+                "2026-12-21T10:00:00Z",
+                "2026-12-21T10:00:00Z"
+            ]
+        );
+        assert_eq!(s.set_clocks_back(later).unwrap(), Default::default());
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A switch ends the first timer, so both are over when the week is handed in. The week goes last.
+    #[test]
+    fn a_week_is_handed_in_behind_its_hours() {
+        let mut s = Store::open(None).unwrap();
+        let mut push = |op: &str, key: &str, input: Value| {
+            let write = Pending {
+                op: op.into(),
+                key: key.into(),
+                input,
+                base_rev: "0".into(),
+            };
+            s.push(&write).unwrap();
+        };
+        let start = |id: &str, at: &str| json!({"id":id,"expected":"0","start":at,"zone":"UTC"});
+        push("time.save", "first", start(A, "2026-12-23T11:00:00Z"));
+        push("time.save", "second", start(B, "2026-12-23T11:10:00Z"));
+        push(
+            "time.save",
+            "stop",
+            json!({"id":B,"expected":"0","end":"2026-12-23T11:20:00Z"}),
+        );
+        push(
+            "time.lock",
+            "week",
+            json!({"id":"018f0000-0000-7000-8000-0000000000ff","from":"2026-12-21","until":"2026-12-27","state":"handed_in"}),
+        );
+        // As long as one of them waits, the week does too. Another week does not.
+        let held = [A.to_owned()].into();
+        assert_eq!(s.next_write(&held).unwrap().unwrap().write.key, "second");
+        let held = [A.to_owned(), B.to_owned()].into();
+        assert!(s.next_write(&held).unwrap().is_none());
+        s.db.execute(
+            "UPDATE pending SET input=json_set(input,'$.from','2026-12-14','$.until','2026-12-20') WHERE key='week'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(s.next_write(&held).unwrap().unwrap().write.key, "week");
+        // The clock is right again, and nothing runs. All of it moves by the hour, nobody is asked.
+        let now = "2026-12-23T10:20:00Z".parse().unwrap();
+        assert_eq!(s.set_clocks_back(now).unwrap(), (true, Default::default()));
+        let all = s.pending().unwrap();
+        let at = |n: usize, k: &str| all[n].input[k].as_str().unwrap().to_owned();
+        assert_eq!(
+            [at(0, "start"), at(1, "start"), at(2, "end")],
+            [
+                "2026-12-23T10:00:00Z",
+                "2026-12-23T10:10:00Z",
+                "2026-12-23T10:20:00Z"
+            ]
+        );
+    }
+
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
-        let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment file.add proposal.resolve page.review fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save saved.add saved.mark saved.redact saved.delete";
-        let other_rows = "actor agent_session label milestone cycle saved_view issue_relation pr_link proposal request fact memory_edge key_collection connector";
+        let other_writes = "session.beat event.undo issue.create issue.relate issue.comment proposal.resolve page.review fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save tool.call saved.add saved.mark saved.redact saved.delete";
+        let other_rows = "actor agent_session issue_relation pr_link proposal request fact memory_edge key_collection connector time_lock workspace_parts";
+        // What a project is worth goes to the server as the same operation as an entry.
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
+        let editable = editable.filter(|op| *op != "time.worth");
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
         assert_eq!(
             editable
@@ -1721,11 +2071,15 @@ mod tests {
             let (field, first, last) = match op {
                 "issue.update" => ("title", "First", "Last"),
                 "issue.transition" => ("status", "todo", "done"),
-                "comment.edit" => ("body", "First", "Last"),
-                "project.save" => ("name", "First", "Last"),
+                "project.save" | "milestone.save" | "cycle.save" | "label.save" | "view.save" => {
+                    ("name", "First", "Last")
+                }
                 "page.save" => ("markdown", "First", "Last"),
                 "contact.save" => ("company", "First", "Last"),
+                "comment.edit" => ("body", "First", "Last"),
                 "note.save" => ("text", "First", "Last"),
+                "time.save" => ("note", "First", "Last"),
+                "time.worth" => ("currency", "USD", "CHF"),
                 other => panic!("missing replacement case for {other}"),
             };
             let mut s = Store::open(None).unwrap();
@@ -1751,7 +2105,7 @@ mod tests {
             let write = edit(first, "1");
             assert_eq!(
                 write.draft_text().as_deref(),
-                (op != "issue.transition").then_some(first),
+                (!matches!(op, "issue.transition" | "time.worth")).then_some(first),
                 "{op}"
             );
             s.push(&write).unwrap();
@@ -2085,6 +2439,10 @@ mod tests {
         s.apply(MAIN, &[Delta::Upsert(future)], "2", "1").unwrap();
         assert_eq!(s.rows().unwrap(), [Arc::new(row(B, "1"))]);
         assert_eq!(s.checkpoint(MAIN).unwrap(), Some(("2".into(), "1".into())));
+        // The same kinds, before clients recorded which fields they could read.
+        s.db.execute("UPDATE checkpoint SET kinds=?1", [REPLICA_KINDS])
+            .unwrap();
+        assert_eq!(s.checkpoint(MAIN).unwrap(), None);
         s.db.execute("UPDATE checkpoint SET kinds='older app'", [])
             .unwrap();
         assert_eq!(s.checkpoint(MAIN).unwrap(), None);

@@ -124,16 +124,12 @@ async fn serve() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     tracing::info!(?vector, dev, %origin, epoch = root.epoch(), "database ready");
     let mut core = Core::new(pool.clone(), Some(root));
-    if let Some(bytes) = setting("ZACK_FILE_LIMIT_BYTES") {
-        core.file_limit = bytes
-            .parse::<u32>()
-            .ok()
-            .filter(|n| *n <= i32::MAX as u32)
-            .ok_or("ZACK_FILE_LIMIT_BYTES must be between 0 and 2147483647")?;
-    }
     core.pgvector_enabled = vector.is_some();
     core.public_origin = origin;
     core.dev_mode = dev;
+    zack_server::help::sweep(&core, workspace)
+        .await
+        .map_err(|error| error.to_string())?;
     let (stopping, mut stopped) = tokio::sync::watch::channel(false);
     let config = ServerConfig {
         workspace: Some(workspace),
@@ -172,6 +168,8 @@ async fn serve() -> Result<(), String> {
         setting("ZACK_SEARCH_MODEL_DIR"),
         stopped.clone(),
     ));
+    let visits = config.visits.clone();
+    let mut browsers = config.browsers_left.subscribe();
     let app = build_router_with(core, config);
     tracing::info!(%address, "listening");
     let sweeper = tokio::spawn(sweeper);
@@ -185,16 +183,35 @@ async fn serve() -> Result<(), String> {
     });
     // Streams end at once. A stuck request still cannot hold the process: the
     // limit stays below the ten seconds after which most hosts kill it.
-    tokio::select! {
-        result = async { server.await } => result.map_err(|_| "server failed")?,
-        _ = async {
-            let _ = stopped.wait_for(|stop| *stop).await;
-            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-        } => {}
-    }
+    let mut stops = stopped.clone();
+    let serve = async {
+        tokio::select! {
+            result = async { server.await } => result.map_err(|_| "server failed"),
+            _ = async {
+                let _ = stopped.wait_for(|stop| *stop).await;
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+            } => Ok(()),
+        }
+    };
+    // The browsers of agents end with the same signal. Sonde goes on without this process, so it has
+    // to hear of it, in time that runs beside the one for requests.
+    let close = async {
+        let _ = stops.wait_for(|stop| *stop).await;
+        let closed = browsers.wait_for(|left| *left == 0);
+        if tokio::time::timeout(std::time::Duration::from_secs(5), closed)
+            .await
+            .is_err()
+        {
+            tracing::warn!("a browser is still open. The next start closes it");
+        }
+    };
+    let (served, ()) = tokio::join!(serve, close);
+    served?;
     // It ends with the same signal, before its connection would hold up the pool.
     let _ = sweeper.await;
     let _ = reader.await;
+    // Who showed their screen until now gets the end of it written down.
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), visits.write()).await;
     pool.close().await;
     Ok(())
 }
@@ -228,9 +245,10 @@ async fn sign_in_link(email: &str) -> Result<String, String> {
 }
 
 async fn test_mail(email: &str) -> Result<(), String> {
+    zack_i18n::follow(zack_i18n::Choice::System);
     let mail = ServerConfig::from_env()?
         .mail
-        .ok_or("set up SMTP or Resend before sending a test email")?;
+        .ok_or(zack_i18n::t!("mail.missing"))?;
     mail.test(email).await?;
     Ok(())
 }
@@ -255,7 +273,7 @@ async fn main() -> ExitCode {
         [arg, email] if arg == "--test-mail" => {
             return match test_mail(&email.to_string_lossy()).await {
                 Ok(()) => {
-                    println!("The mail server accepted the test email. Check your inbox.");
+                    println!("{}", zack_i18n::t!("mail.accepted"));
                     ExitCode::SUCCESS
                 }
                 Err(error) => {
@@ -284,10 +302,7 @@ async fn main() -> ExitCode {
         }
     }
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,sqlx=warn".into()),
-        )
+        .with_env_filter(zack_server::logs())
         .init();
     match serve().await {
         Ok(()) => ExitCode::SUCCESS,

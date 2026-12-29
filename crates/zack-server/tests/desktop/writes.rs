@@ -1,6 +1,6 @@
 use super::*;
 use zack_app::{
-    state::{Act, Overlay, Screen, State, ToastAct, wiki::Do},
+    state::{Act, Overlay, Screen, State, ToastAct, plan, wiki::Do},
     sync, views,
 };
 
@@ -150,11 +150,16 @@ async fn desktop_writes() {
         },
     );
     act!(Act::UndoActivity(id.clone(), 0));
+    // That was no step of this window. The last one is the priority, which is taken back already.
+    until(&mut ui, "taken back", |s| {
+        s.queued == 0 && s.db.issue(&id).unwrap().prio == original
+    })
+    .await;
     ui.state.apply(Act::Undo { sure: false });
-    until(&mut ui, "no undo of undo", |s| {
+    until(&mut ui, "taken back only once", |s| {
         s.toast
             .as_ref()
-            .is_some_and(|t| t.text.contains("no further undo"))
+            .is_some_and(|t| t.text.contains("Could not undo"))
     })
     .await;
     assert_eq!(ui.state.db.issue(&id).unwrap().prio, original);
@@ -257,7 +262,11 @@ async fn desktop_writes() {
     let ends = ui.state.db.project("billing").unwrap().to.unwrap();
     for (act, day) in [
         (
-            Act::Target("billing".into(), ends + 9),
+            Act::Plan(plan::Do::Put(plan::Drag {
+                of: plan::Bar::Project("billing".into()),
+                from: None,
+                to: Some(ends + 9),
+            })),
             date + chrono::Duration::days(9),
         ),
         (Act::Undo { sure: false }, date),
@@ -275,7 +284,7 @@ async fn desktop_writes() {
     act!(Act::Move(vec![id.clone()], "billing".into()));
     assert_eq!(ui.state.db.issue(&id).unwrap().project, "billing");
     for status in [St::Needs, St::Blocked] {
-        ui.state.filter.st = Some(status);
+        ui.state.filter.st = vec![status];
         assert!(!ui.state.can_save_view());
         ui.state.apply(Act::SaveView);
         assert!(ui.state.db.views.is_empty());
@@ -288,22 +297,23 @@ async fn desktop_writes() {
         .await;
     until(&mut ui, "label", |s| s.db.label_ids.contains_key("Tax")).await;
     let filter = zack_app::model::Filter {
-        st: Some(St::Todo),
-        project: Some("billing".into()),
-        label: Some("Tax".into()),
+        st: vec![St::Todo],
+        project: vec!["billing".into()],
+        label: vec!["Tax".into()],
         agent: Some(true),
         draft: true,
-        high: true,
+        prio: vec![4, 3],
+        ..Default::default()
     };
     ui.state.apply(Act::SetFilter(filter.clone()));
     ui.state.apply(Act::Board(true));
     act!(Act::SaveView);
     assert_eq!(ui.state.db.views.len(), 1);
-    let name = ui.state.db.views[0].name.clone();
+    let name = ui.state.db.views[0].id.clone();
     ui.state.apply(Act::ClearFilter);
     ui.state.apply(Act::Board(false));
     ui.state.apply(Act::View(name));
-    assert!(ui.state.board);
+    assert!(ui.state.is_board());
     assert_eq!(ui.state.filter, filter);
 
     act!(Act::Wiki(Do::New(None, false)));
@@ -662,25 +672,28 @@ async fn desktop_writes() {
     assert!(on_disk("BUILD"));
     assert!(!on_disk(CANARY) && !on_disk(&login.token));
     let root = ui.state.db.leases[0].id.clone();
-    let runner = ui
-        .state
-        .db
-        .agents
-        .iter()
-        .find(|x| x.target.as_ref().unwrap()["actor"] == agents[1])
-        .unwrap()
-        .id
-        .clone();
     // Letting another agent use it too is a release as well, so the browser does that.
     let lease = stack.op("key.list", json!({})).await["items"][0]["leases"][0].clone();
     let extend = json!({"id":root,"expected":lease["rev"],
         "target":{"actor":agents[1],"connection":b.field("connection_id")}});
     stack.op("key.extend", extend).await;
     until(&mut ui, "second agent", |s| s.db.leases.len() == 2).await;
-    act!(Act::RevokeAgent(runner));
-    assert_eq!(ui.state.db.leases.len(), 1);
-    act!(Act::Revoke(root));
-    assert!(ui.state.db.leases.is_empty());
+    // The page Access ends the first one, and with it the other. It is open until the server says that
+    // it is over.
+    let id: Id = root.parse().unwrap();
+    let end = access::End {
+        kind: access::What::Key,
+        thing: id,
+        way: Some(id),
+    };
+    ui.update(|s, tx| s.run(Act::End(end), tx));
+    assert_eq!(ui.state.db.leases.len(), 2);
+    until(&mut ui, "the end of a key", |s| {
+        s.db.leases.is_empty() && s.ending.is_empty()
+    })
+    .await;
+    assert!(ui.state.still_open.is_empty());
+    check(&stack, &mut ui, "ended").await;
     for with_key in [false, true] {
         let request_id = Id::new_v4().to_string();
         let mut handoff = json!({"id":request_id,"target":agents[1],"domain":"ci","need":"Check invoice",
@@ -707,6 +720,32 @@ async fn desktop_writes() {
         assert!(ui.state.ask(&request_id).is_none());
         assert_eq!(ui.state.db.leases.len(), usize::from(with_key));
     }
+    // A lost laptop: its agent is signed out, its key has ended, and it is gone from the list.
+    let runner = ui
+        .state
+        .db
+        .agents
+        .iter()
+        .find(|x| x.target.as_ref().unwrap()["actor"] == agents[1])
+        .unwrap()
+        .clone();
+    let connection = runner.connection().map(str::to_owned);
+    assert_eq!(connection.as_deref(), Some(b.field("connection_id")));
+    b.data(&["issue", "list"], "").await;
+    ui.update(|s, tx| s.run(Act::Disconnect(runner.id.clone(), connection), tx));
+    assert_eq!(ui.state.leaving.len(), 1);
+    until(&mut ui, "the end of an agent", |s| {
+        s.leaving.is_empty() && s.db.agent(&runner.id).is_none() && s.db.leases.is_empty()
+    })
+    .await;
+    let live = "SELECT count(*) FROM connections WHERE workspace_id=$1 AND revoked_at IS NULL
+        AND id IN (SELECT connection_id FROM agent_sessions WHERE state<>'idle')";
+    assert_eq!(stack.count(live).await, 0);
+    let keys = "SELECT count(*) FROM key_leases WHERE workspace_id=$1 AND state='active'";
+    assert_eq!(stack.count(keys).await, 0);
+    let refused = b.run(&["issue", "list"], "").await;
+    assert!(!refused.status.success());
+    check(&stack, &mut ui, "disconnected").await;
     proxy.abort();
 }
 use zack_app::{
@@ -714,9 +753,136 @@ use zack_app::{
     state::Snooze,
     store::{self, Store},
 };
+use zack_proto::access;
 
 /// Wait for a new committed frame, then compare the desktop's delta projection to
 /// a fresh, independent snapshot. Optimistic changes alone cannot pass this check.
+/// The order by hand, a drag to other groups and a saved view, on the server and after a restart.
+#[tokio::test]
+async fn lists_are_arranged() {
+    use zack_app::state::lists::{By, Do, Group};
+    let stack = Stack::new().await;
+    let (key, tokens) = stack.desktop().await;
+    let login = sync::Login {
+        origin: stack.origin.clone(),
+        token: text(&tokens["access_token"]).into(),
+        key: Some(key),
+        profile: None,
+    };
+    let home = Temp::new();
+    let file = home.0.join("replica.sqlite3");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "sign-in", |s| !s.db.me.is_empty()).await;
+    let id = |n: usize| format!("Z-{n}");
+    macro_rules! act {
+        ($a:expr) => {{
+            let action = Act::from($a);
+            write(&stack, &mut ui, &file, action).await
+        }};
+    }
+    let project = json!({"id":Id::new_v4(),"expected":"0","slug":"billing","name":"Billing",
+        "tier":"firma","health":"unknown","archived":false});
+    stack.op("project.save", project).await;
+    until(&mut ui, "project", |s| s.db.project("billing").is_some()).await;
+    ui.state.apply(Act::Go(Screen::Issues));
+    for title in ["One", "Two", "Three"] {
+        ui.state.apply(Act::New(String::new()));
+        ui.state.draft.title.text = title.into();
+        act!(Act::Create);
+    }
+    ui.state.apply(Act::SortBy(By::Hand));
+    assert_eq!(ui.state.order(), [id(1), id(2), id(3)]);
+
+    act!(Do::Put(vec![id(3)], vec![], Some((id(1), false))));
+    assert_eq!(ui.state.order(), [id(3), id(1), id(2)]);
+    let place = stack.op("issue.get", json!({"ref": id(3)})).await["position"].clone();
+    assert!(place.as_f64().is_some_and(|p| p < 1.0), "{place}");
+
+    // Two at once into another project and another priority, and one undo for all of it.
+    let to = vec![Group::Project("billing".into()), Group::Priority(4)];
+    act!(Do::Put(vec![id(1), id(2)], to, None));
+    let moved = "SELECT count(*) FROM issues WHERE workspace_id=$1 AND project_id IS NOT NULL
+        AND priority='urgent'";
+    assert_eq!(stack.count(moved).await, 2);
+    act!(Act::Undo { sure: false });
+    assert_eq!(stack.count(moved).await, 0);
+
+    for a in [Act::GroupBy(By::Who), Do::Lanes(By::Priority).into()] {
+        ui.state.apply(a);
+    }
+    ui.state.apply(Do::Form(None).into());
+    ui.state.lists.form.name.text = "Money".into();
+    ui.state.apply(Do::Icon("bolt").into());
+    act!(Do::Named);
+    let view = ui.state.db.views[0].clone();
+    assert_eq!((&*view.name, &*view.icon), ("Money", "bolt"));
+    assert_eq!(ui.state.view, view.id);
+    ui.state.apply(Act::SortBy(By::Title));
+    assert!(ui.state.strayed());
+    act!(Do::Update(view.id.clone()));
+    assert!(!ui.state.strayed());
+
+    drop(ui);
+    ui = window(&login, &home.0.join("second.sqlite3"));
+    until(&mut ui, "everything again", |s| {
+        s.db.views.len() == 1 && s.db.issues.len() == 3
+    })
+    .await;
+    let file = home.0.join("second.sqlite3");
+    let seen = ui.state.db.views[0].clone();
+    assert_eq!((&seen.name, &seen.icon), (&view.name, &view.icon));
+    ui.state.apply(Act::View(seen.id.clone()));
+    let shape = ui.state.shape();
+    let shape = (shape.group, shape.lanes, shape.sort);
+    assert_eq!(shape, (By::Who, By::Priority, By::Title));
+    ui.state.apply(Act::View("All".into()));
+    ui.state.apply(Act::SortBy(By::Hand));
+    assert_eq!(ui.state.order(), [id(3), id(1), id(2)]);
+
+    write(&stack, &mut ui, &file, Do::Drop(seen.id).into()).await;
+    assert!(ui.state.db.views.is_empty());
+    let kept = "SELECT count(*) FROM saved_views WHERE workspace_id=$1 AND archived_at IS NULL";
+    assert_eq!(stack.count(kept).await, 0);
+    write(&stack, &mut ui, &file, Act::Undo { sure: false }).await;
+    assert_eq!(ui.state.db.views.len(), 1);
+    assert_eq!(stack.count(kept).await, 1);
+
+    // An agent asks for more than the window has a menu for, and for a table.
+    let all = vec![id(1), id(2), id(3)];
+    write(
+        &stack,
+        &mut ui,
+        &file,
+        Act::Status(all, zack_app::model::St::Todo),
+    )
+    .await;
+    let first = stack.op("issue.get", json!({"ref": id(1)})).await;
+    let second = stack.op("issue.get", json!({"ref": id(2)})).await;
+    let input = json!({"id": first["id"], "expected": first["rev"], "to": second["id"],
+        "relation": "blocks", "remove": false});
+    stack.op("issue.relate", input).await;
+    let theirs = Id::new_v4().to_string();
+    let input = json!({"id": theirs, "expected": "0", "name": "Next", "layout": "table",
+        "visibility": "workspace", "filter": {"ready": true}});
+    stack.op("view.save", input).await;
+    until(&mut ui, "the view of an agent", |s| {
+        s.db.views.len() == 2 && s.db.issue("Z-2").is_some_and(|i| i.held)
+    })
+    .await;
+    ui.state.apply(Act::View(theirs.clone()));
+    let mut shown = ui.state.order();
+    shown.sort();
+    let listed = stack.op("issue.list", json!({"view": theirs})).await;
+    let listed = listed["items"].as_array().unwrap().len();
+    assert_eq!((shown, listed), (vec![id(1), id(3)], 2));
+    ui.state.apply(Do::Form(Some(theirs)).into());
+    ui.state.lists.form.name.text = "Up next".into();
+    write(&stack, &mut ui, &file, Do::Named.into()).await;
+    let same = "SELECT count(*) FROM saved_views WHERE workspace_id=$1 AND name='Up next'
+        AND layout='table' AND filter='{\"ready\": true}'::jsonb";
+    assert_eq!(stack.count(same).await, 1);
+}
+
 async fn write(stack: &Stack, ui: &mut Window, file: &Path, act: Act) {
     let seq = stack
         .count("SELECT sync_seq FROM workspaces WHERE id=$1")
@@ -788,17 +954,45 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
         }
     }
     let actor = stack.op("prime", json!({})).await;
-    let expected = sync::project(
+    let mut expected = sync::project(
         rows,
         chrono::Local::now().date_naive(),
         Some(text(&actor["actor"]).parse().unwrap()),
     );
+    // The window learns this from the response header, outside the snapshot rows.
+    expected.additions = zack_proto::knows();
+    // The signs of a session and the minutes left move with the clock and are no news.
+    let still = |db: &mut zack_app::model::Db| {
+        for one in db.agents.iter_mut() {
+            (one.seen, one.wake) = (None, String::new());
+        }
+        db.handed.iter_mut().for_each(|one| one.seen = None);
+        db.leases.iter_mut().for_each(|one| one.min = 0);
+    };
+    still(&mut expected);
+    let told = std::cell::RefCell::new(String::new());
     // An answered card stays until its receipt arrives. Only the app knows it that long.
     until(ui, what, |s| {
         let mut db = s.db.clone();
+        still(&mut db);
         db.quiet.retain(|q| expected.quiet.contains(q));
-        // What the server's clock said is no row of the replica.
-        db.clock = expected.clock;
+        // What the server's clock said is no row of the replica, and neither is who read the keys.
+        (db.clock, db.leases_read) = (expected.clock, expected.leases_read);
+        let (here, there) = (format!("{db:#?}"), format!("{expected:#?}"));
+        let same = here.lines().zip(there.lines()).take_while(|(a, b)| a == b);
+        let from = same.count().saturating_sub(2);
+        let near = |all: &str| {
+            all.lines()
+                .skip(from)
+                .take(12)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let differ = format!("here:\n{}\nthere:\n{}", near(&here), near(&there));
+        if db != expected && *told.borrow() != differ {
+            eprintln!("{what}, still different: {differ}");
+            *told.borrow_mut() = differ;
+        }
         db == expected
     })
     .await;

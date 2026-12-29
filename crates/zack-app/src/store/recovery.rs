@@ -632,6 +632,7 @@ impl Store {
                 // An edit queued behind a new contact or note can also have revision zero.
                 "contact.save" if !p.input["project"].is_string() => None,
                 "note.save" if !p.input["contact"].is_string() => None,
+                "time.save" if !p.input["start"].is_string() => None,
                 op if p.is_save() && p.input["expected"] == "0" => replacement(op),
                 _ => None,
             };
@@ -843,6 +844,7 @@ mod tests {
             ("project.save", "name"),
             ("contact.save", "name"),
             ("note.save", "text"),
+            ("time.save", "note"),
         ];
         for (op, field) in saves {
             for number in [1, 2, 3] {

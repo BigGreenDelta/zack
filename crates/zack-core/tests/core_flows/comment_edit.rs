@@ -1,6 +1,32 @@
 use super::*;
 
 #[tokio::test]
+async fn a_correction_reaches_only_open_mentions() {
+    let w = World::new().await;
+    let issue = w.issue(w.ada, "Review").await;
+    let comment = id();
+    let said = json!({"id":comment,"issue":issue["id"],"body":"@bob Monday"});
+    w.ok(w.ada, "issue.comment", said).await;
+    let card = w.inbox(w.bob).await.remove(0);
+    let before = snapshot(&w, w.bob, 100).await;
+    let edit = |rev, body| json!({"id":comment,"expected":rev,"body":body});
+    w.ok(w.ada, "comment.edit", edit("1", "Tuesday")).await;
+    let cards = w.inbox(w.bob).await;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["id"], card["id"]);
+    assert_eq!(cards[0]["summary"], "Tuesday");
+    assert_eq!(cards[0]["rev"], "2");
+    let after = delta(&w, w.bob, &before).await.unwrap();
+    assert_eq!(after.rows, snapshot(&w, w.bob, 100).await.rows);
+    let stop = json!({"id":card["id"],"expected":"2","reason":"Seen"});
+    w.ok(w.bob, "request.stop", stop).await;
+    w.ok(w.ada, "comment.edit", edit("2", "@bob Wednesday"))
+        .await;
+    assert!(w.inbox(w.bob).await.is_empty());
+    assert_eq!(w.request(w.bob, &card).await["body"]["question"], "Tuesday");
+}
+
+#[tokio::test]
 async fn one_writer_wins_and_readers_keep_the_history() {
     let w = World::new().await;
     let issue = w.issue(w.ada, "Proofread").await;
@@ -103,4 +129,21 @@ async fn an_agent_needs_its_own_comment_and_current_access_even_on_replay() {
         let events = w.ok(other, "event.list", history.clone()).await;
         assert_eq!(events["items"], json!([]));
     }
+}
+
+#[tokio::test]
+async fn a_connector_cannot_make_somebody_elses_words_editable() {
+    let w = World::new().await;
+    let issue = w.issue(w.ada, "Review").await;
+    let comment = id();
+    let said = json!({"id":comment,"issue":issue["id"],"body":"From GitHub"});
+    w.ok(w.ada, "issue.comment", said).await;
+    w.sql("UPDATE comments SET github_origin='in:1:2' WHERE workspace_id=$1")
+        .await;
+    let edit = json!({"id":comment,"expected":"1","body":"Mine"});
+    assert_eq!(w.err(w.ada, "comment.edit", edit).await, Forbidden);
+    assert_eq!(
+        w.get(w.ada, "Z-1").await["comments"]["items"][0]["external"],
+        true
+    );
 }

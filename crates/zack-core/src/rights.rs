@@ -12,10 +12,25 @@ use crate::{Output, Principal, Tx};
 use sqlx::Row;
 use zack_proto::{ErrorCode::*, *};
 
+mod asked;
+mod passes;
+pub use asked::{Ends, WEEK, may_ask, reads, says, sentences};
+pub(crate) use asked::{asked, opened};
+pub use passes::*;
+
 /// Creating, and changing or withdrawing what the agent made itself.
 pub const ACT: &[&str] = &["commit"];
 /// Finishing what is assigned to it. `complete` is the narrower word, so it decides if both are set.
 pub const FINISH: &[&str] = &["complete", "commit"];
+
+/// An explicit grant for just this connection. A new installation starts without it.
+pub fn pages(connection: Id) -> String {
+    format!("pages:{connection}")
+}
+
+pub(crate) fn writes_pages(viewer: &Viewer) -> bool {
+    viewer.allowed(ACT) && viewer.granted(&pages(viewer.connection))
+}
 
 /// The first of these words that a policy sets decides, and anything but `true` restricts.
 pub fn allows(policy: &serde_json::Value, words: &[&str]) -> bool {
@@ -49,12 +64,12 @@ async fn rule(tx: &mut Tx<'_>, viewer: &Viewer, input: &Input) -> Result<Rule, E
             }
             Rule::Free
         }
+        // Only its own question can be taken back, see `machine::step`.
         Input::IssueComment(_)
         | Input::CommentEdit(_)
         | Input::RequestAsk(_)
-        | Input::RequestAnswer(_) => Rule::Free,
-        // Staging alone grants no access. The comment or suggestion still passes this gate.
-        Input::FileAdd(_) => Rule::Free,
+        | Input::RequestAnswer(_)
+        | Input::RequestStop(_) => Rule::Free,
         // What was said about a contact is a comment on it. An older note is not.
         Input::NoteSave(v) => free(v.expected == Rev::ZERO),
         // Work and keys that a person released to it.
@@ -308,10 +323,7 @@ async fn chain(
             .fetch_optional(&mut **tx)
             .await
             .map_err(db)?;
-            next = on
-                .filter(|r| !r.starts_with("saved:"))
-                .map(|r| r.parse())
-                .transpose()?;
+            next = on.map(|r| r.parse()).transpose()?;
         }
         found.push(link);
     }
@@ -400,10 +412,11 @@ async fn merged(
                AND EXISTS(SELECT FROM jsonb_array_elements(r.safe_changes) s WHERE s->>'field'='status'
                  AND s->>'before' IN ('done','canceled') AND s->>'after' NOT IN ('done','canceled'))
                AND NOT EXISTS(SELECT FROM audit_events u WHERE u.workspace_id=$1 AND u.inverse_of=r.id)),'-infinity'))
-         FROM audit_events e
-         CROSS JOIN jsonb_array_elements(e.safe_changes) c
-         JOIN pr_links p ON p.workspace_id=e.workspace_id AND 'pr_link:'||p.id::text=c->>'subject'
-         WHERE e.workspace_id=$1 AND e.op='issue.comment' AND e.subjects @> ARRAY[$2] AND p.issue_id=$3::uuid",
+         FROM pr_links p WHERE p.workspace_id=$1 AND p.issue_id=$3::uuid AND
+           ('pr_link:'||p.id::text=$2 OR EXISTS (
+             SELECT FROM audit_events e CROSS JOIN jsonb_array_elements(e.safe_changes) c
+             WHERE e.workspace_id=$1 AND e.op='issue.comment' AND e.subjects @> ARRAY[$2]
+               AND 'pr_link:'||p.id::text=c->>'subject'))",
     )
     .bind(viewer.workspace)
     .bind(source.to_string())
@@ -445,6 +458,9 @@ pub async fn cited(
     let sql = match kind.as_str() {
         "issue" => {
             "SELECT zack_issue_key(issues)||' '||title,'/issues/'||id FROM issues WHERE workspace_id=$1 AND id=$2"
+        }
+        "pr_link" => {
+            "SELECT 'Pull request #'||pr_number,CASE WHEN url LIKE 'https://github.com/%' THEN url END FROM pr_links WHERE workspace_id=$1 AND id=$2"
         }
         "comment" => {
             "SELECT 'a comment by '||a.name||CASE WHEN i.id=$3 THEN '' ELSE ' on '||zack_issue_key(i) END||': '||c.body,'/issues/'||i.id
@@ -648,8 +664,7 @@ pub async fn twin(
     // The page text can be long and decides nothing here, so it stays in the database.
     let rows = sqlx::query(
         "SELECT id,frozen_input-'markdown' AS input,evidence->>'source_ref' AS source FROM proposals
-         WHERE workspace_id=$1 AND author_id=$2 AND op=$3 AND state='pending'
-           AND (expires_at IS NULL OR expires_at>clock_timestamp())
+         WHERE workspace_id=$1 AND author_id=$2 AND op=$3 AND state='pending' AND expires_at>clock_timestamp()
            AND base_rev=$5 AND ($4::uuid IS NULL OR target_id=$4) ORDER BY created_at,id",
     )
     .bind(viewer.workspace)

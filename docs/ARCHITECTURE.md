@@ -1,6 +1,6 @@
 # Zack v2 architecture
 
-This contract targets Rust 2024, pinned rustc 1.100.1, one Cargo workspace and one Postgres database. All application code, generators, clients and tests use Rust and Rune. No TypeScript, Node, Bun, embedded model, inference call or hosted AI service. Ideen, Asse and Clockify have no v2 domain, importer write path or navigation. Preserve excluded v1 records in the source backup.
+This contract targets Rust 2024, pinned rustc 1.100.1, one Cargo workspace and one Postgres database. All application code, generators, clients and tests use Rust and Rune. No TypeScript, Node, Bun, embedded model, inference call or hosted AI service. Ideen and Asse have no v2 domain, importer write path or navigation. Time tracking is back, see [Time](TIME.md). Preserve excluded v1 records in the source backup.
 
 ## Ownership
 
@@ -20,18 +20,18 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **57 application tables** including 50 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **95 application tables** and two more derived tables with pgvector. The table below describes 82 of them. The migration tests check the full count and forced row security. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `localhost:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
 | # | Table | Key fields, constraints and access paths |
 |---:|---|---|
-| 1 | workspaces | slug unique, sync_seq, retained_from, next_issue_number, access_epoch |
+| 1 | workspaces | slug unique, sync_seq, retained_from, next_issue_number, access_epoch, company. What a customer reads as our name |
 | 2 | actors | handle unique, kind, owner_id, role, capabilities, enabled, policy, verified_email, slack_user_id |
 | 3 | connections | actor_id, device_label, client_id, proof_public_key, scopes, access_epoch, revoked_at |
 | 4 | auth_challenges | kind, purpose, lookup_digest unique, verifier_digest, pkce_challenge, attempts, expires_at, consumed_at |
 | 5 | token_families | connection_id unique, generation, current_digest, previous_digest, grace_until, sealed_successor, revoked_at, expires_at |
-| 6 | agent_sessions | connection_id, session_id unique per connection, state, last_seen, listener, issue_id, acked_seq |
+| 6 | agent_sessions | connection_id, session_id unique per connection, state, last_seen, listener, issue_id, acked_seq, t3 (the thread of T3 Code, sent only to the agent's person), doing_verb, doing_object, sign_at. The last three are for the agent's own person and in no replica row |
 | 7 | operation_receipts | unique(caller_connection_id,idempotency_key), op, keyed_digest, safe_result_ref, original_seq |
 | 8 | audit_events | actor_id, connection_id, sync_seq, op, subjects, safe_changes, inverse_of unique when set |
 | 9 | sync_log | primary key(workspace_id,sync_seq), event_ids, ordered mutations, addressed signals and audience descriptors |
@@ -39,7 +39,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 11 | milestones | project_id, name, due_on |
 | 12 | cycles | project_id, start_date, end_date, check start_date < end_date |
 | 13 | labels | name unique, color |
-| 14 | saved_views | owner_id, visibility, typed filter JSON, layout |
+| 14 | saved_views | owner_id, visibility, typed filter JSON, layout, icon, display JSON |
 | 15 | issues | number unique, creator_id, assignee_id, project_id, parent_id, milestone_id, cycle_id, status, priority, scope, stand, expires_at, position. Index (project_id,status,priority,number), (assignee_id,status), (expires_at) |
 | 16 | issue_labels | primary key(workspace_id,issue_id,label_id) |
 | 17 | issue_relations | unique(from_id,to_id,relation), reverse index, reject self |
@@ -47,10 +47,10 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 19 | proposals | kind, target_id, base_rev, frozen_input, evidence, reviewer_id, state, expires_at |
 | 20 | requests | kind, requester_id, target_id, claimed_by, parent_id, state, body, sealed_review_digest, outcome metadata, deadline. Index (target_id,state,deadline) |
 | 21 | request_messages | request_id, author_id, reply, evidence, key_ref, sync_seq |
-| 22 | pages | slug unique, project_id, owner_id, scope, purpose, current_rev, title, markdown |
-| 23 | page_versions | unique(page_id,rev), immutable authored snapshot, evidence |
+| 22 | pages | slug unique, project_id, owner_id, scope, purpose, current_rev, title, markdown, review |
+| 23 | page_versions | unique(page_id,rev), immutable authored snapshot, evidence, review |
 | 24 | page_aliases | slug unique, page_id. Reserve current and historical names in one namespace |
-| 25 | memory_facts | page_id, text, kind, source_ref, valid_from, valid_until, superseded_by unique when set, author_id. Index (page_id,valid_from,valid_until) |
+| 25 | memory_facts | page_id, text, kind, source_ref, source, quote, valid_from, valid_until, superseded_by unique when set, author_id. Index (page_id,valid_from,valid_until) |
 | 26 | memory_entities | unique(kind,object_id), display_name, canonical_ref |
 | 27 | memory_edges | unique(from_id,to_id,predicate,source_ref), reverse index (to_id,predicate,from_id), source_rev |
 | 28 | search_documents | unique(entity_id,source_rev), normalized text, tsvector GIN, trigram GIN, model and vector (no longer used), content_digest |
@@ -58,7 +58,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 30 | secrets | collection_id, name, current_version, unique(collection_id,name) |
 | 31 | secret_versions | unique(secret_id,version), key_epoch, salt, wrapping_nonce, wrapped_dek, data_nonce, ciphertext with tag |
 | 32 | actor_public_keys | actor_id, fingerprint, public_key, verified_by, verified_at |
-| 33 | key_batches | request_id unique and equal to id, unique(caller_connection_id,idempotency_key), digest, refs, target, minutes, deadline, state |
+| 33 | key_batches | request_id unique and equal to id, unique(caller_connection_id,idempotency_key), digest, refs, target, minutes, deadline, state, two_yeses, agreed (whose yeses released it) |
 | 34 | key_leases | batch_id, root_id, target_connection_id, target_actor_id, refs, expires_at, used_at, revoked_at. Unique active target per root |
 | 35 | one_use_secrets | request_id unique, recipient_connection_id, same envelope fields as secret_versions, expires_at, consumed_at |
 | 36 | connectors | provider, external account ID, typed config, private credential handle, enabled |
@@ -68,7 +68,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 40 | migration_map | unique(source_instance,source_table,source_id), target_ref, digest, imported_at |
 | 41 | api_tokens | v1 `zk_` tokens: actor_id, name, prefix unique, token_hash, app_session, last_used_at, revoked_at |
 | 42 | removed_logins | primary key(workspace_id,email), removed_at |
-| 43 | files | name, mime, size, data, owner_only, created_by, deleted_at, upload_connection, received, complete, parents |
+| 43 | files | v1 uploads, and the file a wiki page was made from, which has the ID of its page: name, mime, size, data, owner_only, created_by, deleted_at |
 | 44 | link_mentions | Source kind, ID and possible target name, including unresolved links. The Markdown parser verifies candidates. |
 | 45 | search_sources | Source kind, ID, revision and indexed revision. A partial index finds objects missing a current document. |
 | 46 | search_postings | Document ID and distinct lexeme or trigram. Workspace and term lead the lookup index. |
@@ -77,14 +77,41 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 49 | legacy_records | v1 rows without a place in v2: unique(source_table,source_id,private_to), at, actor_id, subject, data. Read by workspace owners or the one person it belongs to, written only by the import. `private_to` is from that day, so whoever builds a reader also asks `standing` when it reads, because something can turn private later |
 | 50 | invites | actor_id, created_by (none from the machine of the server), email, lookup_digest unique, expires_at, accepted_at, browser_digest, revoked_at |
 | 51 | push_devices | connection_id, actor_id, endpoint unique, public_key, secret, told, due_at. Ends with its connection |
-| 52 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
-| 53 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
-| 54 | project_prefixes | prefix unique per workspace, project_id. Claims survive project deletion |
-| 55 | issue_keys | project_id, issue_id, number unique per project. Drafts and deleted issues keep their numbers |
-| 56 | key_calls | actor_id, connection_id, lease_id, key_ref, key_version, host, method |
-| 57 | file_parts | file_id, start_at, data for each part after the first |
-| 58 | saved_chats | Private transcript, note and filing result. Unique by owner, session, part and digest within a workspace |
-| 59 | deleted_saved_sessions | Workspace, owner and session hash. Prevents a retry from restoring a deleted chat |
+| 52 | passes | Who may reach what: object_kind (machine, visit, service, shelf, screen), object_id and scope_ref (only this part), to_kind (everyone, role, person with their agents, agent), level (ask, look, work), until, issue_id (ends with the issue), parent_id (given on, never wider), decision (what the person read), given_by, ended_at. Giving needs the browser, ending a person. `zack_core::rights::pass` alone answers. Without a pass it answers as for something that does not exist, and with `ask` that one may ask |
+| 53 | pass_uses | pass_id, actor_id, what (one word), started_at, ended_at. Never content |
+| 54 | hub_servers | A connected service: slug, name, url, account (none, shared, each, key), own (an owner or admin entered the address), connected_by, connected_at, listed_at (when its tools were read, empty while disconnected) |
+| 55 | hub_accounts | The sign-in of Zack at a service, sealed as one: tokens and client. signed_in_by, refused (a person has to sign in again) |
+| 56 | hub_sign_ins | A sign-in on its way through a browser: digest of the state, actor, browser session, sealed verifier. Ten minutes, once |
+| 57 | hub_tools | name, about, input, read_only, destructive, fingerprint, state (on, off, waits), gone, words for `tool.find` |
+| 58 | hub_calls | Every tool call, noted before it leaves: actor, connection, use_id, tool, idempotency key, outcome (answered, failed, empty when unknown). Never what was sent or answered |
+| 59 | google_clients | What Zack is known as at Google: client_id, sealed secret, set_by. One for each workspace |
+| 60 | google_accounts | The sign-in of one person at Google for one purpose (mail, files), sealed. email (only they see it), refused. Read through `google::token` alone, which takes the person and no account |
+| 61 | key_yeses | primary key(workspace_id,batch_id,actor_id), said_at. Written once for each person, for a batch that needs two |
+| 62 | session_nudges | primary key(workspace_id,session_row), actor_id, nudge ask or stop. The last word of a person to a quiet session, gone once its computer took it |
+| 63 | time_entries | person_id, author_id, agent, session_id, project_id, issue_id, note, started_at, ended_at, zone, day, timer, cut, late, billable, rate_cents, currency, external_ref unique, print, table_ref unique, table_print. At most one running timer per person and one per session |
+| 64 | time_projects | The id of the project, billable, rate_cents, currency, budget_minutes |
+| 65 | time_locks | person_id (none: everybody), from_day, until_day, state (handed_in, settled, returned), note. At most one open week per person and Monday |
+| 66 | time_imports | event_id, entry_id, rev, was. What one import wrote, so that it can be taken back as a whole |
+| 67 | machines | The computers of a person, see [ROAD.md](ROAD.md): person_id, connection_id, key unique, name, who signed it, reaches, closed, removed_at, asked_at, looked_at. Unique name and connection among those not removed. A row stays, because others follow its signature |
+| 68 | visits | actor_id (who helps), contact_id, agents, ended_at, ended_by. `created_at` is the start. Never what was seen. See [HELP.md](HELP.md) |
+| 69 | shelves | A shared folder: owner, name as its owner wrote it, kind (drive, link, computer), place (its id or path), connection_id of the computer, where its meetings go and since when, closed_at. Never what is in it |
+| 70 | file_reads | Who read which file: use_id (in `pass_uses`, with actor and time), shelf_id, file, name. Never what was in it |
+| 71 | shelf_meetings | The page that a meeting became, its revision as Zack wrote it, and the files it was made of |
+| 72 | rooms | What is open to somebody outside: issue_id or project_id, host_id, company, title and body as released, progress, suggestion and suggested (what the host's own agent would answer, and its number), until, ended_at, ended_by, notice_id (the card that tells the host). See docs/OUTSIDE.md |
+| 73 | room_grants | One link into a room: role (guest, customer, or helper, which only suggests), name, until, ended_at. The link is made from the id with a key of the server and stands nowhere. Never an actor, never a pass |
+| 74 | room_messages | What was said: n, grant_id or actor_id, program, text. No operation reads it |
+| 75 | room_files | Copies of files, deleted when the room ends |
+| 76 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
+| 77 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 78 | saved_chats | Owner, saving actor, session and part, original content digest, transcript, note, filing state and page IDs |
+| 79 | deleted_saved_sessions | Owner and session digest to prevent a retry after deletion |
+| 80 | saved_citations | Fact ID, chat ID and optional position, length and digest of a quotation |
+| 81 | project_prefixes | Each current or former prefix belongs to one project in the workspace |
+| 82 | issue_keys | One number per issue and project. Moving an issue or removing a project never frees a number |
+
+An issue keeps its workspace number (`Z-12`). Its project may also give it a name like `MAR-1`. The `issue_aliases` view pairs every prefix a project has used with every number it has assigned. Resolve names to IDs before checking visibility. Search, wiki links, bookmarks and GitHub use the same names. The runner uses the current name for new branches and keeps existing folders.
+
+Saved chats outlive issue handovers. They never enter shared search, replication or a room. Row policies check the current connection and its live private grant. Receipts and events contain no transcript. A fact stores its page as the public source. The private citation is resolved at read time, after checking access to the fact. A redaction invalidates older downloadable answers that mention saved chats.
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 
@@ -124,7 +151,7 @@ Review-required work passes through in_review and a human finish. Reject start w
 | From | Event and guard | To and effect |
 |---|---|---|
 | absent | draft, agent commitment that its owner restricted, or assignment requiring another person's consent | pending draft with recipient and frozen fields |
-| absent | agent edit of title or body somebody else wrote, a page save that needs review, an edit of a project or label that belongs to another person, or agent cancel of work that is not its own | pending suggestion with base revision, zero for new |
+| absent | agent edit of title or body somebody else wrote, of a project or label that belongs to another person, agent cancel of work that is not its own, or a page save that needs approval | pending suggestion with base revision, zero for new |
 | pending | human reviewer approves unchanged base and evidence before expiry | accepted, issue creation or exact patch/page save once |
 | pending | reviewer rejects | rejected |
 | pending | sweep when due | expired |
@@ -178,13 +205,15 @@ A person in a browser decides about keys. Nothing that lies on a computer does.
 
 - **A collection belongs to a person.** One that an agent makes belongs to the agent's person, who approves its releases. An agent without a person cannot make one, and an agent names nobody but its person and itself in it. An agent may add a new key where it is a writer. It never replaces, renames or revokes a stored key and never changes who sees, writes or approves. Those answers are 403 and name `/keys`, where a person makes and changes collections and sees who else can replace the keys of each one or ask for them. When an agent owns one, as older ones may, only its person may take it over. When the person is gone, only somebody who already approves its keys may. Nobody gets more than they had, so writing into it or owning the workspace is no reason, and one without such a person stays closed: `/keys` says so, and the keys are stored again in a new one. `/keys` and the vault ask one rule, `MAY_CHANGE` in `zack-vault/src/store.rs`.
 - **The card shows everything, or nobody can approve it.** `/approve/{id}` lists every key by collection and says who may use them: the name, the handle, whose agent it is and on which computer. Each key says one thing: the agent never sees it, or it receives the value. When a text or the names of the keys do not fit, the card is cut and says so, and nobody can agree there: no approval, no answer, no release, with or without keys. Only Reject is left, and "Show all" (`?all=1`), where the whole text stands and everything can be decided. Characters that nobody can see follow one list, `signs` in `zack-proto/src/card.rs`, for every text on every card: the page, the app, Slack and the CLI. Inside an emoji or between letters of a script that needs them they stay. Where they may be right they are spelled out (`\u{200c}`), so they were seen and can be agreed to. Where they have no work to do, they are spelled out and nobody agrees, in no view. The POST checks the same rule (`Decision::offer`) for the view that the form came from, and its token holds for that view only, so a hand-made form gets no further. The card and the list on the home page ask one rule who may decide, `DECIDES` in `html.rs`. While a handoff waits, it decides about its keys and nobody else does.
+- **Two yeses, where a collection asks for them.** Two different people who approve all of the keys have to say yes. An agent's person counts once, like everybody. The first yes is written into `key_yeses`, puts the card before somebody else and leaves one hour at most. One no ends it. The card names who said yes, and a yes of somebody who left or no longer approves is worth nothing. A request keeps the rule it was made under, and one that is still open takes on a rule that came since. Who released the keys is kept with the batch, so it stays true when they leave. The rule needs two people to begin and two to end: the first asks, the other agrees within an hour, and only when nobody else is left one person ends it alone. Such a key gets no more time and goes to no second computer without a new request. A handoff with such keys starts with the first yes, and its keys wait on a card of their own.
+- **A running key comes along to a computer of the same person only.** On `/keys/use` and on the card a person takes a key that an agent of theirs holds to another connected computer of theirs. Both connections are theirs or their agents', and both prove themselves with a key of their own, so a browser or a v1 token is none. The end stays the same, and the event names who did it.
 - **A cookie alone proves nothing.** A change with a session cookie needs our own `Origin` or `Sec-Fetch-Site: same-origin`, otherwise it is 403. Requests with a token are not concerned.
 
 The app keeps a person's sign-in and its proof key in a file. Every agent of the same user can read that file, so this sign-in proves no person where a key is at stake. A test puts every operation on one side of this table.
 
 | Path | With the sign-in of the app |
 |---|---|
-| `key.grant` approve, `key.extend`, `request.answer` with `release_with_key` | refused. The answer names `/approve/{id}`, and the app opens that page |
+| `key.grant` approve, `key.extend`, `request.answer` with `release_with_key` or `allow` | refused. The answer names `/approve/{id}`, and the app opens that page |
 | `key.ssh` with `verified` | refused, needs a browser session |
 | `key.collection`, new or changed, since it names who approves, writes and sees | refused, needs a browser session. The same for a v1 token of a person |
 | `key.set`, a new key or a new value | refused. The answer names `/keys`, the page where a person stores a key, and the app opens it |
@@ -197,6 +226,32 @@ The app keeps a person's sign-in and its proof key in a file. Every agent of the
 The sign-in itself is one approval on `/connect`, for the client `zack-app`. It acts as that person everywhere else: it reads, writes issues and pages, resolves proposals, answers questions and releases work without keys.
 
 An agent has a name of its own. It may store new keys where a collection names it as writer. A browser session can be stolen by the same user too, but not by reading one file.
+
+### Services of others
+
+Zack is a client of other MCP servers, so an agent needs no account of its own there. `hub/` in `zack-server` makes the calls, `zack_core::services` says who may.
+
+- **A person connects it once, from `/access`.** Only owners and admins. A service with an account opens its own sign-in page (OAuth 2.1 with PKCE, `iss` and a state that works once, in the browser that began it). Nobody has access until the one question is answered: only me and my agents, or everyone here. Giving needs the browser, since the app keeps its sign-in in a file. Ending is possible for whoever has it.
+- **The sign-in never leaves the server.** It is sealed like a key and goes to that service only. Everything the service says, names and descriptions of its tools as well, is searched for the token first. The log gets no word of a service. The root key can change without a new sign-in.
+- **A renewal happens once.** Renewing spends the old token, so one task does it, under a lock in the process and on the row, and saves the new one even when the caller has left.
+- **An agent sees what a pass opens.** `prime` has one line with the names, `tool.find` finds tools, `tool.call` calls one. Without a pass every answer is the one for a tool that does not exist. With `ask` the agent learns that it may ask: `request.ask` with `open` puts all it needs on one card, and one yes in the browser opens it, until the issue closes if there is one.
+- **Look means look.** Only a tool that its service marks as reading can be called. With `work` also those that change something, and one that could delete something, or says nothing about it, needs a yes for every call: a card in the browser with its name and arguments, for the person of the agent or an owner or admin. The yes counts once, for exactly this call, within an hour. Names that speak of secrets start switched off. A tool that turns harmless later waits for a person, by a fingerprint of all that the service says about it.
+- **Noted first, then sent.** A call uses up its idempotency key before it leaves. The same key never reaches the service twice, also when no answer came.
+- **Everybody has their own mail.** Google knows a workspace by one entry of its own (`/google`, `google_clients`), and each person signs in for one purpose at a time, which only looks (`google.rs`). `tool.call` takes the sign-in of the person behind the agent and has no argument that could name another one. A pass alone reads nothing until that person signed in.
+- **An own address.** An owner or admin can add any MCP service by name and address, with a key or with the sign-in it asks for. New and changed tools of such a service always wait for a person. An address never changes under a name that somebody has access to: the old one is disconnected first, and its access ends with it.
+- **Only the open internet.** Every address, also those the service names for its sign-in, has to be a public name on port 443, checked at the moment of connecting (`outside.rs`, shared with `key.call`). No redirects.
+
+### Folders of others
+
+Agents read files that lie elsewhere without an account there. `folders/` in `zack-server` reads, `zack_core::shelves` says who may, and `/folders` is where people decide.
+
+- **Three places.** Google Drive with the sign-in of the person who shares. A Drive folder that is open to everybody with its link, which needs no app and no sign-in, and where only names can be searched. A folder of a computer.
+- **Google once for a company.** The same entry at Google serves mail and files, and each person signs in for the files on their own (`google::token` with the purpose `files`). The only scope for it is `drive.readonly`, and Drive only ever gets GET.
+- **It starts closed.** A new folder is open to its owner and their agents. The owner can let others ask for it, and then they learn its name and whose it is. No answer says whether a file exists: a real one and an invented one read the same.
+- **The owner picks.** `request.ask` with `open` of kind `shelf` goes to the owner of the folder and nobody else. The card lists the files that fit the words of the question, and the owner ticks one, some or all of it, for a time. Without a time it is a day, and never more than 31. The browser is needed, as for every pass.
+- **Read where it lies now.** Before each read the way from the file up to the folder is asked for live, so a file that was moved out is closed at once. Links and shortcuts are not followed. The read is noted before the file is fetched, and nothing of a file is stored.
+- **A computer answers for itself.** `zack share` opens the page where the person says yes, and only then writes the folder on a list in the private folder of the profile. The listener then holds one request open and answers what is asked for, in folders on that list only and until their end. Only a person in a terminal can put one there. A stop and the end count for the next file, whatever the server says, and a stop in the browser takes it from the list too. Closing the computer or letting no agents in empties the list. While somebody elsewhere reads, the screen there says so. Every step goes through the open handle of the folder before (`door/dir.rs`), so a link that comes meanwhile leads nowhere. Hidden files and files with keys are not there for anybody. A piece of a file goes to an agent as it is asked for, and the server keeps none of it, so an end is one. Nothing on the computer listens to the network.
+- **Meetings.** A Drive folder can turn new recordings, transcripts and notes of Google Meet into one page for each meeting, in a project or for the owner alone. It is off until the owner says where. A page that somebody changed is left alone.
 
 ### OAuth token rotation
 
@@ -215,12 +270,14 @@ Use signed generation identifiers and a random refresh secret with keyed digest.
 ## Vault boundary
 
 - Keep a random 32-byte root outside Postgres, with versioned key epochs. Derive a wrapping key per version via ring HKDF-SHA256 with fresh salt and length-delimited workspace, epoch, object, version and purpose. Generate a fresh 32-byte DEK per stored value with the OS RNG. Use ring AES-256-GCM with distinct keys and fresh 96-bit nonces for data and DEK. Bind workspace, collection, immutable ID, name, version and purpose as canonical length-prefixed AAD. Authenticate before release. On any failure return a generic error and zero temporary buffers. Rewrap DEKs transactionally for root rotation, verify before retiring old epochs. Back up roots separately from data.
-- Accept `key.set` only from a scoped writer over a private authenticated route: an agent's proven installation, or the page `/keys` with a person's browser session. Expected zero creates, otherwise compare the current version. Append immutable ciphertext and invalidate prior leases. Public actor SSH keys are Ed25519, parsed and fingerprinted in Rust. Replacing a key clears verification. A separate human administrator confirms the displayed fingerprint against a trusted channel. SSH registration confers no lease.
+- Accept `key.set` only from a scoped writer over a private authenticated route: an agent's proven installation, or the page `/keys` with a person's browser session. Expected zero creates, otherwise compare the current version. Append immutable ciphertext and invalidate prior leases. Public actor SSH keys are Ed25519, parsed and fingerprinted in Rust. Replacing a key clears verification. A separate human administrator confirms the displayed fingerprint against a trusted channel. SSH registration confers no lease. `/ssh-key` is the page for it: a person stores their own key and sees its fingerprint, and an owner or admin other than them confirms it there.
 - For text delivery, `key_ref` is optional. When present lock the exact stored version and require current version, same workspace, and metadata visibility for both claimant and recipient. On wait, prime expansion, list and replay recheck both parties. Return unavailable=true without ref on loss or rotation. No value is requested to finish a text handoff. No delivery implies permission to redeem. A plain sentence stays plain text.
 - A credential handoff accepts private bytes only in the private delivery variant, bound to the original requester connection. Store a separate one-use envelope with deadline min(request deadline, now + 1 h). `key.receive` atomically consumes and erases the wrapped key and ciphertext before replying once. Race losers, expiry, stop and replays never retrieve bytes. Disallow one-use values in key batches.
 - Use separate private request/response types without Debug, tracing, tool serialization, persistence to receipts or automatic retries of consumption. Apply allowlists to errors, traces, crash reports, events, history, outbox, search, snapshots and MCP. No plaintext secrets, auth material or raw bodies there. Public references contain only name and version. Trust ends at the server process, OS account and authorized child. Revocation prevents future retrieval and cannot erase a previously delivered copy.
 
 ## Compiled Truth and Temporal Facts
+
+The owner's policy allows a wiki save only for the named agent connection. The general approval switch still wins. A direct edit must preserve the audience, belong to that agent's person and leave fixed pages and house rules alone. A private edit also needs the connection's private grant. A review locks and checks the text revision, changes only review metadata, and publishes the page again at the same revision. Undo restores text under the current review policy.
 
 Each accepted Markdown save checks rev, writes an immutable page_versions snapshot and updates pages in one commit. Preserve old slug aliases for `[[slug]]`, `[[slug|label]]`, `[[project:slug]]` and `[[Z-12]]`. Parse explicit links outside code spans and fenced blocks. Resolve by unique workspace key only, keep unresolved links as text and revisit on alias creation. Bind graph nodes by (kind,object_id), update only edges derived from the changed source, and keep user predicates separate from reserved wikilink edges. Backlinks sort by distinct visible supporting sources descending, latest source revision time descending, then stable ID. Require visible endpoints and source on every traversal.
 

@@ -112,6 +112,13 @@ macro_rules! made_level {
         )
     };
 }
+/// Whether the caller is a person who runs the workspace.
+macro_rules! runs_it {
+    () => {
+        "EXISTS(SELECT FROM actors _a WHERE _a.workspace_id=$1 AND _a.id={actor} AND _a.kind='human'
+            AND _a.role IN ('owner','admin') AND _a.enabled AND _a.archived_at IS NULL)"
+    };
+}
 /// The verdict on one record by itself, without what a fact was taken from. Every kind that can be
 /// named is here. An unknown one yields null, and so does a record without a row.
 const OWN: &str = concat!(
@@ -164,6 +171,26 @@ const OWN: &str = concat!(
     made_level!("_k"),
     ",(_c.archived_at IS NOT NULL)::int) FROM contact_notes _c JOIN contacts _k ON _k.workspace_id=$1 AND _k.id=_c.contact_id
         WHERE _c.workspace_id=$1 AND _c.id={id})
+    WHEN 'time_entry' THEN (SELECT ",
+    level!(
+        concat!(
+            "_t.person_id IS DISTINCT FROM {reader} AND NOT EXISTS(SELECT FROM actors _a WHERE _a.workspace_id=$1 AND _a.id={actor}
+                AND _a.id=_t.author_id AND _a.kind='agent' AND _a.owner_id=_t.person_id) AND NOT ",
+            runs_it!()
+        ),
+        "_t.archived_at IS NOT NULL"
+    ),
+    " FROM time_entries _t WHERE _t.workspace_id=$1 AND _t.id={id})
+    WHEN 'time_project' THEN (SELECT 0 FROM time_projects WHERE workspace_id=$1 AND id={id})
+    WHEN 'time_lock' THEN (SELECT ",
+    level!(
+        concat!(
+            "_t.person_id IS NOT NULL AND _t.person_id IS DISTINCT FROM {reader} AND NOT ",
+            runs_it!()
+        ),
+        "_t.archived_at IS NOT NULL"
+    ),
+    " FROM time_locks _t WHERE _t.workspace_id=$1 AND _t.id={id})
     WHEN 'saved_view' THEN (SELECT ",
     level!(
         "_v.visibility='private' AND _v.owner_id<>{actor} AND _v.owner_id IS DISTINCT FROM {reader}",
@@ -216,7 +243,7 @@ pub fn standing(kind: &str, id: &str, actor: &str, reader: &str) -> String {
             SELECT 'fact'::text,{id} UNION
             SELECT split_part(_s.source_ref,':',1),split_part(_s.source_ref,':',2)::uuid FROM _chain _b
                 JOIN memory_facts _s ON _s.workspace_id=$1 AND _s.id=_b.id
-                WHERE _b.kind='fact' AND _s.source_ref !~ '^(saved:|wiki:|Z-|ZCK-)'
+                WHERE _b.kind='fact' AND _s.source_ref !~ '^(wiki:|Z-|ZCK-)'
          ) SELECT max(coalesce({},2)) FROM _chain) ELSE {} END,2)",
         own("_chain.kind", "_chain.id"),
         own(kind, id)
@@ -440,28 +467,19 @@ pub(crate) async fn is_private(
 pub(crate) struct Caller {
     pub kind: ActorKind,
     pub owner: Option<Id>,
-    /// An explicit grant, paused while the owner requires approval.
-    pub pages: bool,
-}
-impl Caller {
-    /// Reading the owner's private knowledge and changing it need separate grants.
-    pub fn may_change_private(&self, viewer: &Viewer) -> bool {
-        self.kind == ActorKind::Human || self.pages && self.owner == Some(viewer.reader)
-    }
 }
 pub(crate) async fn caller(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Caller, ErrorCode> {
-    let row: Option<(String, Option<Id>, serde_json::Value)> = sqlx::query_as(
-        "SELECT kind,owner_id,policy FROM actors WHERE workspace_id=$1 AND id=$2 AND enabled AND archived_at IS NULL",
+    let row: Option<(String, Option<Id>)> = sqlx::query_as(
+        "SELECT kind,owner_id FROM actors WHERE workspace_id=$1 AND id=$2 AND enabled AND archived_at IS NULL",
     )
     .bind(viewer.workspace)
     .bind(viewer.actor)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    let (kind, owner, policy) = row.ok_or(ErrorCode::Forbidden)?;
+    let (kind, owner) = row.ok_or(ErrorCode::Forbidden)?;
     Ok(Caller {
         kind: unword(kind)?,
         owner,
-        pages: policy["pages"] == true && policy.get("commit").is_none_or(|set| *set == true),
     })
 }

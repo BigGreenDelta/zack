@@ -12,18 +12,9 @@ use zack_proto::{ErrorCode::*, *};
 mod redact;
 pub(super) use redact::redact;
 
-async fn scope(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<(), ErrorCode> {
-    sqlx::query("SELECT set_config('zack.saved_connection',$1,true)")
-        .bind(viewer.connection.to_string())
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-    Ok(())
-}
-
 async fn reader(tx: &mut Tx<'_>, auth: Principal) -> Result<Viewer, ErrorCode> {
     let viewer = Viewer::load(tx, auth).await?;
-    scope(tx, &viewer).await?;
+    zack_memory::saved::scope(tx, viewer.connection).await?;
     Ok(viewer)
 }
 
@@ -53,7 +44,7 @@ pub(super) async fn check_receipt(
     viewer: &Viewer,
     id: Id,
 ) -> Result<(), ErrorCode> {
-    scope(tx, viewer).await?;
+    zack_memory::saved::scope(tx, viewer.connection).await?;
     revision(tx, viewer, id).await?;
     Ok(())
 }
@@ -74,6 +65,17 @@ pub(super) async fn add(
     let viewer = reader(tx, auth).await?;
     if !viewer.delegated {
         return Err(Forbidden);
+    }
+    // The CLI also checks its environment. Other clients must not put a
+    // recognizable key in a field a delegated installation could read.
+    for value in [&input.app, &input.session, &input.title, &input.text]
+        .into_iter()
+        .chain(&input.folder)
+        .chain(&input.note)
+    {
+        if secrets::censor(value, "").1 != 0 {
+            return Err(InvalidInput);
+        }
     }
     let deleted: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM deleted_saved_sessions
@@ -221,7 +223,7 @@ pub(super) async fn get(
     ))
     .bind(auth.workspace)
     .bind(viewer.reader())
-    .bind(input.id)
+    .bind(zack_memory::saved::canonical(tx, auth.workspace, input.id).await?)
     .bind(start)
     .bind(CHARS + 1)
     .fetch_optional(&mut **tx)
@@ -286,6 +288,13 @@ pub(super) async fn mark(
             pages.push(id);
         }
     }
+    if input
+        .result
+        .as_ref()
+        .is_some_and(|s| secrets::censor(s, "").1 != 0)
+    {
+        return Err(InvalidInput);
+    }
     let rev = sqlx::query_scalar(
         "UPDATE saved_chats SET state=$4,result=$5,page_ids=$6,rev=rev+1,updated_at=now()
          WHERE workspace_id=$1 AND owner_id=$2 AND id=$3 RETURNING rev",
@@ -310,7 +319,7 @@ pub async fn still_visible(
     ids: &[Id],
     since: Seq,
 ) -> Result<bool, ErrorCode> {
-    scope(tx, viewer).await?;
+    zack_memory::saved::scope(tx, viewer.connection).await?;
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND id=ANY($3)
          AND NOT EXISTS(SELECT FROM audit_events e JOIN actors a ON a.workspace_id=$1 AND a.id=e.actor_id
@@ -358,21 +367,6 @@ pub(super) async fn delete(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
-    let cited: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM saved_chats c JOIN memory_facts f
-         ON f.workspace_id=$1 AND f.source_ref='saved:'||c.id
-         WHERE c.workspace_id=$1 AND c.owner_id=$2 AND c.session=$3)",
-    )
-    .bind(auth.workspace)
-    .bind(auth.actor)
-    .bind(&session)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    if cited {
-        // The fact keeps its revision but a replica may hold the former title and quote.
-        crate::sync::bump_epoch(tx, auth.workspace).await?;
-    }
     sqlx::query("DELETE FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND session=$3")
         .bind(auth.workspace)
         .bind(auth.actor)

@@ -3,17 +3,17 @@
 //! The source is read in one read-only snapshot. Every v1 row is mapped in memory first, so a dry
 //! run finds the same problems as the real one. Applying writes everything in one transaction and
 //! remembers each source row in `migration_map`, which makes a second run a no-op.
-//! Reports name ids, tables, chat apps and counts. They never carry titles or transcripts.
+//! Reports name ids, tables and counts. They never carry a title, an address or a value.
 //!
 //! What v2 keeps in another shape than v1, and the archive of what it has no place for, is in
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
 mod chats;
+mod document;
 mod extensions;
-mod files;
+pub mod hours;
 mod issue_keys;
-pub use issue_keys::{import_issue_keys, validate_issue_prefixes};
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};
@@ -99,7 +99,7 @@ const READ: &[&str] = &[
     "crm_interaction",
 ];
 /// Read for what [`rest`] carries over. The archive keeps every row of them too.
-const REST: &[&str] = &["request", "doc_suggestion"];
+const REST: &[&str] = &["request", "doc_suggestion", "memory_import"];
 
 /// One target row and the v1 row it came from. Without a table there is nothing to write: the row is
 /// only remembered, so that a copy of v1 without it is noticed.
@@ -221,6 +221,10 @@ fn slug(name: &str, wiki: bool, max: usize) -> String {
     }
     out.truncate(max);
     let out = out.trim_end_matches(['-', '/']);
+    // What version 1 held is nobody's house rules, whatever it was called.
+    if wiki && zack_proto::House::reserved(out) {
+        return out.replacen('_', "-", 1);
+    }
     if out.is_empty() { "import" } else { out }.to_owned()
 }
 fn unique(taken: &mut HashSet<String>, wanted: String, max: usize) -> String {
@@ -276,12 +280,29 @@ async fn read(
             report.block(table, "", "this table is unknown and holds data");
         }
     }
+    if tables.iter().any(|t| t == "file") {
+        let invalid: Vec<Id> = sqlx::query_scalar(
+            "SELECT id FROM file WHERE size IS DISTINCT FROM octet_length(data) OR data IS NULL",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(schema)?;
+        for id in invalid {
+            report.block(
+                "file",
+                &id.to_string(),
+                "size does not match the file contents",
+            );
+        }
+    }
     for table in READ.iter().chain(REST) {
         if !tables.iter().any(|t| t == table) {
             continue;
         }
         // File contents stay in the database until their row is written.
-        let projection = if *table == "file" {
+        let projection = if *table == "memory_import" {
+            "SELECT jsonb_build_object('id',id,'source_id',to_jsonb(t)->'source_id') FROM memory_import t".to_owned()
+        } else if *table == "file" {
             "SELECT jsonb_build_object('id',id,'name',name,'mime',mime,'size',size,'owner_only',owner_only,
                 'created_by',created_by,'created_at',created_at,'deleted_at',deleted_at,'sha',encode(sha256(data),'hex'))
              FROM file ORDER BY id"
@@ -356,6 +377,7 @@ struct Mapper<'a> {
     imported: HashSet<Id>,
     drafts: HashMap<Id, Option<Id>>,
     extras: Vec<Extra>,
+    chats: chats::References,
 }
 impl Mapper<'_> {
     fn push(
@@ -632,6 +654,11 @@ impl Mapper<'_> {
         let mut numbers = 0;
         let mut comments: BTreeMap<Id, Vec<&Value>> = BTreeMap::new();
         for c in self.source.rows("comment") {
+            if self.chats.evidence(c) {
+                self.report
+                    .skip("comment", "private extraction evidence left out");
+                continue;
+            }
             if let Some(task) = uuid(c, "task_id") {
                 comments.entry(task).or_default().push(c);
             }
@@ -651,7 +678,13 @@ impl Mapper<'_> {
             let creator = uuid(t, "creator_id").ok_or("a task has no creator")?;
             let assignee = uuid(t, "assignee_id").filter(|a| self.owners.contains_key(a));
             let project = uuid(t, "project_id");
-            let full = t["title"].as_str().unwrap_or_default();
+            let full = if self.chats.intake_chat(t).is_some() {
+                self.report
+                    .note("private intake titles replaced with the issue number");
+                ""
+            } else {
+                t["title"].as_str().unwrap_or_default()
+            };
             let title = match cut(full.trim(), 180) {
                 s if s.is_empty() => format!("Z-{number}"),
                 s => s,
@@ -760,7 +793,7 @@ impl Mapper<'_> {
                 let row = json!({
                     "id":proposal,"created_at":t["created_at"],"updated_at":t["updated_at"],"rev":1,"kind":"draft",
                     "target_id":id,"base_rev":0,"op":"issue.create","frozen_input":frozen,"evidence":evidence,
-                    "author_id":creator,"reviewer_id":reviewer,"state":"pending","expires_at":(!t["expires_at"].is_null()).then_some(expires),
+                    "author_id":creator,"reviewer_id":reviewer,"state":"pending","expires_at":t["expires_at"],
                 });
                 let target = object("proposal", proposal);
                 self.push("task", t, id, "proposals", target, row);
@@ -792,6 +825,9 @@ impl Mapper<'_> {
                 "planned_on":t["planned_on"],"expires_at":if status == "backlog" { Some(expires) } else { None },"position":0,
             });
             self.push("task", t, id, "issues", object("issue", id), row);
+            if status == "backlog" {
+                self.backlog(t, id);
+            }
             for label in tags {
                 let row = json!({"issue_id":id,"label_id":label});
                 let target = object("issue", id);
@@ -840,12 +876,15 @@ impl Mapper<'_> {
                         .skip("comment", "comments on rows that were not imported");
                     continue;
                 }
-                let row = json!({"id":id,"created_at":c["created_at"],"updated_at":c["created_at"],"rev":1,"issue_id":issue,
-                    "author_id":c["author_id"],"body":comment(c)});
+                let edited = time(c, "edited_at");
+                let row = json!({"id":id,"created_at":c["created_at"],"updated_at":edited.or_else(||time(c,"created_at")),
+                    "rev":if edited.is_some(){2}else{1},"issue_id":issue,
+                    "author_id":c["author_id"],"body":comment(c),"github_origin":c["github_origin"]});
                 self.push("comment", c, id, "comments", object("comment", id), row);
                 self.resolved(c, id, issue);
             }
         }
+        self.split_labels();
         self.imported.extend(&issues);
         self.links(&issues)
     }
@@ -1060,10 +1099,41 @@ impl Mapper<'_> {
     }
 
     fn files(&mut self) -> Result<(), String> {
+        // Record only links in the snapshot, never a link somebody added in the target.
+        let mut links: HashMap<Id, BTreeSet<String>> = HashMap::new();
+        for item in &self.items {
+            let row = &item.row;
+            let body = match item.table {
+                "pages" => row["markdown"].as_str().unwrap_or_default().to_owned(),
+                "issues" => format!("{} {}", row["body"], row["stand"]),
+                "comments" => row["body"].as_str().unwrap_or_default().to_owned(),
+                _ => continue,
+            };
+            for tail in body.to_ascii_lowercase().split("/api/v1/files/").skip(1) {
+                if let Some(id) = tail.get(..36).and_then(|s| s.parse::<Id>().ok()) {
+                    let parents = links.entry(id).or_default();
+                    parents.insert(item.target.to_string());
+                    // A public copy may already exist in v1. Removing the private
+                    // link later must not turn that copy into permission.
+                    if row["scope"] == "private"
+                        && let Some(owner) = uuid(row, "owner_id")
+                    {
+                        parents.insert(format!("private:{owner}"));
+                    }
+                }
+            }
+        }
         for f in self.source.rows("file") {
             let id = key(f)?;
             if self.known("file", f, &["created_by"]) {
-                self.push("file", f, id, "files", object("file", id), f.clone());
+                let mut row = f.clone();
+                let parents = links.remove(&id).unwrap_or_default();
+                if parents.is_empty() && f["deleted_at"].is_null() {
+                    self.report
+                        .note("files without a live link in the imported text");
+                }
+                row["import_links"] = json!(parents);
+                self.push("file", f, id, "files", object("file", id), row);
             }
         }
         Ok(())
@@ -1147,13 +1217,14 @@ impl Mapper<'_> {
                 .last()
                 .filter(|v| self::title(v, &name) == title && compile(v) == markdown)
                 .copied();
+            let review = extensions::review(d, self);
             let rev = (history.len() - usize::from(same.is_some())) as i64 + 1;
             let row = json!({
                 "id":id,"created_at":d["created_at"],"updated_at":d["updated_at"],"archived_at":d["archived_at"],"rev":rev,
                 "slug":name,"project_id":d["project_id"],"owner_id":owner,"author_id":d["updated_by"],
                 "scope":if d["draft"] == true { "private" } else { "workspace" },
                 "purpose":if d["kind"] == "playbook" { "procedure" } else { "knowledge" },
-                "title":title,"markdown":markdown,
+                "title":title,"markdown":markdown,"review":review,
             });
             self.push("doc", d, id, "pages", object("page", id), row);
             for (n, v) in history.iter().enumerate() {
@@ -1193,7 +1264,7 @@ impl Mapper<'_> {
                     (&v["at"], &v["actor_id"])
                 });
             let row = json!({"id":current,"created_at":since,"page_id":id,"rev":rev,"title":title,"slug":name,
-                "markdown":markdown,"author_id":author});
+                "markdown":markdown,"author_id":author,"review":review});
             self.push(
                 "doc#current",
                 d,
@@ -1224,7 +1295,6 @@ impl Mapper<'_> {
             self.report
                 .skip("doc_version", "versions of pages that were not imported");
         }
-        self.suggestions(&pages)?;
         Ok(pages)
     }
 
@@ -1341,8 +1411,9 @@ impl Mapper<'_> {
                 self.report
                     .note("facts that ended without a link to their replacement");
             }
-            let label = text(e, "source");
-            let reference = text(e, "source_ref");
+            let private_chat = self.chats.citation(e).is_some();
+            let label = text(e, "source").filter(|_| !private_chat);
+            let reference = text(e, "source_ref").filter(|_| !private_chat);
             let source = reference.or(label).and_then(|r| sources.get(r.trim()));
             let origin: Vec<String> = [
                 (
@@ -1354,13 +1425,19 @@ impl Mapper<'_> {
             .into_iter()
             .filter_map(|(name, v)| Some(format!("{name}: {}", v?)))
             .collect();
-            let mut body = e["text"].as_str().unwrap_or_default().to_owned();
+            // v1 stored the source check's explanation as the correction text.
+            let mut body = if private_chat && chats::checked(e) {
+                self.report.note("private correction reasons left out");
+                "Correction".to_owned()
+            } else {
+                e["text"].as_str().unwrap_or_default().to_owned()
+            };
             if !origin.is_empty() {
                 body = format!("{body}\n\n{}", origin.join("\n"));
             }
             let row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
                 "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":source.cloned().unwrap_or_else(|| object("page",page)),"valid_from":from,
-                "source":label,"quote":text(e, "quote"),
+                "source":label,"quote":text(e, "quote").filter(|_| !private_chat),
                 "valid_until":until,"superseded_by":linked});
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }
@@ -1728,12 +1805,19 @@ fn map<'a>(
         imported: HashSet::new(),
         drafts: HashMap::new(),
         extras: vec![],
+        chats: chats::References::default(),
     };
     mapper.actors()?;
     mapper.projects()?;
     // Pages reserve their names before a long draft may ask for one.
     let pages = mapper.docs()?;
+    if !contacts_only {
+        chats::map(&mut mapper);
+    }
     mapper.tasks()?;
+    if !contacts_only {
+        mapper.suggestions(&pages)?;
+    }
     mapper.facts(&pages)?;
     if contacts_only {
         // The rest was only read to know what the contacts refer to.
@@ -1751,10 +1835,9 @@ fn map<'a>(
     mapper.contacts()?;
     let actors = extensions::check_access(&mut mapper)?;
     if !contacts_only {
-        chats::map(&mut mapper);
         extensions::map(&mut mapper)?;
     }
-    let mut archive = archive::plan(&mapper, source);
+    let mut archive = archive::plan(&mut mapper, source);
     if contacts_only {
         archive.keep_contacts();
         mapper.items.retain(|i| of_contacts(i.source));
@@ -1852,6 +1935,12 @@ async fn compare(
     }
     if contacts_only {
         fit(tx, report, &mut fresh).await?;
+    } else {
+        extensions::conflicts(tx, report, plan.archive.source).await?;
+        if let Some(copy) = &report.rest.copy {
+            let other = rest::another_copy(tx, report.workspace, copy, &[rest::REPAIR]).await?;
+            report.blockers.extend(other);
+        }
     }
     extensions::check_target(tx, report, plan, &fresh).await?;
     Ok((fresh, rotations))
@@ -2052,10 +2141,6 @@ async fn apply(
     .map_err(begin)?;
 
     let (items, rotations) = compare(&mut tx, report, items, contacts_only, &plan).await?;
-    if let Some(copy) = &report.rest.copy {
-        let other = rest::another_copy(&mut tx, workspace, copy, &[rest::REPAIR]).await?;
-        report.blockers.extend(other);
-    }
     if !report.blockers.is_empty() {
         return tx.rollback().await.map_err(begin);
     }
@@ -2067,16 +2152,14 @@ async fn apply(
         .position(|i| i.table == "issues")
         .unwrap_or(items.len());
     let (before, after) = items.split_at(split);
-    put(&mut tx, snapshot, workspace, &instance, before).await?;
+    report.rest.removed_secrets += put(&mut tx, snapshot, workspace, &instance, before).await?;
     let keys = if contacts_only {
         0
     } else {
         extensions::restore_keys(&mut tx, workspace, plan.archive.source).await?
     };
-    put(&mut tx, snapshot, workspace, &instance, after).await?;
-    files::attach(&mut tx, workspace, &items)
-        .await
-        .map_err(begin)?;
+    report.rest.removed_secrets += put(&mut tx, snapshot, workspace, &instance, after).await?;
+    chats::cite(&mut tx, report, &plan.archive, &items).await?;
     for r in &rotations {
         rotate(&mut tx, report, r)
             .await
@@ -2096,6 +2179,7 @@ async fn apply(
         tx.commit()
             .await
             .map_err(|e| fail("recording the import", &e))?;
+        crate::analyze(pool).await;
     }
     report.applied = true;
     report.rest.applied = true;
@@ -2109,17 +2193,26 @@ async fn put(
     workspace: Id,
     instance: &str,
     items: &[Item],
-) -> Result<(), String> {
+) -> Result<u64, String> {
+    let mut removed = 0;
     for item in items {
         let what = format!("{} {}", item.source, item.id);
         let mut row = item.row.clone();
         row["workspace_id"] = json!(workspace);
         if item.table == "files" {
-            files::copy(tx, snapshot, row)
+            let data: Vec<u8> = sqlx::query_scalar("SELECT data FROM file WHERE id=$1::uuid")
+                .bind(&item.id)
+                .fetch_one(&mut *snapshot)
+                .await
+                .map_err(|e| fail(&what, &e))?;
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("sha");
+            }
+            insert(tx, item.table, &row, Some(data))
                 .await
                 .map_err(|e| fail(&what, &e))?;
         } else if item.table == "saved_chats" {
-            chats::copy(tx, snapshot, row)
+            removed += chats::copy(tx, snapshot, row)
                 .await
                 .map_err(|e| fail(&what, &e))?;
         } else if !item.table.is_empty() && item.table != "migration_map" {
@@ -2131,7 +2224,7 @@ async fn put(
             .await
             .map_err(|e| fail(&what, &e))?;
     }
-    Ok(())
+    Ok(removed)
 }
 /// Bring what was written into the search and the graph.
 async fn find(tx: &mut crate::Tx<'_>, workspace: Id, items: &[Item]) -> Result<(), String> {
@@ -2222,4 +2315,14 @@ async fn insert(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nothing_from_version_1_lands_in_the_house_rules() {
+        assert_eq!(super::slug("Zack_House", true, 180), "zack-house");
+        assert_eq!(super::slug("zack_house/a", true, 180), "zack-house/a");
+        assert_eq!(super::slug("zack_houses", true, 180), "zack_houses");
+    }
 }

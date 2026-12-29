@@ -5,9 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+zack-i18n.workspace = true
 zack-embed.workspace = true
 zack-memory.workspace = true
-zack-proto.workspace = true
+zack-proto = { workspace = true, features = ["http"] }
 zack-core.workspace = true
 zack-vault.workspace = true
 axum.workspace = true
@@ -25,18 +26,32 @@ hex.workspace = true
 zeroize.workspace = true
 reqwest.workspace = true
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "rustls-native-certs"] }
+rmcp.workspace = true
+iroh-base.workspace = true
+iroh-relay = { workspace = true, features = ["server"] }
+# The link for a customer as a picture of squares.
+qrcode = { version = "0.14.1", default-features = false }
 # Turns the answer of `key.call` into a body.
 futures-util = { version = "0.3", default-features = false }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# Read Word, slides, tables and PDF for `file.read`.
+anydoc = "0.2.5"
+pdf-inspector = "1.14.2"
 # Pages repeat their style and wordmark. Compressed they are about 4 kB.
 tower-http = { version = "0.6", default-features = false, features = ["compression-gzip"] }
 
 # `tests/full_stack_e2e.rs` drives the real server with the real clients.
 [dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# The other half of it is the service that `tests/hub` calls.
+rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 tear-pbt.workspace = true
 ed25519-dalek.workspace = true
 # The TLS service that `tests/key_calls` sends requests to.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# A person in front of a terminal, in `tests/flows/computers.rs`.
+portable-pty = "0.9"
 zack-app = { path = "../zack-app" }
+zack-cli = { path = "../zack-cli" }
 rune         = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }

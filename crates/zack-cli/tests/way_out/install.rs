@@ -1,6 +1,6 @@
 //! What `install.sh` puts in its place with the real command, and how it takes that back.
 use super::{
-    CLIENTS, CODEX, CURSOR, HERMES, OPENCODE, chmod,
+    CLIENTS, CODEX, CURSOR, HERMES, OPENCODE, SETTINGS, chmod,
     home::{COMMAND, Life, Step, VIEWER, plist, seal},
     mode,
 };
@@ -530,6 +530,9 @@ fn unpacked(dir: &str) -> Vec<(&'static str, String)> {
     all.map(|(path, text)| (&*path.leak(), text)).collect()
 }
 const ENTRY: &str = "[Desktop Entry]\nType=Application\nName=Zack\nExec=zack-desktop %u\nIcon=io.github.duozokker.zack\nCategories=Office;\nTerminal=false\nMimeType=x-scheme-handler/zack;\n";
+/// How the command of version 1 begins.
+const NODE: &str =
+    "#!/usr/bin/env node\n/*! Zack is MIT-licensed. `zack --licenses` prints it. */\n";
 const MENU: &str = ".local/share/applications/io.github.duozokker.zack.desktop";
 /// Copies of version 1 in the places where people had them, and things that only look like one.
 fn earlier(system: &str) -> (Files, Files) {
@@ -564,15 +567,16 @@ fn earlier(system: &str) -> (Files, Files) {
 fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
     for system in ["Linux", "Darwin"] {
         let (old, theirs) = earlier(system);
-        let mut life = Life::new(system, &[&*old, &*theirs].concat());
+        let command = vec![(COMMAND, NODE.to_owned())];
+        let mut life = Life::new(system, &[&*old, &*theirs, &*command].concat());
         let said = life.ok(&[]);
         let (places, trash) = match system {
             "Darwin" => (
-                &[APP, "Applications/Zack.app", "Downloads/Zack.app"][..],
+                &[APP, COMMAND, "Applications/Zack.app", "Downloads/Zack.app"][..],
                 ".Trash",
             ),
             _ => (
-                &["Downloads/Zack", "opt/Zack"][..],
+                &[COMMAND, "Downloads/Zack", "opt/Zack"][..],
                 ".local/share/Trash/files",
             ),
         };
@@ -596,7 +600,7 @@ fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
         let command = fs::read_link(life.home.join(COMMAND)).unwrap();
         assert!(command.is_file(), "{command:?}");
         let trash = fs::read_dir(life.home.join(trash)).unwrap();
-        assert_eq!(trash.count(), 3);
+        assert_eq!(trash.count(), 4);
         // The second time there is nothing to do and nothing to say.
         let once = super::home::tree(&life.home);
         let said = life.ok(&[]);
@@ -607,10 +611,12 @@ fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
     }
 }
 
-/// The app put itself there and found the menu entry of version 1, which it does not write over.
+/// The app put itself there and found the menu entry of version 1, which it does not write over, and
+/// its command.
 #[test]
-fn the_first_start_takes_the_old_menu_entry_away() {
-    let old = [unpacked("Downloads/Zack"), vec![(MENU, ENTRY.into())]].concat();
+fn the_first_start_takes_the_old_menu_entry_and_the_old_command_away() {
+    let mut old = unpacked("Downloads/Zack");
+    old.extend([(MENU, ENTRY.into()), (COMMAND, NODE.into())]);
     let mut life = Life::new("Linux", &old);
     let bin = life.home.join(".local/lib/zack-app/app/bin");
     fs::create_dir_all(&bin).unwrap();
@@ -621,8 +627,10 @@ fn the_first_start_takes_the_old_menu_entry_away() {
     for gone in ["Downloads/Zack", MENU] {
         assert!(!life.home.join(gone).exists(), "{gone}");
     }
+    let command = fs::read_link(life.home.join(COMMAND)).unwrap();
+    assert_eq!(command, bin.join("zack"));
     let trash = fs::read_dir(life.home.join(".local/share/Trash/files"));
-    assert_eq!(trash.unwrap().count(), 2);
+    assert_eq!(trash.unwrap().count(), 3);
 }
 
 /// Nobody asks it to quit, because only the person knows what is not saved.
@@ -726,6 +734,17 @@ fn where_macos_would_ask_nothing_is_touched() {
         "{said}"
     );
     assert_eq!(super::home::tree(&life.home.join("Downloads")), before);
+}
+
+/// Its helper can end after the old app has moved. Then nobody may say that it stays.
+#[test]
+fn a_helper_of_macos_that_dies_too_late_changes_nothing() {
+    let mut life = Life::new("Darwin", &earlier("Darwin").0);
+    fs::write(life.home.join("dies"), "").unwrap();
+    let said = life.ok(&[]);
+    assert!(!said.contains("stays"), "{said}");
+    assert!(life.home.join(".Trash/Zack.app").exists(), "{said}");
+    assert!(life.home.join(APP).exists(), "{said}");
 }
 
 /// Somebody else looks after this computer. Nothing is different, or the old ones stay beside the
@@ -888,6 +907,12 @@ fn agents_that_start_zack_are_named_without_a_command_and_a_list() {
         let text = match file {
             CODEX => format!("[mcp_servers.zack]\ncommand = {exe:?}\nargs = {args:?}\n"),
             HERMES => format!("mcp_servers:\n  zack:\n    command: {exe}\n    args: {args:?}\n"),
+            SETTINGS => {
+                let args = ["hook", "--profile", "example-01234567"];
+                let one = serde_json::json!({"type":"command","command":exe,"args":args});
+                let event = serde_json::json!({"PermissionRequest":[{"hooks":[one]}]});
+                format!("{}\n", serde_json::json!({"hooks":event}))
+            }
             f if f.contains("opencode") => {
                 let one = serde_json::json!({"type":"local","enabled":true,"command":all});
                 format!("// personal\n{}\n", serde_json::json!({"mcp":{"zack":one}}))

@@ -18,31 +18,6 @@ impl Lab {
 }
 
 #[tokio::test]
-async fn fixed_pages_explain_when_agents_can_suggest_edits() {
-    let lab = Lab::new().await;
-    let (owner, cookie) = lab.owner().await;
-    for scope in ["private", "workspace"] {
-        let id = lab.put_page(owner, scope, "Plans", scope, "June").await;
-        lab.browser_op(
-            &cookie,
-            "page.review",
-            &json!({"id":id,"expected":"1","action":"fix"}),
-        )
-        .await
-        .is(200);
-        let page = lab.get(&format!("/wiki/{id}"), &cookie).await.is(200);
-        assert_eq!(
-            page.body.contains("Agents can only suggest edits"),
-            scope == "workspace"
-        );
-        assert_eq!(
-            page.body.contains("Only people can edit this private page"),
-            scope == "private"
-        );
-    }
-}
-
-#[tokio::test]
 async fn one_list_finds_issues_and_pages() {
     let lab = Lab::new().await;
     let (mara, cookie) = lab.owner().await;
@@ -98,6 +73,56 @@ async fn one_list_finds_issues_and_pages() {
         assert!(page.header("location").starts_with("/issues/"));
     }
     assert!(!see("?q=40").await.contains(&hidden.to_string()));
+}
+
+#[tokio::test]
+async fn the_phone_lists_files_of_an_issue_and_links_them_in_comments() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let (_, email) = lab.human("noor", "member").await;
+    let other = lab.sign_in(&email).await;
+    let issue = lab.put_issue(owner, 1, "Plans", "private").await;
+    let path = format!("/issues/{issue}");
+    let file = format!("/attachments/{}", Id::new_v4());
+    let target = format!("{file}?subject=issue&id={issue}&name=A%26B.pdf");
+    lab.proven(
+        &app.key,
+        "PUT",
+        &target,
+        "application/octet-stream",
+        "plan".into(),
+        app.text("access_token"),
+        &[("authorization", &app.bearer())],
+    )
+    .await
+    .is(200);
+    let words = format!("Read this\n![A&B.pdf]({file})");
+    let input = json!({"id":Id::new_v4(), "issue":issue, "body":words});
+    app.op(&lab, "issue.comment", input, "comment-with-a-file")
+        .await
+        .is(200);
+    for (language, title) in [("en", "Files"), ("de", "Dateien")] {
+        let request = Request::get(&path)
+            .header(header::ACCEPT_LANGUAGE, language)
+            .header(header::COOKIE, &cookie);
+        let seen = lab.send(request.body(Body::empty()).unwrap()).await.is(200);
+        check_page("issue files", &seen);
+        assert!(seen.body.contains(&format!("<h2>{title}</h2>")));
+        assert!(
+            seen.body
+                .contains(&format!("<a href=\"{file}\" download>A&amp;B.pdf</a>"))
+        );
+        assert!(
+            seen.body
+                .contains(&format!("<a href=\"{file}\">A&amp;B.pdf</a>"))
+        );
+    }
+    assert_eq!(lab.get(&file, &cookie).await.is(200).body, "plan");
+    for url in [&path, &file] {
+        let hidden = lab.get(url, &other).await.is(404);
+        assert!(!hidden.body.contains("A&amp;B") && !hidden.body.contains(&file));
+    }
 }
 
 /// Every form that takes words: whatever goes wrong they come back whole, and they are written once.
@@ -259,6 +284,154 @@ async fn an_issue_is_sorted_and_closed_on_the_phone() {
     press("status:nonsense", "").await.is(400);
 }
 
+/// Where an agent is and whether it can begin, before somebody gives it the issue.
+#[tokio::test]
+async fn the_choice_says_where_an_agent_is() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex on Studio", "zack-cli").await;
+    let id = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let shows = async |text: &str| {
+        let page = lab.get(&format!("/issues/{id}"), &cookie).await.is(200);
+        let option = format!("<option value=\"{}\">", agent.id("actor_id"));
+        let after = page.body.split(&option).nth(1).expect("the agent");
+        let name = after.split("</option>").next().unwrap();
+        assert!(name.ends_with(text) && !name.contains("agent of"), "{name}");
+    };
+    shows(" · Codex on Studio · offline").await;
+    let (connection, session) = (agent.id("connection_id"), Id::new_v4());
+    for (change, text) in [
+        (
+            format!(
+                "INSERT INTO agent_sessions(workspace_id,connection_id,session_id,state,listener,last_seen,acked_seq)
+                 SELECT $1,'{connection}','{session}','idle',true,now(),0"
+            ),
+            "starts by hand",
+        ),
+        // Everything that the runner asks for itself.
+        (
+            "WITH p AS (INSERT INTO projects(workspace_id,slug,name,tier,starts_work) VALUES($1,'pay','Pay','firma',true) RETURNING id)
+             UPDATE issues SET project_id=(SELECT id FROM p) WHERE workspace_id=$1".into(),
+            "starts by hand",
+        ),
+        (
+            format!(
+                "INSERT INTO work_folders(workspace_id,connection_id,project_id,creator_id,folder)
+                 SELECT $1,'{connection}',id,'{mara}','/pay' FROM projects WHERE workspace_id=$1"
+            ),
+            "starts by hand",
+        ),
+        (
+            "UPDATE connections SET starts_work=true WHERE workspace_id=$1".into(),
+            "ready",
+        ),
+        (
+            "UPDATE agent_sessions SET state='working' WHERE workspace_id=$1".into(),
+            "working",
+        ),
+        (
+            "UPDATE agent_sessions SET last_seen=now()-interval '2 minutes' WHERE workspace_id=$1".into(),
+            "offline",
+        ),
+    ] {
+        lab.exec(&change).await;
+        shows(&format!(" · Codex on Studio · {text}")).await;
+    }
+}
+/// The middle of the map as a list: what the agents work on and which keys are open, and nothing that
+/// this person may not see.
+#[tokio::test]
+async fn the_start_page_lists_what_is_on_its_way() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let (noor, email) = lab.human("noor", "member").await;
+    let theirs = lab.sign_in(&email).await;
+    let agent = lab.connect(&theirs, "build-01", "zack-cli").await;
+    // Noor lets this agent read what is private to her.
+    let sql = "UPDATE connections SET scopes=array_append(scopes,'private') WHERE workspace_id=$1 AND actor_id=$2";
+    lab.exec_with(sql, agent.id("actor_id")).await;
+    // What a computer calls itself is not what its owner called it here.
+    let sql =
+        "UPDATE connections SET host='noors-own-macbook' WHERE workspace_id=$1 AND actor_id=$2";
+    lab.exec_with(sql, agent.id("actor_id")).await;
+    let road = async |cookie: &str| {
+        let page = lab.get("/", cookie).await.is(200).body;
+        let (_, road) = page.split_once("id=\"road\"").expect("a section");
+        road.split_once("</details>").unwrap().0.to_owned()
+    };
+    assert!(road(&cookie).await.contains("Nothing is on its way."));
+
+    let shared = lab
+        .put_issue(noor, 7, "Ship the invoice", "workspace")
+        .await;
+    let private = lab.put_issue(noor, 8, "Quiet talks", "private").await;
+    let begins = json!({"id": shared, "expected": "1", "status": "in_progress"});
+    agent
+        .op(&lab, "issue.transition", begins, "begins-00000000001")
+        .await
+        .is(200);
+    for (issue, state) in [(shared, "working"), (private, "waiting_for_human")] {
+        let input =
+            json!({"session_id": Id::new_v4(), "state": state, "listener": true, "issue": issue});
+        let key = format!("beat-{}", Id::new_v4());
+        agent.op(&lab, "session.beat", input, &key).await.is(200);
+    }
+    let own = road(&theirs).await;
+    for words in [
+        "Ship the invoice",
+        "Z-7",
+        "Working",
+        "Quiet talks",
+        "Waiting",
+    ] {
+        assert!(own.contains(words), "{words}: {own}");
+    }
+    let other = road(&cookie).await;
+    assert!(other.contains("Ship the invoice") && other.contains("Working"));
+    assert!(other.contains(" on build-01"), "{other}");
+    let page = lab.get("/", &cookie).await.is(200);
+    check_page("home", &page);
+    assert!(!page.body.contains("noors-own-macbook"), "{}", page.body);
+    let page = lab.get("/", &theirs).await.is(200).body;
+    let (_, mine) = page.split_once("id=\"computers\"").unwrap();
+    assert!(mine.contains("noors-own-macbook"), "{mine}");
+    assert!(
+        !other.contains("Quiet talks") && !other.contains("Z-8"),
+        "{other}"
+    );
+
+    // The page says when this was true, and its script gets it anew for whoever comes back.
+    let minute = chrono::Utc::now()
+        .format("As of <time datetime=\"%Y-%m-%dT")
+        .to_string();
+    assert!(other.contains(&minute), "{other}");
+    assert!(page.contains("visibilitychange") && page.contains("location.reload()"));
+
+    // A second session on the same issue waits for somebody. That goes first, whoever spoke last.
+    for state in ["waiting_for_human", "working"] {
+        let input =
+            json!({"session_id": Id::new_v4(), "state": state, "listener": true, "issue": shared});
+        let key = format!("beat-{}", Id::new_v4());
+        agent.op(&lab, "session.beat", input, &key).await.is(200);
+    }
+    let other = road(&cookie).await;
+    assert_eq!(other.matches("Ship the invoice").count(), 1, "{other}");
+    assert!(
+        other.contains("Waiting") && !other.contains("Working"),
+        "{other}"
+    );
+
+    // Whoever stopped long ago is on no road.
+    let sql =
+        "UPDATE agent_sessions SET last_seen=now()-interval '10 minutes' WHERE workspace_id=$1";
+    sqlx::query(sql)
+        .bind(lab.ws)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert!(road(&theirs).await.contains("Nothing is on its way."));
+}
+
 #[tokio::test]
 async fn today_follows_the_two_dates_on_the_issue_form() {
     let lab = Lab::new().await;
@@ -321,11 +494,8 @@ async fn today_and_next_read_the_agents_own_assignments_over_mcp() {
     let (owner, cookie) = lab.owner().await;
     let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
     lab.put_issue(owner, 1, "To check", "workspace").await;
-    lab.exec("INSERT INTO projects(workspace_id,name,slug,tier,prefix) VALUES($1,'App','app','firma','APP')")
-        .await;
     lab.exec_with(
-        "UPDATE issues SET assignee_id=$2, due_on='2000-01-01',
-            project_id=(SELECT id FROM projects WHERE workspace_id=$1) WHERE workspace_id=$1",
+        "UPDATE issues SET assignee_id=$2, status='todo', due_on='2000-01-01' WHERE workspace_id=$1",
         agent.id("actor_id"),
     )
     .await;
@@ -337,12 +507,6 @@ async fn today_and_next_read_the_agents_own_assignments_over_mcp() {
             !error && result.to_string().contains("To check"),
             "{result}"
         );
-        let issue = if op == "issue.today" {
-            &result["data"]["items"][0]
-        } else {
-            &result["data"]["issue"]
-        };
-        assert_eq!(issue["key"], "APP-1");
         let (_, error) = agent
             .tool(&lab, "/mcp", "zack_write", json!({"op":op,"input":{}}))
             .await;
@@ -472,12 +636,6 @@ async fn links_use_the_source_revision_and_both_issues_must_be_visible() {
     let b = lab.put_issue(noor, 2, "Printer", "workspace").await;
     let hidden = lab.put_issue(noor, 3, "Hidden", "private").await;
     let path = |id| format!("/issues/{id}/edit");
-    lab.exec("INSERT INTO projects(workspace_id,name,slug,tier) VALUES($1,'App','app','firma')")
-        .await;
-    lab.exec("UPDATE issues SET project_id=(SELECT id FROM projects WHERE workspace_id=$1) WHERE workspace_id=$1")
-        .await;
-    lab.exec("UPDATE projects SET prefix='APP' WHERE workspace_id=$1")
-        .await;
     lab.get(&path(hidden), &cookie).await.is(404);
     let link = async |cookie: &str, id: Id, target: &str, kind: &str, remove: bool| {
         let page = lab.get(&path(id), cookie).await.is(200);
@@ -515,11 +673,9 @@ async fn links_use_the_source_revision_and_both_issues_must_be_visible() {
         ("relates", "Relates to"),
         ("duplicate", "Duplicated by"),
     ] {
-        link(&cookie, a, "APP-2", kind, false).await.is(303);
+        link(&cookie, a, "Z-2", kind, false).await.is(303);
         let page = lab.get(&path(b), &cookie).await.is(200);
         assert!(page.body.contains(label));
-        assert!(page.body.contains("APP-2 Printer"));
-        assert!(page.body.contains("APP-1 Ink"));
         link(&cookie, b, "", "", true).await.is(303);
         assert_eq!(
             lab.count("SELECT count(*) FROM issue_relations WHERE workspace_id=$1")

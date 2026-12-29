@@ -49,14 +49,18 @@ pub(super) fn card(
     };
     let (new, was) = (title(fields), old.map(title).unwrap_or_default());
     let q = match op {
-        "issue.create" => format!("Create the issue “{new}”?"),
-        "issue.transition" if old.is_none() => "Cancel an issue?".into(),
-        "issue.update" if old.is_none() => "Change an issue?".into(),
-        "issue.transition" if input["status"] == "canceled" => format!("Cancel “{was}”?"),
-        "issue.update" | "issue.transition" => format!("Change “{was}”?"),
-        "project.save" => format!("Save the project “{new}”?"),
-        "label.save" => format!("Save the label “{new}”?"),
-        _ => format!("Publish the page “{new}”?"),
+        "issue.create" => t!("suggestion.create_the_issue", new = new),
+        "issue.transition" if old.is_none() => t!("suggestion.cancel_an_issue").into(),
+        "issue.update" if old.is_none() => t!("suggestion.change_an_issue").into(),
+        "issue.transition" if input["status"] == "canceled" => t!("suggestion.cancel", was = was),
+        "issue.update" | "issue.transition" => t!("suggestion.change", was = was),
+        "project.save" => t!("suggestion.save_the_project", new = new),
+        "label.save" => t!("suggestion.save_the_label", new = new),
+        _ if fresh => t!("suggestion.publish_the_page", new = new),
+        _ => t!(
+            "suggestion.change_the_page",
+            page = if was.is_empty() { new } else { was }
+        ),
     };
 
     let base = match now {
@@ -66,7 +70,10 @@ pub(super) fn card(
         Some(_) => Base::Same,
     };
     let mut card = card::suggestion(op, input, old, base, &names(by));
-    for (field, part) in [("Reason", "note"), ("Quote", "quote")] {
+    for (field, part) in [
+        (t!("suggestion.reason"), "note"),
+        (t!("wiki.quote"), "quote"),
+    ] {
         card.note(field, d["evidence"][part].as_str().unwrap_or_default());
     }
     let page = format!("/approve/{}", r.id);
@@ -75,6 +82,7 @@ pub(super) fn card(
         .filter(|_| kind == "issue")
         .and_then(|x| x.data["number"].as_u64());
     Some(Ask {
+        files: vec![],
         id: r.id.clone(),
         issue: number.map(|n| format!("Z-{n}")).unwrap_or_default(),
         kind: AskKind::Proposal,
@@ -89,6 +97,8 @@ pub(super) fn card(
         opts: suggested.options(),
         suggested: Some(suggested),
         keys: vec![],
+        facts: vec![],
+        pick: Default::default(),
         minutes: None,
         remote: Some(Remote {
             id: r.id.clone(),
@@ -169,17 +179,20 @@ pub(super) fn proof(rows: &[Arc<Row>], v: &Value) -> Option<Proof> {
     };
     let (kind, key) = cited.split_once(':').unwrap_or(("issue", cited));
     let source = match kind {
+        "pr_link" => {
+            find(kind, &|r| r.id == key).map(|r| t!("github.pull", number = r.data["number"]))
+        }
         "comment" => find(kind, &|r| r.id == key).map(|r| {
             let d = &r.data;
             let on = d["issue"].as_str().and_then(|i| named(&by, i));
             let who = d["author"].as_str().and_then(|a| named(&by, a));
-            let who = who.unwrap_or_else(|| "somebody".into());
-            let on = on.map(|i| format!(" on {i}")).unwrap_or_default();
-            format!("Comment by {who}{on}")
+            let who = who.unwrap_or_else(|| t!("suggestion.somebody").into());
+            let on = on.map(|i| t!("suggestion.on", i = i)).unwrap_or_default();
+            t!("suggestion.comment_by", who = who, on = on)
         }),
         "wiki" => find("page", &|r| r.data["slug"] == key).and_then(|r| named(&by, &r.id)),
         "issue" => find(kind, &|r| {
-            let n = key.strip_prefix("Z-").and_then(|n| n.parse::<u64>().ok());
+            let n = zack_proto::Ref::typed_issue(key).map(u64::from);
             r.id == key
                 || (n.is_some() && r.data["number"].as_u64() == n)
                 || r.data["aliases"]
@@ -191,19 +204,24 @@ pub(super) fn proof(rows: &[Arc<Row>], v: &Value) -> Option<Proof> {
         .and_then(|r| named(&by, &r.id)),
         _ => named(&by, key),
     };
+    let note = v["note"].as_str().unwrap_or_default();
     Some(Proof {
-        note: v["note"].as_str().unwrap_or_default().into(),
+        note: if matches!(kind, "pr_link" | "connector") {
+            zack_i18n::github::proof(note).into_owned()
+        } else {
+            note.into()
+        },
         quote: v["quote"].as_str().unwrap_or_default().into(),
         by: {
             let who = v["who"].as_str().and_then(|id| named(&by, id));
             let cites = v["cites"]
                 .as_str()
-                .map(|c| format!(", citing {}", drawn(c)));
+                .map(|c| t!("suggestion.citing", c = zack_i18n::cited(&drawn(c))));
             match (v["by"].as_str(), who) {
-                (Some("pull_request"), _) => "The pull request was merged".into(),
+                (Some("pull_request"), _) => t!("suggestion.the_pull_request_was_merged").into(),
                 (_, Some(who)) => who + &cites.unwrap_or_default(),
-                (Some("person"), None) => "A person".into(),
-                _ => "An agent".into(),
+                (Some("person"), None) => t!("suggestion.a_person").into(),
+                _ => t!("suggestion.an_agent").into(),
             }
         },
         source: source.unwrap_or_else(|| cited.into()),

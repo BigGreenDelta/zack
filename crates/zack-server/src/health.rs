@@ -24,7 +24,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// One table that requests need from each migration that adds some.
-const TABLES: [&str; 24] = [
+const TABLES: [&str; 38] = [
     "actors",
     "connections",
     "auth_challenges",
@@ -43,12 +43,26 @@ const TABLES: [&str; 24] = [
     "search_postings",
     "contacts",
     "contact_notes",
+    "time_entries",
+    "time_projects",
+    "time_locks",
     "key_calls",
-    "invites",
-    "issue_keys",
-    "file_parts",
     "saved_chats",
+    "saved_citations",
     "deleted_saved_sessions",
+    "talks",
+    "talk_shares",
+    "runs",
+    "key_yeses",
+    "invites",
+    "passes",
+    "hub_calls",
+    "google_accounts",
+    "workspace_parts",
+    "project_sources",
+    "machines",
+    "visits",
+    "file_reads",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login
 /// may not read the migration table, so 0006 and 0007 are known by the constraints
@@ -63,13 +77,10 @@ const READY: &str = "SELECT (SELECT count(restores) FROM workspaces WHERE false)
     AND (SELECT count(source) + count(quote) FROM memory_facts WHERE false)=0
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('memory_facts')
         AND conname='memory_facts_source_check')
-    -- 9012 lets the runtime role redact a saved part.
-    AND has_column_privilege('saved_chats','transcript','UPDATE')
-    AND has_column_privilege('saved_chats','note','UPDATE')
-    AND has_column_privilege('saved_chats','title','UPDATE')
     AND to_regclass('postings_by_term') IS NOT NULL
     AND (SELECT count(ts_ru) FROM search_documents WHERE false)=0
     AND to_regprocedure('zack_russian(text)') IS NOT NULL
+    AND to_regprocedure('zack_russian_text(text)') IS NOT NULL
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('connectors')
         AND conname='connectors_type_check')
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('notification_outbox') AND attname='slack_redacted')";
@@ -97,6 +108,8 @@ async fn health(app: &App, pool: &sqlx::PgPool) -> Response {
             "commit": app.config.commit.as_deref().unwrap_or("unknown"),
             "slack":slack,
             "pgvector": app.core.pgvector_enabled,
+            "web": app.web.is_some(),
+            "browser": app.web.as_ref().is_some_and(|web| web.browsers.is_some()),
             "search_model": app.core.model.get().map(|m| m.name().to_owned()),
         }
     });

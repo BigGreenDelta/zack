@@ -3,11 +3,11 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    calls, is_json, json, not_json,
+    calls, folders, help, hub, is_json, json, not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
-    text,
+    text, web,
 };
 use axum::{
     Router,
@@ -28,10 +28,12 @@ use zack_core::{
     Deadline, Output, Tx,
     access::{self, Standing, Viewer},
     rights,
+    services::{self, No},
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, described,
-    instructions,
+    ApiError, ErrorCode, HELP_LOOK, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref,
+    SCREEN_LIST, SCREEN_USE, WEB_BROWSE, WEB_READ, WEB_SEARCH, WebAccess, instructed, keep_rules,
+    offered, parts::Part, tool_content, web_operation,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -60,6 +62,8 @@ struct Session {
     binding: Binding,
     /// The protocol version that `initialize` settled on.
     version: &'static str,
+    /// The house rules as this session got them at its start.
+    rules: String,
     seen: Instant,
 }
 type Running = HashMap<(Id, Option<Id>, String), Arc<Notify>>;
@@ -73,8 +77,88 @@ pub(crate) struct Hub {
 struct Offload {
     text: String,
     sources: Vec<Source>,
-    saved_ids: Vec<Id>,
-    since: zack_proto::Seq,
+    /// The parts of Zack it tells something of.
+    parts: Vec<Part>,
+    basis: Basis,
+    /// What the caller was then. An answer to an admin is not read by somebody who is none any more.
+    caller: Standards,
+}
+/// Why the caller got an answer. The same is asked again before a stored one is read.
+#[derive(Clone, Debug, PartialEq)]
+enum Basis {
+    /// The records that it names. They are checked for every answer.
+    Records,
+    /// Words of the public web. Nobody ends an access to them.
+    Web,
+    /// The tool of a service.
+    Tool(String),
+    /// A call with a key, by its idempotency key.
+    Key(String),
+    /// These conversations about an issue.
+    Talks(Id, Vec<Id>),
+    Saved(Vec<Id>, zack_proto::Seq),
+    /// Nothing can be asked again, so nothing is stored.
+    Unknown,
+}
+impl Basis {
+    /// That of every operation whose name says enough. A new one has to say here what its answer rests on.
+    fn of(op: &str) -> Self {
+        match op {
+            "prime" | "ops" | "search" | "directory" | "session.beat" | "inbox.list" => {
+                Self::Records
+            }
+            WEB_SEARCH | WEB_READ | WEB_BROWSE => Self::Web,
+            _ => match op.split_once('.').map_or(op, |(kind, _)| kind) {
+                "event" | "project" | "milestone" | "cycle" | "label" | "view" | "contact"
+                | "note" | "time" | "issue" | "proposal" | "page" | "fact" | "request"
+                | "comment" | "connector" | "saved" => Self::Records,
+                // The answer of `key.call` is no record of this place.
+                "key" if op != KEY_CALL => Self::Records,
+                _ => Self::Unknown,
+            },
+        }
+    }
+    /// Whether the caller would still get it.
+    async fn stands(&self, tx: &mut Tx<'_>, viewer: &Viewer) -> Result<bool, ErrorCode> {
+        match self {
+            Self::Records | Self::Web => Ok(true),
+            Self::Tool(name) => {
+                match services::usable(tx, viewer.workspace, viewer.actor, name).await {
+                    Err(No::Code(code)) => Err(code),
+                    usable => Ok(usable.is_ok()),
+                }
+            }
+            Self::Key(key) => {
+                zack_vault::calls::stands(tx, viewer.workspace, viewer.connection, key).await
+            }
+            Self::Saved(ids, since) => {
+                zack_core::saved::still_visible(tx, viewer, ids, *since).await
+            }
+            Self::Talks(issue, quoted) => {
+                let open = zack_core::runner::readable_talks(tx, viewer, *issue).await?;
+                Ok(quoted.iter().all(|run| open.contains(run)))
+            }
+            Self::Unknown => Ok(false),
+        }
+    }
+}
+/// What the rights of a caller come from, beside the records.
+#[derive(PartialEq)]
+struct Standards {
+    admin: bool,
+    delegated: bool,
+    capabilities: Vec<String>,
+    policy: Value,
+}
+impl From<&Viewer> for Standards {
+    fn from(viewer: &Viewer) -> Self {
+        Self {
+            admin: viewer.admin,
+            delegated: viewer.delegated,
+            capabilities: viewer.capabilities.clone(),
+            policy: viewer.policy.clone(),
+        }
+    }
 }
 /// A record that a stored result rests on, and how much of it was open to the caller then.
 type Source = (String, Id, Standing);
@@ -88,7 +172,7 @@ impl Default for Hub {
     }
 }
 impl Hub {
-    fn open(&self, binding: Binding, version: &'static str) -> Id {
+    fn open(&self, binding: Binding, version: &'static str, rules: String) -> Id {
         let mut sessions = crate::lock(&self.sessions);
         sessions.retain(|_, s| s.seen.elapsed() < SESSION_TTL);
         let mut own: Vec<_> = sessions
@@ -106,6 +190,7 @@ impl Hub {
             Session {
                 binding,
                 version,
+                rules,
                 seen: Instant::now(),
             },
         );
@@ -122,6 +207,11 @@ impl Hub {
             _ => None,
         }
     }
+    fn rules(&self, id: Id) -> Option<String> {
+        crate::lock(&self.sessions)
+            .get(&id)
+            .map(|s| s.rules.clone())
+    }
     fn close(&self, id: Id) {
         crate::lock(&self.sessions).remove(&id);
         self.results.forget_session(id);
@@ -129,6 +219,11 @@ impl Hub {
     pub fn forget_connection(&self, connection: Id) {
         crate::lock(&self.sessions).retain(|_, s| s.binding.connection != connection);
         self.results.forget_connection(connection);
+        for ((whose, ..), stop) in &*crate::lock(&self.running) {
+            if *whose == connection {
+                stop.notify_one();
+            }
+        }
     }
 }
 
@@ -348,7 +443,7 @@ async fn handle(
     let params = message.params.map_or("{}", RawValue::get);
     let outcome = match method {
         "initialize" if batch => Err(RpcError::new(-32600, "Send initialize on its own.")),
-        "initialize" => initialize(app, peer, params, opened),
+        "initialize" => initialize(app, peer, params, opened).await,
         "ping" => Ok("{}".into()),
         "tools/list" => Ok(MCP_TOOLS_LIST_JSON.into()),
         "tools/call" => call(app, peer, id, params).await,
@@ -360,7 +455,17 @@ async fn handle(
     Some(framed(id, outcome))
 }
 
-fn initialize(
+/// The house rules as this caller's sessions get them. Empty when there are none to give; a failed
+/// read is not that.
+async fn house_rules(app: &App, caller: &Caller) -> Result<String, ErrorCode> {
+    if !caller.reads() {
+        return Ok(String::new());
+    }
+    let (mut tx, viewer) = viewer(app, caller).await?;
+    zack_core::sync::house_rules(&mut tx, &viewer).await
+}
+
+async fn initialize(
     app: &App,
     peer: &Peer,
     params: &str,
@@ -377,13 +482,22 @@ fn initialize(
         .into_iter()
         .find(|v| *v == asked.protocol_version)
         .unwrap_or(PROTOCOLS[0]);
-    *opened = Some(app.mcp.open(peer.binding.clone(), version));
+    // A session keeps what it starts with, so it does not start without having read them.
+    let rules = house_rules(app, &peer.caller)
+        .await
+        .map_err(|code| RpcError {
+            code: -32603,
+            message: "The house rules could not be read. Connect again.".into(),
+            data: Some(json!({ "code": code, "next_step": code.next_step() })),
+        })?;
+    // Nothing wakes a client that speaks HTTP.
+    let told = instructed(false, &rules);
+    *opened = Some(app.mcp.open(peer.binding.clone(), version, rules));
     Ok(json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false }, "resources": { "subscribe": false, "listChanged": false } },
         "serverInfo": { "name": "zack", "version": crate::VERSION },
-        // Nothing wakes a client that speaks HTTP.
-        "instructions": instructions(false),
+        "instructions": told,
     })
     .to_string())
 }
@@ -458,6 +572,13 @@ async fn call(app: &Arc<App>, peer: &Peer, id: &Value, params: &str) -> Result<S
         let unknown = "This server has no such tool.";
         RpcError::new(-32602, if old { zack_proto::OLD_TOOL } else { unknown })
     })?;
+    let started = peer.session.and_then(|id| app.mcp.rules(id));
+    let outcome = outcome.map(|mut answer| {
+        if let Some(rules) = started.as_ref().filter(|_| answer.op == "prime") {
+            keep_rules(&mut answer.value["data"], rules);
+        }
+        answer
+    });
     Ok(wrap(app, peer, outcome).await)
 }
 
@@ -465,6 +586,7 @@ async fn call(app: &Arc<App>, peer: &Peer, id: &Value, params: &str) -> Result<S
 struct Answer {
     value: Value,
     op: &'static str,
+    basis: Basis,
 }
 
 // Offloads
@@ -481,20 +603,21 @@ impl Named {
     fn from(answer: &Answer) -> Self {
         let mut named = Self::default();
         let row = match answer.op {
-            // The words of another service name no records of this one.
-            KEY_CALL => return named,
-            // The transcript is plain text. Only the filing links name other records.
             "saved.get" | "saved.list" => {
                 named.walk(&answer.value["data"]["pages"], "", None);
                 return named;
             }
-            "issue.list" | "issue.today" | "issue.next" | "issue.get" | "issue.create"
+            // The words of another service, a page or a file name no records of this one.
+            KEY_CALL | "tool.find" | "tool.call" | "file.find" | "file.read" | WEB_SEARCH
+            | WEB_READ | WEB_BROWSE => return named,
+            "issue.today" | "issue.next" | "issue.list" | "issue.get" | "issue.create"
             | "issue.update" | "issue.transition" => Some("issue"),
             "issue.comment" | "comment.edit" => Some("comment"),
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
+            "time.list" | "time.save" => Some("time_entry"),
             "proposal.list" | "proposal.resolve" => Some("proposal"),
-            "page.get" | "page.save" | "page.review" | "page.list" | "page.due" => Some("page"),
+            "page.get" | "page.save" | "page.review" | "page.due" | "page.list" => Some("page"),
             "fact.list" | "fact.record" => Some("fact"),
             "key.list" | "key.collection" => Some("key_collection"),
             name if name.starts_with("request.") => Some("request"),
@@ -511,10 +634,10 @@ impl Named {
                     match (field, row) {
                         ("id", Some(kind)) => self.rows.insert(access::object(kind, id)),
                         // Facts and page versions quote their page.
+                        ("parent", Some("page")) => self.rows.insert(access::object("page", id)),
                         ("page", _) => self.rows.insert(access::object("page", id)),
                         // A note quotes what was said to its contact.
                         ("contact", _) => self.rows.insert(access::object("contact", id)),
-                        ("parent", Some("page")) => self.others.insert(access::object("page", id)),
                         // Relations carry bare issue IDs, and so does the next step of a contact.
                         ("issue" | "next" | "children" | "parent" | "from" | "to", _) => {
                             self.others.insert(access::object("issue", id))
@@ -558,12 +681,12 @@ impl Named {
                 let proposal = map.get("type").is_some_and(|t| t == "proposal");
                 for (name, value) in map {
                     let row = match name.as_str() {
+                        "parent" if row == Some("page") => row,
                         "items" | "id" | "current" | "outcome" => row,
                         "issue" if row == Some("issue") => row,
-                        "parent" if row == Some("page") => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
-                        "value" | "proposal" | "contact" => row,
+                        "value" | "proposal" | "contact" | "entry" => row,
                         "notes" => Some("contact_note"),
                         "comments" => Some("comment"),
                         _ => None,
@@ -622,10 +745,9 @@ async fn viewer(app: &App, caller: &Caller) -> Result<(Tx<'static>, Viewer), Err
 /// Whether the caller may still read everything a stored result quotes.
 async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool, ErrorCode> {
     let (mut tx, viewer) = viewer(app, caller).await?;
-    if !offload.saved_ids.is_empty()
-        && !zack_core::saved::still_visible(&mut tx, &viewer, &offload.saved_ids, offload.since)
-            .await?
-    {
+    let still = offload.caller == Standards::from(&viewer)
+        && offload.basis.stands(&mut tx, &viewer).await?;
+    if !still {
         return Ok(false);
     }
     let (open, gone): (Vec<_>, Vec<_>) = offload
@@ -651,6 +773,14 @@ async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool,
             == references.len())
 }
 async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> {
+    if answer.basis == Basis::Unknown {
+        let mut error = problem(
+            ErrorCode::TooLarge,
+            Some("The result is too long to send at once.".into()),
+        );
+        error.next_step = "Ask for less of it.".into();
+        return Err(error);
+    }
     let (mut tx, viewer) = viewer(app, &peer.caller).await?;
     let chat_id = |chat: &Value| {
         chat["id"]
@@ -670,6 +800,15 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
         _ => std::mem::take(&mut named.chats).into_iter().collect(),
     };
     let sources = named.sources(&mut tx, &viewer).await?;
+    let basis = if saved_ids.is_empty() {
+        answer.basis.clone()
+    } else {
+        Basis::Saved(
+            saved_ids,
+            serde_json::from_value(answer.value["seq"].clone()).unwrap_or(zack_proto::Seq::ZERO),
+        )
+    };
+    let off = zack_core::parts::off(&mut tx, viewer.workspace).await?;
     drop(tx);
     let sources = sources.ok_or_else(|| {
         let mut error = problem(
@@ -679,6 +818,17 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
         error.next_step = "Repeat the read.".into();
         error
     })?;
+    // What was off already is not in it.
+    let parts = Part::ALL.into_iter().filter(|part| !off.contains(part));
+    let parts = parts.filter(|part| {
+        let one = std::slice::from_ref(part);
+        !zack_proto::parts::has(answer.op, one)
+            || answer.op == "project.list" && *part == Part::Cycles
+            || sources
+                .iter()
+                .any(|(kind, ..)| !zack_proto::parts::has_kind(kind, one))
+    });
+    let parts = parts.collect();
     let text = answer.value.to_string();
     let bytes = text.len();
     app.mcp
@@ -689,9 +839,9 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
             Offload {
                 text,
                 sources,
-                saved_ids,
-                since: serde_json::from_value(answer.value["seq"].clone())
-                    .unwrap_or(zack_proto::Seq::ZERO),
+                parts,
+                basis,
+                caller: (&viewer).into(),
             },
             bytes,
         )
@@ -705,16 +855,22 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
 /// The tool result object. Size is judged on these bytes, before framing.
 async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> String {
     let result = |value: &Value, error: bool| {
-        json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": error })
-            .to_string()
+        json!({ "content": tool_content(value).0, "isError": error }).to_string()
     };
     let mut answer = match outcome {
         Err(error) => return result(&json!({ "error": error }), true),
         Ok(answer) => answer,
     };
     zack_proto::card::page_outcome(answer.op, &mut answer.value);
-    let inline = result(&answer.value, false);
-    if inline.len() <= INLINE_LIMIT {
+    // A file is read as often as it is asked for. Nothing of it stays here, where nobody could end it.
+    let fits = |value: &Value| result(value, false).len() <= INLINE_LIMIT;
+    if zack_proto::shared::cut(answer.op, &mut answer.value, fits) {
+        return result(&answer.value, false);
+    }
+    let (content, pictured) = tool_content(&answer.value);
+    let inline = json!({ "content": content, "isError": false }).to_string();
+    // A picture goes to the agent and is stored nowhere, however large.
+    if pictured || inline.len() <= INLINE_LIMIT {
         return inline;
     }
     match store(app, peer, &answer).await {
@@ -833,7 +989,18 @@ async fn resource(app: &App, peer: &Peer, params: &str) -> Result<String, RpcErr
         .results
         .get(id, peer.caller.owner(), peer.session)
         .ok_or_else(missing)?;
-    match readable(app, &peer.caller, &stored).await {
+    let shut = api::hidden(app, &peer.caller).await;
+    let shut = shut.map(|off| stored.parts.iter().find(|part| off.contains(part)));
+    if let Ok(Some(part)) = shut {
+        // It stays, because the part may come back.
+        let text = part.switched_off();
+        return Err(RpcError {
+            code: -32002,
+            message: text.clone(),
+            data: Some(json!(problem(ErrorCode::Forbidden, Some(text)))),
+        });
+    }
+    match shut.and(readable(app, &peer.caller, &stored).await) {
         Ok(true) => {}
         Ok(false) => {
             app.mcp.results.forget(id);
@@ -872,8 +1039,13 @@ fn invalid(message: impl Into<String>) -> ApiError {
     problem(ErrorCode::InvalidInput, Some(message.into()))
 }
 /// The typed input, or an error that names the way out.
-fn typed(name: &str, input: &str, tool: &str) -> Result<(&'static Operation, Input), ApiError> {
-    let op = described()
+fn typed(
+    name: &str,
+    input: &str,
+    tool: &str,
+    web: WebAccess,
+) -> Result<(&'static Operation, Input), ApiError> {
+    let op = offered(web)
         .find(|op| op.name == name)
         .ok_or_else(|| api::unknown_op(name))?;
     let Some(own) = op.tool() else {
@@ -906,6 +1078,7 @@ fn typed(name: &str, input: &str, tool: &str) -> Result<(&'static Operation, Inp
         })?;
     // A model reads this one, not a program.
     if let Input::Prime(prime) = &mut input {
+        prime.rules.get_or_insert(true);
         prime.lines.get_or_insert(true);
     }
     Ok((op, input))
@@ -956,12 +1129,72 @@ async fn run(
         return Ok(Answer {
             value: json!({ "data": data }),
             op: KEY_CALL,
+            basis: Basis::Key(key.unwrap_or_default().into()),
         });
     }
-    let (op, input) = typed(&args.op, raw, tool)?;
+    if (tool, args.op.as_str()) == ("zack_read", HELP_LOOK) {
+        let input =
+            serde_json::from_str(raw).map_err(|_| invalid("help.look takes visit, or nothing."))?;
+        let data = help::seen(app, caller, input).await.map_err(|p| p.0)?;
+        return Ok(Answer {
+            value: json!({ "data": data }),
+            op: HELP_LOOK,
+            basis: Basis::Unknown,
+        });
+    }
+    if let Some(op) = web_operation(&args.op).filter(|op| op.tool() == Some(tool)) {
+        let key = args.idempotency_key.as_deref();
+        let data = web::answer(app, caller, op, raw.as_bytes(), key).await?;
+        return Ok(Answer {
+            value: json!({ "data": data }),
+            op: op.name,
+            basis: Basis::of(op.name),
+        });
+    }
+    if [SCREEN_LIST, SCREEN_USE].contains(&&*args.op) {
+        return Err(invalid(
+            "Screens belong to the computers of a person. Only an agent on one of them reaches them, through Zack there: zack connect.",
+        ));
+    }
+    let (op, input) = typed(&args.op, raw, tool, web::Web::access(app.web.as_ref()))?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
     }
+    if let Input::ToolCall(input) = input {
+        let key = args.idempotency_key.unwrap_or_default();
+        let name = input.name.clone();
+        let answer = hub::call(app, caller, *input, &key).await?;
+        return Ok(Answer {
+            value: json!({ "data": answer }),
+            op: op.name,
+            basis: Basis::Tool(name),
+        });
+    }
+    let looked = match &input {
+        Input::FileFind(input) => json!(folders::find(app, caller, *input.clone()).await?),
+        Input::FileRead(input) => json!(folders::read(app, caller, *input.clone()).await?),
+        _ => Value::Null,
+    };
+    if !looked.is_null() {
+        return Ok(Answer {
+            value: json!({ "data": looked }),
+            op: op.name,
+            basis: Basis::of(op.name),
+        });
+    }
+    let basis = match &input {
+        // Asked before the answer: what is taken away in between is missing afterwards.
+        Input::TalkRead(input) => {
+            let (mut tx, viewer) = viewer(app, caller).await?;
+            let open = zack_core::runner::readable_talks(&mut tx, &viewer, input.issue).await?;
+            Basis::Talks(input.issue, open)
+        }
+        Input::ToolFind(input) => match &input.name {
+            Some(name) => Basis::Tool(name.clone()),
+            None => Basis::Unknown,
+        },
+        _ => Basis::of(op.name),
+    };
     let deadline = Deadline::now() + DEADLINE;
     let id = api::object_id(raw.as_bytes());
     let wanted = rights::outline(&input);
@@ -980,6 +1213,7 @@ async fn run(
         Ok(reply) => Ok(Answer {
             value: entry(reply)?,
             op: op.name,
+            basis,
         }),
         Err(code) => Err(api::failure(app, caller, (op, needs), code, id, wanted.as_ref()).await),
     }
@@ -1005,6 +1239,26 @@ mod tests {
         );
     }
     #[test]
+    fn an_answer_is_stored_only_if_its_right_can_be_asked_again() {
+        // These say themselves what they rest on, or are never stored.
+        let own = [
+            "talk.read",
+            "tool.find",
+            "tool.call",
+            "file.find",
+            "file.read",
+            KEY_CALL,
+            HELP_LOOK,
+            SCREEN_LIST,
+            SCREEN_USE,
+        ];
+        for op in zack_proto::offered(WebAccess::Browses) {
+            let own = own.contains(&op.name);
+            assert_eq!(Basis::of(op.name) == Basis::Unknown, own, "{}", op.name);
+        }
+        assert_eq!(Basis::of("something.new"), Basis::Unknown);
+    }
+    #[test]
     fn every_record_in_a_result_is_named() {
         let id = |n: u128| Id::from_u128(n);
         let named = |kind: &str, n| format!("{kind}:{}", id(n));
@@ -1012,6 +1266,7 @@ mod tests {
             let named = Named::from(&Answer {
                 value: json!({ "data": data }),
                 op,
+                basis: Basis::of(op),
             });
             [named.rows, named.others]
                 .map(|set| set.iter().map(ToString::to_string).collect::<Vec<_>>())
@@ -1037,6 +1292,8 @@ mod tests {
             json!({ "items": [{ "source": { "ref": format!("page:{}", id(4)), "rev": "1" } }] }),
         );
         assert_eq!(rows, [named("page", 4)]);
+        let [rows, _] = list("page.list", json!({"items":[{"id":id(2),"parent":id(4)}]}));
+        assert_eq!(rows, [named("page", 2), named("page", 4)]);
         // A staged page has no page yet, only its proposal.
         let [rows, _] = list(
             "page.save",

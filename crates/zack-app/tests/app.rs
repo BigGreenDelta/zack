@@ -7,6 +7,7 @@ use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, scenes, views};
+use zack_proto::access::{End, What};
 
 struct Ui(Runtime<State>);
 impl Ui {
@@ -67,6 +68,11 @@ impl Ui {
             .and_then(|e| e.label.clone())
             .unwrap_or_default()
     }
+    fn rect(&self, key: &str) -> [f32; 4] {
+        let all = self.0.elements();
+        let e = all.iter().find(|e| e.key.as_deref() == Some(key));
+        e.unwrap_or_else(|| panic!("no {key}")).rect
+    }
     fn focused(&self) -> String {
         let all = self.0.elements();
         let focus = all.iter().find(|e| e.focused);
@@ -108,7 +114,7 @@ fn enter_releases_z42_in_the_next_frame() {
         Some(s.db.inbox[0].id.as_str()),
         "the next card is up"
     );
-    assert_eq!(ui.label("inbox-count"), "3 waiting for you");
+    assert_eq!(ui.label("inbox-count"), "3 need you");
     assert_eq!(
         ui.label("toast"),
         "Z-42 · codex-hetzner started · key for 8 h"
@@ -215,6 +221,38 @@ fn an_answer_is_final_in_the_sample_as_well() {
     ui.keys("z");
     assert_eq!((ui.st("Z-38"), ui.s().db.inbox.len()), (St::Working, 3));
     assert_eq!(ui.label("toast"), "This is final and has no undo.");
+}
+
+#[test]
+fn a_free_answer_on_a_shared_issue_says_who_reads_it() {
+    const LINE: &str = "Everyone who can see Z-38 can read this.";
+    let shown = |ui: &Ui, line: &str| {
+        let all = ui.0.elements();
+        // What was just removed is still in the list while it fades.
+        all.iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(line))
+    };
+    let mut ui = Ui::new();
+    ui.keys("j");
+    assert!(shown(&ui, LINE), "a choice becomes a comment as well");
+    ui.keys("r");
+    ui.0.frame(1.0 / 60.0);
+    ui.keys("Later");
+    ui.0.frame(1.0 / 60.0);
+    assert!(shown(&ui, LINE));
+    ui.0.update(|s, _| {
+        s.db.issue_mut("Z-38").unwrap().private = true;
+    });
+    ui.0.frame(1.0 / 60.0);
+    assert!(!shown(&ui, LINE), "a private issue has no other readers");
+
+    // The answer to a handoff is no comment.
+    let mut ui = Ui::new();
+    ui.keys("r");
+    ui.0.frame(1.0 / 60.0);
+    ui.keys("Later");
+    ui.0.frame(1.0 / 60.0);
+    assert!(!shown(&ui, "Everyone who can see Z-42 can read this."));
 }
 
 #[test]
@@ -327,24 +365,115 @@ fn a_look_is_chosen_pasted_and_sent_without_a_mouse() {
 #[test]
 fn glass_moves_with_keys_and_pointer() {
     let mut ui = Ui::new();
-    ui.keys("V2");
+    ui.keys("V4");
     assert!(!ui.has("glass"), "nothing to turn where the system cannot");
     for kind in [WindowBackdrop::Blur, WindowBackdrop::Acrylic] {
         ui.0.set_window_backdrop_supported(kind, true);
     }
-    // Closed and opened again, now with the slider.
-    ui.keys("VV");
-    assert_eq!(ui.s().t.glass, 0, "Obsidian Dark starts solid");
+    // Closed and opened again.
+    ui.keys("VV2");
     ui.key(Key::Up);
-    assert_eq!(ui.s().t.glass, 10);
-    ui.key(Key::Down);
-    ui.key(Key::Down);
+    assert!(!ui.has("glass"), "Obsidian Dark has no glass to turn");
     assert_eq!(ui.s().t.glass, 0);
+    ui.keys("4");
+    assert_eq!(ui.s().t.glass, 60, "Subtle Glass is glass by itself");
+    ui.key(Key::Up);
+    assert_eq!(ui.s().t.glass, 70);
     // The middle of the slider is half.
     ui.click("glass");
     assert_eq!(ui.s().t.glass, 50);
-    ui.keys("4");
-    assert_eq!(ui.s().t.glass, 60, "Subtle Glass is glass by itself");
+    (0..6).for_each(|_| ui.key(Key::Down));
+    assert_eq!(ui.s().t.glass, 0);
+    assert!(
+        ui.has("glass"),
+        "what was turned off can be turned on again"
+    );
+}
+
+/// Every hint names its key after the words, and what is pressed together is one pill.
+#[test]
+fn a_key_stands_after_its_words() {
+    let ui = scene("peek-dark");
+    let all = ui.0.elements();
+    for (words, key) in [("Next", "J"), ("Previous", "K"), ("Close", "Space")] {
+        let after = |w: &rune::ElementInfo, k: &rune::ElementInfo| {
+            let ([x, y, wide, high], at) = (w.rect, k.rect);
+            let same = at[1] < y + high && at[1] + at[3] > y;
+            same && (0.0..24.0).contains(&(at[0] - x - wide))
+        };
+        let of = |text: &'static str| all.iter().filter(move |e| e.text.as_deref() == Some(text));
+        let found = of(words).any(|w| of(key).any(|k| after(w, k)));
+        assert!(found, "{words}, then {key}");
+    }
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Wiki));
+    ui.keys("?");
+    let all = ui.0.elements();
+    let bold = all.iter().find(|e| e.text.as_deref() == Some("B")).unwrap();
+    let pill = bold.path.rsplit_once('/').unwrap().0;
+    let ctrl = |e: &rune::ElementInfo| {
+        e.text.as_deref() == Some("Ctrl") && e.path.rsplit_once('/').is_some_and(|p| p.0 == pill)
+    };
+    assert!(cfg!(target_os = "macos") || all.iter().any(ctrl));
+}
+
+/// Finished work in every height: the fade over what the agent left begins between two lines, and the
+/// field says how it sends the work back and who will read that.
+#[test]
+fn finished_work_is_read_in_whole_lines_and_sent_back_by_a_key() {
+    for high in [500.0, 540.0, 580.0, 600.0, 700.0, 900.0] {
+        let mut ui = show("card-finished", Ui::of(State::demo(), 960.0, high));
+        for keys in ["r", "The test is missing"] {
+            ui.keys(keys);
+            ui.rest();
+        }
+        let all = ui.0.elements();
+        let key = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key));
+        let bottom = |e: &rune::ElementInfo| e.rect[1] + e.rect[3];
+        if let Some(upper) = key(&ui.s().part()) {
+            let edge = bottom(upper) - zack_app::state::FADE;
+            let texts = all.iter().filter(|e| e.text.is_some());
+            let cut = texts
+                .filter(|e| e.path.starts_with(&upper.path))
+                .find(|e| e.rect[1] < edge - 0.5 && bottom(e) > edge + 0.5);
+            // Where all of it fits there is no fade.
+            let fits = bottom(key("open-work-2").unwrap()) <= bottom(upper);
+            assert!(fits || cut.is_none(), "{high}: {cut:?}");
+        }
+        let send = key("send-back").unwrap();
+        let of = |text: &str| {
+            let mut mine = all.iter().filter(|e| e.path.starts_with(&send.path));
+            mine.find(|e| e.text.as_deref() == Some(text))
+        };
+        let words = of("Send back").unwrap().rect;
+        // A Mac draws the key as a sign.
+        assert!(
+            of("Ctrl").map_or(cfg!(target_os = "macos"), |k| words[0] + words[2]
+                <= k.rect[0])
+        );
+        let readers = ui.words("Everyone who can see Z-42 can read this.");
+        assert!(
+            readers[1] + readers[3] <= key("foot").unwrap().rect[1],
+            "{high}"
+        );
+    }
+}
+
+/// What Enter opens in the still pictures is marked like in the window.
+#[test]
+fn the_palette_marks_what_enter_opens() {
+    for name in ["palette-1", "palette-2", "palette-3"] {
+        let ui = scene(name);
+        let all = ui.0.elements();
+        let rows = all
+            .iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("pal-")));
+        assert_eq!(
+            rows.filter(|e| e.fill == ui.s().t.selected).count(),
+            1,
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -451,7 +580,7 @@ fn space_peeks_and_v_toggles_the_board() {
         cols.iter().all(|r| r[0] >= 220.0 && r[0] + r[2] <= 1432.0),
         "nothing is cut off: {cols:?}"
     );
-    assert_eq!(cols[5][2], 44.0);
+    assert_eq!(cols[5][2], 58.0);
     ui.click("col-Done");
     assert!(!ui.s().fold.contains(&Group::Status(St::Done)));
     ui.keys("v");
@@ -517,18 +646,29 @@ fn a_new_issue_is_typed_and_created() {
 }
 
 #[test]
-fn revoking_asks_once_and_a_key_is_added_elsewhere() {
-    let mut ui = Ui::new();
-    ui.keys("gk");
-    ui.0.update(|s, tx| s.run(Act::VaultTab(true), tx));
-    ui.0.frame(0.0);
+fn one_press_ends_a_key_and_one_is_added_elsewhere() {
+    // The keys are the last of the list.
+    let mut ui = Ui::sized(1440.0, 1800.0);
+    ui.keys("ge");
     let (id, n) = (ui.s().db.leases[0].id.clone(), ui.s().db.leases.len());
-    ui.click(&format!("revoke-l:{id}"));
-    assert_eq!(ui.s().db.leases.len(), n, "the first click only asks");
-    ui.click("revoke-now");
-    assert_eq!(ui.s().db.leases.len(), n - 1);
+    let keys = |ui: &Ui| {
+        let all = ui.s().things().iter();
+        all.filter(|t| t.kind == What::Key).count()
+    };
+    assert_eq!(keys(&ui), n);
+    ui.click(&format!("end-{}", zack_app::demo::key_id(&id)));
+    assert_eq!((ui.s().db.leases.len(), keys(&ui)), (n - 1, n - 1));
+
+    ui.click("services");
+    assert!(ui.s().ov.is_none());
+    assert_eq!(
+        ui.s().toast.as_ref().unwrap().text,
+        "Goes on in your browser"
+    );
 
     // The app takes no key value. It says where the page is.
+    ui.0.update(|s, tx| s.run(Act::OpenVault, tx));
+    ui.0.frame(0.0);
     ui.click("add-key");
     assert!(ui.s().ov.is_none());
     assert_eq!(
@@ -553,6 +693,9 @@ fn every_scene_renders_named_and_without_warnings() {
             "{name}"
         );
         assert!(ui.0.duplicate_keys().is_empty(), "{name}");
+        // A key is drawn, the same on every screen.
+        let spelled = |e: &&rune::ElementInfo| e.text.as_deref() == Some("Enter");
+        assert_eq!(ui.0.elements().iter().filter(spelled).count(), 0, "{name}");
         for e in ui.0.elements().iter().filter(|e| e.focusable) {
             assert!(
                 e.accessible_name.as_ref().is_some_and(|n| !n.is_empty()),
@@ -585,6 +728,189 @@ impl Ui {
             .unwrap_or_else(|| panic!("no “{text}”"))
             .rect
     }
+}
+
+#[test]
+fn a_computer_is_removed_with_the_second_press_only() {
+    let mut ui = scene("access-states");
+    ui.words("Closing");
+    ui.words("Being removed");
+    // When that will be, nobody knows.
+    let web = ui.s().things().iter().find(|t| t.name == "web-2").unwrap();
+    let row = format!("access-{}", web.id);
+    let no_end = |e: &rune::ElementInfo| e.text.as_deref() == Some("No end");
+    let all = ui.0.elements();
+    assert!(!all.iter().any(|e| e.path.contains(&row) && no_end(e)));
+    let id = ui.s().things()[1].id;
+    // Whoever may use it ends beside their name. The computer itself goes from its menu.
+    ui.click(&format!("thing-{id}"));
+    // The last line takes it away. One that is on can also be opened.
+    let last = if ui.has("menu-1") { "menu-1" } else { "menu-0" };
+    ui.click(last);
+    assert_eq!(ui.s().sure, Some(format!("c:{id}")));
+    ui.click("keep");
+    assert_eq!(ui.s().sure, None);
+}
+
+/// What is rare has no button of its own, but a line in the menu of its place.
+#[test]
+fn the_menus_hold_the_other_order_and_the_microphone() {
+    let mut ui = show("inbox-order", Ui::sized(1440.0, 900.0));
+    let [x, _, w, _] = ui.rect("menu");
+    let [left, _, wide, _] = ui.rect("inbox-list");
+    assert!(x + w <= left + wide, "over the card beside it");
+    ui.click("menu-0");
+    assert!(ui.s().people && ui.has("people-first"));
+    let ui = scene("wiki-menu");
+    let all = ui.0.elements();
+    let speaks = |text: &str| text.starts_with("Speak, ");
+    let there = all.iter().any(|e| e.text.as_deref().is_some_and(speaks));
+    assert_eq!(there, ui.s().speech.works());
+}
+
+/// The "+" stands at the end of a line, and its menu stays in the panel of the issue.
+#[test]
+fn the_properties_open_inside_the_panel() {
+    for (w, h) in [(960.0, 600.0), (1440.0, 900.0)] {
+        let ui = show("issue-properties", Ui::sized(w, h));
+        let [title, ..] = ui.rect("issue-title");
+        let [x, _, wide, _] = ui.rect("props-sheet");
+        assert!(x >= title - 24.0 && x + wide <= w, "{x} {title}");
+    }
+}
+
+/// Above every screen of the app, in the smallest window too, and nothing lies over anything else.
+#[test]
+fn an_agent_that_asks_for_a_screen_gets_an_answer() {
+    for (w, h) in [(960.0, 600.0), (1440.0, 900.0)] {
+        let ui = show("screen-asks", Ui::sized(w, h));
+        ui.words("Claude Code on studio wants to use the screen of web-2");
+        let keys = ["screen-look", "screen-act", "screen-no"].map(|key| {
+            let all = ui.0.elements();
+            let e = all.iter().find(|e| e.key.as_deref() == Some(key));
+            e.unwrap_or_else(|| panic!("no {key} at {w}")).rect
+        });
+        for pair in keys.windows(2) {
+            assert!(pair[0][0] + pair[0][2] <= pair[1][0], "{w}: {keys:?}");
+        }
+        assert!(keys.iter().all(|r| r[0] + r[2] <= w && r[1] + r[3] <= h));
+        assert!(!ui.has("screen-stop"));
+    }
+    let ui = scene("screen-acts");
+    assert!(ui.has("screen-stop") && !ui.has("screen-act"));
+    // One that was asked to stop has no second button.
+    let ui = scene("screen-two");
+    assert!(!ui.has("screen-look"));
+    assert!(!scene("screen-off").has("screen-stop"));
+}
+
+/// The yes keeps its id from the question to the end, and Stop has to be there all the time.
+#[test]
+fn after_the_yes_the_way_to_stop_it_is_there() {
+    for state in ["looks", "acts"] {
+        let mut ui = scene("screen-asks");
+        let id = ui.s().turns()[0].turn.id;
+        ui.0.update(|s, _| s.screens.answered.push(id));
+        ui.0.frame(0.0);
+        assert!(!ui.has("screen-look"), "the question is answered");
+        ui.0.update(|s, _| {
+            for c in s.computers.iter_mut().flatten() {
+                if let Some(turn) = c.screen.turn.as_mut().filter(|turn| turn.id == id) {
+                    turn.state = serde_json::from_value(serde_json::json!(state)).unwrap();
+                }
+            }
+        });
+        ui.0.frame(0.0);
+        assert!(ui.has("screen-stop"), "{state}");
+        assert_eq!(ui.s().turns()[0].turn.id, id);
+    }
+}
+
+#[test]
+fn one_press_ends_a_way_and_not_the_one_below_it() {
+    let mut ui = Ui::new();
+    ui.0.poll = Some(State::poll);
+    ui.keys("ge");
+    let ways = |ui: &Ui| ui.s().things().iter().map(|t| t.ways.len()).sum::<usize>();
+    let service = ui.s().things().iter();
+    let service = service.filter(|t| t.name == "Railway" || t.name == "GitHub");
+    let ends: Vec<String> = service
+        .flat_map(|t| t.ways.iter().map(|w| format!("end-{}", w.id)))
+        .collect();
+    let n = ways(&ui);
+    ui.click(&ends[0]);
+    assert_eq!(ways(&ui), n - 1);
+    // The second half of a double click hits what moved up.
+    ui.click(&ends[1]);
+    assert_eq!(ways(&ui), n - 1);
+    ui.0.frame(0.5);
+    ui.0.frame(0.0);
+    ui.click(&ends[1]);
+    assert_eq!(ways(&ui), n - 2);
+}
+
+#[test]
+fn a_row_says_that_its_end_is_on_the_way_or_did_not_work() {
+    let mut ui = Ui::new();
+    ui.keys("ge");
+    let all = ui.s().things().iter();
+    let ends = all.map(|t| End {
+        kind: t.kind,
+        thing: t.id,
+        way: t.ways.first().map(|w| w.id),
+    });
+    for end in ends.collect::<Vec<_>>() {
+        let button = format!("end-{}", end.way.unwrap());
+        assert!(ui.has(&button));
+        ui.0.state.ending = vec![end];
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        ui.words("Ending…");
+        // What goes fades out first.
+        for _ in 0..60 {
+            ui.0.frame(1.0 / 60.0);
+        }
+        assert!(!ui.has(&button), "one press is enough: {end:?}");
+        ui.0.state.ending.clear();
+        ui.0.state.still_open = vec![end];
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        ui.words("That did not work. Still open");
+        assert!(ui.has(&button), "it can be tried again");
+        ui.0.state.still_open.clear();
+        ui.0.state.unconfirmed_ends = vec![end];
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        ui.words("Not confirmed yet");
+        assert!(ui.has(&button), "it can be tried again");
+        ui.0.state.unconfirmed_ends.clear();
+    }
+}
+
+#[test]
+fn a_key_row_names_the_computer_and_says_whether_the_key_is_seen() {
+    let mut ui = Ui::new();
+    ui.keys("ge");
+    let set = |ui: &mut Ui, sealed: &[&str]| {
+        let all = &mut ui.0.state.allowed.as_mut().unwrap().things;
+        let key = all.iter_mut().find(|t| t.kind == What::Key).unwrap();
+        key.name = "deploy/TOKEN, store/TOKEN".into();
+        key.at = Some("studio-2".into());
+        key.sealed = sealed.iter().map(|k| k.to_string()).collect();
+        key.ways[0].ends = false;
+        let button = format!("end-{}", key.ways[0].id);
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        // Whoever only sees the collections cannot end it.
+        assert!(!ui.has(&button));
+    };
+    set(&mut ui, &[]);
+    ui.words("deploy/TOKEN, store/TOKEN");
+    ui.words("May read it on studio-2");
+    set(&mut ui, &["store/TOKEN"]);
+    ui.words("May read them on studio-2, and use store/TOKEN without seeing it");
+    set(&mut ui, &["deploy/TOKEN", "store/TOKEN"]);
+    ui.words("May use it on studio-2 without seeing it");
 }
 
 #[test]
@@ -742,6 +1068,11 @@ fn every_text_is_whole(w: f32, h: f32, scale: f32) {
         of("card-answers"),
         &["example.com/0", "example.com/2"],
     );
+    show(
+        "finished",
+        of("card-finished"),
+        &["too old.", "All green", "Closes Z-42"],
+    );
     let keys = only(2, &|a| {
         for k in &mut a.keys {
             k.right = format!("vault/{word}/{}", k.name);
@@ -795,6 +1126,45 @@ fn every_milestone_stands_on_its_date() {
 }
 
 #[test]
+fn a_project_shows_what_was_said_elsewhere() {
+    let mut ui = scene("project-heard");
+    let lines = |ui: &Ui| {
+        let all = ui.0.elements();
+        let keys = all.iter().filter_map(|e| e.key.clone());
+        keys.filter(|k| k.starts_with("heard-")).count()
+    };
+    let reads = |ui: &Ui, words: &str| {
+        let all = ui.0.elements();
+        all.iter().any(|e| e.text.as_deref() == Some(words))
+    };
+    assert_eq!(lines(&ui), 5);
+    let first = ui.label("heard-0");
+    assert!(first.ends_with(", Mara, Slack, 4m"), "{first}");
+    ui.0.update(|s, _| s.apply(Act::AllHeard(true)));
+    ui.0.frame(0.0);
+    ui.0.frame(0.0);
+    assert_eq!(lines(&ui), 7);
+    assert!(reads(&ui, "Show fewer") && !reads(&ui, "Show older"));
+    // While older ones are missing, nothing says that these are all.
+    ui.0.update(|s, _| s.heard = s.heard.take().map(|h| h.out_of(101)));
+    ui.0.frame(0.0);
+    assert!(reads(&ui, "Show older") && reads(&ui, "The newest 7 of 101"));
+    ui.0.update(|s, _| s.apply(Act::AllHeard(false)));
+    ui.0.frame(0.0);
+    ui.0.frame(0.0);
+    assert!(reads(&ui, "Show the newest 7 of 101") && !reads(&ui, "Show all 101"));
+    // Another project has said nothing, and then nothing stands there.
+    ui.0.update(|s, _| {
+        let other = s.db.projects.iter().find(|p| p.id != "checkout");
+        let other = other.unwrap().id.clone();
+        s.apply(Act::OpenProject(other));
+    });
+    ui.0.frame(0.0);
+    ui.0.frame(0.0);
+    assert!(!ui.has("heard") && lines(&ui) == 0);
+}
+
+#[test]
 fn the_facts_scene_shows_superseded_facts() {
     let ui = scene("wiki-facts");
     let page = ui.s().db.page("payments").unwrap();
@@ -808,13 +1178,26 @@ fn the_facts_scene_shows_superseded_facts() {
     }
 }
 
+/// The keys of a request carry the logos they have in the vault.
 #[test]
-fn what_a_key_may_do_starts_under_where() {
+fn a_key_that_an_agent_asks_for_starts_with_the_logo_of_its_service() {
+    let mut ui = Ui::new();
+    ui.0.update(|s, _| {
+        let ask = s.db.inbox.iter_mut().find(|a| a.id == "i3").unwrap();
+        ask.keys[1].name = "deploy/LEDGER_SIGNING_KEY".into();
+    });
+    ui.run(Act::Item("i3".into()));
+    ui.rest();
+    let with = ui.words("deploy/CLOUDFLARE_API_TOKEN")[0];
+    let without = ui.words("deploy/LEDGER_SIGNING_KEY")[0];
+    assert!((with - without - 26.0).abs() <= 0.5, "{with} {without}");
+}
+
+#[test]
+fn what_a_key_may_do_starts_under_the_last_use() {
     let ui = scene("vault-dark");
-    let x = ui.words("Where")[0];
-    for words in ["Mac Studio", "Test mode", "Never used"] {
-        assert!((ui.words(words)[0] - x).abs() <= 0.5, "{words}");
-    }
+    let x = ui.words("Never used")[0];
+    assert!((ui.words("Signs exports")[0] - x).abs() <= 0.5);
 }
 
 #[test]
@@ -911,7 +1294,9 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::NewIssue,
         Overlay::NewProject,
         Overlay::Keys,
+        Overlay::Adding,
         Overlay::Connect,
+        Overlay::ViewForm,
         Overlay::Question { issue },
     ];
     let enter = || (Key::Enter, Mods::default());
@@ -922,8 +1307,15 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::Palette { .. } | Overlay::Peek { .. } | Overlay::Menu(_) | Overlay::Connect => {
             vec![enter()]
         }
+        Overlay::ViewForm => vec![enter()],
+        // These need an issue, a project or a file, and have their own tests.
+        Overlay::Props(_)
+        | Overlay::Plan(_)
+        | Overlay::File(_)
+        | Overlay::Import(_)
+        | Overlay::Pad => vec![],
         Overlay::Evidence | Overlay::Question { .. } => vec![send()],
-        Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys => vec![],
+        Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys | Overlay::Adding => vec![],
     };
     let open = |ov: &Overlay| {
         let mut ui = Ui::new();
@@ -933,6 +1325,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
                 &mut s.draft.desc,
                 &mut s.question,
                 &mut s.evidence,
+                &mut s.lists.form.name,
             ] {
                 field.text = "Something typed".into();
             }
@@ -997,7 +1390,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
             sent += 1;
         }
     }
-    assert_eq!(sent, 9);
+    assert_eq!(sent, 10);
     // The main button of each dialog that holds something, so that none is overlooked.
     for main in [
         "Conflict, Copy draft",
@@ -1006,6 +1399,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         "NewIssue, Create",
         "NewProject, Create",
         "Connect, Sign in",
+        "ViewForm, Save view",
         "Question, Ask",
     ] {
         let found = pressed.iter().any(|p| p.starts_with(main));
@@ -1267,6 +1661,7 @@ fn every_step_of_the_sign_in_names_the_way_on() {
     let ui = show(Step::Agents(vec![], Some(note.into())), None);
     ui.words("Connecting your agents");
     ui.words(note);
+    scene("welcome-agents").words("Agents connected");
 
     // Somebody who had a workspace here gets no sample.
     let ui = show(Step::Ready, Some("profile.json: broken"));
@@ -1297,6 +1692,26 @@ fn what_is_open_about_the_agents_stays_in_sight() {
         assert_eq!(ui.label("agents-open"), text);
     }
     assert!(!Ui::new().has("agents-open"));
+}
+/// Whoever sits here sees on every screen that an agent works on this computer, with a button that ends it.
+#[test]
+fn an_agent_from_another_computer_stays_in_sight() {
+    let mut s = State::mock();
+    s.agents_here = vec![zack_app::signin::Visitor {
+        name: "web-1".into(),
+        profile: "one".into(),
+    }];
+    let mut ui = Ui::of(s, 960.0, 600.0);
+    for screen in [Screen::Issues, Screen::Agents, Screen::Inbox] {
+        ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
+        ui.0.frame(0.0);
+        let text = "An agent from web-1 works on this computer";
+        assert_eq!(ui.label("agent-here-web-1"), text);
+        ui.words("Stop");
+    }
+    ui.0.update(|s, _| s.agents_here.clear());
+    ui.0.frame(0.0);
+    assert!(!ui.has("agent-here-web-1"));
 }
 #[test]
 fn an_older_cache_with_unsent_edits_stays_in_sight_until_hidden() {
@@ -1338,7 +1753,7 @@ impl Ui {
 }
 
 #[test]
-fn a_project_shows_contacts_once_it_has_one() {
+fn a_project_shows_contacts_before_it_has_one() {
     let mut ui = Ui::new();
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.0.frame(0.0);
@@ -1348,11 +1763,12 @@ fn a_project_shows_contacts_once_it_has_one() {
             .filter(|e| e.text.as_deref() == Some("Contacts"))
             .count()
     };
-    assert_eq!(
-        tabs(&ui),
-        0,
-        "a project without contacts says nothing of them"
-    );
+    assert_eq!(tabs(&ui), 1, "nobody looks for them in a menu");
+    ui.0.update(|s, _| s.db.off = vec![zack_proto::parts::Part::Contacts]);
+    ui.0.frame(0.0);
+    assert_eq!(tabs(&ui), 0, "the team turned them off");
+    ui.0.update(|s, _| s.db.off = vec![]);
+    ui.0.frame(0.0);
     ui.click("project-menu");
     ui.key(Key::Enter);
     ui.0.frame(1.0 / 60.0);
@@ -1384,7 +1800,7 @@ fn a_project_shows_contacts_once_it_has_one() {
         s.run(Act::Contact(ContactAct::Tab(false)), tx)
     });
     ui.0.frame(0.0);
-    assert_eq!(tabs(&ui), 1, "from now on the tab is there");
+    assert_eq!(tabs(&ui), 1);
     assert!(ui.has("project-menu"), "it can still be archived");
 }
 
@@ -1434,7 +1850,10 @@ fn a_name_in_the_palette_finds_the_person_first() {
     ui.0.update(|s, _| {
         Arc::make_mut(&mut s.db.issues[0]).title = "Sofia Marin: Send the offer".into()
     });
-    for (typed, first) in [("sofia", "Sofia Marin, Marin Books"), ("offer", "Z-")] {
+    for (typed, first) in [
+        ("sofia", "Sofia Marin, Marin Books"),
+        ("send the offer", "Z-"),
+    ] {
         ui.press(Key::Command('k'), cmd);
         ui.0.frame(1.0 / 60.0);
         ui.keys(typed);
@@ -2081,7 +2500,7 @@ fn filter_opens_below_filter() {
 #[test]
 fn nobody_waits_for_a_person_with_an_empty_inbox() {
     let mut ui = Ui::new();
-    assert!(ui.label("presence").contains("3 waiting for you"));
+    assert!(ui.label("presence").contains("3 need you"));
     for id in ["i1", "i2", "i3", "i4"] {
         ui.run(Act::Item(id.into()));
         ui.rest();
@@ -2090,8 +2509,8 @@ fn nobody_waits_for_a_person_with_an_empty_inbox() {
         let left = ui.s().db.inbox.iter().any(|a| a.id == id);
         assert!(!left, "{id}: {}", ui.said());
     }
-    assert!(ui.label("presence").contains(" 0 waiting for you"));
-    ui.words("2 active");
+    assert!(ui.label("presence").contains(" 0 need you"));
+    ui.words("1 working · 1 of others");
 }
 
 fn cmd(cmd: bool) -> Mods {
@@ -2148,7 +2567,9 @@ fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
     let other = ui.s().db.who.iter().find(|w| !ui.s().db.is_mine(&w.id));
     let other = other.unwrap().id.clone();
     ui.run(Act::DraftSet(Prop::Who, other));
+    ui.words("Team");
     ui.click("private");
+    ui.words("Private");
     assert!(ui.s().draft.private && ui.s().draft.who == ui.s().db.me);
     // An agent may not be allowed to read it, and only the server knows.
     let only_me = |ui: &Ui| {
@@ -2182,4 +2603,270 @@ fn a_new_issue_can_be_private_and_a_new_project_has_a_kind() {
     ui.words("Product");
     ui.run(Act::CreateProject);
     assert!(ui.s().db.projects.last().unwrap().product);
+}
+
+/// The key that works in every program. The system hands it to the app, not to the window.
+fn from_anywhere(ui: &mut Ui) {
+    ui.0.update(zack_app::platform::anywhere::pressed);
+    ui.rest();
+}
+#[test]
+fn the_key_from_any_program_opens_the_form_for_a_new_issue() {
+    type Before = fn(&mut Ui);
+    let ways: [(&str, Before); 6] = [
+        ("inbox", |_| {}),
+        ("an issue", |ui| ui.run(Act::Open("Z-42".into()))),
+        ("search", |ui| ui.run(Act::Palette)),
+        ("a menu", |ui| {
+            ui.run(Act::PropMenu(Prop::Priority, vec!["Z-42".into()]))
+        }),
+        ("shortcuts", |ui| ui.run(Act::Shortcuts)),
+        ("a comment", |ui| {
+            ui.run(Act::Open("Z-42".into()));
+            ui.click("comment");
+            ui.keys("half");
+        }),
+    ];
+    for (at, before) in ways {
+        let mut ui = Ui::new();
+        before(&mut ui);
+        from_anywhere(&mut ui);
+        assert!(matches!(ui.s().ov, Some(Overlay::NewIssue)), "{at}");
+        ui.keys("Call the bank");
+        assert_eq!(ui.s().draft.title.text, "Call the bank", "{at}");
+        let kept = if at == "a comment" { "half" } else { "" };
+        assert_eq!(ui.s().comment.text, kept, "{at}");
+        let had = ui.s().db.issues.len();
+        ui.key(Key::Enter);
+        assert_eq!(ui.s().db.issues.len(), had + 1, "{at}");
+    }
+}
+#[test]
+fn the_key_from_any_program_keeps_an_open_form() {
+    let mut ui = Ui::new();
+    from_anywhere(&mut ui);
+    ui.keys("Call the bank");
+    ui.click("new-more");
+    ui.click("new-details");
+    ui.keys("Before noon");
+    from_anywhere(&mut ui);
+    // The caret stays where it was as well.
+    ui.keys(", twice");
+    let draft = &ui.s().draft;
+    assert_eq!(draft.title.text, "Call the bank");
+    assert_eq!(draft.desc.text, "Before noon, twice");
+    // A menu of the form is part of it.
+    ui.run(Act::DraftMenu(Prop::Priority));
+    from_anywhere(&mut ui);
+    assert!(matches!(ui.s().ov, Some(Overlay::Menu(_))));
+    assert_eq!(ui.s().draft.title.text, "Call the bank");
+}
+#[test]
+fn the_key_from_any_program_opens_nothing_over_another_dialog() {
+    let page = Pending {
+        key: "one".into(),
+        op: "page.save".into(),
+        input: serde_json::json!({"id": "x", "title": "Mine", "markdown": "My words"}),
+        base_rev: "1".into(),
+    };
+    let issue = "Z-42".to_string();
+    for ov in [
+        Overlay::NewProject,
+        Overlay::Connect,
+        Overlay::Evidence,
+        Overlay::Question { issue },
+        Overlay::Conflict(Box::new(page.into())),
+    ] {
+        let mut ui = Ui::new();
+        ui.0.update(|s, _| s.ov = Some(ov));
+        ui.rest();
+        let before = format!("{:?}", ui.s().ov);
+        from_anywhere(&mut ui);
+        assert_eq!(format!("{:?}", ui.s().ov), before);
+        assert_eq!(ui.said(), "", "{before}");
+    }
+    let mut ui = Ui::of(State::welcome(None, None), 1440.0, 900.0);
+    from_anywhere(&mut ui);
+    assert!(ui.s().welcome.is_some() && ui.s().ov.is_none() && ui.said().is_empty());
+}
+#[test]
+fn the_key_from_any_program_is_written_where_people_look() {
+    use zack_app::platform::anywhere::keys;
+    for look in [Act::Palette, Act::Shortcuts] {
+        let mut ui = Ui::new();
+        let shown = |ui: &Ui| {
+            let all = ui.0.elements();
+            all.iter()
+                .filter(|e| e.text.as_deref() == Some(keys()))
+                .count()
+        };
+        let palette = matches!(look, Act::Palette);
+        ui.run(look);
+        if palette {
+            ui.keys("new issue");
+        }
+        // Where the system gave Zack no key, none is promised.
+        assert_eq!(shown(&ui), 0);
+        ui.0.update(|s, _| s.shell.anywhere = true);
+        ui.rest();
+        assert_eq!(shown(&ui), 1);
+    }
+}
+
+/// Nobody has to take an issue out of a project they never chose.
+#[test]
+fn a_new_issue_has_a_project_only_inside_one() {
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Issues));
+    ui.run(Act::New("Ship it".into()));
+    assert_eq!(ui.label("new-Project"), "Project: none");
+    let all = ui.0.elements();
+    let chip = all.iter().find(|e| e.key.as_deref() == Some("new-Project"));
+    let mut inside = all
+        .iter()
+        .filter(|e| e.path.starts_with(&chip.unwrap().path));
+    let word = inside.find(|e| e.text.as_deref() == Some("Project"));
+    assert_eq!(word.unwrap().text_color, Some(ui.s().t.ink3));
+    ui.run(Act::Create);
+    let made = |ui: &Ui| {
+        let all = &ui.s().db.issues;
+        all.iter().find(|i| i.title == "Ship it").unwrap().clone()
+    };
+    assert_eq!(made(&ui).project, "");
+
+    let mut ui = Ui::new();
+    ui.run(Act::OpenProject("checkout".into()));
+    ui.run(Act::New("Ship it".into()));
+    assert_eq!(ui.label("new-Project"), "Project: Checkout");
+    ui.run(Act::Create);
+    assert_eq!(made(&ui).project, "checkout");
+}
+
+/// The ticks say that the agents are connected. The names stand in the middle under the title.
+#[test]
+fn connected_agents_are_ticks_and_names_in_the_middle() {
+    let ui = scene("welcome-agents");
+    let all = ui.0.elements();
+    let says = |e: &rune::ElementInfo| {
+        e.text
+            .as_deref()
+            .is_some_and(|t| ["connected", "already connected"].contains(&t))
+    };
+    assert!(!all.iter().any(says));
+    let names = ["Claude Code", "Codex", "Cursor", "OpenCode"].map(|n| ui.words(n));
+    // The tick and the logo stand before each name.
+    let left = names[0][0] - 50.0;
+    let right = names.iter().map(|r| r[0] + r[2]).fold(0.0, f32::max);
+    let title = ui.words("Agents connected");
+    let middle = |a: f32, b: f32| (a + b) / 2.0;
+    let off = middle(left, right) - middle(title[0], title[0] + title[2]);
+    assert!(off.abs() <= 1.0, "{off} beside the middle");
+}
+
+/// Taking access away is a button like "Approve", with an edge and in the grey of a quiet word.
+#[test]
+fn ending_is_a_quiet_button_with_an_edge() {
+    let all = [
+        ("access-dark", "end-", "End"),
+        ("agents-connect", "disconnect-", "Disconnect"),
+    ];
+    for (name, keys, says) in all {
+        let ui = scene(name);
+        let (all, t) = (ui.0.elements(), &ui.s().t);
+        let buttons = all.iter().filter(|e| {
+            let key = e.key.as_deref().unwrap_or_default();
+            key.starts_with(keys)
+        });
+        let buttons: Vec<_> = buttons.collect();
+        assert!(!buttons.is_empty(), "{name}");
+        for b in buttons {
+            assert_eq!(
+                (b.border_color, b.fill),
+                (Some(t.line2), t.control),
+                "{name}"
+            );
+            let word = all
+                .iter()
+                .find(|e| e.path.starts_with(&b.path) && e.text.as_deref() == Some(says));
+            assert_eq!(word.unwrap().text_color, Some(t.ink2), "{name}");
+        }
+    }
+}
+
+/// Only who may end an agent has a button for it, and an agent of somebody else says whose it is.
+#[test]
+fn an_agent_is_disconnected_by_its_person_or_an_admin() {
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Agents));
+    let has = |ui: &Ui, key: &str| {
+        let all = ui.0.elements();
+        all.iter().any(|e| e.key.as_deref() == Some(key))
+    };
+    // Leo runs this workspace.
+    for id in ["codex-mini", "claude-mara"] {
+        assert!(has(&ui, &format!("disconnect-a:{id}")), "{id}");
+    }
+    assert!(has(&ui, "of-claude-mara") && !has(&ui, "of-codex-mini"));
+    ui.words("of Mara");
+    ui.0.update(|s, _| {
+        for w in s.db.who.iter_mut() {
+            w.admin = false;
+        }
+    });
+    ui.rest();
+    assert!(has(&ui, "disconnect-a:codex-mini"));
+    assert!(!has(&ui, "disconnect-a:claude-mara"));
+    let menu = |ui: &Ui, id: &str| {
+        let rows = zack_app::actions::rows(ui.s(), &zack_app::actions::On::Agent(id.into()));
+        rows.iter().any(|r| r.name == "Disconnect…")
+    };
+    assert!(menu(&ui, "codex-mini") && !menu(&ui, "claude-mara"));
+
+    ui.click("disconnect-a:codex-mini");
+    assert!(ui.s().db.agent("codex-mini").is_some(), "it asks once");
+    ui.click("disconnect-now");
+    assert!(ui.s().db.agent("codex-mini").is_none());
+    assert!(ui.s().db.leases.iter().all(|l| l.who != "codex-mini"));
+    let said = "codex-mini is disconnected: signed out, its keys ended, what it had open closed";
+    assert_eq!(ui.said(), said);
+}
+
+/// How many facts there are stands once, above them.
+#[test]
+fn a_wiki_page_counts_its_facts_in_one_place() {
+    let mut ui = scene("wiki-payments");
+    ui.words("Timeline and facts");
+    let says = |ui: &Ui, part: &str| {
+        let all = ui.0.elements();
+        all.iter()
+            .any(|e| e.text.as_deref().is_some_and(|t| t.contains(part)))
+    };
+    assert!(!says(&ui, "Linked to timeline"));
+    ui.0.update(|s, _| {
+        for p in &mut s.db.pages {
+            std::sync::Arc::make_mut(p).facts.clear();
+        }
+    });
+    ui.0.frame(0.0);
+    assert!(!says(&ui, "facts"), "no block, no words about it");
+}
+
+/// The chosen part has the edge that chosen things have. Its fill alone is hard to see.
+#[test]
+fn the_chosen_part_of_a_switch_has_an_edge() {
+    for name in ["inbox-dark", "theme-light"] {
+        let ui = scene(name);
+        let all = ui.0.elements();
+        let time = all
+            .iter()
+            .find(|e| e.label.as_deref() == Some("Access time"));
+        let time = &time.unwrap().path;
+        let parts = all
+            .iter()
+            .filter(|e| e.role == "radio" && e.path.starts_with(time));
+        let edged: Vec<_> = parts.filter(|e| e.border_color.is_some()).collect();
+        assert_eq!(edged.len(), 1, "{name}");
+        assert_eq!(edged[0].label.as_deref(), Some("8 h"));
+        assert_eq!(edged[0].border_color, Some(ui.s().t.accent.mark), "{name}");
+    }
 }

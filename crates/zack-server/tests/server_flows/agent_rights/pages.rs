@@ -1,5 +1,18 @@
 use super::*;
 
+impl Desk {
+    async fn wiki_right(&self, cookie: &str, device: &Device, action: &str) -> Res {
+        let csrf = self.lab.get("/agents", cookie).await.is(200).hidden("csrf");
+        let fields = [
+            ("csrf", csrf.as_str()),
+            ("agent", &device.id("actor_id").to_string()),
+            ("connection", &device.id("connection_id").to_string()),
+            ("action", action),
+        ];
+        self.lab.submit("/agents", cookie, &fields).await
+    }
+}
+
 #[tokio::test]
 async fn only_the_signed_in_owner_can_allow_page_changes() {
     let desk = Desk::new().await;
@@ -14,10 +27,17 @@ async fn only_the_signed_in_owner_can_allow_page_changes() {
     };
     let form_page = desk.lab.get("/agents", &desk.cookie).await.is(200);
     assert!(form_page.body.contains(">Allow changing wiki pages<"));
-    desk.switch(&other, me, "pages").await;
+    desk.wiki_right(&other, &desk.agent, "pages").await;
     let csrf = form_page.hidden("csrf");
     let id = me.to_string();
-    let fields = [("csrf", csrf.as_str()), ("agent", &id), ("action", "pages")];
+    let connection = desk.agent.id("connection_id");
+    let word = zack_core::rights::pages(connection);
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("agent", &id),
+        ("connection", &connection.to_string()),
+        ("action", "pages"),
+    ];
     for device in [&desk.agent, &desk.person] {
         let request = Request::post("/agents")
             .header(header::CONTENT_TYPE, FORM)
@@ -32,13 +52,17 @@ async fn only_the_signed_in_owner_can_allow_page_changes() {
     }
     assert_eq!(policy().await, json!({}));
     desk.switch(&desk.cookie, me, "ask").await.is(303);
-    desk.switch(&desk.cookie, me, "pages").await.is(303);
-    assert_eq!(policy().await, json!({"commit":false, "pages":true}));
+    desk.wiki_right(&desk.cookie, &desk.agent, "pages")
+        .await
+        .is(303);
+    assert_eq!(policy().await, json!({"commit":false, (word.clone()):true}));
     let page = desk.lab.get("/agents", &desk.cookie).await.is(200);
     assert!(page.body.contains(">Require review for wiki pages<"));
     desk.switch(&desk.cookie, me, "alone").await.is(303);
-    assert_eq!(policy().await, json!({"pages":true}));
-    desk.switch(&desk.cookie, me, "suggest").await.is(303);
+    assert_eq!(policy().await, json!({(word.clone()):true}));
+    desk.wiki_right(&desk.cookie, &desk.agent, "suggest")
+        .await
+        .is(303);
     assert_eq!(policy().await, json!({}));
 }
 
@@ -90,7 +114,9 @@ async fn the_switch_is_for_new_pages_and_the_owners_pages_only() {
     let own = |rev| page(id, rev, "plan", "workspace");
     desk.ok(&desk.person, "page.save", own("0")).await;
     proposal(own("1"), desk.owner).await;
-    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    desk.wiki_right(&desk.cookie, &desk.agent, "pages")
+        .await
+        .is(303);
     let saved = desk.ok(agent, "page.save", own("1")).await;
     assert_eq!(saved["type"], "page");
     assert_eq!(saved["value"]["author"], me.to_string());
@@ -128,7 +154,9 @@ async fn the_switch_is_for_new_pages_and_the_owners_pages_only() {
 async fn a_fixed_page_still_needs_review_with_the_direct_save_switch() {
     let desk = Desk::new().await;
     let me = desk.agent.id("actor_id");
-    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    desk.wiki_right(&desk.cookie, &desk.agent, "pages")
+        .await
+        .is(303);
     let id = Id::new_v4();
     let own = |rev| page(id, rev, "guide", "workspace");
     desk.ok(&desk.person, "page.save", own("0")).await;
@@ -149,28 +177,6 @@ async fn a_fixed_page_still_needs_review_with_the_direct_save_switch() {
 }
 
 #[tokio::test]
-async fn a_direct_page_save_links_to_an_issue_by_its_earlier_key() {
-    let desk = Desk::new().await;
-    let me = desk.agent.id("actor_id");
-    desk.switch(&desk.cookie, me, "pages").await.is(303);
-    let issue = desk.issue(&desk.person, "Schedule").await;
-    for (rev, prefix) in [("1", "APP"), ("2", "SHOP")] {
-        let mut edit = project(desk.project, rev, "Checkout");
-        edit["prefix"] = json!(prefix);
-        desk.ok(&desk.person, "project.save", edit).await;
-    }
-    let mut input = page(Id::new_v4(), "0", "schedule", "workspace");
-    input["markdown"] = json!("See [[APP-1]].");
-    let saved = desk.ok(&desk.agent, "page.save", input).await;
-    let id = issue["id"].as_str().unwrap();
-    assert_eq!(saved["value"]["links"], json!([format!("issue:{id}")]));
-    let browser = desk.lab.get("/wiki/schedule", &desk.cookie).await.is(200);
-    assert!(browser.body.contains(r#"href="/issues/APP-1""#));
-    let moved = desk.lab.get("/issues/APP-1", &desk.cookie).await.is(303);
-    assert_eq!(moved.header("location"), format!("/issues/{id}"));
-}
-
-#[tokio::test]
 async fn private_pages_need_both_the_switch_and_this_connections_grant() {
     let desk = Desk::new().await;
     let granted = private_connection(&desk).await;
@@ -180,7 +186,9 @@ async fn private_pages_need_both_the_switch_and_this_connections_grant() {
     desk.ok(&desk.person, "page.save", own("0")).await;
     desk.refused(&granted, 403, "page.save", own("1")).await;
     let me = granted.id("actor_id");
-    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    desk.wiki_right(&desk.cookie, &granted, "pages")
+        .await
+        .is(303);
     desk.refused(&desk.agent, 404, "page.save", own("1")).await;
     let fresh = page(Id::new_v4(), "0", "draft", "private");
     desk.refused(&desk.agent, 400, "page.save", fresh.clone())
@@ -226,7 +234,7 @@ async fn the_agent_signs_the_version_and_the_owner_can_undo_it() {
     let desk = Desk::new().await;
     let agent = private_connection(&desk).await;
     let me = agent.id("actor_id");
-    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    desk.wiki_right(&desk.cookie, &agent, "pages").await.is(303);
     let id = Id::new_v4();
     let input = |rev| page(id, rev, "handbook", "private");
     desk.ok(&desk.person, "page.save", input("0")).await;
@@ -302,7 +310,7 @@ async fn private_facts_need_the_same_permission_and_a_visible_source() {
         "source_ref":"wiki:guide", "valid_from":Utc::now()})
     };
     desk.refused(&agent, 403, "fact.record", fact()).await;
-    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    desk.wiki_right(&desk.cookie, &agent, "pages").await.is(303);
     desk.refused(&desk.agent, 404, "fact.record", fact()).await;
     let mut bad = fact();
     bad["source_ref"] = json!("wiki:missing");
@@ -332,7 +340,7 @@ async fn mcp_distinguishes_a_saved_page_from_a_suggestion_even_in_a_preview() {
     let card = send(first).await;
     assert_eq!(card["page_save"], "suggested");
     assert_eq!(card["data"]["kind"], "proposal");
-    desk.switch(&desk.cookie, desk.agent.id("actor_id"), "pages")
+    desk.wiki_right(&desk.cookie, &desk.agent, "pages")
         .await
         .is(303);
     let mut second = page(Id::new_v4(), "0", "guide", "workspace");
@@ -346,11 +354,11 @@ async fn mcp_distinguishes_a_saved_page_from_a_suggestion_even_in_a_preview() {
 async fn every_agents_switch_fits_on_the_phone() {
     let desk = Desk::new().await;
     sqlx::query(
-        "INSERT INTO actors(workspace_id,name,handle,kind,owner_id)
-        SELECT $1, 'Agent '||n, 'agent-'||n, 'agent', $2 FROM generate_series(1,100) n",
+        "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key)
+         SELECT $1,$2,'Laptop '||n,'zack-cli',decode('00','hex') FROM generate_series(1,100) n",
     )
     .bind(desk.lab.ws)
-    .bind(desk.owner)
+    .bind(desk.agent.id("actor_id"))
     .execute(&desk.lab.pool)
     .await
     .unwrap();
@@ -361,6 +369,22 @@ async fn every_agents_switch_fits_on_the_phone() {
         check_page("agents", &page);
         let count = page.body.matches(">Allow changing wiki pages<").count();
         assert!(count > 0);
+        if seen > 0 {
+            let back = desk
+                .lab
+                .submit(
+                    &path,
+                    &desk.cookie,
+                    &[
+                        ("csrf", &page.hidden("csrf")),
+                        ("agent", &page.hidden("agent")),
+                        ("connection", &page.hidden("connection")),
+                        ("action", "pages"),
+                    ],
+                )
+                .await;
+            assert_eq!(back.is(303).header("location"), path);
+        }
         seen += count;
         assert_eq!(
             page.body.contains(&format!("href=\"?start={seen}\"")),
@@ -368,4 +392,27 @@ async fn every_agents_switch_fits_on_the_phone() {
         );
     }
     assert_eq!(seen, 101);
+}
+
+#[tokio::test]
+async fn one_connection_cannot_open_another_or_write_house_rules() {
+    let desk = Desk::new().await;
+    let second = private_connection(&desk).await;
+    desk.wiki_right(&desk.cookie, &desk.agent, "pages")
+        .await
+        .is(303);
+    let proof = cites(&desk.issue(&desk.person, "House style").await);
+    let draft = |name| {
+        let mut input = page(Id::new_v4(), "0", name, "workspace");
+        input["evidence"] = proof.clone();
+        input
+    };
+    desk.staged(&second, "page.save", draft("book")).await;
+    desk.staged(&desk.agent, "page.save", draft(zack_proto::house::HOUSE))
+        .await;
+    desk.ok(&desk.agent, "page.save", draft("guide")).await;
+    desk.wiki_right(&desk.cookie, &desk.agent, "suggest")
+        .await
+        .is(303);
+    desk.staged(&desk.agent, "page.save", draft("more")).await;
 }

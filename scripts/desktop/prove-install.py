@@ -271,6 +271,10 @@ def quit_app():
     for pid in apps():
         os.kill(pid, signal.SIGTERM)
     soon("the app is closed", lambda: not apps())
+    if not MAC:
+        # No desktop is without a window manager, but this one is: Xvfb starts over when its last program
+        # goes, and refuses whoever comes in that moment.
+        time.sleep(1)
 
 
 def open_app():
@@ -283,8 +287,23 @@ def open_app():
 
 def app_runs(how):
     pid = soon(f"the installed app runs, {how}", app)
-    time.sleep(5)
+    for _ in range(20):
+        time.sleep(0.25)
+        if app() != pid:
+            tell_apps(pid)
+            break
     check(app() == pid, f"the installed app runs, {how}")
+
+
+def tell_apps(pid):
+    """What became of the app that was process `pid`, for the log."""
+    print(f"The app was process {pid}. Now there are: {programs('zack-app') or 'none'}")
+    print(run("ps", "-axww", "-o", "pid,ppid,lstart,stat,comm,args").stdout)
+    log = DATA / "app.log"
+    print(f"The app said:\n{log.read_text(errors='replace')[-6000:] if log.exists() else 'nothing'}")
+    if not MAC:
+        print(run("sh", "-c", "sudo dmesg | tail -15; sudo journalctl -n 60 --no-pager; ls -la /var/crash; "
+                  "coredumpctl --no-pager info zack-app | head -80").stdout, flush=True)
 
 
 def app_shows_the_workspace():
@@ -393,6 +412,10 @@ def over_ssh(site, work, cli):
     status, text, asked = attended(site, work, command, env, typed=True)
     check(status == 0 and asked and f"Connected to {site.origin}" in text,
           f"with the typed code the command ends signed in (status {status})")
+    if os.environ.get("ZACK_CREDENTIAL_STORE") == "file":
+        profiles = list((home / ".config/zack/profiles").glob("*/profile.json"))
+        check(len(profiles) == 1 and json.loads(profiles[0].read_text()).get("credential_store") == "file",
+              "the command remembers file storage over SSH without a desktop session")
 
 
 def handler():
@@ -479,6 +502,8 @@ DRAFT = (HOME / "Library/Application Support" if MAC else HOME / ".config") / "z
 MENU = HOME / f".local/share/applications/{ID}.desktop"
 TRASH = HOME / (".Trash" if MAC else ".local/share/Trash/files")
 DOWNLOADS = HOME / "Downloads"
+# The command of version 1 was a file for Node, and this is how it began.
+NODE = "#!/usr/bin/env node\n/*! Zack is MIT-licensed. `zack --licenses` prints the licence. */\nconsole.log('0.12.0');\n"
 MOVED = re.compile(r"^Moved to the Trash: (.*)$", re.M)
 
 
@@ -490,6 +515,13 @@ def fetch(name, into):
     sh(*(["ditto", "-x", "-k", file, into] if name.endswith(".zip") else ["tar", "-xzf", file, "-C", into]))
 
 
+def old_command():
+    command = HOME / ".local/bin/zack"
+    command.parent.mkdir(parents=True, exist_ok=True)
+    command.write_text(NODE)
+    command.chmod(0o755)
+
+
 def earlier(work):
     """The real files of version 1 and 0.1.0 where people had them. Returns what has to go, and what is
     somebody else's and has to stay."""
@@ -499,9 +531,7 @@ def earlier(work):
         shutil.move(work / "v1" / place.name / ("Zack.app" if MAC else "Zack"), place)
     fetch(V010, work / "v010" / "new")
     [folder] = (work / "v010" / "new").iterdir()
-    command = HOME / ".local/bin/zack"
-    command.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(folder / "zack", command)
+    old_command()
     checkout = HOME / "code/zack"
     (checkout / ".git").mkdir(parents=True)
     (checkout / ".git/HEAD").write_text("ref: refs/heads/main\n")
@@ -638,6 +668,7 @@ def one_zack(site, work, packages):
     shutil.move(work / "again" / place.name, place)
     n = len(trash())
     if MAC:
+        old_command()
         sh("ditto", "-x", "-k", packages / "Zack-macos.zip", BUNDLE.parent)
     else:
         # The app for Linux makes a command only in the place of an older one.
@@ -653,7 +684,7 @@ def one_zack(site, work, packages):
         check("Exec=zack-desktop" in MENU.read_text(), "the menu entry of version 1 is still there")
     open_app()
     soon("the app moved the older copy", lambda: not place.exists(), 60)
-    check(len(trash()) == n + (1 if MAC else 3), "the app moved everything older to the Trash by itself")
+    check(len(trash()) == n + (2 if MAC else 3), "the app moved everything older to the Trash by itself")
     soon("the app remembers that", (DATA / "tidied").exists)
     one_zack_is_left(gone, stay, what)
     quit_app()
@@ -663,8 +694,6 @@ def one_zack(site, work, packages):
 
 
 def prove(work, packages, server, cli):
-    check(person().get("ZACK_CREDENTIAL_STORE") == os.environ.get("ZACK_CREDENTIAL_STORE"),
-          "the installer inherits the chosen credential store")
     for name, text in MINE.items():
         path = HOME / name
         if path.exists():

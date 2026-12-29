@@ -40,3 +40,25 @@ async fn startup_and_the_test_command_explain_incomplete_settings_without_a_data
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("one email address"));
 }
+
+#[tokio::test]
+async fn startup_rejects_a_port_url_or_space_in_the_smtp_host() {
+    for host in [
+        "smtp.example.com:587",
+        "smtp://smtp.example.com",
+        "smtp host",
+    ] {
+        let output = server()
+            .env("SMTP_HOST", host)
+            .env("SMTP_FROM", "team@example.test")
+            .output()
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+        let all = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(
+            all.contains("SMTP_HOST") && all.contains("SMTP_PORT"),
+            "{all}"
+        );
+    }
+}

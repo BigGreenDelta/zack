@@ -1,7 +1,10 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
+use crate::actions::On;
 use crate::look::{Look, file};
-use crate::model::*;
+use crate::model::{lasting, *};
+use crate::now::Lives;
+use crate::platform::shares;
 use crate::signin::{self, Step};
 use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
@@ -11,21 +14,46 @@ use crate::{actions, demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use zack_proto::TalkReadOutput;
+use zack_proto::access::{Access, End, What};
 use zack_proto::card::Card;
+use zack_proto::nudge::Nudge;
+use zack_proto::parts::Part;
+use zack_proto::runner::Halted;
 
+pub mod adding;
 pub(crate) mod caret;
+pub mod clips;
 mod comments;
 pub mod contacts;
 mod drafts;
+pub mod files;
+mod flick;
+pub mod history;
+pub mod house;
+pub mod import;
 pub mod lists;
+pub mod map;
+pub mod pad;
+pub mod plan;
+pub mod props;
+pub mod settings;
 mod shown;
 mod target;
+pub mod templates;
+pub mod time;
+pub mod voice;
 pub mod wiki;
+use adding::{Add, Adding};
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
-use lists::{By, Group};
+use lists::{By, Group, Lists};
+use map::{Map, MapAct};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
+use time::{Time, TimeAct};
+use voice::Voice;
+use zack_i18n::worded;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -36,7 +64,22 @@ pub enum Screen {
     Projects,
     Views,
     Wiki,
+    Access,
+    Time,
     Agents,
+    Settings,
+}
+/// The same thing twice: who may use what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessTab {
+    List,
+    Map,
+}
+/// The two pages of Agents & Vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentTab {
+    Agents,
+    Vault,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PTab {
@@ -50,7 +93,6 @@ pub enum Prop {
     Status,
     Priority,
     Who,
-    Plan,
     Due,
     Project,
     Lead,
@@ -247,12 +289,26 @@ pub enum Overlay {
         id: String,
     },
     Menu(Menu),
+    /// One property of one or many issues.
+    Props(props::Sheet),
+    /// A small form about a project, a milestone or a cycle.
+    Plan(plan::Sheet),
+    /// A picture of the open issue, large.
+    File(zack_proto::Id),
+    /// What is in a file of another program, before anything is made of it.
+    Import(Arc<import::Found>),
+    /// A sheet to draw a picture for the open issue.
+    Pad,
     Theme,
     Conflict(Box<Conflict>),
     Evidence,
     NewIssue,
     NewProject,
+    /// Name, picture and readers of a saved view, see [`lists::Form`].
+    ViewForm,
     Keys,
+    /// Documents on their way into the wiki.
+    Adding,
     /// How to get from the sample data to a real workspace.
     Connect,
     /// A card was dropped on Needs you: which question?
@@ -264,10 +320,16 @@ pub enum Overlay {
 #[derive(Clone, Debug)]
 pub enum Act {
     Go(Screen),
+    /// Documents, transcripts and recordings on their way into the wiki.
+    Adding(Add),
+    /// The microphone and the model behind it.
+    Voice(Voice),
     OpenProject(String),
     OpenPage(String),
     Item(String),
     Answer(String),
+    /// Opens this question and never another one of its issue.
+    Question(String),
     Choose(String, usize),
     Reply(String),
     Tick(String, usize),
@@ -283,14 +345,24 @@ pub enum Act {
     Unselect,
     Peek(String),
     PropMenu(Prop, Vec<String>),
+    Props(props::Do),
+    Plan(plan::Do),
+    Files(files::Do),
+    Pad(pad::Do),
+    Template(templates::Do),
+    /// Choose files for the open issue.
+    PickFiles,
+    SaveFile(zack_proto::Id),
+    /// Choose a backup of TickTick, and make issues of what is in it.
+    PickImport,
+    Import,
     Status(Vec<String>, St),
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
     Move(Vec<String>, String),
     Due(Vec<String>, Option<chrono::NaiveDate>),
-    Plan(Vec<String>, Option<chrono::NaiveDate>),
     /// Type the day into Cmd K.
-    OtherDay(Prop, Vec<String>),
+    OtherDay(Vec<String>),
     Cancel(Vec<String>),
     Archive(String),
     ArchiveProject(String),
@@ -301,6 +373,15 @@ pub enum Act {
     Approve(String),
     Discard(String),
     UndoActivity(String, usize),
+    /// Takes one line of the history back.
+    UndoEvent(zack_proto::Id),
+    FoldPast(zack_proto::Id),
+    /// Shows what happened before the oldest line.
+    EarlierPast,
+    /// Folds and unfolds what was said on the open issue.
+    Talk,
+    /// Reads on from this step.
+    TalkFrom(u32),
     EditComment(String),
     Revise(String),
     SaveComment(String),
@@ -323,22 +404,48 @@ pub enum Act {
     ProjectTab(PTab),
     Side(Side),
     Health(Health),
-    IssuePrefix,
-    WorkspaceNumbers,
-    /// The last day of a project, counted as in [`Timeline`].
-    Target(String, i32),
     /// Which one of these issues to open: title, anchor, issues.
     DueMenu(String, String, Vec<String>),
     Facts,
     Jump(&'static str),
     Wiki(wiki::Do),
-    VaultTab(bool),
+    House(house::Do),
+    /// Says this to a session of an own agent that went quiet.
+    Nudge(String, Nudge),
+    /// Writes these words into the house rules of the person, not saved yet.
+    Always(String),
+    AgentTab(AgentTab),
+    /// Goes to Access as well.
+    AccessTab(AccessTab),
+    Map(MapAct),
     Collection(String),
     CopyPrompt,
     Sure(Option<String>),
-    RevokeAgent(String),
-    Revoke(String),
+    /// Ends the sign-in of an agent, with its keys and what it has open: its ID here, and the
+    /// connection if there is a server.
+    Disconnect(String, Option<String>),
+    Screen(crate::screens::ScreenAct),
+    /// Takes a way or a whole thing away from whoever has it.
+    End(End),
+    AddComputer,
+    /// A shell on the computer with this name.
+    VisitComputer(String),
+    /// What can be done with a computer in Access.
+    ThingMenu(zack_proto::Id),
+    /// How the inbox is ordered.
+    InboxMenu,
     AddKey,
+    Services,
+    /// What the server shows about a thing on the page Access, by its path there.
+    Thing(String),
+    /// Help somebody outside who shows us their screen: this contact, or nobody we know.
+    Help(String),
+    /// The page in the browser where folders are shared.
+    Folders,
+    /// Somebody outside: ask about this one, or see everything that is open to them.
+    Outside(On),
+    /// This computer does not hand out the folder any more.
+    StopShare(shares::Shared),
     OpenVault,
     Palette,
     /// Runs the result with this name, see `PalItem::id`.
@@ -355,6 +462,7 @@ pub enum Act {
     CheckUpdates,
     Theme(Theme),
     Accent(Accent),
+    Language(zack_i18n::Choice),
     /// 0 solid to 100 clear.
     Glass(u8),
     /// Choose a look by its id.
@@ -364,7 +472,12 @@ pub enum Act {
     /// The folder with a person's looks.
     LookFolder,
     Sounds,
+    /// The click of buttons, on or off.
+    Clicks,
+    PeopleFirst,
+    Clip(clips::Clip),
     Team,
+    Wall,
     Mini,
     Undo {
         sure: bool,
@@ -373,6 +486,17 @@ pub enum Act {
     DraftMenu(Prop),
     DraftSet(Prop, String),
     Create,
+    /// Creates it and keeps the form for the next one.
+    CreateMore,
+    /// The form for a new issue as one line, private until somebody says otherwise.
+    Capture,
+    /// Makes the whole form out of the line.
+    Spread,
+    DraftDay(Option<chrono::NaiveDate>),
+    /// The words offered as a day are the day.
+    DraftTake,
+    DraftLabels,
+    DraftLabel(String),
     NewProject,
     CreateProject,
     CopyLink(String),
@@ -390,12 +514,21 @@ pub enum Act {
     Connect,
     /// Start the sign-in in the browser, or start it again.
     SignIn,
+    /// Sends the agents away that this sign-in let onto this computer.
+    StopAgents(String),
     SignInCancel,
     /// Look around in the sample workspace.
     Sample,
     Retry(String),
     OpenUrl(String),
+    /// All lines of what was said elsewhere, or a few.
+    AllHeard(bool),
+    /// The next page of them.
+    OlderHeard,
     Contact(ContactAct),
+    List(lists::Do),
+    Settings(settings::Do),
+    Time(TimeAct),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -411,6 +544,10 @@ pub enum ToastAct {
     Lost(String),
     /// Open this wiki page.
     Page(String),
+    /// These words refused something. They can become a rule for the own agents.
+    Always(String),
+    /// Puts these words into the clipboard.
+    Copy(String),
     /// This copy goes to Applications. It stays until something else is said.
     Move,
 }
@@ -458,9 +595,17 @@ enum Timer {
     LiveEvents,
     AgentConnects,
     Lease,
-    /// A minute more that an agent on screen is quiet.
+    /// A word about time on the screen is over, see [`State::ages`].
     Quiet,
+    /// Something on the map says something else by now.
+    Map,
+    /// A light on the map has arrived.
+    Light(u64),
+    /// The next press may end something again.
+    Ended,
     SavePage,
+    /// The timer goes on.
+    Minute,
     /// What was typed since the last action goes to the disk.
     Drafts,
     /// Another try to save what is on screen before the workspace closes.
@@ -484,6 +629,16 @@ pub struct Draft {
     pub kind: String,
     /// Only its owner and their agents see the issue.
     pub private: bool,
+    /// One line and nothing else, until somebody wants the whole form.
+    pub line: bool,
+    /// A day picked by hand, or that it has none. It wins over the words of the title.
+    pub due: Option<Option<chrono::NaiveDate>>,
+    /// Words of the title that were only offered as a day, and taken.
+    took: String,
+    /// By their ID.
+    pub labels: Vec<String>,
+    /// What a template adds once it is created.
+    pub more: templates::More,
 }
 
 /// What Undo brings back into its dialog.
@@ -505,10 +660,45 @@ pub enum Looked {
     Failed,
     At(Option<Proof>),
 }
+/// What was said elsewhere about the open project, as far as the server has told.
+#[derive(Clone, Debug, Default)]
+pub struct Said {
+    /// What never changes about the project.
+    project: String,
+    /// It was asked for since the page opened.
+    asked: bool,
+    pub failed: bool,
+    /// The newest ones, and how many there are.
+    pub lines: Option<(Vec<Heard>, u32)>,
+    pub all: bool,
+    /// How many pages somebody asked for after the first one.
+    older: usize,
+}
+impl Said {
+    /// How many lines the server has, when it has more than came.
+    pub fn out_of(mut self, total: u32) -> Self {
+        if let Some(lines) = &mut self.lines {
+            lines.1 = total;
+        }
+        self
+    }
+    pub fn of(&self, p: &Project) -> bool {
+        self.project == lasting(p.remote.as_ref(), &p.id)
+    }
+    pub fn new(p: &Project, lines: Vec<Heard>) -> Self {
+        let total = lines.len() as u32;
+        Self {
+            project: lasting(p.remote.as_ref(), &p.id).into(),
+            asked: true,
+            lines: Some((lines, total)),
+            ..Self::default()
+        }
+    }
+}
 pub const ACCESS: [u16; 5] = [15, 30, 60, 480, 1440];
 pub fn access_label(min: u16) -> String {
     if min < 60 {
-        format!("{min} m")
+        t!("state.access_minutes", min = min)
     } else {
         format!("{} h", min / 60)
     }
@@ -516,9 +706,11 @@ pub fn access_label(min: u16) -> String {
 /// "2 h 14 min", the countdown of a lease.
 pub fn left(min: i64) -> String {
     match (min / 60, min % 60) {
-        (0, m) => format!("{m} min"),
+        (0, 0) => t!("map.under_a_minute").into(),
+        (0, m) => t!("model.min", min = m),
+        (h, _) if h >= 48 => tn!("access.days", h / 24),
         (h, 0) => format!("{h} h"),
-        (h, m) => format!("{h} h {m} min"),
+        (h, m) => t!("state.h_min", h = h, m = m),
     }
 }
 /// Stands in an empty address field.
@@ -529,7 +721,6 @@ type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
-    pub(crate) files: crate::files::Files,
     pub t: Look,
     pub screen: Screen,
     /// Selected inbox entry.
@@ -542,34 +733,57 @@ pub struct State {
     from: String,
     pub view: String,
     pub filter: Filter,
-    pub board: bool,
     pub sel: BTreeSet<String>,
     /// A menu or a dialog closed on its own. The next key was meant for it.
     pub menu_lost: bool,
     /// Somebody was writing when news took the field away or a dialog came over it.
     cut_off: Option<caret::CutOff>,
     pub fold: HashSet<Group>,
-    pub group: By,
-    pub sort: By,
     pub fold_quiet: bool,
     /// In a narrow window the inbox shows its list and not the question.
     pub listing: bool,
     pub open: Option<String>,
     pub proj: Option<String>,
-    pub prefix: TextEdit,
     pub ptab: PTab,
     pub span: Span,
-    /// The end of a project while it is dragged.
-    pub drag: Option<(String, i32)>,
+    /// What is dragged on the timeline, and where it is by now.
+    pub drag: Option<plan::Drag>,
     pub side: Side,
     pub page: String,
     pub facts: bool,
     pub wiki: wiki::Wiki,
-    pub vault_tab: bool,
+    pub house: house::Form,
+    pub adding: Adding,
+    pub speech: voice::Speech,
+    pub clips: clips::Clips,
+    pub agent_tab: AgentTab,
+    pub access_tab: AccessTab,
+    pub map: Map,
     pub vault_unavailable: bool,
+    /// Who may use what, as the server said it the last time. None before the first answer.
+    pub allowed: Option<Access>,
+    /// The computers that reach each other, with what agents want at their screens.
+    pub computers: Option<Vec<zack_proto::road::Computer>>,
+    /// It could not be asked for since, so what is there may be old.
+    pub access_old: bool,
+    /// What somebody ended and the server has not answered. Until it did, it is still open.
+    pub ending: Vec<End>,
+    /// What the server did not end. It stays there and says so.
+    pub still_open: Vec<End>,
+    /// Whether these are over nobody knows, until the next list comes.
+    pub unconfirmed_ends: Vec<End>,
+    /// The connections of agents that somebody ended and the server has not answered.
+    pub leaving: Vec<String>,
+    /// Something was ended just now, and the line below it may have moved up under the pointer.
+    ended: bool,
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
     pub team: bool,
+    /// What every agent of yours does, over the whole window and large enough for the other end of
+    /// the room.
+    pub wall: bool,
+    /// See [`crate::now`].
+    pub lives: Lives,
     pub mini: bool,
     pub offline: bool,
     pub queued: usize,
@@ -590,8 +804,16 @@ pub struct State {
     pub lift: Option<String>,
     /// The issue that was just dropped, and the column it was dropped on.
     pub landing: Option<(String, Group)>,
-    pub drop_on: Option<Group>,
+    /// How the issue lists look, and what is about to be dropped on them.
+    pub lists: Lists,
     pub contacts: Contacts,
+    pub props: props::Local,
+    pub plan: plan::Local,
+    pub past: history::Local,
+    pub files: files::Local,
+    pub pad: pad::Local,
+    /// On the heap, because a window and a test hold a whole state on the stack.
+    pub time: Box<Time>,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -620,6 +842,14 @@ pub struct State {
     refused_proof: Option<String>,
     /// What stands behind the open issue, at this version of it.
     pub proof: Option<(Remote, Looked)>,
+    /// What was said and done on the open issue, and whether it is unfolded.
+    pub talk: Option<TalkReadOutput>,
+    pub talk_open: bool,
+    talk_of: Option<Remote>,
+    /// Where the agents are, and what about.
+    places: Vec<zack_proto::runner::Place>,
+    pub heard: Option<Said>,
+    pub(crate) placing: Option<sync::Asked>,
     pub draft: Draft,
     /// Dialogs somebody closed with text in them, the latest last, as [`drafts`] writes them down.
     laid: Vec<Value>,
@@ -639,9 +869,13 @@ pub struct State {
     /// What this window last gave the store. `None` if there was nothing.
     drafts_last: Option<Value>,
     /// The login ended, but not everything typed is on the disk yet.
-    pub(crate) closing: Option<String>,
+    closing: Option<String>,
     /// What was typed when it ended. The store may answer with something older.
     typed_last: Option<Value>,
+    /// The card each sentence of a send-back was written on, by the key of its comment.
+    sent_back: HashMap<String, String>,
+    /// The refused sentence that stands in the field of a card again.
+    resend: HashMap<String, String>,
     editing_comment: Option<String>,
     /// Server typed into the connect sheet.
     pub server: TextEdit,
@@ -660,6 +894,10 @@ pub struct State {
     pub(crate) refused: Option<String>,
     /// What the last sign-in left open about the agents on this computer.
     pub agents_open: Option<String>,
+    /// What agents want and do at the screens of the computers.
+    pub screens: crate::screens::Screens,
+    /// The agents from other computers that work on this one.
+    pub agents_here: Vec<crate::signin::Visitor>,
     pub live: Option<sync::Handle>,
     /// The desktop around the views: window, notifications, updates.
     pub shell: crate::platform::Shell,
@@ -677,8 +915,14 @@ pub struct State {
     sight: shown::Sight,
     chord: Option<f64>,
     prefs: Option<std::path::PathBuf>,
+    pub language: zack_i18n::Choice,
     /// The switch in the theme popover.
     pub sounds: bool,
+    /// Whether a button is heard too. Off at first: a hundred clicks a day are a lot.
+    pub clicks: bool,
+    /// How often something sounded, so a button is silent when its answer is heard.
+    sounded: std::cell::Cell<u32>,
+    pub settings: settings::Settings,
     /// Where a sound goes. Nowhere, unless this is the app itself.
     pub play: fn(Sound),
     /// When the workspace came up, and when a waiting agent was last heard.
@@ -688,6 +932,10 @@ pub struct State {
     pub newcomer: Option<String>,
     /// The question that follows the one you just answered with the pointer. It steps in, once.
     pub stepping: Option<String>,
+    /// The fingers on the open card.
+    flick: flick::Flick,
+    /// In the Inbox, what a person asks stands before what an agent asks.
+    pub people: bool,
 }
 /// Agents may ask many times a minute. You hear it once in this many seconds, and not at all while
 /// the workspace is still catching up.
@@ -728,18 +976,38 @@ fn draft() -> Draft {
         target: String::new(),
         kind: "firma".into(),
         private: false,
+        line: false,
+        due: None,
+        took: String::new(),
+        labels: vec![],
+        more: templates::More::default(),
     }
 }
 
+/// The palette and wiki links accept either spelling of Russian names.
+fn search_text(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.contains('ё') {
+        lower.replace('ё', "е")
+    } else {
+        lower
+    }
+}
+
+/// What follows "due " in the palette. Both words count in both languages.
+fn after_due(q: &str) -> Option<&str> {
+    ["due ", "fällig "].iter().find_map(|w| q.strip_prefix(w))
+}
 fn typed(t: &TextEdit) -> bool {
     !t.text.trim().is_empty()
 }
 
 impl State {
-    pub fn new(db: Db, theme: Theme, accent: Accent) -> Self {
+    pub fn new(mut db: Db, theme: Theme, accent: Accent) -> Self {
+        db.arrange(false);
         let mut s = Self {
             item: db.inbox.first().map(|a| a.id.clone()),
-            page: db.pages.first().map(|p| p.id.clone()).unwrap_or_default(),
+            page: wiki::first_page(&db).unwrap_or_default(),
             cols: db
                 .vault
                 .first()
@@ -754,13 +1022,10 @@ impl State {
             from: String::new(),
             view: "All".into(),
             filter: Filter::default(),
-            board: false,
             sel: BTreeSet::new(),
             menu_lost: false,
             cut_off: None,
             fold: HashSet::from([Group::Status(St::Done)]),
-            group: By::Status,
-            sort: By::Priority,
             fold_quiet: true,
             listing: false,
             open: None,
@@ -771,10 +1036,26 @@ impl State {
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
-            vault_tab: false,
+            adding: Adding::default(),
+            clips: clips::Clips::default(),
+            house: house::Form::default(),
+            speech: voice::Speech::default(),
+            agent_tab: AgentTab::Agents,
+            access_tab: AccessTab::List,
+            map: Map::default(),
             vault_unavailable: false,
+            allowed: None,
+            computers: None,
+            access_old: false,
+            ending: vec![],
+            still_open: vec![],
+            leaving: vec![],
+            unconfirmed_ends: vec![],
+            ended: false,
             ov: None,
             team: false,
+            wall: false,
+            lives: Lives::default(),
             mini: false,
             offline: false,
             queued: 0,
@@ -787,8 +1068,14 @@ impl State {
             pointer: false,
             lift: None,
             landing: None,
-            drop_on: None,
+            lists: Lists::default(),
             contacts: Contacts::default(),
+            props: props::Local::default(),
+            plan: plan::Local::default(),
+            past: history::Local::default(),
+            files: files::Local::default(),
+            pad: pad::Local::default(),
+            time: Box::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -797,20 +1084,24 @@ impl State {
             comment_on: String::new(),
             comments: HashMap::new(),
             query: TextEdit::default(),
-            prefix: TextEdit::default(),
             found: Default::default(),
             inspector_base: None,
             inspector_seen: None,
             inspector_of: None,
             title_edit: TextEdit::default(),
             desc_edit: TextEdit::default(),
-            files: Default::default(),
             question: TextEdit::default(),
             source_ref: TextEdit::default(),
             evidence: TextEdit::default(),
             awaiting_proof: vec![],
             refused_proof: None,
             proof: None,
+            talk: None,
+            talk_open: false,
+            talk_of: None,
+            places: vec![],
+            placing: None,
+            heard: None,
             draft: draft(),
             laid: vec![],
             brought: false,
@@ -824,6 +1115,8 @@ impl State {
             drafts_last: None,
             closing: None,
             typed_last: None,
+            sent_back: HashMap::new(),
+            resend: HashMap::new(),
             editing_comment: None,
             server: TextEdit::default(),
             current: false,
@@ -833,6 +1126,8 @@ impl State {
             legacy: vec![],
             refused: None,
             agents_open: None,
+            screens: Default::default(),
+            agents_here: vec![],
             live: None,
             shell: Default::default(),
             undo: vec![],
@@ -846,12 +1141,18 @@ impl State {
             sight: Default::default(),
             chord: None,
             prefs: None,
+            language: Default::default(),
             sounds: true,
+            clicks: false,
+            sounded: Default::default(),
+            settings: settings::Settings::default(),
             play: |_| {},
             loaded: None,
             rang: None,
             newcomer: None,
             stepping: None,
+            flick: flick::Flick::default(),
+            people: false,
         };
         s.cur = s.first();
         s.wiki_sync();
@@ -861,6 +1162,8 @@ impl State {
     pub fn mock() -> Self {
         let mut s = Self::new(demo::db(), Theme::Dark, Accent::Steel);
         s.page = "payments".into();
+        s.allowed = Some(demo::access());
+        s.sample_keys();
         s.wiki_sync();
         s.pending.push((60.0, Timer::Lease));
         s
@@ -900,22 +1203,18 @@ impl State {
         self.t = self.t.read(&path.with_file_name("looks"));
         if let Ok(text) = std::fs::read_to_string(&path) {
             self.t = self.t.parse(&text);
-            let by = |name| {
-                By::ALL
-                    .map(|b| b.0)
-                    .into_iter()
-                    .find(|b| format!("{b:?}") == name)
-            };
             for w in text.split_whitespace().skip(1) {
-                match w.split_once(':').unwrap_or((w, "")) {
-                    ("silent", _) => self.sounds = false,
-                    ("board", _) => self.board = true,
-                    ("group", name) => self.group = by(name).unwrap_or(self.group),
-                    ("sort", name) => self.sort = by(name).unwrap_or(self.sort),
-                    _ => {}
+                match w {
+                    "silent" => self.sounds = false,
+                    "people" => self.people = true,
+                    "clicks" => self.clicks = true,
+                    "light-icon" => self.settings.light = true,
+                    "lestack" => self.settings.asked = true,
+                    w => self.read_shape(w),
                 }
             }
         }
+        self.language = language(&path);
         self.prefs = Some(path);
         self.play = crate::sound::play;
         self
@@ -956,7 +1255,7 @@ impl State {
             .map_or_else(String::new, |i| i.id.clone())
     }
     pub fn is_board(&self) -> bool {
-        self.board && matches!(self.screen, Screen::Issues | Screen::My)
+        self.shape().board && matches!(self.screen, Screen::Issues | Screen::My)
     }
     pub fn on_roadmap(&self) -> bool {
         self.screen == Screen::Projects && self.proj.is_none() && self.ptab == PTab::Roadmap
@@ -987,6 +1286,10 @@ impl State {
     pub fn ask(&self, id: &str) -> Option<&Ask> {
         self.db.inbox.iter().find(|a| a.id == id)
     }
+    /// Whether this card is finished work. It stays until it is accepted or sent back.
+    fn reviews(&self, id: &str) -> bool {
+        self.ask(id).is_some_and(|a| a.kind == AskKind::Review)
+    }
     /// Access time picked on a card: 8 h for a handoff, 1 h for a key request.
     pub fn access_of(&self, a: &Ask) -> u16 {
         if a.kind == AskKind::Keys
@@ -1012,6 +1315,33 @@ impl State {
             .filter(|a| !self.offline && self.in_browser(a))?;
         let request = &ask.remote.as_ref()?.id;
         Some(format!("{}/approve/{request}", self.live.as_ref()?.origin))
+    }
+    /// Where a link for somebody outside is made. Needs a server that can be reached and that knows it.
+    pub fn outside_page(&self, on: &On) -> Option<String> {
+        let live = self.live.as_ref().filter(|_| !self.offline)?;
+        let known = |r: Option<&Remote>| r.filter(|r| !r.id.is_empty()).map(|r| r.id.clone());
+        let about = match on {
+            On::App => String::new(),
+            On::Issues(ids) => {
+                let [id] = &ids[..] else { return None };
+                let issue = self.db.issue(id).filter(|i| !i.draft)?;
+                format!("/issue/{}", known(issue.remote.as_ref())?)
+            }
+            On::Project(id) => {
+                let project = self.db.project(id)?;
+                format!("/project/{}", known(project.remote.as_ref())?)
+            }
+            _ => return None,
+        };
+        Some(format!("{}/outside{about}", live.origin))
+    }
+    /// Where a customer gets a link to show their screen. Needs a server that can be reached.
+    pub fn help_page(&self, contact: &str) -> Option<String> {
+        let live = self.live.as_ref().filter(|_| !self.offline)?;
+        let known = self.db.contact(contact).and_then(|c| c.remote.as_ref());
+        let known = known.filter(|r| !r.id.is_empty());
+        let whom = known.map_or(String::new(), |r| format!("?contact={}", r.id));
+        Some(format!("{}/help{whom}", live.origin))
     }
     pub fn can_undo(&self) -> bool {
         self.kept.is_some() || !self.undo.is_empty()
@@ -1065,6 +1395,10 @@ impl State {
             self.say(msg, ToastAct::Undo);
         }
     }
+    #[cfg(test)]
+    pub(crate) fn undo_steps(&self) -> usize {
+        self.undo.len()
+    }
     /// Something new is there.
     fn create(&mut self, what: &str, f: impl FnOnce(&mut Db)) {
         self.change(self.created(what), f);
@@ -1072,8 +1406,8 @@ impl State {
     /// How that is said. Without a connection nobody else has it yet.
     fn created(&self, what: &str) -> String {
         match self.offline && self.live.is_some() {
-            true => format!("{what} saved on this computer. Others see it when you are online."),
-            false => format!("{what} created"),
+            true => t!("state.saved_on_this_computer_others", what = what),
+            false => t!("state.created", what = what),
         }
     }
     /// Security effects are no undo steps.
@@ -1169,9 +1503,10 @@ impl State {
             toast.of = Some(key.clone());
         }
         // Pages have an undo of their own, and what is final belongs to no step.
-        let last = ["request.", "key.", "proposal."];
+        let last = ["request.", "key.", "proposal.", "time.lock"];
+        // An undo of one line is no part of what was done before it.
         if !page
-            && op != "comment.edit"
+            && !matches!(op, "event.undo" | "comment.edit")
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
@@ -1213,12 +1548,22 @@ impl State {
             .map(|a| a.id.clone())
     }
 
+    fn nudge(&mut self, session: String, nudge: Nudge) {
+        if self.offline {
+            return self.warn(t!("asks.needs_a_connection"), ToastAct::None);
+        }
+        let Some(live) = &mut self.live else {
+            return self.say(t!("asks.sample_told"), ToastAct::None);
+        };
+        live.page(sync::PageCmd::Nudge(session, nudge));
+    }
+
     /// Answer an open question. `text` wins over `choice`.
     fn decide(&mut self, id: &str, choice: usize, text: Option<String>) {
         let Some(mut ask) = self.ask(id).cloned() else {
             return;
         };
-        if ask.kind == AskKind::Notice {
+        if ask.kind.tells() {
             return;
         }
         ask.opts = self.offered(&ask);
@@ -1232,7 +1577,7 @@ impl State {
             && text.is_some()
             && matches!(ask.kind, AskKind::Handoff | AskKind::Keys)
         {
-            return self.warn("Choose a decision on this request.", ToastAct::None);
+            return self.warn(t!("state.choose_a_decision_on_this"), ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Proposal {
             return self.resolve(&ask, choice);
@@ -1247,22 +1592,25 @@ impl State {
             && ((ask.kind == AskKind::Handoff && !ask.key.is_empty())
                 || (ask.kind == AskKind::Keys && ticked));
         if grant && self.offline {
-            return self.warn(
-                "Needs a connection. Keys are never released offline.",
-                ToastAct::None,
-            );
+            return self.warn(t!("state.needs_a_connection_keys_are_2"), ToastAct::None);
         }
         if grant && self.live.is_some() {
             // The card goes when the decision arrives.
-            return self.say("Release it in your browser", ToastAct::None);
+            return self.say(t!("state.release_it_in_your_browser"), ToastAct::None);
         }
-        if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
-            return self.warn("Pick at least one answer first.", ToastAct::None);
+        let picked = ask.opts.iter().filter(|o| o.on).count();
+        if ask.kind == AskKind::Multi && text.is_none() && !ask.pick.takes(picked) {
+            let what = ask.pick.says();
+            let why = t!("asks.first", what = zack_i18n::worded(&what));
+            return self.warn(why, ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Keys && choice == 0 && !ticked {
-            return self.warn("Select a key first.", ToastAct::None);
+            return self.warn(t!("state.select_a_key_first"), ToastAct::None);
         }
         if text.is_none() && ask.opts.is_empty() {
+            return;
+        }
+        if self.clips_first(&ask, choice, text.as_deref()) {
             return;
         }
         let next = self.next_item(id);
@@ -1275,7 +1623,11 @@ impl State {
             self.say(msg, ToastAct::Vault);
         } else {
             self.guard = Some(Final::Decision);
-            self.say(msg, ToastAct::None);
+            let refused = text.as_deref().filter(|_| refuses(&ask));
+            let refused =
+                refused.filter(|_| !self.needs_proof() && self.house_slug(true).is_some());
+            let act = refused.map_or(ToastAct::None, |words| ToastAct::Always(words.into()));
+            self.say(msg, act);
         }
         self.send_answer(&ask, choice, text.as_deref(), min);
         self.sound(Sound::Answer);
@@ -1290,10 +1642,18 @@ impl State {
     /// Answers a suggestion by what the pressed option does.
     fn resolve(&mut self, ask: &Ask, choice: usize) {
         let (told, did, decision) = match ask.opts.get(choice).map(|o| o.does) {
-            Some(Does::Approve) => ("Approved", "You approved it.", "approve"),
-            Some(Does::Reject) => ("Rejected", "You rejected it.", "reject"),
+            Some(Does::Approve) => (t!("state.approved"), t!("state.you_approved_it"), "approve"),
+            Some(Does::Reject) => (t!("state.rejected"), t!("state.you_rejected_it"), "reject"),
             Some(Does::ShowAll) => {
-                self.full = ask.suggested.clone().map(|s| (ask.id.clone(), s.card));
+                let shown = ask.suggested.clone();
+                self.full = shown.filter(|s| !s.full).map(|s| (ask.id.clone(), s.card));
+                if self.full.is_none()
+                    && let Some(a) = self.db.inbox.iter_mut().find(|a| a.id == ask.id)
+                    && let Some(s) = &mut a.suggested
+                {
+                    s.full = false;
+                    a.opts = s.options();
+                }
                 return self.unfold();
             }
             Some(Does::Open | Does::Answer) | None => return,
@@ -1317,7 +1677,7 @@ impl State {
         let next = self.next_item(&ask.id);
         if keep {
             let gone = |db: &mut Db| db.inbox.retain(|a| a.id != ask.id);
-            self.settled("Kept for another week", gone);
+            self.settled(t!("state.kept_for_another_week"), gone);
             let patch = json!({"patch": {"renew_backlog": true}});
             self.send("issue.update", ask.remote.clone(), patch);
         } else {
@@ -1327,7 +1687,7 @@ impl State {
                 &ids,
                 "canceled".into(),
                 Issue::canceled,
-                |_, _| "let it go".into(),
+                |_, _| t!("state.let_it_go").into(),
                 gone,
             );
             for id in done {
@@ -1354,6 +1714,22 @@ impl State {
     }
 
     fn send_answer(&mut self, ask: &Ask, choice: usize, text: Option<&str>, min: u16) {
+        if ask.kind == AskKind::Review {
+            let Some(issue) = ask.remote.clone() else {
+                return;
+            };
+            let Some(text) = text else {
+                return self.send("issue.transition", Some(issue), json!({"status": "done"}));
+            };
+            if let Some(live) = &mut self.live {
+                let keys = live.send_back(&issue, text, self.resend.remove(&ask.id));
+                self.sent_back.insert(keys[0].clone(), ask.id.clone());
+                if let Some(step) = self.undo.last_mut() {
+                    step.2.extend(keys);
+                }
+            }
+            return;
+        }
         let reply = match (text, ask.kind, choice) {
             (Some(t), ..) => json!({"type": "answer", "text": t}),
             (_, AskKind::Handoff, 0) if ask.key.is_empty() => json!({"type":"approve"}),
@@ -1369,23 +1745,26 @@ impl State {
                 return self.send("key.grant", ask.remote.clone(), input);
             }
             (_, AskKind::Multi, _) => {
-                let on: Vec<_> = ask
-                    .opts
-                    .iter()
-                    .filter(|o| o.on)
-                    .map(|o| o.label.as_str())
-                    .collect();
+                let on: Vec<_> = ask.opts.iter().filter(|o| o.on).map(Opt::answer).collect();
                 json!({"type": "answer", "text": on.join(", ")})
             }
-            (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
+            (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].answer()}),
             // `resolve` and `renew` answer these.
-            (_, AskKind::Proposal | AskKind::Notice | AskKind::Backlog, _) => return,
+            (
+                _,
+                AskKind::Proposal
+                | AskKind::Notice
+                | AskKind::Mention
+                | AskKind::Review
+                | AskKind::Backlog,
+                _,
+            ) => return,
         };
-        self.send(
-            "request.answer",
-            ask.remote.clone(),
-            json!({"reply": reply}),
-        );
+        let mut input = json!({"reply": reply});
+        if self.db.readers(ask).is_some() {
+            input["told"] = json!(true);
+        }
+        self.send("request.answer", ask.remote.clone(), input);
     }
 
     /// One field on one or many issues, as one undo step. Those that `has` it already stay as they
@@ -1418,7 +1797,7 @@ impl State {
             return ids;
         }
         let what = if ids.len() > 1 {
-            format!("{} issues", ids.len())
+            t!("state.issues_2", ids = ids.len())
         } else {
             self.db.called(&ids[0])
         };
@@ -1472,33 +1851,39 @@ impl State {
         };
         match p {
             Prop::Status => (
-                "Status",
+                t!("actions.status"),
                 [St::Working, St::Todo, St::Backlog, St::Done]
                     .map(|s| item(Glyph::Ring(s), s.name(), s.name()))
                     .to_vec(),
             ),
             Prop::Priority => (
-                "Priority",
+                t!("actions.priority"),
                 (0..5u8)
                     .rev()
-                    .map(|p| item(Glyph::Prio(p), PRIORITY[p as usize], &p.to_string()))
+                    .map(|p| {
+                        item(
+                            Glyph::Prio(p),
+                            &worded(PRIORITY[p as usize]),
+                            &p.to_string(),
+                        )
+                    })
                     .collect(),
             ),
             Prop::Who => (
-                "Assign to",
+                t!("actions.assign_to"),
                 self.helpers()
                     .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
             Prop::Project => (
-                "Project",
+                t!("actions.project"),
                 d.projects
                     .iter()
                     .map(|p| item(Glyph::Bead(p.bead), &p.name, &p.id))
                     .collect(),
             ),
-            Prop::Lead | Prop::Due | Prop::Plan => (
-                "Lead",
+            Prop::Lead | Prop::Due => (
+                t!("linear-edit.lead"),
                 d.who
                     .iter()
                     .filter(|w| !w.gone && w.human)
@@ -1506,7 +1891,7 @@ impl State {
                     .collect(),
             ),
             Prop::Kind => (
-                "Kind",
+                t!("state.kind"),
                 ["firma", "produkt", "beratung"]
                     .map(|k| item(Glyph::Icon(&icons::PROJECT), tier(k), k))
                     .to_vec(),
@@ -1514,21 +1899,22 @@ impl State {
             Prop::Private => ("", vec![]),
             Prop::Target if self.live.is_some() => {
                 let today = chrono::Local::now().date_naive();
-                let mut options = vec![item(Glyph::Icon(&icons::CALENDAR), "No date", "")];
+                let mut options =
+                    vec![item(Glyph::Icon(&icons::CALENDAR), t!("state.no_date"), "")];
                 for months in 1..=3 {
                     let date = today + chrono::Months::new(months);
                     let label = date.format("%b %-d %Y").to_string();
-                    options.push(item(Glyph::Icon(&icons::CALENDAR), &label, &label));
+                    options.push(item(Glyph::Icon(&icons::CALENDAR), &worded(&label), &label));
                 }
-                ("Target date", options)
+                (t!("state.target_date"), options)
             }
             Prop::Target => (
-                "Target date",
+                t!("state.target_date"),
                 ["", "Jan 30", "Feb 27", "Mar 27"]
                     .map(|x| {
                         item(
                             Glyph::Icon(&icons::CALENDAR),
-                            if x.is_empty() { "No date" } else { x },
+                            if x.is_empty() { t!("state.no_date") } else { x },
                             x,
                         )
                     })
@@ -1536,25 +1922,76 @@ impl State {
             ),
         }
     }
-    /// People, and the agents that are here.
+    /// Where an agent is and whether it can take this now, as far as the server said so. Nothing for a
+    /// person.
+    pub fn whereabouts(&self, who: &str) -> Option<String> {
+        let agent = self.db.agent(who)?;
+        let remote = self.db.person(who).and_then(|w| w.remote.as_ref());
+        let is = |id: String| remote.is_some_and(|r| r.id == id);
+        let Some(p) = self.places.iter().find(|p| is(p.agent.to_string())) else {
+            return Some(agent.machine.clone());
+        };
+        let halted = p.halted.filter(|h| h.holds(self.db.now()));
+        let state = match halted {
+            Some(Halted::LimitedUntil(at)) => {
+                t!("resume.is_limited_until", at = sync::moment(at))
+            }
+            Some(Halted::SignedOut) => t!("resume.is_signed_out").into(),
+            None => worded(p.state.name()).into_owned(),
+        };
+        Some(format!("{} · {state}", p.computers.join(", ")))
+    }
+    /// Asks where the agents are as long as somebody chooses between them.
+    pub(crate) fn find_places(&mut self) {
+        let want = match &self.ov {
+            Some(Overlay::Menu(m)) => match (&m.about, m.items.first().map(|i| &i.act)) {
+                (About::Issues(Prop::Who, ids), _) => match &ids[..] {
+                    [one] => self.db.issue(one).and_then(|i| i.remote.as_ref()),
+                    _ => None,
+                }
+                .map(|r| sync::Asked::Issue(r.id.clone())),
+                (_, Some(Act::DraftSet(Prop::Who, _))) => {
+                    let project = self.db.projects.iter().find(|p| p.id == self.draft.project);
+                    let project = project.and_then(|p| p.remote.as_ref());
+                    project.map(|r| sync::Asked::Project(r.id.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if want != self.placing {
+            self.places.clear();
+            if let Some(live) = &mut self.live {
+                live.places(want.clone());
+            }
+            self.placing = want;
+        }
+    }
+    /// You, the other people, then the agents that are here, each by name.
     fn helpers(&self) -> impl Iterator<Item = &Who> {
         let d = &self.db;
-        d.who
-            .iter()
-            .filter(|w| !w.gone && (w.human || d.agent(&w.id).is_some()))
+        let here = |w: &&Who| !w.gone && (w.human || d.agent(&w.id).is_some());
+        let mut all: Vec<&Who> = d.who.iter().filter(here).collect();
+        // People first, then the agents of this person and those that are at work.
+        all.sort_by_cached_key(|w| {
+            let agent = d.agent(&w.id).filter(|_| !w.human);
+            let rests =
+                agent.is_some_and(|a| matches!(a.state, AgentState::Idle | AgentState::Unknown));
+            let other = agent.is_some() && w.boss != d.me;
+            (w.id != d.me, !w.human, other, rests, w.name.to_lowercase())
+        });
+        all.into_iter()
     }
     fn issue_items(&self, p: Prop, ids: &[String]) -> (&'static str, Vec<MenuItem>) {
         let one = match ids {
             [one] => self.db.issue(one),
             _ => None,
         };
-        if matches!(p, Prop::Due | Prop::Plan) {
-            let (title, day) = if p == Prop::Plan {
-                ("Plan for", one.and_then(|i| i.planned.as_ref()))
-            } else {
-                ("Due date", one.and_then(|i| i.due.as_ref()))
-            };
-            return (title, self.day_items(ids, p, day.map(|d| d.day)));
+        if p == Prop::Due {
+            let now = one
+                .and_then(|i| i.due.as_ref())
+                .map(|d| self.db.timeline.date(d.day));
+            return (t!("actions.due_date"), self.due_items(ids, now));
         }
         let now = one.map(|i| match p {
             Prop::Status => i.st.name().into(),
@@ -1572,9 +2009,44 @@ impl State {
                 _ => Act::Move(ids, v),
             }
         });
+        let set = |f: fn(&Issue) -> &String| {
+            let mut all = ids.iter().filter_map(|id| self.db.issue(id));
+            all.any(|i| !f(i).is_empty())
+        };
         let hidden = |id: &String| self.db.issue(id).is_some_and(|i| i.private);
-        if p == Prop::Who && ids.iter().any(hidden) {
+        let private = ids.iter().any(hidden);
+        if p == Prop::Who && private {
             self.only_me(&mut items);
+        }
+        let none = |glyph, text: &str, act| MenuItem {
+            glyph,
+            text: text.into(),
+            on: false,
+            act,
+        };
+        let nothing = String::new;
+        if p == Prop::Who && !private && set(|i| &i.who) {
+            let act = Act::Assign(ids.to_vec(), nothing());
+            items.push(none(Glyph::Badge(nothing()), t!("lists.nobody"), act));
+        }
+        if p == Prop::Project && set(|i| &i.project) {
+            let act = Act::Move(ids.to_vec(), nothing());
+            items.push(none(
+                Glyph::Icon(&icons::PROJECT),
+                t!("lists.no_project"),
+                act,
+            ));
+        }
+        if p == Prop::Status {
+            // What every one of them has already or can become.
+            let all = |to| {
+                let mut found = ids.iter().filter_map(|id| self.db.issue(id));
+                found.all(|i| i.stored == to || self.db.takes(i, to))
+            };
+            items.retain(|m| match &m.act {
+                Act::Status(_, st) => st.writes().is_some_and(all),
+                _ => true,
+            });
         }
         (title, items)
     }
@@ -1594,6 +2066,8 @@ impl State {
     pub fn choices(&self, act: &Act) -> Vec<MenuItem> {
         match act {
             Act::PropMenu(p, ids) => self.issue_items(*p, ids).1,
+            Act::Plan(act) => self.plan_choices(act),
+            Act::Time(TimeAct::More(id)) => self.time_items(id),
             Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
             Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
             _ => vec![],
@@ -1603,6 +2077,7 @@ impl State {
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
         self.commit_contact();
+        self.commit_project();
         let Some(edit) = self.edited_issue() else {
             return;
         };
@@ -1636,7 +2111,7 @@ impl State {
             return;
         };
         let (id, name, patch) = (i.id.clone(), i.called(), &edit["patch"]);
-        self.change(format!("{name} edited"), |db| {
+        self.change(t!("state.edited", name = name), |db| {
             if let Some(i) = db.issue_mut(&id) {
                 if let Some(title) = patch["title"].as_str() {
                     i.title = title.into();
@@ -1653,8 +2128,27 @@ impl State {
         });
         self.send_seen("issue.update", remote, json!({"patch": patch}), seen);
     }
+    /// Asks for what was said on the open issue, once for each of its versions, if an agent was there.
+    fn ask_talk(&mut self) {
+        let agent = |who: &str| self.db.person(who).is_some_and(|w| !w.human);
+        let open = self.open.as_deref().and_then(|id| self.db.issue(id));
+        let open = open.filter(|i| agent(&i.who) || i.act.iter().any(|a| agent(&a.who)));
+        let about = open.and_then(|i| i.remote.clone());
+        if self.live.is_none() || self.talk_of == about {
+            return;
+        }
+        let id = |of: &Option<Remote>| of.as_ref().map(|r| r.id.clone());
+        if id(&self.talk_of) != id(&about) {
+            (self.talk, self.talk_open) = (None, false);
+        }
+        if let (Some(live), Some(r)) = (&mut self.live, &about) {
+            live.talk(r.id.clone(), None);
+        }
+        self.talk_of = about;
+    }
     /// Asks for what stands behind the open issue, once for each of its versions.
     fn look(&mut self) {
+        self.ask_talk();
         use Stored::{Canceled, Done, InReview};
         let open = self.open.as_deref().and_then(|id| self.db.issue(id));
         let ended = open.filter(|i| matches!(i.stored, InReview | Done | Canceled));
@@ -1666,6 +2160,29 @@ impl State {
         if let (Some(live), Some(r)) = (&mut self.live, want) {
             live.look(r.id.clone());
             self.proof = Some((r, Looked::Asked));
+        }
+    }
+
+    /// Asks what was said elsewhere about the open project, once each time it opens. The old lines
+    /// stay until the new ones are there.
+    fn listen(&mut self) {
+        let open = self.proj.as_deref().and_then(|p| self.db.project(p));
+        let Some(p) = open.filter(|_| self.screen == Screen::Projects) else {
+            if let Some(h) = &mut self.heard {
+                h.asked = false;
+            }
+            return;
+        };
+        if !self.heard.as_ref().is_some_and(|h| h.of(p)) {
+            self.heard = Some(Said {
+                project: lasting(p.remote.as_ref(), &p.id).into(),
+                ..Said::default()
+            });
+        }
+        if let (Some(live), Some(h), Some(_)) = (&mut self.live, &mut self.heard, &p.remote)
+            && !std::mem::replace(&mut h.asked, true)
+        {
+            live.listen(h.project.clone(), 1 + h.older);
         }
     }
 
@@ -1684,6 +2201,9 @@ impl State {
             }
             Some(Overlay::Question { .. }) => typed(&self.question),
             Some(Overlay::Connect) => typed(&self.server),
+            Some(Overlay::Plan(x)) => self.plan.touched(x),
+            Some(Overlay::ViewForm) => self.lists.form.touched(),
+            Some(Overlay::Pad) => !self.pad.is_empty(),
             Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
             _ => false,
         }
@@ -1691,6 +2211,17 @@ impl State {
     /// It asks which of two versions stays. Closing it is an answer, so only a person does that.
     pub(crate) fn deciding(&self) -> bool {
         matches!(self.ov, Some(Overlay::Conflict(_)))
+    }
+    /// The workspace is there, and nothing in it has to be finished or decided first.
+    pub(crate) fn free(&self) -> bool {
+        use Overlay::*;
+        let passing = matches!(
+            self.dialog(),
+            None | Some(Palette { .. } | Peek { .. } | Menu(_) | Props(_) | Theme | Keys)
+        );
+        let here = self.live.is_none() || !self.db.who.is_empty();
+        let shut = self.welcome.is_some() || self.locked.is_some();
+        passing && here && !shut && self.broken().is_none()
     }
     /// What came from a menu, a dialog, a link or a draft names an issue by its lasting ID. From here on
     /// it has the one of this moment.
@@ -1705,13 +2236,14 @@ impl State {
             Act::PickTo(i) => Act::PickTo(id(i)),
             Act::Peek(i) => Act::Peek(id(i)),
             Act::PropMenu(p, i) => Act::PropMenu(p, all(i)),
+            Act::Props(x) => Act::Props(x.named(&self.db)),
+            Act::Plan(x) => Act::Plan(x.named(&self.db)),
             Act::Status(i, v) => Act::Status(all(i), v),
             Act::Priority(i, v) => Act::Priority(all(i), v),
             Act::Assign(i, v) => Act::Assign(all(i), v),
             Act::Move(i, v) => Act::Move(all(i), project(v)),
             Act::Due(i, v) => Act::Due(all(i), v),
-            Act::Plan(i, v) => Act::Plan(all(i), v),
-            Act::OtherDay(p, i) => Act::OtherDay(p, all(i)),
+            Act::OtherDay(i) => Act::OtherDay(all(i)),
             Act::Cancel(i) => Act::Cancel(all(i)),
             Act::Archive(i) => Act::Archive(id(i)),
             Act::ArchiveProject(p) => Act::ArchiveProject(project(p)),
@@ -1722,6 +2254,7 @@ impl State {
             Act::Discard(i) => Act::Discard(id(i)),
             Act::UndoActivity(i, n) => Act::UndoActivity(id(i), n),
             Act::EditComment(i) => Act::EditComment(id(i)),
+            Act::List(x) => Act::List(x.named(&self.db)),
             act => act,
         }
     }
@@ -1745,6 +2278,7 @@ impl State {
         issue(&mut self.from);
         self.open.iter_mut().for_each(issue);
         self.inspector_of.iter_mut().for_each(issue);
+        self.props.adding.iter_mut().for_each(issue);
         match &mut self.ov {
             Some(Overlay::Peek { id }) => issue(id),
             Some(Overlay::Menu(m)) => match &mut m.about {
@@ -1762,6 +2296,10 @@ impl State {
             })
             .collect();
         self.proj.iter_mut().for_each(project);
+        self.plan.typing.iter_mut().for_each(|x| project(&mut x.0));
+        if let Some(Overlay::Plan(x)) = &mut self.ov {
+            x.project().into_iter().for_each(project);
+        }
         project(&mut self.draft.project);
         person(&mut self.draft.who);
         person(&mut self.draft.lead);
@@ -1808,7 +2346,7 @@ impl State {
         };
         let here = |a: &&Ask| a.remote.as_ref().is_some_and(|r| p.input["id"] == r.id);
         let Some(ask) = self.db.inbox.iter().find(here).cloned() else {
-            return self.warn("This is no longer in your Inbox.", ToastAct::None);
+            return self.warn(t!("state.this_is_no_longer_in"), ToastAct::None);
         };
         let Some(Overlay::Conflict(p)) = self.ov.take() else {
             return;
@@ -1820,13 +2358,13 @@ impl State {
         self.item = Some(ask.id.clone());
         let words = p.input["reply"]["text"].as_str().unwrap_or_default();
         // An answer that was picked is picked again.
-        let picked = ask.kind == AskKind::Multi || ask.opts.iter().any(|o| o.label == words);
+        let picked = ask.kind == AskKind::Multi || ask.opts.iter().any(|o| o.answer() == words);
         let card = self.card(&ask);
         if !words.is_empty() && !picked && self.reply.get(&ask.id).is_none_or(|e| e.text.is_empty())
         {
             caret::put(self.write(&card), words);
         }
-        self.say("Nothing sent. Read it and decide again.", ToastAct::Undo);
+        self.say(t!("state.nothing_sent_read_it_and"), ToastAct::Undo);
         self.kept = Some(Kept::Conflict(p));
     }
     fn offer_conflict(&mut self) {
@@ -1925,11 +2463,7 @@ impl State {
         else {
             return;
         };
-        let msg = if count == 1 {
-            "Comment not saved. Edit and resend.".into()
-        } else {
-            format!("{count} comments not saved. Edit and resend.")
-        };
+        let msg = tn!("state.comments_not_saved", count);
         self.say(msg, ToastAct::Comment(i.id.clone()));
     }
 
@@ -1966,11 +2500,8 @@ impl State {
         }
         if let Some(last) = self.guard.take().filter(|_| !sure) {
             return match last {
-                Final::Key => self.warn(
-                    "Key changes have no undo. The Vault shows who has access.",
-                    ToastAct::Vault,
-                ),
-                Final::Decision => self.warn("This is final and has no undo.", ToastAct::None),
+                Final::Key => self.warn(t!("state.key_changes_have_no_undo"), ToastAct::Vault),
+                Final::Decision => self.warn(t!("state.this_is_final_and_has"), ToastAct::None),
             };
         }
         let Some((before, item, keys, pages)) = self.undo.pop() else {
@@ -1978,7 +2509,7 @@ impl State {
         };
         if !pages.is_empty() {
             return match self.undo_pages(pages) {
-                Ok(()) => self.say("Undone", ToastAct::None),
+                Ok(()) => self.say(t!("state.undone"), ToastAct::None),
                 Err(why) => self.warn(why, ToastAct::None),
             };
         }
@@ -1986,7 +2517,7 @@ impl State {
             && !keys.is_empty()
         {
             live.undo(keys);
-            return self.say("Undo requested", ToastAct::None);
+            return self.say(t!("state.undo_requested"), ToastAct::None);
         }
         if let Some(before) = before {
             let pages = self.db.pages.to_vec();
@@ -1995,7 +2526,7 @@ impl State {
         }
         self.item = item;
         self.repair();
-        self.say("Undone", ToastAct::None);
+        self.say(t!("state.undone"), ToastAct::None);
     }
     /// Whom the "@" before the caret of the comment can mean, and where it stands.
     pub fn mentions(&self) -> Option<(usize, Vec<&Who>)> {
@@ -2049,14 +2580,19 @@ impl State {
         if self.proj.as_ref().is_some_and(|p| db.project(p).is_none()) {
             self.proj = None;
         }
-        if db.page(&self.page).is_none() {
-            self.page = db.pages.first().map(|p| p.id.clone()).unwrap_or_default();
+        // The house rules can be open before anybody wrote them.
+        if db.page(&self.page).is_none() && !zack_proto::House::reserved(&self.page) {
+            self.page = wiki::first_page(db).unwrap_or_default();
         }
         if db.issue(&self.cur).is_none() {
             self.cur = self.first();
         }
         self.follow_inspector();
         self.repair_contacts();
+        self.props_tidy();
+        self.files_tidy();
+        self.repair_project();
+        self.follow_worth();
     }
     /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
     /// where it is, and a new agent goes below.
@@ -2070,6 +2606,7 @@ impl State {
     pub fn replace_db(&mut self, mut db: Db) {
         let place = self.place();
         keep_handled(&mut db, &self.db, &self.dismissed);
+        db.arrange(self.people);
         shown::keep_ticks(&self.db, &mut db);
         self.roster = self.agents().iter().map(|a| a.id.clone()).collect();
         // Sync already replaced any local-only changes. Z must never restore a
@@ -2086,7 +2623,10 @@ impl State {
             self.commit_inspector();
         }
         self.follow_page(&db);
+        self.follow_comments(&db);
         let old = std::mem::replace(&mut self.db, db);
+        self.map.forget();
+        self.settle_lives();
         self.follow(&old);
         self.unfold();
         if self.cols.is_empty() {
@@ -2096,6 +2636,13 @@ impl State {
         self.tidy(place);
         self.repair();
         self.wiki_sync();
+        self.leave_what_is_off(&old.off);
+        // Something changed in the workspace, and that can be one of these lines. The same workspace
+        // again is only the answer to a question, and to ask then would never end.
+        if let Some(h) = self.heard.as_mut().filter(|_| old != self.db) {
+            h.asked = false;
+        }
+        self.listen();
     }
 
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
@@ -2105,9 +2652,13 @@ impl State {
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
+        s.agents_here = std::mem::take(&mut self.agents_here);
         s.live = self.live.take();
+        s.map.keys_told = self.map.keys_told;
         s.locked = Some(text);
         s.cut_off = self.cut_off.take();
+        // Closing the old workspace must not end the sign-in that is about to open one.
+        s.welcome = self.welcome.take().filter(|w| w.running.is_some());
         *self = s;
     }
 
@@ -2116,8 +2667,18 @@ impl State {
         self.t = old.t.clone();
         self.prefs = old.prefs.take();
         self.shell = std::mem::take(&mut old.shell);
-        (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
-        (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
+        (self.sounds, self.clicks) = (old.sounds, old.clicks);
+        (self.play, self.mini) = (old.play, old.mini);
+        self.people = old.people;
+        self.language = old.language;
+        // A saved view belongs to the workspace, and how the lists of this device look does not.
+        self.lists = Lists {
+            all: std::mem::take(&mut old.lists.all),
+            project: std::mem::take(&mut old.lists.project),
+            cycle: std::mem::take(&mut old.lists.cycle),
+            ..Lists::default()
+        };
+        self.settings = settings::Settings::stays(&mut old.settings);
         // Nobody signs in there, so the address is for the copy in Applications.
         if self.shell.away.is_some() {
             self.server = std::mem::take(&mut old.server);
@@ -2133,7 +2694,7 @@ impl State {
                 self.t = self.t.read(&dir);
                 self.apply(Act::Look(id));
             }
-            Err(why) => self.say(format!("Not a look: {why}"), ToastAct::None),
+            Err(why) => self.say(t!("state.not_a_look", why = why), ToastAct::None),
         }
     }
     fn open_looks(&mut self, tx: &mut Tx) {
@@ -2141,7 +2702,7 @@ impl State {
         let made = std::fs::create_dir_all(&dir);
         if made.is_err() || tx.open_path(&dir).is_err() {
             self.say(
-                format!("Your looks are in {}", dir.display()),
+                t!("state.your_looks_are_in", display = dir.display()),
                 ToastAct::None,
             );
         }
@@ -2158,9 +2719,14 @@ impl State {
             }
         };
         word(!self.sounds, "silent".into());
-        word(self.board, "board".into());
-        word(self.group != By::Status, format!("group:{:?}", self.group));
-        word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
+        word(self.clicks, "clicks".into());
+        word(self.settings.light, "light-icon".into());
+        word(self.settings.asked, "lestack".into());
+        word(self.people, "people".into());
+        let language = self.language.id();
+        word(!language.is_empty(), format!("language:{language}"));
+        let lists = self.shape_words();
+        word(!lists.is_empty(), lists.trim().into());
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -2173,7 +2739,16 @@ impl State {
 
     pub fn sound(&self, sound: Sound) {
         if self.sounds {
+            self.sounded.set(self.sounded.get().wrapping_add(1));
             (self.play)(sound);
+        }
+    }
+    /// What a button does, and its click unless something else is heard.
+    pub fn press(&mut self, act: impl FnOnce(&mut Self)) {
+        let before = self.sounded.get();
+        act(self);
+        if self.clicks && self.sounded.get() == before {
+            self.sound(Sound::Click);
         }
     }
     /// Where an option leads that opens a question on the server's own page.
@@ -2200,6 +2775,7 @@ impl State {
         self.run_from(act, true, tx);
     }
     fn run_from(&mut self, act: Act, pressed: bool, tx: &mut Tx) {
+        self.time_touch();
         if self.stops(&act, tx) {
             return;
         }
@@ -2216,6 +2792,9 @@ impl State {
                 if draft { "proposal" } else { "issue" }
             ));
         }
+        if let Act::Voice(voice::Voice::Copy(words)) = &act {
+            tx.copy(words.clone());
+        }
         if let Act::CopyLine(id) = &act
             && let Some(q) = self.db.quiet.iter().find(|q| q.id == *id)
         {
@@ -2224,15 +2803,39 @@ impl State {
         if let Act::CopyPrompt = act {
             tx.copy(self.connect_prompt());
         }
+        if let Act::Question(id) = act {
+            // Exactly this one. Somebody can have answered it since the button was drawn, and then
+            // the person hears that instead of getting the next one.
+            let link = crate::platform::links::Link::Ask(id);
+            return crate::platform::links::follow(self, link, None, tx);
+        }
         match &act {
             Act::CopyLook => {
                 if let Some(text) = self.t.sheet() {
                     tx.copy(text);
-                    self.say("Look copied", ToastAct::None);
+                    self.say(t!("state.look_copied"), ToastAct::None);
                 }
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
+            Act::PickFiles | Act::SaveFile(_) => self.file_dialog(&act, tx),
+            Act::PickImport => self.import_dialog(tx),
+            Act::Settings(settings::Do::CopyReport) => {
+                if let Some(text) = &self.settings.report {
+                    tx.copy(text.clone());
+                }
+            }
+            Act::Adding(add) => self.add_with(add, tx),
+            Act::Clip(clip) => self.clip_with(clip, tx),
+            Act::Time(TimeAct::Import) => {
+                let options = rune::FileDialogOptions::new().filter("CSV", &["csv"]);
+                tx.open_file(options, |s: &mut Self, answer, tx| {
+                    if let Ok(Some(path)) = answer {
+                        s.take_table(&path);
+                        tx.instant();
+                    }
+                });
+            }
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2245,6 +2848,20 @@ impl State {
                 let live = self.live.as_ref();
                 live.map(|l| format!("{}/keys", l.origin))
             }
+            Act::Services if !self.offline => {
+                let live = self.live.as_ref();
+                live.map(|l| format!("{}/access", l.origin))
+            }
+            Act::Thing(path) if !self.offline => {
+                let live = self.live.as_ref();
+                live.map(|l| format!("{}{path}", l.origin))
+            }
+            Act::Help(contact) => self.help_page(contact),
+            Act::Folders if !self.offline => {
+                let live = self.live.as_ref();
+                live.map(|l| format!("{}/folders", l.origin))
+            }
+            Act::Outside(on) => self.outside_page(on),
             _ => None,
         };
         if let Some(url) = page {
@@ -2252,6 +2869,20 @@ impl State {
         }
         if let Act::OpenUrl(u) = &act {
             self.open_page(u, tx);
+        }
+        let visit = match &act {
+            Act::AddComputer => Some(vec!["computer", "add"]),
+            // The name comes from the server, and nothing else of it may get into a command.
+            Act::VisitComputer(name) if zack_proto::road::is_name(name) => Some(vec!["on", name]),
+            _ => None,
+        };
+        if let Some(args) = visit {
+            use crate::platform::terminal;
+            let zack = self.live.is_some().then(crate::signin::cli).flatten();
+            if !zack.is_some_and(|zack| terminal::open(&zack, &args)) {
+                tx.copy(format!("zack {}", args.join(" ")));
+                self.say(t!("access.paste_into_a_terminal"), ToastAct::None);
+            }
         }
         if let Act::CopyAddress(u) = &act {
             tx.copy(u.clone());
@@ -2273,10 +2904,14 @@ impl State {
             Act::Jump(k) => Some(*k),
             _ => None,
         };
+        let asked = self.asked_from_map();
         self.apply(act);
+        self.sample_keys();
+        self.map.forget();
+        self.back_to_map(asked);
         self.landed();
         let field = self.field();
-        if let Some(key) = self.contacts.focus.take() {
+        if let Some(key) = self.contacts.focus.take().or(self.time.focus.take()) {
             tx.focus_when_shown(key, false);
         } else if confirm {
             tx.focus_when_shown("keep", true);
@@ -2303,6 +2938,10 @@ impl State {
         if let Some(Overlay::Menu(m)) = &self.ov {
             // Only rows in sight are built, and a menu needs its row to stand beside.
             tx.scroll_into_view(m.anchor.clone());
+        } else if let Some(Overlay::Props(x)) = &self.ov {
+            tx.scroll_into_view(x.anchor.clone());
+        } else if let Some(Overlay::Plan(x)) = &self.ov {
+            tx.scroll_into_view(x.anchor());
         } else if !beside
             && self.beside()
             && let Some(row) = self.cursor_row()
@@ -2329,6 +2968,12 @@ impl State {
         {
             tx.scroll_into_view(row);
         }
+        if self.look_at_map() {
+            crate::views::motion::unasked(tx);
+        }
+        if rows != self.layout() {
+            tx.scroll_into_view("tab-on");
+        }
         self.arm(tx);
         crate::platform::links::poll(self, tx);
     }
@@ -2340,7 +2985,7 @@ impl State {
         let Some((id, g)) = self.landing.take() else {
             return;
         };
-        if self.db.issue(&id).is_some_and(|i| self.group_of(i) == g) {
+        if self.db.issue(&id).is_some_and(|i| self.holds(&g, i)) {
             self.sound(Sound::Drop);
         }
     }
@@ -2352,16 +2997,45 @@ impl State {
             Some(Overlay::NewIssue) => Some("new-title"),
             Some(Overlay::NewProject) => Some("newp-title"),
             Some(Overlay::Connect) => Some("server"),
+            Some(Overlay::ViewForm) => Some("view-name"),
             Some(Overlay::Question { .. }) => Some("question-input"),
+            Some(Overlay::Props(x)) => x.field(),
+            Some(Overlay::Plan(x)) => Some(x.field()),
+            None if self.props.adding.is_some() && self.props.adding == self.open => {
+                Some("sub-title")
+            }
+            None => self.plan.typing.as_ref().map(|x| x.1.field()),
             _ => None,
         }
     }
     pub(crate) fn arm(&mut self, tx: &mut Tx) {
         crate::platform::frame::dress(self, tx);
         let now = tx.clock();
-        let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Quiet));
-        if !ticks && self.shows_quiet() {
-            self.after(60.0, Timer::Quiet);
+        // The word that is over first counts. Another one can have come since this was set.
+        let set = self.timers.iter().find(|t| t.1 == Timer::Quiet);
+        let due = self.ages().map(|secs| now + secs);
+        let due = due.map(|due| set.map_or(due, |t| t.0.min(due)));
+        self.timers.retain(|t| t.1 != Timer::Quiet);
+        self.timers.extend(due.map(|due| (due, Timer::Quiet)));
+        if let Some(live) = &self.live {
+            live.lives(self.wants_lives(tx.window_visible()));
+        }
+        // One that is set already stays: what it was for can be over by now, and not drawn yet.
+        let set = self.timers.iter().find(|t| matches!(t.1, Timer::Map));
+        let set = set.filter(|_| self.shows_keys());
+        let set = set.map(|t| (t.0 - now).max(0.0));
+        self.timers.retain(|t| !matches!(t.1, Timer::Map));
+        if let Some(turns) = set
+            .into_iter()
+            .chain(self.map_turns())
+            .min_by(f64::total_cmp)
+        {
+            self.after(turns, Timer::Map);
+        }
+        let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Minute));
+        if !ticks && self.time_ticks() {
+            let first = self.first_tick();
+            self.after(if first { 0.5 } else { 60.0 }, Timer::Minute);
         }
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
@@ -2369,11 +3043,79 @@ impl State {
             tx.wake_at(due);
         }
     }
-    /// Whether an agent is on screen that is quiet or may become it.
-    fn shows_quiet(&self) -> bool {
-        let table = self.screen == Screen::Agents && !self.vault_tab;
-        let works = |a: &Agent| a.state == AgentState::Working && a.heard.is_some();
-        (table || self.team) && self.db.agents.iter().any(works)
+    /// Whether the time a key has left is on screen.
+    /// The one that can use this key of a collection right now, the longest first.
+    pub fn uses_key(&self, from: &str, key: &str) -> Option<&Lease> {
+        let now = self.db.now();
+        let full = format!("{from}/{key}");
+        let holds = |l: &&Lease| match l.refs.is_empty() {
+            true => l.from == from && l.key.split(", ").any(|k| k == key),
+            false => l.refs.contains(&full),
+        };
+        let open = self.db.leases.iter().filter(|l| l.open(now));
+        open.filter(holds).max_by_key(|l| l.left(now))
+    }
+    fn shows_keys(&self) -> bool {
+        let vault = self.screen == Screen::Agents && self.agent_tab == AgentTab::Vault;
+        (self.screen == Screen::Access || vault) && !self.unseen()
+    }
+    /// It is over. What the map shows of it goes in the same moment.
+    fn take_away(&mut self, end: &End) {
+        if let Some(all) = &mut self.allowed {
+            all.take(end);
+        }
+        if end.kind == What::Key {
+            self.finally(|db| {
+                db.leases.retain(|l| demo::key_id(&l.id) != end.thing);
+            });
+        }
+        self.map.forget();
+    }
+    /// In the sample workspace nobody else says which keys are open.
+    fn sample_keys(&mut self) {
+        if let Some(all) = self.allowed.as_mut().filter(|_| self.live.is_none()) {
+            all.things.retain(|t| t.kind != What::Key);
+            all.things.extend(demo::keys(&self.db));
+        }
+    }
+    /// Whether the second half of a double click would end the next line as well.
+    fn ended_just_now(&mut self) -> bool {
+        let just = std::mem::replace(&mut self.ended, true);
+        if !just {
+            self.after(0.4, Timer::Ended);
+        }
+        just
+    }
+    /// Whether this person may end that agent: it is theirs, or they run the workspace.
+    pub fn may_disconnect(&self, a: &Agent) -> bool {
+        let there = self.live.is_none() || a.connection().is_some();
+        there && (self.db.is_mine(&a.id) || self.db.is_admin())
+    }
+    /// It is over. The workspace says the same with its next change.
+    fn disconnected(&mut self, id: &str, connection: Option<&str>) {
+        let gone = |a: &Agent| match connection {
+            Some(_) => a.connection() == connection,
+            None => a.id == id,
+        };
+        self.secure(|db| {
+            db.agents.retain(|a| !gone(a));
+            // On another computer it goes on, with the keys it has there.
+            if !db.agents.iter().any(|a| a.id == id) {
+                db.leases.retain(|l| l.who != id);
+            }
+        });
+        self.say(t!("agents.disconnected", id = id), ToastAct::None);
+    }
+    /// The worker asks for them only while that is so.
+    fn tell_keys(&mut self) {
+        let shows = self.shows_keys();
+        if shows != self.map.keys_told
+            && let Some(live) = &mut self.live
+        {
+            live.vault(shows);
+            live.access(shows);
+            self.map.keys_told = shows;
+        }
     }
     /// Rune calls this on wakes. Returns whether anything visible changed.
     pub fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
@@ -2390,33 +3132,42 @@ impl State {
         self.timers = later;
         if !due.is_empty() {
             let before = self.known();
+            self.map.forget();
             for (_, t) in due {
                 changed |= self.fire(t);
             }
             self.arrived(&before, now);
         }
         changed |= self.window(tx.window_visible());
+        self.tell_keys();
         changed |= self.hear_sign_in(tx);
+        changed |= self.hear_files(tx);
+        changed |= self.hear_voice(tx);
         let caret = self.before_caret();
         let news = self.drain();
         let heard = self.receive(news, now);
-        changed |= self.poll_files(now, tx);
-        changed |= self.poll_upload(tx);
         if heard {
             // Nobody asked for it, so it is simply there. A workspace that closes is gone with it.
             tx.instant();
             changed = true;
         }
+        changed |= self.clips_there();
+        changed |= self.look_at_files();
         changed |= self.finish_fields();
         self.keep_typing();
         self.offer_dialog();
         self.offer_proof();
         self.offer_conflict();
         self.follow_menu(heard, tx);
+        self.find_places();
         self.after_caret(caret, tx);
         changed |= self.keep_hint();
         if self.newcomer != newcomer {
             crate::views::motion::unasked(tx);
+        }
+        if self.look_at_map() {
+            crate::views::motion::unasked(tx);
+            changed = true;
         }
         self.arm(tx);
         changed
@@ -2440,7 +3191,7 @@ impl State {
                 w.lost = true;
             }
             _ => self.warn(
-                format!("Your browser did not open. Go to {url}"),
+                t!("state.your_browser_did_not_open", url = url),
                 ToastAct::None,
             ),
         }
@@ -2491,31 +3242,114 @@ impl State {
         }
         heard
     }
+    /// What was read on goes between what is there already.
+    fn talk_told(&mut self, from: Option<u32>, mut found: TalkReadOutput) {
+        if let Some(old) = self.talk.take().filter(|_| from.is_some()) {
+            let new: HashSet<u32> = found.steps.iter().map(|step| step.n).collect();
+            let old = old.steps.into_iter().filter(|step| !new.contains(&step.n));
+            found.steps.extend(old);
+            found.steps.sort_by_key(|step| step.n);
+        }
+        self.talk = Some(found);
+    }
     fn take_in(&mut self, news: Vec<sync::News>) -> bool {
         let before = self.before_news();
         let mut closed = false;
-        // Every round tells these two, and mostly nothing new.
-        let quiet = |n: &_| matches!(n, sync::News::Link { .. } | sync::News::VaultUnavailable(_));
+        // Every round tells these, and mostly nothing new.
+        let quiet = |n: &_| {
+            use sync::News::{Access, AgentsHere, Computers, Link, Lost, Now, VaultUnavailable};
+            matches!(
+                n,
+                Link { .. }
+                    | VaultUnavailable(_)
+                    | Access(_)
+                    | Computers(_)
+                    | AgentsHere(_)
+                    | Now(_)
+                    | Lost
+            )
+        };
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, failed)
+            let access = (s.allowed.clone(), s.access_old);
+            (
+                link,
+                s.vault_unavailable,
+                s.computers.clone(),
+                s.agents_here.clone(),
+                access,
+                failed,
+                s.past.failed,
+            )
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
+        let asked = self.asked_from_map();
+        let mut moved = false;
         for n in news {
             match n {
                 sync::News::Db(db) => {
-                    self.files.recheck();
                     (self.locked, self.closing) = (None, None);
+                    self.house.behind = false;
                     self.replace_db(*db);
+                    self.look_for_lestack();
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Locked(text) => {
-                    self.files.reset();
-                    closed |= self.close(text);
+                sync::News::Computers(found) => self.computers = found,
+                sync::News::AgentsHere(found) => self.agents_here = found,
+                sync::News::Access(found) => {
+                    self.access_old = found.is_none();
+                    // The last list stays, and says that it is old. An empty one would say that
+                    // nobody may use anything.
+                    if found.is_some() && self.allowed != found {
+                        self.allowed = found;
+                    }
+                    // A new list knows what became of an end without an answer.
+                    if !self.access_old {
+                        for end in std::mem::take(&mut self.unconfirmed_ends) {
+                            match self.allowed.as_ref().is_some_and(|all| all.holds(&end)) {
+                                true => self.still_open.push(end),
+                                false => self.take_away(&end),
+                            }
+                        }
+                    }
+                    let things = self.allowed.iter().flat_map(|all| &all.things);
+                    let there: Vec<_> = things.map(|t| (t.kind, t.id)).collect();
+                    self.still_open
+                        .retain(|e| there.contains(&(e.kind, e.thing)));
+                    self.map.forget();
                 }
-                sync::News::Drafts(d) => self.bring_back(d),
+                sync::News::Ended(end, done) => {
+                    self.ending.retain(|e| *e != end);
+                    match done {
+                        sync::Ended::Done => self.take_away(&end),
+                        sync::Ended::Refused => self.still_open.push(end),
+                        sync::Ended::Unknown => self.unconfirmed_ends.push(end),
+                    }
+                }
+                sync::News::Left(id, connection, done) => {
+                    self.leaving.retain(|c| *c != connection);
+                    match done {
+                        sync::Ended::Done => self.disconnected(&id, Some(&connection)),
+                        sync::Ended::Refused => {
+                            self.warn(t!("agents.still_connected", id = id), ToastAct::None);
+                        }
+                        sync::Ended::Unknown => {
+                            self.warn(t!("agents.perhaps_connected", id = id), ToastAct::None);
+                        }
+                    }
+                }
+                sync::News::Locked(text) => closed |= self.close(text),
+                sync::News::Moved(id, moved) => {
+                    if let Some(moved) = self.clip_moved(id, moved) {
+                        self.file_moved(id, moved);
+                    }
+                }
+                sync::News::Drafts(d) => {
+                    self.bring_back(d);
+                    self.house_sync();
+                }
                 sync::News::Link {
                     offline,
                     queued,
@@ -2528,6 +3362,14 @@ impl State {
                     if !offline && matches!(self.proof, Some((_, Looked::Failed))) {
                         self.proof = None;
                         self.look();
+                    }
+                    if !offline {
+                        self.trace_again();
+                        self.ask_files_again();
+                    }
+                    if !offline && let Some(h) = self.heard.as_mut().filter(|h| h.failed) {
+                        (h.failed, h.asked) = (false, false);
+                        self.listen();
                     }
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
@@ -2564,6 +3406,9 @@ impl State {
                     }
                     self.forget_write(&write.key);
                     self.take_back(&write);
+                    if write.op == "event.undo" {
+                        self.not_undone(&write.input["event_id"]);
+                    }
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
                         && (stale || write.input.get("evidence").is_none())
@@ -2587,6 +3432,15 @@ impl State {
                         {
                             self.toast = None;
                         }
+                    } else if let Some(ask) = self.sent_back.remove(&write.key) {
+                        // The move went with it, so the card is there again, and so are its words.
+                        let body = write.input["body"].as_str().unwrap_or_default();
+                        let reply = self.reply.entry(ask.clone()).or_default();
+                        if reply.text.is_empty() {
+                            *reply = TextEdit::new(body);
+                        }
+                        self.resend.insert(ask, write.key);
+                        self.say(text, ToastAct::None);
                     } else if write.op == "issue.comment" {
                         if self.db.issues.iter().any(|i| {
                             i.remote
@@ -2622,10 +3476,7 @@ impl State {
                             self.warn(text, ToastAct::None);
                         } else {
                             self.laid.push(drafts::laid(self.dialog_of("issue", &d)));
-                            self.warn(
-                                "Not saved. Open New issue to edit your draft.",
-                                ToastAct::None,
-                            );
+                            self.warn(t!("state.not_saved_open_new_issue"), ToastAct::None);
                         }
                     } else {
                         // An undo that was refused is refused again.
@@ -2639,19 +3490,48 @@ impl State {
                     }
                 }
                 sync::News::Say(text) => self.say(text, ToastAct::None),
+                sync::News::Now(_) if self.locked.is_some() => {}
+                sync::News::Now(now) => moved |= self.live_now(Lives::from(*now)),
+                sync::News::Lost if self.locked.is_some() => {}
+                sync::News::Lost => moved |= self.live_now(Lives::lost()),
                 // Nothing of a workspace that closed meanwhile.
                 sync::News::Found(..) if self.locked.is_some() => {}
                 sync::News::Found(query, hits) => self.found = (query, hits),
                 sync::News::Warn(text) => self.warn(text, ToastAct::None),
+                sync::News::Places(about, places) => {
+                    if self.placing.as_ref() == Some(&about) {
+                        self.places = places;
+                    }
+                }
                 sync::News::Proof(id, found) => {
                     if let Some((_, p)) = self.proof.as_mut().filter(|(r, _)| r.id == id) {
                         *p = found.map_or(Looked::Failed, Looked::At);
+                    }
+                }
+                sync::News::Past(id, found) => self.traced(&id, found),
+                sync::News::File(told) => self.file_told(told),
+                sync::News::Settings(said) => self.settings_told(said),
+                sync::News::Heard(project, found) => {
+                    if let Some(h) = self.heard.as_mut().filter(|h| h.project == project) {
+                        h.failed = found.is_none();
+                        if found.is_some() {
+                            h.lines = found;
+                        }
+                    }
+                }
+                sync::News::Changed(issues) => self.files_changed(&issues),
+                sync::News::Talk(id, from, found) => {
+                    if self.talk_of.as_ref().is_some_and(|r| r.id == id) {
+                        self.talk_told(from, *found);
                     }
                 }
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
                 sync::News::History { page, found } => self.wiki_history(&page, found),
+                sync::News::House(handed_on) => self.house.handed_on = Some(handed_on),
+                sync::News::Page { address, found } => self.wiki_found(&address, found),
+                sync::News::Imported(of, done) => self.imported(&of, done),
                 sync::News::Refused(text) => {
                     self.refused = Some(text.clone());
                     self.warn(text, ToastAct::None);
@@ -2659,7 +3539,9 @@ impl State {
             }
         }
         self.after_news(before, closed);
-        changed || was != told(self)
+        // Answered in the browser, the question is gone from here too.
+        self.back_to_map(asked);
+        changed || moved || was != told(self)
     }
     /// The questions and the agents there are.
     fn known(&self) -> [HashSet<String>; 2] {
@@ -2727,16 +3609,12 @@ impl State {
             Timer::LiveEvents => {
                 self.secure(|db| {
                     if let Some(i) = db.issue_mut("Z-42") {
-                        log(
-                            i,
-                            "codex-hetzner",
-                            "replayed 3 live events, all signatures match",
-                        );
+                        log(i, "codex-hetzner", t!("state.replayed_3_live_events_all"));
                         i.stand = Some(Stand {
                             by: "codex-hetzner".into(),
                             at: "now".into(),
-                            done: "3 live events verified on hetzner-01".into(),
-                            next: "Reject events older than 5 minutes".into(),
+                            done: t!("state.3_live_events_verified_on").into(),
+                            next: t!("state.reject_events_older_than_5").into(),
                             ..Stand::default()
                         });
                     }
@@ -2750,14 +3628,19 @@ impl State {
                 self.connect_studio();
                 true
             }
-            Timer::Quiet => self.shows_quiet(),
+            Timer::Quiet => self.ages().is_some(),
+            Timer::Map => self.screen == Screen::Access,
+            Timer::Light(id) => self.light_out(id),
+            Timer::Ended => std::mem::take(&mut self.ended),
+            Timer::Minute => self.time_tick(),
             Timer::Lease => {
                 self.finally(|db| {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
                     db.leases.retain(|l| l.min > 0);
                 });
                 self.after(60.0, Timer::Lease);
-                self.screen == Screen::Agents && self.vault_tab
+                self.sample_keys();
+                self.shows_keys()
             }
         }
     }
@@ -2775,6 +3658,7 @@ impl State {
                     short: "cs".into(),
                     gone: false,
                     client: String::new(),
+                    admin: false,
                     remote: None,
                 });
             }
@@ -2782,18 +3666,29 @@ impl State {
                 let a = Agent {
                     id: ID.into(),
                     state: AgentState::Idle,
+                    halted: None,
                     on: String::new(),
-                    machine: "Mac Studio".into(),
-                    wake: "Instantly".into(),
+                    machine: t!("demo.mac_studio").into(),
+                    wake: t!("demo.instantly").into(),
                     access: "issues".into(),
                     target: None,
+                    session: None,
                     heard: None,
+                    t3: None,
+                    moved: None,
+                    seen: None,
                 };
                 db.agents.push(a);
             }
         });
         self.guard = guard;
         self.conn = 2;
+    }
+    /// Whether this address is a page of the server this window belongs to.
+    pub fn leads_home(&self, to: &str) -> bool {
+        let home = self.live.as_ref().map(|l| l.origin.as_str());
+        let rest = home.and_then(|home| to.strip_prefix(home));
+        rest.is_some_and(|rest| rest.starts_with('/'))
     }
     /// The server to sign in to: the one just typed, else the one this window belongs to.
     pub(crate) fn origin(&self) -> String {
@@ -2815,17 +3710,21 @@ impl State {
     /// person. Returns what there is to say if it changed nothing.
     pub(crate) fn fill_server(&mut self, origin: String) -> Option<String> {
         if let Some(live) = &self.live {
-            return Some(format!("This Zack belongs to {}", live.origin));
+            return Some(t!("state.this_zack_belongs_to", origin = live.origin));
         }
         let choosing = |w: &Welcome| matches!(w.step, Step::Ready | Step::Failed(_));
         let why = match self.unsent() {
-            _ if !self.welcome.as_ref().is_none_or(choosing) => "Zack is already signing in".into(),
-            _ if !self.server.text.trim().is_empty() => "There is an address already".into(),
-            Some(text) => format!("Your {} not sent", text.words()),
+            _ if !self.welcome.as_ref().is_none_or(choosing) => {
+                t!("state.zack_is_already_signing_in").into()
+            }
+            _ if !self.server.text.trim().is_empty() => {
+                t!("state.there_is_an_address_already").into()
+            }
+            Some(text) => t!("state.your_not_sent", words = text.words()),
             None => String::new(),
         };
         if !why.is_empty() {
-            return Some(format!("{why}, so the link changed nothing"));
+            return Some(t!("state.so_the_link_changed_nothing", why = why));
         }
         self.ov = None;
         self.server = TextEdit::new(origin.clone());
@@ -2852,7 +3751,7 @@ impl State {
             self.ov = None;
             self.welcome = Some(Welcome {
                 step: match shown {
-                    true => Step::Failed("Type the address of your team's server first.".into()),
+                    true => Step::Failed(t!("state.type_the_address_of_your").into()),
                     false => Step::Ready,
                 },
                 problem: self.welcome.take().and_then(|w| w.problem),
@@ -2866,12 +3765,13 @@ impl State {
             return;
         }
         let running = signin::root(|k| std::env::var_os(k))
-            .ok_or_else(|| "This device has no home folder for Zack.".to_string())
+            .ok_or_else(|| t!("state.this_device_has_no_home").to_string())
             .and_then(|root| {
                 if self.shell.away.is_some() {
                     return Err(crate::platform::moving::AWAY.into());
                 }
                 let options = signin::Options {
+                    file_store: zack_credentials::file_requested(),
                     origin: origin.clone(),
                     root,
                     cli: signin::cli(),
@@ -2935,12 +3835,8 @@ impl State {
             of.map(|a| a.name.as_str()).collect()
         };
         let (good, bad) = (names(true), names(false));
-        let bad = (!bad.is_empty()).then(|| {
-            format!(
-                "{} needs a look. Run zack doctor in a terminal.",
-                bad.join(", ")
-            )
-        });
+        let bad =
+            (!bad.is_empty()).then(|| t!("state.needs_a_look_run_zack", join = bad.join(", ")));
         // What is still open has a place of its own and stays there.
         let open = self.agents_open.is_some();
         let lines: Vec<String> = note.filter(|_| !open).into_iter().chain(bad).collect();
@@ -2950,9 +3846,9 @@ impl State {
             // More names than this do not fit in one line.
             let what = match good.len() {
                 ..=3 => good.join(", "),
-                n => format!("{n} agents"),
+                n => t!("state.agents_2", n = n),
             };
-            self.say(format!("Connected {what}"), ToastAct::None);
+            self.say(t!("state.connected", what = what), ToastAct::None);
         }
     }
     /// For an agent, which may not have the `zack` command yet.
@@ -2980,6 +3876,15 @@ impl State {
                 | Act::MenuRun(_)
                 | Act::DraftMenu(_)
                 | Act::DraftSet(..)
+                | Act::DraftDay(_)
+                | Act::DraftTake
+                | Act::DraftLabels
+                | Act::DraftLabel(_)
+                | Act::Spread
+                | Act::CreateMore
+                | Act::Template(
+                    templates::Do::Choose(_) | templates::Do::Use(..) | templates::Do::Only
+                )
                 | Act::Create
                 | Act::CreateProject
                 | Act::SubmitEvidence
@@ -2992,12 +3897,26 @@ impl State {
                 | Act::CopyAddress(_)
                 | Act::CopyLine(_)
                 | Act::OpenUrl(_)
+                | Act::Files(_)
+                | Act::SaveFile(_)
+                | Act::Import
+                | Act::Pad(_)
+                | Act::Plan(plan::Do::Save | plan::Do::NoDay | plan::Do::Own(_))
+                | Act::Help(_)
+                | Act::Outside(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
+                | Act::Language(_)
                 | Act::Mini
-        ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
+                | Act::List(lists::Do::Icon(_) | lists::Do::Private(_) | lists::Do::Named)
+                | Act::Voice(_)
+        ) || matches!(
+            (&act, &self.ov),
+            (Act::SignIn, Some(Overlay::Connect)) | (Act::Adding(_), Some(Overlay::Adding))
+        );
         let same = match (&act, self.dialog()) {
             (Act::New(title), Some(Overlay::NewIssue)) => title.is_empty(),
+            (Act::Capture, Some(Overlay::NewIssue)) => true,
             (Act::NewProject, Some(Overlay::NewProject)) => true,
             (Act::Connect, Some(Overlay::Connect)) => true,
             _ => false,
@@ -3006,56 +3925,87 @@ impl State {
             return;
         }
         if !stays && self.deciding() {
-            return self.warn("Finish or close this dialog first", ToastAct::None);
+            return self.warn(t!("state.finish_or_close_this_dialog"), ToastAct::None);
         }
         if !stays && !self.lay_all() {
             return;
         }
         let place = self.place();
-        if self.sure.is_some()
-            && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
-        {
+        if self.sure.is_some() && !matches!(act, Act::Sure(_) | Act::Disconnect(..) | Act::End(_)) {
             self.sure = None;
         }
         // Letters of the open page never wait for longer than the next action.
         self.wiki_save();
         self.act(self.named(act));
         self.wiki_sync();
+        self.listen();
         self.tidy(place);
     }
     fn act(&mut self, act: Act) {
-        let was_vault = self.screen == Screen::Agents && self.vault_tab;
         match act {
+            Act::Go(Screen::Wiki) if self.off(Part::Wiki) => {
+                self.ov = None;
+                self.say(t!("company.wiki_is_off"), ToastAct::None);
+            }
+            Act::Go(Screen::Access | Screen::Time) | Act::Time(_)
+                if self.db.older && self.running().is_none() =>
+            {
+                self.ov = None;
+                self.say(t!("company.server_is_older"), ToastAct::None);
+            }
+            // Whatever still runs can be stopped.
+            Act::Go(Screen::Time) | Act::Time(_)
+                if self.off(Part::Time) && self.running().is_none() =>
+            {
+                self.ov = None;
+                self.say(t!("company.time_is_off"), ToastAct::None);
+            }
             Act::Go(v) => {
                 self.commit_inspector();
+                self.leave_time();
                 self.wiki.lost = None;
                 self.screen = v;
                 self.proj = None;
                 self.contacts.leave();
                 self.open = None;
                 self.ov = None;
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.cur = self.first();
+                if v == Screen::Settings {
+                    self.settings_opened();
+                }
             }
+            Act::Settings(act) => self.settings_act(act),
             Act::OpenProject(p) => {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
                 self.proj = Some(p);
-                self.prefix = TextEdit::default();
+                self.follow_worth();
                 self.contacts.leave();
                 self.open = None;
                 self.ov = None;
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.cur = self.first();
+            }
+            // A link in a text or from outside still leads here.
+            Act::OpenPage(_) if self.off(Part::Wiki) => {
+                self.ov = None;
+                self.say(t!("company.wiki_is_off"), ToastAct::None);
             }
             Act::OpenPage(p) => {
                 self.commit_inspector();
                 self.wiki.lost = None;
                 self.screen = Screen::Wiki;
+                // An older server takes these pages and hands them to nobody. The view says so.
+                if zack_proto::House::reserved(&p)
+                    && let Some(live) = &mut self.live
+                {
+                    live.page(sync::PageCmd::House);
+                }
                 self.page = p;
                 self.open = None;
                 self.ov = None;
-                self.team = false;
+                (self.team, self.wall) = (false, false);
             }
             Act::Item(v) => {
                 self.commit_inspector();
@@ -3085,6 +4035,8 @@ impl State {
                     .unwrap_or_default();
                 if !text.is_empty() {
                     self.decide(&id, 0, Some(text));
+                } else if self.reviews(&id) {
+                    self.say(t!("state.say_what_is_missing"), ToastAct::None);
                 }
             }
             Act::Tick(id, n) => {
@@ -3112,6 +4064,9 @@ impl State {
             Act::Access(id, min) => {
                 self.access.insert(id, min);
             }
+            Act::SnoozeMenu(id) | Act::Dismiss(id) if self.reviews(&id) => {
+                self.say(t!("state.accept_it_or_send_it"), ToastAct::None);
+            }
             Act::SnoozeMenu(id) | Act::Snooze(id, _) | Act::Dismiss(id)
                 if self.ask(&id).is_some_and(|a| a.kind == AskKind::Proposal) =>
             {
@@ -3120,7 +4075,7 @@ impl State {
             Act::SnoozeMenu(id) | Act::Snooze(id, _) | Act::Dismiss(id)
                 if self.ask(&id).is_some_and(|a| a.kind == AskKind::Backlog) =>
             {
-                self.warn("Keep it or let it go.", ToastAct::None);
+                self.warn(t!("state.keep_it_or_let_it"), ToastAct::None);
             }
             Act::SnoozeMenu(id) => {
                 let item = |t: &str, z| MenuItem {
@@ -3130,11 +4085,16 @@ impl State {
                     act: Act::Snooze(id.clone(), z),
                 };
                 let items = vec![
-                    item("In 1 hour", Snooze::Hour),
-                    item("Tomorrow, 9:00", Snooze::Tomorrow),
-                    item("Monday, 9:00", Snooze::Monday),
+                    item(t!("state.in_1_hour"), Snooze::Hour),
+                    item(t!("state.tomorrow_9_00"), Snooze::Tomorrow),
+                    item(t!("state.monday_9_00"), Snooze::Monday),
                 ];
-                self.menu(About::Question(id), "Snooze until", "snooze", items);
+                self.menu(
+                    About::Question(id),
+                    t!("state.snooze_until"),
+                    "snooze",
+                    items,
+                );
             }
             Act::Snooze(id, z) => {
                 let next = self.next_item(&id);
@@ -3142,9 +4102,9 @@ impl State {
                     return;
                 };
                 let msg = match z {
-                    Snooze::Hour => "Snoozed for 1 hour",
-                    Snooze::Tomorrow => "Snoozed until tomorrow",
-                    Snooze::Monday => "Snoozed until Monday",
+                    Snooze::Hour => t!("state.snoozed_for_1_hour"),
+                    Snooze::Tomorrow => t!("state.snoozed_until_tomorrow"),
+                    Snooze::Monday => t!("state.snoozed_until_monday"),
                 };
                 self.settled(msg, |db| {
                     if let Some(n) = db.inbox.iter().position(|a| a.id == id) {
@@ -3161,27 +4121,30 @@ impl State {
             }
             Act::Dismiss(id) => {
                 let next = self.next_item(&id);
-                if let Some(a) = self.ask(&id).filter(|a| a.kind == AskKind::Notice).cloned() {
-                    self.settled("Dismissed", |db| db.inbox.retain(|x| x.id != id));
+                if let Some(a) = self.ask(&id).filter(|a| a.kind.tells()).cloned() {
+                    self.settled(t!("state.dismissed"), |db| db.inbox.retain(|x| x.id != id));
                     self.send("request.stop", a.remote, json!({"reason":"Seen"}));
                     self.item = next;
                 } else if let Some(a) = self.ask(&id).cloned() {
                     let me = self.db.me.clone();
                     self.settled(
-                        format!("Closed without an answer.{}", blocks(&self.db, &a.issue)),
+                        t!(
+                            "state.closed_without_an_answer_2",
+                            issue = blocks(&self.db, &a.issue)
+                        ),
                         |db| {
                             db.inbox.retain(|x| x.id != id);
                             if let Some(i) = db.issue_mut(&a.issue) {
                                 i.unmet = true;
-                                log(i, &me, "closed the question without an answer");
+                                log(i, &me, t!("state.closed_the_question_without_an"));
                             }
                         },
                     );
                     match a.kind {
-                        AskKind::Single | AskKind::Multi => self.send(
+                        AskKind::Single | AskKind::Multi | AskKind::Review => self.send(
                             "request.stop",
                             a.remote,
-                            json!({"reason":"Closed without an answer"}),
+                            json!({"reason":t!("state.closed_without_an_answer")}),
                         ),
                         AskKind::Keys => self.send_answer(&a, 1, None, self.access_of(&a)),
                         AskKind::Proposal | AskKind::Backlog => {}
@@ -3190,12 +4153,12 @@ impl State {
                             a.remote,
                             json!({"reply":{"type":"reject"}}),
                         ),
-                        AskKind::Notice => {}
+                        AskKind::Notice | AskKind::Mention => {}
                     }
                     self.item = next;
                 } else {
                     self.dismissed.insert(id.clone());
-                    self.settled("Dismissed", |db| db.quiet.retain(|x| x.id != id));
+                    self.settled(t!("state.dismissed"), |db| db.quiet.retain(|x| x.id != id));
                     self.item = self.db.inbox.first().map(|a| a.id.clone());
                 }
             }
@@ -3224,7 +4187,7 @@ impl State {
                 }
                 self.open = Some(id);
                 self.ov = None;
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.offer_comment();
                 self.load_inspector();
             }
@@ -3256,19 +4219,22 @@ impl State {
                     [] => return,
                     // The inspector shows one issue, and its menus stand at that one.
                     [one] if self.open.as_ref() == Some(one) => {
-                        (format!("prop-{p:?}"), self.db.called(one))
+                        (self.chip(p, one), self.db.called(one))
                     }
                     [one] if !self.sel.contains(one) => (format!("row-{one}"), self.db.called(one)),
                     [one] => (format!("bulk-{p:?}"), self.db.called(one)),
-                    _ => (format!("bulk-{p:?}"), format!("{} issues", ids.len())),
+                    _ => (format!("bulk-{p:?}"), t!("state.issues_2", ids = ids.len())),
                 };
                 let (title, items) = self.issue_items(p, &ids);
                 let title = format!("{title}, {what}");
                 self.menu(About::Issues(p, ids), &title, &anchor, items);
             }
+            Act::Props(act) => self.props(act),
+            Act::Plan(act) => self.plan(act),
+            Act::Files(act) => self.file_do(act),
+            Act::Template(act) => self.template(act),
             Act::Due(ids, to) => self.set_due(ids, to),
-            Act::Plan(ids, to) => self.set_plan(ids, to),
-            Act::OtherDay(p, ids) => {
+            Act::OtherDay(ids) => {
                 // Cmd K acts on what is open, selected or under the cursor.
                 if ids.len() != 1 || self.open.as_ref() != ids.first() {
                     self.apply(Act::Close);
@@ -3278,16 +4244,18 @@ impl State {
                         _ => self.sel.extend(ids),
                     }
                 }
-                self.query = TextEdit::new(if p == Prop::Plan { "plan " } else { "due " });
+                self.query = TextEdit::new(format!("{} ", t!("state.due")));
                 self.pick_first();
             }
-            Act::Cancel(ids) => self.store_status(ids, Stored::Canceled, "Canceled", St::Done),
+            Act::Cancel(ids) => {
+                self.store_status(ids, Stored::Canceled, t!("state.canceled"), St::Done)
+            }
             Act::Archive(id) => {
                 self.commit_inspector();
                 let Some(i) = self.db.issue(&id).cloned() else {
                     return;
                 };
-                self.change(format!("{} archived", i.called()), |db| {
+                self.change(t!("state.archived", name = i.called()), |db| {
                     db.archive_issues(|i| i.id == id)
                 });
                 self.repair();
@@ -3299,7 +4267,9 @@ impl State {
                 let Some(p) = self.db.project(&id).cloned() else {
                     return;
                 };
-                self.change(format!("{} archived", p.name), |db| db.archive_project(&id));
+                self.change(t!("state.archived", name = p.name), |db| {
+                    db.archive_project(&id)
+                });
                 self.repair();
                 self.send("project.save", p.remote, json!({"archived": true}));
             }
@@ -3307,7 +4277,9 @@ impl State {
                 let Some(a) = self.db.archived.iter().find(|a| a.id() == id).cloned() else {
                     return;
                 };
-                self.change(format!("{} is back", a.name()), |db| db.bring_back(&id));
+                self.change(t!("state.is_back", name = a.name()), |db| {
+                    db.bring_back(&id)
+                });
                 match (a.project, a.issues.into_iter().next()) {
                     (Some(p), _) => {
                         self.send("project.save", p.remote, json!({"archived": false}));
@@ -3321,12 +4293,12 @@ impl State {
             }
             Act::Status(ids, st) => self.set_status(ids, st),
             Act::Priority(ids, p) => {
-                let name = PRIORITY[p as usize];
+                let name = worded(PRIORITY[p as usize]);
                 let done = self.set(
                     &ids,
-                    format!("set to {name}"),
+                    t!("state.set_to", name = name),
                     |i| i.prio == p,
-                    |_, _| format!("changed priority to {name}"),
+                    |_, _| t!("state.changed_priority_to", name = name),
                     |i| i.prio = p,
                 );
                 for id in done {
@@ -3343,12 +4315,15 @@ impl State {
                 if self.live.is_some() && !who.is_empty() && to.is_null() {
                     return self.warn(NO_PERSON, ToastAct::None);
                 }
-                let name = self.db.name(&who).to_string();
+                let name = match who.is_empty() {
+                    true => "nobody".to_string(),
+                    false => self.db.name(&who).to_string(),
+                };
                 let done = self.set(
                     &ids,
-                    format!("assigned to {name}"),
+                    t!("state.assigned_to", name = name),
                     |i| i.who == who,
-                    |_, _| format!("changed assignee to {name}"),
+                    |_, _| t!("state.changed_assignee_to", name = name),
                     |i| {
                         i.who = who.clone();
                     },
@@ -3363,23 +4338,56 @@ impl State {
                 if self.live.is_some() && !p.is_empty() && to.is_null() {
                     return self.warn(NO_PROJECT, ToastAct::None);
                 }
-                let name = self
-                    .db
-                    .project(&p)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
+                let project = self.db.project(&p);
+                let name = project.map_or("no project", |p| &p.name).to_string();
+                // A sub-issue is always in the project of the issue above it.
+                let family = |id: &&String| {
+                    let i = self.db.issue(id);
+                    i.is_some_and(|i| i.project != p && !i.subs.is_empty())
+                };
+                if let Some(id) = ids.iter().find(family) {
+                    let why = t!(
+                        "linear-edit.has_sub_issues_take_them_out",
+                        a = self.db.called(id)
+                    );
+                    return self.warn(why, ToastAct::None);
+                }
+                // What belongs to the old project stays there.
+                let mut patches = HashMap::new();
+                for i in ids.iter().filter_map(|id| self.db.issue(id)) {
+                    let mut patch = json!({"project": to});
+                    for field in self.leaves(i, &p) {
+                        patch[field] = Value::Null;
+                    }
+                    patches.insert(i.id.clone(), patch);
+                }
+                let left: Vec<_> = ids.iter().filter_map(|id| self.db.issue(id)).collect();
+                let left = left.iter().map(|i| (i.parent.clone(), i.id.clone()));
+                let left: Vec<_> = left.filter(|x| !x.0.is_empty()).collect();
                 let done = self.set(
                     &ids,
-                    format!("moved to {name}"),
+                    t!("state.moved_to", name = name),
                     |i| i.project == p,
-                    |_, _| format!("changed project to {name}"),
+                    |_, _| t!("state.changed_project_to", name = name),
                     |i| {
                         i.project = p.clone();
+                        for field in ["milestone", "cycle", "parent", "side"] {
+                            if patches[&i.id].get(field).is_some() {
+                                i.leave(field);
+                            }
+                        }
                     },
                 );
+                for (above, id) in left {
+                    if done.contains(&id)
+                        && let Some(i) = self.db.issue_mut(&above)
+                    {
+                        i.subs.retain(|x| *x != id);
+                    }
+                }
                 for id in done {
                     let r = self.remote(&id);
-                    self.send("issue.update", r, json!({"patch": {"project": to}}));
+                    self.send("issue.update", r, json!({"patch": patches[&id]}));
                 }
             }
             Act::Block(id, by) => {
@@ -3392,12 +4400,12 @@ impl State {
                 let (what, of) = (a.called(), b.called());
                 let me = self.db.me.clone();
                 let ends = (self.remote(&by), self.remote(&id).map(|r| r.id));
-                self.change(format!("{what} is blocked by {of}"), |db| {
+                self.change(t!("state.is_blocked_by", what = what, of = of), |db| {
                     if let Some(b) = db.issue_mut(&by) {
                         b.blocks.push(id.clone());
                     }
                     if let Some(i) = db.issue_mut(&id) {
-                        log(i, &me, &format!("marked it as blocked by {of}"));
+                        log(i, &me, &t!("state.marked_it_as_blocked_by", of = of));
                     }
                 });
                 if let (Some(a), Some(b)) = ends {
@@ -3417,7 +4425,7 @@ impl State {
                 let live = self.live.is_some();
                 let here = self.db.issue(&id).filter(|i| !live || i.remote.is_some());
                 let Some(i) = here else {
-                    let why = format!("{GONE} Your question is kept.");
+                    let why = t!("state.your_question_is_kept", why = worded(GONE));
                     return self.warn(why, ToastAct::None);
                 };
                 let (name, issue) = (i.called(), i.remote.as_ref().map(|r| r.id.clone()));
@@ -3428,6 +4436,9 @@ impl State {
                     rev: "0".into(),
                 };
                 let ask = Ask {
+                    pick: Default::default(),
+                    files: vec![],
+                    facts: vec![],
                     minutes: None,
                     id: match issue {
                         Some(_) => new.id.clone(),
@@ -3440,8 +4451,7 @@ impl State {
                     asked: me.clone(),
                     at: "now".into(),
                     q: text.clone(),
-                    cx: "You parked this question here. The issue continues once you answer it."
-                        .into(),
+                    cx: t!("state.you_parked_this_question_here").into(),
                     key: String::new(),
                     collection: String::new(),
                     opts: vec![],
@@ -3452,9 +4462,9 @@ impl State {
                 };
                 self.question.clear();
                 let to = self.person_id(&me);
-                self.settled(format!("{name} waits for your answer"), |db| {
+                self.settled(t!("state.waits_for_your_answer", name = name), |db| {
                     if let Some(i) = db.issue_mut(&id) {
-                        log(i, &me, &format!("asked: {text}"));
+                        log(i, &me, &t!("state.asked", text = text));
                     }
                     db.inbox.insert(0, ask.clone());
                 });
@@ -3467,12 +4477,18 @@ impl State {
             Act::Discard(id) => {
                 let remote = self.remote(&id);
                 self.open = None;
-                self.settled("Draft discarded", |db| {
+                self.settled(t!("state.draft_discarded"), |db| {
                     db.inbox.retain(|a| format!("draft-{}", a.id) != id);
                     db.issues.retain(|i| i.id != id);
                 });
                 self.repair();
                 self.send("proposal.resolve", remote, json!({"decision": "reject"}));
+            }
+            Act::Talk => self.talk_open = !self.talk_open,
+            Act::TalkFrom(n) => {
+                if let (Some(live), Some(r)) = (&mut self.live, &self.talk_of) {
+                    live.talk(r.id.clone(), Some(n));
+                }
             }
             Act::UndoActivity(id, n) => {
                 let event = self
@@ -3481,13 +4497,13 @@ impl State {
                     .and_then(|i| i.act.get(n))
                     .and_then(|a| a.event.clone());
                 if self.live.is_some() && event.is_none() {
-                    return self.warn("This change has no undo event.", ToastAct::None);
+                    return self.warn(t!("state.this_change_has_no_undo"), ToastAct::None);
                 }
                 self.change(
                     if self.live.is_some() {
-                        "Undo requested"
+                        t!("state.undo_requested")
                     } else {
-                        "Agent change undone"
+                        t!("state.agent_change_undone")
                     },
                     |db| {
                         let Some(i) = db.issue_mut(&id) else { return };
@@ -3501,9 +4517,15 @@ impl State {
                     },
                 );
                 if let Some(e) = event {
+                    // The server takes it back, so there is no step here to undo.
+                    self.undo.pop();
+                    self.say(t!("state.undo_requested"), ToastAct::None);
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
             }
+            Act::UndoEvent(id) => self.undo_event(id),
+            Act::FoldPast(id) => self.fold_past(id),
+            Act::EarlierPast => self.earlier_past(),
             Act::Revise(id) => self.revise(id),
             Act::SaveComment(id) => self.save_comment(&id),
             Act::CancelComment(id) => {
@@ -3514,12 +4536,13 @@ impl State {
                 self.toast = None;
             }
             Act::Comment => {
-                if self.uploading(crate::files::Field::Comment).is_some() {
-                    return self.warn("Wait for the file or cancel the upload.", ToastAct::None);
-                }
                 let (Some(id), text) = (self.open.clone(), self.comment.text.trim().to_string())
                 else {
                     return;
+                };
+                let text = match self.with_files(&text) {
+                    Ok(text) => text,
+                    Err(why) => return self.warn(why, ToastAct::None),
                 };
                 if text.is_empty() {
                     return;
@@ -3528,9 +4551,10 @@ impl State {
                 let here = self.db.issue(&id);
                 if self.live.is_some() && here.is_none_or(|i| i.draft || i.remote.is_none()) {
                     let why = if here.is_some() { APPROVE } else { GONE };
-                    return self.warn(format!("{why} Your comment is kept."), ToastAct::None);
+                    return self.warn(t!("state.your_comment_is_kept", why = why), ToastAct::None);
                 }
                 self.comment.clear();
+                self.files_sent();
                 let me = self.db.me.clone();
                 self.change("", |db| {
                     if let Some(i) = db.issue_mut(&id) {
@@ -3552,99 +4576,30 @@ impl State {
                 }
             }
             Act::Mention(n) => self.write_mention(n),
-            Act::GroupBy(by) => {
-                self.group = by;
-                self.save_prefs();
-            }
-            Act::SortBy(by) => {
-                self.sort = by;
-                self.save_prefs();
-            }
+            Act::GroupBy(by) => self.group_by(by),
+            Act::SortBy(by) => self.sort_by(by),
+            Act::List(act) => self.list_act(act),
             Act::Fold(s) => {
-                if !self.fold.remove(&s) {
+                if self.is_board() {
+                    self.list_act(lists::Do::Hide(s));
+                } else if !self.fold.remove(&s) {
                     self.fold.insert(s);
                 }
             }
             Act::Listing => self.listing = !self.listing,
             Act::FoldQuiet => self.fold_quiet = !self.fold_quiet,
-            Act::Board(b) => {
-                self.board = b;
-                self.save_prefs();
-                if !self.ordered().iter().any(|i| i.id == self.cur) {
-                    self.cur = self.first();
-                }
-            }
-            Act::View(name) => {
-                self.commit_inspector();
-                let view = self.db.views.iter().find(|v| v.name == name);
-                if let Some(v) = view {
-                    self.board = v.board;
-                }
-                self.filter = view.map(|v| v.filter.clone()).unwrap_or_default();
-                self.view = name;
-                self.screen = Screen::Issues;
-                self.proj = None;
-                self.contacts.leave();
-                self.open = None;
-                self.ov = None;
-                self.cur = self.first();
-            }
-            Act::FilterMenu => {
-                let items = [
-                    "Status",
-                    "Project",
-                    "Assignee",
-                    "Label",
-                    "Agent drafts",
-                    "High and urgent",
-                ]
-                .iter()
-                .enumerate()
-                .map(|(n, t)| MenuItem {
-                    glyph: Glyph::None,
-                    text: (*t).into(),
-                    on: false,
-                    act: Act::FilterBy(n as u8),
-                })
-                .collect();
-                self.menu(About::Nothing, "Filter by", "filter", items);
-            }
+            Act::Board(b) => self.set_board(b),
+            Act::View(id) => self.open_view(id),
+            Act::FilterMenu => self.filter_menu(),
             Act::FilterBy(n) => self.filter_by(n),
-            Act::SetFilter(f) => {
-                self.view = if f.is_empty() {
-                    "All".into()
-                } else {
-                    String::new()
-                };
-                self.filter = f;
-                self.cur = self.first();
-            }
-            Act::ClearFilter => self.apply(Act::SetFilter(Filter::default())),
+            Act::SetFilter(f) => self.set_filter(f),
+            // A saved view without its filter is another list.
+            Act::ClearFilter if self.saved().is_some() => self.open_view("All".into()),
+            Act::ClearFilter => self.set_filter(Filter::default()),
             Act::SaveView => {
-                if !self.can_save_view() {
-                    return self.warn(
-                        "Remove the unsupported filter to save this view.",
-                        ToastAct::None,
-                    );
+                if self.check_view() {
+                    self.save_view(self.as_view());
                 }
-                let parts = self.filter_names();
-                let name = parts
-                    .iter()
-                    .map(|p| p.rsplit(": ").next().unwrap_or(p))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let view = SavedView {
-                    board: self.board,
-                    name: name.clone(),
-                    filter: self.filter.clone(),
-                    caption: parts.join(", "),
-                };
-                self.change(format!("View “{name}” saved"), |db| {
-                    db.views.insert(0, view)
-                });
-                let input = sync::view_input(&name, &self.filter, self.board, &self.db);
-                self.send("view.save", None, input);
-                self.view = name;
             }
             Act::ProjectTab(t) => {
                 self.ptab = t;
@@ -3654,71 +4609,24 @@ impl State {
                 self.side = s;
                 self.cur = self.first();
             }
-            Act::IssuePrefix | Act::WorkspaceNumbers => {
-                let Some(p) = self
-                    .proj
-                    .as_ref()
-                    .and_then(|id| self.db.project(id))
-                    .cloned()
-                else {
-                    return;
-                };
-                let prefix = if matches!(act, Act::WorkspaceNumbers) {
-                    None
-                } else {
-                    let key = self.prefix.text.trim().to_ascii_uppercase();
-                    if !zack_proto::valid_issue_prefix(&key) {
-                        return self.warn(
-                            "Use 2 to 10 letters or digits, starting with a letter. ZCK is reserved.",
-                            ToastAct::None,
-                        );
-                    }
-                    if self
-                        .db
-                        .projects
-                        .iter()
-                        .any(|other| other.id != p.id && other.prefix.as_ref() == Some(&key))
-                    {
-                        return self.warn("This issue prefix is taken.", ToastAct::None);
-                    }
-                    Some(key)
-                };
-                self.prefix = TextEdit::default();
-                if prefix != p.prefix {
-                    self.change("Issue prefix changed", |db| {
-                        if let Some(row) = db.projects.row(|row| row.id == p.id) {
-                            row.prefix.clone_from(&prefix);
-                        }
-                    });
-                    self.send("project.save", p.remote, json!({"prefix": prefix}));
-                }
-            }
             Act::Health(h) => {
                 let p = self.proj.as_ref().and_then(|p| self.db.project(p));
                 let Some(p) = p.filter(|p| p.health != h).cloned() else {
                     return;
                 };
-                self.change(format!("{} is {}", p.name, h.name().to_lowercase()), |db| {
-                    if let Some(x) = db.projects.row(|x| x.id == p.id) {
-                        x.health = h;
-                    }
-                });
+                self.change(
+                    t!(
+                        "state.is",
+                        name = p.name,
+                        health = zack_i18n::lower(h.name())
+                    ),
+                    |db| {
+                        if let Some(x) = db.projects.row(|x| x.id == p.id) {
+                            x.health = h;
+                        }
+                    },
+                );
                 self.send("project.save", p.remote, json!({"health": h.wire()}));
-            }
-            Act::Target(id, day) => {
-                let Some(p) = self.db.project(&id).cloned() else {
-                    return;
-                };
-                let date = self.db.timeline.date(day);
-                self.change(format!("{} ends {}", p.name, date.format("%b %-d")), |db| {
-                    let all = db.projects.iter_mut();
-                    all.filter(|x| x.id == id).for_each(|x| {
-                        x.to = Some(day);
-                        x.target = date.format("%b %-d %Y").to_string();
-                    });
-                });
-                let input = json!({"target_date": date.to_string()});
-                self.send("project.save", p.remote, input);
             }
             Act::DueMenu(title, anchor, ids) => {
                 let issues = ids.iter().filter_map(|id| self.db.issue(id));
@@ -3738,7 +4646,20 @@ impl State {
                 }
             }
             Act::Wiki(a) => self.wiki_do(a),
-            Act::VaultTab(v) => self.vault_tab = v,
+            Act::House(a) => self.house_do(a),
+            Act::Nudge(session, nudge) => self.nudge(session, nudge),
+            Act::Always(words) => {
+                if let Some(page) = self.house_slug(true) {
+                    self.apply(Act::OpenPage(page));
+                    self.always(&words);
+                }
+            }
+            Act::AgentTab(v) => self.agent_tab = v,
+            Act::AccessTab(v) => {
+                self.apply(Act::Go(Screen::Access));
+                self.access_tab = v;
+            }
+            Act::Map(a) => self.map_do(a),
             Act::Collection(c) => {
                 if !self.cols.remove(&c) {
                     self.cols.insert(c);
@@ -3751,52 +4672,93 @@ impl State {
                 }
             }
             Act::Sure(v) => self.sure = v,
-            Act::RevokeAgent(id) => {
-                if self.live.is_some() {
-                    // The API has no operation that removes an agent. Taking its keys away is what we can do.
-                    let leases: Vec<_> = self
-                        .db
-                        .leases
-                        .iter()
-                        .filter(|l| l.who == id)
-                        .cloned()
-                        .collect();
-                    self.secure(|db| db.leases.retain(|l| l.who != id));
-                    self.say(format!("{id} can no longer read any key"), ToastAct::Vault);
-                    for l in leases {
-                        self.send("key.revoke", l.remote, json!({}));
-                    }
+            Act::Disconnect(id, connection) => {
+                self.sure = None;
+                let Some(live) = &mut self.live else {
+                    return self.disconnected(&id, None);
+                };
+                if let Some(connection) = connection
+                    && !self.leaving.contains(&connection)
+                {
+                    self.leaving.push(connection.clone());
+                    live.disconnect(id, connection);
+                }
+            }
+            Act::End(end) => {
+                self.sure = None;
+                if self.ended_just_now() {
                     return;
                 }
-                self.secure(|db| {
-                    db.agents.retain(|a| a.id != id);
-                    db.leases.retain(|l| l.who != id);
-                });
-                self.say(format!("{id} no longer has access"), ToastAct::None);
+                if let Some(live) = &mut self.live {
+                    if !self.ending.contains(&end) {
+                        self.still_open.retain(|e| *e != end);
+                        self.unconfirmed_ends.retain(|e| *e != end);
+                        self.ending.push(end);
+                        live.end(end);
+                    }
+                } else {
+                    self.take_away(&end);
+                }
             }
-            Act::Revoke(id) => {
-                let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {
+            Act::Screen(act) => self.screen(act),
+            // In a terminal, see `run`.
+            Act::AddComputer | Act::VisitComputer(_) => {}
+            Act::InboxMenu => {
+                let order = MenuItem {
+                    glyph: Glyph::Icon(&icons::USER),
+                    text: t!("asks.people_first").into(),
+                    on: self.people,
+                    act: Act::PeopleFirst,
+                };
+                self.menu(About::Nothing, "", "inbox-more", vec![order]);
+            }
+            Act::ThingMenu(id) => {
+                let on = actions::On::Thing(id);
+                let Some(name) = self.things().iter().find(|x| x.id == id) else {
                     return;
                 };
-                self.secure(|db| db.leases.retain(|x| x.id != id));
-                self.say(format!("{} revoked for {}", l.key, l.who), ToastAct::None);
-                self.send("key.revoke", l.remote, json!({}));
+                let (name, items) = (name.title().to_string(), self.action_items(&on, 1));
+                self.menu(About::Nothing, &name, &format!("thing-{id}"), items);
             }
             Act::AddKey => self.say(
                 if self.offline {
-                    "Needs a connection. Keys are added in your browser."
+                    t!("state.needs_a_connection_keys_are")
                 } else {
-                    "Add it in your browser"
+                    t!("state.add_it_in_your_browser")
+                },
+                ToastAct::None,
+            ),
+            Act::StopShare(one) => match shares::stop(&one) {
+                Ok(()) => {
+                    self.shell.shared.retain(|other| *other != one);
+                    let name = one.folder.rsplit(['/', '\\']).next().unwrap_or_default();
+                    self.say(t!("files.app_stopped", name = name), ToastAct::None);
+                }
+                Err(why) => self.say(why, ToastAct::None),
+            },
+            Act::Folders => self.say(
+                if self.offline {
+                    t!("files.app_offline")
+                } else {
+                    t!("files.app_browser")
+                },
+                ToastAct::None,
+            ),
+            Act::Services | Act::Thing(_) => self.say(
+                if self.offline {
+                    t!("access.needs_a_connection")
+                } else {
+                    t!("access.goes_on_in_the_browser")
                 },
                 ToastAct::None,
             ),
             Act::OpenVault => {
                 self.apply(Act::Go(Screen::Agents));
-                self.vault_tab = true;
+                self.agent_tab = AgentTab::Vault;
             }
             Act::Palette => {
                 self.query.clear();
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.pick_first();
             }
             Act::PaletteRun(id) => {
@@ -3826,7 +4788,7 @@ impl State {
                 if self.evidence.text.trim().is_empty()
                     || serde_json::from_value::<zack_proto::Proof>(proof.clone()).is_err()
                 {
-                    return self.warn("Enter a source like Z-1 and a short note.", ToastAct::None);
+                    return self.warn(t!("state.enter_a_source_like_z"), ToastAct::None);
                 }
                 if let Some(live) = &mut self.live {
                     for (op, base, mut input, seen) in self.awaiting_proof.drain(..) {
@@ -3848,9 +4810,9 @@ impl State {
                         }
                         self.say(
                             if p.delivery.is_some() {
-                                "Nothing sent"
+                                t!("state.nothing_sent")
                             } else {
-                                "Kept current version"
+                                t!("state.kept_current_version")
                             },
                             ToastAct::Undo,
                         );
@@ -3872,8 +4834,15 @@ impl State {
                 }
             }
             Act::CheckUpdates => self.shell.update.wanted = true,
+            // The Settings have the same choices on a page of their own.
+            Act::ThemePicker if self.screen == Screen::Settings => {
+                self.settings.page = settings::Page::Look;
+                if let Some(dir) = self.look_dir() {
+                    self.set_look(self.t.read(&dir));
+                }
+            }
             Act::ThemePicker => {
-                self.team = false;
+                (self.team, self.wall) = (false, false);
                 self.ov = Some(Overlay::Theme);
                 self.accent_over = None;
                 if let Some(dir) = self.look_dir() {
@@ -3887,7 +4856,39 @@ impl State {
                 // Turning it on says what it sounds like.
                 self.sound(Sound::Answer);
             }
+            Act::Clicks => {
+                self.clicks = !self.clicks;
+                // Who wants to hear the buttons wants to hear something.
+                self.sounds |= self.clicks;
+                self.save_prefs();
+                if self.clicks {
+                    self.sound(Sound::Click);
+                }
+            }
+            Act::PeopleFirst => {
+                self.people = !self.people;
+                self.save_prefs();
+                self.db.arrange(self.people);
+            }
             Act::Accent(a) => self.set_look(self.t.with_accent(a)),
+            Act::Language(choice) => {
+                self.language = choice;
+                zack_i18n::follow(choice);
+                self.save_prefs();
+                self.settings_language();
+                // The rows are worded when they are read, so they are read again.
+                match &mut self.live {
+                    Some(live) => live.refresh(),
+                    None if self.demo && self.undo.is_empty() => {
+                        let here = self.screen == Screen::Settings;
+                        self.apply(Act::ResetDemo);
+                        if here {
+                            self.apply(Act::Go(Screen::Settings));
+                        }
+                    }
+                    None => {}
+                }
+            }
             Act::Glass(to) => self.set_look(self.t.with_glass(to)),
             Act::Look(id) => {
                 if let Some(e) = self.t.shelf.find(&id) {
@@ -3895,8 +4896,9 @@ impl State {
                 }
             }
             // These need the system, see `run`.
-            Act::CopyLook | Act::PasteLook | Act::LookFolder => {}
+            Act::CopyLook | Act::PasteLook | Act::LookFolder | Act::Question(_) => {}
             Act::Team => self.team = !self.team,
+            Act::Wall => (self.team, self.wall) = (false, !self.wall),
             Act::Mini => self.mini = !self.mini,
             Act::Undo { sure } => self.undo(sure),
             Act::New(title) => {
@@ -3908,11 +4910,7 @@ impl State {
                 self.brought = false;
                 self.draft = draft();
                 self.draft.title = TextEdit::new(title);
-                self.draft.project = self
-                    .proj
-                    .clone()
-                    .or_else(|| self.db.projects.first().map(|p| p.id.clone()))
-                    .unwrap_or_default();
+                self.draft.project = self.proj.clone().unwrap_or_default();
                 self.draft.who = self.db.me.clone();
                 self.ov = Some(Overlay::NewIssue);
             }
@@ -3921,6 +4919,22 @@ impl State {
                 if self.draft.private {
                     self.draft.who.clone_from(&self.db.me);
                 }
+            }
+            Act::DraftMenu(Prop::Due) => {
+                let now = self.draft_day().1;
+                let act = |a| match a {
+                    Act::Due(_, day) => Some(Act::DraftDay(day)),
+                    _ => None,
+                };
+                let items = self.due_items(&[], now).into_iter();
+                let items = items.filter_map(|i| {
+                    Some(MenuItem {
+                        act: act(i.act)?,
+                        ..i
+                    })
+                });
+                let items = items.collect();
+                self.menu(About::Nothing, t!("actions.due_date"), "new-Due", items);
             }
             Act::DraftMenu(p) => {
                 let d = &self.draft;
@@ -3946,62 +4960,63 @@ impl State {
                 Prop::Kind => self.draft.kind = v,
                 _ => self.draft.target = v,
             },
-            Act::Create => {
-                if self.uploading(crate::files::Field::NewIssue).is_some() {
-                    return self.warn("Wait for the file or cancel the upload.", ToastAct::None);
+            Act::Create => self.create_issue(),
+            Act::CreateMore => {
+                let last = self.draft.clone();
+                self.create_issue();
+                // Behind the evidence form it does not exist yet.
+                if self.ov.is_none() {
+                    let next = Draft {
+                        replaces: None,
+                        title: TextEdit::default(),
+                        desc: TextEdit::default(),
+                        due: None,
+                        proof: Default::default(),
+                        more: templates::More::default(),
+                        ..last
+                    };
+                    self.draft = next;
+                    self.ov = Some(Overlay::NewIssue);
                 }
-                let d = self.draft.clone();
-                let title = d.title.text.trim().to_string();
-                if title.is_empty() {
-                    return;
+            }
+            Act::Capture => {
+                if let Some(v) = self.take_laid(|v| v["kind"] == "issue") {
+                    return self.reopen(v);
                 }
-                let (project, who) = (self.project_id(&d.project), self.person_id(&d.who));
-                if self.live.is_some() {
-                    let gone = |id: &str, v: &Value| !id.is_empty() && v.is_null();
-                    if gone(&d.project, &project) {
-                        return self.warn(NO_PROJECT, ToastAct::None);
-                    }
-                    if gone(&d.who, &who) {
-                        return self.warn(NO_PERSON, ToastAct::None);
-                    }
+                self.brought = false;
+                self.draft = draft();
+                self.draft.who = self.db.me.clone();
+                (self.draft.line, self.draft.private) = (true, true);
+                self.ov = Some(Overlay::NewIssue);
+            }
+            Act::Spread => self.draft.line = false,
+            Act::DraftDay(day) => self.draft.due = Some(day),
+            Act::DraftTake => {
+                if let Some(f) = self.day_said() {
+                    self.draft.took = self.draft.title.text[f.range].trim().into();
                 }
-                self.ov = None;
-                self.seq += 1;
-                let (id, remote) = self.new_issue_id();
-                let desc = d.desc.text.trim().to_string();
-                // A workspace puts it where the server will have it, or it jumps a moment later.
-                let live = self.live.is_some();
-                let stored = if live { Stored::Triage } else { Stored::Todo };
-                let issue = Issue {
-                    project: d.project.clone(),
-                    prio: d.prio,
-                    who: d.who.clone(),
-                    up: "now".into(),
-                    desc: if desc.is_empty() && !live {
-                        "No details yet.".into()
-                    } else {
-                        desc.clone()
-                    },
-                    side: self.side,
-                    private: d.private,
-                    remote: remote.clone(),
-                    ..Issue::new(&id, &title, stored)
+            }
+            Act::DraftLabels => {
+                let label = |l: &Label| MenuItem {
+                    glyph: Glyph::Icon(&icons::TAG),
+                    text: l.name.clone(),
+                    on: self.draft.labels.contains(&l.id),
+                    act: Act::DraftLabel(l.id.clone()),
                 };
-                self.create(&issue.new_name("Issue"), |db| {
-                    db.issues.insert(0, issue.into())
-                });
-                self.go_to(id);
-                let mut fields = json!({
-                    "title": title, "body": desc, "project": project,
-                    "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
-                });
-                if d.private {
-                    fields["scope"] = json!("private");
+                let items = self.db.labels.iter().map(label).collect();
+                self.menu(
+                    About::Nothing,
+                    t!("linear-edit.labels"),
+                    "new-Labels",
+                    items,
+                );
+            }
+            Act::DraftLabel(id) => {
+                let had = self.draft.labels.len();
+                self.draft.labels.retain(|l| *l != id);
+                if self.draft.labels.len() == had {
+                    self.draft.labels.push(id);
                 }
-                // Unlike a patch, absent create fields must be omitted.
-                fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
-                let input = json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
-                self.send("issue.create", None, input);
             }
             Act::NewProject => {
                 if let Some(v) = self.take_laid(|v| v["kind"] == "project") {
@@ -4013,10 +5028,10 @@ impl State {
                 self.ov = Some(Overlay::NewProject);
             }
             Act::CreateProject => self.create_project(),
-            Act::CopyDraft => self.say("Draft copied", ToastAct::None),
-            Act::CopyLink(_) => self.say("Link copied", ToastAct::None),
-            Act::CopyAddress(_) => self.say("Address copied", ToastAct::None),
-            Act::CopyLine(_) => self.say("Copied. Paste it into that session.", ToastAct::None),
+            Act::CopyDraft => self.say(t!("state.draft_copied"), ToastAct::None),
+            Act::CopyLink(_) => self.say(t!("state.link_copied"), ToastAct::None),
+            Act::CopyAddress(_) => self.say(t!("state.address_copied"), ToastAct::None),
+            Act::CopyLine(_) => self.say(t!("state.copied_paste_it_into_that"), ToastAct::None),
             Act::Shortcuts => self.ov = Some(Overlay::Keys),
             Act::ToggleOffline => {
                 self.offline = !self.offline;
@@ -4039,6 +5054,11 @@ impl State {
                 self.ov = Some(Overlay::Connect);
             }
             Act::SignIn => self.sign_in(),
+            Act::StopAgents(profile) => {
+                if let Some(live) = &mut self.live {
+                    live.stop_agents(profile);
+                }
+            }
             Act::SignInCancel => {
                 // Behind the sign-in is still the workspace that was open.
                 let behind = self.live.is_some();
@@ -4078,15 +5098,38 @@ impl State {
                 }
                 self.toast = None;
             }
-            Act::OpenUrl(_) => {}
+            Act::OpenUrl(_)
+            | Act::Help(_)
+            | Act::PickFiles
+            | Act::SaveFile(_)
+            | Act::PickImport => {}
+            Act::Outside(on) => {
+                if self.outside_page(&on).is_none() {
+                    self.say(t!("rooms.needs_a_connection"), ToastAct::None);
+                }
+            }
+            Act::Import => self.bring_in(),
+            Act::Pad(a) => self.pad(a),
+            Act::AllHeard(all) => {
+                if let Some(h) = &mut self.heard {
+                    h.all = all;
+                }
+            }
+            Act::OlderHeard => {
+                if let Some(h) = &mut self.heard {
+                    // Pressed again before the answer came, it means the same page.
+                    let loaded = h.lines.as_ref().map_or(0, |l| l.0.len());
+                    (h.older, h.asked) = (loaded.div_ceil(100).max(1), false);
+                }
+                self.listen();
+            }
             Act::Contact(a) => self.contact(a),
+            Act::Adding(a) => self.add(a),
+            Act::Voice(v) => self.voice(v),
+            Act::Clip(clip) => self.clip(clip),
+            Act::Time(a) => self.act_time(a),
         }
-        let vault = self.screen == Screen::Agents && self.vault_tab;
-        if was_vault != vault
-            && let Some(live) = &mut self.live
-        {
-            live.vault(vault);
-        }
+        self.tell_keys();
         if !self.awaiting_proof.is_empty() {
             self.ov = Some(Overlay::Evidence);
         }
@@ -4127,7 +5170,7 @@ impl State {
                         act: Act::Block(id.clone(), i.id.clone()),
                     })
                     .collect();
-                let title = format!("Blocked by, {}", self.db.called(&id));
+                let title = t!("state.blocked_by", id = self.db.called(&id));
                 self.menu(
                     About::Blocker(id.clone()),
                     &title,
@@ -4142,9 +5185,9 @@ impl State {
     fn store_status(&mut self, ids: Vec<String>, stored: Stored, name: &str, st: St) {
         let done = self.set(
             &ids,
-            format!("moved to {name}"),
+            t!("state.moved_to", name = name),
             |i| i.stored == stored && !i.unmet,
-            |_, i| format!("changed status from {} to {name}", i.st.name()),
+            |_, i| t!("state.changed_status", from = i.st.name(), to = name),
             |i| {
                 i.stored = stored;
                 i.unmet = false;
@@ -4156,12 +5199,17 @@ impl State {
             && i.st != st
         {
             let why = if i.st == St::Needs {
-                "a question is still open"
+                t!("state.a_question_is_still_open")
             } else {
-                "another issue still blocks it"
+                t!("state.another_issue_still_blocks_it")
             };
             self.warn(
-                format!("{} is set to {name}, but {why}", i.called()),
+                t!(
+                    "state.is_set_to_but",
+                    called = i.called(),
+                    name = name,
+                    why = why
+                ),
                 match done.is_empty() {
                     true => ToastAct::None,
                     false => ToastAct::Undo,
@@ -4182,7 +5230,7 @@ impl State {
         if self.live.is_some() {
             let card = id.strip_prefix("draft-").filter(|c| self.ask(c).is_some());
             let Some(card) = card.map(str::to_owned) else {
-                return self.warn("Somebody else decides about this one.", ToastAct::None);
+                return self.warn(t!("state.somebody_else_decides_about_this"), ToastAct::None);
             };
             self.open = None;
             self.apply(Act::Go(Screen::Inbox));
@@ -4193,12 +5241,12 @@ impl State {
         let new = format!("Z-{}", self.seq);
         let me = self.db.me.clone();
         self.sound(Sound::Answer);
-        self.settled(format!("Approved as {new}"), |db| {
+        self.settled(t!("state.approved_as", new = new), |db| {
             db.inbox.retain(|a| format!("draft-{}", a.id) != id);
             if let Some(i) = db.issue_mut(id) {
                 i.id = new.clone();
                 i.draft = false;
-                log(i, &me, "approved the draft");
+                log(i, &me, t!("state.approved_the_draft"));
             }
         });
         if self.open.as_deref() == Some(id) {
@@ -4218,6 +5266,101 @@ impl State {
         }
         if self.sel.remove(id) {
             self.sel.insert(new);
+        }
+    }
+
+    /// The day that stands in the title of the new issue, unless the person said it is none.
+    pub fn day_said(&self) -> Option<zack_proto::when::Found> {
+        let d = &self.draft;
+        if d.due.is_some() {
+            return None;
+        }
+        let mut found = zack_proto::when::find(&d.title.text, self.today())?;
+        // A day alone is no title.
+        if !found.rest.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+        found.taken |= d.title.text[found.range.clone()].trim() == d.took;
+        Some(found)
+    }
+    /// The title without the day in it, and that day or the one picked by hand.
+    pub fn draft_day(&self) -> (String, Option<chrono::NaiveDate>) {
+        let whole = self.draft.title.text.trim().to_string();
+        match self.day_said().filter(|f| f.taken) {
+            Some(f) => (f.rest.trim().to_string(), Some(f.day)),
+            None => (whole, self.draft.due.flatten()),
+        }
+    }
+    fn create_issue(&mut self) {
+        let d = self.draft.clone();
+        let (title, due) = self.draft_day();
+        if title.is_empty() {
+            return;
+        }
+        let (project, who) = (self.project_id(&d.project), self.person_id(&d.who));
+        if self.live.is_some() {
+            let gone = |id: &str, v: &Value| !id.is_empty() && v.is_null();
+            if gone(&d.project, &project) {
+                return self.warn(NO_PROJECT, ToastAct::None);
+            }
+            if gone(&d.who, &who) {
+                return self.warn(NO_PERSON, ToastAct::None);
+            }
+        }
+        self.ov = None;
+        self.seq += 1;
+        let (id, remote) = self.new_issue_id();
+        let desc = d.desc.text.trim().to_string();
+        // A workspace puts it where the server will have it, or it jumps a moment later.
+        let live = self.live.is_some();
+        let stored = if live { Stored::Triage } else { Stored::Todo };
+        let issue = Issue {
+            project: d.project.clone(),
+            prio: d.prio,
+            who: d.who.clone(),
+            up: "now".into(),
+            desc: if desc.is_empty() && !live {
+                "No details yet.".into()
+            } else {
+                desc.clone()
+            },
+            due: due.map(|d| self.due_on(d)),
+            labels: self
+                .db
+                .labels
+                .iter()
+                .filter(|l| d.labels.contains(&l.id))
+                .map(|l| l.name.clone())
+                .collect(),
+            side: self.side,
+            private: d.private,
+            remote: remote.clone(),
+            ..Issue::new(&id, &title, stored)
+        };
+        self.create(&issue.new_name("Issue"), |db| {
+            db.issues.insert(0, issue.into())
+        });
+        self.go_to(id.clone());
+        let mut fields = json!({
+            "title": title, "body": desc, "project": project,
+            "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
+        });
+        if let Some(due) = due {
+            fields["due_on"] = json!(due.to_string());
+        }
+        if !d.labels.is_empty() {
+            fields["labels"] = json!(d.labels);
+        }
+        if d.private {
+            fields["scope"] = json!("private");
+        }
+        // Unlike a patch, absent create fields must be omitted.
+        fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        let input =
+            json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
+        self.send("issue.create", None, input);
+        for title in &d.more.subs {
+            self.sub_issue(&id, title);
         }
     }
 
@@ -4249,8 +5392,8 @@ impl State {
         };
         let goal = d.desc.text.trim().to_string();
         let project = Project {
-            id: id.clone(),
             prefix: None,
+            id: id.clone(),
             name: name.clone(),
             bead: Bead::ALL
                 .into_iter()
@@ -4261,9 +5404,12 @@ impl State {
             target: d.target,
             goal: goal.clone(),
             product: d.kind == "produkt",
+            tier: d.kind.clone(),
+            started: false,
             from: self.db.timeline.today,
             to: day,
             ms: vec![],
+            undated: vec![],
             remote: self.live.is_some().then(|| Remote {
                 id: new.clone(),
                 rev: "0".into(),
@@ -4279,123 +5425,16 @@ impl State {
         self.send("project.save", None, input);
         // Behind the evidence form it does not exist yet.
         let made = self.db.project(&id).is_some();
+        if made {
+            let today = chrono::Local::now().date_naive();
+            for (name, after) in d.more.stones {
+                let day = after.map(|n| today + chrono::Duration::days(n));
+                self.add_milestone(&id, name, day);
+            }
+        }
         if made && (self.ptab != PTab::Roadmap || self.proj.is_some()) {
             self.apply(Act::OpenProject(id));
         }
-    }
-
-    fn filter_by(&mut self, n: u8) {
-        let f = self.filter.clone();
-        let with = |g: &dyn Fn(&mut Filter)| {
-            let mut x = f.clone();
-            g(&mut x);
-            Act::SetFilter(x)
-        };
-        let item = |glyph, text: &str, act| MenuItem {
-            glyph,
-            text: text.into(),
-            on: false,
-            act,
-        };
-        let (title, items) = match n {
-            0 => (
-                "Status",
-                St::ORDER
-                    .map(|s| item(Glyph::Ring(s), s.name(), with(&|f| f.st = Some(s))))
-                    .to_vec(),
-            ),
-            1 => (
-                "Project",
-                self.db
-                    .projects
-                    .iter()
-                    .map(|p| {
-                        item(
-                            Glyph::Bead(p.bead),
-                            &p.name,
-                            with(&|f| f.project = Some(p.id.clone())),
-                        )
-                    })
-                    .collect(),
-            ),
-            2 => (
-                "Assignee",
-                vec![
-                    item(
-                        Glyph::Icon(&icons::USERS),
-                        "People",
-                        with(&|f| f.agent = Some(false)),
-                    ),
-                    item(
-                        Glyph::Icon(&icons::BOLT),
-                        "Agents",
-                        with(&|f| f.agent = Some(true)),
-                    ),
-                ],
-            ),
-            3 => (
-                "Label",
-                self.db
-                    .labels()
-                    .iter()
-                    .map(|l| item(Glyph::None, l, with(&|f| f.label = Some(l.clone()))))
-                    .collect(),
-            ),
-            4 => return self.apply(with(&|f| f.draft = true)),
-            _ => return self.apply(with(&|f| f.high = true)),
-        };
-        self.menu(About::Nothing, title, "filter", items);
-    }
-    pub fn can_save_view(&self) -> bool {
-        self.live.is_none()
-            || (self.filter.st.is_none_or(|s| s.writes().is_some())
-                && self
-                    .filter
-                    .label
-                    .as_ref()
-                    .is_none_or(|l| self.db.label_ids.contains_key(l))
-                && self
-                    .filter
-                    .project
-                    .as_ref()
-                    .is_none_or(|p| self.db.project(p).is_some_and(|p| p.remote.is_some())))
-    }
-    /// Names of the active filter parts, in chip order.
-    pub fn filter_names(&self) -> Vec<String> {
-        self.filter_parts().into_iter().map(|p| p.0).collect()
-    }
-    /// Chips with the filter that remains when the chip is removed.
-    pub fn filter_parts(&self) -> Vec<(String, Filter)> {
-        let f = &self.filter;
-        let mut out = vec![];
-        let mut add = |name: String, g: &dyn Fn(&mut Filter)| {
-            let mut x = f.clone();
-            g(&mut x);
-            out.push((name, x));
-        };
-        if let Some(s) = f.st {
-            add(format!("Status: {}", s.name()), &|f| f.st = None);
-        }
-        if let Some(p) = &f.project {
-            let name = self.db.project(p).map_or(p.as_str(), |p| &p.name);
-            add(format!("Project: {name}"), &|f| f.project = None);
-        }
-        if let Some(a) = f.agent {
-            add(
-                format!("Assignee: {}", if a { "Agents" } else { "People" }),
-                &|f| f.agent = None,
-            );
-        }
-        if let Some(l) = &f.label {
-            add(format!("Label: {l}"), &|f| f.label = None);
-        }
-        if f.draft {
-            add("Agent drafts".into(), &|f| f.draft = false);
-        }
-        if f.high {
-            add("High and urgent".into(), &|f| f.high = false);
-        }
-        out
     }
 
     // ── Command palette ────────────────────────────────────────────────────
@@ -4435,20 +5474,27 @@ impl State {
         };
         let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
         let ids: Vec<_> = ids.into_iter().filter(ready).collect();
-        let (day, label, act) = if let Some(day) = q.strip_prefix("plan ") {
-            (day, "Plan for", Act::Plan as fn(_, _) -> Act)
-        } else {
-            (q.strip_prefix("due ")?, "Due", Act::Due as fn(_, _) -> Act)
-        };
-        let d = contacts::day(day, self.today()).filter(|_| !ids.is_empty())?;
+        let d = contacts::day(after_due(q)?, self.today()).filter(|_| !ids.is_empty())?;
         Some(PalItem {
             glyph: Glyph::Icon(&icons::CALENDAR),
-            text: format!("{label} {}", d.format("%A, %b %-d %Y")),
+            text: t!(
+                "state.due_on",
+                weekday = worded(&d.format("%A").to_string()),
+                date = worded(&d.format("%b %-d %Y").to_string())
+            ),
             number: String::new(),
             draft: false,
             keys: "",
-            act: act(ids, Some(d)),
+            act: Act::Due(ids, Some(d)),
         })
+    }
+    /// Whether there is glass to turn: the system can draw it and the look on screen has some.
+    pub fn can_glass(&self) -> bool {
+        let own = match &self.t.file {
+            Some(look) => look.sheet.glass > 0,
+            None => self.t.theme == Theme::Glass,
+        };
+        self.shell.glass.can() && (own || self.t.glass > 0)
     }
     /// The text of the palette changed. The rows we know come at once, the server's follow.
     pub fn palette_typed(&mut self) {
@@ -4460,20 +5506,12 @@ impl State {
     /// Palette rows: `Err` is a group title.
     pub fn results(&self) -> Vec<PalRow> {
         let raw = self.query.text.trim();
-        let fold = |text: &str| {
-            let lower = text.to_lowercase();
-            if lower.contains('ё') {
-                lower.replace('ё', "е")
-            } else {
-                lower
-            }
-        };
-        let q = fold(raw);
+        let q = search_text(raw);
         // Of several words each is a whole one, the last may still be typed: "on" is not in
         // "notifications".
         let last = q.split_whitespace().count().saturating_sub(1);
         let hit = |t: &str| {
-            let t = fold(t);
+            let t = search_text(t);
             let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
             q.split_whitespace().enumerate().all(|(n, w)| {
                 t.match_indices(w).any(|(at, _)| {
@@ -4526,25 +5564,23 @@ impl State {
             let waiting = self.db.inbox.iter().filter_map(|a| self.db.issue(&a.issue));
             let waiting = waiting.filter(|i| seen.insert(&i.id));
             group(
-                "Waiting for you",
+                t!("model.needs_you"),
                 waiting
                     .map(|i| row(i, Act::Answer(i.lasting().into())))
                     .collect(),
             );
-            group("Drafts", laid);
+            group(t!("state.drafts"), laid);
             group(this, here);
             cmds.truncate(8);
             group(app, cmds);
             return out;
         }
         cmds.truncate(7);
-        if matches!(q.as_str(), "due" | "plan") && !here.is_empty() {
-            this = "Type a day: friday, jan 8, in 2 weeks";
+        if q == "due" && !here.is_empty() {
+            this = t!("state.type_a_day_friday_jan");
         }
-        let typed = self.due_typed(&q);
-        let planning = q.starts_with("plan ") && typed.is_some()
-            || q == "plan" && self.query.text.ends_with(' ');
-        here.splice(0..0, typed);
+        here.splice(0..0, self.due_typed(&q));
+        here.extend(self.values(&actions::current(self), &hit));
         group(this, here);
         // `z42` and `Z 42` mean the issue as well.
         let number = zack_proto::Ref::typed_key(raw).map(|key| key.to_string());
@@ -4557,74 +5593,96 @@ impl State {
             .filter(|i| numbered(i) || hit(&format!("{} {}", i.number(), i.title)))
             .collect();
         // The whole name comes before names that contain it, or six of those would hide it.
-        let whole = |name: &str| fold(name.trim()) == q;
+        let whole = |name: &str| search_text(name.trim()) == q;
         issues.sort_by_key(|i| (!numbered(i), !whole(&i.title)));
         let sure = issues.first().is_some_and(|i| numbered(i));
+        let issues_named = issues.first().is_some_and(|i| whole(&i.title));
         issues.truncate(6);
         let listed: Vec<_> = issues.iter().map(|i| i.id.clone()).collect();
         let issues = issues
             .into_iter()
             .map(|i| row(i, Act::Open(i.lasting().into())))
             .collect();
+        let wiki = !self.off(Part::Wiki);
+        let mut pages: Vec<_> = self
+            .db
+            .pages
+            .iter()
+            .filter(|p| wiki && !p.house() && hit(&p.name))
+            .collect();
+        pages.sort_by_key(|p| !whole(&p.name));
+        let titled = pages.first().is_some_and(|p| whole(&p.name));
+        let mut pages: Vec<_> = pages
+            .into_iter()
+            .map(|p| {
+                let act = Act::OpenPage(p.id.clone());
+                plain(Glyph::Icon(&icons::PAGE), &p.name, act)
+            })
+            .collect();
         let mut contacts = self.contact_results(&q, &hit);
-        let named =
-            |items: &[PalItem]| items.first().is_some_and(|c| fold(&c.text).starts_with(&q));
+        if self.off(Part::Contacts) {
+            contacts.clear();
+        }
+        let named = |items: &[PalItem]| {
+            items
+                .first()
+                .is_some_and(|c| search_text(&c.text).starts_with(&q))
+        };
         if named(&cmds) {
             group(app, cmds);
-            group("Issues", issues);
+            group(t!("state.issues"), issues);
         } else {
             // Who types a name means the person, not the issues that mention them.
             if named(&contacts) && !sure {
-                group("Contacts", std::mem::take(&mut contacts));
+                group(t!("state.contacts"), std::mem::take(&mut contacts));
             }
-            group("Issues", issues);
+            // The whole title of a page means the page, not the issues that have it in theirs.
+            if titled && !sure && !issues_named {
+                group(t!("state.pages"), std::mem::take(&mut pages));
+            }
+            group(t!("state.issues"), issues);
             group(app, cmds);
         }
-        group("Contacts", contacts);
-        group("Drafts", laid);
+        group(t!("state.contacts"), contacts);
+        group(t!("state.drafts"), laid);
         let mut projects: Vec<_> = self.db.projects.iter().filter(|p| hit(&p.name)).collect();
         projects.sort_by_key(|p| !whole(&p.name));
         group(
-            "Projects",
+            t!("actions.projects"),
             projects
                 .into_iter()
                 .map(|p| plain(Glyph::Bead(p.bead), &p.name, Act::OpenProject(p.id.clone())))
                 .collect(),
         );
-        let mut pages: Vec<_> = self.db.pages.iter().filter(|p| hit(&p.name)).collect();
-        pages.sort_by_key(|p| !whole(&p.name));
-        group(
-            "Pages",
-            pages
-                .into_iter()
-                .map(|p| {
-                    plain(
-                        Glyph::Icon(&icons::PAGE),
-                        &p.name,
-                        Act::OpenPage(p.id.clone()),
-                    )
-                })
-                .collect(),
-        );
+        group(t!("state.pages"), pages);
+        for (title, items) in self.places_named(&hit) {
+            group(title, items);
+        }
         let agents = self.db.agents.iter().filter(|a| hit(&a.id));
         group(
-            "Agents",
+            t!("state.agents"),
             agents
                 .map(|a| plain(Glyph::Badge(a.id.clone()), &a.id, Act::Go(Screen::Agents)))
                 .collect(),
         );
-        // A phrase like "plan the offsite" can also be an issue title.
-        let day = (raw.starts_with("due ") || planning)
-            && matches!(actions::current(self), actions::On::Issues(_));
+        // "Other date…" starts with this word, and a mistyped day is no title.
+        let day =
+            after_due(raw).is_some() && matches!(actions::current(self), actions::On::Issues(_));
         if !day {
-            let (name, new) = (format!("New issue “{raw}”"), Act::New(raw.into()));
-            group("Create", vec![plain(Glyph::Icon(&icons::PLUS), &name, new)]);
+            let (name, new) = (t!("state.new_issue", raw = raw), Act::New(raw.into()));
+            group(
+                t!("state.create"),
+                vec![plain(Glyph::Icon(&icons::PLUS), &name, new)],
+            );
         }
         // By text and meaning, without what is listed above. The rows are our own, so nothing shows
         // here that this window does not have. Last, because they come late: no row above may move
         // under the selection. What only means something similar stands apart, it may not answer.
         let (asked, hits) = &self.found;
-        for (title, related) in [("Found in text", false), ("Related", true)] {
+        for (title, related) in [
+            (t!("state.found_in_text"), false),
+            (t!("state.related"), true),
+        ] {
             let hits = hits.iter().filter(|h| asked == raw && h.related == related);
             let rows = hits.filter_map(|h| {
                 let same = |r: &Option<Remote>| r.as_ref().is_some_and(|r| r.id == h.id);
@@ -4633,8 +5691,12 @@ impl State {
                         let i = self.db.issues.iter().find(|i| same(&i.remote))?;
                         (!listed.contains(&i.id)).then(|| row(i, Act::Open(i.lasting().into())))
                     }
-                    "page" => {
-                        let p = self.db.pages.iter().find(|p| same(&p.remote))?;
+                    "page" if wiki => {
+                        let p = self
+                            .db
+                            .pages
+                            .iter()
+                            .find(|p| same(&p.remote) && !p.house())?;
                         let icon = Glyph::Icon(&icons::PAGE);
                         (!hit(&p.name)).then(|| plain(icon, &p.name, Act::OpenPage(p.id.clone())))
                     }
@@ -4657,6 +5719,13 @@ impl State {
     }
 }
 
+/// The language this device was set to, from the file that [`State::with_prefs`] reads.
+pub(crate) fn language(prefs: &std::path::Path) -> zack_i18n::Choice {
+    let text = std::fs::read_to_string(prefs).unwrap_or_default();
+    let mut words = text.split_whitespace();
+    let own = words.find_map(|w| w.strip_prefix("language:"));
+    zack_i18n::Choice::parse(own.unwrap_or_default())
+}
 pub fn log(i: &mut Issue, who: &str, text: &str) {
     i.act.insert(
         0,
@@ -4683,11 +5752,16 @@ pub fn wiki_links(s: &str) -> Vec<String> {
 fn blocks(db: &Db, issue: &str) -> String {
     match db.called(issue) {
         name if name.is_empty() => name,
-        name => format!(" {name} is blocked."),
+        name => t!("state.is_blocked", name = name),
     }
 }
 /// Everything one answer changes, in one pass: issue, agents, leases, wiki facts, history.
 /// Returns the toast.
+/// Whether own words on this card say no to what it offers: work goes back, or no option was right.
+fn refuses(a: &Ask) -> bool {
+    let offered = matches!(a.kind, AskKind::Single | AskKind::Multi) && !a.opts.is_empty();
+    a.kind == AskKind::Review || offered
+}
 fn answer(
     db: &mut Db,
     a: &Ask,
@@ -4709,14 +5783,26 @@ fn answer(
     let from = db.name(&a.from).to_string();
     let issue = db.called(&a.issue);
     let label = |n: usize| a.opts.get(n).map(|o| o.label.clone()).unwrap_or_default();
+    let vault = db.vault.clone();
+    // Keys of two collections can have one name, so a card names both.
+    let place = |key: &str| {
+        let named = key.split_once('/').map(|k| k.0);
+        let holds = |c: &&Collection| match named {
+            Some(slug) => c.name.eq_ignore_ascii_case(slug),
+            None => c.keys.iter().any(|k| k.0 == key),
+        };
+        let found = vault.iter().find(holds);
+        found.map(|c| c.name.clone()).unwrap_or_default()
+    };
     let lease = |n: usize, key: &str, who: &str, machine: String| Lease {
         id: format!("{tag}-{n}"),
         key: key.into(),
         who: who.into(),
         machine,
         min: i64::from(min),
-        all: false,
-        remote: None,
+        from: place(key),
+        given: Some(i64::from(min)),
+        ..Lease::default()
     };
     let machine = |db: &Db, who: &str| db.agent(who).map(|x| x.machine.clone()).unwrap_or_default();
     let mut stored = Some(Stored::InProgress);
@@ -4726,21 +5812,33 @@ fn answer(
     let mut stand: Option<Change> = None;
     let mut grant = false;
     let (msg, result, note);
-    if let Some(t) = text {
-        msg = if a.from == me {
-            "Answered.".into()
+    if a.kind == AskKind::Review {
+        if let Some(t) = text {
+            stored = Some(Stored::Todo);
+            msg = t!("state.sent_back", issue = a.issue);
+            result = t!("state.you_sent_it_back", t = t);
+            note = t!("state.sent_it_back", t = t);
         } else {
-            format!("Answer sent. {from} continues on {issue}.")
+            stored = Some(Stored::Done);
+            msg = t!("state.accepted_is_done", issue = a.issue);
+            result = t!("state.you_accepted_it").into();
+            note = t!("state.accepted_the_work").into();
+        }
+    } else if let Some(t) = text {
+        msg = if a.from == me {
+            t!("state.answered_2").into()
+        } else {
+            t!("state.answer_sent_continues_on", from = from, issue = issue)
         };
-        result = format!("You answered: “{t}”");
-        note = format!("answered: “{t}”");
+        result = t!("state.you_answered", t = t);
+        note = t!("state.answered", t = t);
         agent(db, &a.from, AgentState::Working, None);
     } else {
         match (a.kind, choice) {
             (AskKind::Handoff, c) if c >= 2 || (c == 1 && a.key.is_empty()) => {
-                msg = format!("{from} keeps {issue}.");
-                result = format!("You kept it with {from}.");
-                note = format!("kept the work with {from}");
+                msg = t!("state.keeps", from = from, issue = issue);
+                result = t!("state.you_kept_it_with", from = from);
+                note = t!("state.kept_the_work_with", from = from);
                 who = Some(a.from.clone());
                 agent(db, &a.from, AgentState::Working, None);
                 agent(db, &a.to, AgentState::Idle, Some(""));
@@ -4754,22 +5852,27 @@ fn answer(
                     grant = true;
                     let l = lease(0, &a.key, &a.to, machine(db, &a.to));
                     db.leases.insert(0, l);
-                    msg = format!("{issue} · {} started · key for {hrs}", a.to);
-                    result = format!("You released it with {} for {hrs}.", a.key);
-                    note = format!("released the handoff to {} with {} for {hrs}", a.to, a.key);
+                    msg = t!("state.started_key_for", issue = issue, to = a.to, hrs = hrs);
+                    result = t!("state.you_released_it_with_for", key = a.key, hrs = hrs);
+                    note = t!(
+                        "state.released_the_handoff_to_with",
+                        to = a.to,
+                        key = a.key,
+                        hrs = hrs
+                    );
                 } else {
-                    msg = format!("{issue} · {} started · no key", a.to);
-                    result = "You released it without a key.".into();
-                    note = "released the handoff without a key".into();
+                    msg = t!("state.started_no_key", issue = issue, to = a.to);
+                    result = t!("state.you_released_it_without_a").into();
+                    note = t!("state.released_the_handoff_without_a").into();
                 }
                 let needs = if key { String::new() } else { a.key.clone() };
                 stand = Some(Box::new(move |s| s.needs = needs.clone()));
             }
             (AskKind::Single, c) => {
                 let o = label(c);
-                msg = format!("{o}. {from} continues.");
-                result = format!("You chose: {o}.");
-                note = format!("decided: {o}");
+                msg = t!("state.continues", o = o, from = from);
+                result = t!("state.you_chose_2", o = o);
+                note = t!("state.decided", o = o);
                 agent(db, &a.from, AgentState::Working, None);
                 if a.issue == "Z-38" && a.remote.is_none() {
                     let o2 = o.clone();
@@ -4777,8 +5880,8 @@ fn answer(
                         *s = Stand {
                             by: "codex-mini".into(),
                             at: "now".into(),
-                            done: format!("Rule decided: {o2}"),
-                            next: "Build it, then unblock Z-40".into(),
+                            done: t!("state.rule_decided", o2 = o2),
+                            next: t!("state.build_it_then_unblock_z").into(),
                             ..Stand::default()
                         }
                     }));
@@ -4786,7 +5889,7 @@ fn answer(
                         for f in p
                             .facts
                             .iter_mut()
-                            .filter(|f| f.text == "Skip rows that already exist")
+                            .filter(|f| f.text == t!("demo.skip_rows_that_already_exist"))
                         {
                             f.superseded = Some("Dec 27".into());
                         }
@@ -4795,7 +5898,7 @@ fn answer(
                             Fact {
                                 date: "Dec 27".into(),
                                 text: o,
-                                source: "Your decision, Z-38".into(),
+                                source: t!("state.your_decision_z_38").into(),
                                 ..Fact::default()
                             },
                         );
@@ -4810,9 +5913,9 @@ fn answer(
                     .map(|k| k.name.as_str())
                     .collect();
                 if c != 0 || on.is_empty() {
-                    msg = format!("Declined.{}", blocks(db, &a.issue));
-                    result = "You declined the keys.".into();
-                    note = "declined the deploy keys".into();
+                    msg = t!("state.declined", blocked = blocks(db, &a.issue));
+                    result = t!("state.you_declined_the_keys").into();
+                    note = t!("state.declined_the_deploy_keys").into();
                     stored = None;
                     unmet = true;
                     agent(db, &a.from, AgentState::Idle, None);
@@ -4822,39 +5925,53 @@ fn answer(
                     for (n, k) in on.iter().enumerate().rev() {
                         db.leases.insert(0, lease(n, k, &a.from, m.clone()));
                     }
-                    let n = format!("{} {}", on.len(), if on.len() > 1 { "keys" } else { "key" });
-                    msg = format!("{issue} · {from} started · {n} for {hrs}");
-                    result = format!("You approved {n} for {hrs}.");
-                    note = format!("approved {} for {hrs}", on.join(", "));
+                    let n = format!(
+                        "{} {}",
+                        on.len(),
+                        if on.len() > 1 {
+                            t!("state.keys")
+                        } else {
+                            t!("state.key")
+                        }
+                    );
+                    msg = t!(
+                        "state.started_for",
+                        issue = issue,
+                        from = from,
+                        n = n,
+                        hrs = hrs
+                    );
+                    result = t!("state.you_approved_for", n = n, hrs = hrs);
+                    note = t!("state.approved_for", join = on.join(", "), hrs = hrs);
                     agent(db, &a.from, AgentState::Working, None);
                     stand = Some(Box::new(|s| s.needs.clear()));
                 }
             }
             // Answered in `State::resolve`, or not at all.
-            (AskKind::Proposal | AskKind::Notice | AskKind::Backlog, _) => {
+            (AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog, _) => {
                 return String::new();
             }
-            (AskKind::Multi, _) => {
+            (AskKind::Multi | AskKind::Review, _) => {
                 let on: Vec<&str> = a
                     .opts
                     .iter()
                     .filter(|o| o.on)
                     .map(|o| o.label.as_str())
                     .collect();
-                msg = format!("{} confirmed.", on.join(" and "));
-                result = format!("You chose {}.", on.join(", "));
-                note = format!("confirmed {}", on.join(", "));
+                msg = t!("state.confirmed_2", join = on.join(" and "));
+                result = t!("state.you_chose", join = on.join(", "));
+                note = t!("state.confirmed", join = on.join(", "));
                 if a.issue == "Z-61"
                     && a.remote.is_none()
                     && let Some(p) = db.page_mut("regions")
                 {
-                    let text = format!("Launch in {}", on.join(" and "));
+                    let text = t!("state.launch_in", join = on.join(" and "));
                     p.facts.insert(
                         0,
                         Fact {
                             date: "Dec 27".into(),
                             text,
-                            source: "Your decision, Z-61".into(),
+                            source: t!("state.your_decision_z_61").into(),
                             ..Fact::default()
                         },
                     );
@@ -4909,11 +6026,49 @@ fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
         let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
         let back = new.inbox.iter().chain(&new.snoozed).any(open);
         if !back && !new.quiet.iter().any(|q| q.id == card.id) {
+            // The clock of this window is all that is known about it until the replica has it.
+            let since = card.made.map(|at| at.elapsed()).unwrap_or_default();
+            let at = chrono::Utc::now() - since;
             new.quiet.push(Quiet {
-                at: String::new(),
+                at: sync::ago(&at.to_rfc3339()),
                 ..card.clone()
             });
         }
     }
     new.quiet.retain(|q| !dismissed.contains(&q.id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Try again" signs in while the workspace is open. If that one closes meanwhile, the page in the
+    /// browser still has a window to come back to.
+    #[test]
+    fn a_workspace_that_closes_ends_no_sign_in() {
+        for running in [true, false] {
+            let options = signin::Options {
+                file_store: true,
+                origin: "http://127.0.0.1:9".into(),
+                root: std::env::temp_dir().join("zack-no-such-folder"),
+                cli: None,
+                browser: false,
+                second: std::time::Duration::from_secs(1),
+            };
+            let mut s = State::new(Db::empty(), Theme::Dark, Accent::Steel);
+            s.welcome = Some(Welcome {
+                step: Step::Asking,
+                problem: None,
+                returning: true,
+                origin: None,
+                ask: false,
+                linked: None,
+                lost: false,
+                running: running.then(|| signin::start(options, || {}).unwrap()),
+            });
+            s.lock("Workspace closed".into());
+            assert_eq!(s.welcome.is_some(), running);
+            assert!(s.locked.is_some());
+        }
+    }
 }

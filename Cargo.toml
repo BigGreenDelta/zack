@@ -2,42 +2,53 @@
 resolver = "2"
 members = [
   "crates/zack-proto", "crates/zack-memory", "crates/zack-vault",
-  "crates/zack-embed", "crates/zack-core", "crates/zack-server", "crates/zack-cli", "crates/zack-app", "crates/zack-credentials"
+  "crates/zack-embed", "crates/zack-hands", "crates/zack-core", "crates/zack-i18n", "crates/zack-server", "crates/zack-cli", "crates/zack-app",
+  "crates/zack-speech", "crates/zack-credentials"
 ]
 
 [workspace.package]
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 publish = false
 
 [workspace.dependencies]
-zack-proto = { path = "crates/zack-proto" }
 zack-credentials = { path = "crates/zack-credentials" }
+zack-i18n = { path = "crates/zack-i18n" }
+zack-proto = { path = "crates/zack-proto" }
 zack-core = { path = "crates/zack-core" }
 zack-memory = { path = "crates/zack-memory" }
 zack-embed = { path = "crates/zack-embed" }
 zack-vault = { path = "crates/zack-vault" }
+zack-speech = { path = "crates/zack-speech" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = { version = "1", features = ["chrono04", "uuid1"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
-chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+iana-time-zone = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["std", "serde", "now"] }
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "migrate", "tls-rustls-ring"] }
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
 tower = { version = "0.5", features = ["util"] }
 ring = "0.17"
 sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
-zeroize = { version = "1", features = ["derive"] }
+zeroize = { version = "1", features = ["derive", "serde"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+# TLS comes from `zack_proto::http`.
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "stream", "query", "form"] }
+# Zack as a client of other MCP servers.
+rmcp = { version = "3.17.1", default-features = false, features = ["client", "auth", "transport-streamable-http-client-reqwest"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rand = "0.8"
+# The way between two computers, see docs/ROAD.md. Never below 1.6: three advisories were fixed there.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+iroh-base = { version = "1.7", default-features = false }
+iroh-relay = { version = "1.7", default-features = false, features = ["tls-ring"] }
 hex = "0.4"
 toml = "1"
 yaml-rust2 = { version = "0.13", default-features = false }
@@ -48,6 +59,10 @@ tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
 # same tag with CARGO_PROFILE_RELEASE_STRIP=none.
 [profile.release]
 strip = true
+
+# A backtrace still names file and line. All else makes a build folder of 70 GB.
+[profile.dev]
+debug = "line-tables-only"
 
 # The search model runs in the tests too, where unoptimized arithmetic takes minutes.
 [profile.dev.package.rten]

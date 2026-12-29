@@ -149,10 +149,16 @@ impl ProfileLock {
         load(self.dir(), &self.id, zack_credentials::open_for_setup)
     }
     pub fn save(&self, profile: &Profile) -> Result<()> {
+        self.write(profile, true)
+    }
+    pub(crate) fn save_existing(&self, profile: &Profile) -> Result<()> {
+        self.write(profile, false)
+    }
+    fn write(&self, profile: &Profile, new: bool) -> Result<()> {
         if profile.profile_id != self.id {
             return Err(Error::invalid("This lock belongs to another profile."));
         }
-        save(self.dir(), profile, self.file_store)
+        save(self.dir(), profile, self.file_store, new)
     }
 }
 
@@ -175,7 +181,7 @@ pub(crate) fn is_profile(bytes: &[u8]) -> bool {
 fn load(
     dir: &Dir,
     id: &str,
-    open: fn(&mut serde_json::Value) -> Result<(), &'static str>,
+    open: fn(&mut serde_json::Value) -> Result<(), zack_credentials::Error>,
 ) -> Result<Profile> {
     let bytes = match dir.read_private(PROFILE) {
         Err(e) if e.is_not_found() => return Err(unknown(id)),
@@ -193,10 +199,37 @@ fn load(
     open(&mut value).map_err(Error::invalid)?;
     serde_json::from_value(value).map_err(|_| invalid())
 }
-fn save(dir: &Dir, profile: &Profile, file: bool) -> Result<()> {
+fn lingering_listener(dir: &Dir, lingers: impl FnOnce() -> bool) -> bool {
+    let own = crate::road::trust::Own::load(dir).ok().flatten();
+    own.is_some_and(|o| o.lingers || lingers())
+}
+
+#[test]
+fn a_computer_that_already_lingered_keeps_its_file() {
+    use crate::road::trust::{Own, new_secret};
+    let own = Own::new(&new_secret(), Id::new_v4(), "https://example.org".into());
+    let root = std::env::temp_dir().join(format!("zack-linger-{}", Id::new_v4()));
+    let store = Store::open(&root).unwrap();
+    let dir = store.home();
+    assert!(!lingering_listener(dir, || true));
+    assert!(!own.lingers);
+    own.save(dir).unwrap();
+    assert!(!lingering_listener(dir, || false));
+    assert!(lingering_listener(dir, || true));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn save(dir: &Dir, profile: &Profile, file: bool, new: bool) -> Result<()> {
     let replacing = profile.credential_store.is_none();
-    let profile =
-        zack_credentials::seal(serde_json::json!(profile), file).map_err(Error::invalid)?;
+    let value = serde_json::json!(profile);
+    let profile = if new || !replacing {
+        zack_credentials::seal(value, file)
+    } else {
+        // A lingering listener must still start before anyone unlocks the keyring.
+        let lingers = lingering_listener(dir, os::service::lingers);
+        zack_credentials::seal_existing(&value, file || lingers)
+    }
+    .map_err(Error::invalid)?;
     // Sized up front, so growth leaves no stray copy of a token behind.
     let mut bytes = Zeroizing::new(Vec::with_capacity(16 * 1024));
     serde_json::to_writer(&mut *bytes, &profile).map_err(|_| Error::invalid("profile encoding"))?;
@@ -347,6 +380,7 @@ impl Store {
             &self.make_profile_dir(&profile.profile_id)?,
             profile,
             self.file_store,
+            true,
         )
     }
     pub async fn lock(&self, id: &str) -> Result<ProfileLock> {
@@ -367,6 +401,18 @@ impl Store {
     pub async fn lock_clients(&self) -> Result<Lock> {
         wait_lock(&self.root, "clients.lock", LOCK_WAIT).await
     }
+    /// One computer works on one issue, whichever profile it came from. Git can take its time.
+    pub async fn lock_runner(&self) -> Result<Lock> {
+        let place = self.root.private_child("runner")?;
+        wait_lock(&place, "runner.lock", 2 * LOCK_WAIT).await
+    }
+    /// One agent at a time has the screen of this computer, whichever profile let it in. `None`: another one has it.
+    pub fn try_lock_screen(&self) -> Result<Option<Lock>> {
+        let place = self.root.private_child("screen")?;
+        let name = "desktop.lock";
+        let lock = try_lock(&place, place.private_file(name, Access::Lock)?)?.ok();
+        Ok(lock.filter(|lock| place.holds(name, &lock.file)))
+    }
     /// `None` when another process holds the listener role.
     pub fn try_lock_daemon(&self, id: &str) -> Result<Option<Lock>> {
         let dir = self.make_profile_dir(id)?;
@@ -379,7 +425,7 @@ impl Store {
         let lock = self.lock(id).await?;
         let mut profile = lock.load()?;
         change(&mut profile);
-        lock.save(&profile)?;
+        lock.save_existing(&profile)?;
         Ok(profile)
     }
     pub fn set_default(&self, id: &str) -> Result<()> {
@@ -419,7 +465,8 @@ fn try_lock(dir: &Dir, file: File) -> Result<Result<Lock, File>> {
         Err(TryLockError::Error(e)) => Err(e).at("profile lock"),
     }
 }
-pub(crate) async fn wait_lock(dir: &Dir, name: &str, wait: Duration) -> Result<Lock> {
+/// The lock of a file in a folder of Zack, once whoever has it lets go.
+pub async fn wait_lock(dir: &Dir, name: &str, wait: Duration) -> Result<Lock> {
     let mut file = dir.private_file(name, Access::Lock)?;
     let deadline = Instant::now() + wait;
     loop {

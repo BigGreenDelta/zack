@@ -1,4 +1,4 @@
-//! Run the v1 rules on whole fields, before shortening titles or splitting uploads.
+//! Filter credentials on whole fields, before shortening titles or splitting uploads.
 //! ECMAScript regexes keep the original lookarounds, backreferences and word boundaries.
 use regress::{Match, Regex};
 use std::{collections::HashMap, sync::LazyLock};
@@ -72,7 +72,7 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
             ),
             insensitive(r"(\b(?:bearer|basic)\s+)(?=[a-z._~+/=-]*\d)[a-z0-9._~+/=-]{12,}"),
             insensitive(r#"(\bcookie["'`*_\\]*\s*:[ \t]*)[^\s=;]+=[^\n"'`]{6,}"#),
-            re(r#"(://[^\s/:@"'`]{0,200}:)[^\s/@"'`[]{1,200}(?=@)"#),
+            re(r#"(://[^\s/:@"'`]{0,200}:)[^\s/"'`[]+(?=@)"#),
             insensitive(
                 r#"([?&#](?:x-(?:amz|goog)-(?:signature|credential|security-token)|signature|sig|hmac|token|[a-z]{1,12}_token|auth|authkey|key|api_?key|secret|client_secret|password|pwd|pass|code|ticket|session|sid|jwt|st|resourcekey|policy)=)[^&\s"'`<>)[\]]{6,}"#,
             ),
@@ -98,6 +98,7 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
         short: insensitive(&format!(r"^{short}{quotes}[^\S\n]*{sign}")),
         placeholder: re(r"^(?:\$(?:[A-Z_][A-Z_0-9]*|\{\w+\})|<[\w-]+>|op://\S+)$"),
         labelled: vec![
+            insensitive(r"(\bsecret key\s+)[a-f0-9]{64}\b"),
             insensitive(&format!(
                 r#"((?:{password}|{short}|{key})[\w-]{{0,40}}["'*`]*\s*[:=]\s*(["'`])){value}[^\s"'`][^\n"'`]{{3,200}}(?=\2)"#
             )),
@@ -257,13 +258,15 @@ impl Scrub {
                 random_looking(&String::from_utf16_lossy(&t[m.range.clone()])).then_some(at)
             }
         });
-        String::from_utf16_lossy(&text)
+        let (clean, more) = crate::talk::censor(&String::from_utf16_lossy(&text));
+        self.removed += more as usize;
+        clean
     }
 }
 
 #[test]
-fn matches_v1_and_is_stable_on_a_second_pass() {
-    // Synthetic inputs, exact v1 output and number of replacements, including all printable symbols.
+fn matches_examples_and_is_stable_on_a_second_pass() {
+    // Synthetic inputs, expected output and number of replacements, including all printable symbols.
     let cases: Vec<(String, String, String, usize)> =
         serde_json::from_str(include_str!("scrub-cases.json")).unwrap();
     for (category, input, expected, count) in cases {

@@ -21,17 +21,20 @@ mod registry;
 pub(crate) mod security;
 pub mod service;
 mod terminal;
+mod visit;
 pub use channel::{
-    Line, Listener, accept, answers, bind, connect, finish, listener_at, same_user, unbind,
+    Line, Listener, accept, answers, bind, bind_in, caller, connect, finish, line_in, listener_at,
+    same_user, unbind, unbind_in,
 };
 pub use click::double_click;
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
-pub use files::{canonicalize, identity, patiently};
+pub use files::{canonicalize, identity, patiently, stamp};
 pub use process::{
-    GATE, Paused, Tied, born, end, group, is_bound, own_group, parent, parent_id, process, started,
-    tie,
+    GATE, Paused, Tied, born, end, end_all, group, hold, is_bound, is_left, own_group, parent,
+    parent_id, process, started, tie,
 };
-pub use terminal::Terminal;
+pub use terminal::{Terminal, has_terminal, person};
+pub use visit::{Held, end_one, end_session, hold_pid, own_session, session_of, shell, shell_line};
 
 use super::Stop;
 
@@ -124,6 +127,14 @@ pub fn mode(_: &Metadata) -> u32 {
 pub fn is_mine(_: &Metadata) -> bool {
     true
 }
+/// Whoever works here does it as the administrator.
+pub fn is_root() -> bool {
+    security::is_elevated()
+}
+/// A folder in the home of the user has its access list already.
+pub fn only_mine(_: &Path) -> Result<()> {
+    Ok(())
+}
 pub fn runnable(file: &Path) -> bool {
     let ends = |end: &str| {
         file.extension()
@@ -181,6 +192,12 @@ impl Stops {
 /// Every program in a console hears the same as this one, so there is nothing to pass on.
 pub async fn pass_on(_: Stop, _child: u32) {}
 /// The status of a child in the 8 bits that this process has for it. A failure stays one.
+/// Whether the key is down now, whichever program has the keyboard.
+pub fn escape_is_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+    // SAFETY: a number in, a number out.
+    unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) < 0 }
+}
 pub fn exit_code(status: ExitStatus) -> u8 {
     /// `STATUS_CONTROL_C_EXIT`
     const CTRL_C: i32 = 0xC000_013A_u32 as i32;
@@ -189,6 +206,11 @@ pub fn exit_code(status: ExitStatus) -> u8 {
         Some(code) => u8::try_from(code).unwrap_or(1),
         None => 1,
     }
+}
+/// What unpacks an archive. A `tar` of Git may come first in the PATH, and that one reads no zip.
+pub fn unpacker() -> PathBuf {
+    let root = var("SYSTEMROOT").unwrap_or_else(|| r"C:\Windows".into());
+    Path::new(&root).join(r"System32\tar.exe")
 }
 /// The program that a person or a file calls by this name. The system itself finds only an `.exe`,
 /// and many a tool is a `.cmd`.

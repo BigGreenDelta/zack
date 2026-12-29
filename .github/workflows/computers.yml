@@ -1,0 +1,57 @@
+name: Computers
+# A person's computers reach each other: the real server, two listeners and the `ssh` of the system,
+# on a Mac and on Windows. Linux has the same tests in CI.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/computers.yml
+      - crates/zack-cli/src/road/**
+      - crates/zack-cli/src/road.rs
+      - crates/zack-cli/src/os/**
+      - crates/zack-server/src/road/**
+      - crates/zack-server/src/road.rs
+      - crates/zack-server/tests/flows/computers.rs
+permissions:
+  contents: read
+concurrency:
+  group: computers-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  DATABASE_URL: postgres://zack:zack@127.0.0.1:5432/zack_v2
+jobs:
+  reach:
+    name: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(github.event_name == 'pull_request' && github.event.repository.fork && '["windows"]' || '["macos", "windows"]') }}
+    runs-on: ${{ matrix.system == 'macos' && 'macos-latest' || 'windows-2025' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Postgres on a Mac
+        if: runner.os == 'macOS'
+        run: |
+          brew install --quiet postgresql@17
+          bin=$(brew --prefix postgresql@17)/bin
+          "$bin/initdb" -D "$RUNNER_TEMP/db" -U zack --auth=trust >/dev/null
+          "$bin/pg_ctl" -D "$RUNNER_TEMP/db" -w -l "$RUNNER_TEMP/db.log" start
+          "$bin/createdb" -h 127.0.0.1 -U zack zack_v2
+      - name: Postgres on Windows
+        if: runner.os == 'Windows'
+        run: |
+          $data = "$env:RUNNER_TEMP\db"
+          & "$env:PGBIN\initdb.exe" -D $data -U zack --auth=trust --encoding=UTF8 --locale=C | Out-Null
+          & "$env:PGBIN\pg_ctl.exe" -D $data -w -l "$env:RUNNER_TEMP\db.log" start
+          & "$env:PGBIN\createdb.exe" -h 127.0.0.1 -U zack zack_v2
+      - run: rustup toolchain install "${{ env.RUSTUP_TOOLCHAIN }}" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: "cargo test --locked -p zack-server --test full_stack_e2e -- --nocapture --test-threads 2 computers::"

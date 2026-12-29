@@ -1,5 +1,5 @@
 //! No fallback store. In particular, never accept a library's in-memory mock on an unsupported OS.
-use super::UNAVAILABLE;
+use super::{Error, Unavailable};
 use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(2);
@@ -41,7 +41,13 @@ async fn request(
         Action::Check => {}
         Action::Write(bytes) => {
             collection
-                .create_item("Zack sign-in", attrs, bytes, true, "application/json")
+                .create_item(
+                    zack_i18n::t!("credentials.label"),
+                    attrs,
+                    bytes,
+                    true,
+                    "application/json",
+                )
                 .await?;
         }
         Action::Read | Action::Delete => {
@@ -131,23 +137,23 @@ fn apply(_: &str, _: Action) -> Result<Option<Vec<u8>>, ()> {
     Err(())
 }
 
-pub fn check() -> Result<(), &'static str> {
+pub fn check() -> Result<(), Error> {
     apply("availability", Action::Check)
         .map(|_| ())
-        .map_err(|_| super::SETUP)
+        .map_err(|_| super::Setup)
 }
-pub fn get(account: &str) -> Result<Vec<u8>, &'static str> {
+pub fn get(account: &str) -> Result<Vec<u8>, Error> {
     apply(account, Action::Read)
-        .map_err(|_| UNAVAILABLE)?
-        .ok_or(super::MISSING)
+        .map_err(|_| Unavailable)?
+        .ok_or(super::Missing)
 }
-pub fn put(account: &str, bytes: &[u8]) -> Result<(), &'static str> {
+pub fn put(account: &str, bytes: &[u8]) -> Result<(), Error> {
     apply(account, Action::Write(bytes))
         .map(|_| ())
-        .map_err(|_| UNAVAILABLE)
+        .map_err(|_| Unavailable)
 }
-pub fn delete(account: &str) -> Result<(), &'static str> {
+pub fn delete(account: &str) -> Result<(), Error> {
     apply(account, Action::Delete)
         .map(|_| ())
-        .map_err(|_| UNAVAILABLE)
+        .map_err(|_| Unavailable)
 }

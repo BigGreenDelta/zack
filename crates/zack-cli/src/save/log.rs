@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::LazyLock,
 };
+use zack_i18n::t;
 
 macro_rules! rx {
     ($pat:expr) => {
@@ -30,11 +31,11 @@ pub(super) struct Log {
 fn files(root: &Path, depth: usize, visit: &mut impl FnMut(PathBuf) -> Result<()>) -> Result<()> {
     let entries = match fs::read_dir(root) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        other => other.at("Cannot list chat logs")?,
+        other => other.at(t!("saved.list_error"))?,
     };
     for entry in entries {
-        let entry = entry.at("Cannot list chat logs")?;
-        let kind = entry.file_type().at("Cannot inspect chat log")?;
+        let entry = entry.at(t!("saved.list_error"))?;
+        let kind = entry.file_type().at(t!("saved.inspect_error"))?;
         if depth > 0 && (kind.is_dir() || (kind.is_symlink() && entry.path().is_dir())) {
             files(&entry.path(), depth - 1, visit)?;
         } else if depth == 0 && kind.is_file() {
@@ -50,16 +51,14 @@ pub(super) fn find(explicit: Option<&str>) -> Result<Log> {
     let codex = env("CODEX_THREAD_ID");
     let claude = env("CLAUDE_CODE_SESSION_ID");
     if explicit.is_none() && codex.is_some() && claude.is_some() {
-        return Err(Error::invalid(
-            "Both session IDs are set. For --session <id>, use CODEX_THREAD_ID in Codex or CLAUDE_CODE_SESSION_ID in Claude Code.",
-        ));
+        return Err(Error::invalid(t!("saved.both")));
     }
     let id = explicit
         .or(codex.as_deref())
         .or(claude.as_deref())
-        .ok_or_else(|| Error::invalid("No chat session here. Use --session <id>."))?;
+        .ok_or_else(|| Error::invalid(t!("saved.no_session")))?;
     if rx!(r"^[\w-]{1,180}$").find(id).is_none() {
-        return Err(Error::invalid("Invalid session id."));
+        return Err(Error::invalid(t!("saved.invalid")));
     }
     let mut found: Option<Log> = None;
     for (app, root, depth) in [
@@ -87,14 +86,12 @@ pub(super) fn find(explicit: Option<&str>) -> Result<Log> {
                     return Ok(());
                 };
             if let Some(previous) = &found {
-                if previous.path.canonicalize().at("Cannot resolve chat log")?
-                    == path.canonicalize().at("Cannot resolve chat log")?
+                if previous.path.canonicalize().at(t!("saved.resolve_error"))?
+                    == path.canonicalize().at(t!("saved.resolve_error"))?
                 {
                     return Ok(());
                 }
-                return Err(Error::invalid(
-                    "Multiple matching chat logs. Use a unique --session <id>.",
-                ));
+                return Err(Error::invalid(t!("saved.multiple")));
             }
             found = Some(Log {
                 session: session.to_owned(),
@@ -104,7 +101,7 @@ pub(super) fn find(explicit: Option<&str>) -> Result<Log> {
             Ok(())
         })?;
     }
-    found.ok_or_else(|| Error::invalid("No readable log for this chat session."))
+    found.ok_or_else(|| Error::invalid(t!("saved.no_log")))
 }
 
 pub(super) struct Speech {
@@ -121,7 +118,6 @@ pub(super) struct Chat {
     pub messages: Vec<Speech>,
     pub title: String,
     pub folder: String,
-    pub mail: usize,
     printed: Option<Vec<String>>,
 }
 
@@ -140,46 +136,10 @@ fn words(content: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn context(mut text: &str) -> &str {
-    let header = rx!(
-        r"^\[(?:Orca\b|Your SOUL\.md|Your MEMORY\.md|Your memory/|The skills from your linked|Agent mail\.|Payload\b|To give this worker|This worker was started|Its follow-up|This answers your request|Reply:)",
-        "m"
-    );
-    while header.find(text).is_some_and(|m| m.start() == 0) {
-        let mut depth = 0;
-        let end = text.match_indices(['[', ']']).find_map(|(i, c)| {
-            depth += if c == "[" { 1 } else { -1 };
-            (depth <= 0 && (i + 1 == text.len() || text.as_bytes()[i + 1] == b'\n'))
-                .then_some(i + 1)
-        });
-        let Some(end) = end else { break };
-        let mut rest = &text[end..];
-        if rx!(r"^\[(?:Orca rules update|Your SOUL\.md|The skills from)")
-            .find(text)
-            .is_some()
-        {
-            let Some(next) = header.find(rest) else { break };
-            rest = &rest[next.start()..];
-        } else {
-            if let Some(change) = rx!(r"^\s*Changed: memory/[^\n]*").find(rest) {
-                rest = &rest[change.end()..];
-            }
-            while let Some(data) =
-                rx!(r"^\s*(?:(?:Added|Removed|Changed):[^\n]*\n)*<<<\n[\s\S]*?\n>>>[ \t]*(?=\n|$)")
-                    .find(rest)
-            {
-                rest = &rest[data.end()..];
-            }
-        }
-        text = rest.trim();
-    }
-    text
-}
-
 fn confirmation(text: &str) -> &str {
     static CONFIRM: LazyLock<Regex> = LazyLock::new(|| {
         let page = r"https?://[^\s<>()\[\]]+/[0-9a-f-]{36}(?![\w/?#-])";
-        let label = r"Saved(?:, urgent)?(?: already(?:, nothing new since)?)?";
+        let label = r"(?:Saved(?:, urgent)?(?: already(?:, nothing new since)?)?|Gespeichert(?:, dringend)?|Schon gespeichert, seither nichts Neues)";
         let pattern = format!(
             r"^[*_`]*(?:{label}[*_`]*:[*_`]*\s+[*_`]*(?:\[[^\]\n]*\]\(<?{page}>?\)|<?{page}>?)|\[[*_`]*{label}[*_`]*(?::\s+{page})?[*_`]*\]\(<?{page}>?\)|{label}\.?[*_`]*\s+Source:?\s+[*_`]*[0-9a-f-]{{36}}[*_`]*(?: \(\d[^()\n]* s\))?|(?:Not )?saved(?=[.*_`\s]*$))[*_`]*\.?\s*"
         );
@@ -225,7 +185,7 @@ impl Chat {
     fn tool(&mut self, call: String) {
         if !call.contains("--dry-run")
             && rx!(
-                r"(?:fast_save\.py|\bzack(?:\.exe)?(?:\s+--profile(?:=|\s+)\S+)?\s+save\b)",
+                r"(?:\bzack(?:\.exe)?(?:\s+--profile(?:=|\s+)\S+)?\s+save\b)",
                 "i"
             )
             .find(&call)
@@ -244,9 +204,10 @@ impl Chat {
                     .lines()
                     .filter(|s| {
                         s.starts_with("NOT SAVED: ")
+                            || s.starts_with("NICHT GESPEICHERT: ")
+                            || *s == t!("saved.read_only")
                             || s.starts_with("Not remembered: ")
                             || *s == "The interrupted save changed. Some messages may appear twice."
-                            || *s == super::legacy::NOTICE
                     })
                     .map(str::to_owned),
             );
@@ -268,7 +229,7 @@ impl Chat {
     }
 
     fn user(&mut self, content: &Value, time: &str, id: &str) {
-        let mut role = "User";
+        let role = "User";
         let mut parts = Vec::new();
         for raw in words(content) {
             let clean = rx!(r"<system-reminder>[\s\S]*?</system-reminder>\s*").replace_all(raw, "");
@@ -296,26 +257,6 @@ impl Chat {
                 );
                 continue;
             }
-            let body;
-            if text.starts_with("You are working inside Orca, a multi-agent IDE.") {
-                role = "Another agent";
-                if let Some((_, task)) = text.split_once("=== TASK ===")
-                    && !task.trim().is_empty()
-                {
-                    text = task.trim();
-                }
-            } else {
-                if text.starts_with("[Orca sent this automation") {
-                    role = "Another agent";
-                }
-                let mail = rx!(
-                    r"^─{4} From: [\s\S]*?(?:^─{20,}[ \t]*$|(?=^\[Agent mail\.))",
-                    "m"
-                );
-                self.mail += mail.find_iter(text).count();
-                body = mail.replace_all(text, "");
-                text = context(body.trim());
-            }
             let injected = rx!(
                 r"^(?:<local-command-|<bash-std(?:out|err)>|<task-notification>|<environment_context>|<user_instructions>|<turn_aborted>|<skill>|# AGENTS\.md instructions|Base directory for this skill:|\[Request interrupted by user|Caveat: The messages below were generated)"
             );
@@ -329,7 +270,7 @@ impl Chat {
         self.printed = None;
         let text = parts.join("\n\n");
         let command = rx!(
-            r"^\[?[/$](?:[\w-]+:)*(?:mcp__[\w.-]+__)?(?:save-asap|fast-save|save)(?![\w-])(?:\]\([^)\n]*\))?"
+            r"^\[?[/$](?:[\w-]+:)*(?:mcp__[\w.-]+__)?(?:save-asap|save)(?![\w-])(?:\]\([^)\n]*\))?"
         );
         let note = command
             .find(&text)
@@ -362,10 +303,12 @@ impl Log {
         let mut chat = Chat::default();
         let mut seen = HashSet::new();
         let codex = self.app == "Codex";
-        let file = fs::File::open(&self.path).at("Cannot open the chat log")?;
+        let file = fs::File::open(&self.path).at(t!("saved.open_error"))?;
         let reader = BufReader::new(file.take(bytes));
+        // Keep only the parent links to find the active Claude branch, never the tool output.
+        let mut links = vec![];
         for (n, line) in reader.split(b'\n').enumerate() {
-            let line = line.at("Cannot read the chat log")?;
+            let line = line.at(t!("saved.read_error"))?;
             let Some(row) = row(&String::from_utf8_lossy(&line)) else {
                 continue;
             };
@@ -373,6 +316,10 @@ impl Log {
                 continue;
             }
             let kind = string(&row["type"]);
+            if !codex && (row["uuid"].is_string() || kind == "last-prompt") {
+                links.push(serde_json::json!({"type":kind,"uuid":row["uuid"],"parentUuid":row["parentUuid"],
+                "logicalParentUuid":row["logicalParentUuid"],"timestamp":row["timestamp"],"leafUuid":row["leafUuid"]}));
+            }
             let item = if codex { &row["payload"] } else { &row };
             let time = string(&row["timestamp"]);
             if chat.folder.is_empty()
@@ -396,6 +343,14 @@ impl Log {
                 continue;
             }
             if codex {
+                if kind == "event_msg" && item["type"] == "thread_rolled_back" {
+                    for _ in 0..item["num_turns"].as_u64().unwrap_or(0) {
+                        let Some(i) = chat.messages.iter().rposition(|m| m.role == "User") else {
+                            break;
+                        };
+                        chat.messages.truncate(i);
+                    }
+                }
                 if kind != "response_item" {
                     continue;
                 }
@@ -426,7 +381,15 @@ impl Log {
                 continue;
             }
             let (role, content) = if codex {
-                (string(&item["role"]), &item["content"])
+                let Some((speaker, content)) = crate::talk::codex_message(item) else {
+                    continue;
+                };
+                let role = if speaker == zack_proto::StepKind::Person {
+                    "user"
+                } else {
+                    "assistant"
+                };
+                (role, content)
             } else {
                 (kind, &row["message"]["content"])
             };
@@ -450,39 +413,37 @@ impl Log {
                         }
                     }
                 }
-                "user" => {
-                    if let Some(answers) = row["toolUseResult"]["answers"].as_object() {
-                        let text = answers
-                            .iter()
-                            .map(|(q, a)| {
-                                format!(
-                                    "{q}\nAnswer: {}",
-                                    a.as_str()
-                                        .map(str::to_owned)
-                                        .unwrap_or_else(|| a.to_string())
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n\n");
-                        chat.push("User", &key, time, text, None);
-                    } else if row["isMeta"] != true
+                "user"
+                    if row["isMeta"] != true
                         && row["isCompactSummary"] != true
                         && row["isVisibleInTranscriptOnly"] != true
-                        && human(&row)
+                        && human(&row) =>
+                {
+                    for b in content
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|b| b["type"] == "tool_result")
                     {
-                        for b in content
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|b| b["type"] == "tool_result")
-                        {
-                            chat.result(&b["content"]);
-                        }
+                        chat.result(&b["content"]);
+                    }
+                    if row["toolUseResult"].is_null() {
                         chat.user(content, time, &key);
                     }
                 }
                 _ => (),
             }
+        }
+        if links
+            .iter()
+            .any(|v| v["parentUuid"].is_string() || v["logicalParentUuid"].is_string())
+        {
+            let active: HashSet<_> = crate::talk::active(&links)
+                .into_iter()
+                .filter_map(|v| v["uuid"].as_str())
+                .collect();
+            chat.messages
+                .retain(|m| active.contains(m.id.as_str()) || m.id.starts_with("line-"));
         }
         chat.announcement();
         if chat.title.is_empty()

@@ -5,26 +5,41 @@
 //! stays unread and the card asks a person to open the session: a wake-up that is missing is an
 //! annoyance, a second start is damage.
 use crate::{
-    asks::{self, Answered, Ask, Asks, Left, Read, Receipt, Role, What},
+    asks::{self, Answered, Ask, Asks, Leaves, Left, Read, Receipt, Role, What},
     bridge::{Open, Posted, Prompt},
     client::{Client, backoff},
+    course::{Seen, Watch},
     dir::Dir,
     door::own,
+    ending::{self, Ending, Why},
     error::{Error, Result},
     os,
+    profile::Store,
+    runner,
     seat::{self, Host, Look, Mark, Proof, Seat},
-    terms::{self, Allowed},
+    t3::{self, Stand, Thread},
+    terms::{self, Allowed, Terms},
+    window,
 };
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     process::Stdio,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
-use tokio::sync::{Notify, mpsc, watch};
-use zack_proto::{Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, Time, WaitPage};
+use tokio::sync::{Notify, Semaphore, mpsc, watch};
+use zack_proto::{
+    Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, T3, Time, WaitPage,
+    now::{Did, Doing, Heard, SESSIONS, Told},
+    nudge::Taken,
+    runner::{Account, Halted},
+};
 
 /// Answers that arrive this close together are one wake-up. It also leaves an agent that waits
 /// for the answer itself the time to take it.
@@ -32,6 +47,13 @@ const TOGETHER: Duration = Duration::from_millis(1200);
 /// How often a wake-up under way is looked at.
 const CHECK: Duration = Duration::from_secs(1);
 const BEAT: Duration = Duration::from_secs(30);
+/// How often the records of open sessions are looked at, together with `CHECK`.
+const GLANCE: Duration = Duration::from_secs(4);
+/// While nothing changes, a session is told anew after this long, with its age.
+const STEP: Duration = Duration::from_secs(15);
+/// A server without a place for what sessions do is asked again after this long. It can be updated.
+const DEAF: Duration = Duration::from_secs(600);
+const NOW: &str = "/api/v1/now";
 /// After a start the open sessions need a moment to find this listener.
 const GATHER: Duration = Duration::from_secs(20);
 /// A request that the server does not know after this long never got there.
@@ -39,6 +61,8 @@ const LOST: i64 = 10;
 /// A client that did not take the text gets it this many times.
 const TRIES: u32 = 2;
 const COMMAND: Duration = Duration::from_secs(60);
+/// A message that T3 Code took is in its thread within this time.
+const SHOWN: Duration = Duration::from_secs(15);
 /// Without a proof the card says so after this long.
 const LIMIT: Duration = Duration::from_secs(100);
 /// When a text that did not arrive in an open window is sent again, counted from the first time.
@@ -47,6 +71,8 @@ const POSTS: [Duration; 3] = [
     Duration::from_secs(5),
     Duration::from_secs(20),
 ];
+/// A session gets the same news again this often, if a limit or the service kept it from reading.
+const RESTS: u32 = 2;
 /// Wake-ups without a person: at most this many in ten minutes, and in a row.
 const BURST: usize = 5;
 const ROW: usize = 20;
@@ -69,6 +95,8 @@ enum Route {
     Queue,
     /// The client's own server, which refuses an id that it knows.
     Server,
+    /// T3 Code, which gives it to the thread as the next message.
+    Thread,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Wake {
@@ -103,6 +131,14 @@ impl Wake {
             from,
         }
     }
+    /// For a thread. T3 Code gives its messages no id that this side knows, so the text has one.
+    /// Two deliveries can have the same words otherwise.
+    fn for_thread(requests: Vec<Id>) -> Self {
+        let mut wake = Self::new(text(&requests), requests, Route::Thread, None);
+        let id = wake.id.simple().to_string();
+        wake.text += &format!(" (Delivery {})", &id[..12]);
+        wake
+    }
 }
 /// Everything about one session, in one private file.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -136,6 +172,9 @@ struct Desk {
     /// notes about them may not say it yet, see `leave`.
     #[serde(default)]
     shut: Vec<Id>,
+    /// Those of them that a thread may have got already.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsure: Vec<Id>,
     /// It was asked for a Stand after it ended. Once is enough.
     #[serde(default)]
     stood: bool,
@@ -143,6 +182,9 @@ struct Desk {
     /// anything, so without it nothing was started.
     #[serde(default)]
     runner: Option<String>,
+    /// Each one that was started for the runner. What an earlier one left is still in its group.
+    #[serde(default)]
+    groups: Vec<String>,
 }
 impl Desk {
     fn new(seat: Seat) -> Self {
@@ -158,8 +200,10 @@ impl Desk {
             started: vec![],
             told: vec![],
             shut: vec![],
+            unsure: vec![],
             stood: false,
             runner: None,
+            groups: vec![],
         }
     }
     fn tired(&self, now: Time) -> bool {
@@ -191,6 +235,14 @@ pub fn text(requests: &[Id]) -> String {
     )
 }
 
+/// OpenCode's record does not say whether it changed. It is asked again after this long, so often.
+const AGAIN: (Duration, u8) = (Duration::from_secs(300), 12);
+/// What `Waker::limits` knows of a session.
+enum Looked {
+    Working,
+    /// The record was read this far, and how often so far.
+    Read(Option<Mark>, Instant, u8),
+}
 /// A client that keeps a line open, and what it said last.
 struct Peer {
     to: mpsc::UnboundedSender<Value>,
@@ -207,8 +259,12 @@ enum Place {
 
 pub struct Waker {
     client: Arc<Client>,
-    asks: Asks,
+    pub(crate) asks: Asks,
     desks: Dir,
+    /// This computer may start work, so it is there also without a session.
+    pub(crate) on: AtomicBool,
+    /// It has started an issue, and takes no other one before that is over.
+    pub(crate) busy: AtomicBool,
     peers: Mutex<HashMap<u64, Peer>>,
     replies: Mutex<HashMap<Id, tokio::sync::oneshot::Sender<Posted>>>,
     started: Instant,
@@ -224,10 +280,99 @@ pub struct Waker {
     fading: Mutex<HashMap<Id, Instant>>,
     /// Cards that this process has already sent without a note on the disk.
     warned: Mutex<HashSet<Id>>,
+    /// When T3 Code is asked again about a session that it could not take a message for.
+    later: Mutex<HashMap<Id, Instant>>,
+    /// What T3 Code said about a thread, and when.
+    places: Mutex<HashMap<Thread, (Instant, Option<T3>)>>,
+    /// What T3 Code is asked or told right now.
+    errands: Errands,
+    /// This server is from before threads.
+    no_threads: AtomicBool,
+    /// An account here may be known as one that cannot work. The first turn that ends well says more.
+    halted: AtomicBool,
     /// There may be something to deliver.
     nudge: Arc<Notify>,
     /// Who is open changed.
-    moved: Notify,
+    pub(crate) moved: Notify,
+}
+/// Everything that needs the command of T3 Code, which can take its whole time to answer. So no round
+/// waits for it. One at a time for each thread, which keeps its messages in order, and a few beside
+/// each other.
+struct Errands {
+    all: Arc<Mutex<HashMap<Thread, Errand>>>,
+    free: Arc<Semaphore>,
+}
+impl Default for Errands {
+    fn default() -> Self {
+        Self {
+            all: Arc::default(),
+            free: Arc::new(Semaphore::new(8)),
+        }
+    }
+}
+struct Errand {
+    /// For which session or wake-up.
+    id: Id,
+    what: Job,
+    came: Option<(Instant, Came)>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Stand,
+    Find,
+    Send,
+}
+enum Came {
+    Stand(Option<Stand>),
+    /// Whether the text is in the thread.
+    Found(Option<bool>),
+    /// See `Thread::send`.
+    Sent(std::io::Result<bool>),
+}
+/// What everybody may see of a session.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Here {
+    state: Presence,
+    listener: bool,
+    on: Option<Id>,
+}
+impl Here {
+    const GONE: Self = Self {
+        state: Presence::Idle,
+        listener: false,
+        on: None,
+    };
+}
+/// What the server was told about the sessions here, and what their records said last.
+#[derive(Default)]
+struct Course {
+    watches: HashMap<Id, Watch>,
+    seen: HashMap<Id, (Seat, Seen)>,
+    told: BTreeMap<Id, (Here, Instant)>,
+    did: HashMap<Id, (Option<Doing>, Instant)>,
+    deaf: Option<Instant>,
+}
+impl Course {
+    fn deaf(&self) -> bool {
+        self.deaf.is_some_and(|at| at.elapsed() < DEAF)
+    }
+    /// Reads what is new in the records of these sessions.
+    async fn look(&mut self, open: HashMap<Id, (Seat, Option<Seen>)>) {
+        let mut watches = std::mem::take(&mut self.watches);
+        (self.watches, self.seen) = blocking(move || {
+            watches.retain(|id, _| open.contains_key(id));
+            let look = |(id, (seat, said)): (Id, (Seat, Option<Seen>))| {
+                let watch = watches.entry(id);
+                let watch = watch.or_insert_with(|| Watch::new(seat.clone()));
+                // Its own client said it already.
+                let seen = said.unwrap_or_else(|| watch.look());
+                (id, (seat, seen))
+            };
+            let seen = open.into_iter().map(look).collect();
+            (watches, seen)
+        })
+        .await;
+    }
 }
 struct Watched {
     /// Since when this process knows it, and how old it was then.
@@ -246,6 +391,8 @@ impl Waker {
             asks: Asks::open(store, id)?,
             desks: store.profile_dir(id)?.private_child("wakes")?,
             client,
+            on: Default::default(),
+            busy: Default::default(),
             peers: Default::default(),
             replies: Default::default(),
             started: Instant::now(),
@@ -255,6 +402,11 @@ impl Waker {
             gone: Default::default(),
             fading: Default::default(),
             warned: Default::default(),
+            later: Default::default(),
+            places: Default::default(),
+            errands: Errands::default(),
+            no_threads: Default::default(),
+            halted: AtomicBool::new(true),
             nudge: Default::default(),
             moved: Default::default(),
         }))
@@ -299,9 +451,24 @@ impl Waker {
         }
     }
 
+    /// This session was started for this issue. What it takes on itself comes first.
+    pub(crate) fn starts_on(&self, issue: Id, seat: &Seat) {
+        if self.asks.on(seat.id()).is_none() {
+            self.asks.is_on(issue, Some(seat.id()));
+            self.moved.notify_one();
+        }
+    }
+
     // ---- Who is open ----
 
-    pub fn attach(&self, peer: u64, to: &mpsc::UnboundedSender<Value>, open: Vec<Open>) {
+    pub fn attach(&self, peer: u64, to: &mpsc::UnboundedSender<Value>, mut open: Vec<Open>) {
+        // All of them are in one client, and the first one says how that was started.
+        if let Some((first, more)) = open.split_first_mut() {
+            for open in more.iter_mut().filter(|o| o.seat.terms.is_none()) {
+                open.seat.path.clone_from(&first.seat.path);
+                open.seat.terms.clone_from(&first.seat.terms);
+            }
+        }
         let mut noted = held(&self.noted);
         // A window can show another session and then this one again.
         noted.retain(|(line, id)| *line != peer || open.iter().any(|o| o.seat.id() == *id));
@@ -334,19 +501,25 @@ impl Waker {
             let Place::Here(to) = self.place(&seat) else {
                 continue;
             };
+            // T3 Code opens it for our own message too, and keeps that until the session takes it.
+            let theirs = seat.t3.is_some();
+            let mut told = vec![];
             for ask in self.asks.list()? {
                 let waits = ask.role.waits() && ask.answered.is_some() && ask.seat.same(&seat);
-                if waits && (ask.woken.is_some() || ask.left == Left::Closed) {
+                let again = ask.left == Left::Closed || ask.woken.is_some() && !theirs;
+                if waits && again {
                     self.asks.change(ask.request, |ask| {
                         ask.left = Left::Open;
                         ask.woken = None;
                     })?;
+                } else if desk.told.contains(&ask.request) {
+                    told.push(ask.request);
                 }
             }
-            if desk.stopped || !desk.started.is_empty() || !desk.told.is_empty() {
+            if desk.stopped || !desk.started.is_empty() || desk.told != told {
                 desk.stopped = false;
                 desk.started.clear();
-                desk.told.clear();
+                desk.told = told;
                 self.save(&desk)?;
             }
             held(&self.noted).insert(key);
@@ -376,6 +549,13 @@ impl Waker {
             (None, Some(false)) => Place::Closed,
             (None, _) => Place::Elsewhere,
         }
+    }
+
+    /// The thread of T3 Code that an open session works in.
+    fn thread(&self, seat: &Seat) -> Option<Thread> {
+        let peers = held(&self.peers);
+        let mut open = peers.values().flat_map(|peer| &peer.open);
+        open.find(|o| o.seat.same(seat))?.seat.t3.clone()
     }
 
     // ---- What was answered ----
@@ -488,11 +668,23 @@ impl Waker {
                 self.asks.done(*id);
                 continue;
             }
+            // A card about a limit. Every other answer leaves the session as it is.
+            let now = crate::now();
+            let at = match &ask.go {
+                // Its own words are not here yet, see `limited`.
+                Some((go, _)) if go.is_empty() => continue,
+                Some((go, _)) if found["outcome"]["text"] != **go => {
+                    self.asks.done(*id);
+                    continue;
+                }
+                Some((_, at)) => now.max(*at),
+                None => now,
+            };
             // What it means for the session is decided in `round`.
             let go_on = ask.role == Role::Guard && found["outcome"]["text"] == GO_ON;
             self.asks.change(*id, |ask| {
                 ask.answered = Some(Answered {
-                    at: crate::now(),
+                    at,
                     person: ask.person && state != "fallback",
                     go_on,
                 });
@@ -525,7 +717,7 @@ impl Waker {
             }
             let input = json!({"session_id":known,"state":Presence::Idle,
                 "listener":false,"receipts":[receipt]});
-            let reply = self.client.call_op("session.beat", &input, None).await?;
+            let reply = asks::beat(&self.client, input, self.asks.on(known)).await?;
             // Not decided for the server yet. Its next signal about it brings us back here.
             let owed = reply.data()["undecided"].as_array();
             if !owed.is_some_and(|ids| ids.contains(&json!(id))) {
@@ -541,7 +733,10 @@ impl Waker {
         let mut news: Vec<Receipt> = ids.iter().map(new).collect();
         let open = matches!(self.place(seat), Place::Here(_));
         let state = if open { "working" } else { "idle" };
-        asks::report(&self.client, seat.id(), state, open, &mut news).await?;
+        {
+            let (id, news) = (seat.id(), &mut news);
+            asks::report(&self.client, id, self.asks.on(id), state, open, news).await?;
+        }
         let owed = |id: &Id| news.iter().any(|r| r.request == *id);
         held(&self.warned).extend(ids.into_iter().filter(|id| !owed(id)));
         Ok(())
@@ -580,6 +775,7 @@ impl Waker {
                 sessions.insert(desk.seat.id(), (desk.seat, vec![]));
             }
         }
+        let mut later = 20 * BEAT;
         for ask in self.asks.list()? {
             if ask.role == Role::Guard && ask.answered.is_some() {
                 self.decided(&ask)?;
@@ -589,9 +785,13 @@ impl Waker {
                     .entry(ask.seat.id())
                     .or_insert_with(|| (ask.seat.clone(), vec![]));
                 entry.1.push(ask);
+            } else if let Some(answered) = ask.answered
+                && let Ok(wait) = (answered.at - crate::now()).to_std()
+            {
+                later = later.min(wait + CHECK);
             }
         }
-        let mut next = self.stands().await?;
+        let mut next = self.stands().await?.min(later);
         if young || torn {
             next = next.min(5 * CHECK);
         }
@@ -674,6 +874,9 @@ impl Waker {
         let same = |wake: &mut Wake| asks.iter().any(|a| wake.requests.contains(&a.request));
         if let Some(wake) = desk.wake.take_if(same) {
             held(&self.watched).remove(&wake.id);
+            if wake.route == Route::Thread {
+                desk.unsure.extend(&wake.requests);
+            }
             for id in wake.requests {
                 if asks.iter().all(|ask| ask.request != id) {
                     asks.extend(self.asks.get(id)?);
@@ -693,13 +896,26 @@ impl Waker {
             if ask.role != Role::Stand {
                 continue;
             }
+            if let Some(leaves) = &ask.leaves {
+                if !leaves.told && !self.part(&ask, leaves).await? {
+                    next = next.min(CHECK);
+                }
+                continue;
+            }
+            if crate::now() - ask.at > chrono::Duration::days(4 * RECENT_DAYS) {
+                self.asks.forget(ask.request);
+                continue;
+            }
+            if ask.known {
+                continue;
+            }
             if !matches!(self.place(&ask.seat), Place::Closed) {
                 self.asks.change(ask.request, |ask| ask.answered = None)?;
                 continue;
             }
             let desk = self.desk(&ask.seat)?;
             let Some(mut desk) = desk.filter(|d| !d.stood && !d.stopped && !ask.seat.hosted) else {
-                self.asks.forget(ask.request);
+                self.asks.change(ask.request, |ask| ask.known = true)?;
                 continue;
             };
             // It may write it now that it was started for something else, or come back at once.
@@ -724,7 +940,7 @@ impl Waker {
             desk.seat = ask.seat.clone();
             if let Some(why) = Allowed::of(&desk.seat).await.err() {
                 eprintln!("Nobody writes the Stand of {}: {why}", ask.request);
-                self.asks.forget(ask.request);
+                self.asks.change(ask.request, |ask| ask.known = true)?;
                 continue;
             }
             desk.stood = true;
@@ -741,6 +957,91 @@ impl Waker {
         }
         Ok(next)
     }
+    /// Tells a session once that its issue went to somebody else. Returns whether that is over.
+    async fn part(&self, ask: &Ask, leaves: &Leaves) -> Result<bool> {
+        let (seat, issue) = (&ask.seat, ask.request);
+        let place = self.place(seat);
+        if let Some(mut desk) = self.desk(seat)? {
+            if desk.wake.is_some() || !self.free(&desk) {
+                return Ok(false);
+            }
+            let starts = !leaves.gone && !desk.stopped && !seat.hosted;
+            let route = match (seat.host, place) {
+                (Host::Codex, _) if seat.open() == Some(true) => Some(Route::Queue),
+                (_, Place::Here(_)) if self.fades(seat) => return Ok(false),
+                (Host::Claude | Host::Opencode, Place::Here(_)) => Some(Route::Inbox),
+                // It may be switched off since the last look.
+                (_, Place::Closed) if starts && runner::gives(&self.client, issue).await? => {
+                    Some(Route::Resume)
+                }
+                _ => None,
+            };
+            if let Some(route) = route {
+                let say = match leaves.gone {
+                    true => "Another agent is at it already. Stop working on it.",
+                    false => {
+                        "Save your files, write its Stand with issue.update (what is done, what is next, what to watch out for), and stop. Do not commit or push. Zack takes the files along."
+                    }
+                };
+                let text = format!("Zack: a person gave issue {issue} to somebody else. {say}");
+                desk.seat = seat.clone();
+                let wake = Wake {
+                    stand: true,
+                    ..Wake::new(text, vec![issue], route, seat.mark())
+                };
+                self.send(&mut desk, wake).await?;
+            }
+        }
+        self.asks.change(issue, |ask| {
+            ask.leaves.iter_mut().for_each(|leaves| leaves.told = true);
+        })?;
+        Ok(true)
+    }
+    /// The issues that sessions here took on.
+    pub(crate) fn held(&self) -> Result<Vec<Id>> {
+        let mut asks = self.asks.list()?;
+        asks.retain(|ask| ask.role == Role::Stand);
+        Ok(asks.iter().map(|ask| ask.request).collect())
+    }
+    /// A person gave this issue to somebody else, and that one may be at it already. Returns whether
+    /// nothing is left to wait for from the session that had it, so its folder does not change now.
+    pub(crate) fn leaves(&self, issue: Id, gone: bool) -> Result<bool> {
+        let Some(ask) = self.asks.get(issue)? else {
+            return Ok(true);
+        };
+        let place = self.place(&ask.seat);
+        let closed = matches!(place, Place::Closed) && ask.seat.open() != Some(true);
+        let same = |o: &Open| o.seat.same(&ask.seat) && o.state == Presence::Working;
+        let busy = self.state(&ask.seat)? == Presence::Working
+            || held(&self.peers).values().any(|p| p.open.iter().any(same));
+        if let Some(leaves) = ask.leaves.filter(|l| l.gone == gone) {
+            if leaves.out.is_some() {
+                return Ok(true);
+            }
+            // Three minutes are for the words. Nobody takes files from under a session at work, and
+            // of one inside another program only its end says that it is not.
+            let late = crate::now() - leaves.since > chrono::Duration::minutes(3);
+            let quiet = matches!(place, Place::Here(_)) && !ask.seat.hosted;
+            let silent = closed && self.desk(&ask.seat)?.is_none_or(|d| d.wake.is_none());
+            let words = gone || ask.stand || silent || late && quiet;
+            return Ok(leaves.told && !busy && words);
+        }
+        let over = closed && !busy && (gone || ask.stand);
+        // An account at its limit has no last words. What it wrote before goes along.
+        let mute = closed && !busy && runner::full(self.client.store(), &ask.seat)?;
+        self.asks.change(issue, |ask| {
+            ask.stand &= over;
+            ask.leaves = Some(Leaves {
+                since: crate::now(),
+                gone,
+                told: over || mute,
+                out: None,
+            });
+        })?;
+        self.nudge.notify_one();
+        self.moved.notify_one();
+        Ok(over)
+    }
     async fn session(&self, seat: Seat, ready: Vec<Ask>) -> Result<Duration> {
         let Some(mut desk) = self.desk(&seat)? else {
             // It says what was started last, and nobody here can read it.
@@ -751,12 +1052,16 @@ impl Waker {
         };
         // Where it lives can have changed since an earlier wake-up.
         desk.seat = ready.last().map_or(desk.seat, |ask| ask.seat.clone());
+        if desk.seat.t3.is_none() {
+            // A shell does not know the thread it runs in. The client itself does.
+            desk.seat.t3 = self.thread(&desk.seat);
+        }
         if let Some(wake) = desk.wake.clone()
             && let Some(wait) = self.follow(&mut desk, wake).await?
         {
             return Ok(wait);
         }
-        self.ended(&mut desk)?;
+        self.ended(&mut desk).await?;
         let unread = !desk.started.is_empty() || !desk.told.is_empty();
         let owed = self.report(&mut desk).await? || unread;
         let idle = if owed { BEAT } else { 20 * BEAT };
@@ -811,6 +1116,9 @@ impl Waker {
     }
     /// How a wake-up under way stands. `None` when it is over.
     async fn follow(&self, desk: &mut Desk, wake: Wake) -> Result<Option<Duration>> {
+        if wake.route == Route::Thread {
+            return self.follow_thread(desk, wake).await;
+        }
         let age = self.age(&wake);
         // Long tool calls delay the moment in which the session takes the text.
         let again = if age < 15 * CHECK { CHECK } else { 5 * CHECK };
@@ -828,7 +1136,7 @@ impl Waker {
             (Route::Resume, _) if desk.runner.is_none() => true,
             (Route::Resume, _) => (settled || opened) && self.free(desk),
             // Codex keeps its queue to itself, and the service refuses an id that it knows.
-            (Route::Queue | Route::Server, _) => false,
+            (Route::Queue | Route::Server | Route::Thread, _) => false,
         };
         let mut proof = self.proof(&desk.seat, &wake).await?;
         if wake.route == Route::Resume && desk.runner.is_none() && proof == Proof::Unknown {
@@ -880,6 +1188,160 @@ impl Waker {
             self.leave(desk, &unread, None)?;
         }
         Ok(None)
+    }
+    /// T3 Code has the message, or nobody knows because its command ended in the middle. It is only
+    /// said again when it surely did not go out: a thread that does not show it may show it later.
+    async fn follow_thread(&self, desk: &mut Desk, wake: Wake) -> Result<Option<Duration>> {
+        let mut unread = vec![];
+        let read = self.asks.have_read()?;
+        for id in wake.requests.iter().filter(|id| !read.contains(id)) {
+            unread.extend(self.asks.get(*id)?);
+        }
+        if unread.is_empty() {
+            self.finish(desk, &wake)?;
+            return Ok(None);
+        }
+        let Some(thread) = desk.seat.t3.clone() else {
+            return self.unproven(desk, &wake, &unread).map(|()| None);
+        };
+        if self.sends(&thread, wake.id) {
+            match self.errand(&desk.seat, &thread, wake.id, Job::Send, &wake.text) {
+                Some(Came::Sent(Ok(true))) => {
+                    self.finish(desk, &wake)?;
+                    return Ok(None);
+                }
+                Some(Came::Sent(Err(e))) => {
+                    eprintln!("{} was not reached: {e}", t3::NAME);
+                    desk.wake = None;
+                    desk.failed += 1;
+                    held(&self.watched).remove(&wake.id);
+                    self.save(desk)?;
+                    return Ok(None);
+                }
+                // The time to look for it begins now.
+                Some(_) => {
+                    let since = Instant::now();
+                    if let Some(watched) = held(&self.watched).get_mut(&wake.id) {
+                        (watched.since, watched.before) = (since, Duration::ZERO);
+                    }
+                }
+                None => return Ok(Some(BEAT)),
+            }
+        }
+        if let Some(wait) = self.not_yet(&desk.seat) {
+            return Ok(Some(wait));
+        }
+        let found = self.errand(&desk.seat, &thread, wake.id, Job::Find, &wake.text);
+        let Some(Came::Found(found)) = found else {
+            return Ok(Some(BEAT));
+        };
+        let wait = match found {
+            Some(true) => {
+                self.finish(desk, &wake)?;
+                return Ok(None);
+            }
+            Some(false) => (self.age(&wake) < SHOWN).then_some(5 * CHECK),
+            None => t3::again(wake.at),
+        };
+        if let Some(wait) = wait {
+            return Ok(Some(self.put_off(&desk.seat, wait)));
+        }
+        self.unproven(desk, &wake, &unread).map(|()| None)
+    }
+    /// Nobody can say whether it arrived, so a person looks.
+    fn unproven(&self, desk: &mut Desk, wake: &Wake, unread: &[Ask]) -> Result<()> {
+        desk.wake = None;
+        desk.unsure.extend(unread.iter().map(|ask| ask.request));
+        held(&self.watched).remove(&wake.id);
+        self.leave(desk, unread, Some(NotStarted::Unclear))
+            .map(drop)
+    }
+    /// Runs an errand to T3 Code, and returns what came of it once it is over. Until then `None`, and
+    /// another round follows as soon as it is.
+    fn errand(&self, seat: &Seat, thread: &Thread, id: Id, what: Job, text: &str) -> Option<Came> {
+        let mut all = held(&self.errands.all);
+        if let Some(errand) = all.get(thread) {
+            let (at, _) = errand.came.as_ref()?;
+            // A stand from a while ago says nothing about now. What nobody fetches any more goes.
+            let fresh = what == Job::Send || at.elapsed() < 5 * CHECK;
+            if (errand.id, errand.what) == (id, what) && fresh {
+                // Another session can wait for its turn in this thread.
+                self.nudge.notify_one();
+                return all.remove(thread)?.came.map(|(_, came)| came);
+            }
+            if (errand.id, errand.what) != (id, what) && at.elapsed() < 5 * CHECK {
+                return None;
+            }
+        }
+        let came = None;
+        all.insert(thread.clone(), Errand { id, what, came });
+        let (seat, thread, text) = (seat.clone(), thread.clone(), text.to_owned());
+        let (all, free) = (self.errands.all.clone(), self.errands.free.clone());
+        let nudge = self.nudge.clone();
+        tokio::spawn(async move {
+            let _turn = free.acquire_owned().await;
+            let came = match what {
+                Job::Stand => Came::Stand(thread.stand(&seat).await),
+                Job::Find => Came::Found(thread.has(&seat, &text).await),
+                Job::Send => Came::Sent(thread.send(&seat, &text).await),
+            };
+            if let Some(errand) = held(&all).get_mut(&thread) {
+                errand.came = Some((Instant::now(), came));
+            }
+            nudge.notify_one();
+        });
+        None
+    }
+    /// Whether this process is still at it, or knows how it ended.
+    fn sends(&self, thread: &Thread, wake: Id) -> bool {
+        let all = held(&self.errands.all);
+        let mine = |errand: &Errand| (errand.id, errand.what) == (wake, Job::Send);
+        all.get(thread).is_some_and(mine)
+    }
+    /// How long T3 Code is left alone for this session. A round can come at any moment, and each
+    /// question is a process.
+    fn not_yet(&self, seat: &Seat) -> Option<Duration> {
+        let at = held(&self.later).get(&seat.id()).copied()?;
+        let left = at.saturating_duration_since(Instant::now());
+        (!left.is_zero()).then_some(left)
+    }
+    fn put_off(&self, seat: &Seat, wait: Duration) -> Duration {
+        held(&self.later).insert(seat.id(), Instant::now() + wait);
+        wait
+    }
+    /// The next message of a thread. `Err` says why there is none now, and what becomes of it.
+    async fn takes(
+        &self,
+        desk: &mut Desk,
+        asks: &[Ask],
+        thread: &Thread,
+    ) -> Result<std::result::Result<(), Duration>> {
+        if let Some(wait) = self.not_yet(&desk.seat) {
+            return Ok(Err(wait));
+        }
+        if !thread.reachable(&desk.seat) {
+            return self.leave(desk, asks, Some(NotStarted::Hosted)).map(Err);
+        }
+        let id = desk.seat.id();
+        let Some(Came::Stand(stand)) = self.errand(&desk.seat, thread, id, Job::Stand, "") else {
+            return Ok(Err(BEAT));
+        };
+        match stand {
+            Some(Stand::Takes) => {
+                held(&self.later).remove(&desk.seat.id());
+                Ok(Ok(()))
+            }
+            // The person put it away, and only the person takes it out again.
+            Some(Stand::Archived) => self.leave(desk, asks, None).map(Err),
+            // A message would be the answer to what a person is asked there. Or nobody answers.
+            Some(Stand::Asks) | None => {
+                let since = asks.iter().filter_map(|a| a.answered.map(|x| x.at)).max();
+                match since.and_then(t3::again) {
+                    Some(wait) => Ok(Err(self.put_off(&desk.seat, wait))),
+                    None => self.leave(desk, asks, None).map(Err),
+                }
+            }
+        }
     }
     /// The text is in the session's own record, or the agent has read every answer.
     async fn proof(&self, seat: &Seat, wake: &Wake) -> Result<Proof> {
@@ -938,7 +1400,7 @@ impl Waker {
     }
     /// A session that got the news and stopped without reading the answer needs a person, for
     /// example because its client may not call Zack without asking.
-    fn ended(&self, desk: &mut Desk) -> Result<()> {
+    async fn ended(&self, desk: &mut Desk) -> Result<()> {
         let mut over = vec![];
         let free = self.free(desk);
         let mut told = vec![];
@@ -967,13 +1429,70 @@ impl Waker {
         for id in over {
             unread.extend(self.asks.get(id)?);
         }
+        if self.rests(&desk.seat, &unread).await? {
+            return self.save(desk);
+        }
         self.leave(desk, &unread, Some(NotStarted::Unread))?;
         Ok(())
+    }
+    /// Whether a limit or its service kept the session from reading these, so it gets them once more
+    /// when that is over.
+    async fn rests(&self, seat: &Seat, unread: &[Ask]) -> Result<bool> {
+        let since = unread.iter().filter_map(|ask| ask.answered).map(|a| a.at);
+        let since = since.min();
+        let tired = unread.iter().any(|ask| ask.rested >= RESTS);
+        if unread.is_empty() || tired || seat.hosted {
+            return Ok(false);
+        }
+        let ending = ending::of(seat).await.flatten();
+        let new = |e: &Ending| since.is_some_and(|since| e.at >= since);
+        let Some(ending) = ending.filter(new) else {
+            return Ok(false);
+        };
+        let until = match ending.why {
+            Why::Limit => ending.free(),
+            Why::Service => crate::now() + chrono::Duration::minutes(2),
+            Why::SignedOut | Why::Refused => return Ok(false),
+        };
+        if ending.why == Why::Limit {
+            self.full(seat, until).await;
+        }
+        for ask in unread {
+            // Its person gets a new card for the new limit. The window can be closed.
+            if ask.go.is_some() && ending.why == Why::Limit {
+                let asks = self.asks.list()?;
+                let card = card_of(seat, &ending);
+                self.limited(card, seat.clone(), &ending, &asks).await?;
+                self.asks.done(ask.request);
+                continue;
+            }
+            self.asks.change(ask.request, |ask| {
+                ask.woken = None;
+                ask.rested += 1;
+                ask.answered.iter_mut().for_each(|a| a.at = until);
+            })?;
+        }
+        Ok(true)
+    }
+    /// Notes that this account is at its limit, here and for everybody who sees the agent.
+    async fn full(&self, seat: &Seat, until: Time) {
+        let account = Account {
+            halted: Some(Halted::LimitedUntil(until)),
+            ..Account::default()
+        };
+        let here = runner::remember(self.client.store(), seat, until);
+        let there = runner::account_is(&self.client, seat, account).await;
+        self.halted.store(true, Relaxed);
+        if let Err(e) = here.and(there.map(drop)) {
+            eprintln!("Account: {e}");
+        }
     }
     /// Whether the window of this session is gone, and not only for a moment.
     fn closed(&self, seat: &Seat) -> bool {
         let after = match (self.place(seat), seat.open()) {
             (Place::Here(_), _) | (_, Some(true)) => None,
+            // T3 Code starts the client of a thread when it is the thread's turn.
+            (_, Some(false)) if seat.t3.is_some() => Some(LIMIT),
             (_, Some(false)) => Some(5 * CHECK),
             // Nobody can say.
             (_, None) => Some(LIMIT),
@@ -1006,9 +1525,14 @@ impl Waker {
             return Ok(());
         }
         for id in &desk.shut {
-            self.asks.change(*id, |ask| ask.left = Left::Closed)?;
+            let left = match desk.unsure.contains(id) {
+                true => Left::Unsure,
+                false => Left::Closed,
+            };
+            self.asks.change(*id, |ask| ask.left = left)?;
         }
         desk.shut.clear();
+        desk.unsure.clear();
         self.save(desk)
     }
     /// Whether the client behind this line has ended, and only its Zack process still runs. That one
@@ -1026,6 +1550,12 @@ impl Waker {
     async fn start(&self, desk: &mut Desk, asks: &[Ask]) -> Result<Duration> {
         if desk.failed >= TRIES {
             return self.leave(desk, asks, None);
+        }
+        if let Some(thread) = desk.seat.t3.clone() {
+            if let Err(wait) = self.takes(desk, asks, &thread).await? {
+                return Ok(wait);
+            }
+            return self.go(desk, asks, Route::Thread, None).await;
         }
         // The program that runs it would not know about the new turn.
         if desk.seat.hosted {
@@ -1092,9 +1622,22 @@ impl Waker {
             eprintln!("{} is not started: {why}", desk.seat.host.name());
             return self.leave(desk, asks, Some(NotStarted::Settings));
         }
+        self.go(desk, asks, route, mark).await
+    }
+    /// Sends what is still to be sent, on the way that `start` found.
+    async fn go(
+        &self,
+        desk: &mut Desk,
+        asks: &[Ask],
+        route: Route,
+        mark: Option<Mark>,
+    ) -> Result<Duration> {
         // A person was asked to open the session for these, so they start nothing any more.
-        let window =
-            route == Route::Inbox || route == Route::Queue && desk.seat.open() == Some(true);
+        let window = match route {
+            Route::Inbox | Route::Thread => true,
+            Route::Queue => desk.seat.open() == Some(true),
+            Route::Resume | Route::Server => false,
+        };
         let (now, shut): (Vec<Ask>, Vec<Ask>) = asks
             .iter()
             .cloned()
@@ -1117,7 +1660,13 @@ impl Waker {
         if requests.is_empty() {
             return Ok(5 * CHECK);
         }
-        let wake = Wake::new(text(&requests), requests, route, mark);
+        if route == Route::Resume && !runner::wakes(&self.client, &desk.seat).await? {
+            return Ok(5 * CHECK);
+        }
+        let wake = match route {
+            Route::Thread => Wake::for_thread(requests),
+            _ => Wake::new(text(&requests), requests, route, mark),
+        };
         desk.log.push(wake.at);
         let excess = desk.log.len().saturating_sub(ROW);
         desk.log.drain(..excess);
@@ -1134,6 +1683,17 @@ impl Waker {
         self.age(&wake);
         let sent = match wake.route {
             Route::Inbox => self.post(&desk.seat, &wake).await,
+            // `follow_thread` hears how it ended.
+            Route::Thread => match &desk.seat.t3 {
+                Some(thread) => {
+                    self.errand(&desk.seat, thread, wake.id, Job::Send, &wake.text);
+                    Ok(match self.sends(thread, wake.id) {
+                        true => Posted::Failed,
+                        false => Posted::Gone,
+                    })
+                }
+                None => Ok(Posted::Gone),
+            },
             _ => match Allowed::of(&desk.seat).await.map_err(Error::invalid) {
                 Err(e) => Err(e),
                 Ok(allowed) if wake.route == Route::Resume => {
@@ -1191,53 +1751,47 @@ impl Waker {
         if opened() {
             return Ok(Posted::Gone);
         }
-        let mut args: Vec<&str> = match seat.host {
-            Host::Claude => vec!["-p", "--resume", &seat.session],
-            // With a server that ends together with the turn.
-            Host::Opencode => vec!["--standalone", "run", "--session", &seat.session],
-            Host::Codex => vec!["exec", "resume", "--skip-git-repo-check", &seat.session],
-        };
-        args.extend(allowed.args().iter().map(String::as_str));
-        if seat.host == Host::Claude {
-            // Some of its options take everything that follows.
-            args.push("--");
-        }
-        args.push(text);
-        let mut command = allowed.command(os::GATE)?;
-        command
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        use crate::error::Context;
-        // Waits until its number is on the disk. If this listener dies before that, it ends. From
-        // then on it outlives this listener.
-        let (mut child, mut gate) = os::Paused::start(&mut command).at(seat.host.command())?;
-        let runner = child.id().and_then(seat::born);
+        let args = again(&seat, &allowed, text);
         let nudge = self.nudge.clone();
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-            nudge.notify_one();
-        });
-        let Some(runner) = runner else {
-            return Err(Error::invalid("it ended at once"));
+        let ended = move || nudge.notify_one();
+        let ours = runner::started(&self.client, &seat)?;
+        let mark = ours.as_ref().map(|run| run.mark());
+        if mark.is_some() {
+            self.sign().await?;
+        }
+        desk.groups
+            .retain(|c| os::is_left(c, mark.unwrap_or_default()));
+        let guard = match mark {
+            Some(mark) => Some((mark, runner::Lease::of(&self.client)?)),
+            None => None,
         };
-        desk.runner = Some(runner);
-        if let Err(e) = self.save(desk) {
+        let ended = move |_| ended();
+        let posted = launch(guard, &allowed, &args, Stdio::null(), ended, |runner| {
+            // Only the runner ends what an earlier turn left.
+            desk.groups.extend(mark.map(|_| runner.clone()));
+            desk.runner = Some(runner);
+            self.save(desk)?;
+            let mut asked = desk.wake.iter().flat_map(|wake| &wake.requests);
+            Ok(!opened() && asked.any(|id| matches!(self.asks.get(*id), Ok(Some(_)))))
+        });
+        let posted = posted.await;
+        if !matches!(posted, Ok(Posted::Done | Posted::Unknown)) {
             desk.runner = None;
-            return Err(e);
         }
-        if opened() {
-            desk.runner = None;
-            return Ok(Posted::Gone);
+        posted
+    }
+    /// Whether a session goes on with an answer right now, still waits for one, or neither.
+    pub fn state(&self, seat: &Seat) -> Result<Presence> {
+        let desk = self.desks()?.into_iter().find(|d| d.seat.same(seat));
+        if desk.is_some_and(|d| !self.free(&d)) {
+            return Ok(Presence::Working);
         }
-        let go = gate.go().await;
-        // Whatever became of it, `follow` finds out.
-        Ok(match go {
-            Ok(()) => Posted::Done,
-            Err(_) => Posted::Unknown,
+        let waits = |a: &Ask| a.role.waits() && a.seat.same(seat);
+        Ok(match self.asks.list()?.iter().any(waits) {
+            true => Presence::WaitingForHuman,
+            false => Presence::Idle,
         })
     }
-
     // ---- What people see ----
 
     /// Returns whether something is still owed.
@@ -1251,7 +1805,8 @@ impl Waker {
         let recent = chrono::Duration::days(RECENT_DAYS);
         desk.receipts.retain(|r| crate::now() - r.at < recent);
         let news = &mut desk.receipts;
-        let told = asks::report(&self.client, desk.seat.id(), state, open, news).await;
+        let id = desk.seat.id();
+        let told = asks::report(&self.client, id, self.asks.on(id), state, open, news).await;
         self.save(desk)?;
         match told {
             Err(e) if e.is_final() => Err(e),
@@ -1272,18 +1827,8 @@ impl Waker {
         days: i64,
         mut card: Value,
     ) -> Result<()> {
-        let me = self.client.profile().actor_id;
-        let reply = self
-            .client
-            .call_op("directory", &json!({"actor":me}), None)
-            .await?;
-        let owner = &reply.data()["items"][0]["owner"];
         card["id"] = json!(id);
-        card["to"] = if owner.is_null() {
-            json!(me)
-        } else {
-            owner.clone()
-        };
+        card["to"] = json!(owner(&self.client).await?);
         card["deadline"] = json!(crate::now() + chrono::Duration::days(days));
         self.asks.begin(id, role, true, seat.clone())?;
         match self.client.call_op("request.ask", &card, None).await {
@@ -1320,45 +1865,78 @@ impl Waker {
         Ok(())
     }
 
-    /// Tells the server which sessions are open, which wait, and what stands in their windows.
+    /// Tells the server which sessions are open, which wait, what each one does and what stands in
+    /// their windows.
     async fn presence(&self) -> Error {
-        let mut told: BTreeMap<Id, (Presence, bool, Instant)> = BTreeMap::new();
+        let mut course = Course::default();
         let mut prompts: HashMap<Id, Instant> = HashMap::new();
+        let mut seen: HashMap<Id, Looked> = HashMap::new();
         loop {
             let result = async {
-                self.beats(&mut told).await?;
-                self.windows(&mut prompts).await
+                self.beats(&mut course).await?;
+                self.nudged().await;
+                self.windows(&mut prompts).await?;
+                self.limits(&mut seen).await
             };
-            match result.await {
+            let wait = match result.await {
                 Err(e) if e.is_final() => return e,
-                Err(e) => eprintln!("Presence: {e}"),
-                Ok(()) => {}
-            }
-            let _ = tokio::time::timeout(BEAT, self.moved.notified()).await;
+                Err(e) => {
+                    eprintln!("Presence: {e}");
+                    BEAT
+                }
+                Ok(()) if course.watches.is_empty() || course.deaf() => BEAT,
+                Ok(()) => GLANCE,
+            };
+            let _ = tokio::time::timeout(wait, self.moved.notified()).await;
             // Several changes at once are one look.
             tokio::time::sleep(CHECK).await;
         }
     }
-    fn sessions(&self) -> Result<BTreeMap<Id, (Presence, bool)>> {
-        let mut waits: HashMap<Id, (bool, &'static str)> = HashMap::new();
+    /// `works` is what the record of a session says about it, for a client that writes that down.
+    fn sessions(&self, works: impl Fn(Id) -> Option<bool>) -> Result<BTreeMap<Id, Here>> {
+        let mut waits: HashMap<Id, bool> = HashMap::new();
         let mut now = BTreeMap::new();
         let recent = chrono::Duration::days(RECENT_DAYS);
+        let here = |id, state, listener| Here {
+            state,
+            listener,
+            on: self.asks.on(id),
+        };
         for ask in self.asks.list()? {
             let asked = matches!(ask.role, Role::Asked | Role::Claimed) && ask.answered.is_none();
             if asked && crate::now() - ask.at < recent {
-                let entry = waits.entry(ask.seat.id()).or_insert((false, ""));
-                entry.0 |= ask.person;
-                now.insert(ask.seat.id(), (Presence::Idle, !ask.seat.hosted));
+                let id = ask.seat.id();
+                *waits.entry(id).or_default() |= ask.person;
+                now.insert(id, here(id, Presence::Idle, ask.seat.wakes()));
             }
         }
         for open in held(&self.peers).values().flat_map(|p| &p.open) {
-            now.insert(open.seat.id(), (open.state, true));
+            let id = open.seat.id();
+            let state = match (open.state, works(id)) {
+                (Presence::Working | Presence::Idle, Some(true)) => Presence::Working,
+                (Presence::Working | Presence::Idle, Some(false)) => Presence::Idle,
+                (state, _) => state,
+            };
+            now.insert(id, here(id, state, true));
         }
-        for (id, (state, _)) in &mut now {
-            if *state == Presence::Idle
-                && let Some((person, _)) = waits.get(id)
+        for ask in self.asks.list()?.iter().filter(|a| a.leaves.is_some()) {
+            let id = ask.seat.id();
+            now.insert(id, here(id, Presence::HandingOff, true));
+        }
+        // What starts by itself has this row, also while no session says anything.
+        if self.on.load(Relaxed) {
+            let state = match self.busy.load(Relaxed) {
+                true => Presence::Working,
+                false => Presence::Idle,
+            };
+            let id = self.client.profile().connection_id;
+            now.insert(id, here(id, state, true));
+        }
+        for (id, here) in &mut now {
+            if here.state == Presence::Idle
+                && let Some(person) = waits.get(id)
             {
-                *state = match person {
+                here.state = match person {
                     true => Presence::WaitingForHuman,
                     false => Presence::HandingOff,
                 };
@@ -1366,54 +1944,216 @@ impl Waker {
         }
         Ok(now)
     }
-    async fn beats(&self, told: &mut BTreeMap<Id, (Presence, bool, Instant)>) -> Result<()> {
-        let now = self.sessions()?;
-        let gone: Vec<Id> = told
-            .keys()
-            .filter(|id| !now.contains_key(id))
-            .copied()
-            .collect();
-        for id in gone {
-            self.beat(id, Presence::Idle, false).await?;
-            told.remove(&id);
+    fn open(&self) -> HashMap<Id, (Seat, Option<Seen>)> {
+        let peers = held(&self.peers);
+        let open = peers.values().flat_map(|p| &p.open);
+        open.map(|o| (o.seat.id(), (o.seat.clone(), o.seen.clone())))
+            .collect()
+    }
+    async fn beats(&self, course: &mut Course) -> Result<()> {
+        course.look(self.open()).await;
+        // Claude Code says itself whether it is at work, and better than its record.
+        let works = |id| {
+            let (seat, seen) = course.seen.get(&id)?;
+            seen.works.filter(|_| seat.host != Host::Claude)
+        };
+        let now = self.sessions(works)?;
+        let gone = course.told.keys().filter(|id| !now.contains_key(id));
+        for id in gone.copied().collect::<Vec<_>>() {
+            self.beat(id, Here::GONE).await?;
+            course.told.remove(&id);
         }
-        for (id, (state, listener)) in now {
-            let known = told
-                .get(&id)
-                .is_some_and(|(s, l, at)| (*s, *l) == (state, listener) && at.elapsed() < BEAT);
-            if !known {
-                self.beat(id, state, listener).await?;
-                told.insert(id, (state, listener, Instant::now()));
+        for (id, here) in &now {
+            let told = course.told.get(id);
+            if !told.is_some_and(|(old, at)| old == here && at.elapsed() < BEAT) {
+                self.signs(*id, *here).await?;
+                course.told.insert(*id, (*here, Instant::now()));
+            }
+        }
+        self.tell(course, &now).await
+    }
+    /// What each session does, and by that also that it is still there. The whole beat above is only
+    /// for a change that everybody sees: it is a write like any other, with a receipt.
+    async fn tell(&self, course: &mut Course, now: &BTreeMap<Id, Here>) -> Result<()> {
+        if course.deaf() {
+            return Ok(());
+        }
+        let here = now.iter().filter(|(_, here)| here.listener);
+        let all: Vec<(Id, Seen)> = here
+            .map(|(id, _)| {
+                let seen = course.seen.get(id).map(|(_, seen)| seen.clone());
+                (*id, seen.unwrap_or_default())
+            })
+            .collect();
+        course.did.retain(|id, _| now.contains_key(id));
+        let due = |(id, seen): &(Id, Seen)| {
+            let did = course.did.get(id);
+            did.is_none_or(|(old, at)| *old != seen.doing || at.elapsed() >= STEP)
+        };
+        // Only these: each one is a row that the server writes.
+        let all: Vec<_> = all.into_iter().filter(due).collect();
+        for part in all.chunks(SESSIONS) {
+            let did = part.iter().map(|(session, seen)| Did {
+                session: *session,
+                doing: seen.doing.clone(),
+                ago: seen.sign.map(|sign| {
+                    let ago = (crate::now() - sign).num_seconds();
+                    ago.clamp(0, i64::from(u32::MAX)) as u32
+                }),
+            });
+            let sessions = did.collect();
+            // From before the question, as with a beat.
+            let asked = crate::now().timestamp();
+            let heard = match self.client.tell(NOW, &Told { sessions }).await {
+                Ok(heard) => serde_json::from_value(heard).unwrap_or_default(),
+                // A server from before this line, or from before one of its verbs. The beats go on.
+                Err(e)
+                    if matches!(
+                        e.api_code(),
+                        Some(ErrorCode::NotFound | ErrorCode::InvalidInput)
+                    ) =>
+                {
+                    course.deaf = Some(Instant::now());
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            let Heard { known } = heard;
+            self.heard(&known, asked)?;
+            for (id, seen) in part {
+                course.did.insert(*id, (seen.doing.clone(), Instant::now()));
+                match course.told.get_mut(id) {
+                    Some((_, at)) if known.contains(id) => *at = Instant::now(),
+                    // It has lost sight of this one, so the next look sends everything.
+                    _ => drop(course.told.remove(id)),
+                }
             }
         }
         Ok(())
     }
-    async fn beat(&self, id: Id, state: Presence, listener: bool) -> Result<()> {
-        let input = json!({"session_id":id,"state":state,"listener":listener});
+    /// What was started here may go on for a while: the server knows at this moment that this
+    /// computer is there, and gives its work to nobody before that time is over.
+    pub(crate) async fn sign(&self) -> Result<()> {
+        let id = self.client.profile().connection_id;
+        let here = Here {
+            state: Presence::Working,
+            listener: true,
+            on: self.asks.on(id),
+        };
+        self.signs(id, here).await
+    }
+    async fn signs(&self, id: Id, here: Here) -> Result<()> {
+        // From before the question, so that the server never counts from an earlier moment.
+        let at = crate::now().timestamp();
+        self.beat(id, here).await?;
+        match here.listener {
+            true => self.heard(&[id], at),
+            false => Ok(()),
+        }
+    }
+    /// The server knew these at that moment. What was started here lives on that of this computer.
+    fn heard(&self, known: &[Id], at: i64) -> Result<()> {
+        if known.contains(&self.client.profile().connection_id) {
+            let dir = runner::Lease::of(&self.client)?.dir;
+            own::write(&dir, runner::LEASE, at.to_string().as_bytes())?;
+        }
+        Ok(())
+    }
+    async fn beat(&self, id: Id, here: Here) -> Result<()> {
+        let input = json!({"session_id":id,"state":here.state,"listener":here.listener});
         // The program of an open session is what its agent's logo shows.
-        let host = held(&self.peers)
+        let open = held(&self.peers)
             .values()
             .flat_map(|p| &p.open)
             .find(|open| open.seat.id() == id)
-            .map(|open| open.seat.host);
-        if let Some(host) = host {
+            .map(|open| (open.seat.host, open.seat.t3.clone()));
+        if let Some((host, thread)) = open {
             let mut named = input.clone();
             named["client"] = json!(host);
-            match self.client.call_op("session.beat", &named, None).await {
+            let known = !self.no_threads.load(Relaxed);
+            if let Some(thread) = thread.filter(|_| known)
+                && let Some(t3) = self.shown_at(thread).await
+            {
+                let mut led = named.clone();
+                led["t3"] = json!(t3);
+                match asks::beat(&self.client, led, here.on).await {
+                    Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {
+                        self.no_threads.store(true, Relaxed);
+                    }
+                    told => return told.map(drop),
+                }
+            }
+            match asks::beat(&self.client, named, here.on).await {
                 // A server from before this field refuses the whole beat.
                 Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {}
                 told => return told.map(drop),
             }
         }
-        self.client
-            .call_op("session.beat", &input, None)
-            .await
-            .map(drop)
+        asks::beat(&self.client, input, here.on).await.map(drop)
+    }
+    /// Where a person finds this thread. The name of its T3 Code can change.
+    async fn shown_at(&self, thread: Thread) -> Option<T3> {
+        let known = held(&self.places).get(&thread).cloned();
+        let fresh = |(at, place): &(Instant, Option<T3>)| {
+            at.elapsed() < if place.is_some() { 20 * BEAT } else { BEAT }
+        };
+        if let Some((_, place)) = known.filter(fresh) {
+            return place;
+        }
+        let place = thread.place().await;
+        let mut places = held(&self.places);
+        places.retain(|_, (at, _)| at.elapsed() < 40 * BEAT);
+        places.insert(thread, (Instant::now(), place.clone()));
+        place
     }
     /// The last word before this listener ends.
     pub async fn goodbye(&self) {
-        for (id, _) in self.sessions().unwrap_or_default() {
-            let _ = self.beat(id, Presence::Idle, false).await;
+        for (id, _) in self.sessions(|_| None).unwrap_or_default() {
+            let _ = self.beat(id, Here::GONE).await;
+        }
+    }
+    /// Passes on what the person says to a session that went quiet. It is said once: whoever does not
+    /// see anything happen presses again.
+    async fn nudged(&self) {
+        if held(&self.peers).values().all(|peer| peer.open.is_empty()) {
+            return;
+        }
+        // A server from before this has no such page, and without a network the next look asks again.
+        let Ok(said) = self.client.route(Method::POST, "/api/v1/nudges", b"").await else {
+            return;
+        };
+        let taken: Taken = serde_json::from_value(said).unwrap_or_default();
+        for said in taken.nudges {
+            let seat = held(&self.peers)
+                .values()
+                .flat_map(|p| &p.open)
+                .map(|open| &open.seat)
+                .find(|seat| seat.id() == said.session)
+                .cloned();
+            let Some(seat) = seat else { continue };
+            let text = said.nudge.words(said.issue);
+            // Codex has a queue for it. The others get it into the open window.
+            let route = match seat.host {
+                Host::Codex => Route::Queue,
+                _ => Route::Inbox,
+            };
+            let wake = Wake::new(text, vec![], route, None);
+            let sent = match route {
+                Route::Inbox => self.post(&seat, &wake).await,
+                _ => match Allowed::of(&seat).await.map_err(Error::invalid) {
+                    Ok(allowed) => command(&seat, &wake, &allowed).await,
+                    Err(e) => Err(e),
+                },
+            };
+            if let Err(e) = sent {
+                eprintln!("{} was not told: {e}", seat.host.name());
+            }
+        }
+    }
+    /// Takes a card back. One that does not go is tried again at the next look and holds nothing up.
+    async fn withdrawn(&self, card: Id) {
+        if let Err(e) = window::withdraw(&self.client, &self.asks, card).await {
+            eprintln!("A card stays for now: {e}");
         }
     }
     /// A client that asks in its own window stops there, and nobody in the app would know.
@@ -1431,12 +2171,20 @@ impl Waker {
                 continue;
             }
             let id = card.seat.id();
+            if let Some(hook) = &card.hook {
+                // It takes its card back itself, unless it was killed.
+                match seat::runs(hook) {
+                    true => drop(shown.insert(id)),
+                    false => self.withdrawn(card.request).await,
+                }
+                continue;
+            }
             if asking.contains_key(&id) || self.started.elapsed() < GATHER {
                 shown.insert(id);
             } else if card.answered.is_some() {
                 self.asks.done(card.request);
             } else {
-                self.withdraw(&card).await?;
+                self.withdrawn(card.request).await;
             }
         }
         for (id, (seat, prompt)) in asking {
@@ -1454,29 +2202,140 @@ impl Waker {
                 "{} {what}. You can only decide this in the terminal on {label}. Nothing can be approved here.",
                 seat.host.name(),
             );
-            let card = json!({"question":question,"notice":true});
+            let about = "To answer that from Zack for a while, run this there: zack answers all";
+            let about =
+                (seat.host == Host::Claude && prompt == Prompt::Permission).then_some(about);
+            let mut card = json!({"question":question,"notice":true});
+            if let Some(about) = about {
+                card["detail"] = json!(about);
+            }
             self.ask_owner(Id::new_v4(), &seat, Role::Window, 1, card)
                 .await?;
         }
         Ok(())
     }
-    async fn withdraw(&self, card: &Ask) -> Result<()> {
-        let id = card.request;
-        let reply = self
-            .client
-            .call_op("request.list", &json!({"id":id}), None)
-            .await?;
-        let found = &reply.data()["items"][0];
-        if found["state"] == "pending" {
-            let input = json!({"id":id,"expected":found["rev"],"reason":"Answered in the window."});
-            match self.client.call_op("request.stop", &input, None).await {
-                // Decided in the same moment.
-                Err(Error::Api(_)) | Ok(_) => {}
-                Err(e) => return Err(e),
+    /// Sessions that a person opened, and what stopped them. At a limit the person is asked once what
+    /// becomes of it. `seen` is how far each record was read.
+    async fn limits(&self, seen: &mut HashMap<Id, Looked>) -> Result<()> {
+        let asks = self.asks.list()?;
+        let mut seats: BTreeMap<Id, (Seat, Presence)> = BTreeMap::new();
+        for open in held(&self.peers).values().flat_map(|p| &p.open) {
+            seats.insert(open.seat.id(), (open.seat.clone(), open.state));
+        }
+        // The window can be closed by now, and the card is still there.
+        let left = |a: &&Ask| a.go.is_some() || a.role == Role::Stand && a.leaves.is_none();
+        for ask in asks.iter().filter(left) {
+            let seat = || (ask.seat.clone(), Presence::Idle);
+            seats.entry(ask.seat.id()).or_insert_with(seat);
+        }
+        seen.retain(|id, _| seats.contains_key(id));
+        for (id, (seat, state)) in seats {
+            if state != Presence::Idle {
+                seen.insert(id, Looked::Working);
+                continue;
+            }
+            if seat.hosted || runner::started(&self.client, &seat)?.is_some() {
+                continue;
+            }
+            let read = seat.clone();
+            let mark = blocking(move || read.mark()).await;
+            let times = match seen.get(&id) {
+                Some(Looked::Read(was, at, times)) if *was == mark => {
+                    if mark.is_some() || at.elapsed() < AGAIN.0 || *times >= AGAIN.1 {
+                        continue;
+                    }
+                    times + 1
+                }
+                _ => 1,
+            };
+            let Some(ending) = ending::of(&seat).await else {
+                continue;
+            };
+            let card = asks.iter().find(|a| a.go.is_some() && a.seat.same(&seat));
+            let about = |e: &Ending| (card_of(&seat, e), e.clone());
+            let limit = ending.as_ref().filter(|e| e.why == Why::Limit).map(about);
+            if let Some(card) = card
+                && limit.as_ref().is_none_or(|(new, _)| *new != card.request)
+            {
+                // It goes on already, so nobody has to decide that any more.
+                match card.answered {
+                    None => window::withdraw(&self.client, &self.asks, card.request).await?,
+                    // Unless its service failed, and then it is tried again.
+                    Some(a) if a.at > crate::now() && ending.is_none() => {
+                        self.asks.done(card.request);
+                    }
+                    Some(_) => {}
+                }
+            }
+            let fresh = |at: Time| crate::now() - at < chrono::Duration::minutes(10);
+            match (limit, ending) {
+                (Some((card, e)), _) if fresh(e.at) || e.free() > crate::now() => {
+                    self.limited(card, seat, &e, &asks).await?;
+                }
+                (None, Some(e)) if e.why == Why::SignedOut && fresh(e.at) => {
+                    let account = Account {
+                        halted: Some(Halted::SignedOut),
+                        ..Account::default()
+                    };
+                    refusable(runner::account_is(&self.client, &seat, account).await)?;
+                    self.halted.store(true, Relaxed);
+                }
+                (None, None) if seen.contains_key(&id) && self.halted.load(Relaxed) => {
+                    runner::works(self.client.store(), &seat)?;
+                    if !runner::apart(&self.client, &seat)? {
+                        let free = Account::default();
+                        refusable(runner::account_is(&self.client, &seat, free).await)?;
+                        self.halted.store(false, Relaxed);
+                    }
+                }
+                _ => {}
+            }
+            seen.insert(id, Looked::Read(mark, Instant::now(), times));
+        }
+        Ok(())
+    }
+    /// The one card about this limit of this session.
+    async fn limited(&self, id: Id, mut seat: Seat, ending: &Ending, asks: &[Ask]) -> Result<()> {
+        // An older Zack in the window does not say how that was started. What it asked before does.
+        let same = |a: &&Ask| a.seat.same(&seat) && a.seat.terms.is_some();
+        if seat.terms.is_none() {
+            let known = asks.iter().rev().find(same).map(|a| a.seat.clone());
+            seat = known.unwrap_or(seat);
+        }
+        // Never how this listener was started, which is what `begin` would look at.
+        let unknown = || Terms::unknown("how it was started");
+        seat.terms.get_or_insert_with(unknown);
+        let issue = asks.iter().rev();
+        let mut issue = issue.filter(|a| a.role == Role::Stand && a.leaves.is_none());
+        let issue = issue.find(|a| a.seat.same(&seat)).map(|a| a.request);
+        let until = ending.free();
+        self.asks.begin(id, Role::Asked, true, seat.clone())?;
+        // Whoever decided about it already is not asked again.
+        if self.asks.get(id)?.is_none_or(|ask| ask.known) {
+            return Ok(());
+        }
+        self.asks
+            .change(id, |ask| ask.go = Some((String::new(), until)))?;
+        runner::remember(self.client.store(), &seat, until)?;
+        let account = Account {
+            halted: Some(Halted::LimitedUntil(until)),
+            issue,
+            ask: Some(id),
+            client: Some(seat.host.name().into()),
+            ..Account::default()
+        };
+        self.halted.store(true, Relaxed);
+        let paused = refusable(runner::account_is(&self.client, &seat, account).await)?;
+        match paused.and_then(|paused| paused.go) {
+            Some(go) => self.asks.change(id, |ask| {
+                (ask.known, ask.go) = (true, Some((go, until)));
+            }),
+            // It goes to somebody else already, or this server is too old to ask.
+            None => {
+                self.asks.done(id);
+                Ok(())
             }
         }
-        self.asks.done(id);
-        Ok(())
     }
 }
 impl Desk {
@@ -1492,6 +2351,40 @@ impl Desk {
         self.wake.is_some() || !self.receipts.is_empty() || owed.iter().any(|ids| !ids.is_empty())
     }
 }
+/// The id of the card about this limit of this session. Whoever sees it twice asks once.
+fn card_of(seat: &Seat, limit: &Ending) -> Id {
+    seat::digest(&format!("limit:{}:{}", seat.id(), limit.at))
+}
+/// `None` if the server does not want it, for example because it is older than this.
+fn refusable<T>(reply: Result<T>) -> Result<Option<T>> {
+    match reply {
+        Err(e)
+            if matches!(
+                e.api_code(),
+                Some(ErrorCode::NotFound | ErrorCode::InvalidInput)
+            ) =>
+        {
+            Ok(None)
+        }
+        reply => reply.map(Some),
+    }
+}
+/// What starts a closed session again with this line, under the rules that it had.
+pub(crate) fn again<'a>(seat: &'a Seat, allowed: &'a Allowed, text: &'a str) -> Vec<&'a str> {
+    let mut args: Vec<&str> = match seat.host {
+        Host::Claude => vec!["-p", "--resume", &seat.session],
+        // With a server that ends together with the turn.
+        Host::Opencode => vec!["--standalone", "run", "--session", &seat.session],
+        Host::Codex => vec!["exec", "resume", "--skip-git-repo-check", &seat.session],
+    };
+    args.extend(allowed.args().iter().map(String::as_str));
+    if seat.host == Host::Claude {
+        // Some of its options take everything that follows.
+        args.push("--");
+    }
+    args.push(text);
+    args
+}
 /// `None` for what another version wrote.
 fn parse(bytes: &[u8]) -> Option<Desk> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
@@ -1504,6 +2397,14 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
+/// The person of the agent that is signed in here.
+pub(crate) async fn owner(client: &Client) -> Result<Id> {
+    let me = client.profile().actor_id;
+    let input = json!({"actor":me});
+    let reply = client.call_op("directory", &input, None).await?;
+    let owner = reply.data()["items"][0]["owner"].clone();
+    Ok(serde_json::from_value(owner).unwrap_or(me))
+}
 /// Ends a client that was started here, with everything it started.
 async fn stop(runner: &str, hard: bool) {
     if !seat::runs(runner) {
@@ -1512,6 +2413,62 @@ async fn stop(runner: &str, hard: bool) {
     if let Some(pid) = runner.split(' ').next().and_then(|pid| pid.parse().ok()) {
         os::end(pid, hard).await;
     }
+}
+/// Ends the open questions of a session, so no answer starts it again. Then names every client that
+/// an answer started. In this order: `resume` notes its client first and looks for the question after.
+pub(crate) fn halt(store: &Store, profile: &str, seat: &Seat) -> Result<Vec<String>> {
+    let asks = Asks::open(store, profile)?;
+    for ask in asks.list()?.iter().filter(|a| a.seat.same(seat)) {
+        // An issue can come back, and what it leaves with is noted here.
+        if ask.role != Role::Stand {
+            asks.done(ask.request);
+        }
+    }
+    let desks = store.profile_dir(profile)?.private_child("wakes")?;
+    match desks.read_private(Waker::key(seat)) {
+        Ok(bytes) => Ok(parse(&bytes).map(|desk| desk.groups).unwrap_or_default()),
+        Err(e) if e.is_not_found() => Ok(vec![]),
+        Err(e) => Err(e),
+    }
+}
+/// Starts a client that waits until `note` has its number on the disk and says that it may go on. If
+/// this process dies before that, it ends. From then on it outlives this process. Everything it
+/// starts inherits the mark, if it gets one, and with one it is guarded: see `runner::guard`.
+/// `ended` hears whether it said that all went well.
+pub(crate) async fn launch(
+    guard: Option<(&str, runner::Lease)>,
+    allowed: &Allowed,
+    args: &[&str],
+    out: Stdio,
+    ended: impl FnOnce(bool) + Send + 'static,
+    note: impl FnOnce(String) -> Result<bool>,
+) -> Result<Posted> {
+    use crate::error::Context;
+    let mut command = allowed.command(os::GATE)?;
+    command.args(args).stdout(out).stderr(Stdio::null());
+    if let Some((mark, _)) = &guard {
+        command.env(os::MARK, mark);
+    }
+    let (mut child, mut gate) = os::Paused::start(&mut command).at("the agent client")?;
+    let runner = child.id().and_then(seat::born);
+    tokio::spawn(async move {
+        let end = child.wait().await;
+        ended(end.is_ok_and(|end| end.success()));
+    });
+    let runner = runner.ok_or_else(|| Error::invalid("it ended at once"))?;
+    if !note(runner.clone())? {
+        return Ok(Posted::Gone);
+    }
+    if let Some((mark, lease)) = guard {
+        // Without it nothing begins: the gate closes.
+        runner::guarded(&runner, mark, &lease)?;
+    }
+    let go = gate.go().await;
+    // Whatever became of it, the caller finds out.
+    Ok(match go {
+        Ok(()) => Posted::Done,
+        Err(_) => Posted::Unknown,
+    })
 }
 async fn command(seat: &Seat, wake: &Wake, allowed: &Allowed) -> Result<Posted> {
     let mut command = allowed.command(None)?;
@@ -1539,7 +2496,7 @@ pub(crate) fn message(seat: &Seat, wake: Id, text: &str) -> [String; 5] {
 }
 /// What OpenCode has of this session, newest first. `None` if it does not know the session. It is
 /// read with a server that ends again.
-async fn record(seat: &Seat) -> Option<Vec<Value>> {
+pub(crate) async fn record(seat: &Seat) -> Option<Vec<Value>> {
     let path = format!("/api/session/{}/message", seat.session);
     let said = said(seat, &["--standalone", "api", "GET", &path]).await?;
     let said: Value = serde_json::from_slice(&said).ok()?;

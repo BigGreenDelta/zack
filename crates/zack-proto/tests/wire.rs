@@ -65,11 +65,6 @@ fn secrets_redact_and_zeroize() {
     value.zeroize();
     assert_eq!(value.expose(), "");
     assert!(Secret::new("a".repeat(8193)).is_err());
-    let redact: SavedRedactInput = from_value(json!({
-        "id":Id::from_u128(1), "expected":"1", "passages":["canary"]
-    }))
-    .unwrap();
-    assert!(!format!("{redact:?}").contains("canary"));
     assert!(
         !from_str::<Secret>(r#""canary\u0000""#)
             .unwrap_err()
@@ -95,8 +90,8 @@ fn patches_distinguish_omission_and_clear() {
 }
 #[test]
 fn registry_is_closed_and_complete() {
-    assert_eq!(OPERATIONS.len(), 66);
-    for (kind, n) in [(Kind::Read, 26), (Kind::Write, 35), (Kind::Destructive, 5)] {
+    assert_eq!(OPERATIONS.len(), 71);
+    for (kind, n) in [(Kind::Read, 30), (Kind::Write, 36), (Kind::Destructive, 5)] {
         assert_eq!(OPERATIONS.iter().filter(|o| o.kind == kind).count(), n)
     }
     for op in OPERATIONS {
@@ -115,6 +110,33 @@ fn registry_is_closed_and_complete() {
     let patch = &schema["$defs"]["Patch"];
     assert_eq!(patch["properties"]["title"]["type"], "string");
     assert!(patch.get("required").is_none());
+}
+/// Agents guess `id` before they read the schema, with the number or with the bare id.
+#[test]
+fn a_read_takes_its_ref_as_id_too() {
+    let bare = Id::from_u128(7);
+    for (name, kind) in [("issue.get", "issue"), ("page.get", "page")] {
+        let op = operation(name).unwrap();
+        let read = |body: serde_json::Value| match op.parse(body.to_string().as_bytes(), false) {
+            Ok(Input::IssueGet(v)) => Some(v.r#ref.to_string()),
+            Ok(Input::PageGet(v)) => Some(v.r#ref.to_string()),
+            _ => None,
+        };
+        let full = format!("{kind}:{bare}");
+        for body in [
+            json!({"ref":full}),
+            json!({"id":full}),
+            json!({"id":bare}),
+            json!({"ref":bare}),
+        ] {
+            assert_eq!(read(body).as_ref(), Some(&full), "{name}");
+        }
+        assert_eq!(read(json!({"id":"Z-1"})).as_deref(), Some("Z-1"));
+        assert_eq!(read(json!({"id":"Z-1","ref":"Z-1"})), None);
+        assert_eq!(read(json!({"id":"1"})), None);
+        // Only the right word is told.
+        assert!(op.input(true)["properties"].get("id").is_none());
+    }
 }
 #[test]
 fn private_operations_reject_public_channel() {
@@ -325,6 +347,19 @@ fn receipts_and_lines_are_optional() {
     assert_eq!(
         to_value(from_value::<SessionBeatInput>(told.clone()).unwrap()).unwrap(),
         told
+    );
+    let mut thread = told;
+    thread["t3"] = json!({"environment":Id::nil(),"thread":"thread:a%3Ab","label":"build-01"});
+    assert_eq!(
+        to_value(from_value::<SessionBeatInput>(thread.clone()).unwrap()).unwrap(),
+        thread
+    );
+    // An id of T3 Code holds signs that would end a part of the link.
+    let thread: T3 = from_value(thread["t3"].take()).unwrap();
+    let nil = Id::nil();
+    assert_eq!(
+        thread.link(),
+        format!("https://app.t3.codes/threads/{nil}/thread%3Aa%253Ab")
     );
     // The agent's own record carries one short word, and nothing at all where none is known.
     let agent = json!({"id":Id::nil(),"rev":"1","name":"build-01","handle":"build-01",

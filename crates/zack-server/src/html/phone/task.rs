@@ -2,16 +2,18 @@
 use super::*;
 use zack_proto::{IssueRelateInput, Relation};
 
-const HANDOVER: [(&str, &str); 5] = [
-    ("goal", "Goal"),
-    ("done", "Done"),
-    ("next", "Next"),
-    ("where", "Where"),
-    ("open", "Open questions"),
-];
+fn handover() -> [(&'static str, &'static str); 5] {
+    [
+        ("goal", t!("inspector.goal")),
+        ("done", t!("model.done")),
+        ("next", t!("inbox.next")),
+        ("where", t!("agents.where")),
+        ("open", t!("edit.open")),
+    ]
+}
 
 pub(super) fn kept(form: &Form) -> impl Iterator<Item = (&'static str, &String)> {
-    HANDOVER
+    handover()
         .into_iter()
         .filter_map(|(key, _)| form.ticks.get(key).map(|v| (key, v)))
 }
@@ -48,16 +50,17 @@ pub(super) async fn edit(
             .await
             .map_err(db)?
             .ok_or(ErrorCode::NotFound)?;
-            let key: String = issue.get("key");
+            let number: &str = issue.get("key");
             let rev: i64 = issue.get("rev");
             let stand: Option<Value> = issue.get("stand");
             let mut main = format!(
-                r#"<article class="card">{}<a href="/issues/{id}">{key} {}</a><h1>Handover</h1>{}<input type="hidden" name="rev" value="{rev}">"#,
+                r#"<article class="card">{}<a href="/issues/{id}">{number} {}</a><h1>{}</h1>{}<input type="hidden" name="rev" value="{rev}">"#,
                 note((!message.is_empty()).then_some(message)),
                 cut(issue.get("title"), 180),
+                t!("edit.handover"),
                 opening(&app, caller, &path)
             );
-            for (field, label) in HANDOVER {
+            for (field, label) in handover() {
                 let current = stand
                     .as_ref()
                     .and_then(|s| s[field].as_str())
@@ -77,51 +80,72 @@ pub(super) async fn edit(
                 if current != text {
                     let _ = write!(
                         main,
-                        "<p class=\"fine\">Current text: {}</p>",
-                        tagless(current)
+                        "<p class=\"fine\">{}</p>",
+                        t!("edit.current", text = tagless(current))
                     );
                 }
             }
-            main.push_str(r#"<button class="p" name="action" value="handover">Save handover</button></form></article>"#);
+            let _ = write!(
+                main,
+                r#"<button class="p" name="action" value="handover">{}</button></form></article>"#,
+                t!("edit.save_handover")
+            );
             let from = look.from.max(0);
             let links = links(&mut tx, &viewer, id, from).await?;
             let open = opening(&app, caller, &path);
             let _ = write!(
                 main,
-                r#"<section class="card" id="links"><h2>Links</h2>{open}<input type="hidden" name="rev" value="{rev}"><label class="f">{key}<select class="t" name="relation"><option value="blocks">blocks</option><option value="relates">relates to</option><option value="duplicate">is a duplicate of</option></select></label><label class="f">Issue number<input class="t" name="target" required placeholder="Z-12"></label><button name="action" value="link">Add link</button></form>"#
+                r#"<section class="card" id="links"><h2>{}</h2>{open}<input type="hidden" name="rev" value="{rev}"><label class="f">{number}<select class="t" name="relation"><option value="blocks">{}</option><option value="relates">{}</option><option value="duplicate">{}</option></select></label><label class="f">{}<input class="t" name="target" required placeholder="Z-12"></label><button name="action" value="link">{}</button></form>"#,
+                t!("edit.links"),
+                t!("inspector.blocks"),
+                t!("linear-edit.relates_to_2"),
+                t!("linear-edit.duplicate_of_2"),
+                t!("edit.number"),
+                t!("edit.add_link")
             );
             for link in links.iter().take(PAGE) {
                 let target: Id = link.get("id");
-                let other: String = link.get("key");
+                let other: &str = link.get("key");
                 let incoming: bool = link.get("incoming");
                 let relation: &str = link.get("relation");
                 let label = match (relation, incoming) {
-                    ("blocks", false) => "Blocks",
-                    ("blocks", true) => "Blocked by",
-                    ("duplicate", false) => "Duplicate of",
-                    ("duplicate", true) => "Duplicated by",
-                    _ => "Relates to",
+                    ("blocks", false) => t!("inspector.blocks"),
+                    ("blocks", true) => t!("inspector.blocked_by"),
+                    ("duplicate", false) => t!("linear-edit.duplicate_of_2"),
+                    ("duplicate", true) => t!("edit.duplicated"),
+                    _ => t!("linear-edit.relates_to_2"),
                 };
                 let source_rev = if incoming { link.get("rev") } else { rev };
                 let _ = write!(
                     main,
-                    r#"{}<input type="hidden" name="rev" value="{source_rev}"><input type="hidden" name="incoming" value="{incoming}"><input type="hidden" name="relation" value="{relation}"><input type="hidden" name="target" value="{other}">{label} <a href="/issues/{target}">{other} {}</a> <button name="action" value="unlink">Remove</button></form>"#,
+                    r#"{}<input type="hidden" name="rev" value="{source_rev}"><input type="hidden" name="incoming" value="{incoming}"><input type="hidden" name="relation" value="{relation}"><input type="hidden" name="target" value="{other}">{label} <a href="/issues/{target}">{other} {}</a> <button name="action" value="unlink">{}</button></form>"#,
                     opening(&app, caller, &path),
-                    cut(link.get("title"), 60)
+                    cut(link.get("title"), 60),
+                    t!("access.remove")
                 );
             }
             if links.len() > PAGE {
                 let _ = write!(
                     main,
-                    r#"<a href="?from={}#links">More links</a>"#,
-                    from + PAGE as i64
+                    r#"<a href="?from={}#links">{}</a>"#,
+                    from + PAGE as i64,
+                    t!("edit.more")
                 );
             }
             main.push_str("</section>");
             let extra = if post { main.len() } else { 0 };
-            Ok(shell(status, &format!("Edit {key}"), "", extra, &main))
+            Ok(shell(
+                status,
+                &t!("edit.title", number = number),
+                "",
+                extra,
+                &main,
+            ))
         };
         let Some(caller) = person(&app, &parts).await? else {
+            if !post {
+                return Ok(front(&path).show(&app, &parts, 200, None));
+            }
             let door = SignIn {
                 kept: form.kept(),
                 ..front(&path)
@@ -133,13 +157,13 @@ pub(super) async fn edit(
             return draw(&caller, 200, "").await;
         }
         if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
-            return draw(&caller, 403, OLD).await;
+            return draw(&caller, 403, t!("phone.this_page_was_open_too")).await;
         }
         let expected = form.rev.ok_or(ErrorCode::InvalidInput)?;
         let input = match form.action.as_str() {
             "handover" => {
                 let mut stand = json!({});
-                for (key, _) in HANDOVER {
+                for (key, _) in handover() {
                     let text = form
                         .ticks
                         .get(key)
@@ -150,7 +174,7 @@ pub(super) async fn edit(
                     }
                     stand[key] = json!(text);
                 }
-                let any = HANDOVER.iter().any(|(key, _)| stand[key] != "");
+                let any = handover().iter().any(|(key, _)| stand[key] != "");
                 let patch = json!({"stand":any.then_some(stand)});
                 Input::IssueUpdate(Box::new(IssueUpdateInput {
                     id,
@@ -167,7 +191,7 @@ pub(super) async fn edit(
                 let target = numbered(&mut tx, &viewer, number.trim()).await?;
                 drop(tx);
                 let Some(other) = target else {
-                    return draw(&caller, 404, "That issue was not found.").await;
+                    return draw(&caller, 404, t!("edit.not_found")).await;
                 };
                 let remove = form.action == "unlink";
                 let incoming = remove && form.ticks.get("incoming").is_some_and(|s| s == "true");
@@ -189,12 +213,11 @@ pub(super) async fn edit(
             Ok(_) if form.action == "handover" => Ok(redirect(&format!("/issues/{id}"))),
             Ok(_) => Ok(redirect(&format!("{path}#links"))),
             Err(ErrorCode::NotFound) => Err(ErrorCode::NotFound),
-            Err(ErrorCode::InvalidTransition | ErrorCode::InvalidInput) if form.action != "handover" => draw(
-                &caller,
-                400,
-                "Check the link. Issues cannot link to themselves, repeat a link or form a cycle.",
-            )
-            .await,
+            Err(ErrorCode::InvalidTransition | ErrorCode::InvalidInput)
+                if form.action != "handover" =>
+            {
+                draw(&caller, 400, t!("edit.check")).await
+            }
             Err(code) => draw(&caller, code.http_status(), refused(code)).await,
         }
     };

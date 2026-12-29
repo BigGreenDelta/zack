@@ -46,9 +46,22 @@ pub(super) async fn show(
     }
 }
 
+fn label(state: SavedState) -> &'static str {
+    match state {
+        SavedState::Waiting => t!("model.waiting"),
+        SavedState::Filed => t!("saved.filed"),
+        SavedState::Skipped => t!("saved.skipped"),
+        SavedState::Failed => t!("talk.failed"),
+    }
+}
+
 fn state(chat: &SavedChat) -> String {
-    let urgent = if chat.urgent { "Urgent · " } else { "" };
-    format!("{urgent}{}", home::words(&wire(&chat.state)))
+    let state = label(chat.state);
+    if chat.urgent {
+        format!("{} · {state}", t!("saved.urgent"))
+    } else {
+        state.into()
+    }
 }
 
 async fn index(app: &App, caller: &Caller, look: Look) -> Result<Response, ErrorCode> {
@@ -66,10 +79,15 @@ async fn index(app: &App, caller: &Caller, look: Look) -> Result<Response, Error
     let found: List<SavedChat> =
         serde_json::from_value(data).map_err(|_| ErrorCode::Unavailable)?;
     let q = tagless(&q);
+    let wiki = t!("wiki.wiki");
+    let title = t!("saved.chats");
+    let search = t!("saved.search");
+    let state_label = t!("saved.state");
+    let all_states = t!("saved.states");
     let mut main = format!(
-        r#"<section class="card"><a href="/find?show=wiki">Wiki</a><h1>Saved chats</h1>
-        <form action="/wiki/saved" role="search"><input class="t" type="search" name="q" value="{q}" maxlength="200" placeholder="Search chats" aria-label="Search chats">
-        <select class="t" name="state" aria-label="Filing state"><option value="">All states</option>"#
+        r#"<section class="card"><a href="/find?show=wiki">{wiki}</a><h1>{title}</h1>
+        <form action="/wiki/saved" role="search"><input class="t" type="search" name="q" value="{q}" maxlength="200" placeholder="{search}" aria-label="{search}">
+        <select class="t" name="state" aria-label="{state_label}"><option value="">{all_states}</option>"#
     );
     for choice in states {
         let on = if selected == Some(choice) {
@@ -81,25 +99,28 @@ async fn index(app: &App, caller: &Caller, look: Look) -> Result<Response, Error
         let _ = write!(
             main,
             r#"<option value="{value}"{on}>{}</option>"#,
-            home::words(&value)
+            label(choice)
         );
     }
-    main.push_str(
-        r#"</select><button class="p">Search</button></form></section><section class="card">"#,
+    let _ = write!(
+        main,
+        r#"</select><button class="p">{}</button></form></section><section class="card">"#,
+        t!("phone.search")
     );
     main.push_str(&home::list(
         &found.items,
-        i64::from(found.total_count),
+        found.items.len() as i64,
         23_000,
-        "No saved chats found.",
-        "# more",
+        t!("saved.none"),
+        t!("home.show_more"),
         |chat| home::Item {
-            href: format!("/wiki/saved/{}", chat.id),
+            href: Some(format!("/wiki/saved/{}", chat.id)),
+            until: None,
             title: chat.title.clone(),
             detail: format!(
-                "{} · Part {} · {}",
-                chat.created_at.format("%b %-d, %Y"),
-                chat.part,
+                "{} · {} · {}",
+                home::day(chat.created_at),
+                t!("saved.part", part = chat.part),
                 chat.app
             ),
             chip: state(chat),
@@ -111,22 +132,17 @@ async fn index(app: &App, caller: &Caller, look: Look) -> Result<Response, Error
             main,
             r#"<form action="/wiki/saved"><input type="hidden" name="q" value="{q}">
             <input type="hidden" name="state" value="{}"><input type="hidden" name="cursor" value="{}">
-            <button>Older chats</button></form>"#,
+            <button>{}</button></form>"#,
             selected.as_ref().map(wire).unwrap_or_default(),
-            tagless(&cursor)
+            tagless(&cursor),
+            t!("saved.older")
         );
     }
     main.push_str("</section>");
-    Ok(phone::shell(200, "Saved chats", "", 0, &main))
+    Ok(phone::shell(200, title, "", 0, &main))
 }
 
 async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Response, ErrorCode> {
-    let mut tx = app
-        .scoped(caller.principal.workspace, caller.principal.actor)
-        .await?;
-    let visible = zack_core::saved::addresses(&mut tx, caller.principal, &[id]).await?;
-    drop(tx);
-    let id = *visible.get(&id).ok_or(ErrorCode::NotFound)?;
     let input = SavedGetInput {
         id,
         cursor: look.cursor.clone(),
@@ -134,27 +150,52 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
     let data = fetch(app, caller, Input::SavedGet(Box::new(input))).await?;
     let saved: SavedGetOutput = serde_json::from_value(data).map_err(|_| ErrorCode::Unavailable)?;
     let chat = saved.chat;
+    let id = chat.id;
     let mut main = format!(
-        r#"<article class="card"><a href="/wiki/saved">Saved chats</a><h1>{}</h1>
-        <p>{} · {} · Part {} · {}</p>"#,
-        tagless(&chat.title),
+        r#"<article class="card"><a href="/wiki/saved">{title}</a><h1>{}</h1>
+        <p>{} · {} · {} · {}</p>"#,
+        esc(&chat.title),
         state(&chat),
-        chat.created_at.format("%b %-d, %Y"),
-        chat.part,
-        tagless(&chat.app)
+        home::day(chat.created_at),
+        t!("saved.part", part = chat.part),
+        esc(&chat.app),
+        title = t!("saved.chats")
     );
-    let path = format!("/saved/{id}/delete");
-    let _ = write!(
-        main,
-        r#"<details><summary>Delete chat</summary>
-        <p>This permanently deletes all saved parts of this session and blocks future saves from it. Filed wiki pages stay.</p>
-        <form method="post" action="{path}"><input type="hidden" name="csrf" value="{}">
-        <input type="hidden" name="rev" value="{}"><button name="action" value="delete">Delete all parts permanently</button></form></details>"#,
-        csrf(app, &holder(caller), &path),
-        chat.rev.get()
-    );
+    for action in ["delete", "redact"] {
+        let path = format!("/saved/{id}/{action}");
+        let (summary, warning, button, field) = if action == "delete" {
+            (
+                t!("saved.delete"),
+                t!("saved.delete_note"),
+                t!("saved.delete_all"),
+                String::new(),
+            )
+        } else {
+            let field = format!(
+                r#"<textarea class="t" name="text" aria-label="{}" autocomplete="off" spellcheck="false" required></textarea>"#,
+                t!("saved.redact")
+            );
+            (
+                t!("saved.redact"),
+                t!("saved.redact_note"),
+                t!("saved.redact_all"),
+                field,
+            )
+        };
+        let _ = write!(
+            main,
+            r#"<details><summary>{summary}</summary><p>{warning}</p>
+            <form method="post" action="{path}"><input type="hidden" name="csrf" value="{}">
+            <input type="hidden" name="rev" value="{}">{field}<button name="action" value="{action}">{button}</button></form></details>"#,
+            csrf(app, &holder(caller), &path),
+            chat.rev.get()
+        );
+    }
     let header = main.len();
-    for (heading, note) in [("Note", saved.note), ("Result", saved.result)] {
+    for (heading, note) in [
+        (t!("contacts.note"), saved.note),
+        (t!("saved.result"), saved.result),
+    ] {
         if let Some(note) = note.filter(|s| !s.is_empty()) {
             let _ = write!(
                 main,
@@ -164,7 +205,11 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
         }
     }
     if !saved.pages.is_empty() {
-        main.push_str(r#"<h2>Filed to</h2><ul class="rows">"#);
+        let _ = write!(
+            main,
+            r#"<h2>{}</h2><ul class="rows">"#,
+            t!("saved.filed_to")
+        );
         for page in saved.pages {
             let _ = write!(
                 main,
@@ -175,7 +220,11 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
         }
         main.push_str("</ul>");
     }
-    main.push_str(r#"</article><article class="card"><h2>Conversation</h2>"#);
+    let _ = write!(
+        main,
+        r#"</article><article class="card"><h2>{}</h2>"#,
+        t!("talk.conversation")
+    );
     let full = look.all == "1";
     let mut text = esc(&saved.text);
     if !full && main.len() + text.len() > CARD - 800 {
@@ -185,21 +234,23 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
             .unwrap_or_default();
         if main.len() > CARD - 2_000 {
             main.truncate(header);
-            main.push_str("<p>Open the full part to see the notes and filing links.</p>");
+            let _ = write!(main, "<p>{}</p>", t!("saved.open"));
         }
         let end = text.floor_char_boundary((CARD - 1_000 - main.len()).min(text.len()));
         text.truncate(end);
         let _ = write!(
             main,
-            r#"<pre class="exact"><span>{text}</span></pre><p class="more"><a href="?all=1{cursor}">Show all of this part</a></p>"#
+            r#"<pre class="exact"><span>{text}</span></pre><p class="more"><a href="?all=1{cursor}">{}</a></p>"#,
+            t!("saved.all")
         );
     } else {
         let _ = write!(main, r#"<pre class="exact"><span>{text}</span></pre>"#);
         if let Some(cursor) = saved.cursor {
             let _ = write!(
                 main,
-                r#"<p class="more"><a href="?all=1&amp;cursor={}">Continue reading</a></p>"#,
-                tagless(&cursor)
+                r#"<p class="more"><a href="?all=1&amp;cursor={}">{}</a></p>"#,
+                tagless(&cursor),
+                t!("saved.continue")
             );
         }
     }
@@ -213,27 +264,40 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
     ))
 }
 
-pub(super) async fn delete(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Response {
+pub(super) async fn change(
+    State(app): AppRef,
+    Path((id, action)): Path<(Id, String)>,
+    request: Request,
+) -> Response {
     let run = async {
         let (parts, form) = submitted(&app, request).await?;
-        let caller = person(&app, &parts)
-            .await?
-            .ok_or(ErrorCode::Unauthenticated)?;
-        let path = format!("/saved/{id}/delete");
-        if form.action != "delete" || !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
+        let caller = person(&app, &parts).await?.ok_or(ErrorCode::Forbidden)?;
+        let path = format!("/saved/{id}/{action}");
+        if form.action != action || !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
             return Err(ErrorCode::Forbidden);
         }
-        let input = Input::SavedDelete(Box::new(zack_proto::SavedDeleteInput {
-            id,
-            expected: form.rev.ok_or(ErrorCode::InvalidInput)?,
-        }));
+        let expected = form.rev.ok_or(ErrorCode::InvalidInput)?;
+        let (input, to) = match action.as_str() {
+            "delete" => (
+                Input::SavedDelete(Box::new(zack_proto::SavedDeleteInput { id, expected })),
+                "/wiki/saved".to_string(),
+            ),
+            "redact" => {
+                let passage = zack_proto::Secret::new(form.text.replace("\r\n", "\n"))?;
+                (
+                    Input::SavedRedact(Box::new(zack_proto::SavedRedactInput {
+                        id,
+                        expected,
+                        passages: vec![passage],
+                    })),
+                    format!("/wiki/saved/{id}"),
+                )
+            }
+            _ => return Err(ErrorCode::InvalidInput),
+        };
         match phone::write(&app, &caller, &form, input).await {
-            Ok(_) => Ok(redirect("/wiki/saved")),
-            Err(ErrorCode::StaleRevision) => Ok(notice(
-                409,
-                "The chat changed",
-                "Reload the chat before deleting it.",
-            )),
+            Ok(_) => Ok(redirect(&to)),
+            Err(ErrorCode::StaleRevision) => Ok(notice(409, t!("saved.stale"), t!("saved.reload"))),
             Err(code) => Err(code),
         }
     };

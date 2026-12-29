@@ -2,32 +2,21 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SESSION: &str = "11111111-2222-3333-4444-555555555555";
-const CLAUDE: &str = ".claude/projects/demo/11111111-2222-3333-4444-555555555555.jsonl";
+pub(super) const CLAUDE: &str = ".claude/projects/demo/11111111-2222-3333-4444-555555555555.jsonl";
 const CODEX: &str = ".codex/sessions/2026/01/02/rollout-2026-01-02T10-00-00-11111111-2222-3333-4444-555555555555.jsonl";
 
-fn save(bench: &Bench) -> tokio::process::Command {
+pub(super) fn save(bench: &Bench) -> tokio::process::Command {
     let mut command = bench.command(&["save", "--from-command"]);
     command
         .env("CLAUDE_CODE_SESSION_ID", SESSION)
-        .env_remove("FAST_SAVE_STATE_DIR")
-        .env_remove("AGENT_SKILLS_ENV")
         .env_remove("XDG_STATE_HOME");
     command
 }
-fn speech(id: u8, text: &str) -> Value {
+pub(super) fn speech(id: u8, text: &str) -> Value {
     json!({"type":"user","uuid":id.to_string(),"timestamp":format!("2026-01-01T01:00:{id:02}Z"),"message":{"content":text}})
 }
-fn log(rows: &[Value]) -> String {
+pub(super) fn log(rows: &[Value]) -> String {
     rows.iter().map(|v| format!("{v}\r\n")).collect()
-}
-#[cfg(target_os = "linux")]
-pub(super) fn save_example(bench: &Bench) -> tokio::process::Command {
-    let rows = [
-        speech(1, "Private message"),
-        speech(2, "/save Private note"),
-    ];
-    bench.home.write(CLAUDE, &log(&rows));
-    save(bench)
 }
 pub(super) fn receipt(call: &Call) -> Answer {
     let input: zack_proto::SavedAddInput = serde_json::from_slice(&call.body).unwrap();
@@ -37,7 +26,7 @@ pub(super) fn receipt(call: &Call) -> Answer {
 fn link(mock: &Mock, n: u128) -> String {
     format!("{}/wiki/saved/{}", mock.origin, Id::from_u128(n))
 }
-pub(super) fn checkpoint(bench: &Bench) -> Value {
+fn checkpoint(bench: &Bench) -> Value {
     let state = tree(&bench.store.dir(PROFILE).unwrap());
     let bytes = state
         .iter()
@@ -62,7 +51,7 @@ async fn claude_only_sends_speech_once_and_reads_the_note_without_a_shell() {
         json!({"type":"user","isCompactSummary":true,"message":{"content":"hidden"}}),
         json!({"type":"user","isSidechain":true,"message":{"content":"hidden"}}),
         json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"while waiting"}}),
-        json!({"type":"user","toolUseResult":{"answers":{"Which?":"Blue"}}}),
+        json!({"type":"user","toolUseResult":{"answers":{"Which?":"Blue"}},"message":{"content":"hidden tool answer"}}),
         json!({"type":"assistant","message":{"content":[{"type":"text","text":"Done, password: /a,b;42"},{"type":"text","text":"Also done.\u{0}SURROGATE"}]}}),
         speech(
             9,
@@ -97,16 +86,12 @@ async fn claude_only_sends_speech_once_and_reads_the_note_without_a_shell() {
     assert_eq!(input["urgent"], true);
     assert_eq!(input["title"], "Plan");
     let text = input["text"].as_str().unwrap();
-    for keep in [
-        "Which?\nAnswer: Blue",
-        "Check",
-        "while waiting",
-        "Also done.�",
-        "[secret removed]",
-    ] {
+    for keep in ["Check", "while waiting", "Also done.�", "[secret removed]"] {
         assert!(text.contains(keep), "{text}");
     }
-    for omit in ["hidden", "<command", "/save", "/a,b;42", "Saving."] {
+    for omit in [
+        "hidden", "Which?", "Blue", "<command", "/save", "/a,b;42", "Saving.",
+    ] {
         assert!(!text.contains(omit), "{text}");
     }
     let state = checkpoint(&bench);
@@ -232,12 +217,12 @@ async fn strips_context_and_scrubs_metadata_and_environment_before_sending() {
     let mock = bench.mock(receipt).await;
     bench.sign_in(&mock.origin, 900);
     let rows = [
-        speech(1, "[Orca: items [a].]\n<<<\nhidden\n>>>\n\nMy own question"),
-        speech(2, "/save important detail"),
         speech(
-            3,
-            "──── From: agent\nhidden\n────────────────────\n\n[Agent mail. End.]\n\nMy own reply",
+            1,
+            "<system-reminder>hidden</system-reminder>My own question",
         ),
+        speech(2, "/save important detail"),
+        speech(3, "My own reply"),
         json!({"type":"custom-title","customTitle":"token: 1234abcd5678"}),
         json!({"type":"user","cwd":format!("demo/{CANARY}"),"message":{"content":"<skill>hidden"}}),
         speech(
@@ -379,50 +364,6 @@ async fn warns_after_a_confirmed_save_when_the_state_is_read_only() {
 }
 
 #[tokio::test]
-async fn a_v1_cursor_never_silently_hides_or_repeats_speech() {
-    for custom in [false, true] {
-        let bench = Bench::new();
-        let mock = bench.mock(receipt).await;
-        bench.sign_in(&mock.origin, 900);
-        let folder = if custom {
-            bench.home.write(
-                ".config/agent-skills/env",
-                "export FAST_SAVE_STATE_DIR='$HOME/old state'\nFAST_SAVE_ZACK_PROFILE=other\n",
-            );
-            "old state"
-        } else {
-            ".local/state/fast-save"
-        };
-        let old =
-            json!({"sources":[Id::from_u128(42)],"last_id":"1","last_time":"2026-01-01T01:00:01Z"})
-                .to_string();
-        let file = bench.home.write(&format!("{folder}/{SESSION}.json"), &old);
-        bench.home.write(
-            CLAUDE,
-            &log(&[speech(1, "Before"), speech(2, "After"), speech(3, "/save")]),
-        );
-        let result = save(&bench).output().await.unwrap();
-        assert!(
-            out(&result).contains("\nV1 save found: "),
-            "{} {}",
-            out(&result),
-            err(&result)
-        );
-        let calls = mock.op("saved.add");
-        let input = calls[0].json();
-        assert_eq!(input["part"], 1);
-        assert!(input["text"].as_str().unwrap().contains("Before\n\nAfter"));
-        let repeat = save(&bench).output().await.unwrap();
-        assert_eq!(
-            out(&repeat),
-            format!("Saved already, nothing new since: {}\n", link(&mock, 1))
-        );
-        assert_eq!(mock.op("saved.add").len(), 1);
-        assert_eq!(fs::read_to_string(file).unwrap(), old);
-    }
-}
-
-#[tokio::test]
 async fn changed_retry_starts_at_the_last_confirmed_speech() {
     for replacement in ["Edited", ""] {
         let bench = Bench::new();
@@ -553,4 +494,43 @@ async fn two_project_names_for_one_log_are_unambiguous() {
     let result = save(&bench).output().await.unwrap();
     assert!(result.status.success(), "{}", err(&result));
     assert_eq!(mock.op("saved.add").len(), 1);
+}
+
+#[tokio::test]
+async fn only_the_current_branch_is_saved() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    let mut abandoned = speech(2, "abandoned");
+    abandoned["parentUuid"] = json!("1");
+    let mut current = speech(3, "new branch");
+    current["parentUuid"] = json!("1");
+    bench
+        .home
+        .write(CLAUDE, &log(&[speech(1, "Question"), abandoned, current]));
+    let result = save(&bench).output().await.unwrap();
+    assert!(result.status.success(), "{}", err(&result));
+    let input = mock.op("saved.add")[0].json().to_string();
+    assert!(input.contains("new branch") && !input.contains("abandoned"));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_direct_command_follows_the_language_of_the_terminal() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    bench.home.write(CLAUDE, &log(&[speech(1, "Question")]));
+    let result = bench
+        .command(&["save", "--session", SESSION])
+        .env("LANGUAGE", "de")
+        .env("LC_ALL", "de_DE.UTF-8")
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success(), "{}", err(&result));
+    assert_eq!(
+        out(&result).trim(),
+        format!("Gespeichert: {}", link(&mock, 1))
+    );
 }

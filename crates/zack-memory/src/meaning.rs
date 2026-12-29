@@ -5,7 +5,7 @@ use crate::{
     Tx,
     index::FOLDED,
     scope::{OBJECTS, Viewer, open},
-    search::{ASKED, Found, QUERY, SCORE, named, split_query, vector_literal},
+    search::{ASKED, Found, KEPT, QUERY, SCORE, named, split_query, vector_literal},
     wire::db,
 };
 use zack_proto::*;
@@ -34,7 +34,7 @@ impl Question {
         let (words, _) = split_query(&input.query);
         let word = |w: &str| w.chars().filter(|c| c.is_alphabetic()).count() > 2;
         if input.query.contains(['"', '\0'])
-            || Ref::typed_key(&input.query).is_some()
+            || Ref::typed_issue(&input.query).is_some()
             || !words.split_whitespace().any(word)
         {
             return None;
@@ -386,6 +386,7 @@ async fn found_among(
     .bind(vector_literal(&question.unit))
     .bind(f64::from(question.floor))
     .bind(most)
+    .persistent(KEPT)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

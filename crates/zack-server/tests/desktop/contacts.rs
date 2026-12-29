@@ -5,9 +5,9 @@ use zack_app::{
     sync, views,
 };
 
-type Window = rune::Runtime<State>;
+pub(super) type Window = rune::Runtime<State>;
 
-async fn window(stack: &Stack, home: &Temp) -> Window {
+pub(super) async fn window(stack: &Stack, home: &Temp) -> Window {
     let (key, tokens) = stack.desktop().await;
     let login = sync::Login {
         origin: stack.origin.clone(),
@@ -24,7 +24,7 @@ async fn window(stack: &Stack, home: &Temp) -> Window {
     )
 }
 /// Runs the window until `ready`. A write that the server refuses fails at once.
-async fn until(ui: &mut Window, what: &str, ready: impl AsyncFn(&State) -> bool) {
+pub(super) async fn until(ui: &mut Window, what: &str, ready: impl AsyncFn(&State) -> bool) {
     let end = Instant::now() + Duration::from_secs(25);
     loop {
         ui.update(|s, tx| {
@@ -87,6 +87,41 @@ async fn contacts_reach_a_project_that_is_no_product() {
     .await;
     let anna = ui.state.db.contacts.iter().find(|c| c.name == "Anna Berg");
     let anna = anna.unwrap().id.clone();
+    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
+
+    // Help for this contact, in its menu and once in Cmd K, on the page for exactly this one. Offline there is none.
+    ui.state
+        .apply(Act::Contact(ContactAct::MoreMenu(anna.clone())));
+    let Some(zack_app::state::Overlay::Menu(menu)) = &ui.state.ov else {
+        panic!("no menu");
+    };
+    assert!(menu.items.iter().any(|i| i.text == "Help a customer"));
+    ui.state.apply(Act::Close);
+    ui.state.apply(Act::Palette);
+    ui.state.query = rune::TextEdit::new("help a customer");
+    let found: Vec<_> = ui.state.results().into_iter().flatten().collect();
+    let mut helps = found.iter().filter(|i| i.text == "Help a customer");
+    let (Some(help), None) = (helps.next(), helps.next()) else {
+        panic!("{:?}", found.iter().map(|i| &i.text).collect::<Vec<_>>());
+    };
+    assert!(matches!(&help.act, Act::Help(id) if *id == anna));
+    let id = ui
+        .state
+        .db
+        .contact(&anna)
+        .unwrap()
+        .remote
+        .clone()
+        .unwrap()
+        .id;
+    let page = format!("{}/help?contact={id}", stack.origin);
+    assert_eq!(ui.state.help_page(&anna), Some(page));
+    let page = format!("{}/help", stack.origin);
+    assert_eq!(ui.state.help_page(""), Some(page));
+    ui.state.offline = true;
+    assert_eq!(ui.state.help_page(&anna), None);
+    ui.state.offline = false;
+    ui.state.apply(Act::Close);
     ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
 
     // The next step becomes an issue, here without a side.

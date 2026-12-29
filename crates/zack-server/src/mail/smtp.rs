@@ -2,7 +2,7 @@
 use lettre::{
     Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
     message::{Mailbox, MultiPart},
-    transport::smtp::{Error, authentication::Credentials},
+    transport::smtp::{Error, authentication::Credentials, extension::ClientId},
 };
 use std::{error::Error as _, io, time::Duration};
 use zack_proto::Id;
@@ -24,35 +24,56 @@ pub(super) fn settings(
             "SMTP_PASSWORD",
         ] {
             if get(name).is_some() {
-                return Err("missing SMTP_HOST");
+                return Err(t!("mail.host"));
             }
         }
         return Ok(None);
     };
+    let name = host.strip_suffix('.').unwrap_or(&host);
+    if host.parse::<std::net::IpAddr>().is_err()
+        && (name.len() > 253
+            || name.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            }))
+    {
+        return Err(t!("mail.host_invalid"));
+    }
     let from = get("SMTP_FROM")
-        .ok_or("missing SMTP_FROM")?
+        .ok_or(t!("mail.from"))?
         .parse()
-        .map_err(|_| "SMTP_FROM must be a sender like Zack <zack@example.com>")?;
+        .map_err(|_| t!("mail.sender"))?;
     let port = get("SMTP_PORT")
         .map_or(Ok(587), |p| p.parse::<u16>())
         .ok()
         .filter(|p| *p > 0)
-        .ok_or("SMTP_PORT must be a number from 1 to 65535")?;
+        .ok_or(t!("mail.port"))?;
     let security = get("SMTP_SECURITY");
     let default = if port == 465 { "tls" } else { "starttls" };
     let mut client = match security.as_deref().unwrap_or(default) {
         "tls" => AsyncSmtpTransport::<Tokio1Executor>::relay(&host),
         "starttls" => AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&host),
-        _ => return Err("SMTP_SECURITY must be tls or starttls"),
+        _ => return Err(t!("mail.security")),
     }
-    .map_err(|_| "could not set up TLS for SMTP_HOST")?
+    .map_err(|_| t!("mail.setup"))?
     .port(port);
+    if let Some(origin) = get("ZACK_PUBLIC_ORIGIN").and_then(|s| reqwest::Url::parse(&s).ok())
+        && let Some(domain) = origin.domain()
+        && domain.contains('.')
+    {
+        client = client.hello_name(ClientId::Domain(domain.to_owned()));
+    }
     match (get("SMTP_USER"), get("SMTP_PASSWORD")) {
         (None, None) => {}
         (Some(user), Some(password)) => {
             client = client.credentials(Credentials::new(user, password));
         }
-        _ => return Err("set both SMTP_USER and SMTP_PASSWORD or leave both empty"),
+        _ => return Err(t!("mail.credentials")),
     }
     Ok(Some(Relay {
         client: client.build(),
@@ -61,26 +82,25 @@ pub(super) fn settings(
 }
 
 impl Relay {
-    pub(super) async fn send(
-        &self,
-        id: Id,
-        to: &str,
-        subject: &str,
-        text: String,
-        html: String,
-    ) -> Result<(), &'static str> {
+    pub(super) async fn send(&self, id: Id, ready: super::Ready) -> Result<(), &'static str> {
+        let super::Ready {
+            to,
+            subject,
+            text,
+            html,
+        } = ready;
         // A login names a bare address. Never interpret a display name as another destination.
-        let address: Address = to.parse().map_err(|_| "invalid recipient address")?;
+        let address: Address = to.parse().map_err(|_| t!("mail.recipient"))?;
         let mail = Message::builder()
             .from(self.from.clone())
             .to(Mailbox::new(None, address))
             .message_id(Some(format!("<{id}@{}>", self.from.email.domain())))
             .subject(subject.replace(['\r', '\n'], " "))
             .multipart(MultiPart::alternative_plain_html(text, html))
-            .map_err(|_| "could not prepare the mail")?;
+            .map_err(|_| t!("mail.prepare"))?;
         tokio::time::timeout(Duration::from_secs(15), self.client.send(mail))
             .await
-            .map_err(|_| "no answer from the SMTP server within 15 seconds")?
+            .map_err(|_| t!("mail.timeout"))?
             .map_err(reason)?;
         Ok(())
     }
@@ -93,16 +113,18 @@ fn reason(error: Error) -> &'static str {
         .filter_map(|cause| cause.downcast_ref::<io::Error>())
         .any(|cause| cause.kind() == io::ErrorKind::InvalidData);
     if error.is_tls() || invalid {
-        "SMTP could not start TLS. Check SMTP_HOST, SMTP_SECURITY and the certificate"
+        t!("mail.tls")
     } else if let Some(code) = error.status() {
         match u16::from(code) {
-            530 | 534 | 535 => "SMTP login failed. Check SMTP_USER and SMTP_PASSWORD",
-            400..=499 => "the SMTP server could not accept mail now. Try again later",
-            _ => "the SMTP server refused the mail. Check SMTP_FROM and the recipient",
+            530 | 534 | 535 => t!("mail.login"),
+            400..=499 => t!("mail.busy"),
+            _ => t!("mail.refused"),
         }
+    } else if error.is_response() {
+        t!("mail.response")
     } else if error.is_client() {
-        "the SMTP server needs to support STARTTLS and a compatible login"
+        t!("mail.starttls")
     } else {
-        "could not reach the SMTP server. Check SMTP_HOST and SMTP_PORT"
+        t!("mail.reach")
     }
 }

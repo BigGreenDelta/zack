@@ -4,7 +4,7 @@ name: Desktop install
 # install, start, update, zack doctor, remove. scripts/desktop/prove-install.py says what it checks.
 on:
   push:
-    branches: [main]
+    branches: [main, v2, v2-next]
     tags: ["v2-desktop-*"]
   pull_request:
     # A draft leaves out the Mac, as in desktop.yml.
@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event.pull_request.draft && '["linux"]' || '["linux", "macos"]') }}
+        system: ${{ fromJSON((github.event.pull_request.draft || github.event_name == 'pull_request' && github.event.repository.fork) && '["linux"]' || '["linux", "macos"]') }}
     runs-on: ${{ matrix.system == 'macos' && 'macos-26-intel' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
@@ -71,9 +71,13 @@ jobs:
             sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev libxkbcommon-x11-0 \
               xvfb mesa-vulkan-drivers desktop-file-utils xdg-utils
           else
-            brew install --quiet postgresql@17 openssl@3
             echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-            pg=$(brew --prefix postgresql@17)/bin
+            # Homebrew has nothing ready for Intel any more and would build it for an hour.
+            of=postgresql-17.12.0-x86_64-apple-darwin
+            curl -fsSL -o "$RUNNER_TEMP/pg.tgz" "https://github.com/theseus-rs/postgresql-binaries/releases/download/17.12.0/$of.tar.gz"
+            echo "34ba0eca0f15776b4ab9a07b2decc6fb0b1910a57870ad7d7dacb7399b43c9bd  $RUNNER_TEMP/pg.tgz" | shasum -a 256 -c
+            tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/pg.tgz"
+            pg=$RUNNER_TEMP/$of/bin
             echo "$pg" >> "$GITHUB_PATH"
             echo zack > "$RUNNER_TEMP/password"
             LC_ALL=C "$pg/initdb" -D "$RUNNER_TEMP/db" -U zack -A scram-sha-256 --pwfile "$RUNNER_TEMP/password" -E UTF8 > /dev/null

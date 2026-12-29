@@ -205,9 +205,12 @@ fn an_edited_copy_stays() {
     assert!(copy.exists());
 }
 
+/// The questions of Claude Code come from a hook in here.
+const SETTINGS: &str = ".claude/settings.json";
 /// Every file of a client that Zack writes into.
-const CLIENTS: [&str; 9] = [
+const CLIENTS: [&str; 10] = [
     ".claude.json",
+    SETTINGS,
     CODEX,
     CURSOR,
     ".gemini/antigravity/mcp_config.json",
@@ -275,7 +278,9 @@ fn a_file_behind_a_link_changes_there_and_the_link_stays() {
                 assert_eq!(fs::read_link(home.at(file)).unwrap(), *target, "{file}");
                 let text = fs::read_to_string(place).unwrap();
                 assert!(slashes(&text).contains(&slashes(EXE)), "{file}: {text}");
-                assert_eq!(text.contains("--code"), again, "{file}: {text}");
+                // There was no hook in those versions.
+                let code = again && *file != SETTINGS;
+                assert_eq!(text.contains("--code"), code, "{file}: {text}");
             }
             let (gone, said) = home.disconnect();
             assert!(gone, "{said}");
@@ -307,7 +312,7 @@ fn an_empty_file_goes_only_where_zack_made_it() {
             let files: Vec<&str> = files.collect();
             assert_eq!(
                 files.len(),
-                6,
+                7,
                 "Zack makes one for each client but Gemini CLI"
             );
             fs::create_dir_all(home.at("dot")).unwrap();
@@ -338,6 +343,7 @@ fn an_empty_file_goes_only_where_zack_made_it() {
             }
             if case == "folder" {
                 for dir in [
+                    ".claude",
                     ".codex",
                     ".cursor",
                     ".gemini",
@@ -434,7 +440,7 @@ fn a_link_that_changes_in_between_stops_the_edit() {
         }
     }
     // Whoever puts a whole file somewhere does not replace a link either.
-    assert!(put(&receipt, &name, b"2", 0o600, || Ok(())).is_err());
+    assert!(put(&receipt, &name, b"2", 0o600, |_| Ok(true)).is_err());
     assert_eq!(fs::read_link(&name).unwrap(), two);
     let left = fs::read_dir(&home.0).unwrap().count();
     assert_eq!(left, 3, "no half of a file is left");
@@ -814,8 +820,10 @@ fn the_lists_of_the_first_release_still_count() {
     let home = Home::new();
     home.write(CODEX, "");
     let cursor = home.write(CURSOR, "{\"theme\":1}");
-    home.write(".claude/settings.json", "{}");
+    home.write(SETTINGS, "{}");
     home.connect(false);
+    // That release had no hook.
+    home.write(SETTINGS, "{}");
     let launch = json!({"command":EXE,"args":["mcp","--profile",PROFILE]});
     let real = |name: &str| {
         let path = os::canonicalize(&home.at(name)).unwrap();

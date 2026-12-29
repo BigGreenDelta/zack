@@ -1907,6 +1907,33 @@ async fn tables(pool: &PgPool) -> (i64, i64) {
 }
 
 #[tokio::test]
+async fn existing_pages_gain_russian_stems_only_once() {
+    let (pool, admin, name) = scratch().await;
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let all = sqlx::migrate::Migrator::new(directory.clone())
+        .await
+        .unwrap();
+    let mut before = sqlx::migrate::Migrator::DEFAULT;
+    before.migrations = all.iter().filter(|m| m.version < 9008).cloned().collect();
+    before.run(&pool).await.unwrap();
+    let w = World::seed(pool.clone()).await;
+    let page = w
+        .page(w.ada, "notes", "Notes", "Ёлки. Rechnung. Deployed.")
+        .await;
+    let stems = "SELECT count(*) FROM search_postings WHERE workspace_id=$1 AND term='wелк'";
+    assert_eq!(w.number(stems).await, 0);
+    let migration = std::fs::read_to_string(directory.join("9008_russian_search.sql")).unwrap();
+    for _ in 0..2 {
+        sqlx::raw_sql(&migration).execute(&pool).await.unwrap();
+        assert_eq!(w.number(stems).await, 1);
+        for query in ["елками", "Rechnungen", "deploying"] {
+            assert_eq!(sources(&w.find(w.bob, query).await), [page_ref(&page)]);
+        }
+    }
+    drop_scratch(pool, admin, name).await;
+}
+
+#[tokio::test]
 async fn migration_gives_existing_rows_the_audience_of_their_page() {
     let (pool, admin, name) = scratch().await;
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
@@ -2053,8 +2080,20 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
     // The code of today also reads contacts. Their tables touch nothing that is tested here.
     let contacts = std::fs::read_to_string(directory.join("0015_contacts.sql")).unwrap();
     sqlx::raw_sql(&contacts).execute(&pool).await.unwrap();
-    // Today's writer uses the indexes, issue aliases and review columns. Keep the
-    // pre-0008 audience from 0007 while exercising both sides of 0008.
+    // The same for hours, whose own step needs the ones before it.
+    sqlx::raw_sql(
+        "CREATE TABLE time_entries(workspace_id uuid,id uuid,person_id uuid,author_id uuid,archived_at timestamptz);
+         CREATE TABLE time_projects(workspace_id uuid,id uuid);
+         CREATE TABLE time_locks(workspace_id uuid,id uuid,person_id uuid,archived_at timestamptz);
+         DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname='zack_runtime') THEN
+             GRANT SELECT ON time_entries,time_projects,time_locks TO zack_runtime;
+         END IF; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Exercise today's writer on both sides of 0008. Install the derived indexes
+    // and private citation tables here so the pre-0008 audience still comes from 0007.
     for file in [
         "0020_link_mentions.sql",
         "0021_search_candidates.sql",
@@ -2062,6 +2101,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
         "9001_issue_keys.sql",
         "9004_page_review.sql",
         "9008_russian_search.sql",
+        "9011_saved_chats.sql",
     ] {
         sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
             .execute(&pool)
@@ -2201,7 +2241,8 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
             .total_count,
         2
     );
-    assert_eq!(tables(&pool).await, (50, 50));
+    // The three that stand in for the hours have no rule of their own.
+    assert_eq!(tables(&pool).await, (56, 53));
 
     // The owner can still publish the old name on purpose.
     let current = read!(w, ada, pages::get, get(object("page", plan))).unwrap();
@@ -2291,6 +2332,19 @@ async fn a_hidden_fact_id_is_no_obstacle_and_stays_untouched() {
 #[tokio::test]
 async fn only_a_person_can_review_a_visible_version() {
     let w = World::new().await;
+    let own = w
+        .page(w.ada, &House::Own(w.ada).slug(), "Rules", "Ask first")
+        .await;
+    let check = PageReviewInput {
+        id: own.id,
+        expected: own.rev,
+        action: PageAction::Check,
+    };
+    assert_eq!(
+        write!(w, w.bob, pages::review, check.clone()),
+        Err(ErrorCode::Forbidden)
+    );
+    write!(w, w.ada, pages::review, check).unwrap();
     let page = w.page(w.ada, "guide", "Guide", "Open on Monday").await;
     let change = |expected, action| PageReviewInput {
         id: page.id,

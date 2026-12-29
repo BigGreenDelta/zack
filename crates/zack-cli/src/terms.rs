@@ -10,6 +10,7 @@ use crate::{
     seat::{self, Host, Mode, Seat},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -121,6 +122,37 @@ impl Allowed {
         let seat = seat.clone();
         Ok(Self { seat, args })
     }
+    /// A new session for an issue that a person gave to it. It has the person's own settings, and may
+    /// edit in its folder on top. What would ask a person is refused. Only Claude Code commits there
+    /// by itself: whoever may write into `.git` can leave there what runs outside of a sandbox, and
+    /// OpenCode runs no commands here.
+    pub async fn first(seat: &mut Seat) -> Result<Self> {
+        let first = match seat.host {
+            Host::Claude => {
+                "--permission-mode=acceptEdits;--allowedTools;Bash(git add:*);Bash(git commit:*);mcp__zack"
+            }
+            Host::Codex => "--json;--skip-git-repo-check;--sandbox=workspace-write",
+            Host::Opencode => "",
+        };
+        let args: Vec<String> = first.split_terminator(';').map(String::from).collect();
+        if seat.host == Host::Codex {
+            codex_daemon(seat).await.map_err(Error::invalid)?;
+        }
+        // For its next turn.
+        let env = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+        let env: Vec<_> = env
+            .filter(|(k, _)| os::same_name(k, os::HOME) || k.starts_with("XDG_"))
+            .collect();
+        let mut terms = Terms::new(seat.host, &seat.dir, &args, &env);
+        if seat.host == Host::Opencode {
+            let own = opencode_folders(&env, seat.config.as_deref());
+            terms.env.insert(RULES.into(), opencode_rules(&own));
+        }
+        seat.terms = Some(terms);
+        let seat = seat.clone();
+        Ok(Self { seat, args })
+    }
     /// What the client is told about the limits.
     pub fn args(&self) -> &[String] {
         &self.args
@@ -128,6 +160,45 @@ impl Allowed {
     pub fn command(&self, gate: Option<&str>) -> Result<tokio::process::Command> {
         client(&self.seat, gate)
     }
+}
+/// Settings for one start of OpenCode. They count after all files.
+const RULES: &str = "OPENCODE_CONFIG_CONTENT";
+/// `opencode run` does everything without a question, also outside of its folder. `ask` means no
+/// there. What the person wrote about one of these stays as it is.
+fn opencode_rules(folders: &[PathBuf]) -> String {
+    let files = ["config.json", "opencode.json", "opencode.jsonc"];
+    let files = folders
+        .iter()
+        .flat_map(|dir| files.map(|name| dir.join(name)));
+    let own: Vec<Value> = files
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .filter_map(|text| crate::jsonc::read(&text).ok())
+        .map(|mut all| all["permission"].take())
+        .collect();
+    let mut rules = json!({"zack*": "allow"});
+    for (names, rule) in [
+        (&["shell", "bash"][..], json!({"*": "ask"})),
+        (&["external_directory"], json!("ask")),
+        (&["webfetch"], json!("ask")),
+        (&["websearch"], json!("ask")),
+    ] {
+        let says = |all: &Value| all.is_string() || names.iter().any(|name| !all[*name].is_null());
+        if !own.iter().any(says) {
+            rules[names[0]] = rule;
+        }
+    }
+    json!({ "permission": rules }).to_string()
+}
+fn opencode_folders(env: &[(String, String)], config: Option<&Path>) -> Vec<PathBuf> {
+    let get = |name: &str| {
+        env.iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| Path::new(v))
+    };
+    let home = get("XDG_CONFIG_HOME").map(Path::to_owned);
+    let home = home.or_else(|| Some(get(os::HOME)?.join(".config")));
+    let home = home.map(|dir| dir.join("opencode"));
+    home.into_iter().chain(config.map(Path::to_owned)).collect()
 }
 /// Codex's background process, if there is one, takes the session over with its own settings. They
 /// are in its arguments, and it can be another one than at the time of the question.
@@ -371,12 +442,20 @@ impl Terms {
                     (found && files.iter().all(sure)).then(|| self.files.extend(files))
                 }
                 "OPENCODE_PERMISSION" => (!secret(value)).then_some(()),
+                // Of a session that Zack started, these are only rules.
+                RULES => {
+                    let all: Value = serde_json::from_str(value).unwrap_or_default();
+                    let all = all
+                        .as_object()
+                        .filter(|all| !secret(value) && all.len() == 1);
+                    all.and_then(|all| all.get("permission")).map(drop)
+                }
                 name if FINE.contains(&name) => continue,
                 _ => None,
             };
             match kept {
                 None => self.unknown.push(name.clone()),
-                Some(()) if name == "OPENCODE_PERMISSION" => {
+                Some(()) if ["OPENCODE_PERMISSION", RULES].contains(&&**name) => {
                     self.env.insert(name.clone(), value.clone());
                 }
                 Some(()) => {
@@ -739,5 +818,42 @@ mod tests {
             known.any(|k| os::same_name(k, n)) || n.starts_with("LC_") || n.starts_with("XDG_")
         };
         assert!(names.iter().all(fine), "{names:?}");
+    }
+    #[test]
+    fn opencode_asks_before_it_does_what_nobody_allowed() {
+        let home = std::env::temp_dir().join(format!("zack-terms-{}", Id::new_v4()));
+        let dir = home.join(".config/opencode");
+        std::fs::create_dir_all(&dir).unwrap();
+        let env = [(os::HOME.to_owned(), home.to_string_lossy().into_owned())];
+        let rules = || -> Value {
+            let text = opencode_rules(&opencode_folders(&env, None));
+            serde_json::from_str::<Value>(&text).unwrap()["permission"].take()
+        };
+        let all = json!({"zack*":"allow","shell":{"*":"ask"},"external_directory":"ask",
+            "webfetch":"ask","websearch":"ask"});
+        assert_eq!(rules(), all);
+        // Their own word about one of them stays, under its older name too.
+        let own = "{ // mine\n \"permission\": {\"bash\":{\"cargo *\":\"allow\"},\"webfetch\":\"allow\"} }";
+        std::fs::write(dir.join("opencode.jsonc"), own).unwrap();
+        let less = json!({"zack*":"allow","external_directory":"ask","websearch":"ask"});
+        assert_eq!(rules(), less);
+        std::fs::write(dir.join("opencode.json"), r#"{"permission":"allow"}"#).unwrap();
+        assert_eq!(rules(), json!({"zack*":"allow"}));
+        std::fs::remove_dir_all(home).unwrap();
+
+        // An answer wakes that session under the same rules. Other settings say more than rules.
+        let with = |text: &str| {
+            let mut env = env.to_vec();
+            env.push((RULES.into(), text.into()));
+            Terms::new(Host::Opencode, Path::new("/work"), &[], &env)
+        };
+        let text = json!({ "permission": all }).to_string();
+        let terms = with(&text);
+        assert_eq!((terms.trouble(), &terms.env[RULES]), (None, &text));
+        assert!(
+            with(r#"{"permission":{},"plugin":["x"]}"#)
+                .trouble()
+                .is_some()
+        );
     }
 }

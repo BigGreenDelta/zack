@@ -3,6 +3,7 @@
 use super::{update, window};
 use crate::state::{Act, Overlay, Screen, State};
 use rune::{App, KeyEvent, MenuItem, Tx};
+use zack_i18n::worded;
 
 type Run = fn(&mut State, &mut Tx);
 struct Command {
@@ -31,6 +32,9 @@ const fn line(menu: &'static str) -> Command {
 static COMMANDS: &[Command] = &[
     item(APP, "Check for Updates…", "", |s, tx| {
         update::check(s, tx)
+    }),
+    item(APP, "Settings…", ",", |s, tx| {
+        act(s, tx, Act::Go(Screen::Settings))
     }),
     item(APP, "Notification Settings…", "", |s, tx| {
         if rune_notify::open_settings().is_err() {
@@ -92,6 +96,10 @@ static COMMANDS: &[Command] = &[
     item("Go", "Wiki & Memory", "6", |s, tx| {
         act(s, tx, Act::Go(Screen::Wiki))
     }),
+    item("Go", "Access", "8", |s, tx| {
+        act(s, tx, Act::Go(Screen::Access))
+    }),
+    item("Go", "Time", "9", |s, tx| act(s, tx, Act::Go(Screen::Time))),
     item("Go", "Agents & Vault", "7", |s, tx| {
         act(s, tx, Act::Go(Screen::Agents))
     }),
@@ -108,11 +116,11 @@ static COMMANDS: &[Command] = &[
 ];
 
 /// Commands never animate. The next frame shows the result.
-fn act(s: &mut State, tx: &mut Tx, a: Act) {
+pub(super) fn act(s: &mut State, tx: &mut Tx, a: Act) {
     // The first screen has no workspace to do anything in.
     let anywhere = matches!(a, Act::Connect | Act::ThemePicker | Act::OpenUrl(_));
     if s.welcome.is_some() && !anywhere {
-        s.say("Sign in first", crate::state::ToastAct::None);
+        s.say(t!("menu.sign_in_first"), crate::state::ToastAct::None);
         return s.arm(tx);
     }
     s.pointer = false;
@@ -127,11 +135,13 @@ fn split(key: &str) -> (bool, &str) {
 }
 
 pub(super) fn add(app: App<State>) -> App<State> {
+    // Rune asks again each time it shows one, so its words follow the language too.
+    rune::set_labels(|l| Some(worded(&rune::labels::english(l)).into_owned()));
     COMMANDS.iter().fold(app.standard_menus(), |app, c| {
         let mut i = if c.title.is_empty() {
             MenuItem::separator()
         } else {
-            MenuItem::new(c.title, c.run)
+            MenuItem::new(worded(c.title), c.run)
         };
         if c.menu != APP {
             i = i.menu(c.menu);
@@ -150,6 +160,11 @@ pub(super) fn add(app: App<State>) -> App<State> {
 
 /// The keys of the menu bar where there is none. True if one was used.
 pub fn keys(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // A second key for "New Issue", as a browser opens a tab. A menu shows only one.
+    if e.is_command('t') && !e.mods.shift {
+        act(s, tx, Act::New(String::new()));
+        return true;
+    }
     if cfg!(target_os = "macos") {
         return false;
     }
@@ -208,6 +223,11 @@ mod tests {
             let writes = !key.is_empty() && "biuesxzydacv".contains(key);
             assert!(!writes, "{}", c.title);
         }
+    }
+    #[test]
+    fn t_makes_an_issue_as_a_browser_makes_a_tab() {
+        let mut s = State::mock();
+        assert!(press(&mut s, 't', false) && matches!(s.ov, Some(Overlay::NewIssue)));
     }
     #[test]
     #[cfg(not(target_os = "macos"))]

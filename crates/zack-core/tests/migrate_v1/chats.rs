@@ -2,19 +2,7 @@ use super::*;
 use serde_json::Value;
 use zack_proto::ErrorCode;
 
-pub(super) async fn connect(v2: &PgPool, handle: &str, private: bool) -> Principal {
-    let (workspace, actor, connection) = sqlx::query_as(
-        "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key,scopes)
-         SELECT workspace_id,id,'test','test','',CASE WHEN $2 THEN '{private}' ELSE '{}' END::text[]
-         FROM actors WHERE handle=$1 RETURNING workspace_id,actor_id,id")
-        .bind(handle).bind(private).fetch_one(v2).await.unwrap();
-    Principal {
-        workspace,
-        actor,
-        connection,
-        private,
-    }
-}
+pub(super) use super::files::connect;
 
 #[tokio::test]
 async fn old_chat_addresses_keep_their_audience_and_deleted_sessions_stay_deleted() {
@@ -166,11 +154,8 @@ async fn move_chats(source: String, target: String) {
     for address in [first, alias] {
         let fact = json!({"id":Id::new_v4(),"page":page,"kind":"decision","text":"Keep the plan",
             "source_ref":format!("saved:{address}"),"quote":"Exact text","valid_from":"2025-02-03T00:00:00Z"});
-        for who in [bob, limited] {
-            assert_eq!(
-                call(who, "fact.record", fact.clone()).await,
-                Err(ErrorCode::NotFound)
-            );
+        for (who, code) in [(bob, ErrorCode::NotFound), (limited, ErrorCode::Forbidden)] {
+            assert_eq!(call(who, "fact.record", fact.clone()).await, Err(code));
         }
         let made = call(ada, "fact.record", fact).await.unwrap();
         assert_eq!(made["source_ref"], format!("saved:{first}"));

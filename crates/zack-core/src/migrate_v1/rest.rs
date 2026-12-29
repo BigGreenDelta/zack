@@ -2,13 +2,14 @@
 //! on", open questions and page suggestions. The import brings it along. For a workspace that an
 //! earlier importer brought over, [`migrate_v1_rest`] adds it later, together with the archive.
 //!
-//! Everything here is additive. Each row is written once under an entry in `migration_map`, so a
-//! second run changes nothing, and what somebody changed or deleted in v2 is left alone. No row that
-//! is there changes, and neither does who may read it.
+//! Each row is written once under an entry in `migration_map`, so a second run changes nothing, and
+//! what somebody changed or deleted in v2 is left alone. Rows that are there stay as they are, except
+//! two: a backlog issue nobody touched gets more time, and a label that is several becomes several.
+//! Who may read something never changes.
 
 use super::{
-    Item, Mapper, MigrationReport, Source, archive, code, compile, derived, digest, fail, insert,
-    list, open, text, time, uuid,
+    Item, Mapper, MigrationReport, Source, archive, code, compile, cut, derived, digest, document,
+    fail, insert, list, open, text, time, uuid,
 };
 use crate::access::{object, scope_tx};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, next_seq};
@@ -28,8 +29,14 @@ const REQUESTS: &str = "open requests";
 const SUGGESTIONS: &str = "page suggestions";
 const CONTACTS: &str = "contacts";
 const NOTES: &str = "contact notes";
+const BACKLOG: &str = "backlog dates";
+const LABELS: &str = "labels that are several";
 
 const ARCHIVED_PAGE: &str = "the page was already archived in v1";
+/// A suggestion that rewrites what an earlier one for the same page rewrites.
+const CLASH: &str = "it contradicts an earlier suggestion for the same page";
+/// How long an untouched backlog issue has from the run on.
+const DAYS: i32 = 14;
 /// What this file records in `migration_map`, next to the entries of the archive.
 const ADDED: &[&str] = &[
     "task#done",
@@ -38,14 +45,17 @@ const ADDED: &[&str] = &[
     "doc#verified",
     "request",
     "doc_suggestion",
+    "task#backlog",
+    "task.tags#split",
     COPY,
 ];
 /// The digest of the copy of v1 that a workspace was completed from, by the import or by a repair.
 const COPY: &str = "copy";
 pub(super) const IMPORT: &str = "import";
 pub(super) const REPAIR: &str = "repair";
-/// The migrations this command builds on, in order. Indexing comments also resolves project keys.
-const NEEDED: [(i64, &str); 7] = [
+/// The migrations this command builds on, in order. Writing a contact or a comment needs 0015 to 0021.
+/// Asking who may open a record reads the tables of 0077.
+const NEEDED: [(i64, &str); 8] = [
     (
         9,
         include_str!("../../../../migrations/0009_import_audience.sql"),
@@ -63,6 +73,7 @@ const NEEDED: [(i64, &str); 7] = [
         25,
         include_str!("../../../../migrations/0025_legacy_records.sql"),
     ),
+    (77, include_str!("../../../../migrations/0077_time.sql")),
     (
         9001,
         include_str!("../../../../migrations/9001_issue_keys.sql"),
@@ -130,7 +141,8 @@ pub struct RestReport {
     /// How many of them the migrations add, when they were only tried.
     pub newly_held_back: Option<BTreeMap<String, u64>>,
     pub archive: BTreeMap<String, Archived>,
-    /// Neither taken over nor archived: rows by reason and v1 table.
+    /// Neither taken over nor archived: rows by reason and v1 table. A suggestion that contradicts an
+    /// earlier one is counted here as well, although the archive has it.
     pub not_possible: BTreeMap<String, BTreeMap<String, u64>>,
     /// Values in archived texts that looked like a token, a key or a password.
     pub removed_secrets: u64,
@@ -187,11 +199,20 @@ pub(super) enum Want {
         title: Option<String>,
         purpose: Option<&'static str>,
     },
+    /// An imported issue in the backlog.
+    Backlog(Id),
+    /// The label with exactly these issues, and what it becomes.
+    Split {
+        issues: Vec<Id>,
+        parts: Vec<(Id, String)>,
+    },
     Never(&'static str),
 }
 pub(super) struct Extra {
     pub kind: &'static str,
     pub item: Item,
+    /// More rows of v1 that became the same row here.
+    pub with: Vec<Item>,
     pub want: Want,
 }
 pub(super) struct Plan<'a> {
@@ -199,12 +220,20 @@ pub(super) struct Plan<'a> {
     pub extras: Vec<Extra>,
     pub archive: archive::Plan<'a>,
 }
+impl Extra {
+    fn items(&self) -> impl Iterator<Item = &Item> {
+        std::iter::once(&self.item).chain(&self.with)
+    }
+    fn rows(&self) -> u64 {
+        self.items().count() as u64
+    }
+}
 impl Plan<'_> {
     /// What a dry run without an imported workspace can say.
     pub fn outline(&self, report: &mut RestReport) {
         report.outline = true;
         for extra in &self.extras {
-            report.kind(extra.kind).found += 1;
+            report.kind(extra.kind).found += extra.rows();
         }
     }
 }
@@ -232,7 +261,48 @@ impl Mapper<'_> {
             target,
             row,
         };
-        self.extras.push(Extra { kind, item, want });
+        self.extras.push(Extra {
+            kind,
+            item,
+            with: vec![],
+            want,
+        });
+    }
+
+    /// v1 gave a backlog issue a week. Most of it is over when a team starts with v2.
+    pub(super) fn backlog(&mut self, task: &Value, id: Id) {
+        let target = ("issues", object("issue", id));
+        let from = ("task#backlog", id);
+        self.extra(BACKLOG, from, task, target, json!({}), Want::Backlog(id));
+    }
+    /// Labels that somebody typed into one field, with commas between them.
+    pub(super) fn split_labels(&mut self) {
+        let mut whole: Vec<_> = self.labels.iter().map(|(n, id)| (n.clone(), *id)).collect();
+        whole.sort();
+        for (name, id) in whole {
+            let parts = several(&name);
+            if parts.is_empty() {
+                continue;
+            }
+            let parts = parts
+                .into_iter()
+                .map(|p| (derived(self.workspace, "label", p), p.to_owned()))
+                .collect();
+            let of = |i: &&Item| i.table == "issue_labels" && uuid(&i.row, "label_id") == Some(id);
+            let issues = self.items.iter().filter(of);
+            let issues = issues.filter_map(|i| uuid(&i.row, "issue_id")).collect();
+            let target = ("labels", object("label", id));
+            let from = json!({ "tag": name });
+            let want = Want::Split { issues, parts };
+            self.extra(
+                LABELS,
+                ("task.tags#split", id),
+                &from,
+                target,
+                json!({}),
+                want,
+            );
+        }
     }
     fn remark(
         &mut self,
@@ -362,12 +432,18 @@ impl Mapper<'_> {
             let recommended = text(question, "recommended").filter(|r| options.contains(r));
             let body = RequestBody::Ask {
                 question: asked,
+                detail: None,
                 options: (!options.is_empty())
                     .then(|| options.iter().map(|o| (*o).to_owned()).collect()),
                 recommended: recommended.map(str::to_owned),
                 fallback: text(question, "fallback").map(str::to_owned),
                 notice: false,
+                mention: None,
                 several: false,
+                open: vec![],
+                call: None,
+                at_least: None,
+                at_most: None,
             };
             let issue = uuid(r, "task_id").filter(|t| self.imported.contains(t));
             let row = json!({"id":id,"created_at":r["created_at"],"updated_at":r["created_at"],"rev":1,"kind":"ask",
@@ -378,93 +454,149 @@ impl Mapper<'_> {
         Ok(())
     }
 
-    /// A suggestion becomes the whole page with the suggested part in it, as v2 stores them.
+    /// The suggestions for one page that one person decides about become one: the whole page with every
+    /// suggested part in it, as v2 stores them. Approving one of several would make the others too old.
     pub(super) fn suggestions(&mut self, pages: &HashSet<Id>) -> Result<(), String> {
-        for s in self.source.rows("doc_suggestion") {
-            if !s["resolved_at"].is_null() {
-                continue;
-            }
+        let source = self.source;
+        let rows = source.rows("doc_suggestion").iter();
+        let mut open: Vec<&Value> = rows.filter(|s| s["resolved_at"].is_null()).collect();
+        open.sort_by_key(|s| (time(s, "created_at"), s["id"].as_str()));
+        let mut joined: BTreeMap<(Id, Id), Joined<'_>> = BTreeMap::new();
+        for s in open {
             let id = super::key(s)?;
             let page = uuid(s, "doc_id").filter(|d| pages.contains(d));
             let doc = page.and_then(|p| {
-                let docs = self.source.rows("doc");
+                let docs = source.rows("doc");
                 docs.iter().find(|d| uuid(d, "id") == Some(p))
             });
-            // `base` names the suggested fields and holds what they said at the time.
-            let (mut next, mut stale, mut fields) = (doc.cloned().unwrap_or_default(), false, 0);
-            for (old, new) in [
-                ("title", "title"),
-                ("bodyMd", "body_md"),
-                ("standMd", "stand_md"),
-                ("agentNotes", "agent_notes"),
-                ("kind", "kind"),
-            ] {
-                let Some(before) = s["base"].get(old) else {
-                    continue;
-                };
-                fields += 1;
-                stale |= next[new] != *before;
-                next[new] = s[new].clone();
-            }
-            let markdown = compile(&next);
             let reviewer =
                 uuid(s, "recipient_id").filter(|r| self.enabled.contains(r) && self.is_human(*r));
-            let author = uuid(s, "author_id");
-            // v2 applies nothing for an author who left, so the reviewer stands in and the note says who it was.
-            let active = author.filter(|a| self.enabled.contains(a));
-            let want = match (page, doc) {
-                (Some(page), Some(doc)) => {
-                    if !doc["archived_at"].is_null() {
-                        Want::Never(ARCHIVED_PAGE)
-                    } else if doc["draft"] == true {
-                        // A proposal carries the whole page, and more people read it than the page.
-                        Want::Never("the page is private")
-                    } else if !s["merge_doc_id"].is_null() {
-                        Want::Never("v2 cannot merge two pages")
-                    } else if fields == 0 {
-                        Want::Never("it changes only what v2 has no field for")
-                    } else if stale {
-                        Want::Never("the page had already changed in v1")
-                    } else if reviewer.is_none() {
-                        Want::Never("the person who decides is no longer active")
-                    } else if markdown.len() > 256 * 1024 {
-                        Want::Never(TOO_LARGE)
+            // `base` names the suggested fields and holds what they said at the time.
+            let fields = || {
+                FIELDS
+                    .iter()
+                    .filter(|(old, ..)| s["base"].get(old).is_some())
+            };
+            let never = match (page.zip(doc), reviewer) {
+                (None, _) => "its page was not imported",
+                (Some((_, doc)), _) if !doc["archived_at"].is_null() => ARCHIVED_PAGE,
+                // A proposal carries the whole page, and more people read it than the page.
+                (Some((_, doc)), _) if doc["draft"] == true => "the page is private",
+                _ if !s["merge_doc_id"].is_null() => "v2 cannot merge two pages",
+                _ if fields().next().is_none() => "it changes only what v2 has no field for",
+                (_, None) => "the person who decides is no longer active",
+                (Some((page, doc)), Some(reviewer)) => {
+                    let known = joined.get(&(page, reviewer));
+                    let mut next = known.map_or(doc, |j| &j.page).clone();
+                    let fits = fields().all(|(old, new, _)| {
+                        let now = with(old, &s["base"][old], &next[new], &s[new]);
+                        now.map(|now| next[new] = now).is_some()
+                    });
+                    if fits && compile(&next).len() <= 256 * 1024 {
+                        let j = joined.entry((page, reviewer)).or_default();
+                        j.page = next;
+                        j.parts.push(s);
+                        continue;
+                    }
+                    if fits {
+                        TOO_LARGE
+                    } else if fields().any(|(old, new, _)| doc[new] != s["base"][old]) {
+                        "the page had already changed in v1"
                     } else {
-                        Want::Text {
-                            page,
-                            people: self.people([reviewer, active]),
-                            title: s["base"]
-                                .get("title")
-                                .and_then(|_| text(s, "title"))
-                                .map(|t| super::cut(t.trim(), 180)),
-                            purpose: s["base"].get("kind").map(|_| match s["kind"].as_str() {
-                                Some("playbook") => "procedure",
-                                _ => "knowledge",
-                            }),
-                        }
+                        CLASH
                     }
                 }
-                _ => Want::Never("its page was not imported"),
             };
-            let reviewer = reviewer.unwrap_or(self.lead);
-            let handle = author
-                .and_then(|a| self.handles.get(&a))
-                .map_or("?", String::as_str);
-            let note = format!(
-                "Suggested by @{handle} in Zack v1.{}",
-                text(s, "reason")
-                    .map(|r| format!(" {}", super::cut(r, 3800)))
-                    .unwrap_or_default()
-            );
-            let evidence =
-                json!({"note":note,"source_ref":object("page",page.unwrap_or_default())});
-            let row = json!({"id":id,"created_at":s["created_at"],"updated_at":s["created_at"],"rev":1,"kind":"suggestion",
-                "target_id":page,"op":"page.save","frozen_input":{"markdown":markdown},"evidence":evidence,
-                "author_id":active.unwrap_or(reviewer),"reviewer_id":reviewer,"state":"pending",
-                "expires_at":self.source.now+Duration::hours(168)});
             let target = ("proposals", object("proposal", id));
-            self.extra(SUGGESTIONS, ("doc_suggestion", id), s, target, row, want);
+            let (from, want) = (("doc_suggestion", id), Want::Never(never));
+            self.extra(SUGGESTIONS, from, s, target, json!({}), want);
         }
+        for ((page, reviewer), j) in joined {
+            self.joined(page, reviewer, &j)?;
+        }
+        Ok(())
+    }
+    fn joined(&mut self, page: Id, reviewer: Id, j: &Joined<'_>) -> Result<(), String> {
+        let (Some(first), Some(last)) = (j.parts.first(), j.parts.last()) else {
+            return Ok(());
+        };
+        let id = super::key(first)?;
+        // v2 applies nothing for an author who left, so the reviewer stands in and the note says who
+        // it was. The same for several authors, because each would read what the others wrote.
+        let author = uuid(first, "author_id");
+        let same = j.parts.iter().all(|s| uuid(s, "author_id") == author);
+        let active = author.filter(|a| same && self.enabled.contains(a));
+        let handle = |s: &Value| {
+            let author = uuid(s, "author_id").and_then(|a| self.handles.get(&a));
+            author.map_or("?", String::as_str)
+        };
+        let note = if j.parts.len() == 1 {
+            let why = self
+                .chats
+                .reason(first)
+                .map(|r| format!(" {}", cut(r, 3800)));
+            let why = why.unwrap_or_default();
+            format!("Suggested by @{} in Zack v1.{why}", handle(first))
+        } else {
+            let most = (3600 / j.parts.len()).saturating_sub(40).clamp(20, 200);
+            let mut lines = vec![format!("{} suggestions from Zack v1:", j.parts.len())];
+            for s in &j.parts {
+                let what = self
+                    .chats
+                    .reason(s)
+                    .map(|r| short(r, most))
+                    .unwrap_or_else(|| {
+                        let changed = FIELDS
+                            .iter()
+                            .filter(|(old, ..)| s["base"].get(old).is_some());
+                        changed
+                            .map(|(.., name)| *name)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    });
+                lines.push(format!("@{}: {what}", handle(s)));
+            }
+            cut(&lines.join("\n"), 3900)
+        };
+        let touched = |field: &str| j.parts.iter().any(|s| s["base"].get(field).is_some());
+        let want = Want::Text {
+            page,
+            people: self.people([Some(reviewer), active]),
+            title: touched("title")
+                .then(|| text(&j.page, "title"))
+                .flatten()
+                .map(|t| cut(t.trim(), 180)),
+            purpose: touched("kind").then(|| match j.page["kind"].as_str() {
+                Some("playbook") => "procedure",
+                _ => "knowledge",
+            }),
+        };
+        let evidence = json!({"note":note,"source_ref":object("page",page)});
+        let row = json!({"id":id,"created_at":last["created_at"],"updated_at":last["created_at"],"rev":1,"kind":"suggestion",
+            "target_id":page,"op":"page.save","frozen_input":{"markdown":compile(&j.page)},"evidence":evidence,
+            "author_id":active.unwrap_or(reviewer),"reviewer_id":reviewer,"state":"pending",
+            "expires_at":self.source.now+Duration::hours(168)});
+        let target = object("proposal", id);
+        let mut items = vec![];
+        for s in &j.parts {
+            items.push(Item {
+                source: "doc_suggestion",
+                id: super::key(s)?.to_string(),
+                from: s["id"].as_str().map(str::to_owned),
+                digest: digest(s),
+                table: "proposals",
+                target: target.clone(),
+                row: Value::Null,
+            });
+        }
+        let mut item = items.remove(0);
+        item.row = row;
+        self.extras.push(Extra {
+            kind: SUGGESTIONS,
+            item,
+            with: items,
+            want,
+        });
         Ok(())
     }
     fn people(&self, actors: [Option<Id>; 2]) -> Vec<(Id, Id)> {
@@ -476,6 +608,55 @@ impl Mapper<'_> {
     fn is_human(&self, actor: Id) -> bool {
         self.owners.get(&actor) == Some(&actor)
     }
+}
+
+/// The fields a suggestion can change: their names in its `base` and in the page, and what they are.
+const FIELDS: [(&str, &str, &str); 5] = [
+    ("title", "title", "the title"),
+    ("bodyMd", "body_md", "the text"),
+    ("standMd", "stand_md", "the state"),
+    ("agentNotes", "agent_notes", "the notes for agents"),
+    ("kind", "kind", "the kind of page"),
+];
+/// Suggestions in the order they were written, and the page of v1 with all of them.
+#[derive(Default)]
+struct Joined<'a> {
+    page: Value,
+    parts: Vec<&'a Value>,
+}
+/// The field with this change too. `None` when somebody has to choose, and always when two changed the
+/// title or the kind: only a text can hold both.
+fn with(field: &str, base: &Value, now: &Value, change: &Value) -> Option<Value> {
+    document::field(base, now, change).or_else(|| {
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let both = || document::both(&text(base), &text(now), &text(change));
+        (field != "title" && field != "kind")
+            .then(both)
+            .flatten()
+            .map(Value::from)
+    })
+}
+/// In one line, with a mark where it was cut.
+fn short(text: &str, most: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= most {
+        return line;
+    }
+    format!("{}…", cut(&line, most - 1).trim_end())
+}
+/// The labels in one that is several, or nothing.
+pub(super) fn several(label: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = vec![];
+    for part in label.split(',').map(str::trim) {
+        if !part.is_empty() && !parts.contains(&part) {
+            parts.push(part);
+        }
+    }
+    // One that is as long as they get was cut, and its last part may be half a word.
+    if parts.len() < 2 || label.chars().count() >= 180 {
+        parts.clear();
+    }
+    parts
 }
 
 /// What a run may do.
@@ -607,6 +788,7 @@ pub async fn migrate_v1_rest(
     for item in items {
         match known.remove(&(item.source.to_owned(), item.id.clone())) {
             None if item.source == "source" => missing_chats.push(item),
+            None if matches!(item.source, "task#key" | "task#number") => {}
             Some(digest) if digest[..] == item.digest => {}
             Some(_) => other += 1,
             None => new += 1,
@@ -670,6 +852,7 @@ pub async fn migrate_v1_rest(
         tx.commit()
             .await
             .map_err(|e| fail("recording the import", &e))?;
+        crate::analyze(pool).await;
     }
     report.applied = true;
     Ok(report)
@@ -859,25 +1042,34 @@ pub(super) async fn fill(
     .collect();
     for extra in plan.extras {
         let what = format!("{} {}", extra.item.source, extra.item.id);
-        let outcome = if known.contains(&(extra.item.source.to_owned(), extra.item.id.clone())) {
+        let there = |i: &Item| known.contains(&(i.source.to_owned(), i.id.clone()));
+        let outcome = if extra.items().any(there) {
             Outcome::There
         } else {
             add(tx, workspace, &extra)
                 .await
                 .map_err(|e| fail(&what, &e))?
         };
+        let rows = extra.rows();
         let kind = report.kind(extra.kind);
-        kind.found += 1;
+        kind.found += rows;
         match outcome {
-            Outcome::There => kind.already_there += 1,
-            Outcome::Changed => kind.changed_in_v2 += 1,
-            Outcome::Never(reason) => *kind.archive_only.entry(reason.into()).or_default() += 1,
+            Outcome::There => kind.already_there += rows,
+            Outcome::Changed => kind.changed_in_v2 += rows,
+            Outcome::Never(reason) => {
+                *kind.archive_only.entry(reason.into()).or_default() += rows;
+                if reason == CLASH {
+                    report.impossible(reason, extra.item.source, rows);
+                }
+            }
             Outcome::Added(index) => {
-                kind.taken_over += 1;
-                super::remember(tx, workspace, &instance, &extra.item)
-                    .await
-                    .map_err(|e| fail(&what, &e))?;
-                if let Some((entity, id)) = index {
+                kind.taken_over += rows;
+                for item in extra.items() {
+                    super::remember(tx, workspace, &instance, item)
+                        .await
+                        .map_err(|e| fail(&what, &e))?;
+                }
+                for (entity, id) in index {
                     match zack_memory::index::refresh(tx, workspace, entity, id).await {
                         // Archived records stay out of search.
                         Ok(_) | Err(ErrorCode::NotFound) => {}
@@ -914,8 +1106,8 @@ enum Outcome {
     There,
     Changed,
     Never(&'static str),
-    /// With the record that search has to learn about.
-    Added(Option<(EntityKind, Id)>),
+    /// With the records that search has to learn about.
+    Added(Vec<(EntityKind, Id)>),
 }
 
 struct Place {
@@ -999,7 +1191,7 @@ async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Out
             if !unchanged(tx, workspace, people).await? {
                 return Ok(Outcome::Changed);
             }
-            None
+            vec![]
         }
         Want::Issue(issue) => {
             let there: bool = sqlx::query_scalar(
@@ -1012,12 +1204,12 @@ async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Out
             if !there {
                 return Ok(Outcome::Changed);
             }
-            Some((EntityKind::Comment, id))
+            vec![(EntityKind::Comment, id)]
         }
         Want::Page(page) => match place(tx, workspace, *page).await? {
             None => return Ok(Outcome::Changed),
             Some(p) if p.archived => return Ok(p.gone()),
-            Some(_) => Some((EntityKind::Fact, id)),
+            Some(_) => vec![(EntityKind::Fact, id)],
         },
         Want::Text {
             page,
@@ -1053,12 +1245,123 @@ async fn add(tx: &mut crate::Tx<'_>, workspace: Id, extra: &Extra) -> Result<Out
             }
             row["frozen_input"] = input;
             row["base_rev"] = json!(p.rev);
-            None
+            vec![]
         }
         Want::Link { child, parent } => return link(tx, workspace, *child, *parent, &row).await,
+        Want::Backlog(issue) => return backlog(tx, workspace, *issue).await,
+        Want::Split { issues, parts } => return split(tx, workspace, id, issues, parts).await,
     };
     insert(tx, extra.item.table, &row, None).await?;
     Ok(Outcome::Added(index))
+}
+
+/// More time for an issue that would be canceled before anybody has seen it. Only issues that no
+/// person changed in v2, and not one whose time is up: the server cancels it, if it has not yet.
+async fn backlog(tx: &mut crate::Tx<'_>, workspace: Id, issue: Id) -> Result<Outcome, sqlx::Error> {
+    let left: Option<bool> = sqlx::query_scalar(
+        "SELECT i.expires_at<=now()+make_interval(days=>$3) FROM issues i WHERE i.workspace_id=$1 AND i.id=$2
+           AND i.status='backlog' AND i.archived_at IS NULL AND i.expires_at>now()
+           AND NOT EXISTS(SELECT FROM audit_events e JOIN actors a ON a.workspace_id=$1 AND a.id=e.actor_id
+             WHERE e.workspace_id=$1 AND a.kind='human' AND e.subjects @> ARRAY['issue:'||$2::uuid])",
+    )
+    .bind(workspace)
+    .bind(issue)
+    .bind(DAYS)
+    .fetch_optional(&mut **tx)
+    .await?;
+    match left {
+        None => return Ok(Outcome::Changed),
+        Some(false) => return Ok(Outcome::Never("it has more than 14 days left")),
+        Some(true) => {}
+    }
+    sqlx::query(
+        "UPDATE issues SET expires_at=now()+make_interval(days=>$3),rev=rev+1 WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(workspace)
+    .bind(issue)
+    .bind(DAYS)
+    .execute(&mut **tx)
+    .await?;
+    Ok(Outcome::Added(vec![(EntityKind::Issue, issue)]))
+}
+
+/// One label becomes several, if it is what the import wrote, on the same issues, and nobody in v2
+/// has chosen the labels of one of them, or uses it elsewhere.
+async fn split(
+    tx: &mut crate::Tx<'_>,
+    workspace: Id,
+    label: Id,
+    issues: &[Id],
+    parts: &[(Id, String)],
+) -> Result<Outcome, sqlx::Error> {
+    let (ids, names): (Vec<Id>, Vec<String>) = parts.iter().cloned().unzip();
+    let same: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM labels WHERE workspace_id=$1 AND id=$2 AND rev=1 AND archived_at IS NULL)
+           AND NOT EXISTS(SELECT FROM labels WHERE workspace_id=$1 AND (id=ANY($4) OR name=ANY($5)) AND archived_at IS NOT NULL)
+           AND ARRAY(SELECT issue_id FROM issue_labels WHERE workspace_id=$1 AND label_id=$2 ORDER BY 1)
+             =ARRAY(SELECT unnest($3::uuid[]) ORDER BY 1)
+           AND NOT EXISTS(SELECT FROM audit_events WHERE workspace_id=$1 AND safe_changes @> '[{\"field\":\"labels\"}]'
+             AND subjects && ARRAY(SELECT 'issue:'||i FROM unnest($3::uuid[]) i))
+           AND NOT EXISTS(SELECT FROM saved_views WHERE workspace_id=$1 AND strpos(filter::text,$2::uuid::text)>0)",
+    )
+    .bind(workspace)
+    .bind(label)
+    .bind(issues)
+    .bind(&ids)
+    .bind(&names)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !same {
+        return Ok(Outcome::Changed);
+    }
+    let waits: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM proposals WHERE workspace_id=$1 AND state='pending' AND strpos(frozen_input::text,$2::uuid::text)>0)",
+    )
+    .bind(workspace)
+    .bind(label)
+    .fetch_one(&mut **tx)
+    .await?;
+    if waits {
+        return Ok(Outcome::Never("a draft names it"));
+    }
+    for (id, name) in parts {
+        // One that was renamed in v2 is still that label.
+        sqlx::query(
+            "INSERT INTO labels(workspace_id,id,name,color) SELECT workspace_id,$3,$4,color FROM labels
+             WHERE workspace_id=$1 AND id=$2 ON CONFLICT DO NOTHING",
+        )
+        .bind(workspace)
+        .bind(label)
+        .bind(id)
+        .bind(name)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO issue_labels(workspace_id,issue_id,label_id) SELECT $1,i,
+               (SELECT id FROM labels WHERE workspace_id=$1 AND (id=$3 OR name=$4) ORDER BY name<>$4 LIMIT 1)
+             FROM unnest($2::uuid[]) i ON CONFLICT DO NOTHING",
+        )
+        .bind(workspace)
+        .bind(issues)
+        .bind(id)
+        .bind(name)
+        .execute(&mut **tx)
+        .await?;
+    }
+    for sql in [
+        "DELETE FROM issue_labels WHERE workspace_id=$1 AND label_id=$2",
+        "UPDATE labels SET archived_at=now(),updated_at=now(),rev=rev+1 WHERE workspace_id=$1 AND id=$2",
+    ] {
+        let query = sqlx::query(sql).bind(workspace).bind(label);
+        query.execute(&mut **tx).await?;
+    }
+    sqlx::query("UPDATE issues SET rev=rev+1 WHERE workspace_id=$1 AND id=ANY($2)")
+        .bind(workspace)
+        .bind(issues)
+        .execute(&mut **tx)
+        .await?;
+    let changed = issues.iter().map(|i| (EntityKind::Issue, *i)).collect();
+    Ok(Outcome::Added(changed))
 }
 
 /// The edge between an issue and its parent, with the child as its source.
@@ -1128,5 +1431,5 @@ async fn link(
     if added.rows_affected() != 1 {
         return Err(sqlx::Error::RowNotFound);
     }
-    Ok(Outcome::Added(None))
+    Ok(Outcome::Added(vec![]))
 }

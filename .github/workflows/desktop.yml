@@ -1,12 +1,12 @@
 name: Desktop
 
 # Builds the packages people download and uses them on real desktops: a Mac, Windows and Linux.
-# The artifact `mac-desktop` holds pictures of the real window, a film and report.txt.
+# The artifact `mac-desktop` holds the disk image and pictures of the glass.
 on:
   push:
-    branches: [main]
+    branches: [main, v2, v2-next]
   pull_request:
-    # Macs are scarce at GitHub. A draft leaves them out, `ready_for_review` runs everything.
+    # Machines are scarce at GitHub. A draft leaves this out, `ready_for_review` runs everything.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "crates/zack-app/**"
@@ -30,7 +30,7 @@ env:
 
 jobs:
   mac-desktop:
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && (github.event_name != 'pull_request' || !github.event.repository.fork) }}
     runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
@@ -49,14 +49,12 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - run: cargo build --locked --release -p zack-app -p zack-cli
       - run: scripts/desktop/package.sh macos target/release/zack-app target/release/zack
-      - name: Look at it and use it
+      # Looking at the whole app is a job of the release, on Apple silicon: the image of the Intel Macs
+      # answers no question about a window.
+      - name: Its glass
         run: |
           ditto -x -k dist/Zack-macos.zip /Applications
-          scripts/desktop/capture-macos.sh /Applications/Zack.app dist/Zack.dmg shots
-        timeout-minutes: 12
-      - name: Its glass
-        if: always()
-        run: scripts/desktop/capture-glass.sh /Applications/Zack.app shots/glass
+          scripts/desktop/capture-glass.sh /Applications/Zack.app shots/glass
         timeout-minutes: 10
       - uses: actions/upload-artifact@v7
         if: always()
@@ -69,11 +67,12 @@ jobs:
 
   # An installed Zack replaces itself with a newer one from a signed feed.
   update:
+    if: ${{ !github.event.pull_request.draft }}
     name: update-${{ matrix.system }}
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event.pull_request.draft && '["linux"]' || '["linux", "macos"]') }}
+        system: ${{ fromJSON(github.event_name == 'pull_request' && github.event.repository.fork && '["linux"]' || '["linux", "macos"]') }}
     runs-on: ${{ matrix.system == 'macos' && 'macos-26-intel' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
@@ -133,6 +132,7 @@ jobs:
         run: tail -n 60 "$RUNNER_TEMP"/keys/app-*.log
 
   windows:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -166,6 +166,7 @@ jobs:
 
   # Notifications, links to a running Zack, a scaled screen, a person with an umlaut in the name.
   windows-more:
+    if: ${{ !github.event.pull_request.draft }}
     needs: windows
     runs-on: windows-2025
     timeout-minutes: 15
@@ -187,6 +188,7 @@ jobs:
 
   # The same as `update`, and what only Windows has: the registry and the updater's folders.
   update-windows:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025
     timeout-minutes: 60
     env:
@@ -208,6 +210,8 @@ jobs:
         run: |
           cargo install $RUNE rune-cli
           cargo install $RUNE rune-update --bin rune-update-sign --features manifest-sign
+      # Only a real Windows knows what its keyboards write.
+      - run: cargo test --locked -p zack-app --lib platform::anywhere
       # The second one ends as soon as it starts.
       - name: Three versions, signed with a throwaway key
         run: |

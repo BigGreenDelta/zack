@@ -4,13 +4,14 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::platform::context::{self, Entry};
-use crate::state::lists::{By, Group, When};
+use crate::state::lists::{Aim, By, Do, Group, When};
 use crate::state::{Act, Prop, Screen, State};
 use crate::theme::Tokens;
 use rune::{Cx, El, GrowthSpec, col, el, row};
 use std::cell::RefCell;
 use std::fmt::Write;
 use std::rc::Rc;
+use zack_i18n::worded;
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let t = &s.t;
@@ -22,8 +23,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         ["All", "Active"]
             .into_iter()
             .map(String::from)
-            .chain(s.db.views.iter().map(|v| v.name.clone()))
-            .map(|v| (v.clone(), s.view == v, Act::View(v)))
+            .map(|v| (worded(&v).into_owned(), s.view == v, Act::View(v)))
+            .chain(s.db.views.iter().map(|v| {
+                let id = v.id.clone();
+                (v.name.clone(), s.view == id, Act::View(id))
+            }))
             .collect()
     };
     let mut tools = vec![];
@@ -33,15 +37,19 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if room.covered > 0.0 && room.list() < TIGHT {
         tabs.retain(|x: &(String, bool, Act)| x.1);
     }
-    if !my && tight {
-        tools.push(icon_button(t, &icons::FILTER, "Filter", Act::FilterMenu).key("filter"));
+    // The tools give up their words before a tab leaves the strip.
+    let words = !tight && tabs_fit(&tabs, room.list() - WORDS);
+    if !my && !words {
+        tools.push(
+            icon_button(t, &icons::FILTER, t!("actions.filter"), Act::FilterMenu).key("filter"),
+        );
     } else if !my {
         tools.push(
             button(
                 t,
                 Kind::Quiet,
                 Some(&icons::FILTER),
-                "Filter",
+                t!("actions.filter"),
                 "",
                 Act::FilterMenu,
             )
@@ -51,76 +59,50 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     // In little room Cmd K groups and sorts.
     tools.extend((!tight && !today).then(|| arrange(s)));
     let part = |i, name: &str, board| {
-        let c = if s.board == board { t.ink } else { t.ink3 };
+        let c = if s.shape().board == board {
+            t.ink
+        } else {
+            t.ink3
+        };
         (
             Some(ic(i, 14.0, c)),
             name.to_string(),
-            s.board == board,
+            s.shape().board == board,
             Act::Board(board),
         )
     };
     let parts = vec![
-        part(&icons::LIST, "List", false),
-        part(&icons::BOARD, "Board", true),
+        part(&icons::LIST, t!("contacts.list"), false),
+        part(&icons::BOARD, t!("contacts.board"), true),
     ];
     if !today {
-        tools.extend(layouts(s, tight, parts));
+        tools.extend(layouts(s, tight, words, parts));
     }
-    let title = match s.screen {
-        Screen::Today => "Today",
-        Screen::My => "My Issues",
-        _ => "All Issues",
+    let title = if today {
+        t!("time.today")
+    } else if my {
+        t!("actions.my_issues")
+    } else {
+        t!("actions.all_issues")
     };
     // Beside the views stand the title, a divider, the tools and the space between them.
     let beside = match (tight, s.open.is_some()) {
-        (false, _) => 426.0,
+        _ if words => WORDS,
+        (false, _) => 280.0,
         (true, false) => 240.0,
         (true, true) => 180.0,
     };
     let left = room.list() - beside;
     let head = header_in(t, title, tabs, tools, left).pr(10.0 + room.covered);
     let mut e = col().grow(1.0).min_h(0.0).child(head);
-    let saved = s.db.views.iter().any(|v| v.filter == s.filter);
-    let parts = s.filter_parts();
-    if !my && !s.filter.is_empty() && !saved {
-        let bar = row()
-            .min_h(40.0)
-            .py(6.0)
-            .pl(16.0)
-            .pr(10.0 + room.covered)
-            .gap(6.0)
-            .flex_wrap()
-            .items_center()
-            .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-            .children(parts.into_iter().map(|(name, rest)| {
-                let chip = row()
-                    .h(22.0)
-                    .max_w_full()
-                    .px(8.0)
-                    .gap(5.0)
-                    .items_center()
-                    .radius(11.0)
-                    .border(1.0, t.line2)
-                    .hover_fill(t.hover)
-                    .child(cut(&name, META, t.ink2))
-                    .child(ic(&icons::X, 12.0, t.ink2));
-                let chip = chip.role("button").label(format!("Remove filter {name}"));
-                focusable(chip.on_press(on(Act::SetFilter(rest))), t)
-            }))
-            .child(gap())
-            .child(if s.can_save_view() {
-                button(t, Kind::Quiet, None, "Save view", "", Act::SaveView)
-            } else {
-                txt("This filter can’t be saved", META, t.ink3)
-            });
-        e = e.child(bar);
-    }
+    let bar = if my { None } else { chips(s, room.covered) };
+    e = e.children(bar);
     let list = if s.is_board() {
         board(s, room.list()).mr(room.covered)
     } else {
         scroll("issues")
             .role("listbox")
-            .label("Issues")
+            .label(t!("state.issues"))
             .mr(room.covered)
             .pb(72.0)
             .child(groups(s, cx, room.list()))
@@ -132,34 +114,128 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     e
 }
 
-/// Group by and sort by.
-fn arrange(s: &State) -> El {
-    let menu = |s: &mut State, tx: &mut rune::Tx| {
-        let all = |now, act: fn(By) -> Act| {
-            By::ALL.map(|(by, name)| Entry::act(name, act(by)).checked(by == now))
-        };
-        let menu = vec![
-            Entry::more("Group by", all(s.group, Act::GroupBy).into()),
-            Entry::more("Sort by", all(s.sort, Act::SortBy).into()),
-        ];
-        tx.instant();
-        context::open(tx, menu, "arrange");
+/// The parts of the filter, and how to keep them. Its name opens a part, the cross takes it away.
+fn chips(s: &State, covered: f32) -> Option<El> {
+    let t = &s.t;
+    let (saved, strayed) = (s.saved(), s.strayed());
+    if !strayed && (saved.is_some() || s.filter.is_empty()) {
+        return None;
+    }
+    let chips = s.filter_parts().into_iter().map(|p| {
+        let name = row()
+            .h(20.0)
+            .min_w(0.0)
+            .shrink()
+            .pl(8.0)
+            .pr(4.0)
+            .items_center()
+            .radius(10.0)
+            .hover_fill(t.hover)
+            .child(cut(&p.name, META, t.ink2))
+            .role("button")
+            .label(t!("linear-lists.change_filter", name = p.name))
+            .on_press(on(Act::FilterBy(p.menu)));
+        let away = row()
+            .size(22.0, 20.0)
+            .items_center()
+            .justify_center()
+            .radius(10.0)
+            .hover_fill(t.hover)
+            .child(ic(&icons::X, 12.0, t.ink2))
+            .role("button")
+            .label(t!("linear-lists.remove_filter", name = p.name))
+            .on_press(on(Act::SetFilter(p.rest)));
+        row()
+            .key(format!("chip-{}", p.name))
+            .h(22.0)
+            .max_w_full()
+            .items_center()
+            .radius(11.0)
+            .border(1.0, t.line2)
+            .child(focusable(name, t))
+            .child(focusable(away, t))
+    });
+    let quiet = |text: &str, act: Act| button(t, Kind::Quiet, None, text, "", act);
+    let keep = match saved {
+        _ if !s.can_save_view() => {
+            vec![txt(t!("linear-lists.filter_cannot_be_saved"), META, t.ink3)]
+        }
+        Some(v) => vec![
+            quiet(t!("linear-lists.save_as_new_view"), Do::Form(None).into()),
+            quiet(
+                t!("linear-lists.update_view"),
+                Do::Update(v.id.clone()).into(),
+            )
+            .key("update-view"),
+        ],
+        None => vec![quiet(t!("issues.save_view"), Do::Form(None).into()).key("save-view")],
     };
-    icon_press(&s.t, &icons::ARROWDOWN, "Group and sort", menu).key("arrange")
+    let bar = row()
+        .key("chips")
+        .min_h(40.0)
+        .py(6.0)
+        .pl(16.0)
+        .pr(10.0 + covered)
+        .gap(6.0)
+        .flex_wrap()
+        .items_center()
+        .border_sides([0.0, 0.0, 1.0, 0.0], t.line);
+    Some(bar.children(chips).child(gap()).children(keep))
 }
 
-/// List or board. With little room only their icons, and beside an open issue its names come first.
+/// Group by, sort by, and what else divides a list.
+fn arrange(s: &State) -> El {
+    let menu = |s: &mut State, tx: &mut rune::Tx| {
+        tx.instant();
+        context::open(tx, arranged(s), "arrange");
+    };
+    icon_press(&s.t, &icons::ARROWDOWN, t!("issues.group_and_sort"), menu).key("arrange")
+}
+/// The same entries on a right-click on the head of a group.
+pub(crate) fn arranged(s: &State) -> Vec<Entry> {
+    let x = s.shape();
+    let all = |of: &[By], now, act: fn(By) -> Act| -> Vec<Entry> {
+        let of = of.iter();
+        of.map(|by| Entry::act(by.name(), act(*by)).checked(*by == now))
+            .collect()
+    };
+    let lanes = if s.is_board() {
+        t!("linear-lists.rows")
+    } else {
+        t!("linear-lists.then_group_by")
+    };
+    vec![
+        Entry::more(
+            t!("issues.group_by"),
+            all(&By::GROUPS, x.group, Act::GroupBy),
+        ),
+        Entry::more(lanes, all(&By::GROUPS, x.lanes, |by| Do::Lanes(by).into())),
+        Entry::more(t!("issues.sort_by"), all(&By::SORTS, x.sort, Act::SortBy)),
+        Entry::Line,
+        Entry::act(
+            t!("linear-lists.sub_issues_under_parent"),
+            Do::Nest(!x.nest).into(),
+        )
+        .checked(x.nest),
+    ]
+}
+
+/// List or board. Without room for `words` only their icons, and beside an open issue its names come
+/// first.
 pub(super) fn layouts(
     s: &State,
     tight: bool,
+    words: bool,
     parts: Vec<(Option<El>, String, bool, Act)>,
 ) -> Option<El> {
-    match (tight, s.open.is_some()) {
-        (false, _) => Some(segment(&s.t, "Layout", parts)),
-        (true, false) => Some(segment_icons(&s.t, "Layout", parts)),
-        (true, true) => None,
+    match words {
+        true => Some(segment(&s.t, t!("issues.layout"), parts)),
+        false if tight && s.open.is_some() => None,
+        false => Some(segment_icons(&s.t, t!("issues.layout"), parts)),
     }
 }
+/// What stands beside the views of a list while its tools have their words.
+const WORDS: f32 = 426.0;
 
 /// Where the lists start below the window's top: the panel's margin and its header.
 const BAR: f32 = 52.0;
@@ -168,6 +244,10 @@ const BAR: f32 = 52.0;
 pub(super) const ROOMY: f32 = 640.0;
 /// Below this a list shows what is what and nothing else.
 pub(super) const TIGHT: f32 = 420.0;
+/// What an agent does stands behind the title and never takes the title's room.
+const LIFE: f32 = 240.0;
+/// Below this the labels make room for it.
+const LABELS: f32 = 900.0;
 
 /// Grouped rows, used by the issue lists, project pages and cycles. `width` is what they have.
 pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
@@ -175,23 +255,28 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let height = cx.window_size().1;
     let groups = s.groups();
     if groups.iter().all(|(_, list)| list.is_empty()) {
-        let clear = link(t, "Clear filters", t.ink2, Act::ClearFilter);
+        let clear = link(t, t!("issues.clear_filters"), t.ink2, Act::ClearFilter);
         return match (s.screen, &s.proj) {
-            (Screen::Today, _) => empty(
+            (Screen::Today, _) => empty(t, t!("today.empty"), t!("today.hint"), None),
+            (Screen::My, _) => empty(
                 t,
-                "Nothing planned or due",
-                "Press T on an issue to plan it.",
+                t!("issues.nothing_assigned_to_you"),
+                t!("issues.press_c_to_add_one"),
                 None,
             ),
-            (Screen::My, _) => empty(t, "Nothing assigned to you", "Press C to add one.", None),
-            (Screen::Projects, _) => empty(t, "No issues yet", "Press C to add one.", None),
-            _ => empty(t, "No issue matches", "", Some(clear)),
+            (Screen::Projects, _) => empty(
+                t,
+                t!("issues.no_issues_yet"),
+                t!("issues.press_c_to_add_one"),
+                None,
+            ),
+            _ => empty(t, t!("issues.no_issue_matches"), "", Some(clear)),
         };
     }
     // One list for all groups: a list of its own per group would build a whole view of rows for
     // every group below the fold.
     let (mut lines, mut heads, mut of) = (vec![], vec![], 0);
-    let mut names = vec![];
+    let mut names: Vec<Name> = vec![];
     for (g, list) in groups.into_iter().filter(|(_, list)| !list.is_empty()) {
         let at = names.len();
         if !lines.is_empty() {
@@ -200,14 +285,28 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         let stuck = sticks(s, cx, &format!("group-{}", g.key()), BAR);
         heads.push(lines.len());
         lines.push(Line::Head(at, list.len(), stuck));
-        if !s.fold.contains(&g) {
-            let n = list.len();
-            lines.extend(list.into_iter().zip(of..).map(|(at, n)| Line::Issue(at, n)));
-            of += n;
+        names.push((g.clone(), None));
+        if s.folded(&g) {
+            continue;
         }
-        names.push(g);
+        let depths = s.depths(&list);
+        let mut lane = None;
+        for (k, n) in list.iter().enumerate() {
+            let now = s.lane_of(&s.db.issues[*n]);
+            if now.is_some() && now != lane {
+                let same = |n: &&usize| s.lane_of(&s.db.issues[**n]) == now;
+                let count = list[k..].iter().take_while(same).count();
+                lines.push(Line::Sub(names.len(), count));
+                names.push((g.clone(), now.clone()));
+                lane = now;
+            }
+            if !s.shut(lane.as_ref()) {
+                lines.push(Line::Issue(*n, of, depths[k]));
+                of += 1;
+            }
+        }
     }
-    let names: Rc<[Group]> = names.into();
+    let names: Rc<[Name]> = names.into();
     let tall: Rc<[f32]> = lines.iter().map(Line::height).collect();
     rows(
         "groups".into(),
@@ -217,19 +316,67 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         36.0,
         move |s, line| match line {
             Line::Head(at, n, stuck) => {
-                let (g, stuck) = (&names[*at], stuck.then_some(height));
-                group_head(s, g.clone(), *n).group(s, stuck, BAR, 40.0, s.fold.contains(g))
+                let (g, stuck) = (names[*at].0.clone(), stuck.then_some(height));
+                let folded = s.folded(&g);
+                let head = group_head(s, g.clone(), *n).group(s, stuck, BAR, 40.0, folded);
+                let head = if aimed(s, &g, None) {
+                    head.fill(s.t.selected)
+                } else {
+                    head
+                };
+                let head = actions::menu(head, On::Group(g.clone()));
+                takes(head, move |_, _| Aim {
+                    to: vec![g.clone()],
+                    at: None,
+                })
             }
-            Line::Issue(at, _) => {
-                s.db.issues
-                    .get(*at)
-                    .map_or_else(el, |i| issue_row(s, i, width))
+            Line::Sub(at, n) => {
+                let (g, lane) = names[*at].clone();
+                sub_head(s, g, lane.unwrap_or(Group::All), *n)
             }
-            Line::Space(_) => el().h(SPACE),
+            Line::Issue(at, _, depth) => {
+                let i = s.db.issues.get(*at);
+                i.map_or_else(el, |i| issue_line(s, i, width, *depth))
+            }
+            Line::Space(_) | Line::Cells(..) => el().h(SPACE),
         },
     )
     .virtual_row_heights(move |_: &State, n| tall[n])
     .virtual_sticky_headers(heads)
+}
+/// The head of a group inside a group.
+fn sub_head(s: &State, g: Group, lane: Group, count: usize) -> El {
+    let t = &s.t;
+    let shut = s.shut(Some(&lane));
+    let name = s.group_name(&lane);
+    let head = group_head(s, lane.clone(), count);
+    let e = row()
+        .key(format!("sub-{}-{}", g.key(), lane.key()))
+        .h(SUB)
+        .pl(40.0)
+        .pr(16.0)
+        .gap(8.0)
+        .items_center()
+        .hover_fill(t.hover)
+        .child(head.mark)
+        .child(cut(&name, META_M, t.ink3))
+        .child(txt(count.to_string(), num(META), t.ink3))
+        .child(gap())
+        .children(shut.then(|| ic(&icons::CHEV, 14.0, t.ink3)))
+        .role("button")
+        .label(format!("{name}, {count}"))
+        .expanded(!shut)
+        .on_press(on(Do::Lane(lane.clone()).into()));
+    let e = if aimed(s, &g, Some(&lane)) {
+        e.fill(t.selected)
+    } else {
+        e
+    };
+    let e = actions::menu(focusable(e, t), On::Cell(g.clone(), lane.clone()));
+    takes(e, move |_, _| Aim {
+        to: vec![g.clone(), lane.clone()],
+        at: None,
+    })
 }
 fn group_head(s: &State, g: Group, count: usize) -> Head {
     let t = &s.t;
@@ -243,6 +390,14 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
                 Some(p) => bead(t, p.bead),
                 None => ic(&icons::PROJECT, 14.0, t.ink3),
             },
+            Group::All => ic(&icons::LIST, 14.0, t.ink3),
+            Group::Milestone(_) => ic(&icons::MILESTONE, 14.0, t.ink3),
+            Group::Cycle(_) => ic(&icons::CYCLE, 14.0, t.ink3),
+            Group::Label(_) => ic(&icons::TAG, 14.0, t.ink3),
+            Group::Parent(p) => match s.db.issue(p) {
+                Some(i) => issue_ring(t, i),
+                None => ic(&icons::SUB, 14.0, t.ink3),
+            },
             Group::Due(When::Overdue) => ic(&icons::CALENDAR, 14.0, t.needs.ink),
             Group::Deadline | Group::Planned | Group::Carried | Group::Due(_) => {
                 ic(&icons::CALENDAR, 14.0, t.ink3)
@@ -250,36 +405,49 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
         },
         name: s.group_name(&g),
         count,
+        refuses: None,
         fold: Act::Fold(g),
     }
 }
 
-/// One line of a long list. A head and the space above it go by the place of their group. An issue is
-/// its place in the database and its place in the list.
+/// A group, or a group inside one.
+type Name = (Group, Option<Group>);
+
+/// One line of a long list. A head and the space above it go by the place of their name. An issue is
+/// its place in the database, its place in the list and how deep it stands. A line of cells is its
+/// lane and the how manieth card of each column it holds.
 #[derive(Clone, Copy)]
 enum Line {
     Head(usize, usize, bool),
-    Issue(usize, usize),
+    Sub(usize, usize),
+    Issue(usize, usize, u8),
+    Cells(usize, usize),
     Space(usize),
 }
 impl Line {
     fn height(&self) -> f32 {
         match self {
             Line::Head(..) => HEAD,
+            Line::Sub(..) => SUB,
             Line::Issue(..) => 36.0,
+            Line::Cells(..) => CELL,
             Line::Space(_) => SPACE,
         }
     }
 }
+const SUB: f32 = 28.0;
+/// A card in a lane with the space below it. All are as high as the highest, so the columns of a
+/// lane stay in step.
+const CELL: f32 = 118.0;
 const HEAD: f32 = 32.0;
 /// The air above every group but the first.
-const SPACE: f32 = 12.0;
+pub(super) const SPACE: f32 = 12.0;
 
 /// A long list. Rune builds the lines in sight and half a view around them, so a key press costs
 /// the same with fifty issues and with five thousand. `of` is how many issues a screen reader hears.
 fn rows(
     key: String,
-    names: Rc<[Group]>,
+    names: Rc<[Name]>,
     lines: Vec<Line>,
     of: usize,
     height: f32,
@@ -299,9 +467,14 @@ fn rows(
                 let mut name = name.borrow_mut();
                 name.clear();
                 let _ = match keys[n] {
-                    Line::Head(at, ..) => write!(name, "group-{}", names[at].key()),
-                    Line::Space(at) => write!(name, "space-{}", names[at].key()),
-                    Line::Issue(at, _) => match s.db.issues.get(at) {
+                    Line::Head(at, ..) => write!(name, "group-{}", names[at].0.key()),
+                    Line::Space(at) => write!(name, "space-{}", names[at].0.key()),
+                    Line::Sub(at, _) => {
+                        let (g, lane) = &names[at];
+                        write!(name, "sub-{}-{:?}", g.key(), lane)
+                    }
+                    Line::Cells(at, k) => write!(name, "cells-{}-{k}", names[at].0.key()),
+                    Line::Issue(at, ..) => match s.db.issues.get(at) {
                         Some(i) => write!(name, "row-{}", i.id),
                         None => Ok(()),
                     },
@@ -314,7 +487,7 @@ fn rows(
         .scroll_anchor_off_top()
         .virtual_overscan(0.5, 0.25)
         .virtual_row_set_pos(move |n| match places[n] {
-            Line::Issue(_, at) => Some((at + 1, Some(of))),
+            Line::Issue(_, at, _) => Some((at + 1, Some(of))),
             _ => None,
         })
 }
@@ -329,6 +502,8 @@ pub(super) struct Head {
     pub mark: El,
     pub name: String,
     pub count: usize,
+    /// Why the lifted card cannot be dropped here.
+    pub refuses: Option<&'static str>,
     pub fold: Act,
 }
 impl Head {
@@ -367,7 +542,7 @@ impl Head {
     /// A column folded to its edge. `e` is the empty column with what it does on a drop.
     pub fn rail(self, t: &Tokens, e: El) -> El {
         let rail = e
-            .w(44.0)
+            .w(RAIL)
             .py(9.0)
             .gap(6.0)
             .items_center()
@@ -379,8 +554,12 @@ impl Head {
             .child(ic(&icons::CHEV, 14.0, t.ink3))
             .self_start()
             .role("button")
-            .label(format!("{}, {}. Show column", self.name, self.count))
-            .help(format!("Show {}", self.name.to_lowercase()))
+            .label(t!(
+                "issues.show_column",
+                name = self.name,
+                count = self.count
+            ))
+            .help(t!("issues.show", name = zack_i18n::lower(&self.name)))
             .on_press(on(self.fold));
         focusable(rail, t)
     }
@@ -393,12 +572,15 @@ impl Head {
             .items_center()
             .child(self.mark)
             .child(cut(&self.name, MEDIUM, t.ink2))
-            .child(txt(self.count.to_string(), num(BODY), t.ink3));
+            .child(match self.refuses {
+                Some(why) => txt(why, META, t.ink),
+                None => txt(self.count.to_string(), num(BODY), t.ink3),
+            });
         if folds {
             head = head.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
             head = head
                 .role("button")
-                .label(format!("Hide {}", self.name.to_lowercase()))
+                .label(t!("issues.hide", name = zack_i18n::lower(&self.name)))
                 .on_press(on(self.fold));
         }
         // Equal shares of the panel, never narrower than 216.
@@ -444,7 +626,7 @@ fn pick(s: &State, i: &Issue, shown: bool) -> El {
         .children(shown.then(|| checkbox(t, sel).key(format!("box-{}", i.id))))
         .role("checkbox")
         .checked(sel)
-        .label(format!("Select {}", i.number()))
+        .label(t!("issues.select", number = i.number()))
         .on_press(on(Act::Pick(i.id.clone())));
     if shown {
         focusable(e, t)
@@ -469,7 +651,76 @@ fn pick_corner(s: &State, i: &Issue) -> El {
         .size(28.0, 28.0)
         .justify_center()
 }
-pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
+/// A row with the mark for what would land beside it, `depth` steps in.
+fn issue_line(s: &State, i: &Issue, width: f32, depth: u8) -> El {
+    let e = issue_row(s, i, width, depth);
+    grip(s, e.children(landing(s, &i.id, 1.0)), i, true)
+}
+/// What an issue has to do with others, as far as the list does not show it already.
+fn kin(s: &State, i: &Issue, roomy: bool) -> Vec<El> {
+    let t = &s.t;
+    let mut out = vec![];
+    let up = s.shape().group == By::Parent || s.shape().lanes == By::Parent;
+    if roomy && !up && !i.parent.is_empty() {
+        let up = s.db.issue(&i.parent);
+        out.extend(up.map(|p| low(cut(format!("› {}", p.title), META, t.ink3)).max_w(200.0)));
+    }
+    if roomy && i.st == St::Blocked {
+        let open = |b: &&Arc<Issue>| b.stored.plain() != St::Done && b.blocks.contains(&i.id);
+        let by: Vec<_> =
+            s.db.issues
+                .iter()
+                .filter(open)
+                .map(|b| b.number())
+                .collect();
+        if !by.is_empty() {
+            out.push(low(txt(
+                t!("linear-lists.blocked_by", who = by.join(", ")),
+                META,
+                t.ink3,
+            )));
+        }
+    }
+    out
+}
+/// How many of its sub-issues are done.
+fn progress(s: &State, i: &Issue) -> Option<El> {
+    let t = &s.t;
+    if i.subs.is_empty() {
+        return None;
+    }
+    let done = i.subs.iter().filter_map(|id| s.db.issue(id));
+    let done = done.filter(|i| i.st == St::Done).count();
+    let all = i.subs.len();
+    let e = row()
+        .key("subs")
+        .gap(4.0)
+        .items_center()
+        .child(ic(&icons::SUB, 12.0, t.ink3))
+        .child(txt(format!("{done}/{all}"), num(META), t.ink3))
+        .role("image")
+        .label(t!("linear-lists.sub_issues_done", done = done, all = all));
+    Some(low(e))
+}
+
+fn github_byline(t: &Tokens, i: &Issue) -> Option<El> {
+    if i.draft {
+        return None;
+    }
+    let login = zack_i18n::github::opened_by(&i.desc)?;
+    Some(
+        row()
+            .gap(4.0)
+            .items_center()
+            .min_w(0.0)
+            .max_w(130.0)
+            .shrink()
+            .child(crate::marks::one(&["github"], 13.0, t.ink3).label("GitHub"))
+            .child(cut(login, META, t.ink3).label(t!("issues.by", who = login))),
+    )
+}
+
+pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
     let t = &s.t;
     let (cur, sel) = (s.cur == i.id, s.sel.contains(&i.id));
     let done = i.st == St::Done;
@@ -493,10 +744,12 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
     e = e
         // Every row reserves the checkbox, so nothing moves when it appears.
         .child(el().size(14.0, 14.0))
+        .children((depth > 0).then(|| el().w(f32::from(depth.min(6)) * 20.0 - 10.0)))
         .child(issue_ring(t, i))
         .child(
             row()
-                .w(38.0)
+                .min_w(38.0)
+                .pr(if i.draft { 4.0 } else { 0.0 })
                 .items_center()
                 .child(number(t, i, META, t.ink3)),
         )
@@ -505,13 +758,39 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
     let roomy = width >= ROOMY;
     // The dashed frame still says that it is a draft. The open issue has the button as well.
     let tight = width < TIGHT;
+    if !tight {
+        e = e.children(questions(s, i));
+        let other = elsewhere(s, i).map(|who| low(cut(who, META, t.ink3)));
+        e = e.children(other);
+    }
+    let line = life_of(s, i);
+    if let Some(line) = line.as_ref().filter(|_| !tight) {
+        let words = low(life(t, line));
+        e = e.child(match line.age {
+            // The name of a file can be cut, but not to nothing.
+            Some(_) => words.max_w(LIFE).min_w(LIFE / 2.0).shrink(),
+            None => words,
+        });
+    }
     if i.draft && !tight {
-        e = e.child(low(cut(format!("by {}", s.db.name(&i.who)), META, t.ink3)));
+        e = e.child(low(cut(
+            t!("issues.by", who = s.db.name(&i.who)),
+            META,
+            t.ink3,
+        )));
+    } else if roomy {
+        e = e.children(github_byline(t, i));
+    }
+    if !tight {
+        e = e.children(progress(s, i));
+    }
+    if depth == 0 {
+        e = e.children(kin(s, i, roomy));
     }
     e = e.child(gap());
     if i.draft && !tight {
         e = e.child(approve(s, i));
-    } else if roomy {
+    } else if roomy && (line.is_none() || width >= LABELS) {
         e = e.children(i.labels.iter().map(|l| tag(t, l).max_w(120.0)));
     }
     if let Some((n, st)) = i.pr.filter(|_| roomy) {
@@ -533,9 +812,9 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
     if !tight {
         e = e.child(prio(t, i.prio)).child(badge(s, &i.who)).child(
             row()
-                .w(34.0)
+                .w(40.0)
                 .justify_end()
-                .child(low(txt(ago(&i.up), num(META), t.ink3))),
+                .child(low(txt(worded(&ago(&i.up)), num(META), t.ink3))),
         );
     }
     if i.draft {
@@ -555,11 +834,15 @@ pub fn issue_row(s: &State, i: &Issue, width: f32) -> El {
 }
 /// What a row and a card do.
 fn interactive(e: El, s: &State, i: &Issue) -> El {
+    let mut label = format!("{} {}, {}", i.number(), i.title, i.st.name());
+    if let Some(line) = s.lives.issue(i) {
+        label = format!("{label}, {}", line.said);
+    }
     let e = e
         .key(format!("row-{}", i.id))
         .role("option")
         .held(s.t.pressed)
-        .label(format!("{} {}, {}", i.number(), i.title, i.st.name()))
+        .label(label)
         .checked(s.sel.contains(&i.id))
         .on_hover_change(hover_cursor(i.id.clone()))
         .on_press(open(i.id.clone()));
@@ -576,8 +859,8 @@ fn dashed(s: &State) -> El {
 fn approve(s: &State, i: &Issue) -> El {
     micro(
         &s.t,
-        "Approve",
-        format!("Approve: {}", i.title),
+        t!("actions.approve"),
+        t!("issues.approve", title = i.title),
         Act::Approve(i.id.clone()),
     )
     .key(format!("approve-{}", i.id))
@@ -585,17 +868,12 @@ fn approve(s: &State, i: &Issue) -> El {
 
 // ── Board ──────────────────────────────────────────────────────────────────
 
+/// A folded column, wide enough for "Verloren".
+const RAIL: f32 = 58.0;
 /// The room for a title on a card: the same shares as the layout below, so it can be cut between
 /// words before it is drawn.
 pub(super) fn title_width(width: f32, columns: usize, rail: bool) -> f32 {
-    let n = columns as f32;
-    let inner = width - 24.0 - 8.0 * (n - 1.0);
-    let share = if rail {
-        (inner - 44.0) / (n - 1.0)
-    } else {
-        inner / n
-    };
-    share.max(216.0) - 8.0 - 28.0
+    share(width, columns, usize::from(rail)) - 8.0 - 28.0
 }
 pub(super) fn columns(key: &str) -> El {
     row()
@@ -611,46 +889,139 @@ pub(super) fn columns(key: &str) -> El {
         .child(several_lists())
 }
 
+/// Whether letting go now would put them there.
+fn aimed(s: &State, g: &Group, lane: Option<&Group>) -> bool {
+    let to = s.lists.aim.as_ref().map_or(&[][..], |a| &a.to);
+    to.first() == Some(g) && to.get(1) == lane
+}
+/// The thin line where they would land, `air` outside the edge of this issue.
+fn landing(s: &State, id: &str, air: f32) -> Option<El> {
+    let (at, below) = s.lists.aim.as_ref()?.at.as_ref()?;
+    if at != id {
+        return None;
+    }
+    let line = el().key("landing").h(2.0).radius(1.0).inert();
+    let line = line.fill(s.t.accent.mark);
+    let (top, bottom) = match below {
+        true => (None, Some(-air)),
+        false => (Some(-air), None),
+    };
+    Some(line.pin(Some(0.0), top, Some(0.0), bottom))
+}
+/// Lets issues fall on `e`. `aim` says where they are then, given whether it is the lower half. What
+/// cannot be dropped there passes over it, and nothing lights up.
+pub(super) fn takes(e: El, aim: impl Fn(&State, bool) -> Aim + Clone + 'static) -> El {
+    let (may, over) = (aim.clone(), aim.clone());
+    e.accepts_payload(move |s: &State, held| {
+        if !held.is::<String>() || s.lift.is_none() {
+            return false;
+        }
+        let [upper, lower] = [may(s, false), may(s, true)];
+        // Asked on every move of the pointer. Where the hand is already, the answer is known.
+        let known = |a: &Aim| *a == upper || *a == lower;
+        s.lists.aim.as_ref().is_some_and(known)
+            || s.may_drop(&upper)
+            || upper != lower && s.may_drop(&lower)
+    })
+    .on_payload_hover(move |s: &mut State, h, tx| {
+        tx.instant();
+        if h.left() {
+            let mine = [over(s, false), over(s, true)];
+            if s.lists.aim.as_ref().is_some_and(|a| mine.contains(a)) {
+                s.lists.aim = None;
+            }
+        } else if let Some(p) = h.point() {
+            let aim = over(s, p.y > p.h / 2.0);
+            s.hover(aim);
+        }
+    })
+    .on_payload_drop_as::<State, String>(move |s, _, p, tx| {
+        let aim = aim(s, p.y > p.h / 2.0);
+        s.drop_here(aim, tx);
+    })
+}
+/// The place of an issue: its group, its lane, and beside it as long as the order is made by hand.
+fn beside(s: &State, id: &str, low: bool) -> Aim {
+    let Some(i) = s.db.issue(id) else {
+        return Aim {
+            to: vec![],
+            at: None,
+        };
+    };
+    Aim {
+        to: std::iter::once(s.group_of(i)).chain(s.lane_of(i)).collect(),
+        at: (s.shape().sort == By::Hand && !i.draft).then(|| (id.into(), low)),
+    }
+}
+/// Lets the hand take `e`, and lets others land beside it. `label` follows the pointer, unless the
+/// thing itself does.
+fn grip(s: &State, e: El, i: &Issue, label: bool) -> El {
+    let id = i.id.clone();
+    let e = takes(e, move |s, low| beside(s, &id, low));
+    if i.draft {
+        return e;
+    }
+    let e = lifts(s, e, &i.id);
+    match s.sel.len() {
+        n if n > 1 && s.sel.contains(&i.id) => e.drag_preview_label(tn!("linear-lists.issues", n)),
+        _ if label => {
+            let title: String = i.title.chars().take(48).collect();
+            let more = if title.len() < i.title.len() {
+                "…"
+            } else {
+                ""
+            };
+            let title = title.trim_end();
+            e.drag_preview_label(format!("{} {title}{more}", i.number()))
+        }
+        _ => e,
+    }
+}
+
+/// What a column of `n` gets in this room. `rails` of them are folded to their edge.
+fn share(width: f32, n: usize, rails: usize) -> f32 {
+    let inner = width - 24.0 - 8.0 * (n as f32 - 1.0) - RAIL * rails as f32;
+    (inner / n.saturating_sub(rails).max(1) as f32).max(216.0)
+}
+/// Why the lifted card cannot go to this column. It says so before it is dropped.
+fn refused(s: &State, g: &Group) -> Option<&'static str> {
+    let i = s.lift.as_ref().and_then(|id| s.db.issue(id))?;
+    s.refuses(g, i)
+}
+
 fn board(s: &State, width: f32) -> El {
     let t = &s.t;
     let groups = s.groups();
-    let line = title_width(width, groups.len(), groups.iter().any(|(g, _)| s.folded(g)));
+    if s.shape().lanes != By::None && s.shape().lanes != s.shape().group {
+        return laned(s, width, groups);
+    }
+    let rails = groups.iter().filter(|(g, _)| s.folded(g)).count();
+    let line = share(width, groups.len(), rails) - 8.0 - 28.0;
     columns("board").children(groups.into_iter().map(|(g, list)| {
         let done = g == Group::Status(St::Done);
         let (key, folded) = (g.key(), s.folded(&g));
         let mut e = col().key(format!("col-{key}")).radius(8.0);
-        if s.drop_on.as_ref() == Some(&g) {
+        if aimed(s, &g, None) {
             e = e.fill(t.hover);
         }
-        let (over, to) = (g.clone(), g.clone());
-        e = e
-            .on_payload_hover(move |s: &mut State, h, tx| {
-                tx.instant();
-                let inside = !h.left();
-                if inside && over.takes("").is_some() {
-                    s.drop_on = Some(over.clone());
-                } else if s.drop_on.as_ref() == Some(&over) {
-                    s.drop_on = None;
-                }
-            })
-            .on_payload_drop_as::<State, String>(move |s, id, _, tx| {
-                s.drop_on = None;
-                s.pointer = true;
-                tx.instant();
-                let moves = s.db.issue(id).is_some_and(|i| s.group_of(i) != to);
-                if let Some(act) = to.takes(id).filter(|_| moves) {
-                    s.landing = Some((id.clone(), to.clone()));
-                    s.run(act, tx);
-                    // It lands where you see it, also in a column that is scrolled.
-                    tx.scroll_into_view_in(format!("cards-{}", to.key()), format!("row-{id}"));
-                }
-            });
-        let head = group_head(s, g, list.len());
+        let refuses = refused(s, &g);
+        if refuses.is_some() {
+            e = e.opacity(0.4);
+        }
+        let to = g.clone();
+        e = takes(e, move |_, _| Aim {
+            to: vec![to.clone()],
+            at: None,
+        });
+        e = actions::menu(e, On::Group(g.clone()));
+        let mut head = group_head(s, g, list.len());
+        head.refuses = refuses;
         if folded {
             return head.rail(t, e);
         }
         let of = list.len();
-        let cards = list.into_iter().zip(0..).map(|(at, n)| Line::Issue(at, n));
+        let cards = list.into_iter().zip(0..);
+        let cards = cards.map(|(at, n)| Line::Issue(at, n, 0));
         let deck = format!("deck-{key}");
         let none = Rc::new([]);
         let cards = rows(
@@ -661,8 +1032,8 @@ fn board(s: &State, width: f32) -> El {
             120.0,
             move |s, l| match l {
                 // The card's own margin becomes part of the row.
-                Line::Issue(at, _) => {
-                    col().children(s.db.issues.get(*at).map(|i| card(s, i, line)))
+                Line::Issue(at, ..) => {
+                    col().children(s.db.issues.get(*at).map(|i| card(s, i, line, None)))
                 }
                 _ => el(),
             },
@@ -670,6 +1041,129 @@ fn board(s: &State, width: f32) -> El {
         let cards = scroll(&format!("cards-{key}")).child(cards);
         head.column(t, e, done, cards)
     }))
+}
+
+/// A board with rows across its columns. The heads of the columns stay, the rows scroll below them.
+fn laned(s: &State, width: f32, groups: Vec<(Group, Vec<usize>)>) -> El {
+    let t = &s.t;
+    let rails = groups.iter().filter(|(g, _)| s.folded(g)).count();
+    let wide = share(width, groups.len(), rails);
+    let columns_: Rc<[(Group, bool)]> = groups
+        .iter()
+        .map(|(g, _)| (g.clone(), s.folded(g)))
+        .collect();
+    let total: f32 = columns_
+        .iter()
+        .map(|c| if c.1 { RAIL } else { wide } + 8.0)
+        .sum::<f32>()
+        - 8.0;
+    let heads = groups.iter().map(|(g, list)| {
+        let folded = s.folded(g);
+        let e = row()
+            .key(format!("col-{}", g.key()))
+            .w(if folded { RAIL } else { wide })
+            .h(32.0)
+            .px(8.0)
+            .gap(10.0)
+            .items_center()
+            .radius(6.0)
+            .hover_fill(t.hover);
+        let refuses = refused(s, g);
+        let e = if refuses.is_some() { e.opacity(0.4) } else { e };
+        let head = group_head(s, g.clone(), list.len());
+        let e = e.child(head.mark);
+        let e = if folded {
+            e.justify_center()
+        } else {
+            e.child(cut(&head.name, MEDIUM, t.ink2))
+                .child(match refuses {
+                    Some(why) => txt(why, META, t.ink),
+                    None => txt(list.len().to_string(), num(BODY), t.ink3),
+                })
+        };
+        let (name, n) = (&head.name, list.len());
+        let label = match folded {
+            true => t!("linear-lists.column_show", name = name, n = n),
+            false => t!("linear-lists.column_hide", name = name, n = n),
+        };
+        let e = e.role("button").label(label).on_press(on(head.fold));
+        actions::menu(focusable(e, t), On::Group(g.clone()))
+    });
+    // The cards of each lane, column by column.
+    let mut cells: Vec<Vec<Vec<usize>>> = vec![];
+    let (mut lines, mut names, mut sticky): (Vec<Line>, Vec<Name>, Vec<usize>) = Default::default();
+    let lanes = s.lanes();
+    let place = |g: Option<Group>| lanes.iter().position(|l| Some(&l.0) == g.as_ref());
+    for _ in &lanes {
+        cells.push(vec![vec![]; groups.len()]);
+    }
+    for (c, (_, list)) in groups.iter().enumerate().filter(|(c, _)| !columns_[*c].1) {
+        for n in list {
+            if let Some(l) = place(s.lane_of(&s.db.issues[*n])) {
+                cells[l][c].push(*n);
+            }
+        }
+    }
+    for (l, (lane, count)) in lanes.iter().enumerate() {
+        if l > 0 {
+            lines.push(Line::Space(l));
+        }
+        sticky.push(lines.len());
+        lines.push(Line::Head(l, *count, false));
+        names.push((lane.clone(), None));
+        if !s.shut(Some(lane)) {
+            // A lane whose cards are all in hidden columns still takes what is dropped on it.
+            let deep = cells[l].iter().map(Vec::len).max().unwrap_or(0).max(1);
+            lines.extend((0..deep).map(|k| Line::Cells(l, k)));
+        }
+    }
+    let tall: Rc<[f32]> = lines.iter().map(Line::height).collect();
+    let (names, cells): (Rc<[Name]>, Rc<[_]>) = (names.into(), cells.into());
+    let line = wide - 8.0 - 28.0;
+    let build = names.clone();
+    let body = rows("deck".into(), names, lines, 0, CELL, move |s, l| match l {
+        Line::Head(at, n, _) => {
+            let lane = build[*at].0.clone();
+            let mut head = group_head(s, lane.clone(), *n);
+            head.key = format!("lane-{}", lane.key());
+            head.fold = Do::Lane(lane.clone()).into();
+            let shut = s.shut(Some(&lane));
+            let head = head.group(s, None, BAR, 8.0, shut).radius(6.0);
+            actions::menu(head, On::Group(lane))
+        }
+        Line::Cells(at, k) => {
+            let lane = &build[*at].0;
+            let all = columns_.iter().enumerate().map(|(c, (g, folded))| {
+                if *folded {
+                    return el().w(RAIL);
+                }
+                let e = col().w(wide).h(CELL);
+                let e = if aimed(s, g, Some(lane)) {
+                    e.fill(s.t.hover)
+                } else {
+                    e
+                };
+                let to = vec![g.clone(), lane.clone()];
+                let e = takes(e, move |_, _| Aim {
+                    to: to.clone(),
+                    at: None,
+                });
+                let i = cells[*at][c].get(*k).and_then(|n| s.db.issues.get(*n));
+                e.children(i.map(|i| card(s, i, line, Some(CELL - 8.0))))
+            });
+            row().gap(8.0).pt(2.0).children(all)
+        }
+        _ => el().h(SPACE),
+    })
+    .virtual_row_heights(move |_: &State, n| tall[n])
+    .virtual_sticky_headers(sticky);
+    let inner = col()
+        .w(total)
+        .min_h(0.0)
+        .gap(4.0)
+        .child(row().gap(8.0).children(heads))
+        .child(scroll("lanes").child(body));
+    columns("board").child(inner)
 }
 
 /// At most `lines` lines, ending on a whole word. Rune's own line clamp cuts inside words.
@@ -714,23 +1208,33 @@ pub(super) fn lifts(s: &State, e: El, id: &str) -> El {
         .on_payload_drag_end(|s: &mut State, _, tx| {
             tx.instant();
             s.lift = None;
+            s.lists.aim = None;
         });
-    if s.lift.as_deref() == Some(id) {
-        e.opacity(0.4)
-    } else {
-        e
-    }
+    let held = s.lift.as_deref() == Some(id)
+        || s.sel.contains(id) && s.lift.as_ref().is_some_and(|l| s.sel.contains(l));
+    if held { e.opacity(0.4) } else { e }
 }
 
-fn card(s: &State, i: &Issue, line: f32) -> El {
+/// A card. In a lane all have the same `height`, and a title of two lines, or of one above what the
+/// agent does.
+fn card(s: &State, i: &Issue, line: f32, height: Option<f32>) -> El {
     let t = &s.t;
+    let life_line = life_of(s, i);
+    let high = match (height, &life_line) {
+        (None, _) => 3,
+        (_, None) => 2,
+        _ => 1,
+    };
     let mut foot = row().h(22.0).gap(7.0).items_center().child(prio(t, i.prio));
     if let Some(p) = s.db.project(&i.project) {
         foot = foot
             .child(bead(t, p.bead))
             .child(cut(&p.name, META, t.ink3));
     }
-    foot = foot.child(gap()).children(due(s, i));
+    foot = foot
+        .children(progress(s, i))
+        .child(gap())
+        .children(due(s, i));
     if i.draft {
         foot = foot.child(approve(s, i));
     } else if let Some((n, st)) = i.pr {
@@ -743,16 +1247,24 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
                 .items_center()
                 .child(number(t, i, META, t.ink3))
                 .children(lock(t, i.private))
+                .children(questions(s, i))
+                .children(github_byline(t, i))
+                .children(elsewhere(s, i).map(|who| cut(who, META, t.ink3)))
                 .child(gap())
                 .child(badge(s, &i.who)),
         )
         .child(
-            para(clamp(&i.title, line, 3.0), MEDIUM, t.ink)
-                .max_lines(3)
+            para(clamp(&i.title, line, high as f32), MEDIUM, t.ink)
+                .max_lines(high)
                 .mt(4.0)
-                .mb(8.0),
+                .mb(if life_line.is_some() { 4.0 } else { 8.0 }),
         )
+        .children(life_line.map(|line| life(t, &line).mb(8.0)))
+        .children(height.map(|_| gap()))
         .child(foot);
+    if let Some(h) = height {
+        e = e.h(h);
+    }
     let sel = s.sel.contains(&i.id);
     if sel {
         e = e.fill(t.accent.tint);
@@ -767,9 +1279,7 @@ fn card(s: &State, i: &Issue, line: f32) -> El {
     } else {
         e.border(1.0, edge)
     };
-    if !i.draft {
-        e = lifts(s, e, &i.id);
-    }
+    let e = grip(s, e.children(landing(s, &i.id, 4.0)), i, false);
     interactive(e, s, i)
 }
 
@@ -788,18 +1298,33 @@ pub fn capsule(s: &State) -> El {
         .gap(6.0)
         .items_center()
         .role("toolbar")
-        .label("Selection")
-        .child(txt(format!("{} selected", s.sel.len()), num(BOLD), t.ink).mr(6.0))
-        .child(b("Status", Prop::Status))
-        .child(b("Assign", Prop::Who))
-        .child(b("Priority", Prop::Priority))
-        .child(b("Plan", Prop::Plan))
-        .child(b("Due", Prop::Due))
-        .child(b("Project", Prop::Project))
+        .label(t!("issues.selection"))
+        .child(
+            txt(
+                t!("linear-lists.selected", n = s.sel.len()),
+                num(BOLD),
+                t.ink,
+            )
+            .mr(6.0),
+        )
+        .child(b(t!("actions.status"), Prop::Status))
+        .child(b(t!("issues.assign"), Prop::Who))
+        .child(b(t!("actions.priority"), Prop::Priority))
+        .child(b(t!("issues.due"), Prop::Due))
+        .child(b(t!("actions.project"), Prop::Project))
+        .child(
+            icon_button(
+                t,
+                &icons::MORE,
+                t!("linear-lists.more_actions"),
+                Do::More(s.sel.iter().cloned().collect()).into(),
+            )
+            .key("bulk-more"),
+        )
         .child(icon_button(
             t,
             &icons::X,
-            "Clear selection, Esc",
+            t!("issues.clear_selection_esc"),
             Act::Unselect,
         ));
     row()

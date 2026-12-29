@@ -581,7 +581,7 @@ impl State {
             .map(|c| &**c)
             .filter(|c| hit(&format!("{} {} {}", c.name, c.company, c.email)))
             .collect();
-        found.sort_by_key(|c| !c.name.to_lowercase().replace('ё', "е").starts_with(q));
+        found.sort_by_key(|c| !search_text(&c.name).starts_with(q));
         found
             .into_iter()
             .take(6)
@@ -664,7 +664,7 @@ impl State {
             return;
         }
         let name = brief(new[0].as_ref().unwrap_or(&c.name));
-        self.save_contact(&c, format!("{name} edited"), patch, |c| {
+        self.save_contact(&c, t!("state.edited", name = name), patch, |c| {
             let all = [&mut c.name, &mut c.company, &mut c.email, &mut c.phone];
             for (old, new) in all.into_iter().zip(new) {
                 if let Some(new) = new {
@@ -689,7 +689,7 @@ impl State {
             return self.warn(TOO_LONG, ToastAct::None);
         }
         let patch = json!({ "text": text });
-        self.change("Note edited", |db| {
+        self.change(t!("contacts.note_edited"), |db| {
             let notes = db.contact_mut(&on).map(|c| &mut c.notes);
             if let Some(n) = notes.and_then(|l| l.iter_mut().find(|n| n.id == id)) {
                 n.text = text;
@@ -814,17 +814,23 @@ impl State {
         if lines.len() > 100 {
             let all = lines.len();
             return self.warn(
-                format!("That would be {all} contacts. Paste at most 100 lines at a time."),
+                t!("contacts.that_would_be_contacts_paste", all = all),
                 ToastAct::None,
             );
         }
         for l in &lines {
             let parts = [&l.name, &l.company, &l.email, &l.phone, &l.rest.join(", ")];
-            let names = ["name", "company", "address", "phone number", "line"];
+            let names = [
+                t!("contacts.name"),
+                t!("contacts.company"),
+                t!("contacts.address"),
+                t!("contacts.phone_number"),
+                t!("contacts.line"),
+            ];
             let most = MOST.into_iter().chain([NOTE]);
             let mut all = parts.iter().zip(names).zip(most);
             if let Some(((_, what), _)) = all.find(|((t, _), most)| t.chars().count() > *most) {
-                return self.warn(format!("That {what} is too long"), ToastAct::None);
+                return self.warn(t!("contacts.that_is_too_long", what = what), ToastAct::None);
             }
         }
         self.contacts.add.clear();
@@ -872,8 +878,8 @@ impl State {
         }
         let skipped = match &known[..] {
             [] => String::new(),
-            [(_, name)] => format!("{} is already here", brief(name)),
-            more => format!("{} are already here", more.len()),
+            [(_, name)] => t!("contacts.is_already_here", name = brief(name)),
+            more => t!("contacts.are_already_here", more = more.len()),
         };
         let Some(last) = new.last() else {
             if let [(id, _)] = &known[..] {
@@ -884,8 +890,8 @@ impl State {
         };
         self.contacts.cur = last.id.clone();
         let mut msg = match &new[..] {
-            [c] => format!("{} added", brief(&c.name)),
-            all => format!("{} contacts added", all.len()),
+            [c] => t!("contacts.added", name = brief(&c.name)),
+            all => t!("contacts.contacts_added", all = all.len()),
         };
         if !skipped.is_empty() {
             msg = format!("{msg}, {skipped}");
@@ -940,7 +946,7 @@ impl State {
             remote: known.clone(),
             ..Issue::new(&id, &title, Stored::Triage)
         };
-        let name = issue.new_name("Next step");
+        let name = issue.new_name(t!("contacts.next_step"));
         let remote = known.map(|r| r.id);
         let mut input = json!({"title": title, "project": self.project_id(&c.project),
             "assignee": self.person_id(&who), "scope": if c.private { "private" } else { "workspace" }});
@@ -1036,14 +1042,18 @@ impl State {
         };
         match act {
             ProjectMenu => {
-                let mut items = vec![row(Glyph::Icon(&icons::USERS), "Add contact", false, Start)];
+                let mut items = vec![row(
+                    Glyph::Icon(&icons::USERS),
+                    t!("actions.add_contact"),
+                    false,
+                    Start,
+                )];
+                if self.off(zack_proto::parts::Part::Contacts) {
+                    items.clear();
+                }
                 if let Some(id) = &self.proj {
-                    items.push(MenuItem {
-                        glyph: Glyph::Icon(&icons::ARCHIVE),
-                        text: "Archive".into(),
-                        on: false,
-                        act: Act::ArchiveProject(self.db.lasting_project(id)),
-                    });
+                    let on = actions::On::Project(self.db.lasting_project(id));
+                    items.extend(self.action_items(&on, 2));
                 }
                 self.menu(About::Nothing, "", "project-menu", items);
             }
@@ -1068,6 +1078,10 @@ impl State {
                 }
             }
             Add => self.add_contacts(),
+            Open(_) if self.off(zack_proto::parts::Part::Contacts) => {
+                self.ov = None;
+                self.say(t!("company.contacts_are_off"), ToastAct::None);
+            }
             Open(id) => {
                 let Some(c) = self.db.contact(&id).cloned() else {
                     return;
@@ -1097,7 +1111,7 @@ impl State {
             }
             StageMenu(id) => {
                 let items = self.stages(&id);
-                let (title, anchor) = self.contact_menu("Stage", &id);
+                let (title, anchor) = self.contact_menu(t!("actions.stage"), &id);
                 self.menu(About::Stage(id), &title, &anchor, items);
             }
             ToStage(id, to) => {
@@ -1106,21 +1120,29 @@ impl State {
                 };
                 self.save_contact(
                     &c,
-                    format!("{} moved to {}", brief(&c.name), to.name()),
+                    t!(
+                        "contacts.moved_to",
+                        name = brief(&c.name),
+                        name2 = to.name()
+                    ),
                     json!({"stage": to.wire()}),
                     |c| c.stage = to,
                 );
             }
             OwnerMenu(id) => {
                 let items = self.owners(&id);
-                let (title, anchor) = self.contact_menu("Owner", &id);
+                let (title, anchor) = self.contact_menu(t!("actions.owner"), &id);
                 self.menu(About::Owner(id), &title, &anchor, items);
             }
             ToOwner(id, who) => {
                 let Some(c) = self.db.contact(&id).filter(|c| c.owner != who).cloned() else {
                     return;
                 };
-                let msg = format!("{} belongs to {}", brief(&c.name), self.db.name(&who));
+                let msg = t!(
+                    "contacts.belongs_to",
+                    name = brief(&c.name),
+                    who = self.db.name(&who)
+                );
                 let patch = json!({"owner": self.person_id(&who)});
                 self.save_contact(&c, msg, patch, |c| c.owner = who);
             }
@@ -1137,9 +1159,15 @@ impl State {
                     return;
                 };
                 let (msg, scope) = if on {
-                    (format!("Only you see {}", brief(&c.name)), "private")
+                    (
+                        t!("contacts.only_you_see", name = brief(&c.name)),
+                        "private",
+                    )
                 } else {
-                    (format!("Everyone sees {}", brief(&c.name)), "workspace")
+                    (
+                        t!("contacts.everyone_sees", name = brief(&c.name)),
+                        "workspace",
+                    )
                 };
                 self.save_contact(&c, msg, json!({ "scope": scope }), |c| c.private = on);
             }
@@ -1149,7 +1177,7 @@ impl State {
                 };
                 self.commit_contact();
                 self.contacts.shut();
-                self.change(format!("{} removed", brief(&c.name)), |db| {
+                self.change(t!("contacts.removed", name = brief(&c.name)), |db| {
                     db.contacts.retain(|x| x.id != id)
                 });
                 self.repair_contacts();
@@ -1174,9 +1202,9 @@ impl State {
                     .map(|n| {
                         let d = today - Days::new(n.into());
                         let name = match n {
-                            0 => "Today".into(),
-                            1 => "Yesterday".into(),
-                            _ => d.format("%A").to_string(),
+                            0 => t!("contacts.today").into(),
+                            1 => t!("contacts.yesterday").into(),
+                            _ => worded(&d.format("%A").to_string()).into_owned(),
                         };
                         let act = Act::Contact(Day(n));
                         MenuItem {
@@ -1187,7 +1215,12 @@ impl State {
                         }
                     })
                     .collect();
-                self.menu(About::Nothing, "When was it?", "contact-day", items);
+                self.menu(
+                    About::Nothing,
+                    t!("contacts.when_was_it"),
+                    "contact-day",
+                    items,
+                );
             }
             Day(n) => self.contacts.day = n,
             SaveNote => self.add_note(),
@@ -1198,10 +1231,20 @@ impl State {
                 let mut items = vec![];
                 if self.db.is_mine(&n.who) {
                     let act = FixNote(id.clone());
-                    items.push(row(Glyph::Icon(&icons::COMMENT), "Edit", false, act));
+                    items.push(row(
+                        Glyph::Icon(&icons::COMMENT),
+                        t!("contacts.edit"),
+                        false,
+                        act,
+                    ));
                 }
                 let act = RemoveNote(id.clone());
-                items.push(row(Glyph::Icon(&icons::X), "Remove", false, act));
+                items.push(row(
+                    Glyph::Icon(&icons::X),
+                    t!("contacts.remove"),
+                    false,
+                    act,
+                ));
                 let anchor = format!("note-more-{id}");
                 self.menu(About::Note(id), "", &anchor, items);
             }
@@ -1222,7 +1265,7 @@ impl State {
                 };
                 // The correction of another note goes on.
                 self.contacts.fix = self.contacts.fix.take().filter(|n| *n != id);
-                self.change("Note removed", |db| {
+                self.change(t!("contacts.note_removed"), |db| {
                     if let Some(c) = db.contact_mut(&on) {
                         c.notes.retain(|n| n.id != id);
                     }

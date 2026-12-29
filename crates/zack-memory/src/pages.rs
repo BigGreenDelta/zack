@@ -170,7 +170,8 @@ async fn backlinks(
 }
 
 struct Stored {
-    fixed: bool,
+    review: Option<PageReview>,
+    slug: String,
     archived: bool,
     rev: i64,
     scope: Scope,
@@ -178,31 +179,20 @@ struct Stored {
     project: Option<Id>,
 }
 
-impl Stored {
-    /// A page can still need review even when the agent may write for its owner.
-    fn needs_review(&self, owner: Id, scope: Scope) -> bool {
-        self.fixed || self.owner != owner || self.scope != scope
-    }
-}
-
-/// Publishing a sentence from a private chat requires the same permission as a direct edit.
-pub(crate) async fn direct(
-    tx: &mut Tx<'_>,
-    viewer: &Viewer,
-    caller: &scope::Caller,
-    id: Id,
-) -> Result<(), ErrorCode> {
-    let page = lock(tx, viewer, id).await?.ok_or(ErrorCode::NotFound)?;
-    if !caller.may_change_private(viewer) || page.fixed || Some(page.owner) != caller.owner {
-        return Err(ErrorCode::Forbidden);
-    }
-    Ok(())
-}
-
 pub async fn save(
     tx: &mut Tx<'_>,
     auth: AuthContext,
     input: PageSaveInput,
+) -> Result<PageSaveOutput, ErrorCode> {
+    save_with_grant(tx, auth, input, false).await
+}
+
+/// The grant comes from the owner's policy for the caller's connection.
+pub async fn save_with_grant(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    input: PageSaveInput,
+    writes_pages: bool,
 ) -> Result<PageSaveOutput, ErrorCode> {
     if input.markdown.len() > MAX_MARKDOWN {
         return Err(ErrorCode::TooLarge);
@@ -217,12 +207,16 @@ pub async fn save(
     let viewer = &Viewer::load(tx, auth).await?;
     let caller = scope::caller(tx, viewer).await?;
     let stored = lock(tx, viewer, input.id).await?;
-    if let Some(page) = &stored
-        && page.scope == Scope::Private
-        && caller.kind == ActorKind::Agent
-        && (page.fixed || !caller.may_change_private(viewer) || input.scope != Scope::Private)
+    let fixed = stored
+        .as_ref()
+        .and_then(|s| s.review.as_ref())
+        .is_some_and(|r| r.fixed);
+    let private = writes_pages && caller.owner == Some(viewer.reader);
+    // Existing private text must never land on a shared suggestion card.
+    if caller.kind == ActorKind::Agent
+        && stored.as_ref().is_some_and(|s| s.scope == Scope::Private)
+        && (!private || fixed || input.scope != Scope::Private)
     {
-        // Never put an existing private page on a shared review card.
         return Err(ErrorCode::Forbidden);
     }
     if input.archived.is_some() && caller.kind == ActorKind::Agent {
@@ -241,6 +235,14 @@ pub async fn save(
             None => ErrorCode::NotFound,
         });
     }
+    let input = match House::of(&input.slug) {
+        Some(house) => PageSaveInput {
+            title: house.title().into(),
+            ..input
+        },
+        None => input,
+    };
+    house(&caller, viewer.actor, &input, stored.as_ref())?;
     // Whoever brings a page back may never have seen what was in it when it was put away.
     let back = stored.as_ref().is_some_and(|s| s.archived);
     let input = if back {
@@ -254,11 +256,13 @@ pub async fn save(
     }
     let owner = if caller.kind == ActorKind::Agent {
         let owner = caller.owner.ok_or(ErrorCode::Forbidden)?;
-        if !caller.pages
-            || input.scope == Scope::Private && !caller.may_change_private(viewer)
+        if !writes_pages
+            || fixed
+            || House::reserved(&input.slug)
+            || input.scope == Scope::Private && !private
             || stored
                 .as_ref()
-                .is_some_and(|s| s.needs_review(owner, input.scope))
+                .is_some_and(|s| s.owner != owner || s.scope != input.scope)
         {
             let value = suggest(tx, viewer, input, stored, owner).await?;
             return Ok(PageOrProposal::Proposal { value });
@@ -275,10 +279,13 @@ pub async fn save(
             },
         ) if kind == "saved" => {
             nonblank(&evidence.note)?;
-            let (source_ref, _, quote) =
+            let (chat, quote) =
                 crate::saved::verify(tx, viewer, *id, evidence.quote.as_deref()).await?;
             Some(Proof {
-                source_ref,
+                source_ref: Ref::Object {
+                    kind: kind.clone(),
+                    id: chat,
+                },
                 quote,
                 ..evidence.clone()
             })
@@ -317,6 +324,40 @@ pub async fn save(
     let mut saved = load_many(tx, viewer, &[input.id], None, worst).await?;
     let value = saved.pop().ok_or(ErrorCode::NotFound)?;
     Ok(PageOrProposal::Page { value })
+}
+
+/// The house rules are orders to every agent, so their pages stay what they are: written by a person
+/// (an agent only ever proposes), at their address for good, open to the team, never archived, no
+/// longer than their budget, and a person's own page by that person alone.
+fn house(
+    caller: &scope::Caller,
+    actor: Id,
+    input: &PageSaveInput,
+    stored: Option<&Stored>,
+) -> Result<(), ErrorCode> {
+    let now = House::of(&input.slug);
+    let was = stored.and_then(|s| House::of(&s.slug));
+    // Born at its address: no page moves into one, out of one or below them.
+    if (House::reserved(&input.slug) && now.is_none()) || (stored.is_some() && now != was) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    let Some(house) = now else { return Ok(()) };
+    if input.scope != Scope::Workspace || input.project.is_some() || input.archived == Some(true) {
+        return Err(ErrorCode::InvalidInput);
+    }
+    if input.markdown.len() > house.budget() {
+        return Err(ErrorCode::TooLarge);
+    }
+    if let House::Own(person) = house {
+        let writer = match caller.kind {
+            ActorKind::Agent => caller.owner,
+            _ => Some(actor),
+        };
+        if writer != Some(person) {
+            return Err(ErrorCode::Forbidden);
+        }
+    }
+    Ok(())
 }
 
 /// The save that brings a page back, with everything the page had when it went away.
@@ -382,18 +423,24 @@ async fn claim(tx: &mut Tx<'_>, viewer: &Viewer, input: &PageSaveInput) -> Resul
 
 /// Locks the row. A page hidden from the caller is reported as missing.
 async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Option<Stored>, ErrorCode> {
-    type Row = (i64, String, Id, Option<Id>, bool, bool);
+    type Row = (
+        i64,
+        String,
+        Id,
+        Option<Id>,
+        bool,
+        String,
+        Option<sqlx::types::Json<PageReview>>,
+    );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT rev,scope,owner_id,project_id,archived_at IS NOT NULL,
-                coalesce(review->>'fixed','false') = 'true'
-         FROM pages WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
+        "SELECT rev,scope,owner_id,project_id,archived_at IS NOT NULL,slug,review FROM pages WHERE workspace_id=$1 AND id=$2 FOR UPDATE",
     )
     .bind(viewer.workspace)
     .bind(id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    let Some((rev, scope, owner, project, archived, fixed)) = row else {
+    let Some((rev, scope, owner, project, archived, slug, review)) = row else {
         return Ok(None);
     };
     let scope = unword(scope)?;
@@ -402,7 +449,8 @@ async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Option<Stored>
         return Err(ErrorCode::NotFound);
     }
     Ok(Some(Stored {
-        fixed,
+        review: review.map(|r| r.0),
+        slug,
         archived,
         rev,
         scope,
@@ -584,8 +632,7 @@ pub async fn history(
     // Older forms of a reference the migration could not resolve name no record, so they stay out.
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT v.rev,v.title,v.slug,v.markdown,v.author_id,v.created_at,
-            CASE WHEN v.evidence IS NULL THEN NULL
-                 WHEN v.evidence->>'source_ref' LIKE 'saved:%' OR {} THEN v.evidence END,v.review
+            CASE WHEN v.evidence IS NULL THEN NULL WHEN v.evidence->>'source_ref' LIKE 'saved:%' OR {} THEN v.evidence END,v.review
          FROM page_versions v WHERE v.workspace_id=$1 AND v.page_id=$3 AND (v.scope='workspace' OR v.owner_id=$2)
             AND ($4::bigint IS NULL OR v.rev<$4)
          ORDER BY v.rev DESC LIMIT $5",

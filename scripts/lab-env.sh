@@ -140,7 +140,9 @@ class Lab:
             link.close()
 
     def browser(self, method, path, body=None, kind="application/json", extra=None):
-        headers = {"Origin": self["origin"], "Cookie": self.data.get("cookie", ""), **(extra or {})}
+        # As the app of this version does it. Whoever does not say so gets only what 0.1.0 knew: calls.rs, ADDITIONS.
+        headers = {"Origin": self["origin"], "Cookie": self.data.get("cookie", ""),
+                   "X-Zack-Knows": "key-call,2026-12", **(extra or {})}
         if body is not None:
             headers["Content-Type"] = kind
         return self.http(method, path, body, headers)

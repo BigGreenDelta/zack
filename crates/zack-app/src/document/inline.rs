@@ -33,6 +33,15 @@ fn issue(s: &str) -> bool {
     zack_proto::Ref::is_issue_key(s)
 }
 
+/// The word of a quote whose first line is `[!NOTE]` or one of its kind, and where that mark ends.
+pub fn callout(text: &str) -> Option<(usize, &'static str)> {
+    let line = text.lines().next()?.trim_end();
+    let name = line.strip_prefix("[!")?.strip_suffix(']')?;
+    let mut words = ["Note", "Tip", "Important", "Warning", "Caution"].into_iter();
+    let word = words.find(|w| w.eq_ignore_ascii_case(name))?;
+    Some((line.len(), word))
+}
+
 /// The marks in a text, in order of their start.
 pub fn marks(text: &str) -> Vec<Mark> {
     let mut out: Vec<Mark> = vec![];
@@ -110,12 +119,21 @@ pub fn marks(text: &str) -> Vec<Mark> {
         };
         open.push((r.start, style, text.len()..0));
     }
-    let code: Vec<Range<usize>> = out
+    let covered: Vec<Range<usize>> = out
         .iter()
         .filter(|m| matches!(m.style, Style::Code | Style::Link(_)))
         .map(|m| m.all.clone())
         .collect();
-    let free = |r: &Range<usize>| !code.iter().any(|c| c.start < r.end && r.start < c.end);
+    // `[text](/wiki/page)`, as version 1 wrote it, is `[[page|text]]`.
+    for m in &mut out {
+        if let Style::Link(url) = &m.style
+            && !text[m.all.clone()].starts_with('!')
+            && let Some(page) = zack_proto::wiki_address(url)
+        {
+            m.style = Style::Page(page.into());
+        }
+    }
+    let free = |r: &Range<usize>| !covered.iter().any(|c| c.start < r.end && r.start < c.end);
     let mut add = |all: Range<usize>, inner: Range<usize>, style| {
         if free(&all) {
             out.push(Mark { all, inner, style });
@@ -236,6 +254,17 @@ mod tests {
             "**[[pay]]**=[[pay]]:Strong ¦ [[pay]]=:Page(\"pay\")",
         );
         case("[[pay|Geld]]", "[[pay|Geld]]=Geld:Page(\"pay\")");
+        // The same link as version 1 wrote it.
+        case(
+            "- [**Geld** hier](/wiki/ops/pay#fees)",
+            "[**Geld** hier](/wiki/ops/pay#fees)=**Geld** hier:Page(\"ops/pay\") ¦ **Geld**=Geld:Strong",
+        );
+        case(
+            "[a [[b]]](/wiki/c)",
+            "[a [[b]]](/wiki/c)=a [[b]]:Page(\"c\")",
+        );
+        case("![a](/wiki/c)", "![a](/wiki/c)=a:Link(\"/wiki/c\")");
+        case("[a](/wiki/)", "[a](/wiki/)=a:Link(\"/wiki/\")");
         case(
             "[[Z-4]] {Z-42} {Z-x}",
             "[[Z-4]]=:Issue(\"Z-4\") ¦ {Z-42}=:Issue(\"Z-42\")",
@@ -272,5 +301,24 @@ mod tests {
         })
         .seed(1)
         .check();
+    }
+
+    #[test]
+    fn a_callout_is_alone_in_the_first_line() {
+        assert_eq!(callout("[!NOTE]\nText"), Some((7, "Note")));
+        assert_eq!(callout("[!tip]  \nText"), Some((6, "Tip")));
+        assert_eq!(callout("[!IMPORTANT]"), Some((12, "Important")));
+        assert_eq!(callout("[!WARNING]\n"), Some((10, "Warning")));
+        assert_eq!(callout("[!CAUTION]\r\nText"), Some((10, "Caution")));
+        for s in [
+            "",
+            "[!NOTE] Text",
+            "Text\n[!NOTE]",
+            "[!OTHER]\nText",
+            "[NOTE]",
+            "[!NOTE",
+        ] {
+            assert_eq!(callout(s), None, "{s}");
+        }
     }
 }

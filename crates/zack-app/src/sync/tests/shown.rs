@@ -9,6 +9,8 @@ pub(super) struct Desk {
     pub(super) ui: Window,
     news: mpsc::Sender<(u64, News, Frame)>,
     cmds: chan::UnboundedReceiver<Cmd>,
+    /// What was asked about files.
+    pub(super) asked: chan::UnboundedReceiver<crate::sync::files::Ask>,
     db: Db,
 }
 impl Desk {
@@ -16,16 +18,20 @@ impl Desk {
     pub(super) fn new(first: &str) -> Self {
         let (tx, cmds) = chan::unbounded_channel();
         let (news, rx) = mpsc::channel();
+        let (files, asked) = chan::unbounded_channel();
         let state = State::live(Handle {
             origin: "https://zack.test".into(),
             agents: None,
             legacy: vec![],
             tx,
-            files: None,
+            files,
+            originals: chan::unbounded_channel().0,
             query: watch::channel(String::new()).0,
+            lives: watch::channel(None).0,
             rx,
             sent: 0,
             frame: Frame::default(),
+            stops: chan::unbounded_channel().0,
             hurry: Arc::new(Notify::new()),
             reported_stop: false,
         });
@@ -44,7 +50,13 @@ impl Desk {
                 rev: "1".into(),
             });
         }
-        let mut d = Self { ui, news, cmds, db };
+        let mut d = Self {
+            ui,
+            news,
+            cmds,
+            asked,
+            db,
+        };
         d.sync(|_| {});
         d.wait(0.0);
         d.wait(0.5);
@@ -59,7 +71,7 @@ impl Desk {
             s.poll(tx.clock(), tx);
         });
     }
-    fn tell(&self, news: News) {
+    pub(super) fn tell(&self, news: News) {
         self.tell_at(news, Frame::default());
     }
     pub(super) fn tell_at(&self, news: News, frame: Frame) {
@@ -187,6 +199,15 @@ impl Desk {
             })
             .collect()
     }
+    /// The addresses of pages that the server was asked for since the last look.
+    pub(super) fn finds(&mut self) -> Vec<String> {
+        std::iter::from_fn(|| self.cmds.try_recv().ok())
+            .filter_map(|c| match c {
+                Cmd::Page(PageCmd::Find(address)) => Some(address),
+                _ => None,
+            })
+            .collect()
+    }
     pub(super) fn toast(&self) -> &str {
         self.ui.state.toast.as_ref().map_or("", |t| &t.text)
     }
@@ -250,6 +271,47 @@ fn whatever_the_card_says_belongs_to_the_question() {
         d.wait(0.5);
         d.deny();
         d.answered("i3");
+    }
+}
+
+/// The button for keys only opens the browser, so who agreed already stands on the card.
+#[test]
+fn a_first_yes_is_named_on_the_card() {
+    const ADA: &str = "00000000-0000-4000-8000-0000000000ad";
+    for (kind, state, body) in [
+        ("key", "pending", json!({"kind":"key","batch_id":I9})),
+        (
+            "handoff",
+            "pending_release",
+            json!({"kind":"handoff","target":A1,"domain":"deploy","need":"Ship it","reason":"Ready","success":"It is out","form":"text"}),
+        ),
+    ] {
+        let mut all = rows();
+        all.push(row(
+            "actor",
+            ADA,
+            "1",
+            json!({"id":ADA,"rev":"1","enabled":true,"capabilities":[],"targets":[],"sessions":[],"keys":[],"kind":"human","name":"Ada Berg","handle":"ada"}),
+        ));
+        let access = json!({"refs":[{"ref":"pay/TOKEN","version":"1"}],"minutes":60,"says":["It receives the key."],"two_yeses":true,"yeses":[ADA]});
+        all.push(row(
+            "request",
+            I9,
+            "2",
+            json!({"id":I9,"rev":"2","kind":kind,"state":state,"from":A1,"to":U1,"body":body,
+                "card":{"summary":"To deploy","recipient":U1,"target":null,"changes":[{"field":"access","after":access}]}}),
+        ));
+        let mut db = project(all, today(), Some(U1.parse().unwrap()));
+        db.inbox.retain(|a| a.id == I9);
+        let mut d = Desk::new("i1");
+        d.sync(|d| *d = db);
+        d.wait(0.0);
+        d.wait(0.5);
+        assert!(d.ui.state.in_browser(d.ui.state.ask(I9).unwrap()));
+        let shown = d.ui.elements();
+        let shown: Vec<_> = shown.iter().filter_map(|e| e.text.as_ref()).collect();
+        let named = "Ada Berg said yes, one more is needed.";
+        assert!(shown.iter().any(|t| t.contains(named)), "{kind}: {shown:?}");
     }
 }
 
@@ -842,11 +904,21 @@ fn a_workspace_that_closes_late_breaks_a_reply_off() {
 /// The app hangs while the workspace closes and opens again, so both arrive in one poll.
 #[test]
 fn a_workspace_that_closes_and_opens_at_once_breaks_a_reply_off() {
-    let mut typing = Desk::new("i2");
-    typing.keys("ryes");
-    let mut withdrawn = Desk::broken_off();
-    withdrawn.wait(1.0);
-    for (what, mut d) in [("typing", typing), ("withdrawn", withdrawn)] {
+    let typing = || {
+        let mut d = Desk::new("i2");
+        d.keys("ryes");
+        d
+    };
+    let withdrawn = || {
+        let mut d = Desk::broken_off();
+        d.wait(1.0);
+        d
+    };
+    // One after the other: two whole windows are more than the stack of a test holds.
+    type Before = fn() -> Desk;
+    let ways: [(&str, Before); 2] = [("typing", typing), ("withdrawn", withdrawn)];
+    for (what, desk) in ways {
+        let mut d = desk();
         d.tell(News::Locked("Signed out".into()));
         d.tell(News::Db(Box::new(d.db.clone())));
         d.poll(Ok(()));
@@ -1082,6 +1154,14 @@ fn words_in_sight(height: f32, low: bool) {
     d.keys("1");
     d.ignored(REST);
     read(&mut d);
+    d.wait(0.5);
+    d.keys("1");
+    d.answered("i2");
+
+    // What the wheel brings into sight needs its moment.
+    let mut d = desk();
+    read(&mut d);
+    d.scroll(5000.0);
     d.keys("1");
     d.ignored(END);
     d.wait(0.5);
@@ -1102,6 +1182,11 @@ fn rewrites(d: &mut Db, n: usize, before: &str, after: &str) {
     a.suggested = Some(x);
 }
 impl Desk {
+    /// Whether this suggestion is shown in full.
+    fn full(&self, id: &str) -> bool {
+        let ask = self.ui.state.ask(id).unwrap();
+        ask.suggested.as_ref().unwrap().full
+    }
     /// How far below the lower edge of its pane the text with these words ends.
     fn below(&self, words: &str) -> f32 {
         let all = self.ui.elements();
@@ -1118,8 +1203,8 @@ impl Desk {
         let ([_, top, _, room], [_, y, _, h]) = (pane.unwrap().rect, text.rect);
         y + h - top - room
     }
-    /// Presses Enter until something goes to the server, with a moment after each. Returns how often
-    /// it only read on. Up to the last one the end of the change was still to come.
+    /// Presses Enter until it says that this was all, and then the key of the first answer. Returns
+    /// how often it only read on. Up to the last one the end of the change was still to come.
     fn enters(&mut self, end: &str) -> usize {
         let mut seen = self.below(end) <= 1.0;
         for n in 0..20 {
@@ -1129,12 +1214,19 @@ impl Desk {
                 seen || reads,
                 "the end is out of sight and Enter would answer"
             );
-            self.down(Key::Enter);
-            self.next(1.0 / 60.0);
+            self.enter();
+            assert_eq!(self.sent(), [], "Enter went from reading into an answer");
             if !reads {
+                assert!(
+                    self.toast().contains("Press 1 for"),
+                    "said “{}”",
+                    self.toast()
+                );
+                self.enter();
+                assert_eq!(self.sent(), []);
+                self.keys("1");
                 return n;
             }
-            assert_eq!(self.sent(), []);
             self.wait(0.0);
             seen |= self.below(end) <= 1.0;
             self.wait(0.5);
@@ -1145,15 +1237,19 @@ impl Desk {
 
 #[test]
 fn enter_reads_on_until_all_of_it_was_in_sight() {
-    let lines = |end: &str| format!("{}Total {end}", "Reference\n".repeat(36));
+    // Every line differs, so the difference is as long as both of them.
+    let lines = |end: &str| {
+        let line = |n| format!("Reference {n} of {end}\n");
+        (0..36).map(line).collect::<String>() + &format!("Total {end}")
+    };
     let mut d = Desk::new("i2");
     d.sync(|d| rewrites(d, 0, &lines("1000"), &lines("1999")));
     d.wait(1.0);
-    assert!(d.below("1999") > 0.0);
+    assert!(d.below("Total 1999") > 0.0);
     // Neither a number nor an answer by any other way gets ahead of it.
     d.keys("1");
     d.ignored(REST);
-    assert!(d.enters("1999") > 0);
+    assert!(d.enters("Total 1999") > 0);
     assert_eq!(d.answered("i2")["decision"], "approve");
 
     // In full it is another version, of which only the part in sight has been seen.
@@ -1162,10 +1258,8 @@ fn enter_reads_on_until_all_of_it_was_in_sight() {
     let mut d = Desk::new("i2");
     d.sync(|d| rewrites(d, 0, "Initial text", &new));
     d.wait(1.0);
-    while !d.ui.state.db.inbox[0].suggested.as_ref().unwrap().full {
-        d.enter();
-        d.wait(0.5);
-    }
+    d.keys("3");
+    assert!(d.full("i2"));
     d.wait(1.0);
     assert!(d.below("replace the old contract") > 0.0);
     assert!(d.enters("replace the old contract") > 1);
@@ -1177,9 +1271,12 @@ fn enter_reads_on_until_all_of_it_was_in_sight() {
     d.wait(1.0);
     d.scroll(5000.0);
     d.wait(1.0);
-    assert!(d.below("1999") <= 0.0 && d.ui.state.unread());
+    assert!(d.below("Total 1999") <= 0.0 && d.ui.state.unread());
+    let end = d.places();
     d.keys("1");
     d.ignored(REST);
+    d.wait(0.0);
+    assert_ne!(d.places(), end, "it did not go back to what was left out");
 
     // Turning it down needs no reading.
     let mut d = Desk::new("i2");
@@ -1280,7 +1377,7 @@ fn narrower_and_higher(from: (f32, f32), to: (f32, f32), before: &str, text: &st
 }
 
 impl Desk {
-    fn rect(&self, key: &str) -> Option<[f32; 4]> {
+    pub(super) fn rect(&self, key: &str) -> Option<[f32; 4]> {
         let all = self.ui.elements();
         let e = all.iter().find(|e| e.key.as_deref() == Some(key));
         e.map(|e| e.rect)
@@ -1365,21 +1462,22 @@ fn a_message_has_a_place_of_its_own() {
             apart(&d, &what);
             d.poke(&what);
 
-            // The number counts for what is in sight. The rest is still to be read, and that is said
-            // in the same place.
+            // The number counts for what is in sight. The rest is still to be read. That is said in the
+            // same place, and the card goes there.
             assert_eq!(d.ui.state.unread(), long, "{what}");
             if long {
                 d.keys("1");
                 d.ignored(REST);
                 d.next(0.0);
                 d.next(0.5);
-                assert_eq!(d.places(), still, "{what}: the refusal moved the card");
+                let rest = d.places();
+                assert_ne!(rest, still, "{what}: it did not go to the rest");
                 apart(&d, &what);
                 d.poke(&what);
                 // The way on works beside it.
                 d.click("read-on");
                 d.wait(0.0);
-                assert_ne!(d.places(), still, "{what}: it did not read on");
+                assert_ne!(d.places(), rest, "{what}: it did not read on");
                 assert_eq!(d.sent(), []);
             } else {
                 assert!(d.rect("toast").is_some(), "{what}");
@@ -1447,7 +1545,7 @@ fn a_card_in_sight_takes_one_enter() {
     d.sync(|d| suggests(d, 0, "title", "One"));
     d.wait(0.5);
     assert!(!d.ui.state.unread());
-    assert_eq!(d.enters("One"), 0);
+    d.enter();
     assert_eq!(d.answered("i2")["decision"], "approve");
     // Whoever walks to one need not wait either.
     let mut d = Desk::new("i1");
@@ -1481,6 +1579,8 @@ fn a_card_that_changes_while_somebody_reads_starts_anew() {
         d.wait(0.5);
     }
     d.enter();
+    assert_eq!(d.sent(), []);
+    d.keys("1");
     assert_eq!(d.answered("i2")["decision"], "approve");
 }
 
@@ -1640,17 +1740,158 @@ fn a_suggestion_in_full_is_a_new_version_and_stays_open() {
     d.sync(|d| suggests(d, 0, "body", &text));
     d.wait(0.0);
     d.wait(0.5);
-    let full = |d: &Desk| d.ui.state.db.inbox[0].suggested.as_ref().unwrap().full;
+    let full = |d: &Desk| d.full("i2");
     d.enter();
     assert!(full(&d) && d.sent().is_empty());
     d.enter();
+    assert_eq!(d.sent(), []);
+    d.keys("1");
     d.ignored(CHANGED);
     d.wait(0.5);
     // News about something else leave it as it is, and cost no wait.
     d.sync(|d| Arc::make_mut(&mut d.issues[0]).title = "Something else".into());
     assert!(full(&d));
+    // The same key that opened it goes on reading and never approves.
+    d.enter();
+    assert_eq!(d.sent(), []);
+    d.keys("1");
+    assert_eq!(d.answered("i2")["decision"], "approve");
+}
+
+/// A long page that changes shows what comes and what goes. The whole of it is one key away, and the
+/// same key leads back.
+#[test]
+fn a_long_change_shows_only_what_differs() {
+    let old: Vec<String> = (0..300).map(|n| format!("Paragraph {n} stays.")).collect();
+    let mut new = old.clone();
+    new[150] = "Paragraph 150 is new.".into();
+    let mut d = Desk::new("i2");
+    d.sync(|d| rewrites(d, 0, &old.join("\n"), &new.join("\n")));
+    d.wait(1.0);
+    let shows = |d: &Desk, text: &str| {
+        let all = d.ui.elements();
+        all.iter()
+            .any(|e| e.text.as_ref().is_some_and(|t| t.contains(text)))
+    };
+    for text in [
+        "Paragraph 150 stays.",
+        "Paragraph 150 is new.",
+        "149 lines stay as they are",
+    ] {
+        assert!(shows(&d, text), "{text}");
+    }
+    assert!(!shows(&d, "Paragraph 7 stays."));
+    assert!(!d.ui.state.unread(), "a small change fits the window");
+    d.keys("3");
+    d.wait(1.0);
+    assert_eq!(d.sent(), []);
+    assert!(shows(&d, "Paragraph 7 stays.") && d.ui.state.unread());
+    d.keys("3");
+    d.wait(1.0);
+    assert!(!shows(&d, "Paragraph 7 stays.") && !d.ui.state.unread());
+    // Read at a glance, so Enter approves as on every short card.
     d.enter();
     assert_eq!(d.answered("i2")["decision"], "approve");
+}
+
+/// Whoever pages fast, or presses End, is never told that a press did not count.
+#[test]
+fn whoever_presses_end_is_led_to_the_rest_or_can_answer() {
+    let text = |end: &str| {
+        let line = |n| format!("Reference {n} of {end}\n");
+        (0..60).map(line).collect::<String>()
+    };
+    let desk = || {
+        let mut d = Desk::new("i2");
+        d.sync(|d| rewrites(d, 0, &text("1000"), &text("1999")));
+        d.wait(0.0);
+        d.wait(0.5);
+        d
+    };
+    let frames = |d: &mut Desk| {
+        for _ in 0..4 {
+            d.next(1.0 / 60.0);
+        }
+    };
+    // Page by page as fast as it draws, then the answer at once.
+    let mut d = desk();
+    for _ in 0..20 {
+        d.key(Key::PageDown);
+        frames(&mut d);
+    }
+    assert!(!d.ui.state.unread());
+    d.keys("1");
+    assert_eq!(
+        d.answered("i2")["decision"],
+        "approve",
+        "said “{}”",
+        d.toast()
+    );
+
+    // End leaves the middle out. The answer leads there instead, and from there on Enter reads.
+    let mut d = desk();
+    d.key(Key::End);
+    frames(&mut d);
+    d.keys("1");
+    assert_eq!(d.sent(), []);
+    assert!(!d.toast().contains("Not counted"), "said “{}”", d.toast());
+    d.wait(0.5);
+    while d.ui.state.unread() {
+        d.enter();
+        assert_eq!(d.sent(), []);
+        d.wait(0.5);
+    }
+    d.enter();
+    assert_eq!(d.sent(), []);
+    d.keys("1");
+    assert_eq!(d.answered("i2")["decision"], "approve");
+
+    // Turning it down needs none of it.
+    let mut d = desk();
+    d.key(Key::End);
+    frames(&mut d);
+    d.keys("2");
+    assert_eq!(
+        d.answered("i2")["decision"],
+        "reject",
+        "said “{}”",
+        d.toast()
+    );
+}
+
+/// A mention tells and asks for nothing. Enter goes where the comment stands, E puts it away.
+#[test]
+fn a_mention_is_read_and_put_away() {
+    let mention = |d: &mut Db| {
+        let a = &mut d.inbox[0];
+        (a.kind, a.q) = (AskKind::Mention, "@Mara can you look at this?".into());
+        (a.cx, a.issue) = (String::new(), "Z-42".into());
+        a.opts.clear();
+        d.derive();
+    };
+    let mut d = Desk::new("i2");
+    d.sync(mention);
+    d.wait(1.0);
+    assert_ne!(
+        d.ui.state.db.issue("Z-42").unwrap().st,
+        crate::model::St::Needs
+    );
+    d.keys("1r");
+    assert_eq!(d.sent(), []);
+    d.enter();
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-42"));
+    assert_eq!(d.sent(), []);
+
+    let mut d = Desk::new("i2");
+    d.sync(mention);
+    d.wait(1.0);
+    d.keys("e");
+    let sent = d.sent();
+    assert_eq!(sent.len(), 1, "said “{}”", d.toast());
+    assert_eq!(
+        (sent[0].0.as_str(), &sent[0].1["reason"]),
+        ("request.stop", &json!("Seen"))
+    );
 }
 
 #[test]
@@ -1670,7 +1911,7 @@ fn what_cannot_be_read_cannot_be_answered() {
         };
         let offers = |d: &Desk| {
             let s = &d.ui.state;
-            let all = s.offered(&s.db.inbox[0]).into_iter();
+            let all = s.offered(s.ask("i2").unwrap()).into_iter();
             all.map(|o| o.label).collect::<Vec<_>>()
         };
         let whole = offers(&d);
@@ -1684,13 +1925,13 @@ fn what_cannot_be_read_cannot_be_answered() {
         d.ignored(CHANGED);
         d.wait(0.5);
         assert_eq!(offers(&d), left, "and they stay");
-        let (id, last) = (d.ui.state.db.inbox[0].id.clone(), left.len() - 1);
-        let page = d.ui.state.page_of(&id, last);
+        let (id, last) = ("i2", left.len() - 1);
+        let page = d.ui.state.page_of(id, last);
         let path = if suggestion { "x" } else { "i2" };
         assert_eq!(page.unwrap(), format!("https://zack.test/approve/{path}"));
         d.keys(if suggestion { "2" } else { "1" });
         assert!(d.sent().is_empty());
-        assert!(d.ui.state.ask(&id).is_some());
+        assert!(d.ui.state.ask(id).is_some());
         if !suggestion {
             // The field has no room to type in, but a reply may still be in it.
             d.ui.update(|s, tx| {
@@ -1729,6 +1970,8 @@ fn a_reply_broken_off_by_a_suggestion_is_told_on_its_card() {
     d.keys("ryes");
     d.sync(|d| {
         d.inbox.remove(0);
+        // A question that somebody waits for would come up before it.
+        d.inbox.truncate(1);
         suggests(d, 0, "title", "One");
     });
     d.wait(0.5);

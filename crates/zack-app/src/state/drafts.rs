@@ -37,8 +37,8 @@ impl Unsent {
     /// "new issue is", "new issue and comment are".
     pub fn words(&self) -> String {
         match self.kinds.split_last() {
-            Some((one, [])) => format!("{one} is"),
-            Some((last, rest)) => format!("{} and {last} are", rest.join(", ")),
+            Some((one, [])) => t!("drafts.is", one = one),
+            Some((last, rest)) => t!("drafts.and_are", join = rest.join(", "), last = last),
             None => String::new(),
         }
     }
@@ -75,8 +75,8 @@ pub(super) fn name(d: &Value) -> String {
         words.split_whitespace().collect::<Vec<_>>().join(" ")
     };
     let (kind, words) = match d["kind"].as_str() {
-        Some("project") => ("new project", [of("title"), of("body")]),
-        Some("question") => ("question", [of("text"), String::new()]),
+        Some("project") => (t!("drafts.new_project"), [of("title"), of("body")]),
+        Some("question") => (t!("drafts.question"), [of("text"), String::new()]),
         // Two of them can wait for one issue, so it says what is new.
         Some("evidence") => {
             let input = &d["changes"][0]["input"];
@@ -89,16 +89,22 @@ pub(super) fn name(d: &Value) -> String {
             let words: Vec<_> = new.into_iter().flat_map(str::split_whitespace).collect();
             let words = [words.join(" "), of("note")];
             let words: Vec<_> = words.into_iter().filter(|w| !w.is_empty()).collect();
-            ("evidence", [words.join(", "), String::new()])
+            (t!("drafts.evidence"), [words.join(", "), String::new()])
         }
-        _ => ("new issue", [of("title"), of("body")]),
+        Some("plan") => (t!("drafts.change"), [of("text"), of("days")]),
+        Some("view") => (t!("linear-lists.view"), [of("text"), String::new()]),
+        _ => (t!("drafts.new_issue"), [of("title"), of("body")]),
     };
     let [first, second] = words;
     let words = if first.is_empty() { second } else { first };
     match words.is_empty() {
-        true => format!("Continue {kind}"),
-        false => format!("Continue {kind}: {words}"),
+        true => t!("drafts.continue_2", kind = kind),
+        false => t!("drafts.continue", kind = kind, words = words),
     }
+}
+
+fn texts(v: &Value) -> Vec<String> {
+    serde_json::from_value(v.clone()).unwrap_or_default()
 }
 
 /// What a save of a page does besides its text: another address, its end, where its words are from.
@@ -115,7 +121,9 @@ impl State {
         json!({"key": d.replaces, "kind": kind, "title": d.title.text, "body": d.desc.text,
             "project": self.db.lasting_project(&d.project), "prio": d.prio,
             "who": self.db.lasting_person(&d.who), "lead": self.db.lasting_person(&d.lead),
-            "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof})
+            "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof,
+            "line": d.line, "due": d.due, "took": d.took, "labels": d.labels,
+            "more": d.more.value()})
     }
     fn draft_of(&self, d: &Value) -> Draft {
         let s = |k: &str| d[k].as_str().unwrap_or_default();
@@ -131,6 +139,15 @@ impl State {
             target: s("target").into(),
             kind: d["tier"].as_str().unwrap_or("firma").into(),
             private: d["private"] == true,
+            line: d["line"] == true,
+            // Null is a form that says nothing about a day. That somebody wants none is only lost.
+            due: serde_json::from_value(d["due"].clone())
+                .ok()
+                .flatten()
+                .map(Some),
+            took: s("took").into(),
+            labels: texts(&d["labels"]),
+            more: templates::More::read(&d["more"]),
             replaces: d["key"].as_str().map(String::from),
             proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
         }
@@ -155,7 +172,7 @@ impl State {
     }
 
     /// All of it.
-    fn drafts(&self) -> Value {
+    pub(super) fn drafts(&self) -> Value {
         let mut comments = typed_in(&self.comments);
         let mut refused: Vec<_> = self.refused_comments.iter().map(waiting).collect();
         if typed(&self.comment) {
@@ -197,8 +214,8 @@ impl State {
         let fields = [self.edited_issue(), self.edited_contact()];
         let mut fields: Vec<_> = fields.into_iter().flatten().collect();
         fields.extend(self.unfinished.iter().cloned());
-        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "revisions": self.revision_drafts(), "refused": refused, "answers": typed_in(&self.reply),
-            "dialogs": dialogs, "proofs": proofs, "fields": fields})
+        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "revisions": self.revision_drafts(), "refused": refused, "answers": typed_in(&self.reply), "begun": self.props.begun, "plans": self.begun_plans(),
+            "dialogs": dialogs, "proofs": proofs, "fields": fields, "house": self.house.unsaved()})
     }
 
     /// What of it a person would lose if the window went now. With a workspace that is nothing: all of
@@ -210,36 +227,49 @@ impl State {
             let list = |k: &str| kept[k].as_array().cloned().unwrap_or_default();
             for d in list("dialogs") {
                 let kind = match d["kind"].as_str() {
-                    Some("project") => "new project",
-                    Some("question") => "question",
-                    Some("evidence") => "change",
-                    _ => "new issue",
+                    Some("project") => t!("drafts.new_project"),
+                    Some("question") => t!("drafts.question"),
+                    Some("evidence" | "plan") => t!("drafts.change"),
+                    Some("view") => t!("linear-lists.view"),
+                    _ => t!("drafts.new_issue"),
                 };
                 all.add(kind, &[&d.to_string()]);
             }
             for p in list("proofs").into_iter().chain(list("fields")) {
-                all.add("change", &[&p.to_string()]);
+                all.add(t!("drafts.change"), &[&p.to_string()]);
             }
             for p in list("refused") {
-                all.add("comment", &[&p.to_string()]);
+                all.add(t!("drafts.comment"), &[&p.to_string()]);
             }
-            for (kind, of) in [("note", "contacts"), ("new contact", "contact_lines")] {
+            for (kind, of) in [
+                (t!("drafts.note"), "contacts"),
+                (t!("drafts.new_contact"), "contact_lines"),
+            ] {
                 for v in list(of) {
                     all.add(kind, &[&v.to_string()]);
                 }
             }
             for (kind, of) in [
-                ("comment", "comments"),
-                ("comment correction", "revisions"),
-                ("answer", "answers"),
+                (t!("drafts.comment"), "comments"),
+                (t!("edit.correction"), "revisions"),
+                (t!("drafts.answer"), "answers"),
+                (t!("drafts.house_rule"), "house"),
+                ("sub-issue", "begun"),
+                (t!("drafts.change"), "plans"),
             ] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
                     all.add(kind, &[id, &words.to_string()]);
                 }
             }
         }
+        // They are only in this window. The recording is still there, but writing it down took long.
+        for i in self.adding.written() {
+            if let adding::Stage::Ready(p) | adding::Stage::Failed(_, Some(p)) = &i.stage {
+                all.add(t!("voice.transcript"), &[&i.name, &p.md]);
+            }
+        }
         for (page, t) in &self.wiki.stranded {
-            all.add("page", &[page, &t.title, &t.md]);
+            all.add(t!("drafts.page"), &[page, &t.title, &t.md]);
         }
         (!all.kinds.is_empty()).then_some(all)
     }
@@ -322,6 +352,14 @@ impl State {
                 to.entry(id.clone()).or_insert_with(|| TextEdit::new(words));
             }
         }
+        for (id, words) in d["begun"].as_object().into_iter().flatten() {
+            let begun = self.props.begun.entry(id.clone());
+            begun.or_insert_with(|| words.as_str().unwrap_or_default().into());
+        }
+        for (slot, words) in d["plans"].as_object().into_iter().flatten() {
+            let begun = self.plan.begun.entry(slot.clone());
+            begun.or_insert_with(|| words.as_str().unwrap_or_default().into());
+        }
         if !typed(&self.comment)
             && let Some(words) = self.comments.remove(&self.comment_on)
         {
@@ -365,6 +403,7 @@ impl State {
             }
         }
         self.unfinished = list("fields");
+        self.house.bring_back(&d["house"]);
         self.contacts.half.extend(list("contacts"));
         self.contacts.take_half();
         if !typed(&self.contacts.add) {
@@ -382,9 +421,11 @@ impl State {
         if self.unfinished.is_empty() {
             return false;
         }
+        let contacts = !self.off(zack_proto::parts::Part::Contacts);
         let here = |v: &Value| {
             let is = |k: &str| v[k].as_str().unwrap_or_default();
-            self.db.issue(is("issue")).is_some() || self.db.contact(is("contact")).is_some()
+            self.db.issue(is("issue")).is_some()
+                || contacts && self.db.contact(is("contact")).is_some()
         };
         let all = std::mem::take(&mut self.unfinished).into_iter();
         let (ready, later) = all.partition::<Vec<_>, _>(here);
@@ -463,6 +504,9 @@ impl State {
             title: text(f, "title"),
             desc: text(f, "body"),
             private: s("scope") == "private",
+            due: s("due_on").parse().ok().map(Some),
+            labels: texts(&f["labels"]),
+            more: templates::More::default(),
             prio: prio.unwrap_or(0) as u8,
             who: self
                 .db
@@ -513,6 +557,11 @@ impl State {
                         "source_ref": self.source_ref.text, "changes": self.changes()})
                 })
             }
+            Overlay::Plan(x) => self.plan.touched(x).then(|| self.plan_written(x)),
+            Overlay::ViewForm => {
+                let form = &self.lists.form;
+                form.touched().then(|| form.written())
+            }
             _ => None,
         }
     }
@@ -540,16 +589,19 @@ impl State {
                 if let Err(why) = self.on_disk() {
                     self.laid.pop();
                     self.awaiting_proof = open_proof;
-                    self.warn(format!("{why} The dialog stays open."), ToastAct::None);
+                    self.warn(
+                        t!("drafts.the_dialog_stays_open", why = why),
+                        ToastAct::None,
+                    );
                     self.ov = Some(open);
                     return false;
                 }
             }
             let said = match &open {
-                Overlay::NewIssue => "Draft kept. Open New issue to continue.",
-                Overlay::NewProject => "Draft kept. Open New project to continue.",
-                Overlay::Evidence => "Not sent. Search for the change to continue.",
-                _ => "Draft kept",
+                Overlay::NewIssue => t!("drafts.draft_kept_open_new_issue"),
+                Overlay::NewProject => t!("drafts.draft_kept_open_new_project"),
+                Overlay::Evidence => t!("drafts.not_sent_search_for_the"),
+                _ => t!("drafts.draft_kept"),
             };
             self.say(said, ToastAct::Continue);
         }
@@ -676,6 +728,13 @@ impl State {
     }
     /// Opens it again with every word, the caret behind the last one.
     pub(super) fn resume(&mut self, d: Value) {
+        if d["kind"] == "plan" {
+            if let Some(form) = self.plan_resumed(&d) {
+                self.brought = true;
+                self.ov = Some(form);
+            }
+            return;
+        }
         self.brought = true;
         self.ov = Some(match d["kind"].as_str() {
             Some("question") => {
@@ -695,6 +754,10 @@ impl State {
                     .map(|(p, seen)| (p.op, p.base_rev, p.input, Some(seen)))
                     .collect();
                 Overlay::Evidence
+            }
+            Some("view") => {
+                self.lists.form = self.view_form(&d);
+                Overlay::ViewForm
             }
             Some("project") => {
                 self.draft = self.draft_of(&d);
@@ -727,7 +790,7 @@ impl State {
             }
         }
         self.keep_refused(&d, true);
-        self.say("Draft discarded", ToastAct::Undo);
+        self.say(t!("state.draft_discarded"), ToastAct::Undo);
         self.kept = Some(Kept::Draft(d));
     }
     /// The store offers what was refused until somebody decided about it.
@@ -796,6 +859,7 @@ mod tests {
         let issue = || vec![Act::Open("Z-58".into())];
         let page = || vec![Act::OpenPage("payments".into())];
         let new = || vec![Act::New(String::new())];
+        let rules = || vec![Act::OpenPage(zack_proto::HOUSE.into())];
         const W: &str = "TypedWord";
         vec![
             ("comment", issue(), W, |s, e| s.comment = e),
@@ -834,6 +898,10 @@ mod tests {
                     s.contacts.words = e;
                 },
             ),
+            ("rules of the team", rules(), W, |s, e| {
+                s.house.team.text = e
+            }),
+            ("rules of your own", rules(), W, |s, e| s.house.own.text = e),
             (
                 "line of a new contact",
                 vec![
@@ -857,6 +925,18 @@ mod tests {
             ("name of a new project", vec![Act::NewProject], W, |s, e| {
                 s.draft.title = e;
             }),
+            (
+                "new milestone",
+                vec![Act::Plan(plan::Do::NewMilestone("checkout".into()))],
+                W,
+                |s, e| s.plan.text = e,
+            ),
+            (
+                "name of a view",
+                vec![Act::Go(Screen::Issues), lists::Do::Form(None).into()],
+                W,
+                |s, e| s.lists.form.name = e,
+            ),
             (
                 "question",
                 vec![Act::Status(vec!["Z-58".into()], St::Needs)],

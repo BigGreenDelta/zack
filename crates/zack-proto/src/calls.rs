@@ -350,47 +350,225 @@ pub fn caller_may_set(name: &str) -> bool {
             .any(|p| name.starts_with(p))
 }
 
-/// What approving means for one key, after a sentence that names the agent. The host is there
-/// when Zack makes the calls.
-pub fn release_says(host: Option<&Host>) -> String {
+/// What approving means for one key, the same words on every card. The host is there when Zack makes
+/// the calls.
+pub fn release_says(who: &str, host: Option<&Host>) -> String {
     match host {
-        Some(host) => format!("It may call {host}. It never sees this key."),
-        None => "It receives this value.".into(),
+        Some(host) => format!("{who} can call {host} without seeing the key."),
+        None => format!("{who} receives the key."),
     }
 }
 
-/// The header with which a client names the additions it knows.
+/// The desktop uses this to recognize servers from before 1.0.0.
+pub const DEC_2026: &str = "2026-12";
+/// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
-/// Fields that came after the first release: their name, how the operations begin that answer
-/// with them, and the fields. Older clients refuse a field they do not know.
-const ADDITIONS: &[(&str, &[&str], &[&str])] = &[(
-    "key-call",
-    // The outcome of a request carries its keys.
-    &["key.", "request."],
-    &["use", "show", "calls", "says"],
-)];
+/// Comment corrections and the origin of outside comments.
+pub const COMMENT_EDIT: &str = "comment-edit";
+/// Page checks and fact citations.
+pub const PAGE_REVIEW: &str = "page-review";
+/// Saved chats and the same citation fields as page checks.
+pub const SAVED_CHATS: &str = "saved-chats";
+/// Project prefixes and the issue keys derived from them.
+pub const ISSUE_KEYS: &str = "issue-keys";
+/// The newest addition, for the CLI's update hint.
+pub const NEWEST: &str = ISSUE_KEYS;
+/// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
+/// of record. A field is its name, or `parent.name` where the name alone means something else too. The
+/// parent of what a suggestion holds in `input` is its operation, as in `project.save.color`.
+type Fields = (&'static [&'static str], &'static [&'static str]);
+/// Fields that came after the first release, by the version that brought them. Older clients refuse
+/// a field they do not know. `old_clients.rs` turns red for a new field that is not here.
+const ADDITIONS: &[(&str, &[Fields])] = &[
+    (
+        "key-call",
+        &[
+            // The outcome of a request carries its keys.
+            (
+                &["key.", "request.", "row.key_collection", "row.request"],
+                &[
+                    "use", "show", "calls", "says", "waiting", "late_at", "notice", "several",
+                ],
+            ),
+            (
+                &["directory", "session.", "row.actor", "row.agent_session"],
+                &["client", "receipts", "undecided", "since"],
+            ),
+            (
+                &["issue.", "row.issue"],
+                &["archived", "blocked", "ready", "proof"],
+            ),
+            (
+                &["page.save", "proposal.", "row.proposal"],
+                &["patch.archived", "page.save.archived"],
+            ),
+            (&["view.", "row.saved_view"], &["filter.ready"]),
+            (&["inbox."], &["items.waiting"]),
+            (&["prime"], &["lines"]),
+            (&["search"], &["hint", "found_by"]),
+        ],
+    ),
+    (
+        DEC_2026,
+        &[
+            (
+                &["directory", "session.", "row.actor", "row.agent_session"],
+                &["admin", "t3", "halted"],
+            ),
+            (&["prime"], &["rules"]),
+            (
+                &["project.", "row.project"],
+                &["color", "sources", "milestones.archived", "cycles.archived"],
+            ),
+            (
+                &["milestone.", "cycle.", "row.milestone", "row.cycle"],
+                &["archived"],
+            ),
+            (
+                &["view.", "row.saved_view"],
+                &[
+                    "icon",
+                    "display",
+                    "archived",
+                    "projects",
+                    "assignees",
+                    "due",
+                ],
+            ),
+            (
+                &[
+                    "issue.",
+                    "page.save",
+                    "proposal.",
+                    "row.issue",
+                    "row.proposal",
+                ],
+                &["position", "project.save.color"],
+            ),
+            (&["issue.get"], &["files"]),
+            (
+                &["issue.get"],
+                &["prs.issue", "prs.draft", "prs.checks", "prs.review"],
+            ),
+            (&["row.pr_link"], &["issue", "draft", "checks", "review"]),
+            (
+                &["key.", "request.", "row.key_collection", "row.request"],
+                &[
+                    "two_yeses",
+                    "yeses",
+                    "ending",
+                    "files",
+                    "body.detail",
+                    "body.open",
+                    "body.call",
+                    "body.mention",
+                    "body.at_least",
+                    "body.at_most",
+                ],
+            ),
+        ],
+    ),
+    (
+        COMMENT_EDIT,
+        &[(
+            &["issue.get", "issue.comment", "comment.edit", "row.comment"],
+            &["edited_at", "external"],
+        )],
+    ),
+    (
+        PAGE_REVIEW,
+        &[(
+            &["page.get", "page.history", "page.save", "row.page"],
+            &["review"],
+        )],
+    ),
+    (
+        SAVED_CHATS,
+        &[(&["fact.", "row.fact"], &["source", "quote"])],
+    ),
+    (
+        ISSUE_KEYS,
+        &[
+            (&["issue.", "row.issue"], &["key", "aliases"]),
+            (&["project.", "row.project"], &["prefix"]),
+            (&["proposal.", "row.proposal"], &["project.save.prefix"]),
+        ],
+    ),
+];
 /// What this version knows, for that header.
 pub fn knows() -> String {
     let names: Vec<_> = ADDITIONS.iter().map(|(name, ..)| *name).collect();
     names.join(",")
 }
-/// Leaves out of an answer what its reader did not name.
-pub fn leave_out(op: &str, known: &str, answer: &mut serde_json::Value) {
-    fn strip(value: &mut serde_json::Value, fields: &[&str]) {
+/// Whether that header names this addition.
+pub fn names(known: &str, addition: &str) -> bool {
+    known.split(',').any(|known| known.trim() == addition)
+}
+/// The fields that somebody who knows only this much does not get from this place.
+pub fn unknown_fields(place: &str, known: &str) -> Vec<&'static str> {
+    let fits = |start: &&str| match start.strip_prefix("row.") {
+        // `issue` is not `issue_relation`.
+        Some(_) => place == *start,
+        None => place.starts_with(start),
+    };
+    ADDITIONS
+        .iter()
+        .filter(|(name, _)| {
+            !(names(known, name) || *name == SAVED_CHATS && names(known, PAGE_REVIEW))
+        })
+        .flat_map(|(_, all)| *all)
+        .filter(|(places, _)| places.iter().any(fits))
+        .flat_map(|(_, fields)| fields.iter().copied())
+        .collect()
+}
+/// Whether such a field is the one with this name in the record that `parent` holds.
+pub fn is_field(field: &str, parent: &str, name: &str) -> bool {
+    match field.rsplit_once('.') {
+        Some((of, field)) => (of, field) == (parent, name),
+        None => field == name,
+    }
+}
+/// Leaves out of an answer what its reader did not name. `place` is the operation, or `row.` and
+/// the kind of the record.
+pub fn leave_out(place: &str, known: &str, answer: &mut serde_json::Value) {
+    fn strip(value: &mut serde_json::Value, parent: &str, fields: &[&str]) {
         match value {
             serde_json::Value::Object(all) => {
-                all.retain(|name, _| !fields.contains(&name.as_str()));
-                all.values_mut().for_each(|v| strip(v, fields));
+                all.retain(|name, _| !fields.iter().any(|f| is_field(f, parent, name)));
+                let op = all.get("op").and_then(|op| op.as_str()).map(str::to_owned);
+                for (name, v) in all {
+                    let of = op.as_deref().filter(|_| name == "input");
+                    strip(v, of.unwrap_or(name), fields);
+                }
             }
-            serde_json::Value::Array(all) => all.iter_mut().for_each(|v| strip(v, fields)),
+            serde_json::Value::Array(all) => {
+                all.iter_mut().for_each(|v| strip(v, parent, fields));
+            }
             _ => {}
         }
     }
-    for (name, ops, fields) in ADDITIONS {
-        if ops.iter().any(|o| op.starts_with(o))
-            && !known.split(',').any(|known| known.trim() == *name)
-        {
-            strip(answer, fields);
+    let fields = unknown_fields(place, known);
+    if !fields.is_empty() {
+        strip(answer, "", &fields);
+    }
+}
+/// The same for every record of a sync page.
+pub fn leave_out_of_page(known: &str, page: &mut serde_json::Value) {
+    use serde_json::Value;
+    let row = |row: &mut Value| {
+        let place = format!("row.{}", row["kind"].as_str().unwrap_or_default());
+        if let Some(data) = row.get_mut("data") {
+            leave_out(&place, known, data);
+        }
+    };
+    if let Some(all) = page.get_mut("objects").and_then(Value::as_array_mut) {
+        all.iter_mut().for_each(row);
+    }
+    let frames = page.get_mut("frames").and_then(Value::as_array_mut);
+    for frame in frames.into_iter().flatten() {
+        let changes = frame.get_mut("changes").and_then(Value::as_array_mut);
+        for change in changes.into_iter().flatten() {
+            change.get_mut("row").into_iter().for_each(row);
         }
     }
 }
@@ -406,6 +584,27 @@ mod tests {
             host: "api.stripe.com".parse().unwrap(),
             place: place.parse().unwrap(),
         }
+    }
+
+    #[test]
+    fn an_older_wiki_keeps_proof_quotes_and_gets_no_review_fields() {
+        let older = "key-call,2026-12";
+        let mut answer = json!({"items":[{"review":{"fixed":true},"evidence":{"quote":"Here"}}]});
+        leave_out("page.history", older, &mut answer);
+        assert_eq!(answer, json!({"items":[{"evidence":{"quote":"Here"}}]}));
+        let mut snapshot = json!({"objects":[
+            {"kind":"page","data":{"review":{"due":true}}},
+            {"kind":"fact","data":{"source":"Guide","quote":"Here","source_ref":"wiki:guide"}}
+        ]});
+        let mut current = snapshot.clone();
+        leave_out_of_page(&knows(), &mut current);
+        assert_eq!(current, snapshot);
+        leave_out_of_page(older, &mut snapshot);
+        assert_eq!(snapshot["objects"][0]["data"], json!({}));
+        assert_eq!(
+            snapshot["objects"][1]["data"],
+            json!({"source_ref":"wiki:guide"})
+        );
     }
 
     #[test]

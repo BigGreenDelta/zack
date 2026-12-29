@@ -220,7 +220,7 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
         .collect();
     let mut jobs = HashMap::new();
     for job in source.rows("ours_chore") {
-        if job["subject"]["kind"] == "file"
+        if (job["subject"]["kind"] == "file" || job["job"] == "file")
             && let Some(id) = uuid(&job["subject"], "source")
         {
             jobs.entry(id)
@@ -232,7 +232,21 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
     let start = mapper.items.len();
     for row in source.rows("source") {
         match chat(row, &people, &jobs, &pages) {
-            Ok(saved) => {
+            Ok(mut saved) => {
+                for field in ["title", "note", "folder", "result", "app"] {
+                    if let Some(value) = saved[field].as_str() {
+                        let (clean, removed) = secrets::censor(value, "[removed]");
+                        mapper.report.rest.removed_secrets += removed;
+                        saved[field] = json!(clean);
+                    }
+                }
+                if text(&saved, "session").is_some_and(|s| secrets::censor(s, "").1 != 0) {
+                    mapper.report.block(
+                        "source",
+                        &key(row).unwrap().to_string(),
+                        "a session identifier contains a secret",
+                    );
+                }
                 if uuid(&saved, "owner_id").is_some_and(|owner| removed.contains(&owner)) {
                     report.removed_owner += 1;
                 }
@@ -259,6 +273,7 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
     }
     // Reconciliation keeps the first identical upload. Prefer its filed copy and pages.
     mapper.items[start..].sort_by_key(|item| item.row["state"] != "filed");
+    mapper.chats = References::new(source, &mapper.items[start..]);
     mapper.report.saved_chats = Some(report);
 }
 
@@ -266,11 +281,12 @@ pub(super) async fn copy(
     tx: &mut crate::Tx<'_>,
     snapshot: &mut PgConnection,
     row: Value,
-) -> Result<(), sqlx::Error> {
+) -> Result<u64, sqlx::Error> {
     let transcript: String = sqlx::query_scalar("SELECT text FROM source WHERE id=$1")
         .bind(uuid(&row, "id"))
         .fetch_one(snapshot)
         .await?;
+    let (transcript, removed) = secrets::censor(&transcript, "[removed]");
     sqlx::query(
         "INSERT INTO saved_chats(workspace_id,id,owner_id,actor_id,app,session,part,digest,title,folder,
          started_at,ended_at,note,transcript,urgent,state,result,page_ids,created_at,updated_at)
@@ -278,7 +294,7 @@ pub(super) async fn copy(
          started_at,ended_at,note,$2,urgent,state,result,page_ids,created_at,updated_at
          FROM jsonb_populate_record(NULL::saved_chats,$1)"
     ).bind(row).bind(transcript).execute(&mut **tx).await?;
-    Ok(())
+    Ok(removed)
 }
 
 // The same workspace lock protects saved.add, saved.delete and an apply.
@@ -370,4 +386,315 @@ pub(super) async fn reconcile(
         true
     });
     Ok(())
+}
+
+/// The source check can quote a fact that quotes another fact. Follow those
+/// references once, including the batch links left by doc.import, before
+/// mapping either the live rows or their history.
+#[derive(Default)]
+pub(super) struct References {
+    pub(super) ids: HashSet<Id>,
+    origins: HashMap<Id, Id>,
+    labels: HashSet<String>,
+    intake: HashMap<i64, Id>,
+    extractors: HashSet<Id>,
+}
+
+fn ids_in(value: &str) -> impl Iterator<Item = Id> + '_ {
+    value
+        .split(|c: char| !c.is_ascii_hexdigit() && c != '-')
+        .filter_map(|token| token.parse().ok())
+}
+
+// Accepting a correction of the source check writes a reviewed entry outside
+// of any batch. A filed or remembered correction is a fact of its own.
+pub(super) fn checked(row: &Value) -> bool {
+    row["kind"] == "correction"
+        && (text(row, "reviewed_by").is_some() || text(row, "reviewedBy").is_some())
+        && text(row, "import_id").is_none()
+        && text(row, "importId").is_none()
+}
+
+impl References {
+    fn references<'a>(&'a self, row: &'a Value) -> impl Iterator<Item = Id> + 'a {
+        [
+            "source_ref",
+            "sourceRef",
+            "source",
+            "ref",
+            "source_id",
+            "sourceId",
+            "import_id",
+            "importId",
+        ]
+        .into_iter()
+        .filter_map(|field| text(row, field))
+        .flat_map(|label| {
+            let task = label.strip_prefix("Z-").and_then(|n| n.parse::<i64>().ok());
+            ids_in(label).chain(task.and_then(|n| self.intake.get(&n).copied()))
+        })
+    }
+
+    fn new(source: &Source, saved: &[Item]) -> Self {
+        let mut refs = Self::default();
+        for item in saved {
+            if let Some(id) = uuid(&item.row, "id") {
+                refs.ids.insert(id);
+                refs.origins.insert(id, id);
+            }
+        }
+        if refs.ids.is_empty() {
+            return refs;
+        }
+        for actor in source.rows("actor") {
+            if actor["kind"] == "agent"
+                && actor["owner_id"].is_null()
+                && matches!(text(actor, "name"), Some("Zack AI" | "Zack KI"))
+                && let Some(id) = uuid(actor, "id")
+            {
+                refs.extractors.insert(id);
+            }
+        }
+        let mut children: HashMap<Id, Vec<Id>> = HashMap::new();
+        for task in source.rows("task") {
+            if let Some(chat) = refs.intake_chat(task)
+                && let Some(n) = task["num"].as_i64()
+            {
+                refs.intake.insert(n, chat);
+            }
+        }
+        // A later source check can cite the extraction comment itself.
+        for comment in source.rows("comment") {
+            if uuid(comment, "author_id").is_some_and(|id| refs.extractors.contains(&id))
+                && let (Some(task), Some(id)) = (uuid(comment, "task_id"), uuid(comment, "id"))
+            {
+                children.entry(task).or_default().push(id);
+            }
+        }
+        let rows = source
+            .rows("memory_import")
+            .iter()
+            .chain(source.rows("doc_entry"))
+            .chain(source.rows("task"));
+        for row in rows {
+            if let Some(id) = uuid(row, "id") {
+                for parent in refs.references(row) {
+                    children.entry(parent).or_default().push(id);
+                }
+            }
+        }
+        let mut pending: Vec<_> = refs.ids.iter().copied().collect();
+        pending.sort_unstable();
+        while let Some(parent) = pending.pop() {
+            let origin = refs.origins[&parent];
+            for &child in children.get(&parent).into_iter().flatten() {
+                if let std::collections::hash_map::Entry::Vacant(slot) = refs.origins.entry(child) {
+                    slot.insert(origin);
+                    pending.push(child);
+                }
+            }
+        }
+        for row in source.rows("doc_entry") {
+            if refs.citation(row).is_some()
+                && let Some(label) = text(row, "source")
+            {
+                refs.labels.insert(label.to_owned());
+            }
+        }
+        refs
+    }
+
+    // The older intake task only has the source id in its command. On
+    // extraction failure the handoff carries a source id as well.
+    pub(super) fn intake_chat(&self, task: &Value) -> Option<Id> {
+        let body = text(task, "body")?;
+        (body.contains("source.get ") || body.contains("zack source get "))
+            .then(|| ids_in(body).find(|id| self.ids.contains(id)))?
+    }
+
+    // The extraction job puts a verbatim passage in a comment, even on a
+    // draft. Only its system author writes these comments.
+    pub(super) fn evidence(&self, comment: &Value) -> bool {
+        uuid(comment, "author_id")
+            .or_else(|| uuid(comment, "authorId"))
+            .is_some_and(|id| self.extractors.contains(&id))
+            && uuid(comment, "task_id")
+                .or_else(|| uuid(comment, "taskId"))
+                .is_some_and(|id| self.origins.contains_key(&id))
+    }
+
+    pub(super) fn hidden(&self, kind: &str, row: &Value) -> &'static [&'static str] {
+        match kind {
+            "task" if self.intake_chat(row).is_some() => &["title"],
+            "comment" if self.evidence(row) => &["body", "patch"],
+            // A failed source check keeps a reason but no source id. The page
+            // still carries its due flag. The digest repeats the same words.
+            "doc"
+                if !self.ids.is_empty()
+                    && (text(row, "fact_flag").is_some() || text(row, "factFlag").is_some()) =>
+            {
+                &["fact_flag", "factFlag"]
+            }
+            "doc_entry" if self.citation(row).is_some() => {
+                if checked(row) {
+                    &["source", "source_ref", "sourceRef", "quote", "text"]
+                } else {
+                    &["source", "source_ref", "sourceRef", "quote"]
+                }
+            }
+            "doc_suggestion" if self.private_suggestion(row) => &["correction", "reason"],
+            "memory_import" if self.citation(row).is_some() => &["label", "sidecar"],
+            "idea" if self.citation(row).is_some() => &["source_quote", "sourceQuote"],
+            "win" | "portfolio_suggestion" if self.citation(row).is_some() => &["evidence"],
+            "timeline" | "timeline_entry" if self.citation(row).is_some() => &["title"],
+            _ => &[],
+        }
+    }
+
+    pub(super) fn citation(&self, row: &Value) -> Option<Id> {
+        self.references(row)
+            .find_map(|id| self.origins.get(&id).copied())
+    }
+
+    // doc.remember can propose just an edit to agent notes. Then only the
+    // prefix of the reason identifies the source, without even an entry id.
+    fn private_suggestion(&self, row: &Value) -> bool {
+        self.citation(&row["correction"]).is_some()
+            || self.citation(row).is_some()
+            || [row, &row["base"]].into_iter().any(|part| {
+                list(part, "stand_sources")
+                    .chain(list(part, "standSources"))
+                    .flat_map(ids_in)
+                    .any(|id| self.origins.contains_key(&id))
+            })
+            || text(row, "reason").is_some_and(|reason| {
+                reason
+                    .match_indices(": ")
+                    .any(|(end, _)| self.labels.contains(&reason[..end]))
+            })
+    }
+
+    pub(super) fn reason<'a>(&self, row: &'a Value) -> Option<&'a str> {
+        text(row, "reason").filter(|_| !self.private_suggestion(row))
+    }
+}
+
+/// Both the fact and the winning upload have been written. Only a new fact
+/// may create a citation. Never recreate an erased chat to satisfy a link.
+pub(super) async fn cite(
+    tx: &mut crate::Tx<'_>,
+    report: &mut MigrationReport,
+    plan: &archive::Plan<'_>,
+    items: &[Item],
+) -> Result<(), String> {
+    if plan.chats.ids.is_empty() {
+        return Ok(());
+    }
+    let fresh: HashSet<_> = items
+        .iter()
+        .filter(|i| i.table == "memory_facts")
+        .filter_map(|i| uuid(&i.row, "id"))
+        .collect();
+    let problem = |e: sqlx::Error| fail("linking a saved chat", &e);
+    for entry in plan.source.rows("doc_entry") {
+        let id = key(entry)?;
+        if !fresh.contains(&id) {
+            continue;
+        }
+        let Some(address) = plan.chats.citation(entry) else {
+            continue;
+        };
+        let quote = text(entry, "quote");
+        let saved: Option<(Id, Option<String>)> = sqlx::query_as(
+            "SELECT c.id,CASE WHEN $3 THEN c.transcript END FROM migration_map m
+             JOIN saved_chats c ON c.workspace_id=m.workspace_id AND m.target_ref='saved:'||c.id
+             WHERE m.workspace_id=$1 AND m.source_instance=$1::uuid::text
+             AND m.source_table='source' AND m.source_id=$2",
+        )
+        .bind(report.workspace)
+        .bind(address.to_string())
+        .bind(quote.is_some())
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(problem)?;
+        let Some((chat, transcript)) = saved else {
+            report.note("citations to deleted chats left out");
+            continue;
+        };
+        let location = quote
+            .zip(transcript)
+            .and_then(|(q, t)| zack_memory::saved::location(&t, q).ok());
+        if quote.is_some() && location.is_none() {
+            report.note("saved citations without a matching passage");
+        }
+        sqlx::query("INSERT INTO saved_citations(workspace_id,fact_id,chat_id,location) VALUES ($1,$2,$3,$4)")
+            .bind(report.workspace).bind(id).bind(chat).bind(location)
+            .execute(&mut **tx).await.map_err(problem)?;
+    }
+    Ok(())
+}
+
+/// The history holds snapshots of the same rows in the spelling of the v1 code.
+pub(super) fn strip(kind: &str, row: &mut Value, chats: &References) -> bool {
+    let remove: &[&str] = match kind {
+        // Digest lines copy the label and quote but omit the source id. The summary
+        // repeats every label. Keep the page, action and unrelated lines.
+        "memory_digest" if !chats.ids.is_empty() => {
+            let mut changed = false;
+            for line in row
+                .get_mut("lines")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                let private_pair = line["data"]["pairs"].as_array().is_some_and(|pairs| {
+                    pairs.iter().any(|pair| {
+                        ["a", "b"].iter().any(|k| {
+                            pair[k]
+                                .as_i64()
+                                .is_some_and(|n| chats.intake.contains_key(&n))
+                        })
+                    })
+                });
+                if line["data"]["kind"] == "doc_correction"
+                    || line["data"]["kind"] == "fact_flag"
+                    || line["kind"] == "fact_flag"
+                    || !line["correction"].is_null()
+                    || private_pair
+                {
+                    if let Some(data) = line["data"].as_object_mut() {
+                        data.remove("source");
+                        data.remove("flag");
+                        if private_pair {
+                            data.remove("pairs");
+                        }
+                    }
+                    if let Some(fields) = line.as_object_mut() {
+                        fields.remove("label");
+                        fields.remove("correction");
+                    }
+                    changed = true;
+                }
+            }
+            if !changed {
+                return false;
+            }
+            &["summary_text", "summaryText"]
+        }
+        "memory_import" if chats.citation(row).is_none() => {
+            if let Some(items) = row.get_mut("sidecar").and_then(Value::as_array_mut) {
+                let len = items.len();
+                items.retain(|item| chats.citation(item).is_none());
+                return items.len() != len;
+            }
+            return false;
+        }
+        _ => chats.hidden(kind, row),
+    };
+    if let Some(fields) = row.as_object_mut() {
+        for &field in remove {
+            fields.remove(field);
+        }
+    }
+    !remove.is_empty()
 }

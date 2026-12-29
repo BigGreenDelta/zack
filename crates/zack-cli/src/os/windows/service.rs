@@ -80,8 +80,19 @@ fn at_login(store: &Store, id: &str) -> Result<Option<String>> {
         ))),
     }
 }
+pub fn lingers() -> bool {
+    false
+}
+
 /// Starts the listener again, also if the person does not want it at sign-in. It lives on when
 /// whoever asked for it ends. `None`: it is not set up here.
+/// Windows starts the listener once somebody has signed in.
+pub fn linger(on: bool) -> std::result::Result<bool, String> {
+    match on {
+        true => Err("Windows starts it once somebody has signed in.".into()),
+        false => Ok(false),
+    }
+}
 pub async fn wake(store: &Store, id: &str) -> Option<Result<()>> {
     let known = known(store, id).ok()?;
     Some(launch(store, id, &known).await)
@@ -181,6 +192,10 @@ pub fn service_file(
     }
     Ok((file, format!("{line}\r\n{}\r\n", exe.display())))
 }
+/// 0.1 did not run on Windows.
+pub fn from_0_1(_store: &Store, _id: &str, _file: &[u8]) -> bool {
+    false
+}
 pub fn service_files(store: &Store, id: &str, _homes: &Homes) -> [PathBuf; 1] {
     [store.root().join(file_name(id))]
 }
@@ -240,6 +255,11 @@ pub async fn keep(root: &Path, id: &str) -> Result<()> {
     let exe = std::env::current_exe().at("zack binary")?;
     let mut wait = 5;
     loop {
+        // Right before every start, also the first: Windows starts at sign-in what was in the Run
+        // key a moment ago, and nobody may get back what they just disconnected.
+        if known(&store, id).is_err() {
+            return Ok(());
+        }
         let began = Instant::now();
         let mut command = tokio::process::Command::new(&exe);
         command
@@ -266,11 +286,10 @@ pub async fn keep(root: &Path, id: &str) -> Result<()> {
             return Ok(());
         }
         for _ in 0..wait {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            // Last thing before the next start, or one comes back after it was ended.
             if known(&store, id).is_err() {
-                return Ok(());
+                break;
             }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 }

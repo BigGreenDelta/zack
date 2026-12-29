@@ -256,7 +256,8 @@ enum How {
     Text,
     /// Only these words have a counterpart.
     Words(&'static [&'static str]),
-    /// As labels, which have no order, no blanks around them and at most 180 characters.
+    /// As labels, which have no order, no blanks around them, at most 180 characters and no commas
+    /// between several.
     Labels,
 }
 use How::*;
@@ -461,7 +462,9 @@ fn held(how: &How, value: &Value, main: &Value, all: &[&Value]) -> bool {
         },
         Words(known) => value.as_str().is_some_and(|w| known.contains(&w)),
         Labels => value.as_array().is_some_and(|tags| {
-            let clean = |t: &str| !t.is_empty() && t.trim() == t && t.chars().count() <= 180;
+            let one = |t: &str| super::rest::several(t).is_empty();
+            let clean =
+                |t: &str| !t.is_empty() && t.trim() == t && t.chars().count() <= 180 && one(t);
             let tags: Vec<_> = tags
                 .iter()
                 .map(|t| t.as_str().unwrap_or_default())
@@ -541,7 +544,7 @@ struct Record {
 pub(super) struct Plan<'a> {
     pub(super) source: &'a Source,
     /// Do not copy a chat or its earlier text into the workspace archive.
-    chats: HashSet<Id>,
+    pub(super) chats: super::chats::References,
     /// The accountable human behind each actor.
     owners: HashMap<Id, Id>,
     /// The humans whose private pages, drafts, meetings and so on these are, in v1 or in v2.
@@ -558,7 +561,7 @@ pub(super) struct Plan<'a> {
     left: BTreeMap<(&'static str, String), u64>,
     contacts_only: bool,
 }
-pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
+pub(super) fn plan<'a>(mapper: &mut Mapper<'_>, source: &'a Source) -> Plan<'a> {
     let pages = source.rows("doc").iter().filter_map(|d| {
         let owner = mapper.human(uuid(d, "owner_id").or(uuid(d, "created_by")));
         Some((uuid(d, "id")?, owner.unwrap_or(mapper.lead)))
@@ -578,15 +581,10 @@ pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
     let people = people.filter(|a| a["kind"] == "human" && a["removed_at"].is_null());
     let mut plan = Plan {
         source,
-        chats: mapper
-            .items
-            .iter()
-            .filter(|i| i.table == "saved_chats")
-            .filter_map(|i| uuid(&i.row, "id"))
-            .collect(),
         owners: mapper.owners.clone(),
         private,
         pages: pages.collect(),
+        chats: std::mem::take(&mut mapper.chats),
         people: people.filter_map(|a| uuid(a, "id")).collect(),
         fields: vec![],
         columns: BTreeMap::new(),
@@ -736,7 +734,11 @@ impl<'a> Plan<'a> {
                     .get(&(*table, id.as_str()))
                     .map_or((None, &[][..]), |(main, all)| (*main, all.as_slice()));
                 let mut data = Map::new();
+                let hidden = self.chats.hidden(table, row);
                 for (column, value) in all {
+                    if hidden.contains(&column.as_str()) {
+                        continue;
+                    }
                     let how = columns
                         .iter()
                         .find(|(c, _)| c == column)
@@ -939,7 +941,7 @@ async fn whole(
     // `$1` is always bound, so that one cursor fits every query.
     let mut names = Vec::new();
     let filter = if table == "source" {
-        names.extend(plan.chats.iter().map(Id::to_string));
+        names.extend(plan.chats.ids.iter().map(Id::to_string));
         "t.id NOT IN (SELECT unnest($1::text[])::uuid)"
     } else {
         "cardinality($1::text[])>=0"
@@ -952,7 +954,7 @@ async fn whole(
         if rows.is_empty() {
             break;
         }
-        for row in rows {
+        for mut row in rows {
             let Some(id) = name(&row) else {
                 out.report.impossible(NO_ID, table, 1);
                 continue;
@@ -985,6 +987,7 @@ async fn whole(
             ]
             .iter()
             .find_map(|(f, table)| Some(subject(table, row[*f].as_str()?)));
+            super::chats::strip(table, &mut row, &plan.chats);
             let record = Record {
                 table,
                 subject: about.or_else(|| Some(subject(table, &id))),
@@ -1093,7 +1096,7 @@ fn told(
     }
     let own = uuid(&event, "entity_id");
     let saved = |kind: &str, id: Option<Id>| {
-        kind == "source" && id.is_some_and(|id| plan.chats.contains(&id))
+        kind == "source" && id.is_some_and(|id| plan.chats.ids.contains(&id))
     };
     if saved(entity, own) {
         return Err("saved chat history stays in v1");
@@ -1149,12 +1152,33 @@ fn told(
         fields.remove("acl_projects");
         fields.remove("open");
     }
+    // A mixed page event can have a generic summary worth keeping. Only
+    // doc.import automatically copies a label into the event summary.
+    let mut private_summary = false;
+    let import = event["op"] == "doc.import";
     if let Some(changes) = event["changes"].as_array_mut() {
         // Check the original audience above before stripping private chat changes.
-        changes.retain(|c| {
+        changes.retain_mut(|c| {
             let kind = c["entity"].as_str().unwrap_or_default();
-            tells(kind) && !saved(kind, uuid(c, "id"))
+            if saved(kind, uuid(c, "id")) {
+                private_summary |=
+                    import || !c["before"]["title"].is_null() || !c["after"]["title"].is_null();
+                return false;
+            }
+            if !tells(kind) {
+                return false;
+            }
+            let kind = kind.to_owned();
+            for side in ["before", "after"] {
+                if let Some(row) = c.get_mut(side) {
+                    private_summary |= super::chats::strip(&kind, row, &plan.chats);
+                }
+            }
+            true
         });
+    }
+    if private_summary {
+        event["summary"] = Value::Null;
     }
     Ok(readers
         .into_iter()
@@ -1293,79 +1317,7 @@ pub(super) fn scrub(value: &mut Value) -> u64 {
     }
 }
 fn censor(text: &str) -> (String, u64) {
-    const PREFIXES: &[&str] = &[
-        "zk_",
-        "sk-",
-        "sk_",
-        "rk_",
-        "xoxa-",
-        "xoxb-",
-        "xoxp-",
-        "xoxe",
-        "xapp-",
-        "ghp_",
-        "gho_",
-        "ghs_",
-        "ghu_",
-        "github_pat_",
-        "glpat-",
-        "npm_",
-        "re_",
-        "AKIA",
-        "eyJ",
-        "whsec_",
-    ];
-    let part =
-        |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=');
-    let (mut out, mut found) = (String::with_capacity(text.len()), 0);
-    let mut rest = text;
-    while !rest.is_empty() {
-        if let Some(tail) = rest.strip_prefix("-----BEGIN ")
-            && tail
-                .lines()
-                .next()
-                .is_some_and(|l| l.contains("PRIVATE KEY"))
-        {
-            let end = tail.find("-----END ").map_or(tail.len(), |n| {
-                n + tail[n..].find('\n').unwrap_or(tail.len() - n)
-            });
-            out.push_str(REMOVED);
-            found += 1;
-            rest = &tail[end..];
-            continue;
-        }
-        // The password in an address: scheme://name:password@host.
-        if let Some(tail) = rest.strip_prefix("://") {
-            let end = tail
-                .find(|c: char| c.is_whitespace() || matches!(c, '/' | '"' | '\'' | '`'))
-                .unwrap_or(tail.len());
-            if let Some((name, _)) = tail[..end]
-                .rsplit_once('@')
-                .and_then(|(login, _)| login.split_once(':'))
-                .filter(|(_, password)| !password.is_empty())
-            {
-                let at = tail[..end].rfind('@').unwrap_or(end);
-                out.push_str(&format!("://{name}:{REMOVED}"));
-                found += 1;
-                rest = &tail[at..];
-                continue;
-            }
-        }
-        let word = out.chars().next_back().is_some_and(char::is_alphanumeric);
-        if !word && let Some(prefix) = PREFIXES.iter().find(|p| rest.starts_with(**p)) {
-            let end = rest.find(|c| !part(c)).unwrap_or(rest.len());
-            if end >= prefix.len() + 16 {
-                out.push_str(REMOVED);
-                found += 1;
-                rest = &rest[end..];
-                continue;
-            }
-        }
-        let next = rest.chars().next().map_or(0, char::len_utf8);
-        out.push_str(&rest[..next]);
-        rest = &rest[next..];
-    }
-    (out, found)
+    zack_proto::secrets::censor(text, REMOVED)
 }
 
 #[cfg(test)]

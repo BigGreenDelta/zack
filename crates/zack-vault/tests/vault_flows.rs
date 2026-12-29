@@ -93,6 +93,7 @@ fn create(slug: &str, visible: Id, approver: Id) -> KeyCollectionInput {
         visible_to: vec![visible],
         writers: vec![],
         approvers: vec![approver],
+        two_yeses: None,
     }
 }
 fn set_input(path: &str, version: u32) -> KeySetInput {
@@ -946,6 +947,7 @@ async fn read_only_core_transactions_and_acl_removal() {
         visible_to: vec![],
         writers: vec![],
         approvers: c.approvers,
+        two_yeses: None,
     };
     store::collection(&mut tx, &root(), e.owner, replacement)
         .await
@@ -1645,7 +1647,7 @@ async fn a_call_release_never_hands_the_key_out() {
     let batch = leases::request(&mut tx, &root(), e.agent, IDEM, e.request())
         .await
         .unwrap();
-    let says = "It may call api.a.test. It never sees this key.";
+    let says = "member can call api.a.test without seeing the key.";
     assert_eq!(batch.says, [says]);
     let change = &batch.card.as_ref().unwrap().changes[0];
     assert_eq!(change.after.as_ref().unwrap()["says"][0], says);
@@ -1676,7 +1678,7 @@ async fn a_call_release_never_hands_the_key_out() {
     let batch = leases::request(&mut tx, &root(), e.agent, "vault-test-00000002", ask)
         .await
         .unwrap();
-    assert_eq!(batch.says, ["It receives this value."]);
+    assert_eq!(batch.says, ["member receives the key."]);
     // The person approved exactly what the card said.
     sqlx::query("UPDATE key_batches SET show=false WHERE workspace_id=$1 AND id=$2")
         .bind(e.owner.workspace)

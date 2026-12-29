@@ -21,6 +21,8 @@ check() { local what=$1; shift; if "$@" > /dev/null 2>&1; then note "ok    $what
 desk mode >> "$report" & display=$!
 trap 'kill $display 2>/dev/null; rm -rf "$work"' EXIT
 sleep 4
+# A window left over from another test would stand between the glass and the wall.
+pkill -f 'Zack.app/Contents/MacOS/zack-app'
 desk move 5 700
 mkfifo "$work/wall"
 "$work/backdrop" < "$work/wall" & exec 3> "$work/wall"
@@ -65,11 +67,12 @@ for t in glass light; do
   check "the desktop shines through $t" far "$(at "$t-ffffff")" "$(at "$t-000000")" 12
 done
 
-start dark 0
+# Only a look made of glass has the slider.
+start glass 0
 key() { osascript -e "tell application \"System Events\" to $1" > /dev/null 2>&1; }
 key 'keystroke "V"'; sleep 0.8; shot slider-0
 for _ in 1 2 3 4 5 6; do key 'key code 126'; done; sleep 0.8; shot slider-60
 check "the slider turns a solid window into glass" far "$(at slider-0 164)" "$(at slider-60 164)" 4
-check "and it is saved" grep -qx "dark steel 60" "$data/theme"
+check "and it is saved" grep -qx "glass steel 60" "$data/theme"
 quit
 exit $bad

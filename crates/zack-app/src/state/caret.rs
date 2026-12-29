@@ -44,8 +44,6 @@ pub(super) enum Place {
     /// A field of the issue, contact, note, page or question with this ID.
     Field(&'static str, String),
     Block(Spot),
-    /// Picked blocks of a page. The next letter takes their place.
-    Picked,
     /// A field of a dialog.
     Dialog,
 }
@@ -81,6 +79,9 @@ impl State {
                     .zip(edits)
                     .map(|(n, e)| (n, id, e.focused)),
             );
+            if self.props.adding == self.open {
+                all.push(("sub", id, self.props.sub.focused));
+            }
         }
         let c = &self.contacts;
         if self.on_contacts() {
@@ -105,7 +106,41 @@ impl State {
                 }
             }
         }
+        if let Some((id, _)) = &self.plan.typing
+            && self.proj.as_ref() == Some(id)
+        {
+            all.push(("project", id, self.plan.words.focused));
+        }
+        let time = &self.time;
+        if self.on_time() {
+            all.push(("time", "", time.add.focused));
+            if let Some((on, _)) = &time.cell {
+                all.push((
+                    "hours",
+                    if on.issue.is_empty() {
+                        &on.project
+                    } else {
+                        &on.issue
+                    },
+                    time.amount.focused,
+                ));
+            }
+            if let Some(id) = &time.fix {
+                all.push(("entry", id, time.words.focused));
+            }
+        } else if let Some(p) = self
+            .proj
+            .as_ref()
+            .filter(|_| self.screen == Screen::Projects && self.db.is_admin())
+        {
+            all.push(("rate", p, time.rate.focused));
+            all.push(("budget", p, time.budget.focused));
+        }
         match self.screen {
+            Screen::Wiki if zack_proto::House::reserved(&self.page) => {
+                all.push(("house-team", "", self.house.team.text.focused));
+                all.push(("house-own", "", self.house.own.text.focused));
+            }
             Screen::Wiki => all.push(("page", &self.wiki.page, self.wiki.title.focused)),
             Screen::Inbox => {
                 if let Some(id) = self.item.as_ref().filter(|id| self.ask(id).is_some()) {
@@ -129,7 +164,7 @@ impl State {
         match place {
             Place::Field(name, id) => self.fields().iter().any(|f| f.0 == *name && f.1 == id),
             Place::Dialog => false,
-            _ => self.screen == Screen::Wiki && self.stands_in_page(place),
+            Place::Block(s) => self.screen == Screen::Wiki && self.stands_in_page(*s),
         }
     }
     /// The caret stands in a field that is on screen.
@@ -143,6 +178,9 @@ impl State {
             Some(Overlay::Evidence) => any(&[&self.source_ref, &self.evidence]),
             Some(Overlay::Question { .. }) => any(&[&self.question]),
             Some(Overlay::Connect) => any(&[&self.server]),
+            Some(Overlay::Props(_)) => any(&[&self.props.find]),
+            Some(Overlay::Plan(_)) => any(&[&self.plan.text, &self.plan.days]),
+            Some(Overlay::ViewForm) => any(&[&self.lists.form.name]),
             Some(_) => false,
             None => self.place_below().is_some(),
         }
@@ -292,6 +330,8 @@ impl State {
             (self.title_edit, self.desc_edit) = (TextEdit::new(title), TextEdit::new(desc));
         }
         self.look();
+        self.trace();
+        self.ask_files();
     }
     /// The open issue changed underneath. What is being typed stays and keeps the version it was
     /// typed on, the other field shows the news.
@@ -327,6 +367,8 @@ impl State {
             old.follow(latest, ["title", "body"], typing);
         }
         self.look();
+        self.trace();
+        self.ask_files();
     }
 }
 

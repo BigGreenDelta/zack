@@ -1,17 +1,21 @@
 //! Contacts of a project: one line to add, a list or a board by stage, and the drawer of one contact.
 use super::inspector::{drawer, line, prop_chip, section};
 use super::issues::{
-    Head, ROOMY, TIGHT, blank_card, clamp, columns, layouts, lifts, sticks, title_width,
+    Head, ROOMY, SPACE, TIGHT, blank_card, clamp, columns, layouts, lifts, sticks, title_width,
 };
+use super::voice::mic;
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::sound::Sound;
 use crate::state::contacts::{ContactAct, read_step, step_title};
+use crate::state::voice::Place;
 use crate::state::{Act, State, wiki_links};
 use rune::{Cx, El, GrowthSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
 use std::rc::Rc;
+use zack_i18n::worded;
+use zack_proto::parts::Part;
 
 /// Where the list starts below the window's top: the panel's margin, its header and the add line.
 const BAR: f32 = 92.0;
@@ -20,24 +24,30 @@ fn act(a: ContactAct) -> Act {
     Act::Contact(a)
 }
 
-/// The end of the project's header. Without a contact there is only the menu that leads to the first.
+/// From here on List and Board have their words, as beside the views of All Issues.
+const NAMED: f32 = 800.0;
+
+/// The end of the project's header. Its contacts are always one click away, also before the first one.
 /// `width` is what the header has. Beside an open issue with little room only the tab that is on is
 /// named.
-pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
+pub fn header_end(s: &State, head: El, width: f32) -> El {
     let t = &s.t;
     let on = s.contacts.on;
     let menu = icon_button(
         t,
         &icons::MORE,
-        "Project menu",
+        t!("contacts.project_menu"),
         act(ContactAct::ProjectMenu),
     );
     let menu = menu.key("project-menu");
-    if !on && !s.db.contacts.iter().any(|c| c.project == p.id) {
+    if !on && s.off(Part::Contacts) {
         return head.child(gap()).child(menu);
     }
     let tab = |name: &str, x: bool| (name.to_string(), on == x, act(ContactAct::Tab(x)));
-    let mut tabs = vec![tab("Issues", false), tab("Contacts", true)];
+    let mut tabs = vec![
+        tab(t!("state.issues"), false),
+        tab(t!("state.contacts"), true),
+    ];
     if s.open.is_some() && width < TIGHT {
         tabs.retain(|x| x.1);
     }
@@ -52,17 +62,17 @@ pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
         (Some(ic(i, 14.0, c)), name.to_string(), now, a)
     };
     let parts = vec![
-        part(&icons::LIST, "List", false),
-        part(&icons::BOARD, "Board", true),
+        part(&icons::LIST, t!("contacts.list"), false),
+        part(&icons::BOARD, t!("contacts.board"), true),
     ];
-    head.children(layouts(s, width < ROOMY, parts))
+    head.children(layouts(s, width < ROOMY, width >= NAMED, parts))
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let lists = s.stage_rows();
     let body = if lists.iter().all(Vec::is_empty) {
-        let hint = "Type a name above, or paste a line from an email.";
-        scroll("contacts").child(empty(&s.t, "No contacts yet", hint, None))
+        let hint = t!("contacts.type_a_name_above_or");
+        scroll("contacts").child(empty(&s.t, t!("contacts.no_contacts_yet"), hint, None))
     } else if s.contacts.board {
         board(s, room.list(), lists)
     } else {
@@ -81,13 +91,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
 fn add_line(s: &State, width: f32) -> El {
     let t = &s.t;
     let hint = if width < TIGHT {
-        "Add a contact"
+        t!("contacts.add_a_contact")
     } else {
-        "Add a contact: name, email, phone"
+        t!("contacts.add_a_contact_name_email")
     };
     let input = text_input(&s.contacts.add, BODY)
         .key("contact-add")
-        .label("Add a contact")
+        .label(t!("contacts.add_a_contact"))
         .placeholder(hint, t.ink3)
         .color(t.ink)
         .wrap()
@@ -107,9 +117,9 @@ fn add_line(s: &State, width: f32) -> El {
         .child(ic(&icons::PLUS, 16.0, t.ink3))
         .child(input.grow(1.0).min_w(0.0));
     if !s.contacts.add.text.trim().is_empty() {
-        e = e.children(caps(t, "ret"));
+        e = e.children(caps(t, "ret", false));
     } else if !s.contacts.add.focused {
-        e = e.children(caps(t, "N"));
+        e = e.children(caps(t, "N", false));
     }
     e
 }
@@ -122,6 +132,7 @@ fn stage_head(t: &crate::theme::Tokens, stage: Stage, count: usize) -> Head {
         mark: stage_mark(t, stage),
         name: stage.name().into(),
         count,
+        refuses: None,
         fold: act(ContactAct::Fold(stage)),
     }
 }
@@ -175,8 +186,9 @@ fn list(s: &State, cx: &mut Cx<State>, lists: [Rows; 5], width: f32) -> El {
     let groups: Vec<El> = groups.collect();
     scroll("contacts")
         .role("listbox")
-        .label("Contacts")
+        .label(t!("state.contacts"))
         .pb(72.0)
+        .gap(SPACE)
         .children(groups)
         .child(several_lists())
 }
@@ -251,7 +263,7 @@ fn contact_row(s: &State, c: &Contact, next: Option<&Issue>, wide: bool) -> El {
                 row()
                     .w(34.0)
                     .justify_end()
-                    .child(txt(&c.up, num(META), t.ink3)),
+                    .child(txt(worded(&c.up), num(META), t.ink3)),
             );
     }
     if cur {
@@ -338,14 +350,14 @@ fn card(s: &State, c: &Contact, next: Option<&Issue>, line: f32) -> El {
 fn contact(s: &State, c: &Contact) -> El {
     let t = &s.t;
     let head = head(t)
-        .child(txt("Contact", BODY, t.ink3))
+        .child(txt(t!("contacts.contact_2"), BODY, t.ink3))
         .children(lock(&s.t, c.private))
         .child(gap())
         .child(
             icon_button(
                 t,
                 &icons::MORE,
-                "More",
+                t!("contacts.more"),
                 act(ContactAct::MoreMenu(c.id.clone())),
             )
             .key("contact-more"),
@@ -353,13 +365,13 @@ fn contact(s: &State, c: &Contact) -> El {
         .child(icon_button(
             t,
             &icons::X,
-            "Close, Esc",
+            t!("contacts.close_esc"),
             act(ContactAct::Close),
         ));
     let name = text_input(&s.contacts.name, QUESTION)
         .key("contact-name")
-        .label("Name")
-        .placeholder("Name", t.ink3)
+        .label(t!("contacts.name_2"))
+        .placeholder(t!("contacts.name_2"), t.ink3)
         .color(t.ink)
         .wrap()
         .on_edit(|s: &mut State| &mut s.contacts.name)
@@ -367,20 +379,20 @@ fn contact(s: &State, c: &Contact) -> El {
     let stage = prop_chip(
         s,
         "contact-stage".into(),
-        format!("Stage: {}", c.stage.name()),
+        t!("contacts.stage", name = c.stage.name()),
         stage_mark(t, c.stage),
         c.stage.name(),
         act(ContactAct::StageMenu(c.id.clone())),
     );
     let owner = if c.owner.is_empty() {
-        "No owner"
+        t!("contacts.no_owner")
     } else {
         s.db.name(&c.owner)
     };
     let owner = prop_chip(
         s,
         "contact-owner".into(),
-        format!("Owner: {owner}"),
+        t!("contacts.owner", owner = owner),
         badge(s, &c.owner),
         owner,
         act(ContactAct::OwnerMenu(c.id.clone())),
@@ -388,15 +400,27 @@ fn contact(s: &State, c: &Contact) -> El {
     let x = &s.contacts;
     let details = col()
         .mt(14.0)
-        .child(detail(s, "Company", "contact-company", &x.company, |s| {
-            &mut s.contacts.company
-        }))
-        .child(detail(s, "Email", "contact-email", &x.email, |s| {
-            &mut s.contacts.email
-        }))
-        .child(detail(s, "Phone", "contact-phone", &x.phone, |s| {
-            &mut s.contacts.phone
-        }));
+        .child(detail(
+            s,
+            t!("model.company"),
+            "contact-company",
+            &x.company,
+            |s| &mut s.contacts.company,
+        ))
+        .child(detail(
+            s,
+            t!("contacts.email"),
+            "contact-email",
+            &x.email,
+            |s| &mut s.contacts.email,
+        ))
+        .child(detail(
+            s,
+            t!("contacts.phone"),
+            "contact-phone",
+            &x.phone,
+            |s| &mut s.contacts.phone,
+        ));
     let mut body = scroll(&format!("contact-body-{}", c.id))
         .px(24.0)
         .pt(20.0)
@@ -411,17 +435,18 @@ fn contact(s: &State, c: &Contact) -> El {
                 .child(owner),
         )
         .child(details)
-        .child(section(s, "Next step", "").child(next_step(s, c)));
+        .child(section(s, t!("contacts.next_step"), "").child(next_step(s, c)));
     if !c.notes.is_empty() {
         let count = c.notes.len().to_string();
         let count = if c.notes.len() > 1 { &count } else { "" };
-        body =
-            body.child(section(s, "Notes", count).children(c.notes.iter().map(|n| note(s, c, n))));
+        body = body.child(
+            section(s, t!("contacts.notes"), count).children(c.notes.iter().map(|n| note(s, c, n))),
+        );
     }
     drawer(
         s,
         "contact",
-        format!("Contact {}", c.name),
+        t!("contacts.contact", name = c.name),
         [head, body, composer(s)],
     )
 }
@@ -441,7 +466,7 @@ fn detail(
     let input = text_input(edit, BODY)
         .key(key)
         .label(name)
-        .placeholder("Empty", t.ink3)
+        .placeholder(t!("contacts.empty"), t.ink3)
         .color(t.ink)
         .wrap()
         .on_edit(of)
@@ -471,8 +496,8 @@ fn next_step(s: &State, c: &Contact) -> El {
     let edit = &s.contacts.step;
     let input = text_input(edit, BODY)
         .key("contact-step")
-        .label("Next step")
-        .placeholder("Send the offer on Friday", t.ink3)
+        .label(t!("contacts.next_step"))
+        .placeholder(t!("contacts.send_the_offer_on_friday"), t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.contacts.step)
         .on_submit(|s: &mut State, tx| {
@@ -481,10 +506,10 @@ fn next_step(s: &State, c: &Contact) -> El {
         });
     // The day that was understood, before anything is created.
     let day = read_step(&edit.text, s.today()).1;
-    let day = day.map(|d| tag(t, &d.format("%a, %b %-d").to_string()));
+    let day = day.map(|d| tag(t, &worded(&d.format("%a, %b %-d").to_string())));
     field(t, input, edit.focused)
         .children(day)
-        .children(caps(t, "ret"))
+        .children(caps(t, "ret", false))
 }
 
 fn page_chip(s: &State, p: &Page) -> El {
@@ -515,32 +540,41 @@ fn note(s: &State, c: &Contact, n: &Note) -> El {
         .gap(8.0)
         .items_center()
         .child(txt(s.db.name(&n.who), MEDIUM, t.ink))
-        .children(n.meeting.then(|| txt("Meeting", BODY, t.ink3)));
+        .children(n.meeting.then(|| txt(t!("contacts.meeting"), BODY, t.ink3)));
     let fixing = s.contacts.fix.as_ref() == Some(&n.id);
     if !fixing && (s.db.is_mine(&n.who) || s.db.keeps(c)) {
         let menu = act(ContactAct::NoteMenu(n.id.clone()));
-        let more = icon_button(t, &icons::MORE, "Edit or remove this note", menu)
-            .size(28.0, 20.0)
-            .group_opacity(0.0, 1.0)
-            .key(format!("note-more-{}", n.id));
+        let more = icon_button(
+            t,
+            &icons::MORE,
+            t!("contacts.edit_or_remove_this_note"),
+            menu,
+        )
+        .size(28.0, 20.0)
+        .group_opacity(0.0, 1.0)
+        .key(format!("note-more-{}", n.id));
         top = top.child(gap()).child(more);
     }
     let mut words = col().child(top);
     if !n.with.is_empty() {
-        words = words.child(para(format!("With {}", n.with.join(", ")), BODY, t.ink3));
+        words = words.child(para(
+            t!("contacts.with", join = n.with.join(", ")),
+            BODY,
+            t.ink3,
+        ));
     }
     if fixing {
         let edit = &s.contacts.words;
         let input = text_input(edit, BODY)
             .key("contact-fix")
-            .label("Text of the note")
+            .label(t!("contacts.text_of_the_note"))
             .color(t.ink)
             .wrap()
             .max_h(240.0)
             .on_edit(|s: &mut State| &mut s.contacts.words)
             .on_submit(leave);
         let input = field(t, input, edit.focused).py(7.0);
-        words = words.child(input.mt(4.0).children(caps(t, "ret")));
+        words = words.child(input.mt(4.0).children(caps(t, "ret", false)));
         return entry(s, n, words);
     }
     // A link reads as its name in the sentence and can be opened below it.
@@ -552,7 +586,9 @@ fn note(s: &State, c: &Contact, n: &Note) -> El {
             chips.push(issue_chip(s, &l, true));
         } else if let Some(p) = s.db.page(&l) {
             name = p.name.clone();
-            chips.push(page_chip(s, p));
+            if !s.off(Part::Wiki) {
+                chips.push(page_chip(s, p));
+            }
         }
         text = text.replace(&format!("[[{l}]]"), &name);
     }
@@ -570,7 +606,7 @@ fn entry(s: &State, n: &Note, words: El) -> El {
         .hover_group()
         .child(row().h(20.0).items_center().child(badge(s, &n.who)))
         .child(words.grow(1.0).w(0.0).min_w(0.0))
-        .child(txt(&n.at, num(META).lh(20.0), s.t.ink3))
+        .child(txt(worded(&n.at), num(META).lh(20.0), s.t.ink3))
 }
 
 fn composer(s: &State) -> El {
@@ -582,21 +618,25 @@ fn composer(s: &State) -> El {
     };
     let mut top = row().gap(8.0).items_center().child(segment(
         t,
-        "Kind",
-        vec![kind("Note", false), kind("Meeting", true)],
+        t!("state.kind"),
+        vec![
+            kind(t!("contacts.note"), false),
+            kind(t!("contacts.meeting"), true),
+        ],
     ));
     if x.meeting {
         let day = match x.day {
-            0 => "Today".to_string(),
-            1 => "Yesterday".to_string(),
-            n => (s.today() - chrono::Days::new(n.into()))
-                .format("%A")
-                .to_string(),
+            0 => t!("contacts.today").to_string(),
+            1 => t!("contacts.yesterday").to_string(),
+            n => {
+                let day = s.today() - chrono::Days::new(n.into());
+                worded(&day.format("%A").to_string()).into_owned()
+            }
         };
         let with = text_input(&x.with, BODY)
             .key("contact-with")
-            .label("Who was there")
-            .placeholder("Who was there?", t.ink3)
+            .label(t!("contacts.who_was_there_2"))
+            .placeholder(t!("contacts.who_was_there"), t.ink3)
             .color(t.ink)
             .on_edit(|s: &mut State| &mut s.contacts.with)
             .on_submit(|_: &mut State, tx| tx.focus("contact-note", false));
@@ -604,7 +644,7 @@ fn composer(s: &State) -> El {
             .child(prop_chip(
                 s,
                 "contact-day".into(),
-                format!("Day: {day}"),
+                t!("contacts.day", day = day),
                 ic(&icons::CALENDAR, 14.0, t.ink2),
                 &day,
                 act(ContactAct::DayMenu),
@@ -612,9 +652,9 @@ fn composer(s: &State) -> El {
             .child(with.grow(1.0).min_w(0.0));
     }
     let hint = if x.meeting {
-        "What was said?"
+        t!("contacts.what_was_said")
     } else {
-        "Add a note"
+        t!("contacts.add_a_note")
     };
     let input = text_input(&x.note, BODY)
         .key("contact-note")
@@ -636,7 +676,8 @@ fn composer(s: &State) -> El {
         .child(
             field(t, lines(input, 160.0), x.note.focused)
                 .py(7.0)
-                .children(caps(t, "cmd ret")),
+                .children(mic(s, Place::Note))
+                .children(caps(t, "cmd ret", false)),
         )
         .on_layout_tx(|s: &mut State, rect: [f32; 4], tx: &mut Tx| {
             if (s.contacts.foot - rect[3]).abs() > 0.5 {

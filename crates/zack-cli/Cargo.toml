@@ -5,15 +5,21 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+zack-i18n.workspace = true
+zack-credentials.workspace = true
 base64.workspace = true
-chrono.workspace = true
+chrono = { workspace = true, features = ["clock"] }
 clap.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
+iroh.workspace = true
+n0-error = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
+portable-pty = "0.9"
 rand.workspace = true
 regress = { version = "0.12", features = ["utf16"] }
 reqwest.workspace = true
+russh = { version = "0.67.1", default-features = false, features = ["ring"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -23,11 +29,15 @@ toml.workspace = true
 unicode-normalization = "0.1"
 uuid.workspace = true
 yaml-rust2.workspace = true
-zack-proto.workspace = true
-zack-credentials.workspace = true
+zack-hands = { path = "../zack-hands" }
+zack-proto = { workspace = true, features = ["http"] }
 zeroize.workspace = true
 zack-core = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13.2"
+x11rb-protocol = "0.13.2"
 
 # Only `src/os/windows` calls them.
 [target.'cfg(windows)'.dependencies]
@@ -47,6 +57,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_Pipes",
   "Win32_System_Registry",
   "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }

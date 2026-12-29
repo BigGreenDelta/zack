@@ -395,7 +395,7 @@ fn what_was_written_behind_a_kept_edit_belongs_to_it() {
         drop(ui);
         let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
         let first = edit("a", &base, &one);
-        s.push(&edit("b", &one, &two)).unwrap();
+        // In the order a person writes them: the worker of the closed window may still be looking.
         s.work(first.subject(), |w| {
             w.kept.push(store::Held {
                 key: "a".into(),
@@ -404,6 +404,7 @@ fn what_was_written_behind_a_kept_edit_belongs_to_it() {
             });
         })
         .unwrap();
+        s.push(&edit("b", &one, &two)).unwrap();
         drop(s);
         let mut ui = window(&device);
         wait(&mut ui, "the edit", |s| {
@@ -461,7 +462,7 @@ fn a_refused_archive_is_no_part_of_a_kept_edit() {
         let wake = Box::new(|| {});
         let mut w = Worker::new(
             login,
-            reqwest::Client::new(),
+            zack_proto::http::client(),
             s,
             mpsc::channel().0,
             wake,
@@ -710,17 +711,23 @@ fn saves_from_an_old_queue_follow_each_other() {
     }
     drop(s);
     let mut ui = window(&device);
-    wait(&mut ui, "both saves", |s| {
+    // The window before can still be on its way out and send the same, under the same keys.
+    let sent = || {
         let f = fake.lock().unwrap();
-        let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
-        sent.count() == 2 && s.queued == 0 && kept(&device) == (0, 0)
+        let saves = f.seen.iter().filter(|s| s.line.contains("page.save"));
+        let mut all: Vec<[Value; 2]> = vec![];
+        for s in saves {
+            let one = [s.body["expected"].clone(), s.body["markdown"].clone()];
+            if !all.contains(&one) {
+                all.push(one);
+            }
+        }
+        all
+    };
+    wait(&mut ui, "both saves", |s| {
+        sent().len() == 2 && s.queued == 0 && kept(&device) == (0, 0)
     });
-    let f = fake.lock().unwrap();
-    let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
-    let sent: Vec<_> = sent
-        .map(|s| [&s.body["expected"], &s.body["markdown"]])
-        .collect();
-    assert_eq!(sent, [["0", "one"], ["1", "one two"]]);
+    assert_eq!(sent(), [["0", "one"], ["1", "one two"]]);
 }
 
 /// A page is brought up to date on this disk and goes out under a new name. If that request certainly
@@ -960,4 +967,238 @@ fn a_private_page_is_private_in_every_save() {
     let all = ui.elements();
     let locks = all.iter().filter(|e| e.key.as_deref() == Some("lock"));
     assert_eq!(locks.count(), 2, "in the tree and at the page");
+}
+
+/// A page, its title and its address.
+fn titled(id: &str, title: &str, slug: &str) -> Row {
+    let data = json!({"id": id, "rev": "1", "purpose": "knowledge", "scope": "workspace", "updated_at": AT,
+        "links": [], "backlinks": [], "slug": slug, "title": title, "author": A1, "markdown": "One."});
+    row("page", id, "1", data)
+}
+fn part(id: &str, from: &str, to: &str) -> Row {
+    let data = json!({"id": id, "rev": "1", "from": format!("page:{from}"), "to": format!("page:{to}"),
+        "predicate": "part of", "source_ref": format!("page:{from}"), "removed": false});
+    row("memory_edge", id, "1", data)
+}
+/// Title and parent of every page, in the order of the list.
+fn placed(rows: Vec<Row>) -> Vec<(String, Option<String>)> {
+    let db = project(rows, today(), Some(U1.parse().unwrap()));
+    let name = |id: &String| db.page(id).unwrap().name.clone();
+    let list = db.pages.iter();
+    list.map(|p| (p.name.clone(), p.parent.as_ref().map(name)))
+        .collect()
+}
+fn at(list: &[(&str, Option<&str>)]) -> Vec<(String, Option<String>)> {
+    list.iter()
+        .map(|(n, p)| ((*n).into(), p.map(Into::into)))
+        .collect()
+}
+
+/// The addresses are random, the titles and the links are not. The list goes by those.
+#[test]
+fn pages_stand_below_what_they_are_part_of_and_by_title() {
+    let pages = || {
+        vec![
+            titled(P1, "Zoo", "a1"),
+            titled(I1, "Übersicht", "b2"),
+            titled(I2, "team", "c3"),
+            titled(I9, "Äpfel", "d4"),
+            titled(R1, "Birnen", "e5"),
+            titled(S1, "Anbau", "f6"),
+        ]
+    };
+    let mut rows = pages();
+    rows.extend([part(S9, I9, P1), part(Q1, R1, P1), part(G1, S1, R1)]);
+    let zoo = Some("Zoo");
+    let want = [
+        ("team", None),
+        ("Übersicht", None),
+        ("Zoo", None),
+        ("Äpfel", zoo),
+        ("Birnen", zoo),
+    ];
+    let mut want = at(&want);
+    want.extend(at(&[("Anbau", Some("Birnen"))]));
+    assert_eq!(placed(rows), want);
+    // Other links place nothing, and neither does one that was taken back.
+    let mut rows = pages();
+    let (mut other, mut gone) = (part(S9, I9, P1), part(Q1, R1, P1));
+    other.data["predicate"] = json!("wikilink");
+    gone.data["removed"] = json!(true);
+    rows.extend([other, gone]);
+    assert!(placed(rows).iter().all(|p| p.1.is_none()));
+}
+
+/// A parent the reader may not see is not in the rows, with its link or without. The page is at the top
+/// then, with everything below it.
+#[test]
+fn a_page_below_one_that_is_not_there_stands_at_the_top() {
+    let pages = [titled(I1, "One", "a1"), titled(I2, "Two", "b2")];
+    let mut rows = pages.to_vec();
+    rows.extend([part(S9, I1, P1), part(Q1, I2, I1)]);
+    assert_eq!(placed(rows), at(&[("One", None), ("Two", Some("One"))]));
+}
+
+/// Links in a circle: one of them does not count, the same one whatever comes first, and no page is
+/// lost.
+#[test]
+fn links_that_make_a_loop_lose_no_page() {
+    let mut rows = vec![
+        titled(I1, "One", "a1"),
+        titled(I2, "Two", "b2"),
+        titled(P1, "Three", "c3"),
+        titled(R1, "Own", "d4"),
+    ];
+    rows.extend([
+        part(S9, I1, I2),
+        part(Q1, I2, P1),
+        part(G1, P1, I1),
+        part(S1, R1, R1),
+    ]);
+    let first = placed(rows.clone());
+    assert_eq!(first.len(), 4);
+    assert_eq!(
+        first.iter().filter(|p| p.1.is_none()).count(),
+        2,
+        "{first:?}"
+    );
+    rows.reverse();
+    assert_eq!(placed(rows), first);
+}
+
+/// Moving a page here changes its address, and that counts more than where the import put it.
+#[test]
+fn a_page_that_was_moved_stays_where_it_was_put() {
+    let mut rows = vec![
+        titled(I1, "One", "a1"),
+        titled(I2, "Two", "b2"),
+        titled(P1, "Moved", "b2/c3"),
+    ];
+    rows.push(part(S9, P1, I1));
+    let want = [("One", None), ("Two", None), ("Moved", Some("Two"))];
+    assert_eq!(placed(rows.clone()), at(&want));
+    // The address names nobody, so the link counts.
+    rows[2] = titled(P1, "Moved", "gone/c3");
+    let want = [("One", None), ("Moved", Some("One")), ("Two", None)];
+    assert_eq!(placed(rows.clone()), at(&want));
+    // Nothing takes the link back, so the page cannot go to the top. It says so and stays.
+    let mut s = State::new(
+        project(rows, today(), None),
+        crate::theme::Theme::Dark,
+        crate::theme::Accent::Steel,
+    );
+    let did = |s: &mut State, to: Option<&str>| {
+        let page = s.db.page_by(P1).unwrap().id.clone();
+        s.apply(Act::Wiki(Do::Move(page, to.map(Into::into))));
+        let p = s.db.page_by(P1).unwrap();
+        (p.id.clone(), p.parent.clone())
+    };
+    let first = did(&mut s, None);
+    assert_eq!(first, ("gone/c3".into(), Some("a1".into())));
+    assert!(s.toast.as_ref().is_some_and(|t| t.warning));
+    assert_eq!(did(&mut s, Some("b2")), ("b2/c3".into(), Some("b2".into())));
+    s.undo(true);
+    let p = s.db.page_by(P1).unwrap();
+    assert_eq!((&*p.id, p.parent.as_deref()), ("gone/c3", Some("a1")));
+}
+
+#[test]
+fn a_released_server_gets_page_edits_without_a_review_in_the_way() {
+    let (fake, device, mut ui) = released_window();
+    ui.update(|s, tx| s.run(Act::OpenPage("payments".into()), tx));
+    let shown = words(&mut ui);
+    let page = ui
+        .state
+        .db
+        .page("payments")
+        .unwrap()
+        .remote
+        .clone()
+        .unwrap();
+    let review = Act::Wiki(Do::Review(page, zack_proto::PageAction::Check));
+    ui.update(|s, tx| s.run(review, tx));
+    type_words(&mut ui, "Typed ");
+    ui.update(|s, _| s.wiki_save());
+    wait(&mut ui, "the page write", |_| {
+        let f = fake.lock().unwrap();
+        f.seen.iter().any(|s| s.line.contains("/op/page."))
+    });
+    let sent = asked(&fake, "old-token");
+    assert!(!sent.iter().any(|l| l.ends_with("page.review")), "{sent:?}");
+    assert!(sent.iter().any(|l| l.ends_with("page.save")), "{sent:?}");
+    wait(&mut ui, "no waiting edits", |_| kept(&device) == (0, 0));
+    for label in [t!("wiki.check"), t!("wiki.request_review"), t!("wiki.fix")] {
+        assert!(!shown.iter().any(|word| word == label));
+    }
+
+    // The same window learns when the server is updated.
+    {
+        let mut f = fake.lock().unwrap();
+        f.released = false;
+        f.title = "Updated".into();
+        f.rev += 1;
+    }
+    round_now(&mut ui);
+    wait(&mut ui, "server update", |s| {
+        s.db.issue("Z-42").is_some_and(|i| i.title == "Updated") && s.queued == 0
+    });
+    assert!(words(&mut ui).iter().any(|w| w == t!("wiki.check")));
+}
+
+#[test]
+fn a_released_cache_loads_existing_checks_and_citations_once() {
+    let (origin, fake) = serve();
+    let mut all = rows();
+    let page = all.iter_mut().find(|r| r.id == G1).unwrap();
+    page.data["review"] = json!({"due":true, "fixed":true});
+    all.push(row(
+        "fact",
+        S9,
+        "1",
+        json!({"id":S9,"rev":"1","page":G1,"kind":"decision","text":"Start here",
+            "source_ref":format!("page:{G1}"),"source":"Guide","quote":"Intro",
+            "author":U1,"valid_from":AT}),
+    ));
+    fake.lock().unwrap().pages = vec![(200, super::part(&all, None))];
+    let device = Device::new(&origin);
+    // As 1.0.1 left it: all the same kinds, without the fields it never received.
+    let path = device.0.join("replica.sqlite3");
+    let mut cache = Store::open(Some(&path)).unwrap();
+    assert!(cache.bind(&device.login().identity()).unwrap());
+    cache.replace(store::MAIN, &all, "7", "1").unwrap();
+    cache.prove(&device.login().installation()).unwrap();
+    drop(cache);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE checkpoint SET kinds=?1",
+        [zack_proto::REPLICA_KINDS],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE replica SET json=json_remove(json,'$.review','$.source','$.quote')
+         WHERE kind IN ('page','fact')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    for since in ["since=0&", "since=7&"] {
+        fake.lock().unwrap().seen.clear();
+        let mut ui = window(&device);
+        wait(&mut ui, "first pull", |_| {
+            asked(&fake, "old-token").iter().any(|l| l.contains(SYNC))
+        });
+        let lines = asked(&fake, "old-token");
+        let pull = lines.iter().find(|l| l.contains(SYNC)).unwrap();
+        assert!(pull.contains(since), "{pull}");
+        wait(&mut ui, "the refreshed page", |s| {
+            s.db.page("payments").is_some_and(|p| p.review.is_some())
+        });
+        let page = ui.state.db.page("payments").unwrap();
+        assert!(page.review.as_ref().is_some_and(|r| r.due && r.fixed));
+        assert_eq!(page.facts[0].source, "Guide");
+        assert_eq!(page.facts[0].quote.as_deref(), Some("Intro"));
+        fake.lock().unwrap().pages.clear();
+        fake.lock().unwrap().rev = 7;
+    }
 }

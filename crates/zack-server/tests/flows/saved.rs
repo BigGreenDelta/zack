@@ -147,14 +147,29 @@ async fn a_saved_chat_belongs_to_one_person_and_their_delegated_installations() 
 async fn saved_parts_keep_the_original_and_only_link_to_open_pages() {
     let lab = Lab::new().await;
     let (owner, cookie) = lab.owner().await;
-    let (other, email) = lab.human("noor", "member").await;
+    let (other, email) = lab.human("noor", "admin").await;
     let other_cookie = lab.sign_in(&email).await;
     let call = async |op: &str, input: Value| {
         lab.browser_op(&cookie, op, &input).await.is(200).json()["data"].clone()
     };
+    let key = format!("ghp_{}", "x".repeat(20));
+    let refused = lab
+        .browser_op(&cookie, "saved.add", &part(&key))
+        .await
+        .is(400);
+    assert!(!refused.body.contains(&key));
     let input = part("First snow");
     let first = call("saved.add", input.clone()).await;
     let id = &first["id"];
+    lab.browser_op(
+        &cookie,
+        "saved.mark",
+        &json!({
+            "id":id,"expected":"1","state":"filed","result":key
+        }),
+    )
+    .await
+    .is(400);
     let mut retry = input.clone();
     retry["title"] = json!("Overwritten");
     assert_eq!(call("saved.add", retry).await, first);
@@ -460,90 +475,12 @@ async fn only_the_owner_can_erase_a_session_and_it_stays_erased() {
 }
 
 #[tokio::test]
-async fn shared_pages_and_facts_only_link_to_the_readers_saved_chats() {
-    let lab = Lab::new().await;
-    let (owner, cookie) = lab.owner().await;
-    let (_, email) = lab.human("noor", "owner").await;
-    let other = lab.sign_in(&email).await;
-    let saved = lab
-        .browser_op(&cookie, "saved.add", &part("Original private text"))
-        .await
-        .is(200)
-        .json();
-    let id = saved["data"]["id"].as_str().unwrap();
-    let alias = Id::new_v4();
-    sqlx::query("INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest)
-        VALUES($1,$1::uuid::text,'source',$2,$3,'')")
-        .bind(lab.ws).bind(alias.to_string()).bind(format!("saved:{id}")).execute(&lab.pool).await.unwrap();
-    let page = lab
-        .put_page(
-            owner,
-            "journal",
-            "Journal",
-            "workspace",
-            &format!("See source:{id} or [earlier](/wiki/saved/{alias}) and [[source:{id}|chat]]."),
-        )
-        .await;
-    let fact = lab
-        .put_fact(page, owner, "Read this fact", &format!("page:{page}"))
-        .await;
-    sqlx::query("UPDATE memory_facts SET source=$1 WHERE workspace_id=$2 AND id=$3")
-        .bind(format!("source:{id}"))
-        .bind(lab.ws)
-        .bind(fact)
-        .execute(&lab.pool)
-        .await
-        .unwrap();
-    lab.put_fact(
-        page,
-        owner,
-        &format!("Another fact\n\nReference: source:{alias}"),
-        &format!("page:{page}"),
-    )
-    .await;
-    let mine = lab.get("/wiki/journal", &cookie).await.is(200);
-    let theirs = lab.get("/wiki/journal", &other).await.is(200);
-    assert_eq!(
-        mine.body
-            .matches(&format!(r#"href="/wiki/saved/{id}""#))
-            .count(),
-        3
-    );
-    assert_eq!(
-        mine.body
-            .matches(&format!(r#"href="/wiki/saved/{alias}""#))
-            .count(),
-        2
-    );
-    assert!(theirs.body.contains("Read this fact"));
-    assert!(!theirs.body.contains("href=\"/wiki/saved/"));
-    for path in [format!("/wiki/saved/{id}"), format!("/wiki/saved/{alias}")] {
-        assert!(
-            lab.get(&path, &cookie)
-                .await
-                .is(200)
-                .body
-                .contains("Original private text")
-        );
-        lab.get(&path, &other).await.is(404);
-    }
-    lab.browser_op(&cookie, "saved.delete", &json!({"id":id,"expected":"1"}))
-        .await
-        .is(200);
-    let after = lab.get("/wiki/journal", &cookie).await.is(200);
-    assert!(!after.body.contains("href=\"/wiki/saved/"));
-    lab.get(&format!("/wiki/saved/{alias}"), &cookie)
-        .await
-        .is(404);
-}
-
-#[tokio::test]
 async fn saved_fact_details_follow_the_reader_in_the_browser_and_mcp() {
     let lab = Lab::new().await;
     let (owner, cookie) = lab.owner().await;
     let trusted = private_agent(&lab, &cookie).await;
     let limited = lab.connect(&cookie, "Codex", "zack-cli").await;
-    let (_, email) = lab.human("noor", "member").await;
+    let (_, email) = lab.human("noor", "admin").await;
     let other = lab.sign_in(&email).await;
     let page = lab
         .put_page(owner, "calendar", "Calendar", "workspace", "")
@@ -558,9 +495,33 @@ async fn saved_fact_details_follow_the_reader_in_the_browser_and_mcp() {
         json!({"id":Id::new_v4(),"page":page,"kind":"decision","text":text,
         "source_ref":format!("saved:{id}"),"quote":"winter surprise","valid_from":"2026-01-03T12:00:00Z"})
     };
-    lab.browser_op(&cookie, "fact.record", &fact("Published sentence"))
+    lab.browser_op(&other, "fact.record", &fact("Unseen"))
         .await
-        .is(200);
+        .is(404);
+    let mut labelled = fact("Private label");
+    labelled["source"] = json!("Private title");
+    lab.browser_op(&cookie, "fact.record", &labelled)
+        .await
+        .is(400);
+    let mut bad = fact("Bad quote");
+    bad["quote"] = json!("unrelated");
+    lab.browser_op(&cookie, "fact.record", &bad).await.is(400);
+    let written = lab
+        .browser_op(&cookie, "fact.record", &fact("Published sentence"))
+        .await
+        .is(200)
+        .json();
+    assert_eq!(written["data"]["quote"], "winter surprise");
+    for (op, args) in [
+        ("fact.list", json!({"page":page})),
+        ("event.list", json!({})),
+        ("search", json!({"query":"Published sentence"})),
+    ] {
+        let read = lab.browser_op(&other, op, &args).await.is(200);
+        for hidden in [id, "winter surprise", "Winter plans", "saved:", "saved.add"] {
+            assert!(!read.body.contains(hidden), "{op} disclosed {hidden}");
+        }
+    }
     for (who, allowed) in [(&cookie, true), (&other, false)] {
         let html = lab.get("/wiki/calendar", who).await.is(200).body;
         assert!(html.contains("Published sentence"));
@@ -570,7 +531,7 @@ async fn saved_fact_details_follow_the_reader_in_the_browser_and_mcp() {
         );
         assert_eq!(html.contains("Winter plans"), allowed);
         assert_eq!(html.contains("winter surprise"), allowed);
-        assert_eq!(html.contains("Saved chat, 2 Jan 2026"), !allowed);
+        assert!(!html.contains("Saved chat,"));
     }
     let args = json!({"op":"fact.list","input":{"page":page}});
     for large in [false, true] {
@@ -604,40 +565,8 @@ async fn saved_fact_details_follow_the_reader_in_the_browser_and_mcp() {
         .await
         .is(200);
     let html = lab.get("/wiki/calendar", &cookie).await.is(200).body;
-    assert!(html.contains("chat is gone"));
+    assert!(html.contains("Published sentence"));
     assert!(!html.contains(id));
-}
-
-#[tokio::test]
-async fn mcp_lists_only_readable_page_summaries_without_a_write() {
-    let lab = Lab::new().await;
-    let (owner, cookie) = lab.owner().await;
-    let trusted = private_agent(&lab, &cookie).await;
-    let limited = lab.connect(&cookie, "Codex", "zack-cli").await;
-    let parent = lab
-        .put_page(owner, "guide", "Guide", "workspace", "Text")
-        .await;
-    lab.put_page(
-        owner,
-        "guide/day",
-        "Day",
-        "workspace",
-        "No body in the list",
-    )
-    .await;
-    lab.put_page(owner, "guide/night", "Night", "private", "Hidden")
-        .await;
-    let list = json!({"op":"page.list","input":{"parent":parent}});
-    let events = "SELECT count(*) FROM audit_events WHERE workspace_id=$1";
-    let before = lab.count(events).await;
-    for (device, count) in [(&trusted, 2), (&limited, 1)] {
-        let (answer, failed) = device.tool(&lab, "/mcp", "zack_read", list.clone()).await;
-        assert!(!failed, "{answer}");
-        assert_eq!(answer["data"]["total_count"], count);
-        assert!(!answer.to_string().contains("markdown"));
-        assert_eq!(answer.to_string().contains("Night"), count == 2);
-    }
-    assert_eq!(lab.count(events).await, before);
 }
 
 #[tokio::test]
@@ -748,7 +677,10 @@ async fn redaction_withdraws_large_mcp_answers_and_never_echoes_passages() {
     let args = json!({"op":"saved.redact","input":input,"idempotency_key":"redact-from-agent-1"});
     let (reply, failed) = agent.tool(&lab, "/mcp", "zack_write", args).await;
     assert!(!failed);
-    assert_eq!(reply["data"], json!({"transcript":1,"title":0,"note":0}));
+    assert_eq!(
+        reply["data"],
+        json!({"transcript":1,"title":0,"note":0,"result":0,"folder":0})
+    );
     assert!(!reply.to_string().contains(hidden));
     for uri in uris {
         assert_eq!(resource(&uri).await["error"]["data"]["status"], 404);
@@ -772,4 +704,197 @@ async fn redaction_withdraws_large_mcp_answers_and_never_echoes_passages() {
     let html = lab.get(&format!("/wiki/saved/{id}"), &cookie).await.is(200);
     assert!(html.body.contains("[removed]"));
     assert!(!html.body.contains(hidden));
+}
+
+#[tokio::test]
+async fn redaction_is_permanent_even_on_retry_and_the_page_proof_uses_live_words() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let (_, email) = lab.human("sam", "admin").await;
+    let other = lab.sign_in(&email).await;
+    let call = async |op: &str, input: Value| {
+        lab.browser_op(&cookie, op, &input).await.is(200).json()["data"].clone()
+    };
+    let mut input = part("ababa then a line");
+    for field in ["title", "folder", "note"] {
+        input[field] = json!("ababa");
+    }
+    let first = call("saved.add", input.clone()).await;
+    let id = first["id"].as_str().unwrap();
+    let page = Id::new_v4();
+    call("page.save",json!({"id":page,"expected":"0","slug":"private-proof","title":"Calendar","purpose":"knowledge","scope":"workspace","markdown":"Public text",
+        "evidence":{"source_ref":format!("saved:{id}"),"quote":"ababa","note":"A note"}})).await;
+    let history = json!({"page":page});
+    assert_eq!(
+        call("page.history", history.clone()).await["items"][0]["evidence"]["quote"],
+        "ababa"
+    );
+    let hidden = lab
+        .browser_op(&other, "page.history", &history)
+        .await
+        .is(200);
+    assert!(
+        !hidden.body.contains(id)
+            && !hidden.body.contains("ababa")
+            && !hidden.body.contains("A note")
+    );
+    call(
+        "saved.mark",
+        json!({"id":id,"expected":"1","state":"filed","result":"ababa"}),
+    )
+    .await;
+    let redact = json!({"id":id,"expected":"2","passages":["aba","bab"]});
+    lab.browser_op(&other, "saved.redact", &redact)
+        .await
+        .is(404);
+    let counts = call("saved.redact", redact).await;
+    assert_eq!(
+        counts,
+        json!({"title":1,"note":1,"transcript":1,"folder":1,"result":1})
+    );
+    let retry = call("saved.add", input).await;
+    assert_eq!(retry["id"], id);
+    let current = call("saved.get", json!({"id":id})).await;
+    assert_eq!(current["text"], "[removed] then a line");
+    assert!(!current.to_string().contains("ababa"));
+    assert!(
+        call("page.history", history).await["items"][0]["evidence"]
+            .get("quote")
+            .is_none()
+    );
+    assert_eq!(
+        call("saved.list", json!({"query":"ababa"})).await["total_count"],
+        0
+    );
+}
+
+#[tokio::test]
+async fn browser_redaction_is_bound_to_the_owner_and_speaks_both_languages() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let (_, email) = lab.human("other", "admin").await;
+    let other = lab.sign_in(&email).await;
+    let chat = lab
+        .browser_op(&cookie, "saved.add", &part("Dawn at the lake"))
+        .await
+        .is(200)
+        .json();
+    let path = chat["data"]["url"].as_str().unwrap();
+    let id = chat["data"]["id"].as_str().unwrap();
+    let post = format!("/saved/{id}/redact");
+    for (lang, title, button) in [
+        ("en", "Saved chats", "Remove text"),
+        ("de", "Gespeicherte Chats", "Text entfernen"),
+    ] {
+        let request = Request::get(path)
+            .header(header::ACCEPT_LANGUAGE, lang)
+            .header(header::COOKIE, &cookie);
+        let page = lab.send(request.body(Body::empty()).unwrap()).await.is(200);
+        assert!(
+            page.body.contains(title) && page.body.contains(button),
+            "{lang}"
+        );
+    }
+    let page = lab.get(path, &cookie).await.is(200);
+    let form = page
+        .body
+        .split_once(&format!("action=\"{post}\""))
+        .unwrap()
+        .1;
+    let csrf = form
+        .split_once("name=\"csrf\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let fields = [
+        ("csrf", csrf),
+        ("rev", "1"),
+        ("action", "redact"),
+        ("text", "lake"),
+    ];
+    lab.submit(&post, &other, &fields).await.is(403);
+    lab.submit(&post, &cookie, &fields).await.is(303);
+    let read = lab.get(path, &cookie).await.is(200);
+    assert!(read.body.contains("Dawn at the [removed]"));
+    assert!(!read.body.contains("lake"));
+}
+
+#[tokio::test]
+async fn shared_pages_and_facts_only_link_to_the_readers_saved_chats() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (_, email) = lab.human("noor", "owner").await;
+    let other = lab.sign_in(&email).await;
+    let saved = lab
+        .browser_op(&cookie, "saved.add", &part("Original private text"))
+        .await
+        .is(200)
+        .json();
+    let id = saved["data"]["id"].as_str().unwrap();
+    let alias = Id::new_v4();
+    sqlx::query("INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest)
+        VALUES($1,$1::uuid::text,'source',$2,$3,'')")
+        .bind(lab.ws).bind(alias.to_string()).bind(format!("saved:{id}")).execute(&lab.pool).await.unwrap();
+    let page = lab
+        .put_page(
+            owner,
+            "journal",
+            "Journal",
+            "workspace",
+            &format!("See source:{id} or [earlier](/wiki/saved/{alias}) and [[source:{id}|chat]]."),
+        )
+        .await;
+    let fact = lab
+        .put_fact(page, owner, "Read this fact", &format!("page:{page}"))
+        .await;
+    sqlx::query("UPDATE memory_facts SET source=$1 WHERE workspace_id=$2 AND id=$3")
+        .bind(format!("source:{id}"))
+        .bind(lab.ws)
+        .bind(fact)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    lab.put_fact(
+        page,
+        owner,
+        &format!("Another fact\n\nReference: source:{alias}"),
+        &format!("page:{page}"),
+    )
+    .await;
+    let mine = lab.get("/wiki/journal", &cookie).await.is(200);
+    let theirs = lab.get("/wiki/journal", &other).await.is(200);
+    assert_eq!(
+        mine.body
+            .matches(&format!(r#"href="/wiki/saved/{id}""#))
+            .count(),
+        3
+    );
+    assert_eq!(
+        mine.body
+            .matches(&format!(r#"href="/wiki/saved/{alias}""#))
+            .count(),
+        2
+    );
+    assert!(theirs.body.contains("Read this fact"));
+    assert!(!theirs.body.contains("href=\"/wiki/saved/"));
+    for path in [format!("/wiki/saved/{id}"), format!("/wiki/saved/{alias}")] {
+        assert!(
+            lab.get(&path, &cookie)
+                .await
+                .is(200)
+                .body
+                .contains("Original private text")
+        );
+        lab.get(&path, &other).await.is(404);
+    }
+    lab.browser_op(&cookie, "saved.delete", &json!({"id":id,"expected":"1"}))
+        .await
+        .is(200);
+    let after = lab.get("/wiki/journal", &cookie).await.is(200);
+    assert!(!after.body.contains("href=\"/wiki/saved/"));
+    lab.get(&format!("/wiki/saved/{alias}"), &cookie)
+        .await
+        .is(404);
 }

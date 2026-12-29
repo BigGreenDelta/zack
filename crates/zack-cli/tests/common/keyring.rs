@@ -32,6 +32,75 @@ fn legacy(bench: &Bench, origin: &str) -> PathBuf {
     path
 }
 
+#[tokio::test]
+async fn legacy_prime_refreshes_without_a_bus_and_saves_the_cursor() {
+    let bench = Bench::new();
+    let mock = bench.mock(rotating()).await;
+    let path = legacy(&bench, &mock.origin);
+    let result = bench
+        .command(&["prime", "--since", "last"])
+        .env_remove("ZACK_CREDENTIAL_STORE")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/no-such-test-bus")
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success(), "{}", err(&result));
+    assert_eq!(mock.to("/oauth/token").len(), 1);
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["refresh_token"], "rt-1");
+    assert_eq!(saved["briefing_seq"], "1");
+    assert!(saved.get("credential_store").is_none());
+}
+
+#[tokio::test]
+async fn legacy_listener_refreshes_without_a_bus() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match &*call.target {
+            "/oauth/token" => tokens(1),
+            _ => silent_stream(call),
+        })
+        .await;
+    legacy(&bench, &mock.origin);
+    let _child = bench
+        .command(&["daemon", "--foreground"])
+        .env_remove("ZACK_CREDENTIAL_STORE")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/no-such-test-bus")
+        .spawn()
+        .unwrap();
+    let socket = bench.store.socket(PROFILE);
+    listening(&socket).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let status = json!({"type":"status"});
+        while daemon::ask(&socket, &status).await.unwrap()["online"] != true {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    daemon::stop(&bench.store, PROFILE).await.unwrap();
+    assert_eq!(mock.to("/oauth/token").len(), 1);
+    assert_eq!(mock.to("/api/v1/stream")[0].bearer(), "at-1");
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn legacy_lingering_listener_stays_on_file_even_with_a_bus() {
+    use zack_cli::road::trust::{Own, new_secret};
+    let bench = isolated();
+    let mock = bench.mock(rotating()).await;
+    legacy(&bench, &mock.origin);
+    let mut own = Own::new(&new_secret(), Id::from_u128(2), mock.origin.clone());
+    own.lingers = true;
+    own.save(&bench.store.profile_dir(PROFILE).unwrap())
+        .unwrap();
+    let result = bench.zack(&["prime"], "").await;
+    assert!(result.status.success(), "{}", err(&result));
+    let saved = bench.store.load(PROFILE).unwrap();
+    assert!(saved.credential_store == Some(zack_credentials::Storage::File));
+    assert_eq!(saved.refresh_token, "rt-1");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "scripts/test-keyring.sh"]
 async fn migrate_once_across_processes() {
@@ -118,6 +187,42 @@ async fn connect_remembers_file_without_a_refresh_or_cursor_change() {
 }
 
 #[tokio::test]
+async fn check_the_store_before_spending_a_computer_line() {
+    let bench = Bench::new();
+    let mock = server().await;
+    let line = format!("{} {}", "a".repeat(20), "b".repeat(26));
+    let failed = bench
+        .command(&["connect", "--url", &mock.origin, "--no-daemon"])
+        .env_remove("ZACK_CREDENTIAL_STORE")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/no-such-test-bus")
+        .env("ZACK_COMPUTER_LINE", line)
+        .env("ZACK_COMPUTER_SSH", "1")
+        .output()
+        .await
+        .unwrap();
+    assert!(err(&failed).contains("--store file"), "{}", err(&failed));
+    assert!(mock.to("/oauth/token").is_empty());
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn a_detached_listener_uses_the_same_session_bus() {
+    let bench = isolated();
+    let mock = server().await;
+    let sign_in = bench
+        .zack(&["connect", "--url", &mock.origin, "--no-daemon"], "")
+        .await;
+    assert!(sign_in.status.success(), "{}", err(&sign_in));
+    let id = bench.store.select(None).unwrap();
+    let status = daemon::start_detached(&bench.store, &id, Path::new(BIN), None)
+        .await
+        .unwrap();
+    daemon::stop(&bench.store, &id).await.unwrap();
+    assert_eq!(status["profile_id"], id);
+    metadata(&bench.store.dir(&id).unwrap().join("profile.json"));
+}
+
+#[tokio::test]
 async fn absent_bus_requires_explicit_file_storage() {
     let bench = Bench::new();
     let mock = server().await;
@@ -201,6 +306,31 @@ async fn interrupted_disconnect_can_finish_without_revoking_twice() {
     assert!(gone.status.success(), "{}{}", out(&gone), err(&gone));
     assert!(!path.exists());
     assert_eq!(mock.to("/oauth/revoke").len(), 1);
+}
+
+#[tokio::test]
+async fn disconnect_can_retry_a_failed_revocation_while_the_listener_stays() {
+    let bench = Bench::new();
+    let attempts = AtomicUsize::new(0);
+    let mock = bench
+        .mock(move |_| {
+            if attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                Answer::Hangup
+            } else {
+                Answer::Json(200, json!({}))
+            }
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let lock = bench.store.dir(PROFILE).unwrap().join("daemon.lock");
+    fs::create_dir(&lock).unwrap();
+    let failed = bench.zack(&["disconnect"], "").await;
+    assert!(!failed.status.success());
+    assert_eq!(mock.to("/oauth/revoke").len(), 1);
+    fs::remove_dir(lock).unwrap();
+    let gone = bench.zack(&["disconnect"], "").await;
+    assert!(gone.status.success(), "{}{}", out(&gone), err(&gone));
+    assert_eq!(mock.to("/oauth/revoke").len(), 2);
 }
 
 #[tokio::test]
@@ -302,56 +432,6 @@ async fn stalled_keyring_times_out_and_the_server_replays_the_successor() {
 
 #[tokio::test]
 #[ignore = "scripts/test-keyring.sh"]
-async fn save_uses_the_keyring_and_keeps_only_progress_on_disk() {
-    let bench = isolated();
-    let first = std::sync::atomic::AtomicBool::new(true);
-    let mock = bench
-        .mock(move |call| {
-            if first.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                ok(json!({"id":"bad"}))
-            } else {
-                save::receipt(call)
-            }
-        })
-        .await;
-    bench.sign_in(&mock.origin, 900);
-    let mut profile = bench.store.load(PROFILE).unwrap();
-    profile.credential_store = None;
-    bench.store.save(&profile).unwrap();
-    let dir = bench.store.dir(PROFILE).unwrap();
-    for phase in ["pending", "cursor"] {
-        let result = save::save_example(&bench).output().await.unwrap();
-        assert_eq!(
-            result.status.success(),
-            phase == "cursor",
-            "{}",
-            err(&result)
-        );
-        metadata(&dir.join("profile.json"));
-        assert!(save::checkpoint(&bench)[phase].is_object());
-        for (path, bytes) in tree(&dir) {
-            if path.to_string_lossy().starts_with("save-") {
-                assert_eq!(mode(&dir.join(path)), 0o600);
-                let state = String::from_utf8(bytes).unwrap();
-                for secret in [
-                    "at-0",
-                    "rt-0",
-                    &bench.key.private_b64(),
-                    "Private message",
-                    "Private note",
-                ] {
-                    assert!(!state.contains(secret));
-                }
-            }
-        }
-    }
-    let calls = mock.op("saved.add");
-    assert_eq!(calls.len(), 2);
-    assert!(calls.iter().all(|call| call.bearer() == "at-0"));
-}
-
-#[tokio::test]
-#[ignore = "scripts/test-keyring.sh"]
 async fn locked_keyring_keeps_the_reference_and_fails_closed() {
     let bench = isolated();
     let mock = server().await;
@@ -376,11 +456,6 @@ async fn locked_keyring_keeps_the_reference_and_fails_closed() {
         .output()
         .unwrap();
     assert!(locked.status.success(), "{}", err(&locked));
-    let failed = save::save_example(&bench).output().await.unwrap();
-    assert!(!failed.status.success());
-    assert!(err(&failed).starts_with("NOT SAVED:"), "{}", err(&failed));
-    assert!(err(&failed).contains("keyring"));
-    assert!(mock.op("saved.add").is_empty());
     let switch = bench
         .zack(&[&args[..], &["--switch", "--store", "file"]].concat(), "")
         .await;
@@ -414,6 +489,22 @@ async fn locked_keyring_keeps_the_reference_and_fails_closed() {
     );
     let new = isolated().zack(&args, "").await;
     assert!(err(&new).contains("--store file"));
+    assert_eq!(before, metadata(&path));
+    let other = server().await;
+    let result = bench
+        .zack(
+            &[
+                "connect",
+                "--url",
+                &other.origin,
+                "--store",
+                "file",
+                "--no-daemon",
+            ],
+            "",
+        )
+        .await;
+    assert!(result.status.success(), "{}", err(&result));
     assert_eq!(before, metadata(&path));
 }
 
@@ -452,4 +543,28 @@ async fn doctor_names_each_store_and_disconnect_removes_the_entry() {
     assert!(!path.exists());
     assert!(zack_credentials::open(&mut saved).is_err());
     assert!(zack_credentials::open(&mut desktop).is_err());
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn save_refreshes_a_sign_in_and_uses_the_keyring_again_for_the_next_part() {
+    let bench = isolated();
+    let mock = bench
+        .mock(|call| match (&*call.target, call.bearer()) {
+            ("/oauth/token", _) => tokens(1),
+            ("/api/v1/op/saved.add", "at-1") => save::receipt(call),
+            _ => refused(401, "unauthenticated"),
+        })
+        .await;
+    let path = legacy(&bench, &mock.origin);
+    let mut rows = vec![];
+    for n in 1..=2 {
+        rows.push(save::speech(n, "Record the plan"));
+        bench.home.write(save::CLAUDE, &save::log(&rows));
+        let result = save::save(&bench).output().await.unwrap();
+        assert!(result.status.success(), "{}", err(&result));
+        metadata(&path);
+    }
+    assert_eq!(mock.to("/oauth/token").len(), 1);
+    assert_eq!(mock.op("saved.add").len(), 2);
 }
