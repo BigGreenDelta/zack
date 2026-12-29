@@ -25,7 +25,8 @@ async fn issue(lab: &Lab, who: &Device, fields: Value) -> Value {
 }
 /// The addresses that a page of the host shows, as paths.
 fn links(page: &Res) -> Vec<String> {
-    let parts = page.body.split(&format!("{ORIGIN}/ask/")).skip(1);
+    let start = format!("{ORIGIN}/ask/");
+    let parts = page.body.split(&start).skip(1);
     let token = |rest: &str| {
         rest.chars()
             .take_while(|c| c.is_ascii_alphanumeric() || "-_".contains(*c))

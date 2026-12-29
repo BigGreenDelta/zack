@@ -226,13 +226,13 @@ async fn plain(
         }
         if let (true, About::Project(project)) = (room.progress, room.about) {
             let far = rooms::progress(&mut tx, workspace, project).await?;
-            let _ = write!(out, "Done: {} of {} issues.\n", far.done, far.all);
+            let _ = writeln!(out, "Done: {} of {} issues.", far.done, far.all);
             for one in &far.milestones {
                 let due = one.due.map(|d| d.format(", due %-d %b %Y").to_string());
                 let state = if one.done { "done" } else { "open" };
-                let _ = write!(
+                let _ = writeln!(
                     out,
-                    "Milestone: {}, {state}{}\n",
+                    "Milestone: {}, {state}{}",
                     named(&one.name),
                     due.unwrap_or_default()
                 );
@@ -243,9 +243,9 @@ async fn plain(
         if !files.is_empty() {
             out += "Files:\n";
             for file in &files {
-                let _ = write!(
+                let _ = writeln!(
                     out,
-                    "- {}, {}: {address}/files/{}\n",
+                    "- {}, {}: {address}/files/{}",
                     named(&file.name),
                     size(file.size),
                     file.id
@@ -280,7 +280,7 @@ async fn plain(
         read = one.n;
     }
     if more {
-        let _ = write!(out, "There is more. Go on with: {address}?after={read}\n");
+        let _ = writeln!(out, "There is more. Go on with: {address}?after={read}");
         return Ok(say(200, out));
     }
     if said.is_empty() {
