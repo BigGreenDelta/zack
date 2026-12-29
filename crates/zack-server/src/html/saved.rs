@@ -137,6 +137,16 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
         chat.part,
         tagless(&chat.app)
     );
+    let path = format!("/saved/{id}/delete");
+    let _ = write!(
+        main,
+        r#"<details><summary>Delete chat</summary>
+        <p>This permanently deletes all saved parts of this session and blocks future saves from it. Filed wiki pages stay.</p>
+        <form method="post" action="{path}"><input type="hidden" name="csrf" value="{}">
+        <input type="hidden" name="rev" value="{}"><button name="action" value="delete">Delete all parts permanently</button></form></details>"#,
+        csrf(app, &holder(caller), &path),
+        chat.rev.get()
+    );
     let header = main.len();
     for (heading, note) in [("Note", saved.note), ("Result", saved.result)] {
         if let Some(note) = note.filter(|s| !s.is_empty()) {
@@ -195,4 +205,31 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
         if full { 2 * WHOLE } else { 0 },
         &main,
     ))
+}
+
+pub(super) async fn delete(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Response {
+    let run = async {
+        let (parts, form) = submitted(&app, request).await?;
+        let caller = person(&app, &parts)
+            .await?
+            .ok_or(ErrorCode::Unauthenticated)?;
+        let path = format!("/saved/{id}/delete");
+        if form.action != "delete" || !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
+            return Err(ErrorCode::Forbidden);
+        }
+        let input = Input::SavedDelete(Box::new(zack_proto::SavedDeleteInput {
+            id,
+            expected: form.rev.ok_or(ErrorCode::InvalidInput)?,
+        }));
+        match phone::write(&app, &caller, &form, input).await {
+            Ok(_) => Ok(redirect("/wiki/saved")),
+            Err(ErrorCode::StaleRevision) => Ok(notice(
+                409,
+                "The chat changed",
+                "Reload the chat before deleting it.",
+            )),
+            Err(code) => Err(code),
+        }
+    };
+    run.await.unwrap_or_else(home::unread)
 }

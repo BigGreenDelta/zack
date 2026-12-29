@@ -92,6 +92,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/", routing::get(home::home).post(home::home_post))
         .route("/login", routing::get(home::home).post(home::home_post))
         .route("/logout", routing::post(home::logout))
+        .route("/saved/{id}/delete", routing::post(saved::delete))
         .merge(people::routes())
         .route(
             "/wiki/{*slug}",

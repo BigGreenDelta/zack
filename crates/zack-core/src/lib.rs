@@ -12,7 +12,7 @@ pub mod migrate_v1;
 pub mod projects;
 pub mod requests;
 pub mod rights;
-mod saved;
+pub mod saved;
 pub mod sweep;
 pub mod sync;
 use sqlx::{
@@ -356,6 +356,7 @@ impl Core {
             Input::SavedAdd(v) => serde_json::to_value(saved::add(tx, auth, *v).await?),
             Input::SavedList(v) => serde_json::to_value(saved::list(tx, auth, *v).await?),
             Input::SavedGet(v) => serde_json::to_value(saved::get(tx, auth, *v).await?),
+            Input::SavedDelete(v) => serde_json::to_value(saved::delete(tx, auth, *v).await?),
             Input::SavedMark(v) => serde_json::to_value(saved::mark(tx, auth, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::IssueGet(v) => serde_json::to_value(issues::issue_get(tx, call, *v).await?),

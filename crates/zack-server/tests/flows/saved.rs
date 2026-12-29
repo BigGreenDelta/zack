@@ -337,3 +337,112 @@ async fn the_wiki_opens_the_original_as_text_and_keeps_other_wiki_paths() {
         .is(200);
     assert!(last.body.contains("last line"));
 }
+
+#[tokio::test]
+async fn only_the_owner_can_erase_a_session_and_it_stays_erased() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let agent = private_agent(&lab, &cookie).await;
+    let (_, email) = lab.human("noor", "owner").await;
+    let other = lab.sign_in(&email).await;
+    let input = part(&"First snowfall".repeat(1200));
+    let add = async || {
+        agent
+            .op(&lab, "saved.add", input.clone(), "saved-first-part")
+            .await
+    };
+    let first = add().await.is(200).json();
+    let id = first["data"]["id"].as_str().unwrap();
+    let path = format!("/wiki/saved/{id}");
+    let mut next = part("Second snowfall");
+    next["part"] = json!(2);
+    lab.browser_op(&cookie, "saved.add", &next).await.is(200);
+    let mut keep = part("Keep this one");
+    keep["session"] = json!("green");
+    lab.browser_op(&cookie, "saved.add", &keep).await.is(200);
+    let delete = json!({"id":id,"expected":"1"});
+    agent
+        .op(&lab, "saved.delete", delete.clone(), "agent-cannot-delete")
+        .await
+        .is(403);
+    lab.browser_op(&other, "saved.delete", &delete)
+        .await
+        .is(404);
+    lab.browser_op(&cookie, "saved.delete", &json!({"id":id,"expected":"2"}))
+        .await
+        .is(409);
+
+    let answer = agent
+        .rpc(
+            &lab,
+            "/mcp",
+            "tools/call",
+            json!({
+                "name":"zack_read","arguments":{"op":"saved.get","input":{"id":id}}
+            }),
+        )
+        .await;
+    let compact: Value =
+        serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let resource = async || {
+        agent
+            .rpc(
+                &lab,
+                "/mcp",
+                "resources/read",
+                json!({"uri":compact["file"]}),
+            )
+            .await
+    };
+    assert!(resource().await["result"]["contents"].is_array());
+
+    let page = lab.get(&path, &cookie).await.is(200);
+    let post = format!("/saved/{id}/delete");
+    assert!(page.body.contains(&format!(r#"action="{post}""#)));
+    assert!(page.body.contains("<summary>Delete chat</summary>"));
+    assert!(page.body.contains("Delete all parts permanently"));
+    let csrf = page.hidden("csrf");
+    let rev = page.hidden("rev");
+    lab.submit(&post, &cookie, &[("csrf", &csrf), ("rev", &rev)])
+        .await
+        .is(403);
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("rev", rev.as_str()),
+        ("action", "delete"),
+    ];
+    lab.submit(&post, &other, &fields).await.is(403);
+    for _ in 0..2 {
+        let reply = lab.submit(&post, &cookie, &fields).await.is(303);
+        assert_eq!(reply.header("location"), "/wiki/saved");
+    }
+    lab.get(&path, &cookie).await.is(404);
+    assert_eq!(resource().await["error"]["data"]["status"], 404);
+    add().await.is(404);
+    lab.browser_op(&cookie, "saved.add", &input).await.is(404);
+    next["part"] = json!(3);
+    agent
+        .op(&lab, "saved.add", next.clone(), "saved-later-part")
+        .await
+        .is(404);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM saved_chats WHERE workspace_id=$1 AND session='blue'")
+            .await,
+        0
+    );
+    assert_eq!(
+        lab.count(
+            "SELECT count(*) FROM saved_chats WHERE workspace_id=$1 AND transcript='Keep this one'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(lab.count("SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op='saved.delete' AND subjects='{}' AND safe_changes='[]' AND NOT undoable").await, 1);
+    let history = lab
+        .browser_op(&cookie, "event.list", &json!({}))
+        .await
+        .is(200);
+    assert!(!history.body.contains("snowfall"));
+    assert!(!history.body.contains("Winter plans"));
+    lab.browser_op(&other, "saved.add", &next).await.is(200);
+}

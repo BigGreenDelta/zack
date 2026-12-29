@@ -175,6 +175,7 @@ registry! {
 "saved.list",SavedList,SavedListInput,List<SavedChat>,Read,Public,true;
 "saved.get",SavedGet,SavedGetInput,SavedGetOutput,Read,Public,true;
 "saved.mark",SavedMark,SavedMarkInput,SavedReceipt,Write,Public,true;
+"saved.delete",SavedDelete,SavedDeleteInput,SavedDeleteOutput,Destructive,Public,false;
 }
 
 pub fn operation(name: &str) -> Option<&'static Operation> {
@@ -237,6 +238,7 @@ impl Input {
         let existing_revision = match self {
             IssueUpdate(v) => Some(v.expected),
             SavedMark(v) => Some(v.expected),
+            SavedDelete(v) => Some(v.expected),
             IssueTransition(v) => Some(v.expected),
             IssueRelate(v) => Some(v.expected),
             ProposalResolve(v) => Some(v.expected),

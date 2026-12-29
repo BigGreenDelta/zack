@@ -62,6 +62,14 @@ record! {
         #[schemars(length(max = 50))]
         pub pages: Option<Vec<String>>,
     }
+    /// Only the owner can erase all parts of this session and block future saves.
+    pub struct SavedDeleteInput {
+        pub id: Id,
+        pub expected: Rev,
+    }
+    pub struct SavedDeleteOutput {
+        pub deleted: bool,
+    }
     pub struct SavedReceipt {
         pub id: Id,
         pub rev: Rev,

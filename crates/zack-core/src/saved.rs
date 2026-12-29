@@ -72,6 +72,19 @@ pub(super) async fn add(
     if !viewer.delegated {
         return Err(Forbidden);
     }
+    let deleted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM deleted_saved_sessions
+         WHERE workspace_id=$1 AND owner_id=$2 AND session_hash=$3)",
+    )
+    .bind(auth.workspace)
+    .bind(viewer.owner)
+    .bind(Sha256::digest(input.session.as_bytes()).as_slice())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if deleted {
+        return Err(NotFound);
+    }
     let part = i32::try_from(input.part).map_err(|_| InvalidInput)?;
     let digest = Sha256::digest(input.text.as_bytes());
     // The dispatcher's workspace lock serializes a retry with a different key.
@@ -284,4 +297,66 @@ pub(super) async fn mark(
     .map_err(db)?;
     record(tx, auth, viewer.owner, "saved.mark").await?;
     receipt(input.id, rev)
+}
+
+/// A stored MCP answer can quote titles as well as transcripts.
+pub async fn still_visible(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    ids: &[Id],
+) -> Result<bool, ErrorCode> {
+    scope(tx, viewer).await?;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND id=ANY($3)",
+    )
+    .bind(viewer.workspace)
+    .bind(viewer.reader())
+    .bind(ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(count as usize == ids.len())
+}
+
+pub(super) async fn delete(
+    tx: &mut Tx<'_>,
+    auth: Principal,
+    input: SavedDeleteInput,
+) -> Result<SavedDeleteOutput, ErrorCode> {
+    let viewer = reader(tx, auth).await?;
+    if !viewer.human {
+        return Err(Forbidden);
+    }
+    let (session, rev): (String, i64) = sqlx::query_as(
+        "SELECT session,rev FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND id=$3",
+    )
+    .bind(auth.workspace)
+    .bind(auth.actor)
+    .bind(input.id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or(NotFound)?;
+    if rev != input.expected.get() {
+        return Err(StaleRevision);
+    }
+    // The workspace lock also covers adds, including parts arriving out of order.
+    sqlx::query(
+        "INSERT INTO deleted_saved_sessions(workspace_id,owner_id,session_hash) VALUES($1,$2,$3)",
+    )
+    .bind(auth.workspace)
+    .bind(auth.actor)
+    .bind(Sha256::digest(session.as_bytes()).as_slice())
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    sqlx::query("DELETE FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND session=$3")
+        .bind(auth.workspace)
+        .bind(auth.actor)
+        .bind(session)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    record(tx, auth, auth.actor, "saved.delete").await?;
+    Ok(SavedDeleteOutput { deleted: true })
 }
