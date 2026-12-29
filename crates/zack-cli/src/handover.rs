@@ -920,6 +920,7 @@ mod tests {
         assert!(!mark.exists() && !dir.exists());
         // The same rules as on `origin`: that is how this repository is.
         run(&two.old, &format!("push -q origin {branch}:main")).await;
+        run(&two.old, "remote set-head origin main").await;
         place(&two.old, 7, None).await.unwrap();
         assert!(dir.join("a.dat").exists());
 

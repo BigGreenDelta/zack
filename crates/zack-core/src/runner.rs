@@ -61,12 +61,13 @@ macro_rules! last_change {
     };
 }
 /// Whether agent $2 waits for an answer about issue alias `i`. A yes to giving the whole issue away
-/// is the answer, and nothing comes back for it.
+/// is the answer, and nothing comes back for it. The keys that go with it are for the other agent.
 macro_rules! asks {
     () => {
         "EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND r.issue_id=i.id AND r.requester_id=$2
            AND r.body->>'notice' IS DISTINCT FROM 'true' AND (r.state IN ('pending','open','pending_release')
-             OR r.state='released' AND r.body->'_gives_issue' IS DISTINCT FROM 'true'))"
+             OR r.state='released' AND r.body->'_gives_issue' IS DISTINCT FROM 'true')
+           AND NOT EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1 AND h.key_batch_id=r.id AND h.body->'_gives_issue'='true'))"
     };
 }
 

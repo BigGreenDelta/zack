@@ -5298,6 +5298,8 @@ fn a_choice_says_nothing_that_is_too_old() {
     let ready = json!([{"agent":agent,"state":"ready","computers":["Laptop"]}]);
     fake.lock().unwrap().places = ready.clone();
     let which = issue(&ui.state).unwrap();
+    ui.update(|s, tx| s.run(Act::Open(which.clone()), tx));
+    ui.frame(1.0);
     ui.update(|s, tx| s.run(Act::PropMenu(crate::state::Prop::Who, vec![which]), tx));
     ui.frame(1.0);
     let says = |s: &State| {

@@ -771,10 +771,14 @@ pub async fn guard(client: &str, mark: &str, lease: &Path) {
         at.is_none_or(|at| (crate::now().timestamp() - at).abs() > SILENCE)
     };
     while seat::runs(client) || os::is_left(client, mark) {
-        if silent() && os::end_all(&[client.to_owned()], mark).await {
-            // For the card, if somebody comes back to read it.
-            let _ = std::fs::write(lease.with_file_name(QUIET), mark);
-            break;
+        if silent() {
+            // For the card, if somebody comes back to read it. It may look at once.
+            if let Some(Ok(dir)) = lease.parent().map(Dir::open) {
+                let _ = own::write(&dir, QUIET, mark.as_bytes());
+            }
+            if os::end_all(&[client.to_owned()], mark).await {
+                break;
+            }
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
