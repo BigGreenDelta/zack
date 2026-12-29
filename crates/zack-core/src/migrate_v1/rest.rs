@@ -44,8 +44,8 @@ const ADDED: &[&str] = &[
 const COPY: &str = "copy";
 pub(super) const IMPORT: &str = "import";
 pub(super) const REPAIR: &str = "repair";
-/// The migrations this command builds on, in order. Writing a contact or a comment needs 0015 to 0021.
-const NEEDED: [(i64, &str); 5] = [
+/// The migrations this command builds on, in order. Indexing comments also resolves project keys.
+const NEEDED: [(i64, &str); 6] = [
     (
         9,
         include_str!("../../../../migrations/0009_import_audience.sql"),
@@ -62,6 +62,10 @@ const NEEDED: [(i64, &str); 5] = [
     (
         25,
         include_str!("../../../../migrations/0025_legacy_records.sql"),
+    ),
+    (
+        9001,
+        include_str!("../../../../migrations/9001_issue_keys.sql"),
     ),
 ];
 

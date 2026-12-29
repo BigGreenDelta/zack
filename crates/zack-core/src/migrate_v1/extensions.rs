@@ -554,6 +554,11 @@ pub(super) async fn check_target(
 }
 
 pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
+    for (project, keys) in project_keys(mapper.source)? {
+        if let Err(reason) = super::validate_issue_prefixes(keys.current, &keys.previous) {
+            mapper.report.block("project", &project.to_string(), reason);
+        }
+    }
     if mapper.source.tables.contains("ours_task_number") {
         aliases(mapper)?;
     }
@@ -656,6 +661,80 @@ fn aliases(mapper: &mut Mapper<'_>) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct ProjectKeys<'a> {
+    current: Option<&'a str>,
+    previous: Vec<String>,
+    numbers: Vec<(Id, u32)>,
+}
+
+fn project_keys(
+    source: &Source,
+) -> Result<std::collections::BTreeMap<Id, ProjectKeys<'_>>, String> {
+    let mut keys = std::collections::BTreeMap::new();
+    if !source.tables.contains("ours_task_number") {
+        return Ok(keys);
+    }
+    for row in source.rows("project") {
+        keys.insert(key(row)?, ProjectKeys::default());
+    }
+    for row in source.rows("ours_project_prefix") {
+        let project = uuid(row, "project_id").ok_or("missing prefix owner")?;
+        let prefix = super::text(row, "prefix").ok_or("missing prefix")?;
+        if let Some(live) = keys.get_mut(&project) {
+            live.current = Some(prefix);
+        } else {
+            keys.entry(project)
+                .or_default()
+                .previous
+                .push(prefix.to_owned());
+        }
+    }
+    for row in source.rows("ours_prefix_claim") {
+        let project = uuid(row, "project_id").ok_or("missing prefix owner")?;
+        let prefix = super::text(row, "prefix").ok_or("missing prefix")?;
+        let entry = keys.entry(project).or_default();
+        if entry.current != Some(prefix) && !entry.previous.iter().any(|p| p == prefix) {
+            entry.previous.push(prefix.to_owned());
+        }
+    }
+    for row in source.rows("ours_task_number") {
+        let project = uuid(row, "project_id").ok_or("missing numbering project")?;
+        let issue = uuid(row, "task_id").ok_or("missing reservation owner")?;
+        let number = row["number"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or("invalid v1 number")?;
+        keys.entry(project)
+            .or_default()
+            .numbers
+            .push((issue, number));
+    }
+    Ok(keys)
+}
+
+pub(super) async fn restore_keys(
+    tx: &mut crate::Tx<'_>,
+    workspace: Id,
+    source: &Source,
+) -> Result<u64, String> {
+    let mut changed = 0;
+    for (project, keys) in project_keys(source)? {
+        changed += super::import_issue_keys(
+            tx,
+            workspace,
+            project,
+            keys.current,
+            &keys.previous,
+            &keys.numbers,
+        )
+        .await
+        .map_err(super::code("restoring v1 project keys"))?;
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]

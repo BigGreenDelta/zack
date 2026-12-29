@@ -2042,7 +2042,20 @@ async fn apply(
         return tx.rollback().await.map_err(begin);
     }
     let instance = report.source_instance.clone();
-    put(&mut tx, snapshot, workspace, &instance, &items).await?;
+    // The mapper emits projects before issues. A repeat can start with an
+    // issue if its project already exists, or have only reservations left.
+    let split = items
+        .iter()
+        .position(|i| i.table == "issues")
+        .unwrap_or(items.len());
+    let (before, after) = items.split_at(split);
+    put(&mut tx, snapshot, workspace, &instance, before).await?;
+    let keys = if contacts_only {
+        0
+    } else {
+        extensions::restore_keys(&mut tx, workspace, plan.archive.source).await?
+    };
+    put(&mut tx, snapshot, workspace, &instance, after).await?;
     files::attach(&mut tx, workspace, &items)
         .await
         .map_err(begin)?;
@@ -2054,7 +2067,7 @@ async fn apply(
     find(&mut tx, workspace, &items).await?;
 
     rest::fill(&mut tx, snapshot, workspace, plan, &mut report.rest).await?;
-    let rows = (items.len() + rotations.len()) as u64 + report.rest.changes();
+    let rows = (items.len() + rotations.len()) as u64 + report.rest.changes() + keys;
     if rows == 0 {
         tx.rollback().await.map_err(begin)?;
     } else {

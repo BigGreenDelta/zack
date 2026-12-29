@@ -1076,6 +1076,17 @@ async fn deploy(w: &World, files: &Path) -> Result<(), String> {
 }
 
 #[tokio::test]
+async fn repair_checks_for_issue_aliases_before_indexing_comments() {
+    between_databases(|w| async move {
+        w.import().await;
+        run(&w.v2, "DELETE FROM _sqlx_migrations WHERE version=9001").await;
+        let early = w.rest(true).await;
+        assert!(early["blockers"][0].as_str().unwrap().contains("9001"));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_numbers_are_known_before_the_deployment() {
     between_databases(numbers).await;
 }

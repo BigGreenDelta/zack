@@ -113,6 +113,9 @@ async fn old_numbers_moves_and_renames_keep_the_same_target() {
             UPDATE ours_group_project SET level='edit';
             DELETE FROM ours_group_project WHERE project_id IN (SELECT id FROM project WHERE slug='app');
             CREATE TABLE ours_task_number(project_id uuid,task_id uuid,number int);
+            CREATE TABLE ours_project_prefix(id uuid,project_id uuid,prefix text);
+            INSERT INTO ours_project_prefix VALUES
+                (gen_random_uuid(),'20000000-0000-4000-8000-000000000002','ALPHA');
             CREATE TABLE ours_prefix_claim(prefix text,project_id uuid);
             INSERT INTO ours_prefix_claim VALUES
                 ('ALPHA','20000000-0000-4000-8000-000000000002'),
@@ -124,6 +127,12 @@ async fn old_numbers_moves_and_renames_keep_the_same_target() {
                 ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000005',4),
                 ('20000000-0000-4000-8000-000000000001','30000000-0000-4000-8000-000000000009',5);
         ").execute(&v1).await.unwrap();
+        sqlx::query("UPDATE ours_prefix_claim SET prefix='ZCK' WHERE prefix='FIRST'")
+            .execute(&v1).await.unwrap();
+        let blocked = migrate_v1(&source, Some(&v2), true, Some(KEK), None).await.unwrap();
+        assert!(blocked.blockers.iter().any(|s| s.contains("reserved issue prefixes")));
+        sqlx::query("UPDATE ours_prefix_claim SET prefix='FIRST' WHERE prefix='ZCK'")
+            .execute(&v1).await.unwrap();
         for run in 0..3 {
             let report = migrate_v1(&source, Some(&v2), run == 0, Some(KEK), None).await.unwrap();
             assert!(report.blockers.is_empty(), "{:?}",report.blockers);
@@ -135,6 +144,15 @@ async fn old_numbers_moves_and_renames_keep_the_same_target() {
                 assert_eq!(count(&v2, "SELECT count(*) FROM migration_map").await, 0);
             }
         }
+        assert_eq!(count(&v2, "SELECT count(*) FROM projects WHERE prefix='ALPHA'").await, 1);
+        assert_eq!(count(&v2, "SELECT count(*) FROM issue_aliases
+            WHERE key IN ('ALPHA-12','FIRST-12','BETA-3')
+            AND issue_id='30000000-0000-4000-8000-000000000001'").await, 3);
+        // A draft and a deleted task still reserve their original numbers.
+        assert_eq!(count(&v2, "SELECT count(*) FROM issue_aliases k
+            WHERE (key,issue_id) IN (('BETA-4','30000000-0000-4000-8000-000000000005'),
+                                     ('BETA-5','30000000-0000-4000-8000-000000000009'))
+            AND NOT EXISTS(SELECT FROM issues i WHERE i.id=k.issue_id)").await, 2);
         assert_eq!(count(&v2,"SELECT count(*) FROM migration_map
             WHERE target_ref='issue:30000000-0000-4000-8000-000000000001'
             AND ((source_table='task#number' AND source_id='1')
