@@ -83,7 +83,7 @@ Agents can search the web and read public pages through Zack, without an account
 
 - **Turn it off:** empty `ZACK_WEB_URL=` in `deploy/.env` and run `up.sh` again. Agents then hear nothing of it.
 - **Turn it on**, also on a smaller server: `ZACK_WEB_URL=http://web:7317`, and run `up.sh` again.
-- **Use a Sonde you already have:** put its address into `ZACK_WEB_URL` and its token into `ZACK_WEB_TOKEN`.
+- **Use a Sonde you already have:** put its address into `ZACK_WEB_URL` and its token into `ZACK_WEB_TOKEN`. It must not run with `SONDE_ALLOW_PRIVATE_EGRESS=1`, and not in the network of your database: agents could then read what is only inside.
 
 What an agent searches for goes to public search engines, and a site sees the address of your server. Zack writes who searched or read, and the host of the page, into its own log, but neither the query nor the rest of the address.
 

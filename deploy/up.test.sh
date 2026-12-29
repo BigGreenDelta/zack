@@ -52,7 +52,16 @@ done
 # A .env from before it, whose last line has no end, on a computer that is too small. Its keys stay.
 mkdir "$dir/bin"
 real=$(command -v docker)
-printf '#!/bin/sh\n[ "$1" != info ] || { echo 2000000000; exit; }\nexec "%s" "$@"\n' "$real" > "$dir/bin/docker" && chmod +x "$dir/bin/docker"
+# Says about the memory what it is told, and is the real one for everything else.
+memory() {
+  cat > "$dir/bin/docker" << END
+#!/bin/sh
+[ "\$1" != info ] || { echo "$1"; exit $2; }
+exec "$real" "\$@"
+END
+  chmod +x "$dir/bin/docker"
+}
+memory 2000000000 0
 grep -vE '^#|^$|WEB|PROFILES' .env > "$dir/keys"
 older() { printf %s "$(cat "$dir/keys")" > .env; }
 keeps() { grep -vE '^#|^$|WEB|PROFILES' .env | cmp -s - "$dir/keys" && [ "$(stat -c %a .env)" = 600 ]; }
@@ -62,7 +71,7 @@ PATH="$dir/bin:$PATH" ./up.sh > "$dir/small" || fail "an update on a small compu
 grep -q 'set ZACK_WEB_URL=http://web:7317' "$dir/small" || fail "nobody said how to add the web"
 # Docker does not say how much memory there is.
 for said in '' '<no value>'; do
-  printf '#!/bin/sh\n[ "$1" != info ] || { echo "%s"; exit 1; }\nexec "%s" "$@"\n' "$said" "$real" > "$dir/bin/docker"
+  memory "$said" 1
   older
   PATH="$dir/bin:$PATH" ./up.sh > "$dir/unknown" || fail "Zack does not start where nobody knows the memory"
   { has 'ZACK_WEB_URL=' && web 0 false; } || fail "the web where nobody knows the memory"
