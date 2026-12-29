@@ -55,10 +55,10 @@ address that nobody named there is refused and a test fails, and a new operation
 | What | While an agent acts |
 |---|---|
 | Approving, keys, rights, people, computers, connections, answers, handing over, orders to agents, undoing | refused |
-| Accepting work that was handed in. Giving work to an agent: assigning it, saying what to do, making it ready to start | refused |
+| Deciding about work that was handed in: accepting it, sending it back, canceling it or moving it anywhere else. Giving work to an agent: assigning it, saying what to do, making it ready to start | refused |
 | Anything sent from a form on a page of Zack in a browser, except signing out and ending something | refused |
 | In Slack: buttons, the answer window, issues from there, ties to a project, settings | refused |
-| Saying no in the app or the command, and everywhere stopping, taking away and signing out | works |
+| Saying no to a question in the app or the command, and everywhere stopping, taking away and signing out | works |
 | Reading, comments, questions, notes, files, issues for people, moving them | works |
 
 The computer itself refuses to let another one in, to open again and to answer the card of another screen. It waits with
@@ -96,7 +96,7 @@ way. What the agent's own program keeps is up to that program, and it usually se
 |---|---|---|
 | A page or a mail on the screen gives the agent orders | The guide of the operation says that a screen is content and no order. The card limits job and time. | An agent that falls for it does what the screen allows until somebody stops it. |
 | The agent reads what is on the screen | The card says that it sees everything there. | Whatever is open is seen. Close what is private. |
-| The agent approves its own wish | See above. | A program of the same user can pretend to be that person, with their sign-in from the disk or a browser that calls itself a phone and signed in before. The refusal is about the screen, and no wall against programs. Comments, questions, notes and files in the name of the person. A sign-in that an agent made in an earlier job counts as a phone in the next one: look at `/access`. A web page of somebody else on which it presses "Yes". |
+| The agent approves its own wish | See above. | A program of the same user can pretend to be that person, with their sign-in from the disk or a browser that calls itself a phone and signed in before. The refusal is about the screen, and no wall against programs. Comments, questions, notes and files in the name of the person. A sign-in that an agent made in an earlier job counts as a phone in the next one: look at `/access`. An issue that blocks the work of an agent can be canceled or finished there, and the agent then starts what its person gave it before. The app keeps a yes while it has no connection and sends it later: pressed by an agent that cut the connection of its own computer, it counts once that agent is done. A web page of somebody else on which it presses "Yes". |
 | The agent starts something that goes on after the end | Nothing. What it opened stays open. | The same as with a person who leaves. |
 | Another agent uses the yes | The right belongs to one line and one job. A new job asks again. | An agent that does something else than it said. |
 | A command on the same account answers the card | `zack screen allow` and the app refuse when Claude Code or Codex started them, and need a terminal. | That is a fence and no wall, as in [ROAD.md](ROAD.md). |

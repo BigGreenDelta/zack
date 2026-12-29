@@ -210,8 +210,10 @@ pub(crate) enum Word {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Work {
-    /// Accepted, if it was handed in.
+    /// Decided, if it was handed in.
     Accept(Id),
+    /// Ready to start: an order to its agent. If it was handed in, it is decided too.
+    Start(Id),
     /// Something changes that decides whether and what the agent of this issue does.
     Order(Id),
     /// The same on either end of a link.
@@ -244,13 +246,14 @@ pub(crate) fn weigh(input: &Input) -> Word {
         // Only a person closes one.
         Input::MilestoneSave(v) => yes(v.archived.is_some()),
         Input::IssueTransition(v) => match v.status {
-            Status::Done => Word::Work(Work::Accept(v.id)),
-            Status::Todo => Word::Work(Work::Order(v.id)),
-            Status::Triage
+            Status::Todo => Word::Work(Work::Start(v.id)),
+            Status::InReview => Word::No,
+            // Every way out of the review. Once it is out, nobody would ask at the step to done.
+            Status::Done
+            | Status::Triage
             | Status::Backlog
             | Status::InProgress
-            | Status::InReview
-            | Status::Canceled => Word::No,
+            | Status::Canceled => Word::Work(Work::Accept(v.id)),
         },
         Input::IssueCreate(v) => v
             .fields
@@ -324,6 +327,11 @@ async fn gives_work(app: &App, caller: &Caller, work: Work) -> Result<bool, Erro
         Work::Accept(id) => (
             vec![id],
             "SELECT EXISTS(SELECT FROM issues WHERE workspace_id=$1 AND id=ANY($2) AND status='in_review')",
+        ),
+        Work::Start(id) => (
+            vec![id],
+            "SELECT EXISTS(SELECT FROM issues i LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
+               WHERE i.workspace_id=$1 AND i.id=ANY($2) AND (i.status='in_review' OR a.kind='agent'))",
         ),
         Work::Order(id) => (vec![id], ORDERED),
         Work::Either(from, to) => (vec![from, to], ORDERED),
