@@ -856,7 +856,7 @@ async def others_do_not_get_in(world):
 
 
 async def a_real_firefox(world):
-    """Only by name, and with a display: xvfb-run -a run.py a_real_firefox. It captures the whole screen, on which its own page stands."""
+    """Only by name, and with a display: xvfb-run -a -s '-screen 0 1280x800x24' run.py a_real_firefox. It captures the whole screen, on which its own page stands."""
     look, link = await world.link(await world.ours(await world.browser(False)), True)
     fox = await world.play.firefox.launch(headless=False, firefox_user_prefs={"media.navigator.permission.disabled": True})
     try:

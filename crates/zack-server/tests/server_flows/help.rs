@@ -910,3 +910,46 @@ async fn our_pages_speak_the_language_of_the_helper() {
     }
     desk.guest(&link, "de").await.is(200);
 }
+
+#[tokio::test]
+async fn a_silent_database_keeps_no_visit_open() {
+    let desk = Desk::new().await;
+    let at = desk.listen().await;
+    let (ours, link) = desk.link(&[]).await;
+    let lost = desk.shows(at, &link, false).await;
+    let (_, link) = desk.link(&[]).await;
+    let mut alive = desk.shows(at, &link, false).await;
+    let mut window = desk.watch(at, &ours).await;
+    window.news(|n| n["stage"] == "live").await;
+    // From now on nobody gets an answer from the database.
+    let mut held = vec![];
+    for _ in 0..5 {
+        held.push(desk.lab.core.pool.acquire().await.unwrap());
+    }
+    let start = std::time::Instant::now();
+    // The clock goes on: a page that went silent is lost after twenty seconds.
+    let clock = async {
+        let end = window.news(|n| n["stage"] == "ended").await;
+        assert_eq!(end["by"], "lost");
+        assert!(
+            start.elapsed() < Duration::from_secs(25),
+            "{:?}",
+            start.elapsed()
+        );
+    };
+    // Nobody can say any more that this person may help, although the customer still shows.
+    let unsure = async {
+        loop {
+            alive.say(r#"{"say":"here"}"#).await;
+            let news = alive.news(|n| n["here"].is_boolean() || n["end"].is_string());
+            let news = news.await;
+            if news["end"].is_string() {
+                return assert_eq!(news["end"], "server");
+            }
+            assert!(start.elapsed() < Duration::from_secs(45), "it goes on");
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    };
+    tokio::join!(clock, unsure);
+    drop((lost, held));
+}
