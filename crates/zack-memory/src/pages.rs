@@ -325,15 +325,21 @@ async fn as_put_away(
     viewer: &Viewer,
     input: PageSaveInput,
 ) -> Result<PageSaveInput, ErrorCode> {
-    type Row = (String, String, String, Option<Id>, String, String);
-    let (slug, title, markdown, project, purpose, scope): Row = sqlx::query_as(
-        "SELECT slug,title,markdown,project_id,purpose,scope FROM pages WHERE workspace_id=$1 AND id=$2",
+    type Row = (String, String, String, Option<Id>, String, String, bool);
+    let (slug, title, markdown, project, purpose, scope, large_history): Row = sqlx::query_as(
+        "SELECT slug,title,markdown,project_id,purpose,scope,
+            EXISTS(SELECT FROM page_versions WHERE workspace_id=$1 AND page_id=$2 AND octet_length(markdown)>$3)
+         FROM pages WHERE workspace_id=$1 AND id=$2",
     )
     .bind(viewer.workspace)
     .bind(input.id)
+    .bind(MAX_MARKDOWN as i32)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    if markdown.len() > MAX_MARKDOWN || large_history {
+        return Err(ErrorCode::TooLarge);
+    }
     Ok(PageSaveInput {
         slug,
         title,

@@ -1124,10 +1124,17 @@ impl Mapper<'_> {
                 let id = v["id"].as_str().map(str::to_owned);
                 (time(v, "at"), time(v, "created_at"), id)
             });
-            if markdown.len() > 256 * 1024 || history.iter().any(|v| compile(v).len() > 256 * 1024)
-            {
-                self.report
-                    .block("doc", &id.to_string(), "its text is larger than 256 KiB");
+            let (limit, size) = if d["archived_at"].is_null() {
+                (256 * 1024, "256 KiB")
+            } else {
+                (1024 * 1024, "1 MiB")
+            };
+            if markdown.len() > limit || history.iter().any(|v| compile(v).len() > limit) {
+                self.report.block(
+                    "doc",
+                    &id.to_string(),
+                    &format!("its text or a version is larger than {size}"),
+                );
                 continue;
             }
             pages.insert(id);

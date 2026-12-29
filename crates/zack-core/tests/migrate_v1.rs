@@ -796,3 +796,6 @@ mod extensions;
 
 #[path = "migrate_v1/chats.rs"]
 mod chats;
+
+#[path = "migrate_v1/archives.rs"]
+mod archives;

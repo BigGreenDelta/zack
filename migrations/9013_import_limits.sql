@@ -1,0 +1,14 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '1min';
+
+-- Keep large v1 archives intact. A page must still fit the live limit to return.
+ALTER TABLE pages ADD CONSTRAINT pages_markdown_size
+    CHECK (octet_length(markdown) <= CASE WHEN archived_at IS NULL THEN 262144 ELSE 1048576 END) NOT VALID;
+ALTER TABLE page_versions ADD CONSTRAINT page_versions_markdown_size
+    CHECK (octet_length(markdown) <= 1048576) NOT VALID;
+ALTER TABLE pages VALIDATE CONSTRAINT pages_markdown_size;
+ALTER TABLE page_versions VALIDATE CONSTRAINT page_versions_markdown_size;
+-- squawk-ignore ban-drop-constraint
+ALTER TABLE pages DROP CONSTRAINT pages_markdown_check;
+-- squawk-ignore ban-drop-constraint
+ALTER TABLE page_versions DROP CONSTRAINT page_versions_markdown_check;
