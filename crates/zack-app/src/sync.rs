@@ -34,7 +34,7 @@ pub use zack_proto::origin::canonical as canonical_origin;
 use zack_proto::{
     ErrorCode, Id, LockState, Seq, TalkReadOutput,
     access::{Access, End},
-    now::{Live, Now},
+    now::Now,
     nudge::Nudge,
     origin::is_loopback,
     pick::Pick,
@@ -65,6 +65,15 @@ pub enum Ended {
     /// No answer came. It can have worked all the same, and only the next list says so.
     Unknown,
 }
+impl Ended {
+    fn of(answer: Res<Value>) -> Self {
+        match answer {
+            Ok(_) => Self::Done,
+            Err(Fail::No(_) | Fail::Lost(_)) => Self::Refused,
+            Err(Fail::Uncertain | Fail::Later(_) | Fail::Reset) => Self::Unknown,
+        }
+    }
+}
 /// Worker to UI.
 pub enum News {
     Unreadable(Legacy),
@@ -76,6 +85,8 @@ pub enum News {
     Access(Option<Access>),
     /// What the server said to a press there.
     Ended(End, Ended),
+    /// The same for an agent, by its ID here and its connection.
+    Left(String, String, Ended),
     /// The agents from other computers that work on this one.
     AgentsHere(Vec<Visitor>),
     Link {
@@ -169,6 +180,8 @@ enum Cmd {
     Access(bool),
     /// No agents on this computer any more.
     End(End),
+    /// The end of an agent: its ID here, and its connection.
+    Disconnect(String, String),
     Write(Pending, Option<String>, Seen),
     Retry(String, String, Option<Value>),
     Keep(String, bool),
@@ -509,6 +522,10 @@ impl Handle {
     pub fn end(&mut self, what: End) {
         self.submit(Cmd::End(what));
     }
+    /// Ends an agent for good. Answered by [`News::Left`].
+    pub fn disconnect(&mut self, id: String, connection: String) {
+        self.submit(Cmd::Disconnect(id, connection));
+    }
     /// Answered by [`News::Proof`].
     pub fn look(&mut self, issue: String) {
         self.submit(Cmd::Look(issue));
@@ -827,6 +844,15 @@ impl Login {
         let r = r.header("Content-Type", "application/json");
         reply(r.timeout(std::time::Duration::from_secs(30)).body(body)).await
     }
+    /// The end of one agent, as its person ends it in the browser.
+    async fn disconnect(&self, http: &reqwest::Client, connection: &str) -> Res<Value> {
+        const TARGET: &str = "/api/v1/connections/end";
+        let url = self.url(TARGET).map_err(Fail::Later)?;
+        let body = json!({ "id": connection }).to_string().into_bytes();
+        let r = self.sign(http.post(url), "POST", TARGET, &body);
+        let r = r.header("Content-Type", "application/json");
+        reply(r.timeout(std::time::Duration::from_secs(30)).body(body)).await
+    }
     /// Who may use what, or the end of one of them. These are routes of the server and no operations.
     async fn access(&self, http: &reqwest::Client, end: Option<End>) -> Res<Value> {
         let target = match end {
@@ -1032,6 +1058,7 @@ struct Worker {
 
     access_open: bool,
     ends: Vec<End>,
+    leaves: Vec<(String, String)>,
     /// The import that waits for its preview. The last one counts.
     tries: Option<(String, Vec<Value>)>,
     rejected: Vec<News>,
@@ -1169,6 +1196,7 @@ impl Worker {
             computers_changed: Default::default(),
             access_open: false,
             ends: Vec::new(),
+            leaves: Vec::new(),
             tries: None,
             rejected: Vec::new(),
             unsent: HashSet::new(),
@@ -1999,6 +2027,7 @@ impl Worker {
             Cmd::Signs => self.signs_dirty = true,
             Cmd::Access(open) => self.access_open = open,
             Cmd::End(what) => self.ends.push(what),
+            Cmd::Disconnect(id, connection) => self.leaves.push((id, connection)),
             Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
             Cmd::Page(ask) => self.asked(ask),
             Cmd::Undo(keys) => self.undo(keys),
@@ -2502,12 +2531,13 @@ impl Worker {
         let (http, login) = (self.http.clone(), self.login.clone());
         for end in std::mem::take(&mut self.ends) {
             let done = self.receiving(login.access(&http, Some(end))).await;
-            let done = match done {
-                Ok(_) => Ended::Done,
-                Err(Fail::No(_) | Fail::Lost(_)) => Ended::Refused,
-                Err(Fail::Uncertain | Fail::Later(_) | Fail::Reset) => Ended::Unknown,
-            };
-            self.tell(News::Ended(end, done));
+            self.tell(News::Ended(end, Ended::of(done)));
+        }
+        for (id, connection) in std::mem::take(&mut self.leaves) {
+            let done = self.receiving(login.disconnect(&http, &connection)).await;
+            // Its keys ended with it. The next round asks what is left.
+            self.leases_dirty = true;
+            self.tell(News::Left(id, connection, Ended::of(done)));
         }
         // What agents want at a screen is asked for wherever somebody is in the app.
         let changed = ok && self.computers_changed.swap(false, Ordering::Relaxed);
@@ -3101,7 +3131,7 @@ async fn now(
 ) {
     use std::time::Duration;
     const TARGET: &str = "/api/v1/now";
-    let mut told: Option<(Login, Vec<Live>, Instant)> = None;
+    let mut told: Option<(Login, Now, Instant)> = None;
     // The last answer, and whether it was already said that there is none any more.
     let (mut heard, mut lost) = (Instant::now(), false);
     loop {
@@ -3123,11 +3153,12 @@ async fn now(
             match answer.map(serde_json::from_value::<Now>) {
                 Ok(Ok(now)) if logins.borrow().as_ref().is_some_and(same) => {
                     (heard, lost) = (Instant::now(), false);
-                    let known = |(l, old, at): &(Login, Vec<Live>, Instant)| {
-                        same(l) && *old == now.sessions && at.elapsed() < AGAIN
+                    let known = |(l, old, at): &(Login, Now, Instant)| {
+                        let says = |n: &Now| (n.sessions.clone(), n.others.clone());
+                        same(l) && says(old) == says(&now) && at.elapsed() < AGAIN
                     };
                     if !told.as_ref().is_some_and(known) {
-                        told = Some((login, now.sessions.clone(), heard));
+                        told = Some((login, now.clone(), heard));
                         tell(News::Now(Box::new(now)));
                     }
                 }
@@ -4480,6 +4511,10 @@ fn project_rows(
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
             .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]));
+        // Its sign-in was ended, and nothing of it is there any more.
+        if target.is_none() && actor.is_some_and(|a| a.data["targets"].is_array()) {
+            continue;
+        }
         let halted = target.and_then(|t| serde_json::from_value(t["halted"].clone()).ok());
         db.agents.push(Agent {
             id,

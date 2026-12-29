@@ -207,6 +207,10 @@ fn the_columns_of_the_agents_never_touch() {
                 s.apply(Act::Go(Screen::Agents));
             });
             let on = words(&rt, id);
+            let state = words(&rt, "Handing off");
+            for name in ["claude-macbook", "opencode-studio", "of Mara"] {
+                assert!(end(words(&rt, name)) <= state[0] - 12.0, "{size:?}: {name}");
+            }
             let machine = words(&rt, "MacBook Pro in the office");
             assert!(end(on) + 8.0 <= machine[0], "{size:?}: {on:?} {machine:?}");
             assert!(end(words(&rt, "Handing off")) <= on[0], "{size:?}");
@@ -296,7 +300,7 @@ fn the_views_stand_in_the_smallest_window() {
     assert!(!all.iter().any(|e| e.text.as_deref() == Some("Filter")));
     let agents = all
         .iter()
-        .find(|e| e.text.as_deref() == Some("3 waiting · 2 working"));
+        .find(|e| e.text.as_deref() == Some("3 waiting · 1 working"));
     assert!(!agents.unwrap().text_cut, "the line of the agents is cut");
 }
 

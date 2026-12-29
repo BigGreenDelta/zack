@@ -255,7 +255,7 @@ pub(super) async fn home_post(State(app): AppRef, request: Request) -> Response 
             return Err(ErrorCode::Forbidden);
         }
         let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-        oauth::end_own(&app, &caller, id).await?;
+        oauth::end_own(&app, &caller, id, false).await?;
         Ok(redirect("/#computers"))
     };
     run.await.unwrap_or_else(failed)

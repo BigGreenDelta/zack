@@ -18,7 +18,7 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
         id: s(id),
         name: s(name),
         human,
-        boss: String::new(),
+        boss: if human { String::new() } else { s("leo") },
         short: s(short),
         gone: false,
         client: String::new(),

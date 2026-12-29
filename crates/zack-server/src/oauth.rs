@@ -1265,11 +1265,13 @@ async fn sign_out(app: &App, parts: &Parts, body: &[u8]) -> Result<Response, Ref
     Ok(reply)
 }
 /// Signs out a computer, a browser or an agent of this person from elsewhere: the refresh token,
-/// the access token and open streams end at once. Everything else is `NotFound`.
+/// the access token and open streams end at once. With `every` that goes for the agents of others
+/// too, which is for whoever runs the workspace. Everything else is `NotFound`.
 pub(crate) async fn end_own(
     app: &App,
     caller: &auth::Caller,
     connection: Id,
+    every: bool,
 ) -> Result<(), ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
@@ -1278,12 +1280,14 @@ pub(crate) async fn end_own(
     let token: Option<Id> = sqlx::query_scalar(
         "UPDATE api_tokens t SET revoked_at=now() FROM actors a
          WHERE t.workspace_id=$1 AND t.id=$2 AND t.revoked_at IS NULL
-           AND a.workspace_id=t.workspace_id AND a.id=t.actor_id AND $3 IN (a.id,a.owner_id)
+           AND a.workspace_id=t.workspace_id AND a.id=t.actor_id
+           AND ($3 IN (a.id,a.owner_id) OR $4 AND a.kind='agent')
          RETURNING a.id",
     )
     .bind(p.workspace)
     .bind(connection)
     .bind(p.actor)
+    .bind(every)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
@@ -1291,11 +1295,13 @@ pub(crate) async fn end_own(
         "SELECT f.id,a.id FROM connections c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
          LEFT JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
-         WHERE c.workspace_id=$1 AND c.id=$2 AND c.revoked_at IS NULL AND $3 IN (a.id,a.owner_id)",
+         WHERE c.workspace_id=$1 AND c.id=$2 AND c.revoked_at IS NULL
+           AND ($3 IN (a.id,a.owner_id) OR $4 AND a.kind='agent')",
     )
     .bind(p.workspace)
     .bind(connection)
     .bind(p.actor)
+    .bind(every)
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;

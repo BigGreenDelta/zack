@@ -119,6 +119,17 @@ pub struct Now {
     /// The server's clock. Every age counts from here.
     pub at: Time,
     pub sessions: Vec<Live>,
+    /// For a person: which sessions of other people's agents are not idle. What they do stays with
+    /// their people. None from a server that does not say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<Vec<Other>>,
+}
+/// A session of somebody else's agent. Everybody has its row in the workspace, so this tells only
+/// what is still true of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Other {
+    pub session: Id,
+    pub state: Presence,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Live {

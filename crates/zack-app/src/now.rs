@@ -26,6 +26,8 @@ pub struct Life {
 #[derive(Clone, Debug, Default)]
 pub struct Lives {
     all: Vec<Life>,
+    /// The sessions of other people's agents that are not idle. None where the server does not say it.
+    others: Option<Vec<(String, Presence)>>,
     /// The server's clock when it said so, and ours. Every age counts from here.
     at: Option<(DateTime<Utc>, Instant)>,
     /// The server has not answered for so long that nobody knows.
@@ -40,6 +42,22 @@ pub struct Line {
     pub age: Option<String>,
     /// The same without the time, for whoever listens to it.
     pub said: String,
+}
+
+/// Who is at work right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AtWork {
+    /// Those that wait for this person.
+    pub waiting: usize,
+    /// The agents of this person.
+    pub working: usize,
+    /// The agents of others. What they do, only their people see.
+    pub others: usize,
+}
+impl AtWork {
+    pub fn quiet(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl From<Presence> for AgentState {
@@ -62,13 +80,19 @@ impl From<Now> for Lives {
             doing: s.doing,
             sign: s.sign,
         });
-        Self::new(all.collect(), now.at)
+        let one = |o: now::Other| (o.session.to_string(), o.state);
+        let others = now.others.map(|all| all.into_iter().map(one).collect());
+        Self {
+            others,
+            ..Self::new(all.collect(), now.at)
+        }
     }
 }
 impl Lives {
     pub fn new(all: Vec<Life>, at: DateTime<Utc>) -> Self {
         Self {
             all,
+            others: None,
             at: Some((at, Instant::now())),
             lost: false,
         }
@@ -81,11 +105,16 @@ impl Lives {
     }
     /// Whether both say the same, however old they are.
     pub(crate) fn same(&self, other: &Self) -> bool {
-        (self.lost, &self.all) == (other.lost, &other.all)
+        (self.lost, &self.all, &self.others) == (other.lost, &other.all, &other.others)
     }
     #[cfg(any(debug_assertions, feature = "tooling"))]
     pub fn each(&mut self, change: impl FnMut(&mut Life)) {
         self.all.iter_mut().for_each(change);
+    }
+    #[cfg(any(debug_assertions, feature = "tooling"))]
+    pub fn with_others(mut self, others: Vec<(String, Presence)>) -> Self {
+        self.others = Some(others);
+        self
     }
     pub fn is_empty(&self) -> bool {
         self.all.is_empty()
@@ -149,15 +178,18 @@ impl State {
             && self.locked.is_none()
             && (self.wall || self.team || table || lists)
     }
-    /// How often the server has to be asked. Without a session of theirs nobody has a line, and the
-    /// number of those at work stands beside every screen.
+    /// How often the server has to be asked. Without a session of theirs nobody has a line, but the
+    /// number of those at work, also of others, stands beside every screen.
     pub(crate) fn wants_lives(&self, visible: bool) -> Option<Pace> {
         let mine = |a: &Agent| self.db.is_mine(&a.id) && a.session.is_some();
         let asks = visible && self.welcome.is_none() && self.locked.is_none();
-        (asks && self.db.agents.iter().any(mine)).then(|| match self.shows_lives() {
-            true => Pace::Line,
-            false => Pace::Number,
-        })
+        let asks = asks && self.db.agents.iter().any(|a| a.session.is_some());
+        asks.then(
+            || match self.shows_lives() && self.db.agents.iter().any(mine) {
+                true => Pace::Line,
+                false => Pace::Number,
+            },
+        )
     }
     /// Takes an answer, or that there is none any more. Returns whether anything looks different.
     pub(crate) fn live_now(&mut self, lives: Lives) -> bool {
@@ -165,10 +197,10 @@ impl State {
         self.lives = lives;
         self.settle_lives() || new
     }
-    /// For the agents of this person the last answer counts, and not the copy of the workspace: it
-    /// hears nothing from a computer that died. A session that the answer does not name has ended.
-    /// What the workspace learned after the answer counts more, and the agents of others stay as the
-    /// workspace has them.
+    /// The last answer counts, and not the copy of the workspace: it hears nothing from a computer
+    /// that died. A session that the answer does not name has ended. What the workspace learned after
+    /// the answer counts more. A server that says nothing about the agents of others leaves them as
+    /// the workspace has them.
     pub(crate) fn settle_lives(&mut self) -> bool {
         let at = self.lives.at.map(|(at, _)| at);
         if at.is_none() && !self.lives.lost {
@@ -179,20 +211,27 @@ impl State {
             // Without a line to the server a session is in no answer, and only its row speaks for it.
             let silent = a.wake != t!("demo.instantly") || a.session.is_none();
             let younger = at.is_some_and(|at| a.heard.is_some_and(|heard| heard > at));
-            let life = self
-                .lives
-                .all
-                .iter()
-                .find(|l| Some(&l.session) == a.session.as_ref());
-            if younger || silent && life.is_none() || !self.db.is_mine(&a.id) {
+            let here = |id: &String| Some(id) == a.session.as_ref();
+            let mine = self.db.is_mine(&a.id);
+            let life = self.lives.all.iter().find(|l| here(&l.session));
+            let others = self.lives.others.as_ref();
+            // Whoever may not see what it is on hears of it from the workspace.
+            let theirs = others.and_then(|all| all.iter().find(|(id, _)| here(id)));
+            let known = match mine {
+                true => life.is_some(),
+                false => theirs.is_some(),
+            };
+            let told = mine || self.lives.lost || others.is_some();
+            if younger || silent && !known || !told {
                 continue;
             }
             let issue = life.and_then(|l| self.db.issue(l.issue.as_deref()?));
             let on = issue.map_or_else(String::new, |i| i.id.clone());
-            let (state, on) = match life {
+            let (state, on) = match (life, theirs) {
                 _ if self.lives.lost => (AgentState::Unknown, a.on.clone()),
-                Some(life) => (life.state.into(), on),
-                None => (AgentState::Idle, String::new()),
+                (Some(life), _) if mine => (life.state.into(), on),
+                (_, Some((_, state))) if !mine => ((*state).into(), a.on.clone()),
+                _ => (AgentState::Idle, String::new()),
             };
             if (a.state, &a.on) != (state, &on) {
                 changes.push((n, state, on));
@@ -204,6 +243,27 @@ impl State {
             (a.state, a.on) = (state, on);
         }
         changed
+    }
+    /// How many agents are at work, and wait for this person. Every place that says it asks here, so
+    /// no two of them say something else.
+    pub(crate) fn at_work(&self) -> AtWork {
+        let has = |id: &str| {
+            let mut all = self.db.agents.iter();
+            all.any(|a| a.session.as_deref() == Some(id))
+        };
+        // The workspace has one row for each computer. The answer knows every session there.
+        let more = |id: &str, state: Presence| state == Presence::Working && !has(id);
+        let lives = self.lives.all.iter();
+        let theirs = self.lives.others.iter().flatten();
+        let rows = |mine: bool| {
+            let rows = self.db.working();
+            rows.filter(|a| self.db.is_mine(&a.id) == mine).count()
+        };
+        AtWork {
+            waiting: self.db.waiting().count(),
+            working: rows(true) + lives.filter(|l| more(&l.session, l.state)).count(),
+            others: rows(false) + theirs.filter(|(id, state)| more(id, *state)).count(),
+        }
     }
     /// In how many seconds a word about time on the screen is over.
     pub(crate) fn ages(&self) -> Option<f64> {
@@ -285,9 +345,9 @@ mod tests {
             None
         );
     }
-    /// The others are as the workspace has them: nobody tells this person what they do.
+    /// What the agents of others do nobody tells this person, but whether they are at work.
     #[test]
-    fn an_answer_counts_for_the_own_agents_alone() {
+    fn an_answer_counts_for_every_agent_that_it_speaks_of() {
         let mut s = State::mock();
         let at = Utc::now();
         for a in s.db.agents.iter_mut() {
@@ -316,9 +376,23 @@ mod tests {
         for id in [young.as_str(), alone, works, "claude-mara"] {
             assert_eq!(of(&s, id), AgentState::Working, "{id}");
         }
+        let at_work = |s: &State| (s.at_work().working, s.at_work().others);
+        assert_eq!(at_work(&s), (3, 1));
+        // This server speaks of the others too.
+        let theirs = |all: &[&str]| {
+            let all = all.iter().map(|id| ((*id).into(), Presence::Working));
+            answer().with_others(all.collect())
+        };
+        assert!(s.live_now(theirs(&["claude-mara", "a-second-one"])));
+        assert_eq!(at_work(&s), (3, 2), "one without a row counts as well");
+        assert!(s.live_now(theirs(&[])));
+        assert_eq!(of(&s, "claude-mara"), AgentState::Idle);
+        assert_eq!(at_work(&s), (3, 0));
+        s.live_now(theirs(&["claude-mara"]));
         assert!(s.live_now(Lives::lost()));
         assert_eq!(of(&s, works), AgentState::Unknown);
-        assert_eq!(of(&s, "claude-mara"), AgentState::Working);
+        assert_eq!(of(&s, "claude-mara"), AgentState::Unknown);
+        assert_eq!(at_work(&s).1, 0);
     }
     #[test]
     fn it_ticks_when_a_word_changes_and_not_before() {

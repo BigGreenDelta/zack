@@ -672,24 +672,14 @@ async fn desktop_writes() {
     assert!(on_disk("BUILD"));
     assert!(!on_disk(CANARY) && !on_disk(&login.token));
     let root = ui.state.db.leases[0].id.clone();
-    let runner = ui
-        .state
-        .db
-        .agents
-        .iter()
-        .find(|x| x.target.as_ref().unwrap()["actor"] == agents[1])
-        .unwrap()
-        .id
-        .clone();
     // Letting another agent use it too is a release as well, so the browser does that.
     let lease = stack.op("key.list", json!({})).await["items"][0]["leases"][0].clone();
     let extend = json!({"id":root,"expected":lease["rev"],
         "target":{"actor":agents[1],"connection":b.field("connection_id")}});
     stack.op("key.extend", extend).await;
     until(&mut ui, "second agent", |s| s.db.leases.len() == 2).await;
-    act!(Act::RevokeAgent(runner));
-    assert_eq!(ui.state.db.leases.len(), 1);
-    // The page Access ends the first one. It is open until the server says that it is over.
+    // The page Access ends the first one, and with it the other. It is open until the server says that
+    // it is over.
     let id: Id = root.parse().unwrap();
     let end = access::End {
         kind: access::What::Key,
@@ -697,7 +687,7 @@ async fn desktop_writes() {
         way: Some(id),
     };
     ui.update(|s, tx| s.run(Act::End(end), tx));
-    assert_eq!(ui.state.db.leases.len(), 1);
+    assert_eq!(ui.state.db.leases.len(), 2);
     until(&mut ui, "the end of a key", |s| {
         s.db.leases.is_empty() && s.ending.is_empty()
     })
@@ -730,6 +720,32 @@ async fn desktop_writes() {
         assert!(ui.state.ask(&request_id).is_none());
         assert_eq!(ui.state.db.leases.len(), usize::from(with_key));
     }
+    // A lost laptop: its agent is signed out, its key has ended, and it is gone from the list.
+    let runner = ui
+        .state
+        .db
+        .agents
+        .iter()
+        .find(|x| x.target.as_ref().unwrap()["actor"] == agents[1])
+        .unwrap()
+        .clone();
+    let connection = runner.connection().map(str::to_owned);
+    assert_eq!(connection.as_deref(), Some(b.field("connection_id")));
+    b.data(&["issue", "list"], "").await;
+    ui.update(|s, tx| s.run(Act::Disconnect(runner.id.clone(), connection), tx));
+    assert_eq!(ui.state.leaving.len(), 1);
+    until(&mut ui, "the end of an agent", |s| {
+        s.leaving.is_empty() && s.db.agent(&runner.id).is_none() && s.db.leases.is_empty()
+    })
+    .await;
+    let live = "SELECT count(*) FROM connections WHERE workspace_id=$1 AND revoked_at IS NULL
+        AND id IN (SELECT connection_id FROM agent_sessions WHERE state<>'idle')";
+    assert_eq!(stack.count(live).await, 0);
+    let keys = "SELECT count(*) FROM key_leases WHERE workspace_id=$1 AND state='active'";
+    assert_eq!(stack.count(keys).await, 0);
+    let refused = b.run(&["issue", "list"], "").await;
+    assert!(!refused.status.success());
+    check(&stack, &mut ui, "disconnected").await;
     proxy.abort();
 }
 use zack_app::{
@@ -961,8 +977,16 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
         // What the server's clock said is no row of the replica, and neither is who read the keys.
         (db.clock, db.leases_read) = (expected.clock, expected.leases_read);
         let (here, there) = (format!("{db:#?}"), format!("{expected:#?}"));
-        let differ = here.lines().zip(there.lines()).find(|(a, b)| a != b);
-        let differ = format!("{differ:?}");
+        let same = here.lines().zip(there.lines()).take_while(|(a, b)| a == b);
+        let from = same.count().saturating_sub(2);
+        let near = |all: &str| {
+            all.lines()
+                .skip(from)
+                .take(12)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let differ = format!("here:\n{}\nthere:\n{}", near(&here), near(&there));
         if db != expected && *told.borrow() != differ {
             eprintln!("{what}, still different: {differ}");
             *told.borrow_mut() = differ;

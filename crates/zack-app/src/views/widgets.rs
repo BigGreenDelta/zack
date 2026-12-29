@@ -3,6 +3,7 @@ pub use super::motion::{self, Held};
 use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
+use crate::now::AtWork;
 use crate::now::Line;
 use crate::platform::anywhere;
 use crate::state::{Act, Glyph, State};
@@ -220,12 +221,21 @@ pub fn said(line: &Line, style: TextStyle, ink: Color) -> El {
         .children(age)
 }
 /// How many sessions wait for this person and how many are at work.
-pub fn tally(wait: usize, work: usize) -> String {
-    match (wait, work) {
-        (0, 0) => t!("mod.all_quiet").into(),
-        (w, 0) => tn!("mod.waiting", w),
-        (0, w) => tn!("mod.working", w),
-        (a, b) => format!("{} · {}", tn!("mod.waiting", a), tn!("mod.working", b)),
+pub fn tally(at: AtWork) -> String {
+    let own = [
+        (at.waiting > 0).then(|| tn!("mod.waiting", at.waiting)),
+        (at.working > 0).then(|| tn!("mod.working", at.working)),
+    ];
+    let mut all: Vec<String> = own.into_iter().flatten().collect();
+    if at.others > 0 {
+        all.push(match all.is_empty() {
+            true => tn!("mod.others_work", at.others),
+            false => tn!("mod.of_others", at.others),
+        });
+    }
+    match all.is_empty() {
+        true => t!("mod.all_quiet").into(),
+        false => all.join(" · "),
     }
 }
 /// What a session does with an issue, as a list says it. One that waits for an answer is said by its

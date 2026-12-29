@@ -1129,6 +1129,8 @@ struct Fake {
     said: usize,
     /// The sessions at `/api/v1/now`. Without them the server is one from before that.
     live: Option<Value>,
+    /// Those of other people's agents there. Null from a server that does not speak of them.
+    others: Value,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
     /// Who may use what, and nothing for a server that does not know the page.
@@ -1481,7 +1483,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         (404, json!({"error": {"code": "not_found"}}))
     } else if line == NOW {
         match &f.live {
-            Some(live) => (200, json!({"at": Utc::now(), "sessions": live})),
+            Some(live) => (
+                200,
+                json!({"at": Utc::now(), "sessions": live, "others": f.others}),
+            ),
             None => (404, json!({"error": {"code": "not_found"}})),
         }
     } else if line.contains("since=0") {
@@ -5806,6 +5811,48 @@ fn nobody_stays_at_work_without_a_word_from_the_server() {
     fake.lock().unwrap().gone = false;
     wait(&mut ui, "the connection", |s| works(s) == (1, 1));
     looks(&mut ui, true);
+}
+/// The agents belong to somebody else. This person hears that they are at work and when they no
+/// longer are, and the bar and "Now" say the same.
+#[test]
+fn the_bar_and_now_agree_about_the_agents_of_others() {
+    let (origin, fake) = serve();
+    let me = U1.parse::<Id>().unwrap().as_u128();
+    let device = Device::new(&origin);
+    device.sign_in_as(&origin, "old-token", [1, me, 3]);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), [1, me, 3]);
+        f.more = rows();
+        f.more.retain(|r| matches!(r.id.as_str(), A1 | S1));
+        for r in &mut f.more {
+            match r.kind.as_str() {
+                "actor" => r.data["owner"] = json!("somebody"),
+                _ => r.data["state"] = json!("working"),
+            }
+        }
+        f.live = Some(json!([]));
+        f.others = json!([{"session": S1, "state": "working"}]);
+    }
+    let mut ui = window(&device);
+    wait(&mut ui, "the copy", |s| !s.db.agents.is_empty());
+    let at_work = |s: &State| (s.at_work().working, s.at_work().others);
+    let says = |ui: &mut Window, what: &str| words(ui).iter().any(|w| w == what);
+    wait(&mut ui, "the one of somebody", |s| at_work(s) == (0, 1));
+    assert!(says(&mut ui, "1 of others works"));
+    ui.update(|s, tx| s.run(Act::Wall, tx));
+    assert!(says(&mut ui, "1 agent of others works"));
+    assert!(!says(&mut ui, "No agent is at work"));
+    // It has ended, and the copy hears nothing of that.
+    fake.lock().unwrap().others = json!([]);
+    ui.update(|s, tx| s.run(Act::Wall, tx));
+    let look = |ui: &mut Window, on| ui.update(|s, _| s.live.as_ref().unwrap().lives(on));
+    look(&mut ui, None);
+    look(&mut ui, Some(Pace::Line));
+    wait(&mut ui, "its end", |s| at_work(s) == (0, 0));
+    assert!(says(&mut ui, "All quiet"));
+    ui.update(|s, tx| s.run(Act::Wall, tx));
+    assert!(says(&mut ui, "No agent is at work"));
 }
 /// The clock of this computer is an hour behind the one of the server.
 #[test]
