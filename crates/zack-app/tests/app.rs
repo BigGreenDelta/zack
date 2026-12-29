@@ -745,9 +745,7 @@ fn a_computer_is_removed_with_the_second_press_only() {
     // Whoever may use it ends beside their name. The computer itself goes from its menu.
     ui.click(&format!("thing-{id}"));
     // The last line takes it away. One that is on can also be opened.
-    let all = ui.0.elements();
-    let lines = all.iter().filter_map(|e| e.key.as_deref());
-    let last = lines.filter(|k| k.starts_with("item-")).max().unwrap();
+    let last = if ui.has("menu-1") { "menu-1" } else { "menu-0" };
     ui.click(last);
     assert_eq!(ui.s().sure, Some(format!("c:{id}")));
     ui.click("keep");
@@ -761,7 +759,7 @@ fn the_menus_hold_the_other_order_and_the_microphone() {
     let [x, _, w, _] = ui.rect("menu");
     let [left, _, wide, _] = ui.rect("inbox-list");
     assert!(x + w <= left + wide, "over the card beside it");
-    ui.click("item-0");
+    ui.click("menu-0");
     assert!(ui.s().people && ui.has("people-first"));
     let ui = scene("wiki-menu");
     let all = ui.0.elements();
