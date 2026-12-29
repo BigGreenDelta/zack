@@ -129,7 +129,9 @@ fn fields(lines: &[&str], folds: bool) -> (Vec<(usize, String)>, usize) {
             header.push((which, bare(line).to_owned()));
             continue;
         }
-        let mut below = lines[at + 1..].iter().take_while(|l| !bare(l).is_empty());
+        // A name or a subject runs over a few lines, and nobody should wait for more of them.
+        let below = lines[at + 1..].iter().take(10);
+        let mut below = below.take_while(|l| !bare(l).is_empty());
         let more = below.any(|l| begins(l).is_some_and(|w| w < 5 && !has(&header, w)));
         match header.last_mut() {
             Some((which, last)) if folds && more || *which < 3 && goes_on(last, line) => {
@@ -683,6 +685,10 @@ mod tests {
             ("Offer for you", "We accept.")
         );
         assert!(original.at.is_some() && original.to.len() == 1);
+        // Somebody who wants the server to be busy gets no more of it than others.
+        let many = "x\n".repeat(400_000);
+        let busy = forwarded("Fwd: Offer", &format!("{head}\n{many}{to}"));
+        assert!(busy.text.starts_with("x\nx"));
         // No text in the forward: the words above it. None at all: none.
         let above = forwarded(
             "Fwd: Offer",
