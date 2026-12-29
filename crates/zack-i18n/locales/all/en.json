@@ -531,7 +531,7 @@
   "files.off": "This computer is not connected right now. Start Zack there and try again.",
   "files.on_computer": "{{folder}} on {{computer}}. It can be read while that computer is on.",
   "files.only_me": "Only me",
-  "files.only_me_about": "You and your agents. Nobody else learns that it exists, and what others got ends.",
+  "files.only_me_about": "You and your agents. Nobody else sees it, and access of others ends.",
   "files.only_you": "Only you",
   "files.open": "Open",
   "files.others_ask": "Others may ask",

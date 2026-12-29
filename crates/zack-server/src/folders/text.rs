@@ -105,7 +105,7 @@ pub(super) fn read(bytes: &[u8], mime: &str, name: &str) -> Result<Text, Trouble
 }
 fn plain(bytes: &[u8]) -> Result<String, Trouble> {
     let wide = |of: fn([u8; 2]) -> u16| {
-        let all = bytes[2..].chunks_exact(2).map(|two| of([two[0], two[1]]));
+        let all = bytes[2..].as_chunks::<2>().0.iter().map(|two| of(*two));
         String::from_utf16_lossy(&all.collect::<Vec<_>>())
     };
     let text = match bytes {

@@ -665,7 +665,7 @@ pub(crate) async fn read(
         untrusted: true,
         text: piece,
         from: from as u32,
-        next: more.then(|| end as u32),
+        next: more.then_some(end as u32),
         note,
     })
 }

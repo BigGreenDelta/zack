@@ -251,7 +251,7 @@ async fn list_page(
         t!("files.from_computer_how"),
         t!(
             "files.from_computer_about",
-            command = "<code>zack share --stop .</code>"
+            command = "<code>zack share --stop</code>"
         ),
         post(&signed_in_as(caller))
     );

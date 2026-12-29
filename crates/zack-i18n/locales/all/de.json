@@ -531,7 +531,7 @@
   "files.off": "Dieser Rechner ist gerade nicht verbunden. Starte Zack dort und versuch es nochmal.",
   "files.on_computer": "{{folder}} auf {{computer}}. Er kann gelesen werden, solange dieser Rechner an ist.",
   "files.only_me": "Nur ich",
-  "files.only_me_about": "Du und deine Agents. Sonst erfährt niemand, dass es ihn gibt, und was andere hatten, endet.",
+  "files.only_me_about": "Du und deine Agents. Sonst sieht ihn niemand, Zugriffe enden.",
   "files.only_you": "Nur du",
   "files.open": "Öffnen",
   "files.others_ask": "Andere dürfen fragen",
