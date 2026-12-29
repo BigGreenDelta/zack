@@ -5,7 +5,7 @@ use super::inspector::{self, chip_in, empty_chip, entry, happened, line, prop_ch
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
-use crate::model::{Company, Contact, CrmKind, Customer, Direction, Note, NoteKind, RecordId};
+use crate::model::{Company, Contact, CrmKind, Customer, Direction, Note, NoteKind, RecordId, St};
 use crate::state::crm_field as field;
 use crate::state::crm_lists;
 use crate::state::crm_merge;
@@ -77,7 +77,8 @@ fn then(s: &State) -> Option<El> {
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.crm.record.then)
         .on_submit(on(Act::Comment));
-    let e = field(t, input, x.then.focused).mt(6.0);
+    // What stands here becomes the next step above, and looks like one.
+    let e = field_after(t, Some(ring(t, St::Todo)), input, x.then.focused).mt(6.0);
     Some(e.children(planned(s, &x.then.text)))
 }
 /// The day and the time that were read out of the line.
