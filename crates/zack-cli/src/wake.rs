@@ -1321,9 +1321,17 @@ impl Waker {
         let ended = move || nudge.notify_one();
         let ours = runner::started(&self.client, &seat)?;
         let mark = ours.as_ref().map(|run| run.mark());
+        if mark.is_some() {
+            self.sign().await?;
+        }
         desk.groups
             .retain(|c| os::is_left(c, mark.unwrap_or_default()));
-        let posted = launch(mark, &allowed, &args, Stdio::null(), ended, |runner| {
+        let guard = match mark {
+            Some(mark) => Some((mark, runner::lease(&self.client)?)),
+            None => None,
+        };
+        let ended = move |_| ended();
+        let posted = launch(guard, &allowed, &args, Stdio::null(), ended, |runner| {
             // Only the runner ends what an earlier turn left.
             desk.groups.extend(mark.map(|_| runner.clone()));
             desk.runner = Some(runner);
@@ -1494,9 +1502,25 @@ impl Waker {
                 .get(&id)
                 .is_some_and(|(s, l, at)| (*s, *l) == (state, listener) && at.elapsed() < BEAT);
             if !known {
-                self.beat(id, state, listener).await?;
+                self.signs(id, state, listener).await?;
                 told.insert(id, (state, listener, Instant::now()));
             }
+        }
+        Ok(())
+    }
+    /// What was started here may go on for a while: the server knows at this moment that this
+    /// computer is there, and gives its work to nobody before that time is over.
+    pub(crate) async fn sign(&self) -> Result<()> {
+        let id = self.client.profile().connection_id;
+        self.signs(id, Presence::Working, true).await
+    }
+    async fn signs(&self, id: Id, state: Presence, listener: bool) -> Result<()> {
+        // From before the question, so that the server never counts from an earlier moment.
+        let at = crate::now().timestamp();
+        self.beat(id, state, listener).await?;
+        if listener && id == self.client.profile().connection_id {
+            let dir = runner::lease(&self.client)?;
+            own::write(&dir, runner::LEASE, at.to_string().as_bytes())?;
         }
         Ok(())
     }
@@ -1652,30 +1676,35 @@ pub(crate) fn halt(store: &Store, profile: &str, seat: &Seat) -> Result<Vec<Stri
 }
 /// Starts a client that waits until `note` has its number on the disk and says that it may go on. If
 /// this process dies before that, it ends. From then on it outlives this process. Everything it
-/// starts inherits the mark, if it gets one.
+/// starts inherits the mark, if it gets one, and with one it is guarded: see `runner::guard`.
+/// `ended` hears whether it said that all went well.
 pub(crate) async fn launch(
-    mark: Option<&str>,
+    guard: Option<(&str, Dir)>,
     allowed: &Allowed,
     args: &[&str],
     out: Stdio,
-    ended: impl FnOnce() + Send + 'static,
+    ended: impl FnOnce(bool) + Send + 'static,
     note: impl FnOnce(String) -> Result<bool>,
 ) -> Result<Posted> {
     use crate::error::Context;
     let mut command = allowed.command(os::GATE)?;
     command.args(args).stdout(out).stderr(Stdio::null());
-    if let Some(mark) = mark {
+    if let Some((mark, _)) = &guard {
         command.env(os::MARK, mark);
     }
     let (mut child, mut gate) = os::Paused::start(&mut command).at("the agent client")?;
     let runner = child.id().and_then(seat::born);
     tokio::spawn(async move {
-        let _ = child.wait().await;
-        ended();
+        let end = child.wait().await;
+        ended(end.is_ok_and(|end| end.success()));
     });
     let runner = runner.ok_or_else(|| Error::invalid("it ended at once"))?;
-    if !note(runner)? {
+    if !note(runner.clone())? {
         return Ok(Posted::Gone);
+    }
+    if let Some((mark, lease)) = guard {
+        // Without it nothing begins: the gate closes.
+        runner::guarded(&runner, mark, &lease)?;
     }
     let go = gate.go().await;
     // Whatever became of it, the caller finds out.
