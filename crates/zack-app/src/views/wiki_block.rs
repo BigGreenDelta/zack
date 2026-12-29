@@ -375,7 +375,10 @@ pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
                 .on_press(on(act(Do::Write(id))))
                 .children(chips)
         }
-        _ if !here && let Some(preview) = super::super::files::body(s, &b.text, READ) => {
+        _ if !here
+            && let Some(preview) =
+                super::super::files::body(s, &b.text, READ, &format!("wiki-{id}")) =>
+        {
             preview.child(line().child(ghost(t, "Edit text", t.ink3, act(Do::Write(id)))))
         }
         _ => match inline::image(&b.text).filter(|_| !here) {

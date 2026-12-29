@@ -16,6 +16,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
+pub(crate) mod files;
 mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
@@ -177,6 +178,7 @@ type Unstored = (Pending, Option<String>, Seen);
 
 /// The UI's end of the worker.
 pub struct Handle {
+    pub(crate) files: Option<files::Connection>,
     pub origin: String,
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
@@ -204,6 +206,7 @@ impl Handle {
             legacy: vec![],
             agents: None,
             tx,
+            files: None,
             query: watch::channel(String::new()).0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
@@ -650,12 +653,19 @@ pub fn start(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
+    let (logins, confirmed) = watch::channel(None);
+    let files = files::Connection {
+        runtime: rt.handle().clone(),
+        logins: confirmed,
+        http: http.clone(),
+    };
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
             let (found, woken) = (out.clone(), wake.clone());
             let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
+            w.logins = logins;
             let find = find(w.logins.subscribe(), w.http.clone(), queries, move |n| {
                 if found.send((0, n, Frame::default())).is_ok() {
                     (woken.lock().unwrap_or_else(|e| e.into_inner()))();
@@ -669,6 +679,7 @@ pub fn start(
         })
         .map_err(|e| e.to_string())?;
     Ok(Handle {
+        files: Some(files),
         origin,
         legacy: legacy.unwrap_or_default(),
         agents,

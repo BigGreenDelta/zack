@@ -2382,6 +2382,7 @@ impl State {
         let caret = self.before_caret();
         let news = self.drain();
         let heard = self.receive(news, now);
+        changed |= self.poll_files(now, tx);
         if heard {
             // Nobody asked for it, so it is simply there. A workspace that closes is gone with it.
             tx.instant();
@@ -2485,12 +2486,16 @@ impl State {
         for n in news {
             match n {
                 sync::News::Db(db) => {
+                    self.files.invalidate();
                     (self.locked, self.closing) = (None, None);
                     self.replace_db(*db);
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Locked(text) => closed |= self.close(text),
+                sync::News::Locked(text) => {
+                    self.files = Default::default();
+                    closed |= self.close(text);
+                }
                 sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Link {
                     offline,

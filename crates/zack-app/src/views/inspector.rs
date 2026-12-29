@@ -86,7 +86,7 @@ pub fn view(s: &State) -> El {
         body = body.child(e.mt(16.0));
     }
     let description = if !s.desc_edit.focused
-        && let Some(preview) = super::files::body(s, &s.desc_edit.text, CONTEXT)
+        && let Some(preview) = super::files::body(s, &s.desc_edit.text, CONTEXT, "details")
     {
         preview.child(button_press(
             t,
@@ -406,7 +406,7 @@ fn activity(s: &State, i: &Issue) -> El {
         let ink = if a.undone { t.ink3 } else { t.ink2 };
         let words = if a.say {
             col().child(txt(&name, MEDIUM, t.ink)).child(
-                super::files::body(s, &a.text, BODY)
+                super::files::body(s, &a.text, BODY, &format!("comment-{n}"))
                     .unwrap_or_else(|| para(&a.text, BODY, t.ink).selectable(true)),
             )
         } else {

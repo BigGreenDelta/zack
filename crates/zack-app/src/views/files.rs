@@ -56,7 +56,7 @@ fn links(text: &str) -> impl Iterator<Item = Link> + '_ {
         })
 }
 
-pub(super) fn body(s: &State, text: &str, style: TextStyle) -> Option<El> {
+pub(super) fn body(s: &State, text: &str, style: TextStyle, place: &str) -> Option<El> {
     if !text.contains("/api/v1/files/") {
         return None;
     }
@@ -76,7 +76,22 @@ pub(super) fn body(s: &State, text: &str, style: TextStyle) -> Option<El> {
             out = out.child(words(before));
         }
         start = link.range.end;
-        out = out.child(file(s, link));
+        let id = link.id;
+        let key = format!("file-{place}-{id}-{start}");
+        let gone = key.clone();
+        out = out.child(
+            col()
+                .key(key.clone())
+                .on_visible(move |s: &mut State, on, tx| {
+                    s.files.visible(&key, id, on);
+                    tx.live_only();
+                })
+                .on_unmount(move |s: &mut State, tx| {
+                    s.files.visible(&gone, id, false);
+                    tx.live_only();
+                })
+                .child(file(s, link)),
+        );
     }
     if start == 0 {
         return None;
