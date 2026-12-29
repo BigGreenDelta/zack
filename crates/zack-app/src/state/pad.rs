@@ -89,17 +89,23 @@ impl Local {
         self.show();
     }
     pub fn draw(&mut self, d: &Drag) {
-        let share = [WIDE as f32 / d.w.max(1.0), HIGH as f32 / d.h.max(1.0)];
-        let p = [d.x * share[0], d.y * share[1]];
+        if d.cancelled {
+            if let Some(all) = self.strokes.get_mut(&self.of) {
+                all.pop();
+            }
+            return self.redraw();
+        }
+        let x = d.x / d.w.max(1.0) * WIDE as f32;
+        let y = d.y / d.h.max(1.0) * HIGH as f32;
+        self.stroke(d.phase, [x, y]);
+    }
+    /// The pen on the paper, in its pixels.
+    pub(crate) fn stroke(&mut self, phase: Phase, p: [f32; 2]) {
         let all = self.strokes.entry(self.of.clone()).or_default();
-        if d.phase == Phase::Down {
+        if phase == Phase::Down {
             all.push(vec![]);
         }
         let Some(last) = all.last_mut() else { return };
-        if d.cancelled {
-            all.pop();
-            return self.redraw();
-        }
         let before = last.last().copied().unwrap_or(p);
         last.push(p);
         line(&mut self.paper, before, p);
