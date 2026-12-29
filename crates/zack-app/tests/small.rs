@@ -249,6 +249,7 @@ fn a_view_is_never_cut_inside_its_name() {
                 for n in 0..more {
                     let mut v = s.db.views[0].clone();
                     v.name = format!("Customer view {n}");
+                    v.id.clone_from(&v.name);
                     s.db.views.push(v);
                 }
                 go(acts)(s);

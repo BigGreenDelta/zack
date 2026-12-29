@@ -29,6 +29,8 @@ pub enum On {
     Person(String),
     /// A group of a list, a column or a row of a board.
     Group(Group),
+    /// A group inside a group of a list: the outer one, then its own.
+    Cell(Group, Group),
     App,
 }
 impl On {
@@ -44,7 +46,7 @@ impl On {
             On::View(_) => t!("linear-lists.this_view"),
             On::Agent(_) => t!("linear-lists.this_agent"),
             On::Person(_) => t!("linear-lists.this_person"),
-            On::Group(_) => t!("linear-lists.this_group"),
+            On::Group(_) | On::Cell(..) => t!("linear-lists.this_group"),
             On::App => t!("actions.commands"),
         }
     }
@@ -128,7 +130,8 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
             out
         }
         On::Person(id) => work(s, id),
-        On::Group(g) => group(s, g),
+        On::Group(g) => group(s, g, None),
+        On::Cell(outer, g) => group(s, g, Some(outer)),
         On::App => app(s),
     }
 }
@@ -207,7 +210,8 @@ fn view(s: &State, id: &str) -> Vec<Row> {
     out
 }
 
-fn group(s: &State, g: &Group) -> Vec<Row> {
+/// `outer` is the group of the list it stands in. A row of a board goes through all of them.
+fn group(s: &State, g: &Group, outer: Option<&Group>) -> Vec<Row> {
     let shape = s.shape();
     let lane = g.by() == shape.lanes && shape.lanes != shape.group;
     let act = |icon, name: &str, group, act: Act| row(icon, name, "", group, act);
@@ -218,7 +222,7 @@ fn group(s: &State, g: &Group) -> Vec<Row> {
         out.push(act(&icons::PLUS, t!("linear-lists.new_issue_here"), 0, new));
     }
     let here = |i: &&Issue| match lane {
-        true => s.lane_of(i).as_ref() == Some(g),
+        true => s.lane_of(i).as_ref() == Some(g) && outer.is_none_or(|o| s.group_of(i) == *o),
         false => s.group_of(i) == *g,
     };
     let all = s.db.issues.iter().map(|i| &**i).filter(|i| s.shows(i));
@@ -361,7 +365,11 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     }
     if ids.len() > 1 {
         let name = tn!("linear-lists.archive_issues", ids.len());
-        out.push(away(&name, lists::Do::Archive(ids).into()));
+        // "delete" finds Cancel first, as it does for one issue.
+        out.push(Row {
+            also: "",
+            ..away(&name, lists::Do::Archive(ids).into())
+        });
     }
     let running = |i: &&&Issue| s.db.takes(i, Stored::Canceled);
     let ids = lasting(found.iter().filter(running));
@@ -752,7 +760,7 @@ pub fn menu(e: El, on: On) -> El {
                 entries(s, &On::Issues(s.sel.iter().cloned().collect()))
             }
             // How the list is divided stands on the head of each group as well.
-            On::Group(_) => {
+            On::Group(_) | On::Cell(..) => {
                 let mut all = entries(s, &on);
                 all.push(Entry::Line);
                 all.extend(crate::views::issues::arranged(s));

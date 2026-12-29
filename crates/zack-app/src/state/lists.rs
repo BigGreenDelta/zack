@@ -245,9 +245,24 @@ pub struct Aim {
 pub struct Form {
     /// The view it is about. None makes a new one.
     pub of: Option<String>,
+    /// The view as it stood when the form opened. Only what differs from it was changed here.
+    pub(super) was: SavedView,
     pub name: TextEdit,
     pub icon: String,
     pub private: bool,
+}
+impl Form {
+    pub(super) fn touched(&self) -> bool {
+        let now = (&*self.name.text, &*self.icon, self.private);
+        now != (&*self.was.name, &*self.was.icon, self.was.private)
+    }
+    /// The way the disk has it.
+    pub(super) fn written(&self) -> Value {
+        let v = &self.was;
+        json!({"kind": "view", "of": self.of, "text": self.name.text, "icon": self.icon,
+            "private": self.private, "filter": v.filter, "board": v.shape.board,
+            "display": v.shape.wire(), "was": [v.name, v.icon, v.private]})
+    }
 }
 /// What this part remembers.
 #[derive(Clone, Debug, Default)]
@@ -278,6 +293,8 @@ fn filters() -> [&'static str; 11] {
         t!("widgets.private"),
     ]
 }
+/// The part of a filter that has no menu.
+const NO_MENU: u8 = u8::MAX;
 /// One chip above a list.
 pub struct Part {
     /// The menu it came from.
@@ -875,6 +892,24 @@ impl State {
         }
         out
     }
+    /// The fields that belong to the project an issue leaves for `to`. A closed milestone is not in
+    /// the list here, and stays behind as well.
+    pub(super) fn leaves(&self, i: &Issue, to: &str) -> Vec<&'static str> {
+        let d = &self.db;
+        let there = d.milestone(&i.milestone).is_some_and(|m| m.0.id == to);
+        let cycle = d.cycles.iter().find(|c| c.id == i.cycle);
+        let theirs = cycle.is_some_and(|c| !c.project.is_empty() && c.project != to);
+        let product = d.project(to).is_some_and(|p| p.product);
+        [
+            (!i.milestone.is_empty() && !there, "milestone"),
+            (theirs, "cycle"),
+            (!i.parent.is_empty(), "parent"),
+            (i.sided && !product, "side"),
+        ]
+        .into_iter()
+        .filter_map(|(gone, field)| gone.then_some(field))
+        .collect()
+    }
     /// Gives an issue what belonging to a group means, and says how the server is told.
     fn belong(&self, i: &mut Issue, g: &Group, patch: &mut Value) -> Option<Stored> {
         let d = &self.db;
@@ -897,15 +932,9 @@ impl State {
             Group::Project(p) => {
                 i.project.clone_from(p);
                 patch["project"] = self.project_id(p);
-                // Both belong to the project it leaves.
-                if d.milestone(&i.milestone).is_some_and(|m| m.0.id != *p) {
-                    i.milestone.clear();
-                    patch["milestone"] = Value::Null;
-                }
-                let cycle = d.cycles.iter().find(|c| c.id == i.cycle);
-                if cycle.is_some_and(|c| !c.project.is_empty() && c.project != *p) {
-                    i.cycle.clear();
-                    patch["cycle"] = Value::Null;
+                for field in self.leaves(i, p) {
+                    i.leave(field);
+                    patch[field] = Value::Null;
                 }
             }
             Group::Milestone(m) => {
@@ -951,6 +980,10 @@ impl State {
         let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
         let ids: Vec<String> = ids.into_iter().filter(ready).collect();
         let places = at.map_or(vec![], |at| self.places_beside(&ids, &at));
+        self.arrange(ids, to, places);
+    }
+    /// The same with every new place known.
+    fn arrange(&mut self, ids: Vec<String>, to: Vec<Group>, places: Vec<(String, f64)>) {
         let (me, live) = (self.db.me.clone(), self.live.is_some());
         let mut steps = vec![];
         let mut fields = false;
@@ -1051,27 +1084,28 @@ impl State {
         let actions::On::Issues(ids) = actions::current(self) else {
             return;
         };
-        let groups = self.groups();
+        // Each group moves its own, and all of it is one step to take back.
+        let (mut moved, mut places) = (vec![], vec![]);
         let id = |n: &usize| self.db.issues[*n].id.clone();
-        let list = groups
-            .iter()
-            .map(|g| g.1.iter().map(id).collect::<Vec<_>>());
-        let Some(list) = list.into_iter().find(|l| ids.iter().any(|i| l.contains(i))) else {
-            return;
-        };
-        let ids: Vec<_> = list.iter().filter(|i| ids.contains(i)).cloned().collect();
-        let edge = if by < 0 { ids.first() } else { ids.last() };
-        let at = edge.and_then(|e| list.iter().position(|i| i == e));
-        let to = at.and_then(|n| n.checked_add_signed(by as isize));
-        let Some(to) = to.and_then(|n| list.get(n)).cloned() else {
-            return;
-        };
-        let lane = |id: &String| self.db.issue(id).and_then(|i| self.lane_of(i));
-        if lane(&to) != edge.and_then(lane) {
+        let lane = |n: &usize| self.lane_of(&self.db.issues[*n]);
+        for (_, list) in self.groups() {
+            for list in list.chunk_by(|a, b| lane(a) == lane(b)) {
+                let list: Vec<String> = list.iter().map(id).collect();
+                let ids: Vec<_> = list.iter().filter(|i| ids.contains(i)).cloned().collect();
+                let edge = if by < 0 { ids.first() } else { ids.last() };
+                let at = edge.and_then(|e| list.iter().position(|i| i == e));
+                let to = at.and_then(|n| n.checked_add_signed(by as isize));
+                if let Some(to) = to.and_then(|n| list.get(n)) {
+                    places.extend(self.places(&ids, &(to.clone(), by > 0)));
+                    moved.extend(ids);
+                }
+            }
+        }
+        if moved.is_empty() {
             return;
         }
         let marked = self.sel.clone();
-        self.move_to(ids, vec![], Some((to, by > 0)));
+        self.arrange(moved, vec![], places);
         // The next step moves the same ones.
         self.sel = marked;
     }
@@ -1316,6 +1350,29 @@ impl State {
         if f.private {
             add(10, t!("widgets.private").into(), &|f| f.private = false);
         }
+        // Only an agent asks for these, so there is no menu for them.
+        if let Some(yes) = f.ready {
+            let name = match yes {
+                true => t!("linear-lists.filter_ready"),
+                false => t!("linear-lists.filter_not_ready"),
+            };
+            add(NO_MENU, name.into(), &|f| f.ready = None);
+        }
+        if let Some(side) = f.side {
+            let name = match side {
+                Side::Sales => t!("projects.sales"),
+                Side::Product => t!("model.product"),
+            };
+            add(NO_MENU, name.into(), &|f| f.side = None);
+        }
+        if let Some(up) = &f.parent {
+            let name = self.db.called(up);
+            add(
+                NO_MENU,
+                t!("linear-lists.filter_parent", name = name),
+                &|f| f.parent = None,
+            );
+        }
         out
     }
     /// What a view shows, in words.
@@ -1348,7 +1405,7 @@ impl State {
         self.cur = self.first();
     }
     /// What the list on screen would be as a view. "Active" is a filter there, not a tab.
-    fn as_view(&self) -> SavedView {
+    pub(super) fn as_view(&self) -> SavedView {
         let mut filter = self.filter.clone();
         if self.view == "Active" {
             let mut st: Vec<St> = Filter::ACTIVE.into();
@@ -1378,10 +1435,11 @@ impl State {
             owner: self.db.me.clone(),
             filter,
             shape: self.shape().clone(),
+            kept: None,
             remote: None,
         }
     }
-    fn check_view(&mut self) -> bool {
+    pub(super) fn check_view(&mut self) -> bool {
         let ok = self.can_save_view();
         if !ok {
             let text = t!("state.remove_the_unsupported_filter_to");
@@ -1390,12 +1448,7 @@ impl State {
         ok
     }
     /// Saves the list on screen as a new view.
-    pub(super) fn save_view(&mut self, edit: impl FnOnce(&mut SavedView)) {
-        if !self.check_view() {
-            return;
-        }
-        let mut view = self.as_view();
-        edit(&mut view);
+    pub(super) fn save_view(&mut self, view: SavedView) {
         let input = sync::view_input(&view, &self.db);
         let (id, shape) = (view.id.clone(), view.shape.clone());
         self.filter = view.filter.clone();
@@ -1414,7 +1467,7 @@ impl State {
         edit: impl FnOnce(&mut SavedView),
     ) {
         let Some(old) = self.db.views.iter().find(|v| v.id == id) else {
-            return;
+            return self.warn(target::LOST, ToastAct::None);
         };
         let mut view = old.clone();
         edit(&mut view);
@@ -1429,6 +1482,38 @@ impl State {
             }
         });
         self.send("view.save", remote, input);
+    }
+    /// Somebody else gave it another name or day than the one this form opened with. That is said once
+    /// before ours takes its place.
+    pub(super) fn asks(&mut self, was: &str, now: &str, new: &str) -> bool {
+        let theirs = now != was && now != new;
+        if theirs {
+            let text = t!("linear-lists.changed_meanwhile", now = now);
+            self.warn(text, ToastAct::None);
+        }
+        theirs
+    }
+    /// The form of a view the way it was left.
+    pub(super) fn view_form(&self, d: &Value) -> Form {
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        let of = d["of"].as_str().map(String::from);
+        let old = self.db.views.iter().find(|v| Some(&v.id) == of.as_ref());
+        let read = |v: &Value| serde_json::from_value(v.clone()).unwrap_or_default();
+        let was = SavedView {
+            name: text(&d["was"][0]),
+            icon: text(&d["was"][1]),
+            private: d["was"][2] == true,
+            filter: serde_json::from_value(d["filter"].clone()).unwrap_or_default(),
+            shape: Shape::read(read(&d["display"]), d["board"] == true),
+            ..old.cloned().unwrap_or_else(|| self.as_view())
+        };
+        Form {
+            of,
+            was,
+            name: TextEdit::new(text(&d["text"])),
+            icon: text(&d["icon"]),
+            private: d["private"] == true,
+        }
     }
     /// The pictures a view can have.
     pub fn view_icon(name: &str) -> &'static Icon {
@@ -1518,11 +1603,23 @@ impl State {
                     Some(v) => v.clone(),
                     None => self.as_view(),
                 };
+                // What was typed in the same form before comes back.
+                let same = |d: &Value| {
+                    let filter = || serde_json::to_value(&v.filter).ok();
+                    d["kind"] == "view"
+                        && d["of"] == json!(of)
+                        && (of.is_some() || Some(&d["filter"]) == filter().as_ref())
+                };
+                if let Some(d) = self.take_laid(same) {
+                    return self.reopen(d);
+                }
+                self.brought = false;
                 self.lists.form = Form {
                     of,
                     name: TextEdit::new(&v.name),
-                    icon: v.icon,
+                    icon: v.icon.clone(),
                     private: v.private,
+                    was: v,
                 };
                 self.ov = Some(Overlay::ViewForm);
             }
@@ -1534,18 +1631,38 @@ impl State {
                 if name.is_empty() {
                     return self.warn(t!("linear-lists.give_it_a_name"), ToastAct::None);
                 }
-                self.ov = None;
+                let was = &form.was;
+                // Only what was changed in this form travels. Somebody may have changed the rest, or
+                // taken the view back for themselves, while it was open.
+                let (named, drawn) = (name != was.name, form.icon != was.icon);
+                let shared = form.private != was.private;
                 let edit = |v: &mut SavedView| {
-                    v.name = name;
-                    v.icon = form.icon;
-                    v.private = form.private;
-                };
-                match form.of {
-                    Some(id) => {
-                        self.change_view(&id, |n| t!("linear-lists.view_changed", name = n), edit)
+                    if named {
+                        v.name.clone_from(&name);
                     }
-                    None => self.save_view(edit),
+                    if drawn {
+                        v.icon.clone_from(&form.icon);
+                    }
+                    if shared {
+                        v.private = form.private;
+                    }
+                };
+                let Some(id) = &form.of else {
+                    self.ov = None;
+                    let mut view = form.was.clone();
+                    edit(&mut view);
+                    return self.save_view(view);
+                };
+                let now = self.db.views.iter().find(|v| v.id == *id);
+                if let Some(now) = now.map(|v| v.name.clone())
+                    && named
+                    && self.asks(&form.was.name, &now, &name)
+                {
+                    self.lists.form.was.name = now;
+                    return;
                 }
+                self.ov = None;
+                self.change_view(id, |n| t!("linear-lists.view_changed", name = n), edit);
             }
             Do::Update(id) => {
                 if self.view != id || !self.check_view() {

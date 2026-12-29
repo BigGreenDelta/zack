@@ -2047,7 +2047,8 @@ impl State {
             }
             Some(Overlay::Question { .. }) => typed(&self.question),
             Some(Overlay::Connect) => typed(&self.server),
-            Some(Overlay::Plan(_)) => typed(&self.plan.text),
+            Some(Overlay::Plan(x)) => self.plan.touched(x),
+            Some(Overlay::ViewForm) => self.lists.form.touched(),
             Some(Overlay::Pad) => !self.pad.is_empty(),
             Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
             _ => false,
@@ -3521,6 +3522,7 @@ impl State {
                 | Act::Mini
                 | Act::List(lists::Do::Icon(_) | lists::Do::Private(_) | lists::Do::Named)
                 | Act::Voice(_)
+                | Act::Plan(plan::Do::Save | plan::Do::NoDay | plan::Do::Own(_))
         ) || matches!(
             (&act, &self.ov),
             (Act::SignIn, Some(Overlay::Connect)) | (Act::Adding(_), Some(Overlay::Adding))
@@ -3943,7 +3945,6 @@ impl State {
                 }
                 let project = self.db.project(&p);
                 let name = project.map_or("no project", |p| &p.name).to_string();
-                let product = project.is_some_and(|p| p.product);
                 // A sub-issue is always in the project of the issue above it.
                 let family = |id: &&String| {
                     let i = self.db.issue(id);
@@ -3957,19 +3958,11 @@ impl State {
                     return self.warn(why, ToastAct::None);
                 }
                 // What belongs to the old project stays there.
-                let (mut patches, cycles) = (HashMap::new(), &self.db.cycles);
+                let mut patches = HashMap::new();
                 for i in ids.iter().filter_map(|id| self.db.issue(id)) {
                     let mut patch = json!({"project": to});
-                    let theirs = |c: &Cycle| c.id == i.cycle && !c.project.is_empty();
-                    for (gone, field) in [
-                        (!i.milestone.is_empty(), "milestone"),
-                        (cycles.iter().any(theirs), "cycle"),
-                        (!i.parent.is_empty(), "parent"),
-                        (i.sided && !product, "side"),
-                    ] {
-                        if gone {
-                            patch[field] = Value::Null;
-                        }
+                    for field in self.leaves(i, &p) {
+                        patch[field] = Value::Null;
                     }
                     patches.insert(i.id.clone(), patch);
                 }
@@ -3983,17 +3976,11 @@ impl State {
                     |_, _| t!("state.changed_project_to", name = name),
                     |i| {
                         i.project = p.clone();
-                        let patch = &patches[&i.id];
-                        for (field, at) in [
-                            ("milestone", &mut i.milestone),
-                            ("cycle", &mut i.cycle),
-                            ("parent", &mut i.parent),
-                        ] {
-                            if patch.get(field).is_some() {
-                                at.clear();
+                        for field in ["milestone", "cycle", "parent", "side"] {
+                            if patches[&i.id].get(field).is_some() {
+                                i.leave(field);
                             }
                         }
-                        i.sided &= product;
                     },
                 );
                 for (above, id) in left {
@@ -4198,9 +4185,13 @@ impl State {
             Act::FilterBy(n) => self.filter_by(n),
             Act::SetFilter(f) => self.set_filter(f),
             // A saved view without its filter is another list.
-            Act::ClearFilter if self.saved().is_some() => self.open_view(t!("state.all").into()),
+            Act::ClearFilter if self.saved().is_some() => self.open_view("All".into()),
             Act::ClearFilter => self.set_filter(Filter::default()),
-            Act::SaveView => self.save_view(|_| ()),
+            Act::SaveView => {
+                if self.check_view() {
+                    self.save_view(self.as_view());
+                }
+            }
             Act::ProjectTab(t) => {
                 self.ptab = t;
                 self.cur = self.first();

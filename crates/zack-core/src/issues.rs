@@ -585,6 +585,8 @@ pub async fn issue_list(
             crate::projects::views(tx, &viewer, &[id])
                 .await?
                 .pop()
+                // A deleted one is only there to be brought back.
+                .filter(|v| v.archived.is_none())
                 .ok_or(NotFound)?
                 .filter,
         ),

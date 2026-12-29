@@ -316,6 +316,25 @@ fn a_label_is_renamed_from_its_row() {
 }
 
 #[test]
+fn a_label_that_got_another_name_meanwhile_is_asked_about() {
+    let mut ui = Ui::open(|_| ());
+    ui.keys("l");
+    ui.keys("back");
+    ui.key(Key::Function(2));
+    ui.keys("s");
+    ui.0.update(|s, _| {
+        let mut all = s.db.labels.iter_mut();
+        all.find(|l| l.name == "backend").unwrap().name = "server".into();
+    });
+    let has = |ui: &Ui, name: &str| ui.s().db.labels.iter().any(|l| l.name == name);
+    ui.key(Key::Enter);
+    assert!(has(&ui, "server") && !has(&ui, "backends"));
+    assert!(ui.toast().contains("server"));
+    ui.key(Key::Enter);
+    assert!(has(&ui, "backends") && !has(&ui, "server"));
+}
+
+#[test]
 fn a_start_day_is_understood_before_it_is_taken() {
     let mut ui = Ui::open(bare);
     ui.ask(Kind::Planned);
@@ -527,7 +546,7 @@ fn one_undo_takes_back_the_whole_selection() {
         ("Jan 4", |x| {
             Do::Planned(x, chrono::NaiveDate::from_ymd_opt(2027, 1, 4))
         }),
-        ("labeled perf", |x| Do::Label(x, "perf".into())),
+        ("labeled perf", |x| Do::Label(x.into(), "perf".into())),
         ("labeled infra", |x| Do::NewLabel(x, "infra".into())),
         ("Only you can see", |x| Do::Private(x, true)),
         ("Z-56", |x| Do::Relate {

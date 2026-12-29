@@ -74,19 +74,19 @@ impl Do {
 }
 
 /// The two days of a project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum End {
     Start,
     Target,
 }
 /// What an edit is about: the name or the day.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Part {
     Name,
     Day,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tier {
     Company,
     Product,
@@ -177,7 +177,7 @@ impl Drag {
 }
 
 /// The small form that is open. What is typed in it stands in [`Local`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Sheet {
     Day {
         project: String,
@@ -253,6 +253,10 @@ pub struct Local {
     /// The field of the open form, and the days of a cycle.
     pub text: TextEdit,
     pub days: TextEdit,
+    /// What the two said before anybody typed.
+    first: [String; 2],
+    /// The name or the day of what the form changes, when it opened.
+    stood: String,
     /// The cycles that are over are unfolded.
     pub earlier: bool,
     /// Projects whose issues stand on the timeline.
@@ -262,6 +266,13 @@ pub struct Local {
     seen: Option<sync::Seen>,
     /// Words of the last window that were never saved, by project and field.
     pub(super) begun: BTreeMap<String, String>,
+}
+impl Local {
+    /// Somebody typed in the form.
+    pub(super) fn touched(&self, x: &Sheet) -> bool {
+        let same = self.text.text == self.first[0] && self.days.text == self.first[1];
+        !same && !matches!(x, Sheet::Sides { .. })
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Typing {
@@ -821,14 +832,29 @@ impl State {
     }
     fn propose_cycle(&mut self, project: &str) {
         let (name, a, b) = self.next_cycle(project);
-        self.plan.text = TextEdit::new(name);
-        self.plan.days = TextEdit::new(self.write_days(a, b));
+        let new = [name, self.write_days(a, b)];
+        self.plan.text = TextEdit::new(&new[0]);
+        self.plan.days = TextEdit::new(&new[1]);
+        self.plan.first = new;
     }
 
     fn save_sheet(&mut self, sheet: Sheet) {
         let said = self.said(&sheet);
         if matches!(said, Said::No(_)) {
             return;
+        }
+        if matches!(sheet, Sheet::Milestone { .. } | Sheet::Cycle { .. }) {
+            // Nobody typed, so there is nothing to put over what others may have written since.
+            if !self.plan.touched(&sheet) {
+                self.ov = None;
+                return;
+            }
+            let (was, now) = (self.plan.stood.clone(), self.said_now(&sheet));
+            let new = self.plan.text.text.trim().to_string();
+            if self.asks(&was, &now, &new) {
+                self.plan.stood = now;
+                return;
+            }
         }
         // Enter in an empty field means "leave it as it is".
         self.ov = None;
@@ -1056,6 +1082,21 @@ impl State {
         }
     }
     fn plan_sheet(&mut self, sheet: Sheet, text: String) {
+        // What was typed in the same form before comes back.
+        let same = |d: &Value| {
+            let old = serde_json::from_value::<Sheet>(d["sheet"].clone()).ok();
+            match (&sheet, &old) {
+                (Sheet::NewCycle { project: a, .. }, Some(Sheet::NewCycle { project: b, .. })) => {
+                    *a == self.here(b)
+                }
+                _ => old.is_some_and(|x| self.sheet_here(x) == sheet),
+            }
+        };
+        if let Some(at) = self.laid.iter().rposition(same) {
+            let d = self.laid.remove(at);
+            return self.reopen(d);
+        }
+        self.brought = false;
         // The whole text is selected, so typing replaces it and Enter keeps it.
         self.plan.text = TextEdit::new(text);
         let remote = match &sheet {
@@ -1065,7 +1106,57 @@ impl State {
         self.see(remote);
         let end = self.plan.text.text.len();
         self.plan.text.set_selection(0, end);
+        self.plan.first = [&self.plan.text, &self.plan.days].map(|e| e.text.clone());
+        self.plan.stood = self.said_now(&sheet);
         self.ov = Some(Overlay::Plan(sheet));
+    }
+    fn here(&self, project: &str) -> String {
+        let p = self.db.project(project);
+        p.map_or(project, |p| &p.id).into()
+    }
+    /// The project has the ID of this moment.
+    fn sheet_here(&self, mut x: Sheet) -> Sheet {
+        if let Some(p) = x.project() {
+            *p = self.here(p);
+        }
+        x
+    }
+    /// The open form the way the disk has it.
+    pub(super) fn plan_written(&self, x: &Sheet) -> Value {
+        let mut x = x.clone();
+        if let Some(p) = x.project() {
+            *p = self.db.lasting_project(p);
+        }
+        json!({"kind": "plan", "sheet": x, "text": self.plan.text.text,
+            "days": self.plan.days.text, "first": self.plan.first, "stood": self.plan.stood})
+    }
+    pub(super) fn plan_resumed(&mut self, d: &Value) -> Option<Overlay> {
+        let x = serde_json::from_value(d["sheet"].clone()).ok()?;
+        let x = self.sheet_here(x);
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        self.plan.text = TextEdit::new(text(&d["text"]));
+        self.plan.days = TextEdit::new(text(&d["days"]));
+        self.plan.first = [0, 1].map(|n| text(&d["first"][n]));
+        self.plan.stood = text(&d["stood"]);
+        self.plan.seen = None;
+        Some(Overlay::Plan(x))
+    }
+    /// What the thing in the form is called now, or its day. Empty for a new one.
+    fn said_now(&self, x: &Sheet) -> String {
+        let date = |d| self.db.timeline.date(d);
+        match x {
+            Sheet::Milestone { id, part } => match (self.milestone(id), part) {
+                (Some((_, m)), Part::Name) => m.name.clone(),
+                (Some((_, m)), Part::Day) if !m.date.is_empty() => self.write_day(date(m.day)),
+                _ => String::new(),
+            },
+            Sheet::Cycle { id, part } => match (self.cycle(id), part) {
+                (Some(c), Part::Name) => c.name.clone(),
+                (Some(c), Part::Day) => self.write_days(date(c.from), date(c.to)),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        }
     }
     fn leads(&self, id: &str) -> Vec<MenuItem> {
         let Some(p) = self.db.project(id) else {
@@ -1181,15 +1272,10 @@ impl State {
                 }
             }
             Do::EditMilestone(id, part) => {
-                let Some((_, m)) = self.milestone(&id) else {
-                    return;
-                };
-                let text = match part {
-                    Part::Name => m.name.clone(),
-                    Part::Day if m.date.is_empty() => String::new(),
-                    Part::Day => self.write_day(self.db.timeline.date(m.day)),
-                };
-                self.plan_sheet(Sheet::Milestone { id, part }, text);
+                if self.milestone(&id).is_some() {
+                    let x = Sheet::Milestone { id, part };
+                    self.plan_sheet(x.clone(), self.said_now(&x));
+                }
             }
             Do::ArchiveMilestone(id) => {
                 let Some((_, m)) = self.milestone(&id) else {
@@ -1227,7 +1313,16 @@ impl State {
                 {
                     *now = own;
                     let project = if own { project.clone() } else { String::new() };
+                    // What somebody typed stays, only a proposal gives way to the next one.
+                    let [name, days] = [&self.plan.text, &self.plan.days].map(|e| e.text.clone());
+                    let [name_was, days_was] = self.plan.first.clone();
                     self.propose_cycle(&project);
+                    if name != name_was {
+                        self.plan.text = TextEdit::new(name);
+                    }
+                    if days != days_was {
+                        self.plan.days = TextEdit::new(days);
+                    }
                 }
             }
             Do::CycleMenu(id) => {
@@ -1237,15 +1332,10 @@ impl State {
                 }
             }
             Do::EditCycle(id, part) => {
-                let Some(c) = self.cycle(&id) else {
-                    return;
-                };
-                let date = |d| self.db.timeline.date(d);
-                let text = match part {
-                    Part::Name => c.name.clone(),
-                    Part::Day => self.write_days(date(c.from), date(c.to)),
-                };
-                self.plan_sheet(Sheet::Cycle { id, part }, text);
+                if self.cycle(&id).is_some() {
+                    let x = Sheet::Cycle { id, part };
+                    self.plan_sheet(x.clone(), self.said_now(&x));
+                }
             }
             Do::ArchiveCycle(id) => {
                 let Some(c) = self.cycle(&id).cloned() else {

@@ -56,6 +56,7 @@ fn view(name: &str, icon: &str, filter: Filter) -> SavedView {
         owner: s("leo"),
         filter,
         shape: Shape::default(),
+        kept: None,
         remote: None,
     }
 }

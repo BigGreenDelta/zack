@@ -366,7 +366,7 @@ fn sub_head(s: &State, g: Group, lane: Group, count: usize) -> El {
     } else {
         e
     };
-    let e = actions::menu(focusable(e, t), On::Group(lane.clone()));
+    let e = actions::menu(focusable(e, t), On::Cell(g.clone(), lane.clone()));
     takes(e, move |_, _| Aim {
         to: vec![g.clone(), lane.clone()],
         at: None,
