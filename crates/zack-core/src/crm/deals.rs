@@ -603,7 +603,6 @@ async fn save(
     frame.event("deal.save", vec![subject], changes, true, audience);
     frame.upsert("deal", saved.id, saved.rev);
     frame.stage(tx, call.auth).await?;
-    crate::backlinks::refresh(tx, call.auth.into(), EntityKind::Deal, saved.id).await?;
     if enters {
         act(tx, call, &viewer, stage, &saved, today).await?;
     }

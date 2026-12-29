@@ -340,6 +340,30 @@ impl Frame {
         self.stage(tx, origin).await
     }
     async fn save(mut self, tx: &mut Tx<'_>, origin: Origin, seq: Seq) -> Result<(), ErrorCode> {
+        // Bulk imports index their activities directly. Ordinary writes can also change the
+        // graph of a page, including when a note is removed.
+        if self.events.iter().any(|e| {
+            matches!(
+                e.op.as_str(),
+                "company.save" | "contact.save" | "deal.save" | "note.save"
+            )
+        }) {
+            let records = self
+                .touches
+                .iter()
+                .filter(|t| !t.follows)
+                .filter_map(|t| {
+                    let kind = match t.kind.as_str() {
+                        "company" => EntityKind::Company,
+                        "deal" => EntityKind::Deal,
+                        "contact_note" => EntityKind::ContactNote,
+                        _ => return None,
+                    };
+                    Some((kind, t.id))
+                })
+                .collect();
+            crate::backlinks::refresh_in_frame(tx, origin.workspace, &mut self, records).await?;
+        }
         // Old installations keep notes only while their first contact belongs to a project.
         // Freeze the children in this same commit, including when undo restores the project.
         let moved: Vec<Id> = self

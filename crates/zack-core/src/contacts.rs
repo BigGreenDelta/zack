@@ -633,6 +633,5 @@ pub async fn note_save(
         frame.remove("contact_note", saved.id, saved.rev, audience);
     }
     frame.stage(tx, call.auth).await?;
-    refresh(tx, call.auth.into(), EntityKind::ContactNote, saved.id).await?;
     Ok(saved)
 }

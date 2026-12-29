@@ -496,3 +496,51 @@ async fn legacy_receipts_for_a_contact_and_note_end_with_the_project_link() {
         assert!(l.call(l.owner, op, input, key, true).await.is_ok());
     }
 }
+
+#[tokio::test]
+async fn company_mentions_in_own_fields_reach_the_page_only_for_its_readers() {
+    let l = Lab::new().await;
+    let [page, company] = std::array::from_fn(|_| Id::new_v4());
+    l.ok("page.save",json!({"id":page,"expected":"0","slug":"service","title":"Service","markdown":"Repairs","scope":"workspace","purpose":"knowledge"})).await;
+    let w = l.owner.workspace;
+    let mut tx = l.db.begin().await.unwrap();
+    let since = sync::head(&mut tx, w).await.unwrap();
+    sqlx::query("INSERT INTO companies(workspace_id,id,creator_id,name,scope,fields) VALUES($1,$2,$3,'Studio','private',$4)")
+        .bind(w).bind(company).bind(l.owner.actor).bind(json!({"terms":"[[service]]"})).execute(&mut *tx).await.unwrap();
+    let mut f = Frame::default();
+    f.event(
+        "company.save",
+        vec![Ref::Object {
+            kind: "company".into(),
+            id: company,
+        }],
+        vec![],
+        false,
+        Audience::private(l.owner.actor, l.owner.actor),
+    );
+    f.upsert("company", company, Rev::from(1));
+    f.stage(&mut tx, l.owner).await.unwrap();
+    sync::next_seq(&mut tx, w).await.unwrap();
+    tx.commit().await.unwrap();
+    let wanted = format!("company:{company}");
+    let input = json!({"ref":"wiki:service"});
+    let backlinks = l.ok("page.get", input.clone()).await;
+    assert_eq!(backlinks["backlinks"], json!([wanted]), "{backlinks}");
+    let other = l
+        .call(l.other, "page.get", input, Id::new_v4(), true)
+        .await
+        .unwrap();
+    assert_eq!(other["backlinks"], json!([]), "{other}");
+    assert!(
+        l.page(l.owner, since, true)
+            .await
+            .to_string()
+            .contains(&wanted)
+    );
+    assert!(
+        !l.page(l.other, since, true)
+            .await
+            .to_string()
+            .contains(&company.to_string())
+    );
+}
