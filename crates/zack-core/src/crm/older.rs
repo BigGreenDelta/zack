@@ -4,7 +4,7 @@
 //! A customer stands where the furthest of its people does, see [`far`]. A save there that changes
 //! this moves the deal, and never undoes what somebody did in 1.1 meanwhile.
 use super::query::Setup;
-use super::upgrade::{MOST, far, key, name_customer, place, step, steps};
+use super::upgrade::{MOST, far, key, name_customer, place};
 use super::{companies, deals, hand, links};
 use crate::access::{Viewer, accountable, because, db, json, unjson, wire};
 use crate::sync::Frame;
@@ -145,7 +145,7 @@ pub(crate) async fn carry(
                 let patch = follow(tx, viewer, &known, deal, (old, None)).await?;
                 save(tx, call, patch, told).await?;
             }
-            let news = |o: &Contact| o.stage != new.stage || said(o) != said(new);
+            let news = |o: &Contact| o.stage != new.stage;
             match home {
                 _ if !moved && !there.is_none_or(news) => None,
                 Some(deal) => {
@@ -171,11 +171,6 @@ pub(crate) async fn carry(
 }
 fn main(contact: &Contact) -> Option<Id> {
     contact.companies.iter().flatten().next().copied()
-}
-/// The next step of a contact in words.
-fn said(contact: &Contact) -> Option<String> {
-    let words = contact.next_step.as_deref()?;
-    step(words, contact.next_on)
 }
 async fn save(
     tx: &mut Tx<'_>,
@@ -224,14 +219,6 @@ async fn follow(
         && let Some(stage) = goes(pipeline, deal.stage, furthest(old), furthest(new))
     {
         patch["stage"] = json(&stage)?;
-    }
-    let (was, is) = (old.and_then(said), new.and_then(said));
-    if was != is {
-        let held = deal.next.as_deref().unwrap_or_default().split("; ");
-        let gone =
-            |w: &&str| w.is_empty() || Some(*w) == was.as_deref() || Some(*w) == is.as_deref();
-        let words: Vec<&str> = held.filter(|w| !gone(w)).chain(is.as_deref()).collect();
-        patch["next"] = steps(&words).into();
     }
     match (old, new) {
         (_, None) => {
@@ -291,7 +278,7 @@ async fn begin(
         .filter(|o| contact.scope != Scope::Private || *o == whose);
     let firm: Vec<Id> = main(contact).into_iter().collect();
     let id = Id::new_v4();
-    let new = json!({"id": id, "expected": "0", "name": called(contact), "stage": stage, "next": said(contact), "project": contact.project,
+    let new = json!({"id": id, "expected": "0", "name": called(contact), "stage": stage, "project": contact.project,
         "owner": owner, "companies": firm, "contacts": [contact.id], "close_on": null, "scope": contact.scope});
     Box::pin(deals::deal_save(tx, call, unjson(new)?)).await?;
     Ok(Some(id))

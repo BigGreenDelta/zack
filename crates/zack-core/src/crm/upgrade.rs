@@ -29,7 +29,6 @@ struct Person {
     stage: Stage,
     owner: Option<Id>,
     next: Option<Id>,
-    words: Option<String>,
     project: Option<Id>,
     /// Its project is still worked on.
     active: bool,
@@ -63,16 +62,6 @@ pub(super) fn far(stage: &Stage) -> u8 {
         Stage::Lead => 2,
         Stage::Lost => 1,
     }
-}
-/// A next step in words, with its day. A deal has no other place for that day.
-pub(super) fn step(words: &str, on: Option<Date>) -> Option<String> {
-    let words = words.trim();
-    let day = on.map(|on| format!(" ({on})")).unwrap_or_default();
-    (!words.is_empty()).then(|| format!("{words}{day}"))
-}
-/// Those of all people of a deal, as long as there is room.
-pub(super) fn steps(all: &[&str]) -> Option<String> {
-    (!all.is_empty()).then(|| all.join("; ").chars().take(1000).collect())
 }
 /// The place of a stage in the first pipeline, which has the five of 1.0.
 pub(super) fn place(stage: &Stage) -> usize {
@@ -194,9 +183,6 @@ async fn people(tx: &mut Tx<'_>, workspace: Id) -> Result<Vec<Person>, ErrorCode
                 .get::<Option<Id>, _>("keeper")
                 .filter(|o| scope != Scope::Private || *o == whose),
             next: row.get("next_id"),
-            words: row
-                .get::<Option<&str>, _>("next_step")
-                .and_then(|words| step(words, row.get("next_on"))),
             project: row.get("project_id"),
             active: row.get("active"),
             creator: row.get("creator_id"),
@@ -222,7 +208,7 @@ async fn said(tx: &mut Tx<'_>, workspace: Id, people: &[Person]) -> Result<Said,
          FROM audit_events e JOIN actors a ON a.workspace_id=e.workspace_id AND a.id=e.actor_id
          CROSS JOIN LATERAL jsonb_array_elements(e.safe_changes) c
          WHERE e.workspace_id=$1 AND e.subjects && $2 AND c->>'subject'=ANY($2)
-           AND c->>'field' IN ('stage','company','owner','project','next_step')
+           AND c->>'field' IN ('stage','company','owner','project')
          ORDER BY c->>'subject',c->>'field',e.sync_seq DESC,e.created_at DESC",
     )
     .bind(workspace)
@@ -403,17 +389,9 @@ async fn write(
         let project = active()
             .find(|p| p.active)
             .or_else(|| active().find(|p| p.project.is_some()));
-        let mut words: Vec<&str> = vec![];
-        for word in active().filter_map(|p| p.words.as_deref()) {
-            if !words.contains(&word) {
-                words.push(word);
-            }
-        }
         hands("owner", owner, "owner");
         hands("project", project, "project");
         hands("stage", Some(first), "stage");
-        let spoke = active().find(|p| p.words.is_some());
-        hands("next", spoke, "next_step");
         hand.sort();
         let (stage, kind) = stages
             .get(place(&first.stage))
@@ -422,7 +400,6 @@ async fn write(
         let since = wrote(first, "stage").map_or(first.created, |w| w.0);
         let closed = (kind != StageKind::Open).then_some(since);
         let contacts: Vec<Id> = active().map(|p| p.id).take(MOST).collect();
-        let words = steps(&words);
         let owner = owner.and_then(|p| p.owner);
         let common = json!({"workspace_id": workspace, "creator_id": first.creator, "owner_id": owner,
             "created_at": c.people.iter().map(|p| p.created).min(), "scope": wire(&first.scope),
@@ -446,7 +423,7 @@ async fn write(
             json!({"id": c.deal, "project_id": project.and_then(|p| p.project),
             "pipeline_id": pipeline, "stage_id": stage, "state": wire(&kind), "currency": currency,
             "close_on": closed.map(|t| t.date_naive()), "closed_at": closed, "stage_since": since,
-            "companies": company, "contacts": contacts, "next": words, "by_hand": hand}),
+            "companies": company, "contacts": contacts, "by_hand": hand}),
         ));
     }
     for (table, columns, rows) in [
@@ -458,7 +435,7 @@ async fn write(
         (
             "deals",
             "workspace_id,id,created_at,creator_id,owner_id,scope,name,project_id,pipeline_id,stage_id,state,currency,close_on,closed_at,
-             stage_since,companies,contacts,next,by_hand",
+             stage_since,companies,contacts,by_hand",
             sales,
         ),
     ] {
