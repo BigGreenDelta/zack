@@ -3704,6 +3704,14 @@ fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView 
     }
 }
 
+/// Whether a stage is open, won or lost, as the row of its pipeline says.
+fn stage_kind(rows: &[Arc<Row>], stage: &Value) -> Option<String> {
+    let lines = rows.iter().filter(|r| r.kind == "crm_pipeline");
+    let mut all = lines.flat_map(|r| r.data["stages"].as_array().into_iter().flatten());
+    let stage = all.find(|s| s["id"] == *stage)?;
+    Some(stage["kind"].as_str()?.into())
+}
+
 /// Replica rows with the writes that are still on their way, so a restart or a pull never loses an edit.
 pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
     for p in pending {
@@ -3773,13 +3781,16 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
             "contact.save" | "company.save" | "deal.save" | "crm.view" | "crm.field"
             | "crm.pipeline" | "crm.settings" => {
                 if let Some(n) = at {
+                    let stage = &rows[n].data["stage"];
+                    let to = &p.input["stage"];
+                    let to = (kind == "deal" && !to.is_null() && to != stage).then_some(to);
+                    let ends = to.and_then(|to| stage_kind(&rows, to));
+                    let moved = to.is_some();
                     let data = &mut Arc::make_mut(&mut rows[n]).data;
-                    let was = data["stage"].clone();
                     crate::model::merge(data, &p.input);
                     data["unsent"] = json!(true);
-                    // The day counts from the move, here as on the server.
-                    if kind == "deal" && data["stage"] != was {
-                        data["stage_since"] = json!(Utc::now().to_rfc3339());
+                    if moved {
+                        crate::model::moved(data, ends.as_deref(), &p.input, Utc::now());
                     }
                 }
             }
