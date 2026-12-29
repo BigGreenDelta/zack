@@ -11,6 +11,7 @@ use chrono::{DateTime, Datelike, Local, NaiveDate, Utc};
 use rune::{Color, El, GrowthSpec, Side as Edge, TextStyle, col, el, row, text_input};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use zack_i18n::{short_weekday, worded};
 use zack_proto::LockState;
 use zack_proto::phrase::hours;
 
@@ -32,17 +33,21 @@ fn clock(at: DateTime<Utc>) -> String {
 /// "Dec 21 to 27", "Dec 28 to Jan 3". Another year is named.
 fn span(week: [NaiveDate; 7], today: NaiveDate) -> String {
     let [a, .., b] = week;
-    let end = if a.month() == b.month() {
-        "%-d"
-    } else {
-        "%b %-d"
+    // German says the month behind the day, so there it stands at both.
+    let same = a.month() == b.month() && zack_i18n::now() == 0;
+    let end = match (same, b.year() == today.year()) {
+        (true, true) => "%-d",
+        (true, false) => "%-d, %Y",
+        (false, true) => "%b %-d",
+        (false, false) => "%b %-d, %Y",
     };
-    let year = if b.year() == today.year() {
-        String::new()
-    } else {
-        format!(", {}", b.year())
-    };
-    format!("{} to {}{year}", a.format("%b %-d"), b.format(end))
+    let day = |d: NaiveDate, how: &str| worded(&d.format(how).to_string()).into_owned();
+    t!("time.span", from = day(a, "%b %-d"), to = day(b, end))
+}
+/// "Monday, Dec 21".
+fn whole_day(d: NaiveDate) -> String {
+    let (name, day) = (d.format("%A").to_string(), d.format("%b %-d").to_string());
+    format!("{}, {}", worded(&name), worded(&day))
 }
 
 /// Which columns there is room for.
@@ -85,17 +90,14 @@ pub fn view(s: &State, room: super::Room) -> El {
     let weeks: Vec<String> = s.weeks_to_settle().iter().map(|c| c.id.clone()).collect();
     if lines.is_empty() && agents.total() == 0 && weeks.is_empty() {
         let (title, hint) = match (&s.time.only, c.team) {
-            (Only::All, true) => (
-                "No time in this week",
-                "It shows up here once somebody tracks it.",
-            ),
+            (Only::All, true) => (t!("time.no_time_in_this_week"), t!("time.it_shows_up_here")),
             (_, true) => (
-                "No time in this week",
-                "Another project or company may have some.",
+                t!("time.no_time_in_this_week"),
+                t!("time.another_may_have_some"),
             ),
             _ => (
-                "No time in this week",
-                "Press T on an issue, or type above what you did.",
+                t!("time.no_time_in_this_week"),
+                t!("time.press_t_on_an_issue"),
             ),
         };
         body = body.child(empty(&s.t, title, hint, None));
@@ -182,33 +184,31 @@ fn list(parts: Vec<Part>, c: Columns, width: f32) -> El {
 
 fn head_line(s: &State, c: Columns, room: super::Room) -> El {
     let t = &s.t;
-    let (step, name) = match c.week {
-        true => (TimeAct::Turn as fn(i64) -> TimeAct, "week"),
-        false => (TimeAct::Step as fn(i64) -> TimeAct, "day"),
+    let (step, before, after) = match c.week {
+        true => (
+            TimeAct::Turn as fn(i64) -> TimeAct,
+            t!("time.previous_week"),
+            t!("time.next_week"),
+        ),
+        false => (
+            TimeAct::Step as fn(i64) -> TimeAct,
+            t!("time.previous_day"),
+            t!("time.next_day"),
+        ),
     };
     let words = match c.week {
         true => span(s.time_week(), s.today()),
-        false => s.time_day().format("%a, %b %-d").to_string(),
+        false => worded(&s.time_day().format("%a, %b %-d").to_string()).into_owned(),
     };
     let mut e = head(t)
         .pr(10.0 + room.covered)
-        .child(txt("Time", BOLD, t.ink).role("heading"))
+        .child(txt(t!("time.time"), BOLD, t.ink).role("heading"))
         .child(el().size(1.0, 16.0).ml(6.0).mr(2.0).fill(t.line2))
-        .child(icon_button(
-            t,
-            &icons::CHEVL,
-            &format!("Previous {name}"),
-            act(step(-1)),
-        ))
+        .child(icon_button(t, &icons::CHEVL, before, act(step(-1))))
         .child(txt(words, num(MEDIUM), t.ink).key("time-span"))
-        .child(icon_button(
-            t,
-            &icons::CHEV,
-            &format!("Next {name}"),
-            act(step(1)),
-        ));
+        .child(icon_button(t, &icons::CHEV, after, act(step(1))));
     if s.time_day() != s.today() {
-        e = e.child(ghost(t, "Today", t.ink2, act(TimeAct::Today)));
+        e = e.child(ghost(t, t!("time.today"), t.ink2, act(TimeAct::Today)));
     }
     e = e.child(gap());
     if c.team {
@@ -221,14 +221,19 @@ fn head_line(s: &State, c: Columns, room: super::Room) -> El {
         if on_ && room.list() >= ROOMY {
             e = e.child(cut(name, META_M, t.ink2).max_w(160.0));
         }
-        let filter = icon_button(t, &icons::FILTER, "Filter", act(TimeAct::FilterMenu));
+        let filter = icon_button(
+            t,
+            &icons::FILTER,
+            t!("time.filter"),
+            act(TimeAct::FilterMenu),
+        );
         let filter = filter.key("time-filter");
         e = e.child(if on_ { filter.fill(t.selected) } else { filter });
     }
     let files = icon_button(
         t,
         &icons::ARROWDOWN,
-        "Import or export",
+        t!("time.import_or_export"),
         act(TimeAct::ExportMenu),
     );
     e = e.child(files.key("time-export"));
@@ -243,8 +248,8 @@ fn head_line(s: &State, c: Columns, room: super::Room) -> El {
         };
         e = e.child(segment(
             t,
-            "Whose time",
-            vec![part("Mine", false), part("Team", true)],
+            t!("time.whose_time"),
+            vec![part(t!("time.mine"), false), part(t!("time.team"), true)],
         ));
     }
     e
@@ -256,18 +261,19 @@ fn brought(s: &State, found: &Brought) -> El {
     let open = found.names.iter().any(|n| n.whose == Whose::Open);
     let (note, ink) = match &found.tried {
         Tried::Is(counts) => (outcome(*counts, true), t.ink2),
-        Tried::Asked(_) => ("Asking the server what is there already…".into(), t.ink3),
+        Tried::Asked(_) => (t!("time.asking_the_server").into(), t.ink3),
         Tried::Failed(why) => (why.clone(), t.needs.ink),
-        Tried::Not if open => (
-            "Say who everybody is, then you see what would change.".into(),
-            t.ink3,
-        ),
-        Tried::Not => (
-            "Answer what is open, then you see what would change.".into(),
-            t.ink3,
-        ),
+        Tried::Not if open => (t!("time.say_who_everybody_is").into(), t.ink3),
+        Tried::Not => (t!("time.answer_what_is_open").into(), t.ink3),
     };
-    let import = button(t, Kind::Primary, None, "Import", "", act(TimeAct::Bring));
+    let import = button(
+        t,
+        Kind::Primary,
+        None,
+        t!("time.import"),
+        "",
+        act(TimeAct::Bring),
+    );
     let import = match found.ready() {
         true => import,
         false => import.opacity(0.4),
@@ -287,7 +293,7 @@ fn brought(s: &State, found: &Brought) -> El {
             t,
             Kind::Quiet,
             None,
-            "Cancel",
+            t!("time.cancel"),
             "",
             act(TimeAct::BringNot),
         ))
@@ -312,7 +318,8 @@ fn brought(s: &State, found: &Brought) -> El {
     }
     if let Some(date) = &found.unclear {
         let part = |first: bool| {
-            let day = bring::date(date, first).map(|d| d.format("%B %-d").to_string());
+            let day = bring::date(date, first)
+                .map(|d| worded(&d.format("%b %-d").to_string()).into_owned());
             (
                 None,
                 day.unwrap_or_default(),
@@ -320,16 +327,16 @@ fn brought(s: &State, found: &Brought) -> El {
                 act(TimeAct::DayFirst(first)),
             )
         };
-        e = e.child(ask(&format!("Which day is {date}?")).child(segment(
+        e = e.child(ask(&t!("time.which_day_is", date = date)).child(segment(
             t,
-            "Which day it is",
+            t!("time.which_day_it_is"),
             vec![part(true), part(false)],
         )));
     }
     if found.asks_zone {
         let input = text_input(&s.time.zone, BODY)
             .key("time-zone")
-            .label("Time zone of this file")
+            .label(t!("time.time_zone_of_this_file"))
             .placeholder("Europe/Berlin", t.ink3)
             .color(t.ink)
             .on_edit(|s: &mut State| &mut s.time.zone)
@@ -353,7 +360,7 @@ fn brought(s: &State, found: &Brought) -> El {
             .fill(t.field)
             .border(1.0, edge)
             .child(input.grow(1.0).min_w(0.0));
-        e = e.child(ask("In which time zone did the clock show this?").child(input));
+        e = e.child(ask(t!("time.in_which_time_zone")).child(input));
     }
     if !found.first.is_empty() && (found.asks_zone || found.unclear.is_some()) {
         e = e.child(para(&found.first, META, t.ink3).key("time-first"));
@@ -365,10 +372,9 @@ fn brought(s: &State, found: &Brought) -> El {
         .filter(|(_, n)| !n.name.is_empty());
     let named: Vec<El> = named
         .map(|(at, n)| {
-            let entries = if n.entries == 1 { "entry" } else { "entries" };
             let (whose, ink) = match &n.whose {
-                Whose::Open => ("Choose who this is".into(), t.needs.ink),
-                Whose::Out => ("Left out".into(), t.ink3),
+                Whose::Open => (t!("time.choose_who_this_is").into(), t.needs.ink),
+                Whose::Out => (t!("time.left_out").into(), t.ink3),
                 Whose::Is(who) => (s.time_who(who), t.ink),
             };
             let pick = row()
@@ -394,7 +400,7 @@ fn brought(s: &State, found: &Brought) -> El {
                 .gap(8.0)
                 .items_center()
                 .child(cut(&n.name, BODY, t.ink))
-                .child(txt(format!("{} {entries}", n.entries), num(META), t.ink3))
+                .child(txt(tn!("time.entries", n.entries), num(META), t.ink3))
                 .child(gap())
                 .child(focusable(pick, t))
         })
@@ -413,28 +419,31 @@ fn week_line(s: &State) -> Option<El> {
     let hand = |words: &str| button(t, Kind::Secondary, None, words, "", act(TimeAct::HandIn));
     let (text, press) = match said.map(|c| (c, c.state)) {
         Some((c, LockState::HandedIn)) => (
-            "This week is handed in and waits for an admin.".to_string(),
+            t!("time.handed_in_and_waits").to_string(),
             Some(button(
                 t,
                 Kind::Quiet,
                 None,
-                "Take back",
+                t!("time.take_back"),
                 "",
                 act(TimeAct::TakeBack(c.id.clone())),
             )),
         ),
-        Some((_, LockState::Settled)) => ("This week is settled.".into(), None),
+        Some((_, LockState::Settled)) => (t!("time.this_week_is_settled").into(), None),
         Some((c, LockState::Returned)) => {
             let text = match &*c.note {
-                "" => "This week came back. Change what is wrong and hand it in again.".to_string(),
-                note => format!("This week came back: {note}"),
+                "" => t!("time.this_week_came_back").to_string(),
+                note => t!("time.this_week_came_back_why", why = note),
             };
-            (text, s.can_hand_in().then(|| hand("Hand in again")))
+            (
+                text,
+                s.can_hand_in().then(|| hand(t!("time.hand_in_again"))),
+            )
         }
         // While the week still goes on nobody has to think of it.
         None if s.can_hand_in() && s.today() >= monday + chrono::Days::new(4) => (
-            "Is everything in this week?".into(),
-            Some(hand("Hand in week")),
+            t!("time.is_everything_in_this_week").into(),
+            Some(hand(t!("time.hand_in_week"))),
         ),
         None => return None,
     };
@@ -461,8 +470,8 @@ fn waiting(s: &State, id: &str, width: f32) -> El {
         let send = id.to_string();
         let input = text_input(&s.time.why, BODY)
             .key("time-why")
-            .label("Why this week goes back")
-            .placeholder("What is missing or wrong?", t.ink3)
+            .label(t!("time.why_this_week_goes_back"))
+            .placeholder(t!("time.what_is_missing_or_wrong"), t.ink3)
             .color(t.ink)
             .on_edit(|s: &mut State| &mut s.time.why)
             .on_submit(move |s: &mut State, tx| {
@@ -473,8 +482,22 @@ fn waiting(s: &State, id: &str, width: f32) -> El {
         return e
             .child(badge(s, who))
             .child(input.grow(1.0).min_w(0.0))
-            .child(button(t, Kind::Quiet, None, "Cancel", "", act(not)))
-            .child(button(t, Kind::Secondary, None, "Send back", "", act(back)));
+            .child(button(
+                t,
+                Kind::Quiet,
+                None,
+                t!("time.cancel"),
+                "",
+                act(not),
+            ))
+            .child(button(
+                t,
+                Kind::Secondary,
+                None,
+                t!("time.send_back"),
+                "",
+                act(back),
+            ));
     }
     let days: [NaiveDate; 7] = {
         let from = c.from.unwrap_or(c.until);
@@ -492,10 +515,10 @@ fn waiting(s: &State, id: &str, width: f32) -> El {
         .radius(6.0)
         .hover_group()
         .role("button")
-        .label(format!(
-            "Look at {}, {}",
-            s.time_who(who),
-            span(days, s.today())
+        .label(t!(
+            "time.look_at",
+            who = s.time_who(who),
+            span = span(days, s.today())
         ))
         .child(badge(s, who))
         .child(cut(s.time_who(who), MEDIUM, t.ink))
@@ -503,7 +526,7 @@ fn waiting(s: &State, id: &str, width: f32) -> El {
         .child(txt(hours(sum.total()), num(MEDIUM), t.ink));
     let look = match width >= ROOMY && sum.billable > 0 {
         true => look.child(low(cut(
-            format!("{} billable", hours(sum.billable)),
+            t!("time.hours_billable", hours = hours(sum.billable)),
             num(META),
             t.ink3,
         ))),
@@ -514,12 +537,12 @@ fn waiting(s: &State, id: &str, width: f32) -> El {
         t,
     ));
     let back = act(TimeAct::Why(Some(id.into())));
-    e.child(button(t, Kind::Quiet, None, "Send back", "", back))
+    e.child(button(t, Kind::Quiet, None, t!("time.send_back"), "", back))
         .child(button(
             t,
             Kind::Secondary,
             None,
-            "Settle",
+            t!("time.settle"),
             "",
             act(TimeAct::Settle(id.into())),
         ))
@@ -528,13 +551,13 @@ fn waiting(s: &State, id: &str, width: f32) -> El {
 fn add_line(s: &State, width: f32) -> El {
     let t = &s.t;
     let hint = match width {
-        w if w < TIGHT => "New time",
-        w if w < ROOMY => "New time: 1:30 yesterday Z-12",
-        _ => "New time: 1:30 yesterday Z-12 call with the customer",
+        w if w < TIGHT => t!("time.new_time"),
+        w if w < ROOMY => t!("time.new_time_short"),
+        _ => t!("time.new_time_long"),
     };
     let input = text_input(&s.time.add, BODY)
         .key("time-add")
-        .label("New time")
+        .label(t!("time.new_time"))
         .placeholder(hint, t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.time.add)
@@ -575,7 +598,6 @@ fn days(s: &State, c: Columns) -> El {
             .child(txt(text, META, t.ink3))
     };
     // The dates of the week stand above, so narrow columns name only the day.
-    let short = if c.wide < DAY { "%a" } else { "%a %-d" };
     let all = c.days().map(|n| {
         let d = week[n];
         let (on_, today) = (n == c.day, c.today == Some(n));
@@ -584,6 +606,10 @@ fn days(s: &State, c: Columns) -> El {
             _ => t.ink3,
         };
         let style = if today { num(META_M) } else { num(META) };
+        let short = match c.wide < DAY {
+            true => short_weekday(d),
+            false => format!("{} {}", short_weekday(d), d.day()),
+        };
         let mut e = row()
             .w(c.wide)
             .h(24.0)
@@ -600,8 +626,8 @@ fn days(s: &State, c: Columns) -> El {
             .key(format!("time-day-{n}"))
             .role("radio")
             .checked(on_)
-            .label(d.format("%A, %B %-d").to_string())
-            .child(txt(d.format(short).to_string(), style, ink))
+            .label(whole_day(d))
+            .child(txt(short, style, ink))
             .on_press(on(act(TimeAct::Day(d))));
         focusable(e, t)
     });
@@ -610,12 +636,12 @@ fn days(s: &State, c: Columns) -> El {
         .child(el().grow(1.0).min_w(0.0))
         .children(all);
     if c.week {
-        e = e.child(head("Total", TOTAL));
+        e = e.child(head(t!("time.total"), TOTAL));
     }
     if c.paid {
         e = e
-            .child(head("Billable", PAID))
-            .child(head("Amount", AMOUNT));
+            .child(head(t!("time.billable"), PAID))
+            .child(head(t!("time.amount"), AMOUNT));
     }
     e
 }
@@ -677,33 +703,32 @@ fn worth(t: &Tokens, cents: &BTreeMap<String, i64>, style: TextStyle, ink: Color
         1 => e.child(txt(&all[0], num(style), ink)),
         2 => e.children(all.iter().map(|x| txt(x, num(META.lh(16.0)), ink))),
         n => e
-            .child(txt(format!("{n} currencies"), style, t.ink3))
+            .child(txt(t!("time.currencies", count = n), style, t.ink3))
             .help(all.join(", ")),
     }
 }
 /// How far the week of this person is.
 fn state_of(s: &State, who: &str) -> Option<El> {
     let words = match s.week_of(who, s.time_week()[0])?.state {
-        LockState::HandedIn => "Handed in",
-        LockState::Settled => "Settled",
-        LockState::Returned => "Sent back",
+        LockState::HandedIn => t!("time.handed_in"),
+        LockState::Settled => t!("time.settled"),
+        LockState::Returned => t!("time.sent_back"),
     };
     Some(low(cut(words, META, s.t.ink3)))
 }
 /// Hours that came after the days were closed stand beside the sum, never in it.
 fn late(t: &Tokens, l: &Line) -> Option<El> {
-    let text = format!("{} late", hours(l.late));
+    let text = t!("time.hours_late", hours = hours(l.late));
     let e = || {
         low(txt(text, num(META), t.needs.ink))
             .key("time-late")
-            .help("These hours came after the days were closed. No sum has them.")
+            .help(t!("time.these_hours_came_after"))
     };
     (l.late > 0).then(e)
 }
 fn waits(s: &State, n: usize) -> El {
     let t = &s.t;
-    let words = if n == 1 { "week waits" } else { "weeks wait" };
-    frame().child(txt(format!("{n} {words} for you"), BOLD, t.ink).role("heading"))
+    frame().child(txt(tn!("time.weeks_wait", n), BOLD, t.ink).role("heading"))
 }
 /// What a line is about.
 fn subject(s: &State, l: &Line, c: Columns) -> El {
@@ -733,7 +758,11 @@ fn subject(s: &State, l: &Line, c: Columns) -> El {
             .child(number(t, i, META, t.ink3))
             .child(cut(name, BODY, ink))
             .children(lock(t, i.private));
-        let label = format!("Open {} {}", i.number(), i.title);
+        let label = t!(
+            "time.open_issue_title",
+            number = i.number(),
+            title = i.title
+        );
         return focusable(
             e.role("button")
                 .label(label)
@@ -763,7 +792,11 @@ fn typed_cell(s: &State, l: &Line, n: usize, c: Columns) -> El {
         .radius(6.0);
     let here = |x: &(Spot, usize)| x.0 == l.spot && x.1 == n;
     let day = s.time_week()[n];
-    let name = format!("{}, {}", s.time_name(&l.spot), day.format("%A"));
+    let name = format!(
+        "{}, {}",
+        s.time_name(&l.spot),
+        worded(&day.format("%A").to_string())
+    );
     if s.time.cell.as_ref().is_some_and(here) {
         let spot = l.spot.clone();
         let input = text_input(&s.time.amount, num(BODY))
@@ -801,7 +834,7 @@ fn typed_cell(s: &State, l: &Line, n: usize, c: Columns) -> El {
         ));
     }
     let label = match minutes {
-        0 => format!("{name}, no time"),
+        0 => t!("time.cell_no_time", name = name),
         m => format!("{name}, {}", hours(m)),
     };
     if day > s.today() {
@@ -818,7 +851,11 @@ fn typed_cell(s: &State, l: &Line, n: usize, c: Columns) -> El {
 }
 fn sum(s: &State, l: &Line, agents: bool, c: Columns) -> El {
     let t = &s.t;
-    let name = if agents { "Agents" } else { "Total" };
+    let name = if agents {
+        t!("time.agents")
+    } else {
+        t!("time.total")
+    };
     let (style, ink) = if agents {
         (BODY, t.ink3)
     } else {
@@ -832,7 +869,7 @@ fn sum(s: &State, l: &Line, agents: bool, c: Columns) -> El {
         .child(cut(name, style, ink));
     if !agents && l.billable > 0 && !c.paid {
         words = words.child(low(cut(
-            format!("{} billable", hours(l.billable)),
+            t!("time.hours_billable", hours = hours(l.billable)),
             num(META),
             t.ink3,
         )));
@@ -863,11 +900,11 @@ fn day(s: &State, agent: bool) -> El {
     let t = &s.t;
     let (all, now) = (s.time_entries(agent), s.now());
     let title = match agent {
-        true => "Agents".to_string(),
-        false => s.time_day().format("%A, %B %-d").to_string(),
+        true => t!("time.agents").to_string(),
+        false => whole_day(s.time_day()),
     };
     let note = match all.is_empty() {
-        true => "Nothing yet".into(),
+        true => t!("time.nothing_yet").into(),
         false => {
             let in_sum = all.iter().filter(|w| !w.late);
             hours(in_sum.map(|w| w.minutes(now)).sum())
@@ -898,8 +935,8 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
         .items_center()
         .radius(6.0);
     if range {
-        let end = w.end.map_or("now".into(), clock);
-        let text = format!("{} to {end}", clock(w.start));
+        let end = w.end.map_or(t!("time.now").into(), clock);
+        let text = t!("time.span", from = clock(w.start), to = end);
         e = e.child(txt(text, num(META), t.ink3).w(92.0));
     }
     if w.agent || s.time_team() {
@@ -923,7 +960,7 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
     } else if let Some(p) = project {
         what = what.child(bead16(t, p.bead)).child(named(&p.name));
     } else if w.note.is_empty() {
-        what = what.child(cut("No project", BODY, t.ink3));
+        what = what.child(cut(t!("time.no_project"), BODY, t.ink3));
     }
     if note {
         what = what.child(cut(&w.note, BODY, t.ink2).grow(1.0).w(0.0));
@@ -931,25 +968,22 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
     e = e.child(what);
     if !tight && w.author != w.who && !w.agent {
         let by = s.time_who(&w.author);
-        e = e.child(low(cut(format!("by {by}"), META, t.ink3)).max_w(140.0));
+        e = e.child(low(cut(t!("time.by_who", who = by), META, t.ink3)).max_w(140.0));
     }
     if w.billable && !tight {
         let worth = s.amount(w, now).filter(|_| width >= ROOMY);
-        let text = worth.map_or("Billable".into(), |(cents, currency)| {
+        let text = worth.map_or(t!("time.billable").into(), |(cents, currency)| {
             money(cents, &currency)
         });
-        e = e.child(low(txt(text, num(META), t.ink3)).label("Billable"));
+        e = e.child(low(txt(text, num(META), t.ink3)).label(t!("time.billable")));
     }
     if w.late {
-        e = e.child(
-            low(txt("Late", META, t.needs.ink))
-                .help("It ended after this day was closed. No sum has it."),
-        );
+        e = e.child(low(txt(t!("time.late"), META, t.needs.ink)).help(t!("time.it_ended_after")));
     }
     if w.locked {
         let (label, help) = match w.settled {
-            true => ("Settled", "This day is settled"),
-            false => ("Handed in", "This week is handed in"),
+            true => (t!("time.settled"), t!("time.this_day_is_settled")),
+            false => (t!("time.handed_in"), t!("time.this_week_is_handed_in")),
         };
         let mark = ic(&icons::LOCK, 12.0, t.ink3).role("image");
         e = e.child(mark.label(label).help(help));
@@ -957,7 +991,7 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
     if w.agent && mine && !tight {
         e = e.child(ghost(
             t,
-            "Count as mine",
+            t!("time.count_as_mine"),
             t.ink2,
             act(TimeAct::Take(w.id.clone())),
         ));
@@ -974,8 +1008,13 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
             .child(txt(hours(w.minutes(now)), num(MEDIUM), ink)),
     );
     e = e.child(match mine {
-        true => icon_button(t, &icons::MORE, "More", act(TimeAct::More(w.id.clone())))
-            .key(format!("time-more-{}", w.id)),
+        true => icon_button(
+            t,
+            &icons::MORE,
+            t!("time.more"),
+            act(TimeAct::More(w.id.clone())),
+        )
+        .key(format!("time-more-{}", w.id)),
         false => el().size(28.0, 28.0),
     });
     let press = match (mine && !w.agent, issue) {
@@ -1004,7 +1043,7 @@ fn fix(s: &State, w: &Work) -> El {
     let id = w.id.clone();
     let input = text_input(&s.time.words, BODY)
         .key("time-fix")
-        .label("Change this entry")
+        .label(t!("time.change_this_entry"))
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.time.words)
         .on_submit(|s: &mut State, tx| {
@@ -1050,15 +1089,20 @@ pub fn timer(s: &State, mini: bool) -> Option<El> {
     let name = match issue {
         Some(i) => format!("{} {}", i.number(), i.title),
         None if w.project.is_empty() && !w.note.is_empty() => w.note.clone(),
-        None if w.project.is_empty() => "Timer".into(),
+        None if w.project.is_empty() => t!("time.timer").into(),
         None => s.time_name(&spot),
     };
     let to = issue.map_or(Act::Go(crate::state::Screen::Time), |i| {
         Act::Open(i.id.clone())
     });
-    let stop = icon_button(t, &icons::STOP, "Stop timer", act(TimeAct::Stop(None)))
-        .size(24.0, 24.0)
-        .key("timer-stop");
+    let stop = icon_button(
+        t,
+        &icons::STOP,
+        t!("time.stop_timer"),
+        act(TimeAct::Stop(None)),
+    )
+    .size(24.0, 24.0)
+    .key("timer-stop");
     let words = txt(&spent, num(if mini { KEY } else { MEDIUM }), t.ink);
     let label = format!("{name}, {spent}");
     let open = |e: El| {
@@ -1119,9 +1163,9 @@ pub fn doubt_words(s: &State, d: &Doubt) -> [String; 3] {
     let w = s.running();
     let spent = hours(w.map_or(0, |w| w.minutes(now)));
     let text = match d.slept {
-        _ if d.ahead => "The clock of this computer was ahead when your timer started.".into(),
-        true => format!("The computer slept while your timer ran. It says {spent}."),
-        false => format!("Your timer has been running for {spent}."),
+        _ if d.ahead => t!("time.clock_was_ahead").into(),
+        true => t!("time.the_computer_slept", spent = spent),
+        false => t!("time.running_for", spent = spent),
     };
     let what = w.map(|w| {
         let project = w.project.clone();
@@ -1133,16 +1177,18 @@ pub fn doubt_words(s: &State, d: &Doubt) -> [String; 3] {
     });
     let there = d.end.with_timezone(&Local);
     let at = match there.date_naive() == s.today() {
-        true => there.format("%H:%M"),
-        false => there.format("%a %H:%M"),
+        true => clock(d.end),
+        false => format!("{} {}", short_weekday(there.date_naive()), clock(d.end)),
     };
     let does = match d.ahead {
-        true => "Say when it started".into(),
-        false => format!("Stop at {at}"),
+        true => t!("time.say_when_it_started").into(),
+        false => t!("time.stop_at", at = at),
     };
     [text, what.unwrap_or_default(), does]
 }
-pub const KEEP: &str = "Keep running";
+pub fn keep() -> &'static str {
+    t!("time.keep_running")
+}
 pub fn doubt(s: &State, d: &Doubt) -> El {
     let t = &s.t;
     let [.., stop] = doubt_words(s, d);
@@ -1153,7 +1199,7 @@ pub fn doubt(s: &State, d: &Doubt) -> El {
     row()
         .gap(6.0)
         .items_center()
-        .child(button(t, Kind::Quiet, None, KEEP, "", act(TimeAct::GoOn)))
+        .child(button(t, Kind::Quiet, None, keep(), "", act(TimeAct::GoOn)))
         .child(button(
             t,
             Kind::Secondary,
@@ -1170,15 +1216,19 @@ pub fn chip(s: &State, i: &Issue) -> El {
     let (people, agents) = s.spent_on_issue(&i.id);
     let runs = s.runs_on(&i.id);
     let text = match (people, runs) {
-        (0, false) => "Start timer".into(),
+        (0, false) => t!("time.start_timer").into(),
         (m, _) => hours(m),
     };
     let ink = if runs { t.working.glyph } else { t.ink3 };
-    let whose = if s.db.is_admin() { "Time" } else { "Your time" };
-    let does = if runs {
-        "Stop timer, T"
+    let whose = if s.db.is_admin() {
+        t!("time.time")
     } else {
-        "Start timer, T"
+        t!("time.your_time")
+    };
+    let does = if runs {
+        t!("time.stop_timer_key")
+    } else {
+        t!("time.start_timer_key")
     };
     let toggle = act(TimeAct::Toggle(Some(i.id.clone())));
     let mark = ic(&icons::CLOCK, 14.0, ink);
@@ -1191,7 +1241,11 @@ pub fn chip(s: &State, i: &Issue) -> El {
     if agents == 0 {
         return e;
     }
-    let words = txt(format!("Agents {}", hours(agents)), num(META), t.ink3);
+    let words = txt(
+        t!("time.agents_hours", hours = hours(agents)),
+        num(META),
+        t.ink3,
+    );
     row().gap(6.0).items_center().child(e).child(words)
 }
 /// The hours of a project in one line, for admins with what they are worth.
@@ -1207,13 +1261,14 @@ pub fn facts(s: &State, p: &Project) -> Option<El> {
     let ink = if near { t.needs.ink } else { t.ink };
     let mut text = hours(people);
     if let Some(b) = budget {
-        text = format!(
-            "{text} of {} h, {} %",
-            hours(b).trim_end_matches(":00"),
-            people * 100 / b
+        text = t!(
+            "time.of_budget",
+            hours = text,
+            budget = hours(b).trim_end_matches(":00"),
+            percent = people * 100 / b
         );
     } else if !s.db.is_admin() {
-        text += " by you";
+        text = t!("time.hours_by_you", hours = text);
     }
     let mut e = row()
         .key("project-time")
@@ -1231,7 +1286,11 @@ pub fn facts(s: &State, p: &Project) -> Option<El> {
     };
     e = e.children(late(t, &line));
     if agents > 0 {
-        e = e.child(txt(format!("Agents {}", hours(agents)), num(BODY), t.ink3));
+        e = e.child(txt(
+            t!("time.agents_hours", hours = hours(agents)),
+            num(BODY),
+            t.ink3,
+        ));
     }
     Some(e)
 }
@@ -1257,9 +1316,9 @@ pub fn terms(s: &State, p: &Project) -> Option<El> {
         .border(1.0, edge)
         .hover_fill(t.hover)
         .child(ic(&icons::CHECK, 14.0, ink))
-        .child(txt("Billable", META_M, ink))
+        .child(txt(t!("time.billable"), META_M, ink))
         .role("switch")
-        .label("Billable")
+        .label(t!("time.billable"))
         .checked(w.billable)
         .on_press(on(act(TimeAct::Paid(p.id.clone(), !w.billable))));
     let mut e = row()
@@ -1270,16 +1329,16 @@ pub fn terms(s: &State, p: &Project) -> Option<El> {
         .child(focusable(switch, t));
     if w.billable || w.budget.is_some() {
         e = e
-            .child(term(s, p, true, &format!("{} an hour", w.currency)))
-            .child(term(s, p, false, "hours budget"));
+            .child(term(s, p, true, &t!("time.an_hour", currency = w.currency)))
+            .child(term(s, p, false, t!("time.hours_budget")));
     }
     Some(e)
 }
 fn term(s: &State, p: &Project, rate: bool, unit: &str) -> El {
     let t = &s.t;
     let (edit, key, name) = match rate {
-        true => (&s.time.rate, "project-rate", "Hourly rate"),
-        false => (&s.time.budget, "project-budget", "Budget in hours"),
+        true => (&s.time.rate, "project-rate", t!("time.hourly_rate")),
+        false => (&s.time.budget, "project-budget", t!("time.budget_in_hours")),
     };
     let id = p.id.clone();
     let input = text_input(edit, num(META_M))
