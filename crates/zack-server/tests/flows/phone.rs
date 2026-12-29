@@ -267,6 +267,11 @@ async fn only_the_writer_can_edit_and_a_stale_form_keeps_both_texts() {
     post(&first, "Current").await.is(303);
     post(&first, "Current").await.is(303);
     let stale = post(&second, "Next </textarea>").await.is(409);
+    assert!(
+        stale
+            .body
+            .contains("This comment changed while the page was open.")
+    );
     assert!(stale.body.contains("Current</pre>"));
     assert!(stale.body.contains("Next &lt;/textarea&gt;"));
     assert_eq!(stale.hidden("rev"), "2");

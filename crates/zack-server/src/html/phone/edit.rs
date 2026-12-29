@@ -206,6 +206,16 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
             Ok(_) => Ok(redirect(&back)),
             Err(ErrorCode::NotFound | ErrorCode::Forbidden) => Err(ErrorCode::NotFound),
             Err(ErrorCode::InvalidInput) => draw(&caller, 400, "Change the text first.").await,
+            Err(code @ (ErrorCode::StaleRevision | ErrorCode::IdempotencyConflict))
+                if comment.is_some() =>
+            {
+                draw(
+                    &caller,
+                    code.http_status(),
+                    "This comment changed while the page was open. Check the current text before saving again.",
+                )
+                .await
+            }
             Err(code) => draw(&caller, code.http_status(), refused(code)).await,
         }
     };
