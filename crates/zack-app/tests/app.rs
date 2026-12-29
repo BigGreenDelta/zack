@@ -1785,6 +1785,8 @@ fn the_empty_contact_list_keeps_both_layouts_in_a_narrow_window() {
 #[test]
 fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     let mut ui = Ui::new();
+    // The sidebar has a line with the same word.
+    ui.0.update(|s, _| s.crm.fold = true);
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.0.frame(0.0);
     let tabs = |ui: &Ui| {
