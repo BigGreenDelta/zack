@@ -369,9 +369,6 @@ record! {
         pub changes: Vec<Change>,
         pub undoable: bool,
         pub inverse_of: Option<Id>,
-        /// Only in the answer of an undo: what came with the event and stays, because somebody
-        /// touched it or it was sent out.
-        pub left: Option<Vec<Ref>>,
     }
     pub struct Change {
         pub subject: Ref,

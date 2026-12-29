@@ -15,23 +15,10 @@ use unicode_normalization::UnicodeNormalization;
 /// The clock of whoever looks. Every time zone of `chrono` is one, `chrono::Local` too.
 pub trait Zone {
     fn day(&self, at: Time) -> Date;
-    /// The moment at which a day begins.
-    fn start(&self, day: Date) -> Time;
 }
 impl<Z: TimeZone> Zone for Z {
     fn day(&self, at: Time) -> Date {
         at.with_timezone(self).date_naive()
-    }
-    fn start(&self, day: Date) -> Time {
-        // In a few places the clock jumps at midnight. Then the day begins when it goes on, and
-        // where midnight comes twice, with the second one. Postgres sees it the same way.
-        (0..4)
-            .filter_map(|hour| day.and_hms_opt(hour, 0, 0))
-            .find_map(|at| self.from_local_datetime(&at).latest())
-            .map_or_else(
-                || day.and_time(chrono::NaiveTime::MIN).and_utc(),
-                |at| at.with_timezone(&chrono::Utc),
-            )
     }
 }
 
@@ -52,17 +39,6 @@ pub fn stage<'a>(deal: &Deal, pipelines: &'a [Pipeline]) -> Option<&'a DealStage
 /// Whole days since it came to its stage.
 pub fn stage_days(deal: &Deal, now: Time) -> i64 {
     (now - deal.stage_since).num_days().max(0)
-}
-/// An open deal stands still when nothing happened with it for as many days as its stage allows:
-/// neither a move nor anything on its timeline.
-pub fn stale(deal: &Deal, pipelines: &[Pipeline], now: Time) -> bool {
-    let since = deal
-        .last
-        .map_or(deal.stage_since, |l| l.max(deal.stage_since));
-    stage(deal, pipelines).is_some_and(|s| {
-        let most = s.stale_days.map(|days| chrono::Duration::days(days.into()));
-        s.kind == StageKind::Open && most.is_some_and(|most| now - since >= most)
-    })
 }
 /// The stages in the order of their pipelines.
 pub fn stages(pipelines: &[Pipeline]) -> impl Iterator<Item = &DealStage> {
@@ -155,13 +131,11 @@ pub enum Asks {
         any: Vec<Id>,
     },
 }
-/// Days, with the first one that is over it. The moments are where those two begin.
+/// Days, with the first one that is over it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Range {
     pub from: Option<Date>,
     pub to: Option<Date>,
-    from_at: Option<Time>,
-    to_at: Option<Time>,
 }
 
 /// The rules of a list and the words of a search, ready for any number of records.
@@ -233,7 +207,7 @@ fn test<'a>(of: CrmKind, rule: &Rule, seen: &Seen<'a>) -> Result<Test<'a>, Wrong
     })
 }
 /// A rule with this question says everything without a value.
-pub fn takes_nothing(is: Is) -> bool {
+fn takes_nothing(is: Is) -> bool {
     use crate::Is::*;
     matches!(
         is,
@@ -378,13 +352,7 @@ fn days(is: Is, given: &[RuleValue], seen: &Seen<'_>) -> Option<Range> {
         Is::ThisYear => months(1, 0, 12)?,
         _ => return None,
     };
-    let start = |d: Option<Date>| d.map(|d| seen.zone.start(d));
-    Some(Range {
-        from,
-        to,
-        from_at: start(from),
-        to_at: start(to),
-    })
+    Some(Range { from, to })
 }
 /// How a list is sorted: by each field in turn, then by id.
 #[derive(Debug, Clone, PartialEq)]

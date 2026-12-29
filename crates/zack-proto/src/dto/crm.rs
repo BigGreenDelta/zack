@@ -286,9 +286,6 @@ record! {
         pub creator: Id,
         pub created: Time,
         pub archived: bool,
-        /// Only in the answer of a save: what its new stage would have set, and a person wrote by
-        /// hand. It stayed.
-        pub kept: Option<Vec<String>>,
     }
     pub struct DealListInput {
         pub id: Option<Id>,
@@ -367,10 +364,6 @@ record! {
         pub id: Id,
         pub name: Short<80>,
         pub kind: StageKind,
-        /// After so many days a deal stands still here.
-        pub stale_days: Option<u32>,
-        #[schemars(length(max = 10))]
-        pub on_enter: Option<Vec<StageAction>>,
     }
     /// A field of your own.
     pub struct Field {
@@ -522,31 +515,6 @@ pub type DealSaveOutput = Deal;
 /// Newest first, with pinned ones before all others on the first page.
 pub type NoteListOutput = List<ContactNote>;
 
-/// Happens on the server when a deal comes to a stage, once for each move and never in an import.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
-pub enum StageAction {
-    /// Makes a task for the owner of the deal, or for `to`.
-    Task {
-        title: Short<180>,
-        /// Due so many days later.
-        days: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(transform = never_null)]
-        to: Option<Id>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(transform = never_null)]
-        task: Option<TaskKind>,
-    },
-    /// Tells somebody in their inbox.
-    Tell {
-        who: Id,
-    },
-    Set {
-        field: Short<80>,
-        value: FieldValue,
-    },
-}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum RuleValue {
@@ -735,9 +703,7 @@ impl PipelineEdit {
                     && kinds(StageKind::Won) == 1
                     && kinds(StageKind::Lost) >= 1
                     && kinds(StageKind::Open) >= 1
-                    && all.iter().all(|s| {
-                        !s.name.is_empty() && s.on_enter.as_ref().is_none_or(|n| n.len() <= 10)
-                    })
+                    && all.iter().all(|s| !s.name.is_empty())
             })
     }
 }
