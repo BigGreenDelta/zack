@@ -16,7 +16,12 @@ pub fn view(s: &State, _: Room) -> El {
         .grow(1.0)
         .min_h(0.0)
         .child(header(t, title, vec![], vec![]))
-        .child(empty(t, title, t!("crm_app.nothing_yet"), None))
+        .child(empty(
+            t,
+            title,
+            t!("crm_app.nothing_yet"),
+            Some(super::crm_import::offer(s)),
+        ))
 }
 /// A dialog of this screen.
 pub(super) fn sheet(_: &State, _: (f32, f32), sheet: &Sheet) -> El {

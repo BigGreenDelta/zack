@@ -362,5 +362,14 @@ fn team(s: &State) -> Vec<El> {
         let note = para(note, META, t.ink3).px(8.0).pb(8.0);
         std::iter::once(note).chain(parts).collect()
     }));
+    if s.has_crm() {
+        all.push(group(t, t!("crm_app.customers")));
+        all.push(line(
+            t,
+            t!("crm_bring.title"),
+            t!("crm_bring.settings_text"),
+            Some(super::crm_import::offer(s)),
+        ));
+    }
     all
 }
