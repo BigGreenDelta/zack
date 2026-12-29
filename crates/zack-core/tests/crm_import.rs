@@ -1861,6 +1861,27 @@ async fn what_a_file_does_not_say_changes_nothing() {
     alike(&w.rows(all).await, &before);
 }
 
+/// An address is on one contact, also when the line says by our own id who it is about.
+#[tokio::test]
+async fn our_own_id_brings_no_address_of_somebody_else() {
+    let w = World::new().await;
+    let ida = json!({"email": "ida@example.test"});
+    let ida = w.save(w.ada, "Ida", ida).await.unwrap();
+    let ben = json!({"email": "ben@example.test"});
+    w.save(w.ada, "Ben", ben).await.unwrap();
+    let before = w.all().await;
+    for more in ["Email", "Additional emails"] {
+        let text = format!(
+            "Record ID|First name|{more}\n{}|Ida|ben@example.test",
+            ida["id"].as_str().unwrap()
+        );
+        let look = w.files(w.ada, json!({}), &[("contact", &text)]).await;
+        assert!(has(&look, "fits_two", ""), "{look}");
+        w.write(w.ada, &look).await;
+        alike(&w.all().await, &before);
+    }
+}
+
 /// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.
 #[tokio::test]
 #[ignore = "measures a run of 25,000 records"]

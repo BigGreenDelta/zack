@@ -479,14 +479,12 @@ enum Is {
 }
 /// By its id, by an address or a domain, and only then by the name.
 fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
-    let ours = ours(&line.outside);
-    if let Some((id, mine)) = ours.and_then(|id| known.ours.get_key_value(&id)) {
-        return match mine {
-            true => Is::One(*id),
-            false => Is::Out(ImportWhy::OtherScope),
-        };
+    let ours = ours(&line.outside).and_then(|id| known.ours.get_key_value(&id));
+    if ours.is_some_and(|(_, mine)| !mine) {
+        return Is::Out(ImportWhy::OtherScope);
     }
-    let linked = known.linked.get(&line.outside).map(|l| vec![l.id]);
+    let linked = || known.linked.get(&line.outside).map(|l| l.id);
+    let linked = ours.map(|(id, _)| *id).or_else(linked).map(|id| vec![id]);
     let linked = linked.unwrap_or_else(|| {
         let merged = shaped.merged.iter();
         let mut ids: Vec<Id> = merged
