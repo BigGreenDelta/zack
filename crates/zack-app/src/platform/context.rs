@@ -221,7 +221,7 @@ pub fn view(s: &State, size: (f32, f32)) -> Option<El> {
         .padding(4.0)
         .scroll(rune::ScrollSpec::default())
         .role("menu")
-        .label("Menu")
+        .label(t!("context.menu"))
         .children(rows)
         .modal_tx(true, |_: &mut State, tx: &mut Tx| {
             tx.resolve_popup_menu(None)

@@ -45,10 +45,10 @@ async fn list(
         );
         // An operator can set one word without the other. The page says what is really the case.
         let now = match (creates, finishes) {
-            (true, true) => "Creates and finishes issues",
-            (true, false) => "Creates issues · You finish",
-            (false, true) => "Suggests its changes to you · Finishes its own issues",
-            (false, false) => "Suggests its changes to you · You finish",
+            (true, true) => t!("agents.creates_and_finishes_issues"),
+            (true, false) => t!("agents.creates_issues_you_finish"),
+            (false, true) => t!("agents.suggests_its_changes_to_you_2"),
+            (false, false) => t!("agents.suggests_its_changes_to_you"),
         };
         let button = |action: &str, label: &str| {
             format!("<button name=\"action\" value=\"{action}\">{label}</button>")
@@ -56,10 +56,10 @@ async fn list(
         // From a state in between both ways are open, the tighter one as well.
         let mut ways = String::new();
         if creates || finishes {
-            ways += &button("ask", "Require my approval");
+            ways += &button("ask", t!("agents.require_my_approval"));
         }
         if !(creates && finishes) {
-            ways += &button("alone", "Allow creating and finishing");
+            ways += &button("alone", t!("agents.allow_creating_and_finishing"));
         }
         // One short form for each, so a hundred of them stay below the page limit.
         let _ = write!(
@@ -71,21 +71,33 @@ async fn list(
         );
     }
     let rows = if rows.is_empty() {
-        "<p>No agent is connected for you yet.</p>".into()
+        format!("<p>{w0}</p>", w0 = t!("agents.no_agent_is_connected_for"))
     } else {
         format!("<ul class=\"rows\">{rows}</ul>")
     };
     let more = if agents.len() > 100 {
-        "<p class=\"fine\">Only the first 100 are shown.</p>"
+        &format!(
+            "<p class=\"fine\">{w0}</p>",
+            w0 = t!("agents.only_the_first_100_are")
+        )
     } else {
         ""
     };
     let main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div>
-<section class=\"card\">{}<h1>Your agents</h1><p>An allowed agent creates issues, changes what is yours or its own, and finishes what is assigned to it, with proof. You can undo that, or reopen the issue once Slack has told somebody about it.</p><p>If you require your approval, it only comments, asks, starts its own issues and hands them in for review. It suggests every other change to you, or leaves it to you.</p>{rows}{more}</section>",
-        note(message)
+        "<div class=\"bar\"><p><a href=\"/\">{w0}</a></p></div>
+<section class=\"card\">{}<h1>{w1}</h1><p>{w2}</p><p>{w3}</p>{rows}{more}</section>",
+        note(message),
+        w0 = t!("agents.back_to_home"),
+        w1 = t!("agents.your_agents"),
+        w2 = t!("agents.an_allowed_agent_creates_issues"),
+        w3 = t!("agents.if_you_require_your_approval")
     );
-    Ok(layout(status, "Your agents", " class=\"wide\"", &main))
+    Ok(layout(
+        status,
+        t!("agents.your_agents"),
+        " class=\"wide\"",
+        &main,
+    ))
 }
 
 pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
@@ -95,7 +107,7 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             return Ok(home::front(PATH).post(&app, &parts, &form).await);
         };
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
-            let message = "This page was open too long. Decide again.";
+            let message = t!("html.this_page_was_open_too_2");
             return list(&app, &caller, 403, Some(message)).await;
         }
         let agent = form.agent.ok_or(ErrorCode::InvalidInput)?;
