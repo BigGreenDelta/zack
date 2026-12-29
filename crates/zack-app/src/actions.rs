@@ -366,7 +366,7 @@ fn app(s: &State) -> Vec<Row> {
         },
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
         Row {
-            also: "sort order agents inbox",
+            also: t!("asks.sort_order"),
             ..c(&icons::INBOX, people, "", Act::PeopleFirst)
         },
     ]);

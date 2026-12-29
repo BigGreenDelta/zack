@@ -157,6 +157,7 @@
   "asks.sample_no_files": "Die Beispieldaten haben keine Dateien",
   "asks.sample_told": "Gesagt, im Beispiel hört es niemand",
   "asks.sending": "Wird gesendet",
+  "asks.sort_order": "sortieren Reihenfolge Agenten Inbox",
   "asks.stop": "Stoppen",
   "asks.told_to_stop": "Stopp ist angekommen.",
   "asks.waits_for_you": "Wartet auf dich",

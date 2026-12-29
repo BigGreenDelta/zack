@@ -81,6 +81,10 @@ fn filled(en: &str) -> Option<String> {
                 "" => rest.len(),
                 _ => rest.find(after)?,
             };
+            let count = matches!(name, "n" | "from" | "to");
+            if count && !rest[..at].bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             found.push((name, &rest[..at]));
             rest = &rest[at + after.len()..];
         }
@@ -288,6 +292,11 @@ mod tests {
                 "Codex kann api.example.com aufrufen, ohne den Key zu sehen.",
             ),
             ("Codex receives the key.", "Codex bekommt den Key."),
+            ("Pick 2", "Wähl 2"),
+            ("Pick at least 2", "Wähl mindestens 2"),
+            ("Pick up to 3", "Wähl höchstens 3"),
+            ("Pick 1 to 3", "Wähl 1 bis 3"),
+            ("Pick a color", "Pick a color"),
             ("", ""),
         ] {
             assert_eq!(worded(en), de);

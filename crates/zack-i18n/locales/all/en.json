@@ -157,6 +157,7 @@
   "asks.sample_no_files": "The sample data has no files",
   "asks.sample_told": "Told, in the sample nobody hears it",
   "asks.sending": "Sending",
+  "asks.sort_order": "sort order agents inbox",
   "asks.stop": "Stop",
   "asks.told_to_stop": "Told to stop.",
   "asks.waits_for_you": "Waits for you",
