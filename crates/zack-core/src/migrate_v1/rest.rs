@@ -599,14 +599,24 @@ pub async fn migrate_v1_rest(
         .items
         .into_iter()
         .partition(|i| super::of_contacts(i.source));
-    for item in &items {
+    let mut missing_chats = Vec::new();
+    for item in items {
         match known.remove(&(item.source.to_owned(), item.id.clone())) {
-            // Older imports and deleted sessions have no live chat receipt.
-            None if item.source == "source" => {}
+            None if item.source == "source" => missing_chats.push(item),
             Some(digest) if digest[..] == item.digest => {}
             Some(_) => other += 1,
             None => new += 1,
         }
+    }
+    // Use the full import's deletion and ownership checks under the same lock.
+    super::chats::reconcile(Some(&mut tx), &mut read, &mut missing_chats).await?;
+    report.blockers.append(&mut read.blockers);
+    if !missing_chats.is_empty() {
+        report.impossible(
+            "personal chats need a full import, run migrate-v1",
+            "source",
+            missing_chats.len() as u64,
+        );
     }
     let gone = known.len();
     if other + new > 0 || gone > 0 {

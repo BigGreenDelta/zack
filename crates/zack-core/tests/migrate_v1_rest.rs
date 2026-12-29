@@ -2180,3 +2180,27 @@ async fn contacts(w: World, way: &str) {
         }
     }
 }
+
+#[tokio::test]
+async fn repair_reports_missing_chats_except_deleted_sessions() {
+    between_databases(async |w: World| {
+        run(&w.v1, "INSERT INTO source(occurred_at,id,created_by,kind,title,text,meta)
+            SELECT now(),md5(n::text)::uuid,id,'transcript','Chat '||n,'Transcript '||n,
+              jsonb_build_object('origin','fast-save','session','s'||n,'part',1)
+            FROM generate_series(1,3) n CROSS JOIN actor WHERE handle='ada'").await;
+        w.earlier().await;
+        run(&w.v2, "INSERT INTO deleted_saved_sessions
+            SELECT workspace_id,owner_id,sha256(convert_to(session,'UTF8')) FROM saved_chats WHERE session='s2';
+            DELETE FROM saved_chats WHERE session IN ('s1','s2');
+            DELETE FROM migration_map WHERE source_table='source' AND source_id IN (md5('1')::uuid::text,md5('2')::uuid::text)").await;
+        for dry in [true, false] {
+            let report = w.rest(dry).await;
+            assert_eq!(report["blockers"], json!([]));
+            assert_eq!(report["not_possible"]["personal chats need a full import, run migrate-v1"]["source"], 1);
+            assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_chats").await, 1);
+        }
+        w.import().await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_chats WHERE session IN ('s1','s3')").await, 2);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_chats WHERE session='s2'").await, 0);
+    }).await;
+}
