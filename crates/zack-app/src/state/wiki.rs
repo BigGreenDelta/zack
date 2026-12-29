@@ -1734,7 +1734,8 @@ impl State {
         let (Some(p), Some(q)) = (&self.wiki.popup, self.popup_query()) else {
             return vec![];
         };
-        let query = q.trim().to_lowercase();
+        let fold = |s: &str| s.to_lowercase().replace('ё', "е");
+        let query = fold(q.trim());
         if p.kind == Pop::Block {
             let kind = |k| Choice::Block(Some(k));
             let all = [
@@ -1794,7 +1795,7 @@ impl State {
         }
         let mut out = vec![];
         let score = |name: &str| {
-            let name = name.to_lowercase();
+            let name = fold(name);
             match name.find(&query) {
                 Some(0) => Some(0),
                 Some(_) => Some(1),
@@ -1848,7 +1849,7 @@ impl State {
                     .take(5)
                     .map(|(_, i)| (i.title.clone(), i.id.clone(), Choice::Issue(i.id.clone()))),
             );
-            let exact = |x: &(String, String, Choice)| x.0.to_lowercase() == query;
+            let exact = |x: &(String, String, Choice)| fold(&x.0) == query;
             if !out.iter().any(exact) {
                 let name = q.trim().to_string();
                 out.push((
