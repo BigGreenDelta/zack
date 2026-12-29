@@ -284,10 +284,19 @@ impl Computer {
         ssh
     }
     async fn runs(&self, to: &Self, line: &str) -> Output {
-        let run = self.ssh(&[], to, line).await.output();
-        let run = tokio::time::timeout(Duration::from_secs(60), run).await;
-        run.unwrap_or_else(|_| panic!("{line}: {}\n{}", held(&self.log), held(&to.log)))
-            .unwrap()
+        // What `ssh` does goes into a file, so a wait that is too long says where it stopped.
+        let steps = self.cli.home.0.join(format!("ssh-{}.log", Id::new_v4()));
+        let steps = steps.to_str().unwrap();
+        let mut ssh = self.ssh(&["-v", "-E", steps], to, line).await;
+        let began = Instant::now();
+        let run = tokio::time::timeout(Duration::from_secs(60), ssh.output()).await;
+        println!("{line:.40}: {:?}", began.elapsed());
+        run.unwrap_or_else(|_| {
+            let steps = fs::read(steps).unwrap_or_default();
+            let (here, there) = (held(&self.log), held(&to.log));
+            panic!("{line}: {here}\n{there}\n{}", show(&steps))
+        })
+        .unwrap()
     }
     async fn refused(&self, to: &Self, why: &str) {
         let run = self.runs(to, "echo in").await;
