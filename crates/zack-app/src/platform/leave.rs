@@ -352,7 +352,7 @@ pub(super) fn on_signal(app: AppHandle<State>) {
                 return;
             };
             end.recv().await;
-            super::last::note("asked to end by the system or another program (SIGTERM)");
+            super::last::to_log("asked to end by the system or another program (SIGTERM)");
             app.update(|s: &mut State, tx: &mut Tx| {
                 if s.voice_ends() {
                     s.shell.leave.waits = Some((None, 0));
@@ -363,7 +363,7 @@ pub(super) fn on_signal(app: AppHandle<State>) {
             });
             // A second one does not wait for a window that hangs.
             end.recv().await;
-            super::last::note("asked a second time, so it ended at once");
+            super::last::to_log("asked a second time, so it ended at once");
             std::process::exit(143);
         });
     });

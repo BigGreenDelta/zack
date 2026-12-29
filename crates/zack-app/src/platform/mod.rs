@@ -130,7 +130,7 @@ pub fn claim(what: Option<&str>, dir: Option<&std::path::Path>) -> Result<bool, 
         rune_update::dialog::alert(rune_update::dialog::Kind::Error, NAME, e);
     })?;
     if !first {
-        last::note("handed over to the Zack that is open, or to the updated one");
+        last::to_log("handed over to the Zack that is open, or to the updated one");
         return Ok(false);
     }
     notify::register();

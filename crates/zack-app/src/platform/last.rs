@@ -17,12 +17,12 @@ pub(crate) fn start(dir: Option<&Path>) {
     }
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |why| {
-        note(&why.to_string());
+        to_log(&why.to_string());
         usual(why);
     }));
 }
 /// One line about an end that nobody asked for in the window.
-pub fn note(text: &str) {
+pub fn to_log(text: &str) {
     if let Some(file) = FILE.get() {
         // Nothing else can be said about it, and the end goes on.
         let _ = write(file, text);
