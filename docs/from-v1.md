@@ -109,6 +109,12 @@ Read the access changes in `blockers`. A person or agent going from no access or
 
 Check `tables`, `excluded` and `saved_chats` against the copy. Earlier project numbers and duplicate chat addresses remain usable. Personal chat counts refer to source parts. A repeated import keeps subsequent edits, redactions and deletions. The restricted archive does not erase records that an older importer already wrote. Use an empty target for the first move.
 
+Only the apply report counts citations to deleted chats and quotes without a matching passage, because the importer checks them against the saved transcripts after writing them.
+
+Publishing a private page or transferring it to another owner does not give new readers access to its imported files, so they may see broken images.
+
+A file linked only from a draft issue has no reader after the move, even after approval, because the draft arrives as a proposal.
+
 ## Complete an earlier import
 
 The first released importer gave every old version and name of a page the audience the page has today. In v1 pages could begin as drafts, and nothing in the imported rows proves which of the old ones were ever published. It also left behind contacts and what v2 keeps in another shape. The release with migrations `0009` and `0025` repairs the first, a command the second.
