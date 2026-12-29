@@ -1,0 +1,122 @@
+Berlin|DE|6
+München|DE|18
+Köln|DE|9
+Münster|DE|12
+Mainz|DE|27
+
+Albers Papier|Hamburg|DE|14
+Harbour Lane Bakery|Bristol|GB|22
+Brandner Optik|Graz|AT|9
+Northfield Cycles|Leeds|GB|17
+Weinhaus Seidl|Wien|AT|11
+Pinewood Outdoor|Denver|US|64
+Möbel Hartwig|Kassel|DE|120
+Clearwater Ceramics|Portland|US|8
+Buchhandlung Rieger|Freiburg|DE|12
+Alder & Finch|Edinburgh|GB|31
+Käserei Imhof|Luzern|CH|26
+Greenhill Garden Centre|Cork|IE|45
+Spielwaren Lindner|Nürnberg|DE|19
+Maple Street Records|Toronto|CA|6
+Goldschmiede Arnold|Pforzheim|DE|5
+Summit Coffee Roasters|Seattle|US|38
+Teehaus Winkler|Bremen|DE|7
+Fairview Pharmacy|Dublin|IE|28
+Radhaus Steiner|Salzburg|AT|15
+Lakeside Interiors|Chicago|US|52
+Naturkost Behrens|Oldenburg|DE|33
+Oakridge Hardware|Austin|US|74
+Schuhhaus Metzler|Stuttgart|DE|41
+Bluebell Florists|York|GB|4
+Uhren Zimmermann|Basel|CH|10
+Willow Kids|Boston|US|13
+Hofladen Petersen|Flensburg|DE|8
+Copper Kettle Kitchens|Manchester|GB|57
+Musikhaus Berger|Leipzig|DE|21
+Seaview Surf Shop|San Diego|US|9
+Stoffe Engel|Krefeld|DE|16
+Riverside Books|Oxford|GB|11
+Bäckerei Thoma|Ulm|DE|36
+Fernwood Pets|Vancouver|CA|24
+Sanitätshaus Krüger|Dortmund|DE|48
+
+Katharina
+Oliver
+Birgit
+Daniel
+Hannah
+Stefan
+Emily
+Markus
+Claire
+Tobias
+Grace
+Andreas
+Megan
+Florian
+Rachel
+Ulrike
+Simon
+Martina
+Edward
+Sabine
+Lucas
+Franziska
+Henry
+Monika
+Victoria
+Matthias
+Alice
+Dominik
+Laura
+Georg
+Charlotte
+Philipp
+Heather
+Susanne
+Patrick
+Julia
+Robert
+Eva
+
+Albrecht
+Bennett
+Dietrich
+Carter
+Ebert
+Fletcher
+Fuchs
+Gibson
+Haas
+Harding
+Jansen
+Hughes
+Kaiser
+Lawson
+Kuhn
+Mitchell
+Lorenz
+Osborne
+Maurer
+Palmer
+Neumann
+Reynolds
+Pfeiffer
+Sanders
+Reuter
+Turner
+Sauer
+Walsh
+Schuster
+Whitaker
+Seidel
+Barnes
+Thiele
+Cooper
+Ulrich
+Ellis
+Wagner
+Foster
+Ziegler
+Graham
+Busch

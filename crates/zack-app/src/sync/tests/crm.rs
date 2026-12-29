@@ -92,7 +92,7 @@ fn a_person_without_a_project_is_there_with_their_company_and_deal() {
     ui.update(|s, tx| s.run(Act::Crm(CrmAct::Open(on(CrmKind::Contact, C1))), tx));
     assert_eq!(
         (ui.state.screen, ui.state.record()),
-        (Screen::Record, Some(&on(CrmKind::Contact, C1)))
+        (Screen::Customers, Some(&on(CrmKind::Contact, C1)))
     );
 }
 
@@ -155,15 +155,15 @@ fn what_is_done_offline_reaches_the_server_whole_and_in_order() {
     round_now(&mut ui);
     wait(&mut ui, "an empty queue", |s| s.queued == 0);
     assert!(ui.state.ov.is_none(), "nothing was refused");
+    // The new deal waits for its company. Another deal may overtake both.
     let deals: Vec<zack_proto::DealSaveInput> = sent(&fake, "deal.save");
-    let last = &deals[deals.len() - 2..];
-    assert_eq!(
-        last[0].companies.as_ref().unwrap()[0].to_string(),
-        made[0].id
-    );
-    assert_eq!(last[1].stage.unwrap().to_string(), WON);
+    let new = deals.iter().find(|d| d.id.to_string() == made[1].id);
+    let of = new.unwrap().companies.as_ref().unwrap();
+    assert_eq!(of[0].to_string(), made[0].id);
     // Only the stage: the server sets the day, and nothing else of the deal is written again.
-    let moved = bodies(&fake, "deal.save").pop().unwrap();
+    let all = bodies(&fake, "deal.save");
+    let moved = all.iter().find(|d| d["id"] == DEAL).unwrap();
+    assert_eq!(moved["stage"], WON);
     assert_eq!(moved.as_object().unwrap().len(), 3, "{moved}");
     let _: Vec<zack_proto::CompanySaveInput> = sent(&fake, "company.save");
     let _: Vec<zack_proto::CrmSaveInput> = sent(&fake, "crm.save");
@@ -219,7 +219,7 @@ fn a_server_without_customers_shows_the_rest() {
     let s = &ui.state;
     assert!(!s.db.crm && !s.has_crm() && !s.db.older);
     assert!(!s.off(zack_proto::parts::Part::Time) && !s.off(zack_proto::parts::Part::Contacts));
-    ui.update(|s, _| s.apply(Act::Go(Screen::Deals)));
+    ui.update(|s, _| s.apply(Act::Go(Screen::Customers)));
     assert_eq!(ui.state.screen, Screen::Inbox);
     assert!(toasted(&ui.state, t!("company.server_is_older")));
     ui.update(|s, _| s.apply(Act::Go(Screen::Time)));
@@ -236,7 +236,7 @@ fn what_a_screen_asks_comes_back_to_it() {
     let (fake, _device, mut ui) = open();
     let ask = |ui: &mut Window, input: Value| {
         let mut key = None;
-        ui.update(|s, _| key = s.crm_ask(Asker::Report, "crm.report", input));
+        ui.update(|s, _| key = s.crm_ask(Asker::Import, "crm.report", input));
         key.unwrap()
     };
     let heard = |ui: &mut Window, key: &str| {
@@ -295,21 +295,10 @@ fn the_past_of_an_import_comes_in_pages() {
     wait(&mut ui, "no answer", |s| s.crm.record.failed());
 }
 
-/// Somebody types in a field, and a colleague archives the record. The words come back as a question,
-/// on the page and in the table.
+/// Somebody types in a field, and a colleague archives the record. The words come back as a question.
 #[test]
 fn words_typed_in_a_record_that_somebody_archives_come_back() {
-    use crate::state::{crm_lists, crm_record};
-    let asks = |ui: &mut Window, fake: &Mutex<Fake>, op: &str, field: &str, words: &str| {
-        round_now(ui);
-        wait(ui, "the question", |s| s.deciding());
-        assert_eq!(bodies(fake, op).pop().unwrap()[field], words);
-        let Some(crate::state::Overlay::Conflict(p)) = &ui.state.ov else {
-            panic!("no question")
-        };
-        assert_eq!(p.input[field], words);
-    };
-
+    use crate::state::crm_record;
     let (fake, _device, mut ui) = open();
     ui.update(|s, tx| {
         s.run(Act::Crm(CrmAct::Open(on(CrmKind::Company, FIRM))), tx);
@@ -317,19 +306,14 @@ fn words_typed_in_a_record_that_somebody_archives_come_back() {
         s.crm.record.text = TextEdit::new("+49 251 1234");
     });
     archived(&fake, "company", FIRM);
-    asks(&mut ui, &fake, "company.save", "phone", "+49 251 1234");
-
-    let (fake, _device, mut ui) = open();
-    ui.update(|s, tx| {
-        s.run(Act::Go(Screen::Companies), tx);
-        let edit = crm_lists::Do::Edit(FIRM.into(), "domain".into());
-        s.run(Act::Crm(CrmAct::Lists(edit)), tx);
-        let cell = s.crm.lists.cell.as_mut().expect("a cell");
-        cell.entry.text = TextEdit::new("vogt-flowers.example.com");
-    });
-    archived(&fake, "company", FIRM);
-    let new = "vogt-flowers.example.com";
-    asks(&mut ui, &fake, "company.save", "domain", new);
+    round_now(&mut ui);
+    wait(&mut ui, "the question", |s| s.deciding());
+    let sent = bodies(&fake, "company.save").pop().unwrap();
+    assert_eq!(sent["phone"], "+49 251 1234");
+    let Some(crate::state::Overlay::Conflict(p)) = &ui.state.ov else {
+        panic!("no question")
+    };
+    assert_eq!(p.input["phone"], "+49 251 1234");
 }
 
 /// Two people say why a deal was lost. The dialog knows what the deal was when it opened, so the
@@ -354,31 +338,6 @@ fn what_a_stage_needs_is_saved_on_what_was_seen() {
     let sent = bodies(&fake, "deal.save");
     assert_eq!((sent.len(), &sent[0]["expected"]), (1, &json!("4")));
     assert_eq!(reason(&ui.state).as_deref(), Some("Too late"));
-}
-
-/// The same on the board, where the dialog is another one.
-#[test]
-fn what_a_stage_needs_on_the_board_is_saved_on_what_was_seen() {
-    use crate::state::crm_lists::Do;
-    let (fake, _device, mut ui) = open();
-    let run = |ui: &mut Window, act: Do| {
-        ui.update(|s, tx| s.run(Act::Crm(CrmAct::Lists(act)), tx));
-    };
-    ui.update(|s, tx| s.run(Act::Go(Screen::Deals), tx));
-    run(&mut ui, Do::Drop(vec![DEAL.into()], LOST.into(), None));
-    ui.update(|s, _| {
-        let form = s.crm.lists.form.as_mut().expect("a form");
-        form.entries[0].text = TextEdit::new("Too expensive");
-    });
-    elsewhere(&fake, deal("5", json!({"reason": "Too late"})));
-    round_now(&mut ui);
-    wait(&mut ui, "their reason", |s| {
-        s.db.deal(DEAL).unwrap().reason.as_deref() == Some("Too late")
-    });
-    fake.lock().unwrap().refuse = true;
-    run(&mut ui, Do::FormDone);
-    wait(&mut ui, "the question", |s| s.deciding());
-    assert_eq!(bodies(&fake, "deal.save")[0]["expected"], "4");
 }
 
 /// Offline a deal goes on by two stages, and somebody else gives it another name. The server gets
@@ -462,26 +421,15 @@ fn today_is_the_day_of_the_profile() {
             let mut f = fake.lock().unwrap();
             f.more = all();
             f.zone = Some(zone);
-            f.more.pop();
-            f.more
-                .push(deal("4", json!({ "close_on": far(hours).to_string() })));
         }
         let device = device_of_leo(&origin, &fake);
-        let today = json!({"any": [{"all": [{"field": "close_on", "is": "today"}]}]});
-        let today: zack_proto::Rules = serde_json::from_value(today).unwrap();
-        let found = |s: &State| {
-            let found = s.db.found(CrmKind::Deal, Some(&today), None, None, s.now());
-            assert_eq!(found.unwrap().len(), 1, "{zone}");
-        };
         let mut ui = window(&device);
         wait(&mut ui, "the deal", |s| s.db.deal(DEAL).is_some());
-        found(&ui.state);
         drop(ui);
         // It is the same without a connection.
         fake.lock().unwrap().gone = true;
         let mut ui = window(&device);
         wait(&mut ui, "the deal again", |s| s.db.deal(DEAL).is_some());
-        found(&ui.state);
         // A deal that is won closes on that day, here and in the queue.
         let won = json!({"stage": WON, "close_on": null});
         ui.update(|s, _| s.save_record("Won", &on(CrmKind::Deal, DEAL), won, None));
@@ -493,23 +441,4 @@ fn today_is_the_day_of_the_profile() {
         round_now(&mut ui);
         assert_eq!(closes(&ui.state), Some(far(hours)), "{zone}");
     }
-}
-
-/// A task has changed when the server says, and not just now.
-#[test]
-fn a_task_from_last_year_did_not_change_today() {
-    let mut rows = rows();
-    let task = rows.iter_mut().find(|r| r.id == I1).unwrap();
-    task.data["task"] = json!("todo");
-    task.data["updated_at"] = json!("2025-06-01T10:00:00Z");
-    let db = project(rows, today(), Some(U1.parse().unwrap()));
-    let asked = |is: Value| {
-        let rules = json!({"any": [{"all": [is]}]});
-        let rules: zack_proto::Rules = serde_json::from_value(rules).unwrap();
-        let found = db.found(CrmKind::Task, Some(&rules), None, None, Utc::now());
-        found.unwrap().len()
-    };
-    assert_eq!(asked(json!({"field": "updated_at", "is": "today"})), 0);
-    let old = json!({"field": "updated_at", "is": "before", "value": "2025-06-03"});
-    assert_eq!(asked(old), 1);
 }

@@ -1,8 +1,10 @@
-//! The frame around the customers of a team: their places in the sidebar, how to get to each screen,
-//! and that all of it is gone where a team does not use it.
+//! The customers of a team: their one place in the sidebar, the list and the board by stage with a
+//! pointer and a keyboard, and that all of it is gone where a team does not use it.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use zack_app::model::*;
-use zack_app::state::crm::CrmAct;
+use zack_app::state::crm::{CrmAct, Sheet as Of};
+use zack_app::state::crm_lists::{Do, next_task};
+use zack_app::state::crm_record::{Do as Rec, Sheet};
 use zack_app::state::{Act, Overlay, PalItem, Screen, State};
 use zack_app::{keys, views};
 use zack_proto::parts::Part;
@@ -44,36 +46,63 @@ impl Ui {
     fn has(&self, key: &str) -> bool {
         self.0.find(key).is_some()
     }
+    fn at(&self, key: &str) -> (f32, f32) {
+        let at = self.0.find(key);
+        at.unwrap_or_else(|| panic!("{key} is not on screen"))
+    }
+    fn click(&mut self, key: &str) {
+        let (x, y) = self.at(key);
+        self.0.pointer_down(x, y);
+        self.0.pointer_up(x, y);
+        self.settle();
+    }
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.0.pointer_move(from.0, from.1);
+        self.0.pointer_down(from.0, from.1);
+        for n in 1..=8 {
+            let part = n as f32 / 8.0;
+            let at = |a: f32, b: f32| a + (b - a) * part;
+            self.0.pointer_move(at(from.0, to.0), at(from.1, to.1));
+            self.0.frame(DT);
+        }
+        self.0.pointer_up(to.0, to.1);
+        self.settle();
+    }
+    fn lists(&mut self, act: Do) {
+        self.run(Act::Crm(CrmAct::Lists(act)));
+    }
+    /// The customers of the whole team.
+    fn customers(board: bool) -> Self {
+        let mut ui = Self::new(State::mock());
+        ui.run(Act::Go(Screen::Customers));
+        ui.lists(Do::Board(board));
+        ui
+    }
+    /// The IDs in this group, from above.
+    fn ids(&self, n: usize) -> Vec<String> {
+        let all = self.s().crm_list();
+        all[n].rows.iter().map(|r| r.id.clone()).collect()
+    }
+    fn stage(&self, kind: StageKind) -> Id {
+        let all = &self.s().db.pipelines[0].stages;
+        all.iter().find(|x| x.kind == kind).unwrap().id
+    }
+    fn deal(&self, id: &str) -> &Deal {
+        self.s().db.deal(id).unwrap()
+    }
 }
-const PLACES: [(&str, &str, Screen); 5] = [
-    ("nav-Contacts", "gc", Screen::Contacts),
-    ("nav-Companies", "go", Screen::Companies),
-    ("nav-Deals", "gd", Screen::Deals),
-    ("nav-Tasks", "gj", Screen::Tasks),
-    ("nav-Reports", "gr", Screen::Reports),
-];
 fn company(s: &State) -> RecordId {
     RecordId::new(CrmKind::Company, &*s.db.companies[0].id)
 }
 
 #[test]
-fn every_place_has_its_line_and_its_keys() {
+fn customers_have_one_line_and_its_keys() {
     let mut ui = Ui::new(State::mock());
-    for (line, keys, screen) in PLACES {
-        assert!(ui.has(line), "{line}");
-        ui.keys(keys);
-        assert_eq!(ui.s().screen, screen, "{keys}");
-    }
-    // They stand together, below the projects and above the views.
-    let top = |key: &str| ui.0.find(key).unwrap().1;
-    let mut order = vec![top("nav-Projects"), top("crm-fold")];
-    order.extend(PLACES.map(|p| top(p.0)));
-    order.push(top("nav-Views"));
+    let top = |key: &str| ui.at(key).1;
+    let order = ["nav-Projects", "nav-Customers", "nav-Views"].map(top);
     assert!(order.is_sorted(), "{order:?}");
-    // One press folds them, and what is on screen stays.
-    ui.run(Act::Crm(CrmAct::Fold));
-    assert!(ui.has("crm-fold") && !PLACES.iter().any(|p| ui.has(p.0)));
-    assert_eq!(ui.s().screen, Screen::Reports);
+    ui.keys("gc");
+    assert_eq!(ui.s().screen, Screen::Customers);
 }
 
 #[test]
@@ -84,19 +113,16 @@ fn without_this_part_nothing_of_it_is_left() {
         let mut s = State::mock();
         without(&mut s);
         let mut ui = Ui::new(s);
-        assert!(!ui.has("crm-fold"), "{why}");
-        for (line, keys, _) in PLACES {
-            assert!(!ui.has(line), "{why}: {line}");
-            ui.keys(keys);
-        }
+        assert!(!ui.has("nav-Customers"), "{why}");
+        ui.keys("gc");
         assert_eq!(ui.s().screen, Screen::Inbox, "{why}");
         // A link or an old button still says what is the matter.
-        ui.run(Act::Go(Screen::Deals));
+        ui.run(Act::Go(Screen::Customers));
         assert!(ui.s().toast.is_some(), "{why}");
         assert_eq!(ui.s().screen, Screen::Inbox, "{why}");
         ui.run(Act::Palette);
         ui.0.update(|s, _| {
-            s.query = rune::TextEdit::new("new deal");
+            s.query = rune::TextEdit::new("new customer");
             s.palette_typed();
         });
         let all = ui.s().results();
@@ -111,12 +137,13 @@ fn nobody_stays_in_a_part_that_is_gone() {
     let mut ui = Ui::new(State::mock());
     let on = company(ui.s());
     ui.run(Act::Crm(CrmAct::Open(on)));
-    assert_eq!(ui.s().screen, Screen::Record);
+    assert!(ui.has("record"));
     let mut db = ui.s().db.clone();
     db.off = vec![Part::Contacts];
     ui.0.update(|s, _| s.replace_db(db));
     ui.settle();
     assert_eq!(ui.s().screen, Screen::Inbox);
+    assert!(!ui.has("record"));
     assert!(
         !ui.s().db.companies.is_empty(),
         "off hides, it deletes nothing"
@@ -124,30 +151,192 @@ fn nobody_stays_in_a_part_that_is_gone() {
 }
 
 #[test]
-fn a_record_opens_beside_the_list_and_on_its_page() {
-    let mut ui = Ui::new(State::mock());
+fn a_record_opens_beside_the_list() {
+    let mut ui = Ui::customers(false);
     let on = company(ui.s());
-    ui.run(Act::Go(Screen::Companies));
-    ui.run(Act::Crm(CrmAct::Peek(on.clone())));
-    assert!(ui.has("record"));
-    assert_eq!(ui.s().peeked(), Some(&on));
-    ui.key(Key::Escape);
-    assert!(!ui.has("record") && ui.s().screen == Screen::Companies);
-    // From one page to the next, and then back to the list it began with.
     ui.run(Act::Crm(CrmAct::Open(on.clone())));
-    let deal = ui.s().db.deals_of(&on.id)[0].id.clone();
-    ui.run(Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Deal, deal))));
-    assert_eq!(ui.s().screen, Screen::Record);
+    assert!(ui.has("record") && ui.has("crm-list"));
+    assert_eq!(ui.s().record(), Some(&on));
     ui.key(Key::Escape);
-    assert_eq!((ui.s().screen, ui.s().record()), (Screen::Companies, None));
-    // One that somebody removes takes its page along, and comes back with undo.
+    assert!(!ui.has("record") && ui.s().screen == Screen::Customers);
+    // From elsewhere it opens beside the list it is in.
+    ui.run(Act::Go(Screen::Inbox));
+    ui.run(Act::Crm(CrmAct::Open(on.clone())));
+    assert!(ui.has("record") && ui.s().screen == Screen::Customers);
+    // One that somebody removes takes its panel along, and comes back with undo.
     let name = ui.s().db.companies[0].name.clone();
-    ui.run(Act::Crm(CrmAct::Open(on.clone())));
     ui.run(Act::Crm(CrmAct::Archive(vec![on.clone()])));
-    assert_eq!(ui.s().screen, Screen::Companies);
-    assert!(ui.s().db.company(&on.id).is_none());
+    assert!(!ui.has("record") && ui.s().db.company(&on.id).is_none());
     ui.keys("z");
     assert_eq!(ui.s().db.company(&on.id).unwrap().name, name);
+}
+
+/// Everybody is there once: each deal, then who has none.
+#[test]
+fn everybody_stands_in_one_place_by_what_is_next() {
+    let ui = Ui::customers(false);
+    let (s, all) = (ui.s(), ui.s().crm_list());
+    let stages = s.db.pipelines[0].stages.iter().map(|x| x.id.to_string());
+    let keys: Vec<_> = all.iter().map(|g| g.key.clone()).collect();
+    assert_eq!(keys, stages.chain([String::new()]).collect::<Vec<_>>());
+    let deals: usize =
+        all.iter().map(|g| g.rows.len()).sum::<usize>() - ui.ids(all.len() - 1).len();
+    assert_eq!(deals, s.db.deals.len());
+    for r in &all.last().unwrap().rows {
+        assert!(s.db.deals_of(&r.id).is_empty(), "{r:?}");
+    }
+    for g in all.iter() {
+        let due = |r: &RecordId| next_task(&s.db, &r.id).map(|i| i.due.as_ref().map(|d| d.day));
+        let order = g.rows.iter().map(|r| match due(r) {
+            Some(day) => day.unwrap_or(i32::MAX - 1),
+            None => i32::MAX,
+        });
+        let order: Vec<_> = order.collect();
+        assert!(order.is_sorted(), "{order:?}");
+    }
+}
+
+/// What is over and who has no deal wait behind a press. Without any deal they are the list.
+#[test]
+fn closed_groups_open_with_a_press() {
+    for board in [false, true] {
+        let mut ui = Ui::customers(board);
+        let won = ui.stage(StageKind::Won).to_string();
+        assert!(ui.s().crm_folded(&won) && ui.s().crm_folded(""));
+        ui.lists(Do::Fold(won.clone()));
+        assert!(!ui.s().crm_folded(&won), "board {board}");
+    }
+    let mut ui = Ui::customers(true);
+    let won = ui.stage(StageKind::Won);
+    assert!(!ui.has(&format!("crm-cards-{won}")));
+    ui.click(&format!("crm-column-{won}"));
+    assert!(ui.has(&format!("crm-cards-{won}")));
+    ui.0.update(|s, _| s.db.deals = vec![].into());
+    ui.settle();
+    assert!(!ui.s().crm_folded(""));
+}
+
+/// Ten thousand rows: only what is seen is built, and nothing is sorted again before something is
+/// another one.
+#[test]
+fn a_long_list_is_worked_out_once_for_each_change() {
+    let mut s = State::mock();
+    let one = s.db.deals[0].clone();
+    s.db.deals.extend((0..10_000).map(|n| {
+        let mut d = (*one).clone();
+        d.id = uuid::Uuid::from_u128(n + 1).to_string();
+        d.into()
+    }));
+    let mut ui = Ui::new(s);
+    ui.run(Act::Go(Screen::Customers));
+    let list = ui.s().crm_list();
+    ui.key(Key::Down);
+    ui.lists(Do::Fold(list[0].key.clone()));
+    assert!(std::sync::Arc::ptr_eq(&list, &ui.s().crm_list()));
+    assert!(ui.0.elements().len() < 3000);
+    ui.0.update(|s, _| s.db.deals.retain(|d| d.id != one.id));
+    assert!(!std::sync::Arc::ptr_eq(&list, &ui.s().crm_list()));
+}
+
+#[test]
+fn a_line_adds_somebody_with_a_company() {
+    let mut ui = Ui::customers(false);
+    let count = |ui: &Ui| (ui.s().db.contacts.len(), ui.s().db.companies.len());
+    let before = count(&ui);
+    ui.keys("n");
+    assert!(ui.s().crm.lists.add.focused, "the caret is in the line");
+    ui.keys("Vera Lind, vera@lind-moebel.example, Lind GmbH");
+    ui.key(Key::Enter);
+    assert_eq!(count(&ui), (before.0 + 1, before.1 + 1));
+    let c = ui.s().db.contacts.iter().find(|c| c.name == "Vera Lind");
+    let c = c.unwrap().clone();
+    assert_eq!(c.email, "vera@lind-moebel.example");
+    let company = ui.s().db.company(&c.companies[0]).unwrap();
+    assert_eq!(&*company.name, "Lind GmbH");
+    // The same address again: nobody is made twice.
+    ui.keys("Vera, vera@lind-moebel.example");
+    assert!(ui.has("crm-already") && !ui.has("crm-anyway"));
+    ui.key(Key::Enter);
+    assert_eq!(ui.s().db.contacts.len(), before.0 + 1);
+    assert_eq!(ui.s().record().map(|r| &*r.id), Some(&*c.id));
+}
+
+#[test]
+fn a_card_goes_to_another_stage_by_hand_and_by_key() {
+    let mut ui = Ui::customers(true);
+    let list = ui.s().crm_list();
+    let [from, to] = [0, 1].map(|n| list[n].key.clone());
+    let id = ui.ids(0)[0].clone();
+    let grip = ui.at(&format!("crm-{id}"));
+    let there = ui.at(&format!("crm-{}", ui.ids(1)[0]));
+    ui.drag(grip, there);
+    assert_eq!(ui.deal(&id).stage.to_string(), to);
+    assert!(ui.s().lift.is_none() && ui.s().crm.lists.aim.is_none());
+    ui.keys("z");
+    assert_eq!(ui.deal(&id).stage.to_string(), from);
+    // The cursor stays on the card that a key moves.
+    ui.run(Act::Crm(CrmAct::Close));
+    ui.keys("k");
+    let cur = ui.s().crm_cur().to_owned();
+    assert_eq!(ui.deal(&cur).stage.to_string(), from);
+    let mods = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    ui.0.key(KeyEvent {
+        key: Key::Right,
+        mods,
+    });
+    ui.settle();
+    assert_eq!(ui.deal(&cur).stage.to_string(), to);
+    assert_eq!(ui.s().crm_cur(), cur);
+}
+
+#[test]
+fn a_stage_that_needs_something_asks_for_it_first() {
+    let mut ui = Ui::customers(true);
+    let lost = ui.stage(StageKind::Lost);
+    let id = ui.ids(0)[0].clone();
+    let before = ui.deal(&id).stage;
+    assert!(ui.deal(&id).reason.is_none());
+    ui.lists(Do::Drop(id.clone(), lost.to_string()));
+    let asks = |ui: &Ui| matches!(ui.s().ov, Some(Overlay::Crm(Of::Record(Sheet::Stage))));
+    assert!(asks(&ui));
+    assert_eq!(ui.deal(&id).stage, before, "nothing is saved yet");
+    // Without a reason it stays open.
+    ui.run(Rec::Move.into());
+    assert!(asks(&ui));
+    ui.keys("Too expensive");
+    ui.run(Rec::Move.into());
+    assert!(ui.s().ov.is_none());
+    let d = ui.deal(&id);
+    assert_eq!(
+        (d.stage, d.reason.as_deref()),
+        (lost, Some("Too expensive"))
+    );
+}
+
+#[test]
+fn an_empty_list_offers_to_bring_them() {
+    let mut s = State::mock();
+    s.db.deals = vec![].into();
+    (s.db.companies, s.db.contacts) = (vec![].into(), vec![].into());
+    let mut ui = Ui::new(s);
+    ui.run(Act::Go(Screen::Customers));
+    ui.click("crm-empty-bring");
+    assert_eq!(ui.s().screen, Screen::CrmImport);
+}
+
+/// How somebody looks at them stays on this computer.
+#[test]
+fn the_board_is_there_the_next_time() {
+    let file = std::env::temp_dir().join(format!("zack-crm-{}/theme", std::process::id()));
+    let mut s = State::mock().with_prefs(file.clone());
+    s.apply(Act::Crm(CrmAct::Lists(Do::Board(true))));
+    s.apply(Act::Crm(CrmAct::Lists(Do::Fold(String::new()))));
+    let s = State::mock().with_prefs(file.clone());
+    assert!(s.crm_board() && !s.crm_folded(""));
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -168,12 +357,11 @@ fn cmd_k_finds_people_companies_and_deals() {
     };
     assert_eq!(opens(CrmKind::Company), Some(company.name.clone()));
     assert!(opens(CrmKind::Deal).is_none_or(|d| d.starts_with(&company.name)));
-    // Somebody without a project has a page of their own, not one inside a project.
     let person = s.db.contacts.iter().find(|c| c.project.is_empty());
     let person = person.unwrap().clone();
     let first = find(&mut s, &person.name).remove(0);
     s.apply(first.act);
-    assert_eq!(s.screen, Screen::Record);
+    assert_eq!(s.screen, Screen::Customers);
     assert_eq!(
         s.record(),
         Some(&RecordId::new(CrmKind::Contact, &*person.id))
@@ -187,8 +375,7 @@ fn the_sample_has_customers() {
     let db = &s.db;
     let sizes = (db.companies.len(), db.contacts.len(), db.deals.len());
     assert_eq!(sizes, (40, 120, 45));
-    assert_eq!((db.pipelines.len(), db.crm_settings.len()), (1, 1));
-    assert!(db.fields.len() >= 6 && db.crm_views.len() >= 3 && db.notes.len() > 80);
+    assert!(db.pipelines.len() == 1 && db.fields.len() >= 6 && db.notes.len() > 80);
     let currencies: std::collections::BTreeSet<_> = db.deals.iter().map(|d| &*d.currency).collect();
     assert_eq!(currencies.len(), 2);
     let tasks = db.issues.iter().filter(|i| i.task.is_some());

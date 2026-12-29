@@ -25,24 +25,19 @@ fn act(act: Do) -> Act {
     Act::Settings(act)
 }
 
-/// The title and the pages. How customers work is one of them, with a screen of its own.
+/// The title and the pages.
 pub(super) fn top(s: &State, width: f32) -> El {
-    let customers = s.screen == Screen::CrmSetup;
     let page = s.settings.page;
     let tab = |name: &str, p| {
-        let on = page == p && !customers;
+        let on = page == p;
         (name.to_string(), on, act(Do::Show(p)))
     };
-    let mut tabs = vec![
+    let tabs = vec![
         tab(t!("company.you"), Page::You),
         tab(t!("company.look"), Page::Look),
         tab(t!("company.this_computer"), Page::Computer),
         tab(t!("overlays.team"), Page::Team),
     ];
-    if s.has_crm() {
-        let name = t!("crm_app.customers").to_string();
-        tabs.push((name, customers, Act::Go(Screen::CrmSetup)));
-    }
     let title = t!("company.settings");
     header_in(&s.t, title, tabs, vec![], width - 130.0)
 }

@@ -8,7 +8,6 @@ use std::time::{Duration as Wait, Instant};
 mod access;
 mod archive;
 mod crm;
-mod crm_day;
 mod filed;
 mod files;
 mod pages;
@@ -4998,6 +4997,9 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
 // ── Contacts ───────────────────────────────────────────────────────────────
 
 use crate::state::contacts::ContactAct;
+use crate::state::crm::CrmAct;
+use crate::state::crm_lists;
+use crate::state::crm_record::{Do as Rec, Write as Writes};
 use rune::TextEdit;
 
 const C1: &str = "00000000-0000-4000-8000-00000000000b";
@@ -5007,7 +5009,7 @@ fn lena(rev: &str, company: &str) -> Row {
         C1,
         rev,
         json!({"project": P1, "name": "Lena Vogt", "company": company, "stage": "lead",
-            "owner": U1, "scope": "workspace", "creator": U1, "archived": false}),
+            "role": "Buyer", "owner": U1, "scope": "workspace", "creator": U1, "archived": false}),
     )
 }
 /// The body of every write to `op`, as the server's own types read it.
@@ -5020,8 +5022,22 @@ fn sent<T: serde::de::DeserializeOwned>(f: &Mutex<Fake>, op: &str) -> Vec<T> {
     })
     .collect()
 }
-fn act(ui: &mut Window, a: ContactAct) {
-    ui.update(|s, tx| s.run(Act::Contact(a), tx));
+fn customers(ui: &mut Window, a: CrmAct) {
+    ui.update(|s, tx| s.run(Act::Crm(a), tx));
+}
+fn open_person(ui: &mut Window, id: &str) {
+    customers(ui, CrmAct::Open(RecordId::new(CrmKind::Contact, id)));
+}
+fn on_page(ui: &mut Window, a: Rec) {
+    customers(ui, CrmAct::Record(a));
+}
+/// The one line at the top of the contacts of the project.
+fn add_line(ui: &mut Window, text: &str) {
+    ui.update(|s, tx| {
+        s.run(Act::Contact(ContactAct::Start), tx);
+        s.crm.lists.add = TextEdit::new(text);
+        s.run(Act::Crm(CrmAct::Lists(crm_lists::Do::Add)), tx);
+    });
 }
 fn with_lena() -> (Arc<Mutex<Fake>>, Device, Window) {
     let (origin, fake) = serve();
@@ -5034,119 +5050,83 @@ fn with_lena() -> (Arc<Mutex<Fake>>, Device, Window) {
 }
 
 #[test]
-fn a_contact_follow_up_syncs_without_an_issue() {
-    let (fake, _device, mut ui) = with_lena();
-    act(&mut ui, ContactAct::Open(C1.into()));
-    fake.lock().unwrap().down = true;
-    ui.update(|s, _| {
-        s.contacts.role = TextEdit::new("Buyer");
-        s.contacts.website = TextEdit::new("shop.example");
-        s.commit_inspector();
-    });
-    ui.update(|s, tx| {
-        s.contacts.step = TextEdit::new("Anrufen am 8.1.2027");
-        s.run(Act::Contact(ContactAct::SaveFollowUp), tx);
-    });
-    wait(&mut ui, "contact edits queued", |s| s.queued == 2);
-    fake.lock().unwrap().down = false;
-    round_now(&mut ui);
-    wait(&mut ui, "saved on contact", |s| {
-        s.queued == 0
-            && s.db.contact(C1).is_some_and(|c| {
-                c.next.is_empty()
-                    && c.next_step == "Anrufen"
-                    && c.next_on.is_some_and(|d| d.to_string() == "2027-01-08")
-                    && c.role == "Buyer"
-                    && c.website == "shop.example"
-            })
-    });
-    assert!(sent::<Value>(&fake, "issue.create").is_empty());
-    act(&mut ui, ContactAct::ClearFollowUp);
-    wait(&mut ui, "cleared", |s| {
-        s.queued == 0
-            && s.db
-                .contact(C1)
-                .is_some_and(|c| c.next_step.is_empty() && c.next_on.is_none() && c.role == "Buyer")
-            && sent::<Value>(&fake, "contact.save")
-                .iter()
-                .any(|v| v.get("next_step") == Some(&Value::Null))
-    });
-}
-
-#[test]
 fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
     let (fake, _device, mut ui) = with_lena();
     fake.lock().unwrap().down = true;
-    ui.update(|s, tx| {
-        s.contacts.add = TextEdit::new("Anna Berg, anna@example.com, Example GmbH, met at a fair");
-        s.run(Act::Contact(ContactAct::Add), tx);
-    });
-    let id = ui.state.contacts.cur.clone();
-    act(&mut ui, ContactAct::Open(id.clone()));
-    ui.update(|s, tx| {
-        s.contacts.step = TextEdit::new("Send the offer tomorrow");
-        s.run(Act::Contact(ContactAct::SaveStep), tx);
-    });
+    add_line(
+        &mut ui,
+        "Anna Berg, anna@example.com, Example GmbH, met at a fair",
+    );
+    let anna = |s: &State| {
+        s.db.contacts
+            .iter()
+            .find(|c| c.name == "Anna Berg")
+            .map(|c| c.id.clone())
+    };
+    let id = anna(&ui.state).unwrap();
+    open_person(&mut ui, &id);
+    on_page(&mut ui, Rec::Write(Writes::Task));
+    ui.update(|s, _| s.crm.record.note = TextEdit::new("Send the offer tomorrow"));
+    on_page(&mut ui, Rec::Save);
     // The view comes from the queue now, not from what was typed.
-    wait(&mut ui, "all four queued", |s| s.queued == 4);
+    wait(&mut ui, "all three queued", |s| s.queued == 3);
     wait(&mut ui, "the queue shown", |s| {
         s.db.contact(&id).is_some_and(|c| {
-            let notes = s.db.notes_of(&c.id);
-            let me = notes
-                .first()
-                .is_some_and(|n| n.who == s.db.me && n.text == "met at a fair");
-            me && c.company == "Example GmbH"
-                && s.db
-                    .next_step(c)
-                    .is_some_and(|i| i.title == "Anna Berg: Send the offer" && i.due.is_some())
+            let about = |i: &&Arc<Issue>| i.about.iter().any(|r| r.id == id);
+            let task = s.db.issues.iter().find(about);
+            let company = c.companies.first().and_then(|id| s.db.company(id));
+            company.is_some_and(|c| &*c.name == "Example GmbH")
+                && (&*c.role, &*c.project) == ("met at a fair", "checkout")
+                && task.is_some_and(|i| i.title == "Send the offer" && i.due.is_some())
         })
     });
 
     fake.lock().unwrap().down = false;
     round_now(&mut ui);
     wait(&mut ui, "an empty queue", |s| s.queued == 0);
+    let company: Vec<Value> = sent(&fake, "company.save");
     let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
-    let notes: Vec<zack_proto::dto::NoteSaveInput> = sent(&fake, "note.save");
-    let issues: Vec<zack_proto::dto::IssueCreateInput> = sent(&fake, "issue.create");
-    let (first, last) = (&saved[0], saved.last().unwrap());
-    assert_eq!(first.name.as_deref(), Some("Anna Berg"));
-    assert_eq!(first.email, Some(Some("anna@example.com".into())));
-    assert!(last.next.flatten().is_some(), "the step is linked");
-    assert_eq!((&last.name, &last.email), (&None, &None), "and no more");
-    assert_ne!(
-        last.expected.to_string(),
-        "0",
-        "it follows its own first save"
+    let issues: Vec<Value> = sent(&fake, "issue.create");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name.as_deref(), Some("Anna Berg"));
+    assert_eq!(saved[0].email, Some(Some("anna@example.com".into())));
+    let first: Vec<Value> = sent(&fake, "contact.save");
+    assert_eq!(first[0]["project"], P1);
+    assert_eq!(first[0]["companies"], json!([company[0]["id"]]));
+    assert_eq!(
+        issues[0]["fields"]["about"],
+        json!({"companies": [company[0]["id"]], "contacts": [id]})
     );
-    assert_eq!(notes[0].contact, Some(last.id));
-    assert!(!issues.is_empty());
 }
 
 #[test]
 fn an_emptied_field_is_cleared_and_no_other_is_sent() {
     let (fake, _device, mut ui) = with_lena();
-    act(&mut ui, ContactAct::Open(C1.into()));
+    open_person(&mut ui, C1);
+    on_page(&mut ui, Rec::Edit("role".into()));
     ui.update(|s, _| {
-        s.contacts.company.clear();
+        s.crm.record.text.clear();
         s.commit_inspector();
     });
     wait(&mut ui, "sent", |s| {
-        s.queued == 0 && posts(&fake).len() == 1
+        s.queued == 0 && !sent::<Value>(&fake, "contact.save").is_empty()
     });
     let all: Vec<Value> = sent(&fake, "contact.save");
-    assert_eq!(all[0], json!({"id": C1, "expected": "3", "company": null}));
+    assert_eq!(all[0], json!({"id": C1, "expected": "3", "role": null}));
 }
 
 #[test]
 fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
     let (fake, _device, mut ui) = with_lena();
-    act(&mut ui, ContactAct::Open(C1.into()));
     {
         let mut f = fake.lock().unwrap();
         (f.refuse, f.rev) = (true, 9);
         f.more = vec![lena("9", "Vogt & Sons")];
     }
-    act(&mut ui, ContactAct::ToStage(C1.into(), Stage::Offer));
+    ui.update(|s, _| {
+        let on = RecordId::new(CrmKind::Contact, C1);
+        s.save_record("", &on, json!({"lifecycle": "customer"}), None);
+    });
     wait(&mut ui, "sent again", |s| {
         s.queued == 0 && posts(&fake).len() == 2
     });
@@ -5154,27 +5134,24 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
         ui.state.ov,
         Some(crate::state::Overlay::Conflict(_))
     ));
-    let saved: Vec<zack_proto::dto::ContactSaveInput> = sent(&fake, "contact.save");
+    let saved: Vec<Value> = sent(&fake, "contact.save");
     let last = saved.last().unwrap();
-    assert_eq!(last.company, None, "theirs stays theirs");
-    assert_eq!(last.expected.to_string(), "9");
-    assert_eq!(serde_json::to_value(last.stage).unwrap(), "offer");
+    assert!(last.get("company").is_none(), "theirs stays theirs");
+    assert_eq!(
+        (&last["expected"], &last["lifecycle"]),
+        (&json!("9"), &json!("customer"))
+    );
 }
 
 #[test]
 fn undo_takes_back_the_whole_step_wherever_it_is() {
     let (fake, _device, mut ui) = with_lena();
-    act(&mut ui, ContactAct::Open(C1.into()));
-    let step = |ui: &mut Window| {
-        ui.update(|s, tx| {
-            s.contacts.step = TextEdit::new("Call back");
-            s.run(Act::Contact(ContactAct::SaveStep), tx);
-        });
-    };
+    // A contact and the company that comes along with it.
+    let step = |ui: &mut Window, who: &str| add_line(ui, who);
     // Still waiting here: the second write never leaves. The first may have got through before the
     // line went dead, so it is sent once more under its key and then taken back.
     fake.lock().unwrap().down = true;
-    step(&mut ui);
+    step(&mut ui, "Anna Berg, Example GmbH");
     wait(&mut ui, "both queued", |s| s.queued == 2);
     ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
     wait(&mut ui, "the second dropped", |s| s.queued < 2);
@@ -5185,12 +5162,12 @@ fn undo_takes_back_the_whole_step_wherever_it_is() {
     }
     wait(&mut ui, "nothing left", |s| s.queued == 0);
     assert!(sent::<Value>(&fake, "contact.save").is_empty());
-    let made = sent::<Value>(&fake, "issue.create").len();
+    let made = sent::<Value>(&fake, "company.save").len();
     assert_eq!(sent::<Value>(&fake, "event.undo").len(), made);
     fake.lock().unwrap().seen.clear();
 
     // On the server already: both events are undone there, the newest first.
-    step(&mut ui);
+    step(&mut ui, "Ben Ost, Other GmbH");
     wait(&mut ui, "both sent", |s| {
         s.queued == 0 && posts(&fake).len() == 2
     });
@@ -5226,11 +5203,6 @@ fn an_empty_workspace_offers_to_connect_an_agent() {
 #[test]
 fn something_new_says_so_in_the_same_words_and_without_a_number() {
     let (fake, _device, mut ui) = with_lena();
-    act(&mut ui, ContactAct::Open(C1.into()));
-    let step = |s: &mut State| {
-        s.contacts.step = TextEdit::new("Call back");
-        s.apply(Act::Contact(ContactAct::SaveStep));
-    };
     let issue = |s: &mut State| {
         s.apply(Act::New("Ship it".into()));
         s.apply(Act::Create);
@@ -5242,14 +5214,8 @@ fn something_new_says_so_in_the_same_words_and_without_a_number() {
     };
     let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None, false)));
     type Make<'a> = &'a dyn Fn(&mut State);
-    let all: [(&str, Make); 4] = [
-        ("Next step", &step),
-        ("Issue", &issue),
-        ("Website", &project),
-        ("Page", &page),
-    ];
+    let all: [(&str, Make); 3] = [("Issue", &issue), ("Website", &project), ("Page", &page)];
     for (what, make) in all {
-        act(&mut ui, ContactAct::Open(C1.into()));
         ui.update(|s, _| {
             s.offline = false;
             make(s);
@@ -5260,7 +5226,6 @@ fn something_new_says_so_in_the_same_words_and_without_a_number() {
     round_now(&mut ui);
     wait(&mut ui, "offline", |s| s.offline);
     for (what, make) in all {
-        act(&mut ui, ContactAct::Open(C1.into()));
         ui.update(|s, _| {
             make(s);
             let words = "saved on this computer. Others see it when you are online.";
@@ -5286,11 +5251,8 @@ fn a_new_contact_belongs_to_whoever_is_signed_in() {
         s.db.project("checkout").is_some()
     });
     assert_eq!(ui.state.db.me, "mara");
-    ui.update(|s, tx| {
-        s.run(Act::OpenProject("checkout".into()), tx);
-        s.contacts.add = TextEdit::new("Anna");
-        s.run(Act::Contact(ContactAct::Add), tx);
-    });
+    ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
+    add_line(&mut ui, "Anna");
     wait(&mut ui, "sent", |s| {
         s.queued == 0 && posts(&fake).len() == 1
     });
@@ -5302,17 +5264,16 @@ fn a_new_contact_belongs_to_whoever_is_signed_in() {
 #[test]
 fn a_note_edited_before_it_was_sent_arrives_once_and_whole() {
     let (fake, _device, mut ui) = with_lena();
-    act(&mut ui, ContactAct::Open(C1.into()));
+    open_person(&mut ui, C1);
     fake.lock().unwrap().down = true;
-    ui.update(|s, tx| {
-        s.contacts.note = TextEdit::new("Wants a call");
-        s.run(Act::Contact(ContactAct::SaveNote), tx);
-    });
+    on_page(&mut ui, Rec::Write(Writes::Note));
+    ui.update(|s, _| s.crm.record.note = TextEdit::new("Wants a call"));
+    on_page(&mut ui, Rec::Save);
     wait(&mut ui, "queued", |s| s.queued == 1);
     let id = ui.state.db.notes_of(C1)[0].id.clone();
-    ui.update(|s, tx| {
-        s.run(Act::Contact(ContactAct::FixNote(id.clone())), tx);
-        s.contacts.words = TextEdit::new("Wants a call in May");
+    on_page(&mut ui, Rec::Fix(id.clone()));
+    ui.update(|s, _| {
+        s.crm.record.words = TextEdit::new("Wants a call in May");
         s.commit_inspector();
     });
     wait(&mut ui, "both queued", |s| s.queued == 2);
@@ -5459,56 +5420,50 @@ fn transport_fixtures_use_the_operation_contract_and_object_revisions() {
     assert_eq!(fake.written[&note]["attendees"], json!(["Alex"]));
 }
 
-/// A step, a note and a new line about contacts are typed text like any other.
+/// A step, a note and a field about a contact are typed text like any other.
 #[test]
 fn what_was_typed_about_a_contact_comes_back() {
     let (fake, device, mut ui) = with_lena();
-    // Closing the window queues the contact fields. The note stays a draft.
+    // Closing the window queues the field. The note stays a draft.
     fake.lock().unwrap().down = true;
-    act(&mut ui, ContactAct::Open(C1.into()));
+    open_person(&mut ui, C1);
+    on_page(&mut ui, Rec::Write(Writes::Meeting));
     ui.update(|s, _| {
-        s.contacts.add = TextEdit::new("Anna, half a line");
-        s.contacts.step = TextEdit::new("Call about the offer");
-        s.contacts.note = TextEdit::new("Wants flowers");
-        s.contacts.with = TextEdit::new("Lena");
-        (s.contacts.meeting, s.contacts.day) = (true, 2);
-        s.contacts.name = TextEdit::new("Anna Berg");
-        s.contacts.company = TextEdit::new("Berg Flowers");
-        s.contacts.email = TextEdit::new("anna@example.com");
-        s.contacts.phone = TextEdit::new("+49 30 1234567");
+        let x = &mut s.crm.record;
+        x.then = TextEdit::new("Call about the offer");
+        x.note = TextEdit::new("Wants flowers");
+        x.with = TextEdit::new("Lena");
+        x.when = TextEdit::new("2026-12-01");
     });
+    on_page(&mut ui, Rec::Edit("phone".into()));
+    ui.update(|s, _| s.crm.record.text = TextEdit::new("+49 30 1234567"));
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     drop(ui);
     let mut ui = window(&device);
     wait(&mut ui, "the offline contact and its draft", |s| {
-        s.offline
-            && s.queued == 1
-            && s.contacts.add.text == "Anna, half a line"
-            && s.db.contact(C1).is_some()
+        s.offline && s.queued == 1 && s.db.contact(C1).is_some()
     });
-    act(&mut ui, ContactAct::Open(C1.into()));
-    let c = &ui.state.contacts;
+    open_person(&mut ui, C1);
+    let x = &ui.state.crm.record;
+    let got = [&x.then, &x.note, &x.with, &x.when].map(|e| &*e.text);
     assert_eq!(
-        (&*c.step.text, &*c.note.text, &*c.with.text),
-        ("Call about the offer", "Wants flowers", "Lena")
+        got,
+        [
+            "Call about the offer",
+            "Wants flowers",
+            "Lena",
+            "2026-12-01"
+        ]
     );
-    assert_eq!((c.meeting, c.day), (true, 2));
-    let check = |s: &State| {
-        let c = &s.contacts;
-        assert_eq!(c.phone.text, "+49 30 1234567");
-        assert_eq!(c.name.text, "Anna Berg");
-        assert_eq!(c.company.text, "Berg Flowers");
-        assert_eq!(c.email.text, "anna@example.com");
-    };
-    check(&ui.state);
+    assert_eq!(x.write, Writes::Meeting);
+    let phone = |s: &State| s.db.contact(C1).unwrap().phone.clone();
+    assert_eq!(phone(&ui.state), "+49 30 1234567");
     fake.lock().unwrap().down = false;
     round_now(&mut ui);
     wait(&mut ui, "the saved contact", |s| s.current && s.queued == 0);
-    check(&ui.state);
-    // Once it is saved, the disk has it only as a note.
-    act(&mut ui, ContactAct::SaveNote);
-    act(&mut ui, ContactAct::SaveStep);
-    ui.update(|s, _| s.contacts.add.clear());
+    assert_eq!(phone(&ui.state), "+49 30 1234567");
+    // Once it is saved, the disk has nothing of it.
+    on_page(&mut ui, Rec::Save);
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     assert_eq!(kept(&device).1, 0);
 }
@@ -5531,33 +5486,33 @@ fn a_half_typed_note_waits_on_the_disk_for_its_contact() {
         ui
     };
     let type_note = |ui: &mut Window, id: &str, text: &str| {
-        act(ui, ContactAct::Open(id.into()));
-        ui.update(|s, _| s.contacts.note = TextEdit::new(text));
+        open_person(ui, id);
+        ui.update(|s, _| s.crm.record.note = TextEdit::new(text));
     };
     // To another contact, and out.
     let mut ui = start(None);
     type_note(&mut ui, C1, "TypedLena");
-    act(&mut ui, ContactAct::Open(C2.into()));
-    assert_eq!(ui.state.contacts.note.text, "");
+    open_person(&mut ui, C2);
+    assert_eq!(ui.state.crm.record.note.text, "");
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     let mut ui = start(Some(ui));
-    act(&mut ui, ContactAct::Open(C2.into()));
-    assert_eq!(ui.state.contacts.note.text, "");
-    act(&mut ui, ContactAct::Open(C1.into()));
-    assert_eq!(ui.state.contacts.note.text, "TypedLena");
+    open_person(&mut ui, C2);
+    assert_eq!(ui.state.crm.record.note.text, "");
+    open_person(&mut ui, C1);
+    assert_eq!(ui.state.crm.record.note.text, "TypedLena");
 
     // Closed, and the login ends.
     type_note(&mut ui, C2, "TypedTom");
-    act(&mut ui, ContactAct::Close);
+    customers(&mut ui, CrmAct::Close);
     sign_out_at_the_server(&fake, &mut ui);
     wait(&mut ui, "the lock", |s| s.locked.is_some());
     assert!(!on_screen(&mut ui, "Typed"));
     fake.lock().unwrap().denied.clear();
     let mut ui = start(Some(ui));
     for (id, text) in [(C2, "TypedTom"), (C1, "TypedLena")] {
-        act(&mut ui, ContactAct::Open(id.into()));
-        assert_eq!(ui.state.contacts.note.text, text);
-        act(&mut ui, ContactAct::SaveNote);
+        open_person(&mut ui, id);
+        assert_eq!(ui.state.crm.record.note.text, text);
+        on_page(&mut ui, Rec::Save);
     }
     // Saved is saved. Nobody offers it again.
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);

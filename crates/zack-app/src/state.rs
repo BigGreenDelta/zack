@@ -31,10 +31,6 @@ pub mod crm_import;
 pub mod crm_lists;
 pub mod crm_merge;
 pub mod crm_record;
-pub mod crm_report;
-pub mod crm_rules;
-pub mod crm_setup;
-pub mod crm_tasks;
 mod customer;
 mod drafts;
 pub mod files;
@@ -78,14 +74,8 @@ pub enum Screen {
     Time,
     Agents,
     Settings,
-    Contacts,
-    Companies,
-    Deals,
-    Tasks,
-    Reports,
-    /// The page of one contact, company or deal, see [`Crm::on`].
-    Record,
-    CrmSetup,
+    /// The customers of the team, as a list and as a board.
+    Customers,
     CrmImport,
     CrmMerge,
 }
@@ -134,6 +124,8 @@ pub enum Glyph {
     Icon(&'static Icon),
     Ring(St),
     Stage(Stage),
+    /// How far something is, in percent.
+    Far(u8),
     Prio(u8),
     Badge(String),
     Bead(Bead),
@@ -1227,7 +1219,6 @@ impl State {
                     "clicks" => self.clicks = true,
                     "light-icon" => self.settings.light = true,
                     "lestack" => self.settings.asked = true,
-                    "crm-folded" => self.crm.fold = true,
                     w if w.starts_with("crm-lists:") => self.read_crm_lists(&w[10..]),
                     w => self.read_shape(w),
                 }
@@ -2104,8 +2095,6 @@ impl State {
             Act::PropMenu(p, ids) => self.issue_items(*p, ids).1,
             Act::Plan(act) => self.plan_choices(act),
             Act::Time(TimeAct::More(id)) => self.time_items(id),
-            Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
-            Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
             Act::Crm(CrmAct::Lists(act)) => crm_lists::choices(self, act),
             _ => vec![],
         }
@@ -2113,7 +2102,6 @@ impl State {
 
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
-        self.commit_contact();
         self.commit_project();
         self.crm_commit();
         let Some(edit) = self.edited_issue() else {
@@ -2628,7 +2616,6 @@ impl State {
             self.cur = self.first();
         }
         self.follow_inspector();
-        self.repair_contacts();
         self.crm_follow();
         self.props_tidy();
         self.files_tidy();
@@ -2661,11 +2648,7 @@ impl State {
         // belong, and come back as a refused edit if the server has no place for them either.
         let open = self.open.as_ref().map(|id| self.db.lasting_issue(id));
         let gone = |r: &RecordId| self.db.record_name(r).is_some() && db.record_name(r).is_none();
-        let cell = self.crm.lists.cell.as_ref().map(|c| &c.on);
-        if open.is_some_and(|id| db.issue(&id).is_none())
-            || self.record().is_some_and(gone)
-            || cell.is_some_and(gone)
-        {
+        if open.is_some_and(|id| db.issue(&id).is_none()) || self.record().is_some_and(gone) {
             self.commit_inspector();
         }
         self.follow_page(&db);
@@ -2675,9 +2658,6 @@ impl State {
         db.deals.follow(&self.db.deals);
         db.notes.follow(&self.db.notes);
         let old = std::mem::replace(&mut self.db, db);
-        if old.days != self.db.days {
-            crm_rules::days_moved(self);
-        }
         self.map.forget();
         self.settle_lives();
         self.follow(&old);
@@ -2776,7 +2756,6 @@ impl State {
         word(self.settings.light, "light-icon".into());
         word(self.settings.asked, "lestack".into());
         word(self.people, "people".into());
-        word(self.crm.fold, "crm-folded".into());
         let language = self.language.id();
         word(!language.is_empty(), format!("language:{language}"));
         let lists = self.shape_words();
@@ -2967,7 +2946,7 @@ impl State {
         self.back_to_map(asked);
         self.landed();
         let field = self.field();
-        if let Some(key) = self.contacts.focus.take().or(self.time.focus.take()) {
+        if let Some(key) = self.time.focus.take() {
             tx.focus_when_shown(key, false);
         } else if let Some(key) = self.crm.focus.take() {
             tx.focus_when_shown(key, false);
@@ -3062,7 +3041,6 @@ impl State {
             None if self.props.adding.is_some() && self.props.adding == self.open => {
                 Some("sub-title")
             }
-            None if self.crm.lists.cell.is_some() => Some("crm-cell"),
             None => self.plan.typing.as_ref().map(|x| x.1.field()),
             _ => None,
         }
@@ -4035,7 +4013,7 @@ impl State {
                 self.wiki.lost = None;
                 self.screen = v;
                 self.proj = None;
-                self.contacts.leave();
+                self.contacts.on = false;
                 self.open = None;
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
@@ -4052,7 +4030,7 @@ impl State {
                 self.screen = Screen::Projects;
                 self.proj = Some(p);
                 self.follow_worth();
-                self.contacts.leave();
+                self.contacts.on = false;
                 self.open = None;
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
@@ -5526,10 +5504,7 @@ impl State {
             // What is on screen needs no "Open".
             let opens = |a: &Act| {
                 use Act::*;
-                matches!(
-                    a,
-                    Open(_) | OpenProject(_) | OpenPage(_) | Contact(ContactAct::Open(_))
-                )
+                matches!(a, Open(_) | OpenProject(_) | OpenPage(_))
             };
             let rows = rows.filter(|r| !opens(&r.act) && hit(&format!("{} {}", r.name, r.also)));
             rows.map(|r| PalItem {

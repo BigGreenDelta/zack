@@ -1,4 +1,4 @@
-//! The page of one record, and the same beside a list: its fields, everything that happened with it,
+//! One record beside the list: its fields, everything that happened with it,
 //! and what belongs to it.
 use super::contacts::{brief, read_line, read_step};
 use super::crm::{Asker, CrmAct, Field};
@@ -14,37 +14,6 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use zack_proto::Scope;
 use zack_proto::crm_fields::{self, Holds, Known, Points};
 
-/// What the line of everything that happened shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
-    All,
-    Notes,
-    Mails,
-    Calls,
-    Meetings,
-    Tasks,
-}
-impl Tab {
-    pub const ALL: [Tab; 6] = [
-        Tab::All,
-        Tab::Notes,
-        Tab::Mails,
-        Tab::Calls,
-        Tab::Meetings,
-        Tab::Tasks,
-    ];
-    fn shows(self, kind: NoteKind) -> bool {
-        match self {
-            Tab::All => true,
-            Tab::Notes => kind == NoteKind::Note,
-            Tab::Mails => kind == NoteKind::Email,
-            Tab::Calls => kind == NoteKind::Call,
-            Tab::Meetings => kind == NoteKind::Meeting,
-            Tab::Tasks => false,
-        }
-    }
-}
 /// What somebody writes down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Write {
@@ -91,14 +60,6 @@ impl Write {
         matches!(self, Write::Call | Write::Mail)
     }
 }
-/// The part of the page that a narrow window shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Part {
-    #[default]
-    Past,
-    Facts,
-    Links,
-}
 /// What somebody looks for by typing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Seek {
@@ -124,8 +85,6 @@ pub enum Hit {
 
 #[derive(Clone, Debug)]
 pub enum Do {
-    Part(Part),
-    Tab(Tab),
     /// Shows the fields that say nothing, or hides them.
     Rest,
     /// Changes a field in place: types in it, chooses in it, or turns it around.
@@ -167,8 +126,6 @@ pub enum Do {
     Move,
     /// Everything that can be done with the record.
     Menu,
-    /// The next record of the list, or the one before.
-    Step(i32),
 }
 /// The dialogs of this module.
 #[derive(Clone, Debug, PartialEq)]
@@ -212,16 +169,10 @@ const SHOWN: usize = 50;
 /// What this module remembers.
 #[derive(Default)]
 pub struct Local {
-    /// The records of the list that somebody came from, in its order. The list sets it when it opens
-    /// one, and the arrows on the page go through it.
-    pub around: Vec<RecordId>,
-    /// All records of a kind by their names, and what the open search found.
-    sorted: Memo<Vec<RecordId>>,
+    /// What the open search found.
     found: Memo<Vec<Hit>>,
     /// The record that everything below belongs to.
     of: Option<RecordId>,
-    pub part: Part,
-    pub tab: Tab,
     pub rest: bool,
     open: Option<Open>,
     pub text: TextEdit,
@@ -385,8 +336,6 @@ pub(super) fn act(s: &mut State, act: Do) {
     };
     match act {
         Do::Need(_) => {}
-        Do::Part(part) => s.crm.record.part = part,
-        Do::Tab(tab) => s.crm.record.tab = tab,
         Do::Rest => s.crm.record.rest = !s.crm.record.rest,
         Do::Edit(name) => s.edit_field(&r, name),
         Do::Put(name, value) => s.put_field(&r, &name, field::patch(&name, value)),
@@ -414,7 +363,7 @@ pub(super) fn act(s: &mut State, act: Do) {
             if x.write != write {
                 x.outcome = None;
             }
-            (x.write, x.writing, x.part) = (write, true, Part::Past);
+            (x.write, x.writing) = (write, true);
             if write == Write::Meeting && x.with.text.is_empty() {
                 x.with = TextEdit::new(with);
             }
@@ -461,24 +410,31 @@ pub(super) fn act(s: &mut State, act: Do) {
                 act: act.into(),
             };
             // What an import brought stays as it came.
-            let items = match here {
-                true => vec![
-                    item(&icons::PEN, t!("contacts.edit"), Do::Fix(id.clone())),
-                    item(&icons::VIEWS, pin, Do::Pin(id.clone(), !pinned)),
-                    item(
-                        &icons::ARCHIVE,
-                        t!("contacts.remove"),
-                        Do::Forget(id.clone()),
-                    ),
-                ],
+            let mut items = match here {
+                true => vec![item(&icons::VIEWS, pin, Do::Pin(id.clone(), !pinned))],
                 false => return,
             };
+            let remove = item(
+                &icons::ARCHIVE,
+                t!("contacts.remove"),
+                Do::Forget(id.clone()),
+            );
+            items.extend(s.may_forget(&r, n).then_some(remove));
+            // The words are of whoever wrote them. The server refuses them from anybody else.
+            if s.db.is_mine(&n.who) {
+                items.insert(
+                    0,
+                    item(&icons::PEN, t!("contacts.edit"), Do::Fix(id.clone())),
+                );
+            }
             s.menu(About::Nothing, "", &format!("entry-more-{id}"), items);
         }
         Do::Fix(id) => {
             let Some(n) = s.db.notes.by_id(&id).cloned() else {
                 return;
             };
+            // The words of another entry are saved first.
+            leave_fix(s);
             let x = &mut s.crm.record;
             x.words = TextEdit::new(n.text.clone());
             (x.fix_was, x.fix) = (n.text.clone(), Some(id));
@@ -572,7 +528,7 @@ pub(super) fn act(s: &mut State, act: Do) {
                 return;
             };
             let item = |x: &model::DealStage| MenuItem {
-                glyph: stage_glyph(p, x.id),
+                glyph: field::stage_glyph(x.kind, x.probability),
                 text: x.name.to_string(),
                 on: x.id == d.stage,
                 act: Do::Stage(x.id).into(),
@@ -592,14 +548,6 @@ pub(super) fn act(s: &mut State, act: Do) {
             let items = crate::actions::rows(s, &on).into_iter().map(item);
             let items = items.collect();
             s.menu(About::Nothing, "", "record-more", items);
-        }
-        Do::Step(by) => {
-            let all = s.around(&r);
-            let at = all.iter().position(|x| *x == r);
-            let next = at.and_then(|at| at.checked_add_signed(by as isize));
-            if let Some(next) = next.and_then(|n| all.get(n)).cloned() {
-                s.crm(CrmAct::Open(next));
-            }
         }
     }
 }
@@ -623,26 +571,6 @@ pub fn task_name(kind: TaskKind) -> &'static str {
         TaskKind::Email => t!("crm_rules.task_email"),
     }
 }
-/// How far a stage is, as a ring that fills up, then the two ways it ends.
-pub fn stage_glyph(p: &model::Pipeline, stage: Id) -> Glyph {
-    let open: Vec<_> = p
-        .stages
-        .iter()
-        .filter(|x| x.kind == StageKind::Open)
-        .collect();
-    match p.stages.iter().find(|x| x.id == stage).map(|x| x.kind) {
-        Some(StageKind::Won) => Glyph::Stage(Stage::Won),
-        Some(StageKind::Lost) => Glyph::Stage(Stage::Lost),
-        _ => {
-            let at = open.iter().position(|x| x.id == stage).unwrap_or(0);
-            Glyph::Stage(match at * 4 / open.len().max(1) {
-                0 => Stage::Lead,
-                1 => Stage::Talking,
-                _ => Stage::Offer,
-            })
-        }
-    }
-}
 /// The field of the protocol that holds what belongs to a record.
 fn list_of(kind: CrmKind) -> &'static str {
     match kind {
@@ -661,7 +589,7 @@ pub(super) fn opened(s: &mut State) {
     }
     let x = &mut s.crm.record;
     x.lay_by();
-    (x.tab, x.part, x.shown) = (Tab::All, Part::Past, SHOWN);
+    x.shown = SHOWN;
     (x.open, x.seek, x.moving) = (None, None, None);
     x.whole.clear();
     x.past = Past::default();
@@ -718,8 +646,48 @@ pub(super) fn follow(s: &mut State) {
     }
 }
 
-/// Saves what was typed in a field. `away`: the person is somewhere else already, so the field
-/// closes also when its text means nothing. False: it is still open.
+/// What saving the open field would send, for the disk: the words outlive a crash, and the time while
+/// the team has this part off.
+pub(super) fn edited(s: &State) -> Option<Value> {
+    let x = &s.crm.record;
+    let open = x.open.as_ref().filter(|o| !o.moving)?;
+    let typed = x.text.text.trim();
+    let r = x.of.as_ref().filter(|_| typed != open.was.trim())?;
+    let own = s.record_fields(r.kind);
+    let f = field::find(r.kind, &open.name, &own)?;
+    let patch = s.field_read(&f, typed).ok()?;
+    let seen = open.seen.as_ref().map(Seen::written);
+    Some(json!({"record": {"kind": r.kind, "id": r.id}, "patch": patch, "seen": seen}))
+}
+/// The same from an earlier window, without what the record says by now.
+pub(super) fn finish(s: &mut State, r: &RecordId, mut patch: Value, seen: Option<Seen>) {
+    let now = s.record_data(r).unwrap_or_default();
+    let differs = |now: &Value, new: &Value| {
+        let empty = |v: &Value| field::is_empty(v);
+        now != new && !(empty(now) && empty(new))
+    };
+    if let Some(own) = patch["fields"].as_object_mut() {
+        own.retain(|k, new| differs(&now["fields"][k], new));
+    }
+    if let Some(all) = patch.as_object_mut() {
+        all.retain(|k, new| match k == "fields" {
+            true => new.as_object().is_some_and(|own| !own.is_empty()),
+            false => differs(&now[k], new),
+        });
+    }
+    if patch.as_object().is_some_and(|all| !all.is_empty()) {
+        let msg = t!("state.edited", name = s.brief_name(r, &patch));
+        s.save_record(msg, r, patch, seen);
+    }
+}
+/// The part is off: nothing of it can be saved now.
+pub(super) fn shut(s: &mut State) {
+    s.crm.record.open = None;
+}
+
+/// Saves what was typed in a field. `away`: the person goes somewhere else, so the field closes also
+/// when its text means nothing. While its record is there it stays, or the words were gone. False: it
+/// is still open.
 fn leave_field(s: &mut State, away: bool) -> bool {
     let Some(open) = s.crm.record.open.take() else {
         return true;
@@ -753,7 +721,7 @@ fn leave_field(s: &mut State, away: bool) -> bool {
         }
         Err(why) => {
             s.warn(why.says(), ToastAct::None);
-            if !away {
+            if !away || s.record() == Some(&r) {
                 s.crm.record.open = Some(open);
                 return false;
             }
@@ -809,17 +777,12 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, typing: bool, tx: &mut Tx) -> boo
     if e.mods != rune::Mods::default() {
         return false;
     }
-    let page = s.screen == Screen::Record;
     match &e.key {
         Key::Text(c) if matches!(&**c, "n" | "N") => {
             let write = s.crm.record.write;
             go(s, Do::Write(write))
         }
         Key::Text(c) if matches!(&**c, "s" | "S") && s.on_deal() => go(s, Do::StageMenu),
-        Key::Down if page => go(s, Do::Step(1)),
-        Key::Up if page => go(s, Do::Step(-1)),
-        Key::Text(c) if page && matches!(&**c, "j" | "J") => go(s, Do::Step(1)),
-        Key::Text(c) if page && matches!(&**c, "k" | "K") => go(s, Do::Step(-1)),
         _ => false,
     }
 }
@@ -910,6 +873,21 @@ pub(super) fn draft(s: &State) -> Value {
         json!(all)
     }
 }
+/// The same from a window before 1.1, where only the contacts of a project had it.
+pub(super) fn from_before(v: &Value, today: NaiveDate) -> Value {
+    let id = v["contact"].as_str().unwrap_or_default();
+    let write = if v["meeting"] == true {
+        Write::Meeting
+    } else {
+        Write::Note
+    };
+    let write = Write::ALL.iter().position(|w| *w == write);
+    let ago = v["day"].as_u64().filter(|n| *n > 0);
+    let when = ago.map(|n| (today - chrono::Days::new(n)).to_string());
+    let half = json!({"write": write, "note": v["note"], "with": v["with"], "when": when,
+        "then": v["step"], "fix": v["fix"]});
+    json!({ name_of(&RecordId::new(CrmKind::Contact, id)): half })
+}
 /// The same text in the next window.
 pub(super) fn bring_back(s: &mut State, all: Value) {
     let all = all.as_object().into_iter().flatten();
@@ -949,6 +927,17 @@ pub(super) fn answered(s: &mut State, key: &str, said: Result<Value, No>) {
 }
 
 impl State {
+    /// Whoever wrote it takes it away, and whoever looks after the record it is about.
+    fn may_forget(&self, r: &RecordId, n: &Note) -> bool {
+        let keeps = match r.kind {
+            CrmKind::Contact => self.db.contact(&r.id).is_some_and(|c| self.db.keeps(c)),
+            _ => {
+                let data = self.record_data(r).unwrap_or_default();
+                self.db.is_mine(&self.db.person_called(&data["owner"]))
+            }
+        };
+        keeps || self.db.is_mine(&n.who)
+    }
     /// The record on screen is a deal.
     pub fn on_deal(&self) -> bool {
         self.record().is_some_and(|r| r.kind == CrmKind::Deal)
@@ -1069,7 +1058,7 @@ impl State {
                 Known::Own(_) => "fields",
             };
             let about = About::Record(r.clone(), known);
-            return self.menu(about, &title, &format!("field-{name}"), items);
+            return self.menu(about, title, &format!("field-{name}"), items);
         }
         let was = self.field_typed(&f, v, &data);
         let long = f.holds() == Holds::Long;
@@ -1147,7 +1136,8 @@ impl State {
             if let Some(line) = line {
                 patch["pipeline"] = json!(line);
             }
-            return self.save_record(msg, r, patch, None);
+            self.save_record(msg, r, patch, None);
+            return self.moved(to.kind);
         }
         self.crm.record.moving = Some(Moving {
             deal: r.id.clone(),
@@ -1197,11 +1187,9 @@ impl State {
         };
         self.ov = None;
         let r = RecordId::new(CrmKind::Deal, &*m.deal);
-        let all = self.db.pipelines.iter().flat_map(|p| &p.is.stages);
-        let name = all
-            .clone()
-            .find(|x| x.id == m.stage)
-            .map(|x| x.name.to_string());
+        let mut all = self.db.pipelines.iter().flat_map(|p| &p.is.stages);
+        let to = all.find(|x| x.id == m.stage);
+        let (name, kind) = to.map(|x| (x.name.to_string(), x.kind)).unzip();
         let msg = t!(
             "contacts.moved_to",
             name = self.brief_name(&r, &json!({})),
@@ -1210,6 +1198,12 @@ impl State {
         let mut patch = m.patch;
         patch["stage"] = json!(m.stage);
         self.save_record(msg, &r, patch, m.seen);
+        kind.into_iter().for_each(|kind| self.moved(kind));
+    }
+    fn moved(&mut self, to: StageKind) {
+        if to == StageKind::Won {
+            self.sound(Sound::Won);
+        }
     }
 
     // ── What happened ──────────────────────────────────────────────────────
@@ -1254,8 +1248,7 @@ impl State {
             all.extend(older.filter(|n| self.db.notes.by_id(&n.id).is_none()));
         }
         let mut seen = HashSet::new();
-        let tab = self.crm.record.tab;
-        all.retain(|n| tab.shows(n.kind) && seen.insert(&*n.id));
+        all.retain(|n| seen.insert(&*n.id));
         all.sort_by_key(|n| (!n.pinned, std::cmp::Reverse(n.at)));
         all
     }
@@ -1707,47 +1700,6 @@ impl State {
         data["name"] = json!(name);
         let msg = t!("contacts.added", name = brief(&name));
         self.new_records(msg, vec![(kind, data)]).pop()
-    }
-    /// The records that the arrows go through: the list somebody came from, else all by name.
-    pub fn around(&self, r: &RecordId) -> Around<'_> {
-        let x = &self.crm.record;
-        if x.around.contains(r) {
-            return Around::List(&x.around);
-        }
-        let (db, kind) = (&self.db, r.kind);
-        let turn = match kind {
-            CrmKind::Contact => db.contacts.turn(),
-            CrmKind::Company => db.companies.turn(),
-            CrmKind::Deal => db.deals.turn(),
-            CrmKind::Task => 0,
-        };
-        // The head asks for them each time it is drawn.
-        Around::All(x.sorted.get([kind as u64, turn], || {
-            let one = |name: &str, id: &String| (name.to_lowercase(), id.clone());
-            let mut all: Vec<(String, String)> = match kind {
-                CrmKind::Contact => db.contacts.iter().map(|c| one(&c.name, &c.id)).collect(),
-                CrmKind::Company => db.companies.iter().map(|c| one(&c.name, &c.id)).collect(),
-                CrmKind::Deal => db.deals.iter().map(|d| one(&d.name, &d.id)).collect(),
-                CrmKind::Task => vec![],
-            };
-            all.sort_unstable();
-            let all = all.into_iter();
-            all.map(|(_, id)| RecordId::new(kind, id)).collect()
-        }))
-    }
-}
-/// The records before and after one, in their order.
-pub enum Around<'a> {
-    List(&'a [RecordId]),
-    All(Arc<Vec<RecordId>>),
-}
-impl std::ops::Deref for Around<'_> {
-    type Target = [RecordId];
-    fn deref(&self) -> &[RecordId] {
-        match self {
-            Self::List(all) => all,
-            Self::All(all) => all,
-        }
     }
 }
 /// What to do, on which day and when: "Send the offer on Friday 14:00", "Am Freitag anrufen".

@@ -26,7 +26,6 @@ pub enum On {
     Milestone(String),
     Cycle(String),
     Page(String),
-    Contact(String),
     /// Contacts, companies and deals, on their page or in a list.
     Records(Vec<RecordId>),
     /// A saved view.
@@ -50,7 +49,6 @@ impl On {
             On::Milestone(_) => t!("linear-edit.this_milestone"),
             On::Cycle(_) => t!("linear-edit.this_cycle"),
             On::Page(_) => t!("actions.this_page"),
-            On::Contact(_) => t!("actions.this_contact"),
             On::Records(all) => match &all[..] {
                 [one] => match one.kind {
                     CrmKind::Contact => t!("actions.this_contact"),
@@ -137,7 +135,6 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
         }
         On::Milestone(_) | On::Cycle(_) => plan::rows(s, on),
         On::Page(id) => page(s, id),
-        On::Contact(id) => contact(s, id),
         On::Records(all) => records(s, all),
         On::View(id) => view(s, id),
         On::Agent(id) => {
@@ -487,48 +484,13 @@ fn page(s: &State, id: &str) -> Vec<Row> {
     out
 }
 
-fn contact(s: &State, id: &str) -> Vec<Row> {
-    use ContactAct::*;
-    let Some(c) = s.db.contact(id) else {
-        return vec![];
-    };
-    let id = || id.to_string();
-    let act = |name, icon, keys, group, act| row(icon, name, keys, group, Act::Contact(act));
-    let mut out = vec![
-        act(t!("actions.open"), &icons::RIGHT, "ret", 0, Open(id())),
-        act(t!("actions.stage"), &icons::SIGNAL, "S", 1, StageMenu(id())),
-        act(t!("actions.owner"), &icons::USER, "A", 1, OwnerMenu(id())),
-    ];
-    out.extend(help(s, 2, &id()));
-    // Private means whoever added it alone, so nobody else may look after it.
-    let mine = c.private || c.owner.is_empty() || s.db.is_mine(&c.owner);
-    if mine && s.db.is_mine(&c.creator) {
-        let name = if c.private {
-            t!("actions.share_with_everyone")
-        } else {
-            t!("actions.make_private")
-        };
-        out.push(act(name, &icons::LOCK, "", 2, Private(id(), !c.private)));
-    }
-    out.push(away(
-        t!("actions.remove_from_project"),
-        Act::Contact(Archive(id())),
-    ));
-    out
-}
-
 fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
     let mut out = vec![];
-    if let [one] = all {
-        if s.crm.on.as_ref() != Some(one) {
-            let open = Act::Crm(CrmAct::Open(one.clone()));
-            out.push(row(&icons::RIGHT, t!("actions.open"), "ret", 0, open));
-        }
-        if s.record() != Some(one) {
-            let peek = Act::Crm(CrmAct::Peek(one.clone()));
-            let name = t!("crm_app.show_beside");
-            out.push(row(&icons::EYE, name, t!("actions.space"), 0, peek));
-        }
+    if let [one] = all
+        && s.record() != Some(one)
+    {
+        let open = Act::Crm(CrmAct::Open(one.clone()));
+        out.push(row(&icons::RIGHT, t!("actions.open"), "ret", 0, open));
     }
     // What is written down goes to the record on screen.
     if let [one] = all
@@ -538,12 +500,13 @@ fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
             crm_record::Write::Note,
         )));
         out.push(row(&icons::PEN, t!("crm_app.write_down"), "N", 1, write));
-        if one.kind == CrmKind::Deal {
-            let stage = Act::Crm(CrmAct::Record(crm_record::Do::StageMenu));
-            out.push(row(&icons::DEAL, t!("crm_app.change_stage"), "S", 1, stage));
-        }
     }
-    out.extend(crm_lists::rows(s, all));
+    out.extend(crm_lists::rows(all));
+    if let [one] = all
+        && one.kind == CrmKind::Contact
+    {
+        out.extend(help(s, 2, &one.id));
+    }
     if let [one] = all
         && one.kind != CrmKind::Task
     {
@@ -654,10 +617,10 @@ fn app(s: &State) -> Vec<Row> {
     if s.off(Part::Wiki) {
         v.retain(|r| !matches!(r.act, Act::Go(Wiki) | Act::Adding(_)));
     }
-    if s.proj.is_some() && !s.off(Part::Contacts) {
-        let keys = if s.on_contacts() { "N" } else { "" };
+    // In its contacts, "New customer" is the same.
+    if s.proj.is_some() && s.has_crm() && !s.on_contacts() {
         let act = Act::Contact(ContactAct::Start);
-        v.push(c(&icons::USERS, t!("actions.add_contact"), keys, act));
+        v.push(c(&icons::USERS, t!("actions.add_contact"), "", act));
     }
     if s.has_crm() {
         v.extend(customers(s));
@@ -682,7 +645,8 @@ fn app(s: &State) -> Vec<Row> {
         v.retain(|r| !matches!(r.act, Act::Go(Time) | Act::Time(_)));
     }
     // With a contact at hand the action for that one stands above in Cmd K.
-    if !matches!(current(s), On::Contact(_)) {
+    let person = |r: &RecordId| r.kind == CrmKind::Contact;
+    if !matches!(current(s), On::Records(all) if matches!(&all[..], [one] if person(one))) {
         v.extend(help(s, 0, ""));
     }
     v.extend(
@@ -696,14 +660,14 @@ fn app(s: &State) -> Vec<Row> {
             Act::FilterMenu,
         ));
     }
-    let layout = match (s.screen, s.on_contacts()) {
-        (_, true) => {
-            let on = s.contacts.board;
-            Some((on, Act::Contact(ContactAct::Board(!on))))
-        }
-        (Issues | My, _) => {
+    let layout = match s.crm_screen() {
+        Issues | My => {
             let on = s.shape().board;
             Some((on, Act::Board(!on)))
+        }
+        Customers => {
+            let on = s.crm_board();
+            Some((on, Act::Crm(CrmAct::Lists(crm_lists::Do::Board(!on)))))
         }
         _ => None,
     };
@@ -871,26 +835,13 @@ fn customers(s: &State) -> Vec<Row> {
         let name = t!("actions.go_to", name = name);
         row(icon, &name, keys, 0, Act::Go(to))
     };
-    let new = |icon, name: &str, kind| {
-        let here = s.on_crm() && s.screen == Screen::list_of(kind);
-        let keys = if here { "N" } else { "" };
-        row(icon, name, keys, 0, Act::Crm(CrmAct::New(kind)))
-    };
+    let here = s.on_crm() && s.crm_screen() == Screen::Customers;
+    let add = Act::Crm(CrmAct::Add);
+    let keys = if here { "N" } else { "" };
     use Screen::*;
     vec![
-        go(&icons::USERS, t!("crm_app.contacts"), "G C", Contacts),
-        go(&icons::COMPANY, t!("crm_app.companies"), "G O", Companies),
-        go(&icons::DEAL, t!("crm_app.deals"), "G D", Deals),
-        go(&icons::TASK, t!("crm_app.tasks"), "G J", Tasks),
-        go(&icons::REPORT, t!("crm_app.reports"), "G R", Reports),
-        new(&icons::USERS, t!("crm_app.new_contact"), CrmKind::Contact),
-        new(&icons::COMPANY, t!("crm_app.new_company"), CrmKind::Company),
-        new(&icons::DEAL, t!("crm_app.new_deal"), CrmKind::Deal),
-        new(&icons::TASK, t!("crm_app.new_task"), CrmKind::Task),
-        Row {
-            also: t!("crm_app.setup_also"),
-            ..go(&icons::SETTINGS, t!("crm_app.setup"), "", CrmSetup)
-        },
+        go(&icons::USERS, t!("crm_app.customers"), "G C", Customers),
+        row(&icons::USERS, t!("crm_app.new_customer"), keys, 0, add),
         Row {
             also: t!("crm_app.import_also"),
             ..row(
@@ -920,12 +871,7 @@ pub fn one(s: &State) -> On {
     {
         return on;
     }
-    let id = s.meant();
-    if s.open.is_none() && s.on_contacts() {
-        On::Contact(id)
-    } else {
-        On::Issues(vec![id])
-    }
+    On::Issues(vec![s.meant()])
 }
 /// The same, or what is selected. On a page of its own it is what the page shows.
 pub fn current(s: &State) -> On {
@@ -937,7 +883,7 @@ pub fn current(s: &State) -> On {
     {
         return on;
     }
-    if s.open.is_some() || s.on_contacts() || s.is_list() && s.db.issue(&s.cur).is_some() {
+    if s.open.is_some() || s.is_list() && s.db.issue(&s.cur).is_some() {
         return one(s);
     }
     match (s.screen, &s.proj) {
@@ -955,7 +901,6 @@ pub fn menu(e: El, on: On) -> El {
             On::Issues(ids) if ids.iter().all(marked) => {
                 entries(s, &On::Issues(s.sel.iter().cloned().collect()))
             }
-            On::Records(all) if let Some(all) = crm_lists::along(s, all) => entries(s, &all),
             // How the list is divided stands on the head of each group as well.
             On::Group(_) | On::Cell(..) => {
                 let mut all = entries(s, &on);

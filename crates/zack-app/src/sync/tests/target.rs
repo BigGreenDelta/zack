@@ -2,7 +2,7 @@
 //! window as for the questions: real keys, news at the worst moment, every write that leaves the app.
 use super::shown::Desk;
 use super::*;
-use crate::model::{Filter, Note, Remote, Side, Stage};
+use crate::model::{Filter, Note, Remote, Side};
 use crate::state::{Overlay, Prop, Screen};
 use rune::{Key, Mods, PhysicalInput, PhysicalKeyCode, TextEdit};
 
@@ -25,11 +25,14 @@ impl Desk {
                 i.project = "checkout".into();
                 db.issues.push(i.into());
             }
+            // Without a company or a deal every person is a row of their own.
+            (db.companies, db.deals) = (vec![].into(), vec![].into());
+            db.pipelines = vec![].into();
             let first = (*db.contacts[0]).clone();
             for n in 0..80 {
                 let mut c = first.clone();
                 (c.id, c.name) = (format!("c{n}"), format!("Person {n:02}"));
-                (c.stage, c.project) = (Stage::Lead, "checkout".into());
+                c.project = "checkout".into();
                 db.contacts.push(c.into());
             }
             let known = |id: &str| {
@@ -61,15 +64,28 @@ impl Desk {
         });
         self.next(1.0 / 60.0);
     }
+    /// The contacts of the project, as a list or as a board.
+    fn people(&mut self, project: &str, board: bool) {
+        self.act(Act::OpenProject(project.into()));
+        self.act(Act::Contact(ContactAct::Tab(true)));
+        self.act(Act::Crm(CrmAct::Lists(crm_lists::Do::Board(board))));
+    }
+    /// The panel of a contact, beside the list.
+    fn peek(&mut self, id: &str) {
+        self.act(Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Contact, id))));
+    }
+    fn peeked(&self) -> Option<&str> {
+        self.ui.state.record().map(|r| &*r.id)
+    }
     /// The cursor goes there, as with the arrow keys.
     fn at(&mut self, id: &str) {
         let id = id.to_string();
         self.ui.update(|s, tx| {
             tx.instant();
-            let kind = if s.on_contacts() { "contact" } else { "row" };
+            let kind = if s.on_contacts() { "crm" } else { "row" };
             tx.scroll_into_view(format!("{kind}-{id}"));
             if s.on_contacts() {
-                s.contacts.cur = id;
+                s.crm_go_to(&id);
             } else {
                 s.go_to(id);
             }
@@ -284,9 +300,7 @@ fn contacts_follow_the_same_rule() {
     for board in [false, true] {
         let open = || {
             let mut d = Desk::issues(false);
-            d.act(Act::OpenProject("checkout".into()));
-            d.act(Act::Contact(ContactAct::Tab(true)));
-            d.act(Act::Contact(ContactAct::Board(board)));
+            d.people("checkout", board);
             d.wait(0.5);
             d.sent();
             d.at("c3");
@@ -294,8 +308,8 @@ fn contacts_follow_the_same_rule() {
         };
         // News push it far down while its menu is open. Both stay in sight.
         let mut d = open();
-        d.keys("s");
-        assert_eq!(d.title(), "Stage, Person 03");
+        d.keys("a");
+        assert_eq!(d.title(), "Owner, Person 03");
         d.sync(|db| {
             let first = db.contact("c3").unwrap().clone();
             for n in 0..60 {
@@ -305,45 +319,29 @@ fn contacts_follow_the_same_rule() {
             }
         });
         d.wait(0.0);
-        assert!(d.ui.find("contact-c3").is_some(), "board {board}");
+        assert!(d.ui.find("crm-c3").is_some(), "board {board}");
         d.keys("3");
         d.wrote("contact.save", &["c3"]);
 
-        for (menu, news) in [
-            (
-                "s",
-                (|c: &mut Contact| c.stage = Stage::Won) as fn(&mut Contact),
-            ),
-            ("a", |c| c.owner = "nobody".into()),
-            ("s", |c| c.stage = Stage::Lost),
-        ] {
-            let mut d = open();
-            d.keys(menu);
-            assert!(!d.title().is_empty());
-            d.down(Key::Text("2".into()));
-            d.sync(|db| news(db.contact_mut("c3").unwrap()));
-            d.next(1.0 / 60.0);
-            assert_eq!(d.writes(), []);
-            assert_eq!(d.title(), "");
-        }
+        let mut d = open();
+        d.keys("a");
+        assert!(!d.title().is_empty());
+        d.down(Key::Text("2".into()));
+        d.sync(|db| db.contact_mut("c3").unwrap().owner = "nobody".into());
+        d.next(1.0 / 60.0);
+        assert_eq!(d.writes(), []);
+        assert_eq!(d.title(), "");
 
         // Enter on a contact nobody can see only shows it. On the board this scroll stopped debug
         // builds of Rune fe9b5cf with "clean span own mismatch", see `widgets::several_lists`.
         let mut d = open();
-        d.pane(
-            if board {
-                "stage-cards-Lead"
-            } else {
-                "contacts"
-            },
-            5000.0,
-        );
+        d.pane(if board { "crm-cards-" } else { "crm-list" }, 5000.0);
         d.enter();
-        assert!(d.ui.state.contacts.open.is_none());
+        assert_eq!(d.peeked(), None);
         assert!(d.toast().contains(UNSEEN));
         d.wait(0.0);
         d.enter();
-        assert_eq!(d.ui.state.contacts.open.as_deref(), Some("c3"));
+        assert_eq!(d.peeked(), Some("c3"));
     }
 }
 
@@ -524,24 +522,22 @@ fn a_row_that_is_not_built_follows_the_same_rule() {
 fn a_contact_the_pointer_passed_is_shown_before_it_changes() {
     for board in [false, true] {
         let mut d = Desk::issues(false);
-        d.act(Act::OpenProject("checkout".into()));
-        d.act(Act::Contact(ContactAct::Tab(true)));
-        d.act(Act::Contact(ContactAct::Board(board)));
+        d.people("checkout", board);
         d.wait(0.5);
         d.sent();
-        let (x, y) = d.ui.find("contact-c3").unwrap();
+        let (x, y) = d.ui.find("crm-c3").unwrap();
         d.ui.pointer_move(x, y);
         d.wait(0.0);
-        assert_eq!(d.ui.state.contacts.cur, "c3");
+        assert_eq!(d.ui.state.crm_cur(), "c3");
         d.ui.pointer_move(60.0, 700.0);
         d.key(Key::End);
         d.wait(0.5);
-        d.keys("s");
+        d.keys("a");
         d.wait(0.0);
-        let cur = d.ui.state.contacts.cur.clone();
+        let cur = d.ui.state.crm_cur().to_owned();
         let name = d.ui.state.db.contact(&cur).unwrap().name.clone();
-        assert_eq!(d.title(), format!("Stage, {name}"), "board {board}");
-        let at = d.ui.find(&format!("contact-{cur}")).expect("it is built");
+        assert_eq!(d.title(), format!("Owner, {name}"), "board {board}");
+        let at = d.ui.find(&format!("crm-{cur}")).expect("it is built");
         assert!(at.1 > 52.0 && at.1 < 900.0, "board {board}: {at:?}");
         d.keys("3");
         d.wrote("contact.save", &[&cur]);
@@ -570,7 +566,7 @@ fn stage_news(d: &mut Desk, stage: &str, more: impl FnOnce(&mut Db)) {
         kind: "contact".into(),
         id: "c3".into(),
         rev: "2".into(),
-        data: json!({"stage": stage}),
+        data: json!({"lifecycle": stage}),
     };
     let frame = Frame {
         confirmed: true,
@@ -590,23 +586,23 @@ fn dialog_comes(d: &mut Desk) {
     let write = Pending {
         key: "one".into(),
         op: "contact.save".into(),
-        input: json!({"id": "c3", "stage": "offer"}),
+        input: json!({"id": "c3", "lifecycle": "opportunity"}),
         base_rev: "1".into(),
     };
     let refused = News::Rejected {
         write,
-        before: Some(json!({"stage": "lead"})),
+        before: Some(json!({"lifecycle": "lead"})),
         stale: true,
         restored: false,
         text: "Somebody was faster".into(),
     };
     d.tell_at(refused, Frame::default());
-    stage_news(d, "won", |_| {});
+    stage_news(d, "customer", |_| {});
     assert!(matches!(d.ui.state.ov, Some(Overlay::Conflict(_))));
 }
 /// Somebody sets the same stage while the dialog is open.
 fn dialog_goes(d: &mut Desk) {
-    stage_news(d, "offer", |_| {});
+    stage_news(d, "opportunity", |_| {});
     assert!(d.ui.state.ov.is_none());
 }
 /// A contact is open, or an issue on the board, and a dialog about the contact closes by itself. With
@@ -616,17 +612,16 @@ fn dialog_closed(board: bool, note: bool) -> Desk {
     if board {
         d.act(Act::Open("Z-203".into()));
     } else {
-        d.act(Act::OpenProject("checkout".into()));
-        d.act(Act::Contact(ContactAct::Tab(true)));
+        d.people("checkout", false);
         d.at("c3");
-        d.act(Act::Contact(ContactAct::Open("c3".into())));
+        d.peek("c3");
     }
     d.rest();
     if note && board {
         d.click("issue-title");
         d.key(Key::Command('a'));
     } else if note {
-        d.click("contact-note");
+        d.click("record-note");
         d.keys("be");
     }
     dialog_comes(&mut d);
@@ -648,7 +643,7 @@ fn a_dialog_that_closes_by_itself_takes_its_key_along() {
     ] {
         let mut d = dialog_closed(board, false);
         let what = format!("board {board}, {key:?}");
-        let open = |d: &Desk| (d.ui.state.open.clone(), d.ui.state.contacts.open.clone());
+        let open = |d: &Desk| (d.ui.state.open.clone(), d.peeked().map(String::from));
         let before = open(&d);
         d.key(key);
         assert_eq!(open(&d), before, "{what}");
@@ -671,11 +666,11 @@ fn a_dialog_that_closes_by_itself_loses_nothing_that_is_typed() {
     ] {
         let mut d = dialog_closed(false, writing);
         if !writing {
-            d.click("contact-note");
+            d.click("record-note");
         }
         d.keys(text);
         let all = format!("{}{text}", if writing { "be" } else { "" });
-        assert_eq!(d.ui.state.contacts.note.text, all);
+        assert_eq!(d.ui.state.crm.record.note.text, all);
         d.enter();
         let sent = d.sent();
         assert_eq!(sent.len(), 1, "{all}: {sent:?}");
@@ -718,10 +713,10 @@ type Field = (&'static str, fn(&mut Desk), fn(&mut Db), fn(&State) -> &str);
 /// Every field that shows a saved text: its key, how to get there, somebody else changing that very
 /// text, and what the field says.
 fn saved_texts() -> [Field; 8] {
-    fn contact(d: &mut Desk) {
-        d.act(Act::OpenProject("checkout".into()));
-        d.act(Act::Contact(ContactAct::Tab(true)));
-        d.act(Act::Contact(ContactAct::Open("c3".into())));
+    fn field(d: &mut Desk, name: &str) {
+        d.people("checkout", false);
+        d.peek("c3");
+        d.act(Act::Crm(CrmAct::Record(Rec::Edit(name.into()))));
     }
     fn wiki(d: &mut Desk) {
         d.act(Act::OpenPage("payments".into()));
@@ -756,16 +751,16 @@ fn saved_texts() -> [Field; 8] {
             |s| &s.desc_edit.text,
         ),
         (
-            "contact-name",
-            contact,
+            "record-field",
+            |d| field(d, "name"),
             |db| db.contact_mut("c3").unwrap().name = "Renamed".into(),
-            |s| &s.contacts.name.text,
+            |s| &s.crm.record.text.text,
         ),
         (
-            "contact-email",
-            contact,
-            |db| db.contact_mut("c3").unwrap().email = "new@example.com".into(),
-            |s| &s.contacts.email.text,
+            "record-field",
+            |d| field(d, "phone"),
+            |db| db.contact_mut("c3").unwrap().phone = "+49 30 5550 100".into(),
+            |s| &s.crm.record.text.text,
         ),
         (
             "wiki-title",
@@ -884,19 +879,6 @@ fn what_is_typed_into_a_field_that_went_away_is_no_command() {
         d.keys("c");
         assert!(matches!(d.ui.state.ov, Some(Overlay::NewIssue)), "{key}");
     }
-    // The line for the next step goes when somebody else writes one.
-    let (_, open, ..) = saved_texts()[4];
-    let mut d = Desk::issues(false);
-    d.sync(|db| db.contact_mut("c3").unwrap().next.clear());
-    open(&mut d);
-    d.rest();
-    d.click("contact-step");
-    d.sent();
-    d.sync(|db| db.contact_mut("c3").unwrap().next = "Z-203".into());
-    d.rest();
-    d.keys("s3");
-    assert_eq!(d.writes(), []);
-    assert!(d.ui.state.ov.is_none());
 }
 
 /// What happens while the title of Z-203 is selected.
@@ -1131,26 +1113,21 @@ fn passes_over(d: &mut Desk, key: &str) {
 fn a_key_is_for_what_is_open_and_not_for_what_the_pointer_passes() {
     for board in [false, true] {
         let mut d = Desk::issues(false);
-        d.act(Act::OpenProject("checkout".into()));
-        d.act(Act::Contact(ContactAct::Tab(true)));
-        d.act(Act::Contact(ContactAct::Board(board)));
+        d.people("checkout", board);
         d.at("c3");
-        d.act(Act::Contact(ContactAct::Open("c3".into())));
+        d.peek("c3");
         d.wait(0.5);
         d.sent();
-        for (keys, title) in [("s", "Stage, Person 03"), ("a", "Owner, Person 03")] {
-            passes_over(&mut d, "contact-c5");
-            assert_eq!(d.ui.state.contacts.cur, "c5");
-            d.keys(keys);
-            assert_eq!(d.title(), title, "board {board}");
-            d.key(Key::Escape);
-        }
-        d.keys("s3");
+        passes_over(&mut d, "crm-c5");
+        assert_eq!(d.ui.state.crm_cur(), "c5");
+        d.keys("a");
+        assert_eq!(d.title(), "Owner, Person 03", "board {board}");
+        d.keys("3");
         d.wrote("contact.save", &["c3"]);
-        d.act(Act::Contact(ContactAct::Open("c6".into())));
-        passes_over(&mut d, "contact-c9");
+        d.peek("c6");
+        passes_over(&mut d, "crm-c9");
         d.key(Key::Down);
-        assert_eq!(d.ui.state.contacts.open.as_deref(), Some("c7"));
+        assert_eq!(d.peeked(), Some("c7"));
 
         let mut d = Desk::issues(board);
         d.at("Z-205");
@@ -1415,6 +1392,8 @@ fn a_press_beside_the_box_of_a_card_picks_and_never_opens() {
 /// Contacts, issues, questions, projects, pages and notes, `n` of each. Contacts stand by name, so
 /// the numbers have leading zeros.
 fn fill(db: &mut Db, n: usize) {
+    (db.companies, db.deals) = (vec![].into(), vec![].into());
+    db.pipelines = vec![].into();
     fn copies<T: Clone>(all: &mut Vec<T>, n: usize, name: impl Fn(&mut T, String)) {
         let first = all[0].clone();
         *all = (0..n)
@@ -1428,7 +1407,7 @@ fn fill(db: &mut Db, n: usize) {
     copies(&mut db.contacts, n, |c, id| {
         let c = Arc::make_mut(c);
         (c.name, c.id) = (id.clone(), id);
-        (c.stage, c.project) = (Stage::Lead, "n00".into());
+        c.project = "n00".into();
     });
     if let Some(on) = db.contacts.first().map(|c| c.id.clone()) {
         let mut note = Note::blank("", db.now());
@@ -1493,27 +1472,17 @@ fn changes_while_open(pane: &str, row: &str, steps: &[usize], open: fn(&mut Desk
         d.ends(pane, &first, &last, &format!("{n} rows"));
     }
 }
-fn people(d: &mut Desk, board: bool) {
-    d.act(Act::OpenProject("n00".into()));
-    d.act(Act::Contact(ContactAct::Tab(true)));
-    d.act(Act::Contact(ContactAct::Board(board)));
-}
-
 /// Lists that build no more than what is near the window.
 #[test]
 fn contacts_that_arrive_can_all_be_reached() {
     let steps = [13, 72, 5, 72];
-    changes_while_open("contacts", "contact", &steps, |d| people(d, false));
-    changes_while_open("stage-cards-Lead", "contact", &steps, |d| people(d, true));
+    changes_while_open("crm-list", "crm", &steps, |d| d.people("n00", false));
+    changes_while_open("crm-cards-", "crm", &steps, |d| d.people("n00", true));
 }
 #[test]
 fn every_other_list_ends_at_its_last_row() {
     type Open = fn(&mut Desk);
-    let lists: [(&str, &str, Open); 6] = [
-        ("contact-body-n00", "note-more", |d| {
-            people(d, false);
-            d.act(Act::Contact(ContactAct::Open("n00".into())));
-        }),
+    let lists: [(&str, &str, Open); 5] = [
         ("issues", "row", |d| d.act(Act::Go(Screen::Issues))),
         ("cards-Todo", "row", |d| {
             d.act(Act::Go(Screen::Issues));

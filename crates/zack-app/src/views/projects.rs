@@ -271,9 +271,9 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
             )
         })
         .to_vec();
-    // The panel of an issue covers the header as well, that of a contact begins below it.
-    let covered = if s.open.is_some() { room.covered } else { 0.0 };
-    let width = room.width - covered;
+    // The panel of an issue or of a customer covers the header as well.
+    let covered = room.covered;
+    let width = room.list();
     let back = Act::Go(Screen::Projects);
     let projects = t!("actions.projects");
     let top = if width < TIGHT {
@@ -295,7 +295,7 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
             .grow(1.0)
             .min_h(0.0)
             .child(top)
-            .child(contacts::view(s, cx, room));
+            .child(contacts::view(s, room));
     }
     let facts = row()
         .flex_wrap()
