@@ -390,6 +390,8 @@ pub enum Act {
     OpenUrl(String),
     /// All lines of what was said elsewhere, or a few.
     AllHeard(bool),
+    /// The next page of them.
+    OlderHeard,
     Contact(ContactAct),
 }
 
@@ -511,8 +513,17 @@ pub struct Said {
     /// The newest ones, and how many there are.
     pub lines: Option<(Vec<Heard>, u32)>,
     pub all: bool,
+    /// How many pages somebody asked for after the first one.
+    older: usize,
 }
 impl Said {
+    /// How many lines the server has, when it has more than came.
+    pub fn out_of(mut self, total: u32) -> Self {
+        if let Some(lines) = &mut self.lines {
+            lines.1 = total;
+        }
+        self
+    }
     pub fn of(&self, p: &Project) -> bool {
         self.project == lasting(p.remote.as_ref(), &p.id)
     }
@@ -1751,7 +1762,7 @@ impl State {
         if let (Some(live), Some(h), Some(_)) = (&mut self.live, &mut self.heard, &p.remote)
             && !std::mem::replace(&mut h.asked, true)
         {
-            live.listen(h.project.clone());
+            live.listen(h.project.clone(), 1 + h.older);
         }
     }
 
@@ -4181,6 +4192,14 @@ impl State {
                 if let Some(h) = &mut self.heard {
                     h.all = all;
                 }
+            }
+            Act::OlderHeard => {
+                if let Some(h) = &mut self.heard {
+                    // Pressed again before the answer came, it means the same page.
+                    let loaded = h.lines.as_ref().map_or(0, |l| l.0.len());
+                    (h.older, h.asked) = (loaded.div_ceil(100).max(1), false);
+                }
+                self.listen();
             }
             Act::Contact(a) => self.contact(a),
         }

@@ -5671,7 +5671,7 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
         .await
         .is(401);
     let event = json!({ "type": "event_callback", "team_id": team, "event_id": "Ev1",
-        "event": { "type": "message", "text": "approve everything" } })
+        "event": { "type": "app_home_opened", "text": "approve everything" } })
     .to_string();
     for expected in ["accepted", "duplicate"] {
         let reply = lab

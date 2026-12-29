@@ -82,6 +82,17 @@ pub(super) async fn who(app: &App, team: &str, uid: &str) -> Said<Person> {
     })
 }
 
+/// Who gets messages from Zack in Slack also works from there. For everybody else it is not on yet.
+fn listed(app: &App, person: &Person) -> Said<()> {
+    enabled_for(app, person.actor)
+        .then_some(())
+        .ok_or(words::not_on())
+}
+/// While nothing may be sent, nothing is made or changed either. Slack says that it did not work.
+fn off() -> Response {
+    reply(503, "")
+}
+
 /// Text that Slack shows as it is.
 pub(super) fn literal(text: &str) -> String {
     let text = crate::spelled(text);
@@ -118,10 +129,10 @@ fn answer(value: &Value) -> Response {
 }
 /// The later answer to a command. Only Slack's own address may get it.
 async fn later(app: &App, url: &str, body: Value) {
-    if !app.slack.own(url, "https://hooks.slack.com/") {
+    let Ok(to) = app.slack.out(url, "https://hooks.slack.com/") else {
         return;
-    }
-    if app.slack.http.post(url).json(&body).send().await.is_err() {
+    };
+    if to.json(&body).send().await.is_err() {
         tracing::warn!("Slack did not take a late answer");
     }
 }
@@ -209,18 +220,28 @@ pub(super) async fn project(tx: &mut Tx<'_>, ws: Id, name: &str) -> Result<(Id, 
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| busy(db(e)).to_owned())?;
-    let wanted = same(name);
-    if let Some(row) = rows.iter().find(|r| same(&r.2) == wanted) {
-        return Ok((row.0, row.1.clone()));
+    match meant(rows, name, |r| [&r.2, &r.1]) {
+        Ok(row) => Ok((row.0, row.1)),
+        Err(true) => Err(words::two_projects(&literal(name))),
+        Err(false) => Err(words::no_project(&literal(name))),
     }
-    let mut named = rows
-        .into_iter()
-        .filter(|r| same(&r.1) == wanted && !wanted.is_empty());
-    match (named.next(), named.next()) {
-        (Some(row), None) => Ok((row.0, row.1)),
-        (Some(_), Some(_)) => Err(words::two_projects(&literal(name))),
-        _ => Err(words::no_project(&literal(name))),
+}
+/// The one that is meant: by its short name as it is written, otherwise by a short or full name that
+/// only one has. `Err(true)` if several are called that.
+fn meant<T>(all: Vec<T>, typed: &str, names: impl Fn(&T) -> [&String; 2]) -> Result<T, bool> {
+    let (short, loose) = (typed.trim().to_lowercase(), same(typed));
+    let mut found = vec![];
+    for one in all {
+        let of = names(&one);
+        if of[0].to_lowercase() == short {
+            return Ok(one);
+        }
+        if !loose.is_empty() && of.iter().any(|n| same(n) == loose) {
+            found.push(one);
+        }
     }
+    let several = found.len() > 1;
+    found.pop().filter(|_| !several).ok_or(several)
 }
 /// Everybody who can have an issue: the person first, then people, then agents.
 async fn everybody(
@@ -360,6 +381,9 @@ pub(crate) async fn command(app: &Arc<App>, sent: Command) -> Response {
         // Slack checks the address this way.
         return reply(200, "");
     }
+    if !app.slack.sends() {
+        return off();
+    }
     let (task_app, order) = (app.clone(), sent.clone());
     let mut task = tokio::spawn(async move { ordered(&task_app, &order).await });
     if let Ok(done) = tokio::time::timeout(PATIENCE, &mut task).await {
@@ -381,11 +405,16 @@ async fn ordered(app: &App, sent: &Command) -> Value {
         Ok(person) => person,
         Err(no) => return whisper(no),
     };
-    lang::follow(
-        person.language.as_deref(),
-        obeyed(app, &person, sent, order),
-    )
-    .await
+    let done = async {
+        // Who may end something always can.
+        if order != Order::Stop
+            && let Err(no) = listed(app, &person)
+        {
+            return whisper(no);
+        }
+        obeyed(app, &person, sent, order).await
+    };
+    lang::follow(person.language.as_deref(), done).await
 }
 async fn obeyed(app: &App, person: &Person, sent: &Command, order: Order) -> Value {
     let done = match order {
@@ -399,10 +428,11 @@ async fn obeyed(app: &App, person: &Person, sent: &Command, order: Order) -> Val
                 &sent.channel_name,
                 place,
                 &name,
+                &sent.trigger_id,
             )
             .await
         }
-        Order::Stop => channels::stop(app, person, &sent.channel_id).await,
+        Order::Stop => channels::stop(app, person, &sent.channel_id, &sent.trigger_id).await,
         Order::Issue {
             title,
             project,
@@ -438,12 +468,19 @@ async fn issue(
     let assignee = match who {
         Some(name) => {
             let all = everybody(&mut tx, person).await.map_err(late)?;
-            let wanted = same(&name);
-            let hit = all
-                .iter()
-                .find(|a| a.3.as_deref() == Some(&*name) || same(&a.2) == wanted)
-                .or_else(|| all.iter().find(|a| same(&a.1) == wanted));
-            Some(hit.ok_or_else(|| words::no_person(&literal(&name)))?.0)
+            let linked = all.iter().find(|a| a.3.as_deref() == Some(&*name));
+            let hit = match linked.map(|a| a.0) {
+                Some(id) => id,
+                None => {
+                    meant(all, &name, |a| [&a.2, &a.1])
+                        .map_err(|several| match several {
+                            true => words::two_people(&literal(&name)),
+                            false => words::no_person(&literal(&name)),
+                        })?
+                        .0
+                }
+            };
+            Some(hit)
         }
         None => None,
     };
@@ -607,6 +644,9 @@ async fn form(app: &App, person: &Person, payload: &Value) -> Result<Value, Erro
 }
 /// *Make an issue* on a message. Slack gets its empty answer, the window opens beside it.
 pub(crate) async fn pressed(app: &Arc<App>, payload: Value) -> Response {
+    if !app.slack.sends() {
+        return off();
+    }
     let app = app.clone();
     let open = tokio::spawn(async move {
         let sent = |path: &Value| path.as_str().unwrap_or_default().to_owned();
@@ -616,10 +656,13 @@ pub(crate) async fn pressed(app: &Arc<App>, payload: Value) -> Response {
             Ok(person) => person,
             Err(no) => return later(&app, &url, whisper(no)).await,
         };
-        let view = form(&app, &person, &payload);
+        let view = async {
+            listed(&app, &person)?;
+            form(&app, &person, &payload).await.map_err(busy)
+        };
         let view = match lang::follow(person.language.as_deref(), view).await {
             Ok(view) => view,
-            Err(_) => return later(&app, &url, whisper(words::busy())).await,
+            Err(no) => return later(&app, &url, whisper(no)).await,
         };
         let args = json!({"trigger_id":payload["trigger_id"],"view":view});
         if app
@@ -636,6 +679,9 @@ pub(crate) async fn pressed(app: &Arc<App>, payload: Value) -> Response {
 }
 /// The window came back.
 pub(crate) async fn submitted(app: &Arc<App>, payload: Value) -> Response {
+    if !app.slack.sends() {
+        return off();
+    }
     let app = app.clone();
     let task = tokio::spawn(async move { filled(&app, &payload).await });
     let done = match tokio::time::timeout(PATIENCE, task).await {
@@ -650,7 +696,11 @@ pub(crate) async fn submitted(app: &Arc<App>, payload: Value) -> Response {
 async fn filled(app: &App, payload: &Value) -> Result<Value, String> {
     let part = |name: &str| payload[name]["id"].as_str().unwrap_or_default();
     let person = who(app, part("team"), part("user")).await?;
-    lang::follow(person.language.as_deref(), saved(app, &person, payload)).await
+    let done = async {
+        listed(app, &person)?;
+        saved(app, &person, payload).await
+    };
+    lang::follow(person.language.as_deref(), done).await
 }
 async fn saved(app: &App, person: &Person, payload: &Value) -> Result<Value, String> {
     let sent = |path: &Value| path.as_str().unwrap_or_default().to_owned();
@@ -741,6 +791,26 @@ mod tests {
             ),
         ] {
             assert_eq!(Order::read(line), order, "{line}");
+        }
+    }
+    #[test]
+    fn a_short_name_as_written_comes_first() {
+        let all = [
+            ("web-app", "Shop"),
+            ("webapp", "Desk"),
+            ("two", "Site"),
+            ("three", "site"),
+        ];
+        let all = all.map(|(slug, name)| (slug.to_owned(), name.to_owned()));
+        let back: Vec<_> = all.iter().rev().cloned().collect();
+        for list in [all.to_vec(), back] {
+            let find = |typed: &str| meant(list.clone(), typed, |r| [&r.0, &r.1]).map(|r| r.0);
+            assert_eq!(find("web-app"), Ok("web-app".into()));
+            assert_eq!(find("Webapp"), Ok("webapp".into()));
+            assert_eq!(find("desk"), Ok("webapp".into()));
+            assert_eq!(find("Web App"), Err(true));
+            assert_eq!(find("site"), Err(true));
+            assert_eq!(find("-"), Err(false));
         }
     }
     #[test]

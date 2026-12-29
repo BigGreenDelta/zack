@@ -979,6 +979,8 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// What `inbox.list` answers. It is a read, so `seen` does not list it.
     cards: Vec<Value>,
+    /// So many lines were said about a project elsewhere.
+    said: usize,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
     /// How the hits of a search were found.
@@ -1269,6 +1271,20 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             json!({"mode": "delta", "frames": frames, "through": f.rev.to_string(),
                 "high_water": f.rev.to_string(), "epoch": "1", "more": false}),
         )
+    } else if line.ends_with("/op/project.list") {
+        let ask: Value = serde_json::from_slice(&body).unwrap();
+        let most = ask["limit"].as_u64().unwrap() as usize;
+        let from: usize = ask["cursor"].as_str().map_or(0, |c| c.parse().unwrap());
+        let to = f.said.min(from + most);
+        let line = |n: usize| {
+            json!({"id": Id::from_u128(n as u128 + 1), "source": "slack", "kind": "message",
+            "at": AT, "author": "Mara", "title": format!("Line {n}"), "link": null})
+        };
+        let lines: Vec<Value> = (from..to).map(line).collect();
+        let cursor = (to < f.said).then(|| to.to_string());
+        let said = json!({"warning": "w", "items": lines, "cursor": cursor, "total_count": f.said});
+        let data = json!({"items": [{"id": ask["id"], "sources": said}], "total_count": 1});
+        (200, json!({"data": data, "seq": f.rev.to_string()}))
     } else if line.ends_with("/op/inbox.list") {
         let data = json!({"items": f.cards, "total_count": f.cards.len()});
         (200, json!({"data": data, "seq": f.rev.to_string()}))
@@ -5062,6 +5078,20 @@ async fn recovery_refreshes_an_expired_cursor_before_replaying() {
     );
     assert_eq!(fake.lock().unwrap().title, "Mine");
     assert!(worker.store.pending().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn every_line_said_elsewhere_can_be_reached() {
+    let (_device, fake, mut worker, _) = recovery_worker().await;
+    worker.shown = true;
+    fake.lock().unwrap().said = 101;
+    let (lines, total) = worker.heard(P1, 1).await.unwrap();
+    assert_eq!((lines.len(), total), (100, 101));
+    let (lines, total) = worker.heard(P1, 2).await.unwrap();
+    assert_eq!((lines.len(), total), (101, 101));
+    assert_eq!(lines[100].title, "Line 100");
+    let ids: std::collections::HashSet<_> = lines.iter().map(|l| &l.id).collect();
+    assert_eq!(ids.len(), 101, "one line stands there twice");
 }
 
 #[tokio::test]

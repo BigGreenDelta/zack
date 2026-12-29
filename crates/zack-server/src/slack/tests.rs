@@ -46,9 +46,16 @@ struct Fake {
     no_files: bool,
     /// What everybody set in Slack.
     language: String,
+    /// Accounts besides those of A and B.
+    others: Vec<Value>,
 }
 fn user(uid: &str, deleted: bool) -> Value {
-    json!({"id":uid,"team_id":"T1","is_bot":false,"deleted":deleted,"profile":{"email":if uid=="UA"{"a@example.test"}else{"b@example.test"}}})
+    let email = match uid {
+        "UA" => "a@example.test",
+        "UX" => "x@example.test",
+        _ => "b@example.test",
+    };
+    json!({"id":uid,"team_id":"T1","is_bot":false,"deleted":deleted,"profile":{"email":email}})
 }
 async fn fake(
     State(fake): State<Arc<Mutex<Fake>>>,
@@ -88,9 +95,17 @@ async fn fake(
             }
             json!({"ok":true,"members":members})
         }
-        "users.list" => json!({"ok":true,"members":[user("UA",false),user("UB",false)]}),
+        "users.list" => {
+            let mut members = f.others.clone();
+            members.extend([user("UA", false), user("UB", false)]);
+            json!({"ok":true,"members":members})
+        }
         "users.info" if std::mem::take(&mut f.fail_member) => {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        "users.info" if f.others.iter().any(|x| x["id"] == q["user"]) => {
+            let other = f.others.iter().find(|x| x["id"] == q["user"]);
+            json!({"ok":true,"user":other})
         }
         "users.info" if f.revoked => json!({"ok":false,"error":"token_revoked"}),
         "users.info" if f.changed_email && (q["user"] == "UA" || q["user"] == "UC") => {

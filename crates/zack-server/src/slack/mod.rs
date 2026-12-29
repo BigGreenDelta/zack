@@ -33,6 +33,8 @@ pub(crate) struct Api {
     http: Client,
     base: String,
     heartbeat: std::sync::atomic::AtomicI64,
+    /// Whether anything may be said in Slack. Closed until the server was told who gets messages.
+    sends: std::sync::atomic::AtomicBool,
     /// How people in Slack are called, by their ID there.
     names: std::sync::Mutex<std::collections::HashMap<String, String>>,
     #[cfg(test)]
@@ -67,17 +69,38 @@ impl Api {
                 .expect("HTTP client"),
             base: "https://slack.com/api".into(),
             heartbeat: Default::default(),
+            sends: Default::default(),
             names: Default::default(),
             #[cfg(test)]
             panic_after_claim: Default::default(),
         }
     }
-    /// Whether an address that came with a message is Slack's own.
-    fn own(&self, url: &str, begins: &str) -> bool {
-        url.starts_with(begins) || cfg!(test) && url.starts_with(&self.base)
+    /// What says and shows nothing in Slack: to connect, to disconnect and to see who somebody is.
+    const SILENT: [&'static str; 4] = ["auth.test", "auth.revoke", "users.info", "users.list"];
+    /// Only [`delivery`] opens and closes this, by `ZACK_SLACK_DELIVERY`.
+    fn open(&self, yes: bool) {
+        self.sends.store(yes, std::sync::atomic::Ordering::Release);
+    }
+    fn sends(&self) -> bool {
+        self.sends.load(std::sync::atomic::Ordering::Acquire)
+    }
+    /// The one check in front of every way out: [`Self::call`] and [`Self::out`] both ask here.
+    fn may(&self, method: &str) -> Result<(), Failure> {
+        (self.sends() || Self::SILENT.contains(&method))
+            .then_some(())
+            .ok_or(Failure::Skip("sending_off"))
+    }
+    /// A request to an address that came with a message. It has to be Slack's own.
+    fn out(&self, url: &str, begins: &str) -> Result<reqwest::RequestBuilder, Failure> {
+        self.may("")?;
+        if !(url.starts_with(begins) || cfg!(test) && url.starts_with(&self.base)) {
+            return Err(Failure::Permanent("foreign_address"));
+        }
+        Ok(self.http.post(url))
     }
     async fn call(&self, token: &Secret, method: &str, args: Value) -> Result<Value, Failure> {
         use Failure::*;
+        self.may(method)?;
         let url = format!("{}/{method}", self.base);
         let request = match method {
             "users.info" | "users.list" | "conversations.history" => {
@@ -235,11 +258,16 @@ pub(crate) async fn exchange(app: &App, p: Principal, code: String) -> Result<()
     connect(app, p.workspace, Some((p, team)), grant.access_token).await
 }
 
+/// The ID and address of a full member of this Slack. A guest, a bot, a closed account and somebody
+/// from another company in a shared channel are nobody in Zack, whatever address they show.
 fn member<'a>(user: &'a Value, team: &str) -> Option<(&'a str, &'a str)> {
     if user["team_id"] != team
         || user["deleted"] != false
         || user["is_bot"] != false
         || user["is_stranger"] == true
+        || user["is_restricted"] == true
+        || user["is_ultra_restricted"] == true
+        || user["is_email_confirmed"] == false
     {
         return None;
     }

@@ -3,6 +3,9 @@
 pub fn stranger() -> &'static str {
     t!("slack.stranger")
 }
+pub fn not_on() -> &'static str {
+    t!("slack.not_on")
+}
 pub fn apart() -> &'static str {
     t!("slack.apart")
 }
@@ -104,6 +107,18 @@ pub fn two_projects(name: &str) -> String {
 }
 pub fn no_person(name: &str) -> String {
     t!("slack.no_person", name = name)
+}
+pub fn your_id(id: &str) -> String {
+    t!("slack.your_id", id = id)
+}
+pub fn two_people(name: &str) -> String {
+    t!("slack.two_people", name = name)
+}
+pub fn tied_already(project: &str) -> String {
+    t!("slack.tied_already", project = project)
+}
+pub fn tied_elsewhere(project: &str) -> String {
+    t!("slack.tied_elsewhere", project = project)
 }
 pub fn asked(who: &str) -> String {
     t!("slack.asked", who = who)
