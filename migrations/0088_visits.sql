@@ -15,7 +15,7 @@ CREATE TABLE visits (
     -- Whether the person outside let an agent look as well, at any moment.
     agents boolean NOT NULL DEFAULT false,
     ended_at timestamptz,
-    ended_by text CHECK (ended_by IN ('customer','helper','time','lost','server')),
+    ended_by text CHECK (ended_by IN ('customer','helper','time','lost','blank','server')),
     CHECK ((ended_at IS NULL) = (ended_by IS NULL)),
     FOREIGN KEY (workspace_id,actor_id) REFERENCES actors(workspace_id,id),
     FOREIGN KEY (workspace_id,contact_id) REFERENCES contacts(workspace_id,id)

@@ -996,8 +996,9 @@ pub(crate) async fn record(
     Ok(hint)
 }
 impl App {
-    /// Drops private memory of a connection that lost access.
+    /// Drops private memory of a connection that lost access, and ends what it shows.
     pub(crate) fn forget(&self, connection: Id) {
+        self.help.leave(connection);
         self.mcp.forget_connection(connection);
     }
 }
