@@ -97,6 +97,9 @@ pub struct Computer {
     /// Names the moment in which it was last told to stop.
     pub asked: i64,
     pub signed: Signed,
+    /// What agents may do and do with its screen, as it says itself.
+    #[serde(default)]
+    pub screen: crate::screen::Screen,
 }
 /// Whether it still does something for others after it was told to stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

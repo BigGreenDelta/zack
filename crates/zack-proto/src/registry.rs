@@ -176,12 +176,34 @@ registry! {
 pub fn operation(name: &str) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|op| op.name == name)
 }
-/// Everything `ops` tells about: the operations, and `key.call` beside them.
+/// Everything `ops` tells about: the operations, and those beside them that no `Input` holds.
 pub fn described() -> impl Iterator<Item = &'static Operation> + Clone {
-    OPERATIONS.iter().chain([&CALLED])
+    OPERATIONS.iter().chain(&BESIDE)
 }
-/// Its answer is a stream from somebody else and not a record, so no `Input` holds it.
-static CALLED: Operation = Operation {
+/// The answer of `key.call` is a stream from somebody else and not a record. Screens belong to the
+/// computers of a person, and `zack` goes there itself.
+static BESIDE: [Operation; 3] = [CALLED, LISTED, USED];
+const LISTED: Operation = Operation {
+    name: SCREEN_LIST,
+    kind: Kind::Read,
+    channel: OpChannel::Public,
+    listed: true,
+    input: schema::<ScreenListInput>,
+    output: schema::<ScreenListOutput>,
+    decode: |_| Err(ErrorCode::InvalidInput),
+    accepts_reply: |_| false,
+};
+const USED: Operation = Operation {
+    name: SCREEN_USE,
+    kind: Kind::Destructive,
+    channel: OpChannel::Public,
+    listed: true,
+    input: schema::<ScreenUseInput>,
+    output: schema::<ScreenUseOutput>,
+    decode: |_| Err(ErrorCode::InvalidInput),
+    accepts_reply: |_| false,
+};
+const CALLED: Operation = Operation {
     name: KEY_CALL,
     kind: Kind::Destructive,
     channel: OpChannel::Public,
