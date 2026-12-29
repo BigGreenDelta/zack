@@ -152,6 +152,8 @@ registry! {
 "proposal.resolve",ProposalResolve,ProposalResolveInput,ProposalResolveOutput,Write,Public,false;
 "page.get",PageGet,PageGetInput,PageGetOutput,Read,Public,true;
 "page.save",PageSave,PageSaveInput,PageSaveOutput,Write,Public,true;
+"page.review",PageReview,PageReviewInput,PageReviewOutput,Write,Public,false;
+"page.due",PageDue,PageDueInput,PageDueOutput,Read,Public,true;
 "page.history",PageHistory,PageHistoryInput,PageHistoryOutput,Read,Public,true;
 "fact.list",FactList,FactListInput,FactListOutput,Read,Public,true;
 "fact.record",FactRecord,FactRecordInput,FactRecordOutput,Write,Public,true;
@@ -224,6 +226,7 @@ impl Input {
             IssueToday(v) => v.limit,
             IssueGet(v) => v.limit,
             ProposalList(v) => v.limit,
+            PageDue(v) => v.limit,
             PageHistory(v) => v.limit,
             FactList(v) => v.limit,
             RequestList(v) => v.limit,
@@ -240,6 +243,7 @@ impl Input {
             IssueTransition(v) => Some(v.expected),
             IssueRelate(v) => Some(v.expected),
             ProposalResolve(v) => Some(v.expected),
+            PageReview(v) => Some(v.expected),
             RequestClaim(v) => Some(v.expected),
             RequestAnswer(v) => Some(v.expected),
             RequestDeliver(v) => Some(v.expected),

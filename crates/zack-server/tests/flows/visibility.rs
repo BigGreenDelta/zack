@@ -301,7 +301,7 @@ impl Cell {
                 .map(|q| json!({ "query": q }))
                 .to_vec(),
             "directory" | "project.list" | "inbox.list" | "proposal.list" | "request.list"
-            | "issue.list" | "issue.today" | "issue.next" => vec![json!({})],
+            | "issue.list" | "issue.today" | "issue.next" | "page.due" => vec![json!({})],
             "event.list" => vec![json!({"limit":100}), json!({ "subject": this })],
             "contact.list" => vec![
                 json!({"project":self.project}),

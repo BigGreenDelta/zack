@@ -1318,7 +1318,7 @@ impl Store {
             tx.execute(
                 "UPDATE pending SET base_rev=?3,input=json_set(input,'$.expected',?3)
                 WHERE order_no > (SELECT order_no FROM pending WHERE key=?4)
-                AND op<>'comment.edit' AND (SELECT op FROM pending WHERE key=?4)<>'comment.edit'
+                AND op NOT IN ('comment.edit','page.review') AND (SELECT op FROM pending WHERE key=?4)<>'comment.edit'
                 AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
                 params![id, from, to, key],
             )?;
@@ -1697,7 +1697,7 @@ mod tests {
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
-        let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment file.add proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
+        let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment file.add proposal.resolve page.review fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
         let other_rows = "actor agent_session label milestone cycle saved_view issue_relation pr_link proposal request fact memory_edge key_collection connector";
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
@@ -1816,6 +1816,25 @@ mod tests {
             store.resolve(&second, Some("2")).unwrap(),
             Resolution::Compare
         ));
+    }
+
+    #[test]
+    fn a_review_never_follows_a_receipt_to_an_unseen_revision() {
+        let mut store = Store::open(None).unwrap();
+        for action in ["fix", "check"] {
+            store
+                .push(&Pending {
+                    op: "page.review".into(),
+                    key: action.into(),
+                    base_rev: "1".into(),
+                    input: json!({"id":A,"expected":"1","action":action}),
+                })
+                .unwrap();
+        }
+        store.settle("fix", None, Some((A, "1", "2"))).unwrap();
+        let pending = store.pending().unwrap();
+        assert_eq!(pending[0].base_rev, "1");
+        assert_eq!(pending[0].input["expected"], "1");
     }
 
     #[test]

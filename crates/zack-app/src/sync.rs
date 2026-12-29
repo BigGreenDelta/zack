@@ -1377,6 +1377,7 @@ impl Worker {
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
             && p.op != "comment.edit"
+            && p.op != "page.review"
             && let Some(id) = p.input["id"].as_str()
             && let Some((from, to)) = self.own_revs.get(&(p.kind().into(), id.into()))
             && from.iter().any(|rev| p.input["expected"] == *rev)
@@ -3527,6 +3528,20 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         };
         slugs.insert(&r.id, name);
     }
+    // Use the same unambiguous local names as the tree, even for two pages with one slug.
+    let fact_link = |source: &str| {
+        let (kind, id) = source.split_once(':')?;
+        let parent = |field: &str| all(kind).find(|r| r.id == id)?.data[field].as_str();
+        Some(match kind {
+            "page" => FactLink::Page(slugs.get(id)?.clone()),
+            "fact" => FactLink::Page(slugs.get(parent("page")?)?.clone()),
+            "issue" => FactLink::Issue(numbered(ids.get(id)?)),
+            "comment" => FactLink::Issue(numbered(ids.get(parent("issue")?)?)),
+            "project" => FactLink::Project(projects.get(id)?.clone()),
+            "contact" => FactLink::Contact(id.to_owned()),
+            _ => return None,
+        })
+    };
     for r in all("page") {
         let d = &r.data;
         let mut facts: Vec<(String, Fact)> = all("fact")
@@ -3534,11 +3549,32 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .map(|f| {
                 let at = s(&f.data["valid_from"]);
                 let day = |v: &Value| v.as_str().and_then(date).map(short);
+                let reference = s(&f.data["source_ref"]);
+                let author = person(&f.data["author"]);
+                let source = f.data["source"]
+                    .as_str()
+                    .or_else(|| {
+                        let page = reference.strip_prefix("page:")?;
+                        all("page").find(|r| r.id == page)?.data["title"].as_str()
+                    })
+                    .or_else(|| db.person(&author).map(|p| p.name.as_str()));
                 let fact = Fact {
                     date: day(&f.data["valid_from"]).unwrap_or_default(),
                     text: s(&f.data["text"]),
-                    source: person(&f.data["author"]),
-                    superseded: day(&f.data["valid_until"]),
+                    source: source.unwrap_or("Source").into(),
+                    link: fact_link(&reference),
+                    quote: f.data["quote"].as_str().map(String::from),
+                    byline: format!(
+                        "{} · {} · {}",
+                        s(&f.data["kind"]),
+                        db.name(&author),
+                        at.get(..10).unwrap_or(&at)
+                    ),
+                    superseded: f.data["valid_until"]
+                        .as_str()
+                        .and_then(|end| end.parse::<zack_proto::Time>().ok())
+                        .filter(|end| *end <= Utc::now())
+                        .map(|end| short(end.date_naive())),
                 };
                 (at, fact)
             })
@@ -3579,6 +3615,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 ago(d["updated_at"].as_str().unwrap_or_default())
             ),
             md: s(&d["markdown"]),
+            review: serde_json::from_value(d["review"].clone()).ok(),
             facts: facts.into_iter().map(|f| f.1).collect(),
             back,
             remote: remote(r),

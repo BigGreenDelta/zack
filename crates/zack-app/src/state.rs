@@ -4782,7 +4782,7 @@ fn answer(
                                 date: "Dec 27".into(),
                                 text: o,
                                 source: "Your decision, Z-38".into(),
-                                superseded: None,
+                                ..Fact::default()
                             },
                         );
                     }
@@ -4841,7 +4841,7 @@ fn answer(
                             date: "Dec 27".into(),
                             text,
                             source: "Your decision, Z-61".into(),
-                            superseded: None,
+                            ..Fact::default()
                         },
                     );
                 }

@@ -627,6 +627,7 @@ pub(super) async fn issues(
 pub(super) async fn pages(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
+    show: &str,
     from: i64,
 ) -> Result<String, ErrorCode> {
     // A shared name wins over a private one, so a private page behind it needs its id.
@@ -635,6 +636,7 @@ pub(super) async fn pages(
                 CASE WHEN p.scope='private' AND EXISTS(SELECT FROM page_aliases a WHERE a.workspace_id=$1
                   AND a.slug=p.slug AND a.scope='workspace' AND a.page_id<>p.id) THEN p.id::text ELSE p.slug END AS name
          FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND {open}
+           AND (NOT $7 OR p.review->>'due'='true')
          ORDER BY p.updated_at DESC,p.id LIMIT $5 OFFSET $6",
         open = open_sql("'page'", "p.id")
     ))
@@ -644,10 +646,11 @@ pub(super) async fn pages(
     .bind(viewer.delegated)
     .bind(ROWS)
     .bind(from)
+    .bind(show == "review")
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(paged(&rows, "wiki", from, |row| Item {
+    Ok(paged(&rows, show, from, |row| Item {
         href: format!("/wiki/{}", row.get::<&str, _>("name")),
         title: row.get("title"),
         detail: row.get("slug"),
@@ -688,10 +691,34 @@ pub(super) async fn wiki_post(
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    match wiki_path(&slug) {
-        Some(path) => enter(&app, &path, request).await,
-        None => missing(),
-    }
+    let run = async {
+        let path = wiki_path(&slug).ok_or(ErrorCode::NotFound)?;
+        let (parts, form) = submitted(&app, request).await?;
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(front(&path).post(&app, &parts, &form).await);
+        };
+        if form.action.is_empty() {
+            return Ok(redirect(&path));
+        }
+        if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
+            return Err(ErrorCode::Forbidden);
+        }
+        let input = zack_proto::PageReviewInput {
+            id: slug.parse().map_err(|_| ErrorCode::NotFound)?,
+            expected: form.rev.ok_or(ErrorCode::InvalidInput)?,
+            action: zack_core::access::unwire(&form.action).map_err(|_| ErrorCode::InvalidInput)?,
+        };
+        match phone::write(&app, &caller, &form, Input::PageReview(Box::new(input))).await {
+            Ok(_) => Ok(redirect(&path)),
+            Err(ErrorCode::StaleRevision) => Ok(notice(
+                409,
+                "This page changed",
+                "Read the latest version before reviewing it. Nothing was changed.",
+            )),
+            Err(code) => Err(code),
+        }
+    };
+    run.await.unwrap_or_else(unread)
 }
 
 pub(super) async fn issue(
@@ -943,6 +970,71 @@ pub(super) async fn issue_page(
     Ok(phone::shell(status, &key, "", extra, &main))
 }
 
+/// Only server paths are links. A supplied label or quote is always plain text.
+fn citation(
+    fact: &Fact,
+    parents: &std::collections::HashMap<String, Id>,
+    fallback: &str,
+    full: bool,
+) -> String {
+    let reference = fact.source_ref.to_string();
+    let label = cut(fact.source.as_deref().unwrap_or(fallback), 400);
+    let path = match &fact.source_ref {
+        Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
+        Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
+        Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
+        Ref::Object { kind, .. } if kind == "comment" => parents
+            .get(&reference)
+            .map(|id| format!("/issues/{id}#comments")),
+        Ref::Object { kind, .. } if kind == "fact" => {
+            parents.get(&reference).map(|id| format!("/wiki/{id}"))
+        }
+        _ => None,
+    };
+    let source = match path {
+        Some(path) => format!("<a href=\"{path}\">{label}</a>"),
+        None => label,
+    };
+    let quote = fact
+        .quote
+        .as_ref()
+        .map(|q| format!(" · “{}”", cut(q, if full { 4000 } else { 320 })));
+    format!("{source}{}", quote.unwrap_or_default())
+}
+
+/// Comments open on their issue and facts on their page. Check each source again
+/// in this transaction before exposing the id of its parent.
+async fn parents(
+    app: &App,
+    caller: &Caller,
+    facts: &[Fact],
+) -> Result<std::collections::HashMap<String, Id>, ErrorCode> {
+    let refs: Vec<_> = facts
+        .iter()
+        .filter_map(|f| match &f.source_ref {
+            Ref::Object { kind, .. } if matches!(kind.as_str(), "comment" | "fact") => {
+                Some(f.source_ref.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    if refs.is_empty() {
+        return Ok(Default::default());
+    }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let viewer = Viewer::load(&mut tx, p).await?;
+    let rows: Vec<(String, Id)> = sqlx::query_as(&format!(
+        "SELECT r.ref,coalesce(c.issue_id,f.page_id) FROM
+         (SELECT ref,split_part(ref,':',1) AS kind,split_part(ref,':',2)::uuid AS id FROM unnest($5::text[]) ref) r
+         LEFT JOIN comments c ON r.kind='comment' AND c.workspace_id=$1 AND c.id=r.id
+         LEFT JOIN memory_facts f ON r.kind='fact' AND f.workspace_id=$1 AND f.id=r.id
+         WHERE {}", open_sql("r.kind", "r.id")))
+        .bind(viewer.workspace).bind(viewer.actor).bind(viewer.owner).bind(viewer.delegated)
+        .bind(refs).fetch_all(&mut *tx).await.map_err(db)?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Core reads the page and its facts. A fact also needs access to all it was taken from.
 async fn wiki_page(
     app: &App,
@@ -984,18 +1076,60 @@ async fn wiki_page(
         text.html,
         if text.full { part(full) } else { "" }
     );
+    let review = page.review.as_ref();
+    let checked = review
+        .and_then(|r| r.checked_at)
+        .map(|at| format!("Last checked {}", at.format("%b %-d, %Y")))
+        .unwrap_or_else(|| "Not checked".into());
+    let (fixed, toggle, label) = if review.is_some_and(|r| r.fixed) {
+        (" · Fixed · Agents can only suggest edits", "unfix", "Unfix")
+    } else {
+        ("", "fix", "Fix page")
+    };
+    let (due, request) = if review.is_some_and(|r| r.due) {
+        (" · Due for review", "")
+    } else {
+        (
+            "",
+            "<button name=\"action\" value=\"due\">Request review</button>",
+        )
+    };
+    let open = phone::opening(app, caller, &format!("/wiki/{}", page.id));
+    let _ = write!(
+        main,
+        "<section class=\"card\"><p>{checked}{due}{fixed}</p>{open}<input type=\"hidden\" name=\"rev\" value=\"{}\"><div class=\"moves\"><button name=\"action\" value=\"check\">Mark checked</button>{request}<button name=\"action\" value=\"{toggle}\">{label}</button></div></form></section>",
+        page.rev
+    );
     let mut facts = Bounded::new(room(10_000));
-    for fact in known.items.iter().filter(|f| f.valid_until.is_none()) {
+    let parents = parents(app, caller, &known.items).await?;
+    let authors = known
+        .items
+        .iter()
+        .filter(|f| f.source.is_none())
+        .map(|f| f.author.to_string())
+        .collect();
+    let authors = names(app, caller, authors).await?;
+    let mut shortened = false;
+    for fact in &known.items {
+        let fallback = match &fact.source_ref {
+            Ref::Object { kind, id } if kind == "page" && *id == page.id => page.title.as_str(),
+            _ => authors
+                .iter()
+                .find(|a| a.kind == "actor" && a.id == fact.author.to_string())
+                .map_or("Source", |a| a.name.as_str()),
+        };
+        shortened |= !full && fact.quote.as_ref().is_some_and(|q| q.chars().count() > 320);
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
-            "<li><div><span>{}<small>Since {}</small></span><span class=\"chip\">{}</span></div></li>",
+            "<li><div><span>{}<small>Since {} · {}</small></span><span class=\"chip\">{}</span></div></li>",
             cut(&fact.text, 800),
             fact.valid_from.format("%b %-d, %Y"),
+            citation(fact, &parents, fallback, full),
             words(kind.as_str().unwrap_or_default())
         ));
     }
     if !facts.html.is_empty() {
-        let more = if facts.full || known.cursor.is_some() {
+        let more = if facts.full || shortened || known.cursor.is_some() {
             part(full)
         } else {
             ""
@@ -1018,6 +1152,21 @@ mod tests {
         let mut out = Bounded::new(limit);
         markdown(text, &mut out);
         out
+    }
+
+    #[test]
+    fn citations_link_only_to_the_record() {
+        let id = Id::new_v4();
+        let fact: Fact = serde_json::from_value(serde_json::json!({
+            "id":id,"rev":"1","page":id,"kind":"decision","text":"Open",
+            "source_ref":format!("page:{id}"),"source":"<b>Notes</b>","quote":"A & B",
+            "author":id,"valid_from":"2026-01-01T00:00:00Z"
+        }))
+        .unwrap();
+        let html = citation(&fact, &Default::default(), "Guide", false);
+        assert!(html.contains(&format!("href=\"/wiki/{id}\"")));
+        assert!(html.contains("&lt;b&gt;Notes&lt;/b&gt;"));
+        assert!(html.contains("A &amp; B"));
     }
 
     #[test]

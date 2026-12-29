@@ -1074,7 +1074,7 @@ impl Mapper<'_> {
         );
     }
 
-    fn docs(&mut self) -> Result<(), String> {
+    fn docs(&mut self) -> Result<HashSet<Id>, String> {
         let mut versions: HashMap<Id, Vec<&Value>> = HashMap::new();
         for v in self.source.rows("doc_version") {
             if let Some(doc) = uuid(v, "doc_id") {
@@ -1206,7 +1206,7 @@ impl Mapper<'_> {
                 .skip("doc_version", "versions of pages that were not imported");
         }
         self.suggestions(&pages)?;
-        self.facts(&pages)
+        Ok(pages)
     }
 
     /// v1 let pages begin as drafts, and nothing proves which old texts and names were ever published.
@@ -1235,6 +1235,53 @@ impl Mapper<'_> {
             })
             .filter_map(|e| Some((uuid(e, "id")?, e)))
             .collect();
+        // Reading a fact also checks its source. Keep references to private or archived
+        // records as text so a link cannot narrow the audience the fact had in v1.
+        let open: HashSet<_> = self
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(item.table, "issues" | "pages")
+                    && item.row["archived_at"].is_null()
+                    && item.row["scope"] != "private"
+            })
+            .map(|item| &item.target)
+            .collect();
+        let mut sources = HashMap::new();
+        for item in &self.items {
+            let alias = match item.table {
+                "issues" if open.contains(&item.target) => {
+                    let n = &item.row["number"];
+                    sources.insert(format!("ZCK-{n}"), item.target.clone());
+                    format!("Z-{n}")
+                }
+                "pages" if open.contains(&item.target) => {
+                    format!("wiki:{}", item.row["slug"].as_str().unwrap_or_default())
+                }
+                "projects" => format!("project:{}", item.row["slug"].as_str().unwrap_or_default()),
+                "actors" => item.target.to_string(),
+                "comments"
+                    if item.row["archived_at"].is_null()
+                        && uuid(&item.row, "issue_id")
+                            .is_some_and(|id| open.contains(&object("issue", id))) =>
+                {
+                    item.target.to_string()
+                }
+                _ => continue,
+            };
+            sources.insert(alias, item.target.clone());
+            sources.insert(item.target.to_string(), item.target.clone());
+            if matches!(item.source, "doc" | "task") {
+                sources.insert(format!("{}:{}", item.source, item.id), item.target.clone());
+            }
+        }
+        for (&id, entry) in &accepted {
+            if !uuid(entry, "doc_id").is_some_and(|page| open.contains(&object("page", page))) {
+                continue;
+            }
+            sources.insert(format!("entry:{id}"), object("fact", id));
+            sources.insert(format!("fact:{id}"), object("fact", id));
+        }
         // v2 lets a fact replace one other. The latest predecessor keeps the link.
         let mut latest: HashMap<Id, (Time, Id)> = HashMap::new();
         for (id, e) in &accepted {
@@ -1275,10 +1322,14 @@ impl Mapper<'_> {
                 self.report
                     .note("facts that ended without a link to their replacement");
             }
+            let label = text(e, "source");
+            let reference = text(e, "source_ref");
+            let source = reference.or(label).and_then(|r| sources.get(r.trim()));
             let origin: Vec<String> = [
-                ("Source", text(e, "source")),
-                ("Reference", text(e, "source_ref")),
-                ("Quote", text(e, "quote")),
+                (
+                    "Reference",
+                    reference.filter(|_| source.is_none() && reference != label),
+                ),
                 ("Said by", text(e, "said_by")),
             ]
             .into_iter()
@@ -1289,7 +1340,8 @@ impl Mapper<'_> {
                 body = format!("{body}\n\n{}", origin.join("\n"));
             }
             let row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
-                "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":object("page",page),"valid_from":from,
+                "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":source.cloned().unwrap_or_else(|| object("page",page)),"valid_from":from,
+                "source":label,"quote":text(e, "quote"),
                 "valid_until":until,"superseded_by":linked});
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }
@@ -1658,8 +1710,9 @@ fn map<'a>(
     mapper.actors()?;
     mapper.projects()?;
     // Pages reserve their names before a long draft may ask for one.
-    mapper.docs()?;
+    let pages = mapper.docs()?;
     mapper.tasks()?;
+    mapper.facts(&pages)?;
     if contacts_only {
         // The rest was only read to know what the contacts refer to.
         let report = &mut *mapper.report;

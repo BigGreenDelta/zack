@@ -100,14 +100,15 @@ async fn find(State(app): AppRef, Query(look): Query<Look>, request: Request) ->
             ("triage", "Triage"),
             ("closed", "Closed"),
             ("wiki", "Wiki"),
+            ("review", "Due for review"),
         ];
         let known = lists.iter().find(|(show, _)| *show == look.show);
         let show = known.map_or("open", |(show, _)| show);
         let found = if !q.is_empty() {
             drop(tx);
             hits(&app, &caller, &q).await?
-        } else if show == "wiki" {
-            pages(&mut tx, &viewer, look.from.max(0)).await?
+        } else if matches!(show, "wiki" | "review") {
+            pages(&mut tx, &viewer, show, look.from.max(0)).await?
         } else {
             issues(&mut tx, &viewer, show, look.from.max(0)).await?
         };
@@ -259,7 +260,7 @@ async fn fields(tx: &mut Tx<'_>, viewer: &Viewer, form: &Form) -> Result<String,
         + &date("Planned for", "planned_on", &form.planned_on)
         + &date("Due date", "due_on", &form.due_on))
 }
-fn opening(app: &App, caller: &Caller, path: &str) -> String {
+pub(super) fn opening(app: &App, caller: &Caller, path: &str) -> String {
     format!(
         "<form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"by\" value=\"{}\">",
         csrf(app, &holder(caller), path),

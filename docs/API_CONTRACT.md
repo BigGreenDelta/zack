@@ -16,7 +16,7 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 
 ## Registry
 
-57 operations. 22 reads, 31 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+59 operations. 23 reads, 32 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -50,7 +50,7 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 | 28 | `page.save` | write | `S,slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,evidence?:Proof,archived?:bool` | `PageOrProposal` | zack_write |
 | 29 | `page.history` | read | `page:Id,P` | `List<PageVersion>` | zack_read |
 | 30 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
-| 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
+| 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,source?:str,quote?:str,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
 | 32 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
 | 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,deadline:Time` | `Request` | zack_write |
 | 34 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
@@ -77,6 +77,8 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 | 55 | `comment.edit` | write | `V,body:str` | `Comment` | zack_write |
 | 56 | `file.add` | write | `name?:str,id?:Id,offset?:uint,data:str,last:bool` | `{id:Id,offset:uint,markdown?:str}` | zack_write |
 | 57 | `file.get` | read | `id:Id,offset?:uint,limit?:uint` | `{name:str,mime:str,size:uint,data:str,next?:uint}` | zack_read |
+| 58 | `page.review` | write | `V,action:check\|due\|fix\|unfix` | `Row + {review:PageReview}` | zack_write, not listed |
+| 59 | `page.due` | read | `P` | `List<DuePage>` | zack_read |
 
 `issue.next` picks one open assignment with no visible open prerequisite. It skips `in_review` assignments for agents while a person can still receive their own review work. Overdue work comes first, then work due today, in progress, carried over, planned for today, without a plan and planned for later. Priority, due date, planned day and issue number break ties. The reason names the group or explains an empty result. Neither read changes an assignment or starts work. Two sessions of the same agent can receive the same issue because there is no per-session claim.
 
@@ -142,6 +144,14 @@ WHERE f.complete AND f.deleted_at IS NULL AND NOT f.owner_only
   )
 ORDER BY f.created_at, f.workspace_id, f.id;
 ```
+
+### Checking a wiki page
+
+Use `zack page due` or `page.due` to list visible pages that need checking. Archived pages stay out of the list.
+
+A person can run `zack page review wiki:guide --expected 3 --action check` to check the version they read. The server supplies the date and person. A change to the title or text makes a checked page due again. The action `due` requests another review. The actions `fix` and `unfix` require suggestions from agents on shared pages or remove that requirement. A fixed private page can only be edited by a person. Removing it grants no new rights. Each action writes an audit event and leaves the text revision unchanged. Read the current state in `page.get` and the state at each save in `page.history`. A person can also call `page.review` through `zack_write`.
+
+A fact needs a readable source reference. The optional source label takes up to 400 characters and defaults to the title at recording time. A quote must occur in that source. The label and quote stay with the fact when it is superseded and disappear with it when access to its source ends.
 
 ## Shared records
 
@@ -216,11 +226,13 @@ A contact is a person or a company that a project talks to. `next` names the iss
 
 ```text
 Purpose = knowledge | procedure
+DuePage = Row + {slug:str,title:str,review:PageReview}
+PageReview = {checked_at?:Time,checked_by?:Id,fixed:bool,due:bool}
 Page = Row + {slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,
-  author:Id,updated_at:Time,links:Ref[],backlinks:Ref[]}
-PageVersion = {page:Id,rev:Rev,title:str,slug:str,markdown:str,author:Id,at:Time,evidence?:Proof}
+  author:Id,updated_at:Time,links:Ref[],backlinks:Ref[],review?:PageReview}
+PageVersion = {page:Id,rev:Rev,title:str,slug:str,markdown:str,author:Id,at:Time,evidence?:Proof,review?:PageReview}
 FactKind = fact | decision | correction | learning | note
-Fact = Row + {page:Id,kind:FactKind,text:str,source_ref:Ref,author:Id,valid_from:Time,
+Fact = Row + {page:Id,kind:FactKind,text:str,source_ref:Ref,source?:str,quote?:str,author:Id,valid_from:Time,
   valid_until?:Time,superseded_by?:Id}
 GraphEdge = Row + {from:Ref,to:Ref,predicate:str,source_ref:Ref,removed:bool}
 Form = text | credential
@@ -301,7 +313,7 @@ An agent works for the person who owns it. It does its own work alone. What belo
 | take an issue | assigned to its person or to nobody and made on their side, also if a colleague assigned it to them. Assigned to another agent of the same person as long as that one has not started | suggestion: to the person of both agents if the other one is `in_progress`, to whoever holds it if that is somebody else's side, otherwise to the person behind the creator |
 | stop work, so move an issue out of `in_progress` | assigned to this agent, or to its person or nobody | the same suggestion as for taking it. Canceling has its own row |
 | change who may see something: the scope of a contact, issue or page, the visibility of a view | never, also with the private grant | a suggestion for a shared page, otherwise `forbidden` or hidden |
-| save a wiki page | with "Allow changing wiki pages", a new page or one its person owns, with the same scope. A private page also needs the private grant on this connection | a suggestion with evidence. An existing private page stays hidden or refuses the edit. Only a person archives or restores |
+| save a wiki page | with "Allow changing wiki pages", a new page or an unfixed one its person owns, with the same scope. A private page also needs the private grant on this connection | a suggestion with evidence. An existing private page stays hidden or refuses the edit. Only a person archives or restores |
 | record a fact | on a shared page, or on its person's private page with both the wiki switch and the private grant. A readable source is required | `forbidden` or hidden |
 | create an issue | in the workspace. A private one needs the private grant | draft for its person |
 | put an issue below another one | the upper one belongs to its person's side | suggestion to the owner of the upper one |
@@ -376,7 +388,7 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","file.get","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","file.add","issue.create","issue.update","issue.transition","issue.relate","issue.comment","comment.edit","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","file.get","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.due","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","file.add","issue.create","issue.update","issue.transition","issue.relate","issue.comment","comment.edit","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:

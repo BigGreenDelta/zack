@@ -98,8 +98,12 @@ async fn unowned(source: String, target: String) {
            ('12000000-0000-4000-8000-000000000009','10000000-0000-4000-8000-000000000009','bot','zk_bot',repeat('0',64));
          INSERT INTO comment(id,task_id,author_id,body) VALUES
            ('32000000-0000-4000-8000-000000000009','30000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000009','From the bot');
-         INSERT INTO doc_entry(id,doc_id,at,kind,text,source,actor_id) VALUES
-           ('42000000-0000-4000-8000-000000000009','40000000-0000-4000-8000-000000000001','2025-01-07Z','decision','Bot fact','chat','10000000-0000-4000-8000-000000000009');",
+         INSERT INTO doc_entry(id,doc_id,at,kind,text,source,quote,source_ref,actor_id) VALUES
+           ('42000000-0000-4000-8000-000000000009','40000000-0000-4000-8000-000000000001','2025-01-07Z','decision','Bot fact','chat','Open Monday','comment:32000000-0000-4000-8000-000000000009','10000000-0000-4000-8000-000000000009');
+         UPDATE doc_entry SET source_ref='Z-1' WHERE text='Port is 1';
+         UPDATE doc_entry SET source_ref='old notebook' WHERE text='Port is 2';
+         INSERT INTO doc_entry(doc_id,at,kind,text,source,actor_id) VALUES
+           ('40000000-0000-4000-8000-000000000001','2025-01-08Z','note','Another fact','ZCK-2','10000000-0000-4000-8000-000000000009');",
     )
     .execute(&v1)
     .await
@@ -146,7 +150,12 @@ async fn unowned(source: String, target: String) {
         "SELECT count(*) FROM comments WHERE id='32000000-0000-4000-8000-000000000009'
            AND author_id='10000000-0000-4000-8000-000000000009' AND body='From the bot'",
         "SELECT count(*) FROM memory_facts WHERE id='42000000-0000-4000-8000-000000000009'
-           AND author_id='10000000-0000-4000-8000-000000000009' AND text=E'Bot fact\n\nSource: chat'",
+           AND author_id='10000000-0000-4000-8000-000000000009' AND source='chat' AND quote='Open Monday'
+           AND text='Bot fact' AND source_ref='comment:32000000-0000-4000-8000-000000000009'",
+        "SELECT count(*) FROM memory_facts WHERE text='Port is 1' AND source_ref='issue:30000000-0000-4000-8000-000000000001'",
+        "SELECT count(*) FROM memory_facts WHERE text='Another fact' AND source='ZCK-2' AND source_ref='issue:30000000-0000-4000-8000-000000000002'",
+        "SELECT count(*) FROM memory_facts WHERE text=E'Port is 2\n\nReference: old notebook'
+           AND source_ref='page:40000000-0000-4000-8000-000000000001'",
     ] {
         assert_eq!(count(&v2, sql).await, 1, "{sql}");
     }
@@ -682,4 +691,102 @@ async fn contacts(source: String, target: String) {
         .unwrap();
     let again = run(false).await;
     assert!(again.tables.values().all(|t| t.imported == 0), "{again:?}");
+}
+
+#[tokio::test]
+async fn imported_facts_stay_visible_when_their_sources_are_missing_or_closed() {
+    between_databases(import_fact_sources).await;
+}
+async fn import_fact_sources(source: String, target: String) {
+    let (v1, v2) = seeded(&source, &target).await;
+    sqlx::raw_sql(
+        "INSERT INTO doc(id,slug,title,body_md,created_by,updated_by,owner_id,draft,kind,aliases,created_at,updated_at,archived_at) VALUES
+           ('40000000-0000-4000-8000-0000000000aa','old-page','Old page','Old','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001',false,'note','{}','2025-01-01Z','2025-01-03Z','2025-01-04Z');
+         INSERT INTO comment(id,task_id,author_id,body) VALUES
+           ('32000000-0000-4000-8000-0000000000aa','30000000-0000-4000-8000-000000000003','10000000-0000-4000-8000-000000000001','On trash');
+         INSERT INTO doc_entry(id,doc_id,at,kind,text,source,actor_id) VALUES
+           ('42000000-0000-4000-8000-0000000000aa','40000000-0000-4000-8000-0000000000aa','2025-01-02Z','note','Old fact','chat','10000000-0000-4000-8000-000000000001');",
+    ).execute(&v1).await.unwrap();
+    let cases = [
+        ("Open issue", "chat", Some("Z-1")),
+        ("Trashed issue", "chat", Some("Z-3")),
+        ("Issue label", "ZCK-3", None),
+        (
+            "Comment on trash",
+            "chat",
+            Some("comment:32000000-0000-4000-8000-0000000000aa"),
+        ),
+        ("Archived page", "chat", Some("wiki:old-page")),
+        (
+            "Archived page entry",
+            "chat",
+            Some("entry:42000000-0000-4000-8000-0000000000aa"),
+        ),
+        ("Private page", "chat", Some("wiki:geheim")),
+        ("Missing page", "chat", Some("wiki:gone")),
+    ];
+    for (text, label, reference) in cases {
+        sqlx::query("INSERT INTO doc_entry(doc_id,at,kind,text,source,source_ref,actor_id)
+            VALUES ('40000000-0000-4000-8000-000000000001','2025-01-08Z','note',$1,$2,$3,'10000000-0000-4000-8000-000000000001')")
+            .bind(text).bind(label).bind(reference).execute(&v1).await.unwrap();
+    }
+    let done = migrate_v1(&source, Some(&v2), false, Some(KEK), None)
+        .await
+        .unwrap();
+    assert!(done.applied, "{:?}", done.blockers);
+    let owner: Id = sqlx::query_scalar("SELECT id FROM actors WHERE handle='ada'")
+        .fetch_one(&v2)
+        .await
+        .unwrap();
+    let connection: Id = sqlx::query_scalar(
+        "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key) VALUES($1,$2,'t','t','') RETURNING id")
+        .bind(done.workspace).bind(owner).fetch_one(&v2).await.unwrap();
+    let ada = Principal {
+        workspace: done.workspace,
+        actor: owner,
+        connection,
+        private: true,
+    };
+    let core = Core::new(v2.clone(), Some(VaultRoot::new(1, KEK)));
+    let envelope = Envelope {
+        input: operation("fact.list")
+            .unwrap()
+            .parse(
+                json!({"page":"40000000-0000-4000-8000-000000000001","history":true})
+                    .to_string()
+                    .as_bytes(),
+                true,
+            )
+            .unwrap(),
+        idempotency_key: None,
+    };
+    let Ok(Output::Public(v)) = core
+        .dispatch(
+            ada,
+            envelope,
+            Instant::now() + std::time::Duration::from_secs(20),
+        )
+        .await
+    else {
+        panic!()
+    };
+    let facts = v["items"].as_array().unwrap();
+    for (text, label, reference) in cases {
+        let (body, target) = match reference {
+            Some("Z-1") => (
+                text.to_owned(),
+                "issue:30000000-0000-4000-8000-000000000001",
+            ),
+            other => (
+                other.map_or_else(|| text.to_owned(), |r| format!("{text}\n\nReference: {r}")),
+                "page:40000000-0000-4000-8000-000000000001",
+            ),
+        };
+        let fact = facts
+            .iter()
+            .find(|f| f["text"] == body)
+            .unwrap_or_else(|| panic!("missing {body}"));
+        assert_eq!(fact["source_ref"], target);
+        assert_eq!(fact["source"], label);
+    }
 }

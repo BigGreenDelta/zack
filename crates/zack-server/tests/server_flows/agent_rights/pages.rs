@@ -125,6 +125,30 @@ async fn the_switch_is_for_new_pages_and_the_owners_pages_only() {
 }
 
 #[tokio::test]
+async fn a_fixed_page_still_needs_review_with_the_direct_save_switch() {
+    let desk = Desk::new().await;
+    let me = desk.agent.id("actor_id");
+    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    let id = Id::new_v4();
+    let own = |rev| page(id, rev, "guide", "workspace");
+    desk.ok(&desk.person, "page.save", own("0")).await;
+    let review = async |action: &str| {
+        let input = json!({"id":id,"expected":"1","action":action});
+        desk.ok(&desk.person, "page.review", input).await;
+    };
+    review("fix").await;
+    let mut change = own("1");
+    change["evidence"] = cites(&desk.issue(&desk.person, "Guide").await);
+    let card = desk.staged(&desk.agent, "page.save", change).await;
+    assert_eq!(card["kind"], "proposal");
+    assert_eq!(card["recipient"], desk.owner.to_string());
+    review("unfix").await;
+    let saved = desk.ok(&desk.agent, "page.save", own("1")).await;
+    assert_eq!(saved["value"]["author"], me.to_string());
+    assert_eq!(saved["value"]["rev"], "2");
+}
+
+#[tokio::test]
 async fn a_direct_page_save_links_to_an_issue_by_its_earlier_key() {
     let desk = Desk::new().await;
     let me = desk.agent.id("actor_id");
@@ -172,7 +196,13 @@ async fn private_pages_need_both_the_switch_and_this_connections_grant() {
     }
     let mut share = page(id, "2", "notes", "workspace");
     share["evidence"] = cites(&desk.issue(&desk.person, "Schedule").await);
+    let share_evidence = share["evidence"].clone();
     desk.refused(&granted, 403, "page.save", share).await;
+    let review = json!({"id":id,"expected":"2","action":"fix"});
+    desk.ok(&desk.person, "page.review", review).await;
+    let mut change = own("2");
+    change["evidence"] = share_evidence;
+    desk.refused(&granted, 403, "page.save", change).await;
     let theirs = Id::new_v4();
     desk.ok(
         &colleague,

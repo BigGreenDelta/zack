@@ -422,7 +422,7 @@ pub(crate) async fn failure(
         "contact.save" => "contacts",
         "note.save" => "contact_notes",
         "comment.edit" => "comments",
-        "page.save" => "pages",
+        "page.save" | "page.review" => "pages",
         "key.collection" => "key_collections",
         "connector.save" => "connectors",
         name if name.starts_with("request.") => "requests",

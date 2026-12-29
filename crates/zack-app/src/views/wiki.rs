@@ -500,9 +500,41 @@ fn tree(s: &State, width: f32) -> El {
             )
             .children(rows)
     });
+    let due =
+        s.db.pages
+            .iter()
+            .filter(|p| p.review.as_ref().is_some_and(|r| r.due));
+    let review = due.clone().next().map(|_| {
+        let rows = due.map(|p| {
+            let open = Act::OpenPage(p.id.clone());
+            focusable(
+                row()
+                    .h(30.0)
+                    .px(8.0)
+                    .items_center()
+                    .radius(6.0)
+                    .hover_fill(t.hover)
+                    .child(cut(&p.name, BODY, t.ink).grow(1.0))
+                    .key(format!("due-{}", p.key()))
+                    .role("button")
+                    .label(&p.name)
+                    .on_press(on(open)),
+                t,
+            )
+        });
+        col()
+            .mb(12.0)
+            .child(
+                txt("Due for review", META_M, t.ink3)
+                    .role("heading")
+                    .px(8.0),
+            )
+            .children(rows)
+    });
     pane("tree")
         .w(width)
         .children(waiting)
+        .children(review)
         .padding(8.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .role("tree")
@@ -596,7 +628,46 @@ fn title(s: &State) -> El {
     };
     let hidden = s.db.page(&s.page).is_some_and(|p| p.private);
     let note = row().mt(4.0).gap(8.0).items_center().child(note);
-    column(e.child(note.children(lock(t, hidden))))
+    e = e.child(note.children(lock(t, hidden)));
+    if let Some(p) = s.db.page(&s.page)
+        && let Some(remote) = p.remote.as_ref().filter(|r| r.rev != "0")
+    {
+        use zack_proto::PageAction::*;
+        let review = p.review.as_ref();
+        let fixed = review.is_some_and(|r| r.fixed);
+        let due = review.is_some_and(|r| r.due);
+        let mut status = review
+            .and_then(|r| r.checked_at)
+            .map(|at| format!("Last checked {}", at.format("%b %-d, %Y")))
+            .unwrap_or_else(|| "Not checked".into());
+        if due {
+            status.push_str(" · Due for review");
+        }
+        if fixed {
+            status.push_str(" · Fixed · Agents can only suggest edits");
+        }
+        e = e.child(flow(status, META, t.ink2).mt(6.0));
+        if !s.needs_proof()
+            && !s.wiki_unsaved()
+            && !s.disputed()
+            && s.kept().is_none()
+            && s.queued == 0
+        {
+            let button =
+                |label, action| ghost(t, label, t.ink2, act(Do::Review(remote.clone(), action)));
+            let mut buttons = row().gap(8.0).child(button("Mark checked", Check));
+            if !due {
+                buttons = buttons.child(button("Request review", Due));
+            }
+            buttons = buttons.child(if fixed {
+                button("Unfix", Unfix)
+            } else {
+                button("Fix page", Fix)
+            });
+            e = e.child(buttons);
+        }
+    }
+    column(e)
 }
 
 /// Below the last block: room to go on writing, then facts and backlinks.
@@ -620,7 +691,10 @@ fn end(s: &State) -> El {
         .children(block::dispute(s, None))
         .child(block::target(room, n));
     let mut facts: Vec<&Fact> = p.facts.iter().collect();
-    facts.sort_by_key(|f| std::cmp::Reverse(date_key(&f.date)));
+    // The replica has already sorted the full dates, including the year.
+    if p.remote.is_none() {
+        facts.sort_by_key(|f| std::cmp::Reverse(date_key(&f.date)));
+    }
     let old = facts.iter().filter(|f| f.superseded.is_some()).count();
     let valid = facts.len() - old;
     if !facts.is_empty() {
@@ -709,17 +783,42 @@ fn fact(s: &State, f: &Fact) -> El {
         let note = format!("{mark}Superseded {d}");
         middle = middle.child(low20(txt(note, META.lh(20.0), t.ink2)));
     }
+    let open = f.link.as_ref().map(|target| match target {
+        FactLink::Page(id) => Act::OpenPage(id.clone()),
+        FactLink::Issue(id) => Act::Open(id.clone()),
+        FactLink::Project(id) => Act::OpenProject(id.clone()),
+        FactLink::Contact(id) => Act::Contact(crate::state::contacts::ContactAct::Open(id.clone())),
+    });
+    let source = if let Some(action) = open {
+        focusable(
+            flow(&f.source, META, t.accent.mark)
+                .role("button")
+                .label(&f.source)
+                .on_press(on(action)),
+            t,
+        )
+    } else {
+        flow(&f.source, META, t.ink2)
+    };
+    let mut details = col()
+        .min_w(0.0)
+        .grow(1.0)
+        .w(0.0)
+        .gap(3.0)
+        .child(row().child(middle))
+        .child(source);
+    if let Some(quote) = &f.quote {
+        details = details.child(flow(format!("“{quote}”"), BODY, t.ink2));
+    }
+    if !f.byline.is_empty() {
+        details = details.child(flow(&f.byline, META, t.ink3));
+    }
     row()
         .py(9.0)
         .gap(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
         .child(txt(&f.date, num(BODY), t.ink3).w(56.0))
-        .child(middle)
-        .child(
-            row()
-                .max_w(160.0)
-                .child(low20(cut(&f.source, META.lh(20.0), t.ink3))),
-        )
+        .child(details)
 }
 
 fn history(s: &State, h: &History, fit: Fit) -> El {

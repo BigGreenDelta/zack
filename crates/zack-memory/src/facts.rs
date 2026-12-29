@@ -18,14 +18,27 @@ type Row = (
     Id,
     Time,
     Option<Time>,
+    Option<String>,
+    Option<String>,
     Option<Id>,
 );
-const COLUMNS: &str =
-    "f.id,f.rev,f.page_id,f.kind,f.text,f.source_ref,f.author_id,f.valid_from,f.valid_until";
+const COLUMNS: &str = "f.id,f.rev,f.page_id,f.kind,f.text,f.source_ref,f.author_id,f.valid_from,f.valid_until,f.source,f.quote";
 
 fn fact(row: Row) -> Result<Fact, ErrorCode> {
-    let (id, number, page, kind, text, source_ref, author, valid_from, valid_until, superseded_by) =
-        row;
+    let (
+        id,
+        number,
+        page,
+        kind,
+        text,
+        source_ref,
+        author,
+        valid_from,
+        valid_until,
+        source,
+        quote,
+        superseded_by,
+    ) = row;
     Ok(Fact {
         id,
         rev: rev(number)?,
@@ -33,6 +46,8 @@ fn fact(row: Row) -> Result<Fact, ErrorCode> {
         kind: unword(kind)?,
         text,
         source_ref: source_ref.parse().map_err(|_| ErrorCode::Unavailable)?,
+        source,
+        quote,
         author,
         valid_from,
         valid_until,
@@ -136,6 +151,20 @@ pub async fn record(
     if private && !caller.may_change_private(viewer) {
         return Err(ErrorCode::Forbidden);
     }
+    if let Some(label) = &input.source {
+        nonblank(label)?;
+        if label.chars().count() > 400 {
+            return Err(ErrorCode::InvalidInput);
+        }
+    }
+    if let Some(quote) = &input.quote {
+        nonblank(quote)?;
+        if quote.chars().count() > 4000
+            || !(source.title.contains(quote) || source.body.contains(quote))
+        {
+            return Err(ErrorCode::InvalidInput);
+        }
+    }
     let taken: Option<bool> = sqlx::query_scalar(&format!(
         "SELECT {}<2 FROM memory_facts f WHERE f.workspace_id=$1 AND f.id=$3",
         scope::standing("'fact'", "f.id", "$2", "$2")
@@ -159,8 +188,8 @@ pub async fn record(
     };
     // The database gives the fact the audience of its page.
     let row: Row = sqlx::query_as(&format!(
-        "INSERT INTO memory_facts AS f(workspace_id,id,page_id,author_id,text,kind,source_ref,valid_from,valid_until)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING {COLUMNS},f.superseded_by"
+        "INSERT INTO memory_facts AS f(workspace_id,id,page_id,author_id,text,kind,source_ref,valid_from,valid_until,source,quote)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING {COLUMNS},f.superseded_by"
     ))
     .bind(viewer.workspace)
     .bind(id)
@@ -171,6 +200,8 @@ pub async fn record(
     .bind(source.canonical().to_string())
     .bind(from)
     .bind(until)
+    .bind(input.source.unwrap_or(source.title))
+    .bind(input.quote)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

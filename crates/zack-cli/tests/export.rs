@@ -544,10 +544,18 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         json!({}),
     )
     .await;
+    for action in ["check", "fix", "due"] {
+        mara.op(
+            "page.review",
+            json!({"id":page,"expected":"1","action":action}),
+        )
+        .await;
+    }
     mara.op(
         "fact.record",
         json!({ "id": Id::new_v4(), "page": page, "kind": "decision", "text": "Deploys happen on Tuesdays, see {Z-2}.",
-            "source_ref": "Z-2", "valid_from": "2027-01-04T09:00:00Z" }),
+            "source_ref": "Z-2", "source": "Printer report", "quote": "Toner is in [[ops/deploy|the runbook]]",
+            "valid_from": "2027-01-04T09:00:00Z" }),
     )
     .await;
 
@@ -671,6 +679,14 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         "{page}"
     );
     assert_eq!(page.matches("# Deploy\n").count(), 1, "{page}");
+    assert!(
+        page.contains("Last checked") && page.to_lowercase().contains(" by mara"),
+        "{page}"
+    );
+    assert!(
+        page.contains("Fixed") && page.contains("Due for review"),
+        "{page}"
+    );
     let (_, ops) = read(&out, "wiki/ops.md");
     assert!(ops.contains("```\n[[con]]\n```\nand [[nowhere]]"), "{ops}");
     // Front matter opens the file, and the title under it stands once.
@@ -695,7 +711,8 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         "## [Deploy](../wiki/ops/deploy.md)",
         "- **Decision** · ",
         "Deploys happen on Tuesdays",
-        "  Source: [Z-2 Fix the printer](../projects/website/Z-2%20fix-the-printer.md)",
+        "  Source: [Printer report](../projects/website/Z-2%20fix-the-printer.md)",
+        r#"  Quote: "Toner is in \[\[ops/deploy|the runbook\]\]""#,
     ] {
         assert!(facts.contains(line), "{line}\n{facts}");
     }
