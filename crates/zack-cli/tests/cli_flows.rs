@@ -2,9 +2,9 @@
 //! Homes and stores are temporary. Nothing here reads or writes the real user configuration.
 #![allow(clippy::disallowed_methods)]
 #[cfg(unix)]
-#[cfg(unix)]
 #[path = "common/handover.rs"]
 mod handover;
+#[cfg(unix)]
 #[path = "common/script.rs"]
 mod script;
 // `way_out` needs some more of it.

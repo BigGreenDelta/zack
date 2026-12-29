@@ -43,7 +43,12 @@ pub async fn belongs(dir: &Path, repo: &Path) -> Result<()> {
     // Scope, then the name and the value of a setting.
     let all = raw(dir, &[], &["config", "--list", "--show-scope", "-z"], b"").await?;
     let all: Vec<&[u8]> = all.split(|b| *b == 0).collect();
-    for set in all.chunks_exact(2).filter(|set| set[0] == b"worktree") {
+    for set in all
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|set| set[0] == b"worktree")
+    {
         let name = set[1].split(|b| *b == b'\n').next().unwrap_or_default();
         let name = String::from_utf8_lossy(name);
         if !FINE.contains(&&*name) && !name.starts_with("user.") {
@@ -134,7 +139,7 @@ async fn whole(dir: &Path, env: &[(&str, &str)]) -> Result<()> {
     let said = raw(dir, env, &ask, input.as_bytes()).await?;
     let said: Vec<&[u8]> = said.split(|b| *b == 0).collect();
     let free = |value: &[u8]| matches!(value, b"unspecified" | b"unset");
-    match said.chunks_exact(3).all(|one| free(one[2])) {
+    match said.as_chunks::<3>().0.iter().all(|one| free(one[2])) {
         true => Ok(()),
         false => no(OTHERS),
     }
@@ -152,6 +157,9 @@ async fn lost(
     held: &[String],
 ) -> Result<Vec<String>> {
     let mut lost = BTreeSet::new();
+    // Nothing on Windows says that a file is a program.
+    #[cfg(windows)]
+    let _ = index;
     let changed = ["diff-tree", "-r", "-z", "--name-only", "--no-renames"];
     let changed = names(dir, env, &[&changed[..], &[head, commit]].concat()).await?;
     let changed: BTreeSet<String> = changed.into_iter().collect();
@@ -702,7 +710,8 @@ mod tests {
         two.write("fine", "sk-1 and AKIA are no keys, and grid_id_1 is a name");
         let made = two.moves().await.unwrap();
         let mut held = made.held.clone();
-        (held.sort(), all.sort());
+        held.sort();
+        all.sort();
         assert_eq!(held, all);
         let dir = arrive(&two.new, &made.commit).await.unwrap();
         assert_eq!(fs::read(dir.join("changed")).unwrap(), b"one\n");

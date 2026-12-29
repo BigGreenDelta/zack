@@ -261,7 +261,8 @@ impl Core {
         let creates = wanted.is_some_and(|w| w.creates());
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
-        let output = match self.route(tx, call, input, None).await {
+        // On the heap: it is as large as the largest operation, and this one is part of others.
+        let output = match Box::pin(self.route(tx, call, input, None)).await {
             // The first one reserved the id of this new record. That it exists is the answer.
             Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
                 return Err(ErrorCode::InvalidTransition);
