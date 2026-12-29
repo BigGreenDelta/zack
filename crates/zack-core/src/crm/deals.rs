@@ -627,6 +627,40 @@ async fn write(
     .map_err(db)
 }
 
+/// When these deals went from one stage to another, newest first: `at`, `from_stage`, `stage_id` and
+/// `who`. The history knows it, and shows a viewer only what they may read.
+pub async fn moves(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    deals: &[Id],
+    from: Option<Time>,
+    until: Option<Time>,
+) -> Result<Vec<PgRow>, ErrorCode> {
+    let subjects: Vec<String> = deals
+        .iter()
+        .map(|id| object("deal", *id).to_string())
+        .collect();
+    sqlx::query(&format!(
+        "SELECT f.created_at AS at,(c->>'before')::uuid AS from_stage,(c->>'after')::uuid AS stage_id,a.name AS who
+         FROM ({} AND e.subjects[1]=ANY($5) AND ($6::timestamptz IS NULL OR e.created_at>=$6)
+             AND ($7::timestamptz IS NULL OR e.created_at<$7)) f
+         CROSS JOIN LATERAL jsonb_array_elements(f.safe_changes) c
+         LEFT JOIN actors a ON a.workspace_id=f.workspace_id AND a.id=f.actor_id
+         WHERE c->>'field'='stage' AND c->>'before' IS NOT NULL ORDER BY at DESC LIMIT 10",
+        crate::audit::readable_sql()
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(subjects)
+    .bind(from)
+    .bind(until)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)
+}
+
 /// The id, the new revision, whether it is private, and who made it.
 pub(crate) type Follows = (Id, i64, bool, Id);
 /// Records that changed only with something else. Each is news for those who see it.

@@ -144,7 +144,7 @@ async fn employer_hidden(
 ///
 /// The subjects are materialized before any tenant table is probed. Otherwise row security can force
 /// a full scan for every event.
-fn readable_sql() -> String {
+pub(crate) fn readable_sql() -> String {
     format!(
         "SELECT e.*,e.undoable AND (SELECT u.id FROM audit_events u WHERE u.workspace_id=e.workspace_id AND u.inverse_of=e.id) IS NULL AS open
          FROM audit_events e LEFT JOIN LATERAL (SELECT audiences FROM sync_log WHERE workspace_id=e.workspace_id AND sync_seq=e.sync_seq LIMIT 1) l ON true

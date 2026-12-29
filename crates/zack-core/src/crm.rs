@@ -4,7 +4,7 @@
 //! names. People are in `contacts.rs`, and a task with a customer is an ordinary issue.
 
 pub(crate) mod companies;
-pub(crate) mod deals;
+pub mod deals;
 pub(crate) mod hand;
 pub mod import;
 pub(crate) mod links;

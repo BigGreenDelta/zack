@@ -125,6 +125,7 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/find", Yes),
     ("POST", "/issues/new", Yes),
     ("POST", "/issues/{id}", Yes),
+    ("POST", "/crm/{kind}/{id}", Yes),
     ("POST", "/outside", Yes),
     ("POST", "/outside/issue/{id}", Yes),
     ("POST", "/outside/project/{id}", Yes),
