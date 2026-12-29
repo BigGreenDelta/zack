@@ -70,3 +70,18 @@ pub fn from_slack(author: &str) -> String {
 pub fn also(names: &str) -> String {
     format!("Also in Zack: {names}")
 }
+
+// The page about Slack in Zack.
+pub const CHANNELS: &str = "Channels of a project";
+pub const NO_CHANNELS: &str = "None. An owner writes “/zack belongs to” and the name of a project in a channel. From then on its messages and files stand in the project as dated lines, for everybody in Zack.";
+pub const STOP: &str = "Stop and delete its lines";
+pub const CONNECT_AGAIN: &str = "Connect again";
+pub const AGAIN_WHY: &str = "Making issues in Slack, pictures in a message and channels of a project need more rights than before. If one of them does not work, connect again.";
+
+pub fn since(channel: &str, project: &str, day: &str, person: &str) -> String {
+    let channel = match channel {
+        PRIVATE_CHANNEL => "A private channel".to_owned(),
+        name => format!("#{name}"),
+    };
+    format!("{channel} belongs to {project} since {day}, tied by {person}.")
+}

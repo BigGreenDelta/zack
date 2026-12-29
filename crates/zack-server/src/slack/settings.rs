@@ -70,6 +70,7 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         html::esc(row.get("slack_zone")),
         logo = html::mark::one("Slack")
     );
+    body.push_str(&channels(&mut tx, p.workspace, &csrf, caller.admin).await?);
     if caller.admin {
         let current:Option<(Id,i64)>=sqlx::query_as("SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL")
             .bind(p.workspace).fetch_optional(&mut *tx).await.map_err(db)?;
@@ -77,8 +78,9 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
             body.push_str(&format!(r#"<h2>Workspace</h2><form method="post">
                 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{id}">
                 <input type="hidden" name="rev" value="{rev}">
+                <p>{}</p><p><a href="/api/slack/install">{}</a></p>
                 <p>Disconnecting revokes the bot for everyone.</p>
-                <button name="action" value="disconnect">Disconnect Slack</button></form>"#));
+                <button name="action" value="disconnect">Disconnect Slack</button></form>"#, words::AGAIN_WHY, words::CONNECT_AGAIN));
         } else {
             body.push_str(r#"<p><a href="/api/slack/install">Connect Slack</a></p>"#);
         }
@@ -94,6 +96,44 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
     }
     body.push_str(r#"<p><a href="/">Back to Zack</a></p>"#);
     Ok(html::page(200, "Slack", &body))
+}
+
+/// What everybody may know: which channel belongs to which project, since when and by whom.
+async fn channels(tx: &mut Tx<'_>, ws: Id, csrf: &str, admin: bool) -> Result<String, ErrorCode> {
+    let ties = sqlx::query(
+        "SELECT s.id,s.name,p.name AS project,a.name AS person,to_char(s.created_at,'YYYY-MM-DD') AS since
+         FROM slack_channels s JOIN projects p ON p.workspace_id=s.workspace_id AND p.id=s.project_id
+         JOIN actors a ON a.workspace_id=s.workspace_id AND a.id=s.creator_id
+         WHERE s.workspace_id=$1 ORDER BY lower(p.name),lower(s.name),s.id",
+    )
+    .bind(ws)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut page = format!("<h2>{}</h2>", words::CHANNELS);
+    if ties.is_empty() {
+        page += &format!("<p>{}</p>", words::NO_CHANNELS);
+    }
+    for tie in ties {
+        let line = words::since(
+            tie.get("name"),
+            tie.get("project"),
+            tie.get("since"),
+            tie.get("person"),
+        );
+        page += &format!("<form method=\"post\"><p>{}", html::esc(&line));
+        if admin {
+            page += &format!(
+                r#"</p><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{}">
+                <button name="action" value="stop">{}</button></form>"#,
+                tie.get::<Id, _>("id"),
+                words::STOP
+            );
+        } else {
+            page += "</p></form>";
+        }
+    }
+    Ok(page)
 }
 
 #[derive(serde::Deserialize)]
@@ -133,6 +173,10 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Result<Respons
                 _ => return Err(Unavailable.into()),
             }
             disconnect(&app, p.workspace, id, rev, "disconnected").await?;
+        }
+        "stop" if caller.admin => {
+            drop(tx);
+            super::channels::end_here(&app, p, f.id.ok_or(InvalidInput)?).await?;
         }
         "save" => {
             let parse = |s: Option<String>| {
