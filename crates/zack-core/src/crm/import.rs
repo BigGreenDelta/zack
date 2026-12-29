@@ -122,8 +122,14 @@ fn run(row: &PgRow) -> Result<Run, ErrorCode> {
         zone: row.get("zone"),
         scope: unwire(row.get("scope"))?,
         state: unwire(row.get("state"))?,
-        was: row.get::<Option<&str>, _>("was_state").map(unwire).transpose()?,
-        waits: row.get::<Option<Value>, _>("waits").map(unjson).transpose()?,
+        was: row
+            .get::<Option<&str>, _>("was_state")
+            .map(unwire)
+            .transpose()?,
+        waits: row
+            .get::<Option<Value>, _>("waits")
+            .map(unjson)
+            .transpose()?,
         place: unjson(row.get("place"))?,
         counts: counts.into_iter().map(|c| (c.of, c)).collect(),
         people: unjson(row.get("people"))?,
@@ -141,15 +147,16 @@ impl Run {
             human_of!("$1", "crm_imports.actor_id"),
             " AS owner_id FROM crm_imports WHERE workspace_id=$1 AND id=$2 FOR UPDATE"
         ))
-            .bind(workspace)
-            .bind(id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(db)?;
+        .bind(workspace)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
         row.as_ref().map(run).transpose()
     }
     async fn save(&self, tx: &mut Tx<'_>) -> Result<(), ErrorCode> {
-        let counts: BTreeMap<String, &ImportCount> = self.counts.iter().map(|(of, c)| (wire(of), c)).collect();
+        let counts: BTreeMap<String, &ImportCount> =
+            self.counts.iter().map(|(of, c)| (wire(of), c)).collect();
         sqlx::query(
             "UPDATE crm_imports SET account=$3,state=$4,was_state=$5,waits=$6,place=$7,counts=$8,people=$9,columns=$10,
                problems=$11,problems_count=$12,ended_at=$13,key=$14,connection_id=$15,private=$16,updated_at=clock_timestamp()
@@ -190,7 +197,14 @@ impl Run {
             id: self.id,
             source: self.source,
             state: self.state,
-            account: Some(self.account.split('#').next().unwrap_or_default().to_owned()).filter(|a| !a.is_empty()),
+            account: Some(
+                self.account
+                    .split('#')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned(),
+            )
+            .filter(|a| !a.is_empty()),
             by: self.auth.actor,
             at: self.at,
             ended: self.ended,
@@ -213,7 +227,13 @@ impl Run {
             left_out: 0,
         })
     }
-    fn problem(&mut self, of: ImportKind, who: (Option<String>, Option<String>), why: ImportWhy, with: Option<String>) {
+    fn problem(
+        &mut self,
+        of: ImportKind,
+        who: (Option<String>, Option<String>),
+        why: ImportWhy,
+        with: Option<String>,
+    ) {
         self.problems_count += 1;
         if self.problems.len() < PROBLEMS {
             self.problems.push(ImportProblem {
@@ -241,7 +261,13 @@ impl Run {
             self.problem(of, (None, None), why, with);
         }
         for count in self.counts.values_mut() {
-            (count.done, count.new, count.changed, count.same, count.left_out) = (0, 0, 0, 0, 0);
+            (
+                count.done,
+                count.new,
+                count.changed,
+                count.same,
+                count.left_out,
+            ) = (0, 0, 0, 0, 0);
         }
     }
     fn stop(&mut self, state: ImportState) {
@@ -257,7 +283,11 @@ impl Run {
     }
 }
 
-pub async fn crm_import(tx: &mut Tx<'_>, call: Call<'_>, input: CrmImportInput) -> Result<CrmImportOutput, ErrorCode> {
+pub async fn crm_import(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    input: CrmImportInput,
+) -> Result<CrmImportOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let one = match (input.start, input.rows, input.run) {
         (Some(input), ..) => start(tx, call, &viewer, input).await?,
@@ -286,25 +316,34 @@ pub async fn crm_import(tx: &mut Tx<'_>, call: Call<'_>, input: CrmImportInput) 
             return Ok(CrmImportOutput { runs });
         }
     };
-    Ok(CrmImportOutput { runs: vec![one.answer()] })
+    Ok(CrmImportOutput {
+        runs: vec![one.answer()],
+    })
 }
 /// A run that this viewer may look at and decide about: their own, one of their agents, and for an
 /// admin every one for the whole team. An agent has only its own.
 async fn mine(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Run, ErrorCode> {
     let run = Run::load(tx, viewer.workspace, id).await?.ok_or(NotFound)?;
     let theirs = viewer.human && run.owner == viewer.actor;
-    let open = run.auth.actor == viewer.actor || theirs || viewer.admin && run.scope == Scope::Workspace;
+    let open =
+        run.auth.actor == viewer.actor || theirs || viewer.admin && run.scope == Scope::Workspace;
     if open { Ok(run) } else { Err(NotFound) }
 }
 
-async fn start(tx: &mut Tx<'_>, call: Call<'_>, viewer: &Viewer, input: ImportStart) -> Result<Run, ErrorCode> {
+async fn start(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    input: ImportStart,
+) -> Result<Run, ErrorCode> {
     let auth = call.auth;
     let zone = input.zone.unwrap_or_else(|| "UTC".into());
-    let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_timezone_names WHERE name=$1)")
-        .bind(&zone)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_timezone_names WHERE name=$1)")
+            .bind(&zone)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(db)?;
     if !known {
         return Err(wrong("zone"));
     }
@@ -336,13 +375,18 @@ async fn start(tx: &mut Tx<'_>, call: Call<'_>, viewer: &Viewer, input: ImportSt
     if made.rows_affected() == 0 {
         return Err(StaleRevision);
     }
-    Run::load(tx, auth.workspace, input.id).await?.ok_or(Unavailable)
+    Run::load(tx, auth.workspace, input.id)
+        .await?
+        .ok_or(Unavailable)
 }
 /// What only one person sees is a world of its own: the same customer can be there for everybody too.
 fn account(name: &str, scope: Scope, owner: Id) -> String {
     match scope {
         Scope::Workspace => name.replace('#', " "),
-        Scope::Private => format!("{}#{owner}", name.replace('#', " ").chars().take(140).collect::<String>()),
+        Scope::Private => format!(
+            "{}#{owner}",
+            name.replace('#', " ").chars().take(140).collect::<String>()
+        ),
     }
 }
 
@@ -361,7 +405,9 @@ async fn keep(tx: &mut Tx<'_>, run: &mut Run, all: Vec<Outside>) -> Result<(), E
     for one in all {
         let id: String = one.id.chars().take(200).collect();
         match once.entry((one.of, id)) {
-            std::collections::btree_map::Entry::Occupied(mut held) => held.get_mut().extend(one.data),
+            std::collections::btree_map::Entry::Occupied(mut held) => {
+                held.get_mut().extend(one.data)
+            }
             std::collections::btree_map::Entry::Vacant(free) => {
                 order.push(free.key().clone());
                 free.insert(one.data);
@@ -370,7 +416,11 @@ async fn keep(tx: &mut Tx<'_>, run: &mut Run, all: Vec<Outside>) -> Result<(), E
     }
     let kinds: Vec<String> = order.iter().map(|(of, _)| wire(of)).collect();
     let ids: Vec<&str> = order.iter().map(|(_, id)| &**id).collect();
-    let data: Vec<Value> = order.iter().filter_map(|k| once.remove(k)).map(Value::Object).collect();
+    let data: Vec<Value> = order
+        .iter()
+        .filter_map(|k| once.remove(k))
+        .map(Value::Object)
+        .collect();
     let new: Vec<(String, i64)> = sqlx::query_as(
         "WITH held AS (SELECT coalesce(max(place),0) AS top FROM import_rows WHERE workspace_id=$1 AND run_id=$2),
            put AS (INSERT INTO import_rows AS r(workspace_id,run_id,of,outside_id,place,data)
@@ -406,14 +456,28 @@ async fn rows(tx: &mut Tx<'_>, viewer: &Viewer, input: ImportRows) -> Result<Run
     // An export has the same head twice now and then. The second one gets a name of its own.
     let mut names: Vec<String> = vec![];
     for (n, column) in input.columns.iter().enumerate() {
-        let name: String = column.trim().trim_start_matches('=').chars().take(180).collect();
-        let name = if name.is_empty() { format!("Column {}", n + 1) } else { name };
+        let name: String = column
+            .trim()
+            .trim_start_matches('=')
+            .chars()
+            .take(180)
+            .collect();
+        let name = if name.is_empty() {
+            format!("Column {}", n + 1)
+        } else {
+            name
+        };
         let twin = (2..).map(|n| format!("{name} ({n})"));
-        let name = std::iter::once(name.clone()).chain(twin).find(|name| !names.contains(name));
+        let name = std::iter::once(name.clone())
+            .chain(twin)
+            .find(|name| !names.contains(name));
         names.extend(name);
     }
     for (name, head) in names.iter().zip(&input.columns) {
-        let held = run.columns.iter_mut().find(|c| c.of == input.of && c.column == *name);
+        let held = run
+            .columns
+            .iter_mut()
+            .find(|c| c.of == input.of && c.column == *name);
         let told = given.get(name).or_else(|| given.get(head));
         let field = match told {
             Some(field) => settle::field(input.of, field).ok_or_else(|| wrong("into"))?,
@@ -436,7 +500,10 @@ async fn rows(tx: &mut Tx<'_>, viewer: &Viewer, input: ImportRows) -> Result<Run
             }),
         }
     }
-    let of_id = run.columns.iter().find(|c| c.of == input.of && c.field == "id");
+    let of_id = run
+        .columns
+        .iter()
+        .find(|c| c.of == input.of && c.field == "id");
     let of_id = of_id.and_then(|c| names.iter().position(|n| *n == c.column));
     let all = input.rows.into_iter().filter_map(|cells| {
         let mut data = Map::new();
@@ -449,9 +516,17 @@ async fn rows(tx: &mut Tx<'_>, viewer: &Viewer, input: ImportRows) -> Result<Run
         if data.is_empty() {
             return None;
         }
-        let id = of_id.and_then(|n| cells.get(n)).map(|c| values::clean(c).to_owned());
-        let id = id.filter(|id| !id.is_empty()).unwrap_or_else(|| settle::print(&data));
-        Some(Outside { of: input.of, id, data })
+        let id = of_id
+            .and_then(|n| cells.get(n))
+            .map(|c| values::clean(c).to_owned());
+        let id = id
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| settle::print(&data));
+        Some(Outside {
+            of: input.of,
+            id,
+            data,
+        })
     });
     let all = all.collect();
     keep(tx, &mut run, all).await?;
@@ -460,12 +535,18 @@ async fn rows(tx: &mut Tx<'_>, viewer: &Viewer, input: ImportRows) -> Result<Run
     Ok(run)
 }
 
-async fn step(tx: &mut Tx<'_>, call: Call<'_>, viewer: &Viewer, input: ImportRunStep) -> Result<Run, ErrorCode> {
+async fn step(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    input: ImportRunStep,
+) -> Result<Run, ErrorCode> {
     use ImportState::*;
     let mut run = mine(tx, viewer, input.id).await?;
     let changed = input.people.is_some() || input.into.is_some();
     // What goes where is decided before the first record is written.
-    let early = matches!(run.state, Reading | Ready) || run.state == Stopped && run.was == Some(Reading);
+    let early =
+        matches!(run.state, Reading | Ready) || run.state == Stopped && run.was == Some(Reading);
     if changed && !early {
         return Err(InvalidTransition);
     }
@@ -486,7 +567,10 @@ async fn step(tx: &mut Tx<'_>, call: Call<'_>, viewer: &Viewer, input: ImportRun
         }
     }
     for column in input.into.into_iter().flatten() {
-        let held = run.columns.iter_mut().find(|c| c.of == column.of && c.column == column.column);
+        let held = run
+            .columns
+            .iter_mut()
+            .find(|c| c.of == column.of && c.column == column.column);
         let held = held.ok_or_else(|| wrong("into"))?;
         held.field = settle::field(column.of, &column.field).ok_or_else(|| wrong("into"))?;
         held.guessed = false;
@@ -613,7 +697,11 @@ pub async fn advance(core: &Core, workspace: Id, id: Id) -> Result<Next, ErrorCo
     .map_err(db)?;
     if writes.ok_or(NotFound)? {
         // The workspace first and the run second, as every operation does it.
-        sqlx::query(crate::HOLD).bind(workspace).execute(&mut *tx).await.map_err(db)?;
+        sqlx::query(crate::HOLD)
+            .bind(workspace)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
     }
     let mut run = Run::load(&mut tx, workspace, id).await?.ok_or(NotFound)?;
     let writes = writes == Some(true);
@@ -688,7 +776,14 @@ async fn signed_in(tx: &mut Tx<'_>, run: &Run) -> Result<Viewer, ErrorCode> {
     .await
     .map_err(db)?;
     let connection = other.ok_or(Unauthenticated)?;
-    Viewer::load(tx, AuthContext { connection, ..run.auth }).await
+    Viewer::load(
+        tx,
+        AuthContext {
+            connection,
+            ..run.auth
+        },
+    )
+    .await
 }
 
 /// What the reader of the other program has to know.
@@ -764,11 +859,21 @@ pub async fn take(core: &Core, workspace: Id, id: Id, batch: Batch) -> Result<bo
     }
     for (outside, name, email) in batch.people {
         if !run.people.iter().any(|p| p.outside == outside) {
-            run.people.push(ImportPerson { outside, name, email, is: None, records: 0 });
+            run.people.push(ImportPerson {
+                outside,
+                name,
+                email,
+                is: None,
+                records: 0,
+            });
         }
     }
     for column in batch.columns {
-        if !run.columns.iter().any(|c| c.of == column.of && c.column == column.column) {
+        if !run
+            .columns
+            .iter()
+            .any(|c| c.of == column.of && c.column == column.column)
+        {
             run.columns.push(column.into());
         }
     }
@@ -790,14 +895,24 @@ pub async fn broke(core: &Core, workspace: Id, id: Id) -> Result<(), ErrorCode> 
     let mut tx = core.pool.begin().await.map_err(db)?;
     crate::access::scope_tx(&mut tx, workspace, None).await?;
     let mut run = Run::load(&mut tx, workspace, id).await?.ok_or(NotFound)?;
-    if matches!(run.state, ImportState::Reading | ImportState::Writing | ImportState::Undoing) {
+    if matches!(
+        run.state,
+        ImportState::Reading | ImportState::Writing | ImportState::Undoing
+    ) {
         run.stop(ImportState::Failed);
         run.save(&mut tx).await?;
     }
     tx.commit().await.map_err(db)
 }
 /// The reader cannot go on. With `by_itself` it tries again later, else a person has to do something.
-pub async fn halt(core: &Core, workspace: Id, id: Id, why: ImportWhy, with: Option<String>, by_itself: bool) -> Result<(), ErrorCode> {
+pub async fn halt(
+    core: &Core,
+    workspace: Id,
+    id: Id,
+    why: ImportWhy,
+    with: Option<String>,
+    by_itself: bool,
+) -> Result<(), ErrorCode> {
     let mut tx = core.pool.begin().await.map_err(db)?;
     crate::access::scope_tx(&mut tx, workspace, None).await?;
     let mut run = Run::load(&mut tx, workspace, id).await?.ok_or(NotFound)?;

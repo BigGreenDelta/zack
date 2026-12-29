@@ -1,7 +1,7 @@
 //! One row of the other program as a record of Zack, before anybody looks whether it is here already.
+use super::Run;
 use super::settle::owns;
 use super::values::{self, Clock, Way};
-use super::Run;
 use crate::access::wire;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -28,7 +28,8 @@ pub(super) struct Pipe {
 impl Sense {
     pub fn reads(run: &Run, of: ImportKind) -> HashMap<String, (String, Way)> {
         let mine = run.columns.iter().filter(|c| c.of == of && c.field != "-");
-        mine.map(|c| (c.column.clone(), (c.field.clone(), c.way))).collect()
+        mine.map(|c| (c.column.clone(), (c.field.clone(), c.way)))
+            .collect()
     }
 }
 
@@ -84,7 +85,8 @@ impl Cells<'_> {
         let (cell, way) = *self.by_field.get(field)?;
         let value = how(cell, way, self.clock);
         if value.is_none() {
-            self.problems.push((ImportWhy::BadValue, Some(field.to_owned())));
+            self.problems
+                .push((ImportWhy::BadValue, Some(field.to_owned())));
         }
         value
     }
@@ -114,9 +116,14 @@ pub(super) fn shape(sense: &Sense, of: ImportKind, data: &Map<String, Value>) ->
     for (column, cell) in data {
         let to = match column.strip_prefix('=') {
             Some(field) => Some((field, Way::default())),
-            None => sense.fields.get(column).map(|(field, way)| (&**field, *way)),
+            None => sense
+                .fields
+                .get(column)
+                .map(|(field, way)| (&**field, *way)),
         };
-        if let (Some((field, way)), Some(cell)) = (to, cell.as_str().filter(|c| !c.trim().is_empty())) {
+        if let (Some((field, way)), Some(cell)) =
+            (to, cell.as_str().filter(|c| !c.trim().is_empty()))
+        {
             by_field.entry(field).or_insert((cell, way));
         }
     }
@@ -134,14 +141,20 @@ pub(super) fn shape(sense: &Sense, of: ImportKind, data: &Map<String, Value>) ->
         ImportKind::Pipeline | ImportKind::Field => Shaped::default(),
     };
     if let Some(of) = owns(of) {
-        let own: Vec<_> = cells.by_field.iter().filter_map(|(f, (cell, way))| Some((f.strip_prefix("fields.")?, *cell, *way))).collect();
+        let own: Vec<_> = cells
+            .by_field
+            .iter()
+            .filter_map(|(f, (cell, way))| Some((f.strip_prefix("fields.")?, *cell, *way)))
+            .collect();
         for (key, cell, way) in own {
             let Some((kind, options)) = sense.own.get(&(of, key.to_owned())) else {
                 continue;
             };
             match values::own(*kind, options, cell, way, &sense.clock) {
                 Some(value) => drop(out.own.insert(key.into(), json!(value))),
-                None => cells.problems.push((ImportWhy::BadValue, Some(format!("fields.{key}")))),
+                None => cells
+                    .problems
+                    .push((ImportWhy::BadValue, Some(format!("fields.{key}")))),
             }
         }
     }
@@ -155,12 +168,22 @@ fn owner(sense: &Sense, cells: &Cells, field: &str) -> Option<Id> {
     sense.people.get(cells.has(field)?)?.0
 }
 fn places(cells: &mut Cells, cols: &mut Map<String, Value>) {
-    for (name, most) in [("address", 300), ("zip", 30), ("city", 160), ("country", 160), ("linkedin", 500)] {
+    for (name, most) in [
+        ("address", 300),
+        ("zip", 30),
+        ("city", 160),
+        ("country", 160),
+        ("linkedin", 500),
+    ] {
         put(cols, name, cells.text(name, most));
     }
     put(cols, "phone", cells.text("phone", 60));
     put(cols, "website", cells.text("website", 500));
-    put(cols, "lifecycle", cells.has("lifecycle").and_then(values::lifecycle));
+    put(
+        cols,
+        "lifecycle",
+        cells.has("lifecycle").and_then(values::lifecycle),
+    );
     // Teams make up words of their own there, so one that is not known is no mistake.
     put(cols, "lead", cells.has("lead").and_then(values::lead));
 }
@@ -175,13 +198,30 @@ fn contact(sense: &Sense, cells: &mut Cells) -> Shaped {
             }
         }
     }
-    let both: Vec<String> = ["first_name", "last_name"].iter().filter_map(|f| cells.text(f, 90)).collect();
-    let name = Some(both.join(" ")).filter(|n| !n.is_empty()).or_else(|| cells.text("name", 180));
+    let both: Vec<String> = ["first_name", "last_name"]
+        .iter()
+        .filter_map(|f| cells.text(f, 90))
+        .collect();
+    let name = Some(both.join(" "))
+        .filter(|n| !n.is_empty())
+        .or_else(|| cells.text("name", 180));
     if name.is_none() {
         out.weak.push("name");
     }
-    let before_at = || Some(mails.first()?.split('@').next()?.chars().take(180).collect());
-    let name = name.or_else(before_at).or_else(|| cells.text("company", 160));
+    let before_at = || {
+        Some(
+            mails
+                .first()?
+                .split('@')
+                .next()?
+                .chars()
+                .take(180)
+                .collect(),
+        )
+    };
+    let name = name
+        .or_else(before_at)
+        .or_else(|| cells.text("company", 160));
     if name.is_none() {
         out.out = Some(ImportWhy::NoName);
     }
@@ -194,10 +234,17 @@ fn contact(sense: &Sense, cells: &mut Cells) -> Shaped {
     if cells.has("no_mail").and_then(values::yes) == Some(true) {
         out.cols.insert("no_mail".into(), true.into());
     }
-    out.keys = mails.iter().map(|m| format!("m:{}", m.to_lowercase())).collect();
+    out.keys = mails
+        .iter()
+        .map(|m| format!("m:{}", m.to_lowercase()))
+        .collect();
     let mut mails = mails.into_iter();
     put(&mut out.cols, "email", mails.next());
-    put(&mut out.cols, "emails", Some(mails.take(20).collect::<Vec<_>>()).filter(|m| !m.is_empty()));
+    put(
+        &mut out.cols,
+        "emails",
+        Some(mails.take(20).collect::<Vec<_>>()).filter(|m| !m.is_empty()),
+    );
     let mut companies = cells.to("companies", "main_company");
     if companies.is_empty() {
         companies.extend(cells.has("company").map(|n| To::Name(values::name_key(n))));
@@ -209,7 +256,11 @@ fn company(sense: &Sense, cells: &mut Cells, data: &Map<String, Value>) -> Shape
     let mut out = Shaped::default();
     let site = cells.has("domain").or_else(|| cells.has("website"));
     let domain = site.and_then(values::domain);
-    let mut domains: Vec<String> = cells.list("domains").iter().filter_map(|d| values::domain(d)).collect();
+    let mut domains: Vec<String> = cells
+        .list("domains")
+        .iter()
+        .filter_map(|d| values::domain(d))
+        .collect();
     domains.retain(|d| Some(d) != domain.as_ref());
     domains.truncate(20);
     let name = cells.text("name", 180);
@@ -224,11 +275,22 @@ fn company(sense: &Sense, cells: &mut Cells, data: &Map<String, Value>) -> Shape
     if name.is_none() {
         out.out = Some(ImportWhy::NoName);
     }
-    out.keys = domain.iter().chain(&domains).map(|d| format!("d:{d}")).collect();
-    out.keys.extend(name.as_deref().map(|n| format!("n:{}", values::name_key(n))));
+    out.keys = domain
+        .iter()
+        .chain(&domains)
+        .map(|d| format!("d:{d}"))
+        .collect();
+    out.keys.extend(
+        name.as_deref()
+            .map(|n| format!("n:{}", values::name_key(n))),
+    );
     put(&mut out.cols, "name", name);
     put(&mut out.cols, "domain", domain);
-    put(&mut out.cols, "domains", Some(domains).filter(|d| !d.is_empty()));
+    put(
+        &mut out.cols,
+        "domains",
+        Some(domains).filter(|d| !d.is_empty()),
+    );
     places(cells, &mut out.cols);
     put(&mut out.cols, "industry", cells.text("industry", 160));
     put(&mut out.cols, "about", cells.text("about", 4000));
@@ -243,7 +305,9 @@ fn company(sense: &Sense, cells: &mut Cells, data: &Map<String, Value>) -> Shape
 /// The parent of a company comes when all companies are there.
 pub(super) fn parent(sense: &Sense, data: &Map<String, Value>) -> Option<To> {
     let mut fields = data.iter().filter_map(|(column, cell)| {
-        let field = column.strip_prefix('=').or_else(|| sense.fields.get(column).map(|(f, _)| &**f))?;
+        let field = column
+            .strip_prefix('=')
+            .or_else(|| sense.fields.get(column).map(|(f, _)| &**f))?;
         (field == "parent").then(|| cell.as_str())?
     });
     let cell = fields.next()?.trim();
@@ -259,22 +323,42 @@ fn deal(sense: &Sense, cells: &mut Cells) -> Shaped {
         out.out = Some(ImportWhy::NoName);
     }
     put(&mut out.cols, "name", name);
-    put(&mut out.cols, "cents", cells.read("amount", |c, w, _| values::cents(c, w)));
-    let currency = cells.has("currency").map(|c| c.trim().to_uppercase()).filter(|c| is_currency(c));
+    put(
+        &mut out.cols,
+        "cents",
+        cells.read("amount", |c, w, _| values::cents(c, w)),
+    );
+    let currency = cells
+        .has("currency")
+        .map(|c| c.trim().to_uppercase())
+        .filter(|c| is_currency(c));
     if currency.is_none() {
         out.weak.push("currency");
     }
-    out.cols.insert("currency".into(), currency.unwrap_or_else(|| sense.currency.clone()).into());
+    out.cols.insert(
+        "currency".into(),
+        currency.unwrap_or_else(|| sense.currency.clone()).into(),
+    );
     put(&mut out.cols, "owner_id", owner(sense, cells, "owner"));
     let close: Option<Time> = cells.read("close_on", values::moment);
-    put(&mut out.cols, "close_on", cells.read("close_on", values::date));
-    let kind = cells.has("kind").and_then(|k| match values::squeezed(k).as_str() {
-        "newbusiness" | "neugeschäft" | "neukunde" => Some(DealKind::New),
-        "existingbusiness" | "bestandsgeschäft" | "bestandskunde" => Some(DealKind::Existing),
-        _ => None,
-    });
+    put(
+        &mut out.cols,
+        "close_on",
+        cells.read("close_on", values::date),
+    );
+    let kind = cells
+        .has("kind")
+        .and_then(|k| match values::squeezed(k).as_str() {
+            "newbusiness" | "neugeschäft" | "neukunde" => Some(DealKind::New),
+            "existingbusiness" | "bestandsgeschäft" | "bestandskunde" => Some(DealKind::Existing),
+            _ => None,
+        });
     put(&mut out.cols, "kind", kind);
-    put(&mut out.cols, "priority", cells.has("priority").and_then(priority));
+    put(
+        &mut out.cols,
+        "priority",
+        cells.has("priority").and_then(priority),
+    );
     put(&mut out.cols, "next", cells.text("next", 1000));
     put(&mut out.cols, "about", cells.text("about", 4000));
     let mut companies = cells.to("companies", "main_company");
@@ -282,24 +366,39 @@ fn deal(sense: &Sense, cells: &mut Cells) -> Shaped {
         companies.extend(cells.has("company").map(|n| To::Name(values::name_key(n))));
     }
     out.refs.push(("companies", ImportKind::Company, companies));
-    out.refs.push(("contacts", ImportKind::Contact, cells.to("contacts", "")));
+    out.refs
+        .push(("contacts", ImportKind::Contact, cells.to("contacts", "")));
     // Which pipeline and stage. The id of a stage is there once for each pipeline.
     let named = cells.has("pipeline").unwrap_or_default();
     let by_name = format!("name:{}", values::squeezed(named));
-    let pipe = sense.pipes.iter().find(|p| p.outside == named || p.outside == by_name);
+    let pipe = sense
+        .pipes
+        .iter()
+        .find(|p| p.outside == named || p.outside == by_name);
     let stage = cells.has("stage").unwrap_or_default();
-    let pipe = pipe.or_else(|| sense.pipes.iter().find(|p| p.stages.iter().any(|(o, ..)| o == stage)));
+    let pipe = pipe.or_else(|| {
+        sense
+            .pipes
+            .iter()
+            .find(|p| p.stages.iter().any(|(o, ..)| o == stage))
+    });
     let Some(pipe) = pipe.or(sense.pipes.first()) else {
         out.out = out.out.or(Some(ImportWhy::Missing));
-        out.problems.push((ImportWhy::Missing, Some(format!("pipeline {named}"))));
+        out.problems
+            .push((ImportWhy::Missing, Some(format!("pipeline {named}"))));
         return out;
     };
     let small = values::squeezed(stage);
     let found = pipe.stages.iter().find(|(o, ..)| o == stage || *o == small);
     if found.is_none() && !stage.is_empty() {
-        out.problems.push((ImportWhy::Missing, Some(format!("stage {stage}"))));
+        out.problems
+            .push((ImportWhy::Missing, Some(format!("stage {stage}"))));
     }
-    let first = || pipe.stages.iter().find(|(.., kind)| *kind == StageKind::Open);
+    let first = || {
+        pipe.stages
+            .iter()
+            .find(|(.., kind)| *kind == StageKind::Open)
+    };
     let Some((_, stage, kind)) = found.or_else(first) else {
         out.out = Some(ImportWhy::Missing);
         return out;
@@ -308,17 +407,28 @@ fn deal(sense: &Sense, cells: &mut Cells) -> Shaped {
     let now = chrono::Utc::now();
     let closed = close.or(created).unwrap_or(now).min(now);
     let since = cells.read("stage_since", values::moment);
-    let since = since.unwrap_or(if *kind == StageKind::Open { created.unwrap_or(now) } else { closed });
-    put(&mut out.cols, "reason", match kind {
-        StageKind::Open => None,
-        StageKind::Won => cells.text("won", 1000),
-        StageKind::Lost => cells.text("lost", 1000),
+    let since = since.unwrap_or(if *kind == StageKind::Open {
+        created.unwrap_or(now)
+    } else {
+        closed
     });
+    put(
+        &mut out.cols,
+        "reason",
+        match kind {
+            StageKind::Open => None,
+            StageKind::Won => cells.text("won", 1000),
+            StageKind::Lost => cells.text("lost", 1000),
+        },
+    );
     out.stage = Map::from_iter([
         ("pipeline_id".to_owned(), json!(pipe.id)),
         ("stage_id".to_owned(), json!(stage)),
         ("state".to_owned(), json!(kind)),
-        ("closed_at".to_owned(), json!((*kind != StageKind::Open).then_some(closed))),
+        (
+            "closed_at".to_owned(),
+            json!((*kind != StageKind::Open).then_some(closed)),
+        ),
         ("stage_since".to_owned(), json!(since)),
     ]);
     out
@@ -358,38 +468,76 @@ fn note(sense: &Sense, cells: &mut Cells) -> Shaped {
         }
     }
     put(&mut out.cols, "title", title);
-    out.cols.insert("text".into(), text.unwrap_or_default().into());
+    out.cols
+        .insert("text".into(), text.unwrap_or_default().into());
     out.cols.insert("kind".into(), json!(kind));
-    let at = cells.read("at", values::moment).or_else(|| cells.read("created", values::moment));
-    out.cols.insert("at".into(), json!(at.unwrap_or_else(chrono::Utc::now)));
+    let at = cells
+        .read("at", values::moment)
+        .or_else(|| cells.read("created", values::moment));
+    out.cols
+        .insert("at".into(), json!(at.unwrap_or_else(chrono::Utc::now)));
     put(&mut out.cols, "outcome", cells.text("outcome", 80));
-    let direction = cells.has("direction").and_then(|d| match values::squeezed(d).as_str() {
-        "inbound" | "incomingemail" | "in" | "eingehend" => Some(Direction::In),
-        "outbound" | "email" | "forwardedemail" | "out" | "ausgehend" => Some(Direction::Out),
-        _ => None,
-    });
+    let direction = cells
+        .has("direction")
+        .and_then(|d| match values::squeezed(d).as_str() {
+            "inbound" | "incomingemail" | "in" | "eingehend" => Some(Direction::In),
+            "outbound" | "email" | "forwardedemail" | "out" | "ausgehend" => Some(Direction::Out),
+            _ => None,
+        });
     put(&mut out.cols, "direction", direction);
     let long = |cell: &str, way, _: &Clock| values::number(cell, way).filter(|n| *n >= 0.0);
     let minutes = cells.read("minutes", long);
     let minutes = minutes.or_else(|| Some((cells.read("milliseconds", long)? / 60_000.0).ceil()));
-    put(&mut out.cols, "minutes", minutes.map(|m| m.min(10_000.0) as i64));
+    put(
+        &mut out.cols,
+        "minutes",
+        minutes.map(|m| m.min(10_000.0) as i64),
+    );
     let author = owner(sense, cells, "author");
     put(&mut out.cols, "author_id", author);
     // Whoever wrote it and is not here keeps the name.
-    let name = || Some(sense.people.get(cells.has("author")?)?.1.clone()).filter(|_| author.is_none());
-    let from = cells.has("from").map(|f| values::cut(f, 254).0).or_else(name);
+    let name =
+        || Some(sense.people.get(cells.has("author")?)?.1.clone()).filter(|_| author.is_none());
+    let from = cells
+        .has("from")
+        .map(|f| values::cut(f, 254).0)
+        .or_else(name);
     put(&mut out.cols, "sender", from.filter(|f| !f.is_empty()));
-    let to: Vec<String> = cells.list("to").iter().map(|t| values::cut(t, 254).0).take(100).collect();
-    put(&mut out.cols, "receivers", Some(to).filter(|t| !t.is_empty()));
-    let there: Vec<String> = cells.list("attendees").iter().map(|t| values::cut(t, 180).0).take(50).collect();
-    put(&mut out.cols, "attendees", Some(there).filter(|t| !t.is_empty()));
+    let to: Vec<String> = cells
+        .list("to")
+        .iter()
+        .map(|t| values::cut(t, 254).0)
+        .take(100)
+        .collect();
+    put(
+        &mut out.cols,
+        "receivers",
+        Some(to).filter(|t| !t.is_empty()),
+    );
+    let there: Vec<String> = cells
+        .list("attendees")
+        .iter()
+        .map(|t| values::cut(t, 180).0)
+        .take(50)
+        .collect();
+    put(
+        &mut out.cols,
+        "attendees",
+        Some(there).filter(|t| !t.is_empty()),
+    );
     out.refs = about(cells, ["contacts", "companies", "deals"]);
     out
 }
 fn task(sense: &Sense, cells: &mut Cells) -> Shaped {
     let mut out = Shaped::default();
     let text = cells.text("text", 20_000);
-    let first = || text.as_deref()?.lines().map(str::trim).find(|l| !l.is_empty()).map(|l| values::cut(l, 180).0);
+    let first = || {
+        text.as_deref()?
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(|l| values::cut(l, 180).0)
+    };
     let title = cells.text("title", 180).or_else(first);
     if title.is_none() {
         out.out = Some(ImportWhy::NoName);
@@ -398,12 +546,18 @@ fn task(sense: &Sense, cells: &mut Cells) -> Shaped {
     put(&mut out.cols, "body", text);
     let status = cells.has("status").map(values::squeezed);
     let status = match status.as_deref() {
-        Some("completed" | "done" | "erledigt" | "abgeschlossen" | "true" | "yes" | "ja") => Status::Done,
+        Some("completed" | "done" | "erledigt" | "abgeschlossen" | "true" | "yes" | "ja") => {
+            Status::Done
+        }
         // Work in progress has somebody at it, and nobody here is.
         _ => Status::Todo,
     };
     out.cols.insert("status".into(), json!(status));
-    put(&mut out.cols, "priority", cells.has("priority").and_then(priority));
+    put(
+        &mut out.cols,
+        "priority",
+        cells.has("priority").and_then(priority),
+    );
     let kind = match cells.has("task").map(values::squeezed).as_deref() {
         Some("call" | "anruf") => TaskKind::Call,
         Some("email" | "mail") => TaskKind::Email,
@@ -415,13 +569,20 @@ fn task(sense: &Sense, cells: &mut Cells) -> Shaped {
         let due = sense.clock.shows(due);
         out.cols.insert("due_on".into(), json!(due.date()));
         let time = due.format("%H:%M").to_string();
-        put(&mut out.cols, "due_time", Some(time).filter(|t| t != "00:00"));
+        put(
+            &mut out.cols,
+            "due_time",
+            Some(time).filter(|t| t != "00:00"),
+        );
     }
     out.refs = about(cells, ["about_contacts", "about_companies", "about_deals"]);
     out
 }
 /// The name of a record for the list of problems.
 pub(super) fn called(shaped: &Shaped) -> Option<String> {
-    let name = shaped.cols.get("name").or_else(|| shaped.cols.get("title"))?;
+    let name = shaped
+        .cols
+        .get("name")
+        .or_else(|| shaped.cols.get("title"))?;
     Some(values::cut(name.as_str()?, 180).0)
 }

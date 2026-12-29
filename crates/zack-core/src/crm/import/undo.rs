@@ -3,9 +3,9 @@
 use super::blend::{STAGE, same};
 use super::write::{flatten, table, touch, update};
 use super::{Next, ORDER, Run, finish};
+use crate::Tx;
 use crate::access::{Viewer, db, refuse, unjson, wire};
 use crate::sync::Frame;
-use crate::Tx;
 use serde_json::{Map, Value, json};
 use zack_proto::{ErrorCode::*, *};
 
@@ -74,7 +74,12 @@ impl Row {
     }
 }
 
-pub(super) async fn advance(tx: &mut Tx<'_>, _: &Viewer, run: &mut Run, frame: &mut Frame) -> Result<Next, ErrorCode> {
+pub(super) async fn advance(
+    tx: &mut Tx<'_>,
+    _: &Viewer,
+    run: &mut Run,
+    frame: &mut Frame,
+) -> Result<Next, ErrorCode> {
     // Whatever points at something goes before it.
     while let Some(&of) = ORDER.iter().rev().nth(run.place.step) {
         let rows = rows(tx, run, of).await?;
@@ -97,7 +102,9 @@ pub(super) async fn advance(tx: &mut Tx<'_>, _: &Viewer, run: &mut Run, frame: &
                     None
                 }
                 Some(was) => match of {
-                    ImportKind::Field | ImportKind::Pipeline => setup(tx, run, frame, of, &row, was).await?,
+                    ImportKind::Field | ImportKind::Pipeline => {
+                        setup(tx, run, frame, of, &row, was).await?
+                    }
                     _ => {
                         let (flat, stays) = restored(of, &row, was);
                         back.push((row.id, flat));
@@ -109,7 +116,10 @@ pub(super) async fn advance(tx: &mut Tx<'_>, _: &Viewer, run: &mut Run, frame: &
                 Some(why) => run.problem(of, (None, row.name()), why, None),
                 None => undone.push(row.id),
             }
-            if row.was.is_some() && why.is_some() && !matches!(of, ImportKind::Field | ImportKind::Pipeline) {
+            if row.was.is_some()
+                && why.is_some()
+                && !matches!(of, ImportKind::Field | ImportKind::Pipeline)
+            {
                 // What nobody touched of it is as it was, so it is known as before too.
                 undone.push(row.id);
             }
@@ -151,7 +161,13 @@ async fn rows(tx: &mut Tx<'_>, run: &Run, of: ImportKind) -> Result<Vec<Row>, Er
     .await
     .map_err(db)?;
     let one = |(id, was, wrote, rev, now): (Id, Option<Value>, Value, i64, Value)| {
-        Ok(Row { id, was: was.map(unjson).transpose()?, wrote: unjson(wrote)?, rev, now: unjson(now)? })
+        Ok(Row {
+            id,
+            was: was.map(unjson).transpose()?,
+            wrote: unjson(wrote)?,
+            rev,
+            now: unjson(now)?,
+        })
     };
     rows.into_iter().map(one).collect()
 }
@@ -162,7 +178,10 @@ fn restored(of: ImportKind, row: &Row, was: &Map<String, Value>) -> (Map<String,
     let mut stays = false;
     let null = Value::Null;
     let held = |flat: &Map<String, Value>, column: &str| {
-        same(flat.get(column).unwrap_or(&null), row.wrote.get(column).unwrap_or(&null))
+        same(
+            flat.get(column).unwrap_or(&null),
+            row.wrote.get(column).unwrap_or(&null),
+        )
     };
     // A stage goes back with its day, or not at all.
     let placed = held(&flat, "stage_id") && held(&flat, "pipeline_id");
@@ -170,7 +189,9 @@ fn restored(of: ImportKind, row: &Row, was: &Map<String, Value>) -> (Map<String,
         let free = match STAGE.contains(&&**column) {
             true => placed,
             // What happened since is later than anything that was before.
-            false if ["last_at", "contacted_at"].contains(&&**column) => held(&flat, column) || continue,
+            false if ["last_at", "contacted_at"].contains(&&**column) => {
+                held(&flat, column) || continue
+            }
             false => held(&flat, column),
         };
         match free {
@@ -237,7 +258,13 @@ async fn used(tx: &mut Tx<'_>, run: &Run, of: ImportKind, row: &Row) -> Result<b
     crate::access::cited(tx, workspace, table(of).0, row.id).await
 }
 
-async fn archive(tx: &mut Tx<'_>, run: &Run, frame: &mut Frame, of: ImportKind, row: &Row) -> Result<(), ErrorCode> {
+async fn archive(
+    tx: &mut Tx<'_>,
+    run: &Run,
+    frame: &mut Frame,
+    of: ImportKind,
+    row: &Row,
+) -> Result<(), ErrorCode> {
     let rev: i64 = sqlx::query_scalar(&format!(
         "UPDATE {} SET archived_at=clock_timestamp(),rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 RETURNING rev",
         table(of).1
@@ -259,7 +286,11 @@ async fn setup(
     row: &Row,
     was: &Map<String, Value>,
 ) -> Result<Option<ImportWhy>, ErrorCode> {
-    let column = if of == ImportKind::Field { "options" } else { "stages" };
+    let column = if of == ImportKind::Field {
+        "options"
+    } else {
+        "stages"
+    };
     if row.now.get(column) != row.wrote.get(column) {
         return Ok(Some(ImportWhy::ChangedSince));
     }
@@ -272,7 +303,10 @@ async fn setup(
             all.filter_map(|s| s["id"].as_str()?.parse().ok()).collect()
         };
         let kept = ids(old);
-        let new: Vec<Id> = ids(&row.wrote["stages"]).into_iter().filter(|id| !kept.contains(id)).collect();
+        let new: Vec<Id> = ids(&row.wrote["stages"])
+            .into_iter()
+            .filter(|id| !kept.contains(id))
+            .collect();
         let needs: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM deals WHERE workspace_id=$1 AND stage_id=ANY($2) AND archived_at IS NULL)",
         )
@@ -314,7 +348,11 @@ async fn setup(
 
 /// A deal that goes back to its stage has a line for that way too. The deals still stand where the run
 /// put them.
-async fn moves(tx: &mut Tx<'_>, run: &Run, back: &[(Id, Map<String, Value>)]) -> Result<(), ErrorCode> {
+async fn moves(
+    tx: &mut Tx<'_>,
+    run: &Run,
+    back: &[(Id, Map<String, Value>)],
+) -> Result<(), ErrorCode> {
     let all = back.iter().map(|(id, flat)| json!({"id": id, "pipeline_id": flat.get("pipeline_id"), "stage_id": flat.get("stage_id"), "state": flat.get("state")}));
     sqlx::query(
         "INSERT INTO deal_moves(workspace_id,deal_id,from_pipeline,from_stage,pipeline_id,stage_id,state,actor_id)

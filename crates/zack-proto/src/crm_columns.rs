@@ -280,26 +280,77 @@ pub fn kind(columns: &[String]) -> Option<ImportKind> {
     let has = |names: &[&str]| heads.iter().any(|h| names.contains(&h.as_str()));
     // What only one kind has. Everything else, like a name or a phone number, is in several.
     let only: [(ImportKind, &[&str]); 5] = [
-        (Deal, &["deal name", "dealname", "deal stage", "dealphase", "deal-phase", "dealstage", "deal owner"]),
-        (Task, &["task title", "task status", "titel der aufgabe", "aufgabenstatus", "hs_task_subject"]),
-        (Note, &["call notes", "call outcome", "note body", "anrufnotizen", "activity type", "aktivitätstyp"]),
+        (
+            Deal,
+            &[
+                "deal name",
+                "dealname",
+                "deal stage",
+                "dealphase",
+                "deal-phase",
+                "dealstage",
+                "deal owner",
+            ],
+        ),
+        (
+            Task,
+            &[
+                "task title",
+                "task status",
+                "titel der aufgabe",
+                "aufgabenstatus",
+                "hs_task_subject",
+            ],
+        ),
+        (
+            Note,
+            &[
+                "call notes",
+                "call outcome",
+                "note body",
+                "anrufnotizen",
+                "activity type",
+                "aktivitätstyp",
+            ],
+        ),
         (
             Contact,
             &[
-                "first name", "last name", "firstname", "lastname", "vorname", "nachname", "contact owner", "job title",
-                "jobbezeichnung", "email", "e-mail", "e-mail-adresse", "full name",
+                "first name",
+                "last name",
+                "firstname",
+                "lastname",
+                "vorname",
+                "nachname",
+                "contact owner",
+                "job title",
+                "jobbezeichnung",
+                "email",
+                "e-mail",
+                "e-mail-adresse",
+                "full name",
             ],
         ),
         (
             Company,
             &[
-                "company domain name", "domain-name des unternehmens", "domain", "company owner", "company name",
-                "unternehmensname", "firma", "firmenname", "number of employees", "industry", "branche",
+                "company domain name",
+                "domain-name des unternehmens",
+                "domain",
+                "company owner",
+                "company name",
+                "unternehmensname",
+                "firma",
+                "firmenname",
+                "number of employees",
+                "industry",
+                "branche",
             ],
         ),
     ];
     let fits = only.iter().find(|(_, names)| has(names));
-    fits.map(|(of, _)| *of).or(has(&["name"]).then_some(Contact))
+    fits.map(|(of, _)| *of)
+        .or(has(&["name"]).then_some(Contact))
 }
 
 #[cfg(test)]
@@ -315,14 +366,50 @@ mod tests {
     #[test]
     fn both_languages_and_the_name_inside_lead_to_the_same_field() {
         for (of, field, names) in [
-            (Contact, "first_name", ["firstname", "First Name", "Vorname"]),
-            (Contact, "owner", ["hubspot_owner_id", "Contact owner", "Für Kontakt zuständiger  Mitarbeiter"]),
-            (Contact, "no_mail", ["hs_email_optout", "Unsubscribed from all email", "Von allen E-Mails abgemeldet"]),
-            (Company, "domain", ["domain", "Company Domain Name", "Domain-Name des Unternehmens"]),
+            (
+                Contact,
+                "first_name",
+                ["firstname", "First Name", "Vorname"],
+            ),
+            (
+                Contact,
+                "owner",
+                [
+                    "hubspot_owner_id",
+                    "Contact owner",
+                    "Für Kontakt zuständiger  Mitarbeiter",
+                ],
+            ),
+            (
+                Contact,
+                "no_mail",
+                [
+                    "hs_email_optout",
+                    "Unsubscribed from all email",
+                    "Von allen E-Mails abgemeldet",
+                ],
+            ),
+            (
+                Company,
+                "domain",
+                [
+                    "domain",
+                    "Company Domain Name",
+                    "Domain-Name des Unternehmens",
+                ],
+            ),
             (Company, "city", ["city", "CITY", "Ort"]),
-            (Deal, "close_on", ["closedate", "Close Date", "Abschlussdatum"]),
+            (
+                Deal,
+                "close_on",
+                ["closedate", "Close Date", "Abschlussdatum"],
+            ),
             (Deal, "stage", ["dealstage", "Deal Stage", "Dealphase"]),
-            (Task, "due", ["hs_timestamp", "Due date", "Fälligkeitsdatum"]),
+            (
+                Task,
+                "due",
+                ["hs_timestamp", "Due date", "Fälligkeitsdatum"],
+            ),
         ] {
             for name in names {
                 assert_eq!(to(of, name), field, "{name}");
@@ -334,10 +421,20 @@ mod tests {
     }
     #[test]
     fn what_nobody_typed_goes_nowhere_and_the_rest_becomes_a_field() {
-        for noise in ["hs_analytics_source", "Number of Pageviews", "Letztes Änderungsdatum", "Recent Conversion", "…"] {
+        for noise in [
+            "hs_analytics_source",
+            "Number of Pageviews",
+            "Letztes Änderungsdatum",
+            "Recent Conversion",
+            "…",
+        ] {
             assert_eq!(goes(Contact, noise), Goes::Nowhere, "{noise}");
         }
-        for (name, key) in [("Kundennummer (alt)", "kundennummer_alt"), ("Größe", "groesse"), ("2. Wahl", "f_2_wahl")] {
+        for (name, key) in [
+            ("Kundennummer (alt)", "kundennummer_alt"),
+            ("Größe", "groesse"),
+            ("2. Wahl", "f_2_wahl"),
+        ] {
             assert_eq!(goes(Contact, name), Goes::Own(key.into()));
             assert!(crate::is_field_key(key));
         }
@@ -347,7 +444,8 @@ mod tests {
     fn every_field_is_there_once() {
         for (n, a) in KNOWN.iter().enumerate() {
             for b in &KNOWN[n + 1..] {
-                let twice = a.of == b.of && (a.field == b.field || !a.inside.is_empty() && a.inside == b.inside);
+                let twice = a.of == b.of
+                    && (a.field == b.field || !a.inside.is_empty() && a.inside == b.inside);
                 assert!(!twice, "{} and {}", a.field, b.field);
             }
             assert!(a.heads.iter().all(|h| *h == head(h)), "{}", a.field);
@@ -356,8 +454,14 @@ mod tests {
     #[test]
     fn a_file_says_what_is_in_it() {
         let of = |heads: &[&str]| kind(&heads.iter().map(|h| (*h).to_owned()).collect::<Vec<_>>());
-        assert_eq!(of(&["Record ID", "First Name", "Company name"]), Some(Contact));
-        assert_eq!(of(&["Datensatz-ID", "Unternehmensname", "Ort"]), Some(Company));
+        assert_eq!(
+            of(&["Record ID", "First Name", "Company name"]),
+            Some(Contact)
+        );
+        assert_eq!(
+            of(&["Datensatz-ID", "Unternehmensname", "Ort"]),
+            Some(Company)
+        );
         assert_eq!(of(&["Datensatz-ID", "Dealname", "Betrag"]), Some(Deal));
         assert_eq!(of(&["Record ID", "Task title", "Due date"]), Some(Task));
         assert_eq!(of(&["Name", "Telefon"]), Some(Contact));

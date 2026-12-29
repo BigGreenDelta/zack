@@ -1,6 +1,6 @@
 //! What another program wrote into a cell, as a value of a record here.
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use zack_proto::{FieldOption, FieldType, FieldValue, Lifecycle, LeadStatus, Short, Time};
+use zack_proto::{FieldOption, FieldType, FieldValue, LeadStatus, Lifecycle, Short, Time};
 
 /// The clock of a place: since when it differs from UTC by how many seconds.
 #[derive(Debug, Clone, Default)]
@@ -45,8 +45,16 @@ impl Way {
                 (Some(c), Some(p)) if c > p => comma += 100,
                 (Some(_), Some(_)) => point += 100,
                 // Three digits after it can be thousands, any other count cannot.
-                (Some(c), None) if cell.matches(',').count() == 1 && digits(&cell[c + 1..]) != 3 => comma += 10,
-                (None, Some(p)) if cell.matches('.').count() == 1 && digits(&cell[p + 1..]) != 3 => point += 10,
+                (Some(c), None)
+                    if cell.matches(',').count() == 1 && digits(&cell[c + 1..]) != 3 =>
+                {
+                    comma += 10
+                }
+                (None, Some(p))
+                    if cell.matches('.').count() == 1 && digits(&cell[p + 1..]) != 3 =>
+                {
+                    point += 10
+                }
                 (Some(_), None) => point += 1,
                 (None, Some(_)) => comma += 1,
                 _ => {}
@@ -104,10 +112,14 @@ fn number_text(cell: &str, way: Way) -> Option<String> {
         }
     }
     let known = ["", "€", "$", "£", "%", "chf", "eur", "usd", "gbp"];
-    (text.bytes().any(|b| b.is_ascii_digit()) && known.contains(&unit.to_lowercase().as_str())).then_some(text)
+    (text.bytes().any(|b| b.is_ascii_digit()) && known.contains(&unit.to_lowercase().as_str()))
+        .then_some(text)
 }
 pub(super) fn number(cell: &str, way: Way) -> Option<f64> {
-    number_text(cell, way)?.parse().ok().filter(|n: &f64| n.is_finite())
+    number_text(cell, way)?
+        .parse()
+        .ok()
+        .filter(|n: &f64| n.is_finite())
 }
 /// Whole cents, without the errors of a floating point.
 pub(super) fn cents(cell: &str, way: Way) -> Option<i64> {
@@ -117,10 +129,20 @@ pub(super) fn cents(cell: &str, way: Way) -> Option<i64> {
         None => (false, &*text),
     };
     let (whole, rest) = text.split_once('.').unwrap_or((text, ""));
-    let whole: i64 = if whole.is_empty() { 0 } else { whole.parse().ok()? };
+    let whole: i64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().ok()?
+    };
     let mut tail = rest.bytes().map(|b| i64::from(b - b'0'));
-    let (tens, ones, next) = (tail.next().unwrap_or(0), tail.next().unwrap_or(0), tail.next().unwrap_or(0));
-    let cents = whole.checked_mul(100)?.checked_add(tens * 10 + ones + i64::from(next >= 5))?;
+    let (tens, ones, next) = (
+        tail.next().unwrap_or(0),
+        tail.next().unwrap_or(0),
+        tail.next().unwrap_or(0),
+    );
+    let cents = whole
+        .checked_mul(100)?
+        .checked_add(tens * 10 + ones + i64::from(next >= 5))?;
     Some(if minus { -cents } else { cents })
 }
 pub(super) fn yes(cell: &str) -> Option<bool> {
@@ -142,15 +164,22 @@ fn day(text: &str, way: Way) -> Option<NaiveDate> {
         _ => (n(c)?, n(b)?, n(a)?),
     };
     let year = if year < 100 { year + 2000 } else { year };
-    NaiveDate::from_ymd_opt(i32::try_from(year).ok()?, month, day).filter(|_| (1900..=2200).contains(&year))
+    NaiveDate::from_ymd_opt(i32::try_from(year).ok()?, month, day)
+        .filter(|_| (1900..=2200).contains(&year))
 }
 fn clock(text: &str) -> Option<NaiveTime> {
     let low = text.trim().to_lowercase();
     let late = low.ends_with("pm");
     let half = late || low.ends_with("am");
     let bare = low.trim_end_matches(|c: char| c.is_alphabetic() || c == ' ' || c == '.');
-    let mut all = bare.split(':').map(|p| p.split('.').next()?.trim().parse::<u32>().ok());
-    let (h, m, s) = (all.next()??, all.next()??, all.next().flatten().unwrap_or(0));
+    let mut all = bare
+        .split(':')
+        .map(|p| p.split('.').next()?.trim().parse::<u32>().ok());
+    let (h, m, s) = (
+        all.next()??,
+        all.next()??,
+        all.next().flatten().unwrap_or(0),
+    );
     let h = match (half, late) {
         (false, _) => h,
         (_, true) => h % 12 + 12,
@@ -177,13 +206,19 @@ fn read(cell: &str, way: Way) -> Option<(NaiveDate, Option<NaiveTime>, bool)> {
 pub(super) fn moment(cell: &str, way: Way, clock: &Clock) -> Option<Time> {
     let (day, time, utc) = read(cell, way)?;
     let shown = day.and_time(time.unwrap_or(NaiveTime::MIN));
-    Some(if utc { shown.and_utc() } else { clock.at(shown) })
+    Some(if utc {
+        shown.and_utc()
+    } else {
+        clock.at(shown)
+    })
 }
 /// A day. Midnight in UTC is how HubSpot writes a day, so it is never shifted.
 pub(super) fn date(cell: &str, way: Way, clock: &Clock) -> Option<NaiveDate> {
     let (day, time, utc) = read(cell, way)?;
     match time {
-        Some(time) if utc && time != NaiveTime::MIN => Some(clock.shows(day.and_time(time).and_utc()).date()),
+        Some(time) if utc && time != NaiveTime::MIN => {
+            Some(clock.shows(day.and_time(time).and_utc()).date())
+        }
         _ => Some(day),
     }
 }
@@ -196,7 +231,8 @@ pub(super) fn domain(cell: &str) -> Option<String> {
     let text = text.rsplit('@').next().unwrap_or_default();
     let text = text.strip_prefix("www.").unwrap_or(text).trim_matches('.');
     let fine = |c: char| c.is_alphanumeric() || c == '-' || c == '.';
-    (text.contains('.') && text.chars().all(fine) && text.chars().count() <= 253).then(|| text.to_owned())
+    (text.contains('.') && text.chars().all(fine) && text.chars().count() <= 253)
+        .then(|| text.to_owned())
 }
 pub(super) fn mail(cell: &str) -> Option<String> {
     let text = clean(cell);
@@ -240,20 +276,32 @@ pub(super) fn name_key(text: &str) -> String {
 }
 /// Letters and digits only, small.
 pub(super) fn squeezed(text: &str) -> String {
-    text.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+    text.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
 /// The value of an own field. Text goes into a choice by its key or by its name.
-pub(super) fn own(kind: FieldType, options: &[FieldOption], cell: &str, way: Way, clock: &Clock) -> Option<FieldValue> {
+pub(super) fn own(
+    kind: FieldType,
+    options: &[FieldOption],
+    cell: &str,
+    way: Way,
+    clock: &Clock,
+) -> Option<FieldValue> {
     let cell = clean(cell);
     let text = |t: String| Short::new(&t).map(FieldValue::Text);
     let option = |t: &str| {
         let low = t.to_lowercase();
         let key = options.iter().find(|o| &*o.key == t);
-        key.or_else(|| options.iter().find(|o| o.name.to_lowercase() == low)).map(|o| o.key.to_string())
+        key.or_else(|| options.iter().find(|o| o.name.to_lowercase() == low))
+            .map(|o| o.key.to_string())
     };
     match kind {
-        FieldType::Text | FieldType::Long | FieldType::Phone | FieldType::Link => text(cut(cell, 4000).0),
+        FieldType::Text | FieldType::Long | FieldType::Phone | FieldType::Link => {
+            text(cut(cell, 4000).0)
+        }
         FieldType::Mail => text(mail(cell)?),
         FieldType::Number | FieldType::Percent => number(cell, way).map(FieldValue::Number),
         FieldType::Money => cents(cell, way).map(|c| FieldValue::Number(c as f64)),
@@ -265,7 +313,11 @@ pub(super) fn own(kind: FieldType, options: &[FieldOption], cell: &str, way: Way
         FieldType::Yesno => yes(cell).map(FieldValue::Yesno),
         FieldType::Choice => text(option(cell)?),
         FieldType::Choices => {
-            let all: Vec<_> = parts(cell).filter_map(option).filter_map(|t| Short::new(&t)).take(100).collect();
+            let all: Vec<_> = parts(cell)
+                .filter_map(option)
+                .filter_map(|t| Short::new(&t))
+                .take(100)
+                .collect();
             (!all.is_empty()).then_some(FieldValue::Many(all))
         }
         // Who that is here nobody can say.
@@ -276,8 +328,12 @@ pub(super) fn own(kind: FieldType, options: &[FieldOption], cell: &str, way: Way
 pub(super) fn fits(cells: &[&str], way: Way) -> FieldType {
     let all = |ok: &dyn Fn(&str) -> bool| !cells.is_empty() && cells.iter().all(|c| ok(clean(c)));
     // 007 and +49 are names made of digits, no numbers.
-    let plain = |c: &str| !(c.len() > 1 && c.starts_with('0') && !c.starts_with("0,") && !c.starts_with("0."));
-    let short = |c: &str| !c.starts_with('+') && plain(c) && c.bytes().filter(u8::is_ascii_digit).count() < 12;
+    let plain = |c: &str| {
+        !(c.len() > 1 && c.starts_with('0') && !c.starts_with("0,") && !c.starts_with("0."))
+    };
+    let short = |c: &str| {
+        !c.starts_with('+') && plain(c) && c.bytes().filter(u8::is_ascii_digit).count() < 12
+    };
     if all(&|c| yes(c).is_some() && c.parse::<f64>().is_err()) {
         FieldType::Yesno
     } else if all(&|c| short(c) && number(c, way).is_some()) {
@@ -290,7 +346,10 @@ pub(super) fn fits(cells: &[&str], way: Way) -> FieldType {
         FieldType::Mail
     } else if all(&|c| c.starts_with("https://") || c.starts_with("http://")) {
         FieldType::Link
-    } else if cells.iter().any(|c| c.contains('\n') || c.chars().count() > 200) {
+    } else if cells
+        .iter()
+        .any(|c| c.contains('\n') || c.chars().count() > 200)
+    {
         FieldType::Long
     } else {
         FieldType::Text
@@ -301,8 +360,14 @@ pub(super) fn fits(cells: &[&str], way: Way) -> FieldType {
 mod tests {
     use super::*;
 
-    const POINT: Way = Way { comma: false, day_first: false };
-    const COMMA: Way = Way { comma: true, day_first: true };
+    const POINT: Way = Way {
+        comma: false,
+        day_first: false,
+    };
+    const COMMA: Way = Way {
+        comma: true,
+        day_first: true,
+    };
     fn berlin() -> Clock {
         let at = |t: &str| t.parse::<Time>().unwrap();
         Clock(vec![
@@ -331,7 +396,12 @@ mod tests {
             assert_eq!(cents(cell, POINT), None, "{cell}");
         }
         for n in (-5_000..5_000).step_by(7) {
-            let text = format!("{}{}.{:02}", if n < 0 { "-" } else { "" }, i64::abs(n) / 100, i64::abs(n) % 100);
+            let text = format!(
+                "{}{}.{:02}",
+                if n < 0 { "-" } else { "" },
+                i64::abs(n) / 100,
+                i64::abs(n) % 100
+            );
             assert_eq!(cents(&text, POINT), Some(n), "{text}");
         }
     }
@@ -389,7 +459,10 @@ mod tests {
         }
         assert_eq!(domain("Example Ltd"), None);
         assert_eq!(domain("Example & Co. KG"), None);
-        assert_eq!(mail("mailto:ada@example.com").as_deref(), Some("ada@example.com"));
+        assert_eq!(
+            mail("mailto:ada@example.com").as_deref(),
+            Some("ada@example.com")
+        );
         assert_eq!(mail("ada at example.com"), None);
     }
     #[test]
@@ -402,19 +475,31 @@ mod tests {
         assert_eq!(of(&["1", "0"]), FieldType::Number);
         assert_eq!(of(&["2026-01-02", "2026-02-03"]), FieldType::Date);
         assert_eq!(of(&["2026-01-02 10:00", "2026-02-03"]), FieldType::Moment);
-        assert_eq!(of(&["https://a.example", "http://b.example"]), FieldType::Link);
+        assert_eq!(
+            of(&["https://a.example", "http://b.example"]),
+            FieldType::Link
+        );
         assert_eq!(of(&["one", "two\nlines"]), FieldType::Long);
         assert_eq!(of(&[]), FieldType::Text);
     }
     #[test]
     fn choices_are_found_by_key_and_by_name() {
         let all = [("a", "First"), ("b", "Second")];
-        let all = all.map(|(k, n)| FieldOption { key: Short::new(k).unwrap(), name: Short::new(n).unwrap() });
+        let all = all.map(|(k, n)| FieldOption {
+            key: Short::new(k).unwrap(),
+            name: Short::new(n).unwrap(),
+        });
         let of = |kind, cell| own(kind, &all, cell, POINT, &Clock::default());
-        assert_eq!(of(FieldType::Choice, "second"), Some(FieldValue::Text(Short::new("b").unwrap())));
+        assert_eq!(
+            of(FieldType::Choice, "second"),
+            Some(FieldValue::Text(Short::new("b").unwrap()))
+        );
         assert_eq!(of(FieldType::Choice, "third"), None);
         let both = vec![Short::new("a").unwrap(), Short::new("b").unwrap()];
-        assert_eq!(of(FieldType::Choices, "a;Second;x"), Some(FieldValue::Many(both)));
+        assert_eq!(
+            of(FieldType::Choices, "a;Second;x"),
+            Some(FieldValue::Many(both))
+        );
     }
     #[test]
     fn long_text_is_cut_between_characters() {

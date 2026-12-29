@@ -50,10 +50,20 @@ pub(super) struct Done {
 }
 impl Done {
     pub fn out(line: Line) -> Self {
-        Self { outside: line.outside, is: None, does: Does::LeftOut, keys: vec![], plan: json!({}) }
+        Self {
+            outside: line.outside,
+            is: None,
+            does: Does::LeftOut,
+            keys: vec![],
+            plan: json!({}),
+        }
     }
     pub fn is(line: Line, id: Id, does: Does) -> Self {
-        Self { is: Some(id), does, ..Self::out(line) }
+        Self {
+            is: Some(id),
+            does,
+            ..Self::out(line)
+        }
     }
 }
 /// Where the records of a kind are, and what they are called everywhere.
@@ -77,7 +87,12 @@ fn chunk(of: ImportKind) -> i64 {
     }
 }
 
-pub(super) async fn advance(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: &mut Frame) -> Result<Next, ErrorCode> {
+pub(super) async fn advance(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    run: &mut Run,
+    frame: &mut Frame,
+) -> Result<Next, ErrorCode> {
     let dry = run.state == ImportState::Reading;
     while let Some(&of) = ORDER.get(run.place.step) {
         let lines = lines(tx, run, of).await?;
@@ -86,7 +101,9 @@ pub(super) async fn advance(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, fra
             continue;
         };
         let done = match of {
-            ImportKind::Field | ImportKind::Pipeline => setup::work(tx, viewer, run, frame, of, lines).await?,
+            ImportKind::Field | ImportKind::Pipeline => {
+                setup::work(tx, viewer, run, frame, of, lines).await?
+            }
             _ => records(tx, viewer, run, frame, of, lines).await?,
         };
         mark(tx, run, of, &done, dry).await?;
@@ -146,7 +163,13 @@ async fn lines(tx: &mut Tx<'_>, run: &Run, of: ImportKind) -> Result<Vec<Line>, 
     };
     Ok(rows.into_iter().map(line).collect())
 }
-async fn mark(tx: &mut Tx<'_>, run: &mut Run, of: ImportKind, done: &[Done], dry: bool) -> Result<(), ErrorCode> {
+async fn mark(
+    tx: &mut Tx<'_>,
+    run: &mut Run,
+    of: ImportKind,
+    done: &[Done],
+    dry: bool,
+) -> Result<(), ErrorCode> {
     let count = run.count(of);
     for one in done {
         count.done += 1;
@@ -157,7 +180,9 @@ async fn mark(tx: &mut Tx<'_>, run: &mut Run, of: ImportKind, done: &[Done], dry
             Does::LeftOut => &mut count.left_out,
         } += 1;
     }
-    let all = done.iter().map(|d| json!({"o": d.outside, "i": d.is, "d": d.does.word(), "k": d.keys, "p": d.plan}));
+    let all = done
+        .iter()
+        .map(|d| json!({"o": d.outside, "i": d.is, "d": d.does.word(), "k": d.keys, "p": d.plan}));
     sqlx::query(
         "UPDATE import_rows r SET is_id=n.i,does=n.d,keys=n.k,plan=n.p,written=NOT $5
          FROM jsonb_to_recordset($4) n(o text,i uuid,d text,k text[],p jsonb)
@@ -187,7 +212,8 @@ fn origin(run: &Run) -> (&'static str, &str, &str) {
     // A file that carries the ids of HubSpot is the same customers as the ones that a key brings.
     let ids = |c: &super::Column| {
         let head = c.column.trim().to_lowercase();
-        c.field == "id" && matches!(&*head, "record id" | "datensatz-id") || head.starts_with("associated ") && head.contains(" id")
+        c.field == "id" && matches!(&*head, "record id" | "datensatz-id")
+            || head.starts_with("associated ") && head.contains(" id")
     };
     match run.source {
         ImportSource::Hubspot => ("hubspot", account, whose),
@@ -197,7 +223,12 @@ fn origin(run: &Run) -> (&'static str, &str, &str) {
     }
 }
 /// The links of these ids there.
-pub(super) async fn link(tx: &mut Tx<'_>, run: &Run, kind: &str, outside: &[String]) -> Result<HashMap<String, Link>, ErrorCode> {
+pub(super) async fn link(
+    tx: &mut Tx<'_>,
+    run: &Run,
+    kind: &str,
+    outside: &[String],
+) -> Result<HashMap<String, Link>, ErrorCode> {
     let (source, account, whose) = origin(run);
     let rows = sqlx::query(
         "SELECT DISTINCT ON (outside_id) outside_id,account,id,seen FROM import_links
@@ -219,7 +250,14 @@ pub(super) async fn link(tx: &mut Tx<'_>, run: &Run, kind: &str, outside: &[Stri
             Value::Object(seen) => seen,
             _ => Map::new(),
         };
-        (row.get("outside_id"), Link { account: row.get("account"), id: row.get("id"), seen })
+        (
+            row.get("outside_id"),
+            Link {
+                account: row.get("account"),
+                id: row.get("id"),
+                seen,
+            },
+        )
     };
     Ok(rows.into_iter().map(one).collect())
 }
@@ -228,11 +266,13 @@ pub(super) async fn link(tx: &mut Tx<'_>, run: &Run, kind: &str, outside: &[Stri
 pub(super) struct Links(Vec<Value>);
 impl Links {
     pub fn add(&mut self, kind: &str, outside: String, id: Id, seen: Map<String, Value>) {
-        self.0.push(json!({"k": kind, "o": outside, "i": id, "s": seen}));
+        self.0
+            .push(json!({"k": kind, "o": outside, "i": id, "s": seen}));
     }
     fn held(&mut self, kind: &str, outside: String, link: &Link, seen: Map<String, Value>) {
         if link.seen != seen {
-            self.0.push(json!({"k": kind, "o": outside, "i": link.id, "s": seen, "a": link.account}));
+            self.0
+                .push(json!({"k": kind, "o": outside, "i": link.id, "s": seen, "a": link.account}));
         }
     }
     pub async fn save(self, tx: &mut Tx<'_>, run: &Run) -> Result<(), ErrorCode> {
@@ -240,7 +280,11 @@ impl Links {
             return Ok(());
         }
         let (source, account, whose) = origin(run);
-        let account = if whose.is_empty() { account.to_owned() } else { format!("{account}#{whose}") };
+        let account = if whose.is_empty() {
+            account.to_owned()
+        } else {
+            format!("{account}#{whose}")
+        };
         let all = Value::Array(self.0);
         for sql in [
             "INSERT INTO import_seen(workspace_id,run_id,source,account,kind,outside_id,id,was_run,was)
@@ -271,10 +315,18 @@ impl Links {
 
 /// What of the kind `of` the rows point at. None for a record that is there and cannot be pointed at.
 type Refs = HashMap<(ImportKind, To), Option<Id>>;
-async fn refs(tx: &mut Tx<'_>, viewer: &Viewer, run: &Run, wanted: HashSet<(ImportKind, To)>) -> Result<Refs, ErrorCode> {
+async fn refs(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    run: &Run,
+    wanted: HashSet<(ImportKind, To)>,
+) -> Result<Refs, ErrorCode> {
     let mut out = Refs::new();
     for of in [ImportKind::Company, ImportKind::Contact, ImportKind::Deal] {
-        let mine = wanted.iter().filter(|(kind, _)| *kind == of).map(|(_, to)| to);
+        let mine = wanted
+            .iter()
+            .filter(|(kind, _)| *kind == of)
+            .map(|(_, to)| to);
         let (mut ids, mut keys) = (vec![], vec![]);
         for to in mine {
             match to {
@@ -313,8 +365,14 @@ async fn refs(tx: &mut Tx<'_>, viewer: &Viewer, run: &Run, wanted: HashSet<(Impo
         let linked = link(tx, run, &wire(&of), &ids).await?;
         for (id, key) in ids.into_iter().zip(keys) {
             // Two with the same name do not say which one is meant.
-            let one = |k: &str| by.get(k).filter(|all| all.len() == 1).and_then(|all| all.iter().next().copied());
-            let found = one(&id).or_else(|| one(&key)).or_else(|| linked.get(&id).map(|l| l.id));
+            let one = |k: &str| {
+                by.get(k)
+                    .filter(|all| all.len() == 1)
+                    .and_then(|all| all.iter().next().copied())
+            };
+            let found = one(&id)
+                .or_else(|| one(&key))
+                .or_else(|| linked.get(&id).map(|l| l.id));
             let to = match id.strip_prefix("name:").filter(|_| key.starts_with("n:")) {
                 Some(name) => To::Name(name.to_owned()),
                 None => To::Id(id),
@@ -324,7 +382,11 @@ async fn refs(tx: &mut Tx<'_>, viewer: &Viewer, run: &Run, wanted: HashSet<(Impo
             }
         }
         // A shared record never points at a private one, and nothing points at what was removed.
-        let named: Vec<Id> = out.iter().filter(|((kind, _), _)| *kind == of).filter_map(|(_, id)| *id).collect();
+        let named: Vec<Id> = out
+            .iter()
+            .filter(|((kind, _), _)| *kind == of)
+            .filter_map(|(_, id)| *id)
+            .collect();
         let hidden: Vec<Id> = sqlx::query_scalar(&format!(
             "SELECT k.id FROM {} k WHERE k.workspace_id=$1 AND k.id=ANY($2)
                AND NOT (k.archived_at IS NULL AND (k.scope='workspace' OR $3 AND {}=$4))",
@@ -355,7 +417,14 @@ fn fit(all: &mut Fits, key: String, id: Id, domain: bool) {
         all.push((id, domain));
     }
 }
-async fn fits(tx: &mut Tx<'_>, viewer: &Viewer, run: &Run, of: ImportKind, keys: &[String], first: i64) -> Result<Fits, ErrorCode> {
+async fn fits(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    run: &Run,
+    of: ImportKind,
+    keys: &[String],
+    first: i64,
+) -> Result<Fits, ErrorCode> {
     let mut out = Fits::new();
     if keys.is_empty() {
         return Ok(out);
@@ -425,7 +494,11 @@ fn pick(shaped: &Shaped, all: &Fits) -> Fit {
     for key in &shaped.keys {
         // Two companies with the same name and different domains are two companies.
         let other = |domain: bool| key.starts_with("n:") && own && domain;
-        let mut found = all.get(key).into_iter().flatten().filter(|(_, domain)| !other(*domain));
+        let mut found = all
+            .get(key)
+            .into_iter()
+            .flatten()
+            .filter(|(_, domain)| !other(*domain));
         match (found.next(), found.next()) {
             (None, _) => {}
             (Some((id, _)), None) => return Fit::One(*id),
@@ -473,20 +546,33 @@ fn fresh(of: ImportKind, place: i64) -> State {
 pub(super) fn flatten(of: ImportKind, mut row: Map<String, Value>) -> Map<String, Value> {
     let mut flat = Map::new();
     if let Some(Value::Object(own)) = row.remove("fields") {
-        flat.extend(own.into_iter().map(|(key, value)| (format!("fields.{key}"), value)));
+        flat.extend(
+            own.into_iter()
+                .map(|(key, value)| (format!("fields.{key}"), value)),
+        );
     }
-    let known = |c: &str| columns(of).contains(&c) || ["id", "parent_id", "last_at", "contacted_at"].contains(&c);
+    let known = |c: &str| {
+        columns(of).contains(&c) || ["id", "parent_id", "last_at", "contacted_at"].contains(&c)
+    };
     flat.extend(row.into_iter().filter(|(c, v)| known(c) && !v.is_null()));
     flat
 }
-async fn states(tx: &mut Tx<'_>, run: &Run, of: ImportKind, ids: &[Id], first: i64) -> Result<HashMap<Id, State>, ErrorCode> {
-    let rows: Vec<(Id, Value)> =
-        sqlx::query_as(&format!("SELECT k.id,to_jsonb(k) FROM {} k WHERE k.workspace_id=$1 AND k.id=ANY($2)", table(of).1))
-            .bind(run.auth.workspace)
-            .bind(ids)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(db)?;
+async fn states(
+    tx: &mut Tx<'_>,
+    run: &Run,
+    of: ImportKind,
+    ids: &[Id],
+    first: i64,
+) -> Result<HashMap<Id, State>, ErrorCode> {
+    let rows: Vec<(Id, Value)> = sqlx::query_as(&format!(
+        "SELECT k.id,to_jsonb(k) FROM {} k WHERE k.workspace_id=$1 AND k.id=ANY($2)",
+        table(of).1
+    ))
+    .bind(run.auth.workspace)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
     let mut out = HashMap::new();
     for (id, row) in rows {
         let Value::Object(mut row) = row else {
@@ -495,7 +581,10 @@ async fn states(tx: &mut Tx<'_>, run: &Run, of: ImportKind, ids: &[Id], first: i
         let mut state = fresh(of, 0);
         state.rev = row.get("rev").and_then(Value::as_i64);
         state.gone = row.get("archived_at").is_some_and(|v| !v.is_null());
-        state.by_hand = row.remove("by_hand").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        state.by_hand = row
+            .remove("by_hand")
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default();
         state.flat = flatten(of, row);
         out.insert(id, state);
     }
@@ -547,12 +636,17 @@ async fn records(
         })
         .collect();
     let wanted = all.iter().flat_map(|(_, s)| &s.refs);
-    let wanted = wanted.flat_map(|(_, kind, to)| to.iter().map(|to| (*kind, to.clone()))).collect();
+    let wanted = wanted
+        .flat_map(|(_, kind, to)| to.iter().map(|to| (*kind, to.clone())))
+        .collect();
     let refs = refs(tx, viewer, run, wanted).await?;
     let mut outside: Vec<String> = all.iter().map(|(l, _)| l.outside.clone()).collect();
     outside.extend(all.iter().flat_map(|(_, s)| s.merged.iter().cloned()));
     let linked = link(tx, run, &kind, &outside).await?;
-    let mut keys: Vec<String> = all.iter().flat_map(|(_, s)| s.keys.iter().cloned()).collect();
+    let mut keys: Vec<String> = all
+        .iter()
+        .flat_map(|(_, s)| s.keys.iter().cloned())
+        .collect();
     keys.sort();
     keys.dedup();
     let mut fits = fits(tx, viewer, run, of, &keys, first).await?;
@@ -565,7 +659,9 @@ async fn records(
             targets.push(None);
             continue;
         }
-        let link = linked.get(&line.outside).or_else(|| shaped.merged.iter().find_map(|m| linked.get(m)));
+        let link = linked
+            .get(&line.outside)
+            .or_else(|| shaped.merged.iter().find_map(|m| linked.get(m)));
         let several = line.plan.as_ref().is_some_and(|p| p["several"] == true);
         let target = match (line.is, line.does) {
             // The look said a new one. Somebody may have made it here in the meantime.
@@ -576,7 +672,9 @@ async fn records(
                 }
                 _ => (id, several),
             },
-            (Some(id), Some(Does::Changed | Does::Same)) if !dry => (moved.get(&id).copied().unwrap_or(id), several),
+            (Some(id), Some(Does::Changed | Does::Same)) if !dry => {
+                (moved.get(&id).copied().unwrap_or(id), several)
+            }
             _ => match (link, pick(shaped, &fits)) {
                 (Some(link), _) => (link.id, false),
                 (None, Fit::One(id)) => (id, false),
@@ -593,14 +691,16 @@ async fn records(
         targets.push(Some(target));
     }
     for (from, to) in &moved {
-        sqlx::query("UPDATE import_rows SET is_id=$4 WHERE workspace_id=$1 AND run_id=$2 AND is_id=$3")
-            .bind(run.auth.workspace)
-            .bind(run.id)
-            .bind(from)
-            .bind(to)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
+        sqlx::query(
+            "UPDATE import_rows SET is_id=$4 WHERE workspace_id=$1 AND run_id=$2 AND is_id=$3",
+        )
+        .bind(run.auth.workspace)
+        .bind(run.id)
+        .bind(from)
+        .bind(to)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
     }
     let ids: Vec<Id> = targets.iter().flatten().map(|(id, _)| *id).collect();
     let mut states = states(tx, run, of, &ids, first).await?;
@@ -639,7 +739,8 @@ async fn records(
             to.push((column, ids));
         }
         let held = states.get(&id).is_some_and(|s| s.flat.contains_key("id"));
-        let nobody = matches!(of, ImportKind::Note | ImportKind::Task) && to.iter().all(|(_, ids)| ids.is_empty());
+        let nobody = matches!(of, ImportKind::Note | ImportKind::Task)
+            && to.iter().all(|(_, ids)| ids.is_empty());
         if nobody && !held {
             out(run, ImportWhy::AboutNobody);
             done.push(Done::out(line));
@@ -653,10 +754,19 @@ async fn records(
         }
         let none = Map::new();
         let link = linked.get(&line.outside).filter(|l| l.id == id);
-        let here = Here { now: &state.flat, by_hand: &state.by_hand, seen: link.map_or(&none, |l| &l.seen) };
+        let here = Here {
+            now: &state.flat,
+            by_hand: &state.by_hand,
+            seen: link.map_or(&none, |l| &l.seen),
+        };
         let blend = blend(of, &here, &shaped, &to);
         if !blend.kept.is_empty() {
-            run.problem(of, who.clone(), ImportWhy::KeptHere, Some(blend.kept.join(", ")));
+            run.problem(
+                of,
+                who.clone(),
+                ImportWhy::KeptHere,
+                Some(blend.kept.join(", ")),
+            );
         }
         if several {
             run.problem(of, who.clone(), ImportWhy::SeveralFit, None);
@@ -671,7 +781,10 @@ async fn records(
             state.flat.insert("id".into(), json!(id));
         }
         for (column, value) in blend.change {
-            let old = state.flat.insert(column.clone(), value.clone()).unwrap_or(Value::Null);
+            let old = state
+                .flat
+                .insert(column.clone(), value.clone())
+                .unwrap_or(Value::Null);
             state.was.entry(column.clone()).or_insert(old);
             state.wrote.insert(column, value);
         }
@@ -680,14 +793,23 @@ async fn records(
                 Some(link) => links.held(&kind, line.outside.clone(), link, blend.seen),
                 None => links.add(&kind, line.outside.clone(), id, blend.seen),
             }
-            for old in shaped.merged.iter().filter(|m| !linked.contains_key(*m) && **m != line.outside) {
+            for old in shaped
+                .merged
+                .iter()
+                .filter(|m| !linked.contains_key(*m) && **m != line.outside)
+            {
                 links.add(&kind, old.clone(), id, Map::new());
             }
         }
         let mut one = Done::is(line, id, does);
         one.keys = shaped.keys;
-        one.keys.extend(shaped.merged.iter().map(|m| format!("i:{m}")));
-        one.plan = if dry { json!({"now": state.wrote, "several": several}) } else { json!({}) };
+        one.keys
+            .extend(shaped.merged.iter().map(|m| format!("i:{m}")));
+        one.plan = if dry {
+            json!({"now": state.wrote, "several": several})
+        } else {
+            json!({})
+        };
         done.push(one);
     }
     if !dry {
@@ -708,7 +830,18 @@ fn unflatten(of: ImportKind, id: Id, flat: &Map<String, Value>) -> Map<String, V
             None => drop(row.insert(column.clone(), value.clone())),
         }
     }
-    let lists = ["emails", "domains", "companies", "contacts", "deals", "receivers", "attendees", "about_contacts", "about_companies", "about_deals"];
+    let lists = [
+        "emails",
+        "domains",
+        "companies",
+        "contacts",
+        "deals",
+        "receivers",
+        "attendees",
+        "about_contacts",
+        "about_companies",
+        "about_deals",
+    ];
     for column in columns(of).iter().filter(|c| lists.contains(c)) {
         row.entry(*column).or_insert(json!([]));
     }
@@ -736,14 +869,23 @@ fn written(of: ImportKind) -> Vec<&'static str> {
     all
 }
 /// Puts records with these columns there again. The new revisions.
-pub(super) async fn update(tx: &mut Tx<'_>, workspace: Id, of: ImportKind, extra: &[&str], all: Vec<(Id, Map<String, Value>)>) -> Result<Vec<(Id, i64)>, ErrorCode> {
+pub(super) async fn update(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    of: ImportKind,
+    extra: &[&str],
+    all: Vec<(Id, Map<String, Value>)>,
+) -> Result<Vec<(Id, i64)>, ErrorCode> {
     if all.is_empty() {
         return Ok(vec![]);
     }
     let mut names = written(of);
     names.extend(extra);
     let sets: Vec<String> = names.iter().map(|c| format!("\"{c}\"=n.\"{c}\"")).collect();
-    let rows = all.iter().map(|(id, flat)| Value::Object(unflatten(of, *id, flat))).collect();
+    let rows = all
+        .iter()
+        .map(|(id, flat)| Value::Object(unflatten(of, *id, flat)))
+        .collect();
     let table = table(of).1;
     sqlx::query_as(&format!(
         "UPDATE {table} k SET {},rev=k.rev+1,updated_at=clock_timestamp()
@@ -766,13 +908,20 @@ async fn save(
     states: HashMap<Id, State>,
 ) -> Result<(), ErrorCode> {
     let workspace = run.auth.workspace;
-    let mut all: Vec<(Id, State)> = states.into_iter().filter(|(_, s)| s.rev.is_none() && s.flat.contains_key("id") || !s.wrote.is_empty()).collect();
+    let mut all: Vec<(Id, State)> = states
+        .into_iter()
+        .filter(|(_, s)| s.rev.is_none() && s.flat.contains_key("id") || !s.wrote.is_empty())
+        .collect();
     all.sort_by_key(|(id, s)| (s.place, *id));
     let (old, new): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, s)| s.rev.is_some());
     let mut lines = vec![];
     if of == ImportKind::Deal {
         // Every way through a pipeline has its line. What a stage does by itself does not happen here.
-        for (id, state) in old.iter().chain(&new).filter(|(_, s)| s.wrote.contains_key("stage_id")) {
+        for (id, state) in old
+            .iter()
+            .chain(&new)
+            .filter(|(_, s)| s.wrote.contains_key("stage_id"))
+        {
             let was = |c: &str| state.was.get(c).cloned().unwrap_or(Value::Null);
             lines.push(json!({"deal_id": id, "from_pipeline": was("pipeline_id"), "from_stage": was("stage_id"),
                 "pipeline_id": state.flat["pipeline_id"], "stage_id": state.flat["stage_id"],
@@ -819,13 +968,26 @@ async fn save(
             .execute(&mut **tx)
             .await
             .map_err(db)?;
-        did.extend(new.into_iter().map(|(id, state)| Did { id, was: None, wrote: state.wrote, rev: 1 }));
+        did.extend(new.into_iter().map(|(id, state)| Did {
+            id,
+            was: None,
+            wrote: state.wrote,
+            rev: 1,
+        }));
     }
     let rows = old.iter().map(|(id, s)| (*id, s.flat.clone())).collect();
-    let revs: HashMap<Id, i64> = update(tx, workspace, of, &[], rows).await?.into_iter().collect();
+    let revs: HashMap<Id, i64> = update(tx, workspace, of, &[], rows)
+        .await?
+        .into_iter()
+        .collect();
     for (id, state) in old {
         let rev = *revs.get(&id).ok_or(Unavailable)?;
-        did.push(Did { id, was: Some(state.was), wrote: state.wrote, rev });
+        did.push(Did {
+            id,
+            was: Some(state.was),
+            wrote: state.wrote,
+            rev,
+        });
     }
     if !lines.is_empty() {
         sqlx::query(
@@ -847,7 +1009,14 @@ async fn save(
 }
 /// Every computer learns of a record that changed, and the search does. What was said is read page by
 /// page instead, see `dates` for its search.
-pub(super) async fn touch(tx: &mut Tx<'_>, workspace: Id, frame: &mut Frame, of: ImportKind, id: Id, rev: i64) -> Result<(), ErrorCode> {
+pub(super) async fn touch(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    frame: &mut Frame,
+    of: ImportKind,
+    id: Id,
+    rev: i64,
+) -> Result<(), ErrorCode> {
     if of != ImportKind::Note {
         frame.upsert(table(of).0, id, Rev::new(rev)?);
     }
@@ -871,8 +1040,16 @@ struct Did {
     wrote: Map<String, Value>,
     rev: i64,
 }
-async fn remember(tx: &mut Tx<'_>, run: &Run, of: ImportKind, did: Vec<Did>) -> Result<(), ErrorCode> {
-    let all = did.into_iter().map(|d| json!({"i": d.id, "w": d.was, "n": d.wrote, "r": d.rev})).collect();
+async fn remember(
+    tx: &mut Tx<'_>,
+    run: &Run,
+    of: ImportKind,
+    did: Vec<Did>,
+) -> Result<(), ErrorCode> {
+    let all = did
+        .into_iter()
+        .map(|d| json!({"i": d.id, "w": d.was, "n": d.wrote, "r": d.rev}))
+        .collect();
     sqlx::query(
         "INSERT INTO import_before AS b(workspace_id,run_id,kind,id,was,wrote,rev)
          SELECT $1,$2,$3,n.i,CASE WHEN jsonb_typeof(n.w)='object' THEN n.w END,n.n,n.r
@@ -898,13 +1075,29 @@ pub(super) async fn before(
     wrote: &Map<String, Value>,
     rev: i64,
 ) -> Result<(), ErrorCode> {
-    remember(tx, run, of, vec![Did { id, was: was.cloned(), wrote: wrote.clone(), rev }]).await
+    remember(
+        tx,
+        run,
+        of,
+        vec![Did {
+            id,
+            was: was.cloned(),
+            wrote: wrote.clone(),
+            rev,
+        }],
+    )
+    .await
 }
 
 // ---- What needs all records to be there ----
 
 /// Which company belongs to which one. True when all are through.
-async fn parents(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: &mut Frame) -> Result<bool, ErrorCode> {
+async fn parents(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    run: &mut Run,
+    frame: &mut Frame,
+) -> Result<bool, ErrorCode> {
     let of = ImportKind::Company;
     let sense = setup::sense(tx, run, of).await?;
     let lines = lines(tx, run, of).await?;
@@ -913,11 +1106,21 @@ async fn parents(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: &mut Fr
     };
     run.place.after = last;
     let wants = |l: &Line| Some((l.is?, l.outside.clone(), shape::parent(&sense, &l.data)?));
-    let wants: Vec<(Id, String, To)> = lines.iter().filter(|l| l.does != Some(Does::LeftOut)).filter_map(wants).collect();
+    let wants: Vec<(Id, String, To)> = lines
+        .iter()
+        .filter(|l| l.does != Some(Does::LeftOut))
+        .filter_map(wants)
+        .collect();
     if wants.is_empty() {
         return Ok(false);
     }
-    let refs = refs(tx, viewer, run, wants.iter().map(|(.., to)| (of, to.clone())).collect()).await?;
+    let refs = refs(
+        tx,
+        viewer,
+        run,
+        wants.iter().map(|(.., to)| (of, to.clone())).collect(),
+    )
+    .await?;
     let outside: Vec<String> = wants.iter().map(|(_, o, _)| o.clone()).collect();
     let linked = link(tx, run, "company", &outside).await?;
     let mut links = Links::default();
@@ -977,14 +1180,28 @@ async fn parents(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: &mut Fr
         .await
         .map_err(db)?;
         let (was, wrote) = (json!({"parent_id": was}), json!({"parent_id": parent}));
-        before(tx, run, of, id, was.as_object(), wrote.as_object().ok_or(Unavailable)?, rev).await?;
+        before(
+            tx,
+            run,
+            of,
+            id,
+            was.as_object(),
+            wrote.as_object().ok_or(Unavailable)?,
+            rev,
+        )
+        .await?;
         touch(tx, run.auth.workspace, frame, of, id, rev).await?;
     }
     links.save(tx, run).await?;
     Ok(false)
 }
 /// When something happened last, from everything that came over. True when all are through.
-async fn dates(tx: &mut Tx<'_>, run: &mut Run, frame: &mut Frame, of: ImportKind) -> Result<bool, ErrorCode> {
+async fn dates(
+    tx: &mut Tx<'_>,
+    run: &mut Run,
+    frame: &mut Frame,
+    of: ImportKind,
+) -> Result<bool, ErrorCode> {
     let (_, table) = table(of);
     // The column of a note is called like the table.
     let ids: Vec<Id> = sqlx::query_scalar(&format!(
@@ -1001,7 +1218,14 @@ async fn dates(tx: &mut Tx<'_>, run: &mut Run, frame: &mut Frame, of: ImportKind
         return Ok(true);
     };
     run.place.last = Some(*last);
-    type Dates = (Id, i64, Option<Time>, Option<Time>, Option<Time>, Option<Time>);
+    type Dates = (
+        Id,
+        i64,
+        Option<Time>,
+        Option<Time>,
+        Option<Time>,
+        Option<Time>,
+    );
     let rows: Vec<Dates> = sqlx::query_as(&format!(
         "WITH said AS (SELECT k.id,k.last_at,k.contacted_at,
              GREATEST(k.last_at,(SELECT max(n.at) FROM contact_notes n WHERE n.workspace_id=$1 AND n.{table} @> ARRAY[k.id]
@@ -1027,7 +1251,12 @@ async fn dates(tx: &mut Tx<'_>, run: &mut Run, frame: &mut Frame, of: ImportKind
             all.insert("contacted_at".into(), json!(contacted));
             all
         };
-        did.push(Did { id, was: Some(of(last, contacted)), wrote: of(new_last, new_contacted), rev });
+        did.push(Did {
+            id,
+            was: Some(of(last, contacted)),
+            wrote: of(new_last, new_contacted),
+            rev,
+        });
     }
     remember(tx, run, of, did).await?;
     if of == ImportKind::Contact {

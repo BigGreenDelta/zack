@@ -30,7 +30,9 @@ pub(super) fn owns(of: ImportKind) -> Option<CrmKind> {
 }
 pub(super) fn guess(of: ImportKind, name: &str, all: &[String]) -> String {
     // The second one of a pair says the same or nothing.
-    let twin = name.strip_suffix(" (2)").is_some_and(|first| all.iter().any(|n| n == first));
+    let twin = name
+        .strip_suffix(" (2)")
+        .is_some_and(|first| all.iter().any(|n| n == first));
     match crm_columns::goes(of, name) {
         _ if twin => "-".into(),
         Goes::To(field) => field.to_owned(),
@@ -109,7 +111,10 @@ async fn look(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
 
 /// The heads in the data that hold this field, the ones without a column too.
 pub(super) fn heads(run: &Run, of: ImportKind, field: &str) -> Vec<String> {
-    let columns = run.columns.iter().filter(|c| c.of == of && c.field == field);
+    let columns = run
+        .columns
+        .iter()
+        .filter(|c| c.of == of && c.field == field);
     let columns = columns.map(|c| c.column.clone());
     columns.chain([format!("={field}")]).collect()
 }
@@ -172,7 +177,8 @@ async fn people(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
     }
     // Who looks after nothing that comes over is nobody's question.
     run.people.retain(|p| p.records > 0);
-    run.people.sort_by(|a, b| b.records.cmp(&a.records).then_with(|| a.name.cmp(&b.name)));
+    run.people
+        .sort_by(|a, b| b.records.cmp(&a.records).then_with(|| a.name.cmp(&b.name)));
     Ok(())
 }
 
@@ -187,18 +193,31 @@ async fn fields(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
         let kind = c.r#type.unwrap_or(FieldType::Text);
         // A list this long is no choice any more.
         let list = matches!(kind, FieldType::Choice | FieldType::Choices);
-        let kind = if list && !(1..=200).contains(&c.options.len()) { FieldType::Text } else { kind };
+        let kind = if list && !(1..=200).contains(&c.options.len()) {
+            FieldType::Text
+        } else {
+            kind
+        };
         let data = json!({"of": of, "key": key, "name": c.name.as_ref().unwrap_or(&c.column), "type": kind, "options": c.options});
         if let Value::Object(data) = data {
             all.entry(format!("{}:{key}", wire(&of))).or_insert(data);
         }
     }
-    let all = all.into_iter().map(|(id, data)| Outside { of: ImportKind::Field, id, data });
+    let all = all.into_iter().map(|(id, data)| Outside {
+        of: ImportKind::Field,
+        id,
+        data,
+    });
     let all = all.collect();
     keep(tx, run, all).await
 }
 /// Rows that an earlier look made up. What goes where may have changed since.
-async fn drop_derived(tx: &mut Tx<'_>, run: &mut Run, of: ImportKind, begins: &str) -> Result<(), ErrorCode> {
+async fn drop_derived(
+    tx: &mut Tx<'_>,
+    run: &mut Run,
+    of: ImportKind,
+    begins: &str,
+) -> Result<(), ErrorCode> {
     let gone = sqlx::query(
         "DELETE FROM import_rows WHERE workspace_id=$1 AND run_id=$2 AND of=$3 AND starts_with(outside_id,$4)",
     )
@@ -210,7 +229,9 @@ async fn drop_derived(tx: &mut Tx<'_>, run: &mut Run, of: ImportKind, begins: &s
     .await
     .map_err(db)?;
     if let Some(count) = run.counts.get_mut(&of) {
-        count.all = count.all.saturating_sub(u32::try_from(gone.rows_affected()).unwrap_or(0));
+        count.all = count
+            .all
+            .saturating_sub(u32::try_from(gone.rows_affected()).unwrap_or(0));
         if count.all == 0 {
             run.counts.remove(&of);
         }
@@ -219,7 +240,12 @@ async fn drop_derived(tx: &mut Tx<'_>, run: &mut Run, of: ImportKind, begins: &s
 }
 
 /// The values of these fields in all rows of a kind, side by side.
-async fn cells<const N: usize>(tx: &mut Tx<'_>, run: &Run, of: ImportKind, fields: [&str; N]) -> Result<Vec<[Option<String>; N]>, ErrorCode> {
+async fn cells<const N: usize>(
+    tx: &mut Tx<'_>,
+    run: &Run,
+    of: ImportKind,
+    fields: [&str; N],
+) -> Result<Vec<[Option<String>; N]>, ErrorCode> {
     let heads = fields.map(|f| json!(heads(run, of, f)));
     let rows: Vec<Vec<Option<String>>> = sqlx::query_scalar(
         "SELECT DISTINCT ARRAY(SELECT (SELECT r.data->>h.name FROM jsonb_array_elements_text(f.heads) WITH ORDINALITY h(name,n)
@@ -233,17 +259,37 @@ async fn cells<const N: usize>(tx: &mut Tx<'_>, run: &Run, of: ImportKind, field
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(rows.into_iter().filter_map(|row| row.try_into().ok()).collect())
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.try_into().ok())
+        .collect())
 }
 
 /// A file of people names their companies. Each of them is a company, once.
 async fn companies(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
     drop_derived(tx, run, ImportKind::Company, "name:").await?;
     let there = cells(tx, run, ImportKind::Company, ["name"]).await?;
-    let there: HashSet<String> = there.into_iter().filter_map(|[name]| Some(values::name_key(&name?))).collect();
+    let there: HashSet<String> = there
+        .into_iter()
+        .filter_map(|[name]| Some(values::name_key(&name?)))
+        .collect();
     let mut named: BTreeMap<String, (BTreeMap<String, u32>, BTreeSet<String>)> = BTreeMap::new();
-    let mut found = cells(tx, run, ImportKind::Contact, ["company", "email", "companies", "main_company"]).await?;
-    found.extend(cells(tx, run, ImportKind::Deal, ["company", "", "companies", "main_company"]).await?);
+    let mut found = cells(
+        tx,
+        run,
+        ImportKind::Contact,
+        ["company", "email", "companies", "main_company"],
+    )
+    .await?;
+    found.extend(
+        cells(
+            tx,
+            run,
+            ImportKind::Deal,
+            ["company", "", "companies", "main_company"],
+        )
+        .await?,
+    );
     for [name, mail, ids, main] in found {
         let Some(name) = name.filter(|_| ids.is_none() && main.is_none()) else {
             continue;
@@ -254,20 +300,29 @@ async fn companies(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
         }
         let one = named.entry(key).or_default();
         *one.0.entry(name).or_default() += 1;
-        let mail = mail.as_deref().and_then(|m| values::mail(values::parts(m).next()?));
+        let mail = mail
+            .as_deref()
+            .and_then(|m| values::mail(values::parts(m).next()?));
         let domain = mail.as_deref().and_then(values::domain);
         one.1.extend(domain.filter(|d| !free_mail(d)));
     }
     let all = named.into_iter().map(|(key, (names, domains))| {
         let mut data = Map::new();
         // As most of them write it.
-        let name = names.into_iter().max_by_key(|(_, n)| *n).map(|(name, _)| name);
+        let name = names
+            .into_iter()
+            .max_by_key(|(_, n)| *n)
+            .map(|(name, _)| name);
         data.insert("=name".into(), name.into());
         // Two addresses that end differently do not say which one is theirs.
         if let (1, Some(domain)) = (domains.len(), domains.into_iter().next()) {
             data.insert("=domain".into(), domain.into());
         }
-        Outside { of: ImportKind::Company, id: format!("name:{key}"), data }
+        Outside {
+            of: ImportKind::Company,
+            id: format!("name:{key}"),
+            data,
+        }
     });
     let all = all.collect();
     keep(tx, run, all).await
@@ -275,11 +330,50 @@ async fn companies(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
 /// Everybody has an address there, so it says nothing about a company.
 fn free_mail(domain: &str) -> bool {
     const FREE: &[&str] = &[
-        "gmail.com", "googlemail.com", "outlook.com", "outlook.de", "hotmail.com", "hotmail.de", "live.com", "live.de",
-        "msn.com", "yahoo.com", "yahoo.de", "ymail.com", "icloud.com", "me.com", "mac.com", "gmx.de", "gmx.net", "gmx.at",
-        "gmx.ch", "gmx.com", "web.de", "t-online.de", "freenet.de", "arcor.de", "aol.com", "aol.de", "mail.de", "mail.com",
-        "posteo.de", "mailbox.org", "proton.me", "protonmail.com", "bluewin.ch", "orange.fr", "free.fr", "wanadoo.fr",
-        "libero.it", "zoho.com", "yandex.com", "fastmail.com", "hey.com", "tutanota.com", "vodafone.de", "1und1.de",
+        "gmail.com",
+        "googlemail.com",
+        "outlook.com",
+        "outlook.de",
+        "hotmail.com",
+        "hotmail.de",
+        "live.com",
+        "live.de",
+        "msn.com",
+        "yahoo.com",
+        "yahoo.de",
+        "ymail.com",
+        "icloud.com",
+        "me.com",
+        "mac.com",
+        "gmx.de",
+        "gmx.net",
+        "gmx.at",
+        "gmx.ch",
+        "gmx.com",
+        "web.de",
+        "t-online.de",
+        "freenet.de",
+        "arcor.de",
+        "aol.com",
+        "aol.de",
+        "mail.de",
+        "mail.com",
+        "posteo.de",
+        "mailbox.org",
+        "proton.me",
+        "protonmail.com",
+        "bluewin.ch",
+        "orange.fr",
+        "free.fr",
+        "wanadoo.fr",
+        "libero.it",
+        "zoho.com",
+        "yandex.com",
+        "fastmail.com",
+        "hey.com",
+        "tutanota.com",
+        "vodafone.de",
+        "1und1.de",
     ];
     FREE.contains(&domain)
 }
@@ -301,8 +395,13 @@ async fn pipelines(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
     drop_derived(tx, run, ImportKind::Pipeline, "name:").await?;
     let mut all: BTreeMap<String, (Option<String>, BTreeMap<String, String>)> = BTreeMap::new();
     for [pipeline, stage] in cells(tx, run, ImportKind::Deal, ["pipeline", "stage"]).await? {
-        let key = pipeline.as_deref().map(values::squeezed).unwrap_or_default();
-        let one = all.entry(key).or_insert_with(|| (pipeline, BTreeMap::new()));
+        let key = pipeline
+            .as_deref()
+            .map(values::squeezed)
+            .unwrap_or_default();
+        let one = all
+            .entry(key)
+            .or_insert_with(|| (pipeline, BTreeMap::new()));
         if let Some(stage) = stage {
             one.1.insert(values::squeezed(&stage), stage);
         }

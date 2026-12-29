@@ -111,7 +111,12 @@ impl From<ErrorCode> for Trouble {
 }
 
 /// True if there is more to do right away.
-async fn step(app: &Arc<App>, http: &reqwest::Client, workspace: Id, id: Id) -> Result<bool, Trouble> {
+async fn step(
+    app: &Arc<App>,
+    http: &reqwest::Client,
+    workspace: Id,
+    id: Id,
+) -> Result<bool, Trouble> {
     match import::advance(&app.core, workspace, id).await? {
         Next::More => return Ok(true),
         Next::Rest => return Ok(false),
@@ -121,13 +126,25 @@ async fn step(app: &Arc<App>, http: &reqwest::Client, workspace: Id, id: Id) -> 
         return Ok(true);
     };
     let from = reading.place.clone();
-    let place = if from.is_null() { Place::default() } else { serde_json::from_value(from.clone()).unwrap_or_default() };
-    let mut reader = Reader { app, http, reading, place, last: None, out: Batch::default() };
+    let place = if from.is_null() {
+        Place::default()
+    } else {
+        serde_json::from_value(from.clone()).unwrap_or_default()
+    };
+    let mut reader = Reader {
+        app,
+        http,
+        reading,
+        place,
+        last: None,
+        out: Batch::default(),
+    };
     match reader.read().await {
         Ok(()) => {
             let mut batch = reader.out;
             batch.from = from;
-            batch.place = serde_json::to_value(&reader.place).map_err(|_| ErrorCode::Unavailable)?;
+            batch.place =
+                serde_json::to_value(&reader.place).map_err(|_| ErrorCode::Unavailable)?;
             import::take(&app.core, workspace, id, batch).await?;
             Ok(true)
         }
@@ -196,15 +213,43 @@ impl Kind {
     fn reads(self) -> &'static [&'static str] {
         match self {
             Self::Notes => &["hs_note_body", "hs_attachment_ids"],
-            Self::Calls => &["hs_call_title", "hs_call_body", "hs_call_direction", "hs_call_duration", "hs_call_disposition", "hs_attachment_ids"],
+            Self::Calls => &[
+                "hs_call_title",
+                "hs_call_body",
+                "hs_call_direction",
+                "hs_call_duration",
+                "hs_call_disposition",
+                "hs_attachment_ids",
+            ],
             Self::Meetings => &[
-                "hs_meeting_title", "hs_meeting_body", "hs_internal_meeting_notes", "hs_meeting_start_time", "hs_meeting_end_time",
-                "hs_meeting_location", "hs_meeting_outcome", "hs_attachment_ids",
+                "hs_meeting_title",
+                "hs_meeting_body",
+                "hs_internal_meeting_notes",
+                "hs_meeting_start_time",
+                "hs_meeting_end_time",
+                "hs_meeting_location",
+                "hs_meeting_outcome",
+                "hs_attachment_ids",
             ],
             Self::Emails => &[
-                "hs_email_subject", "hs_email_text", "hs_email_html", "hs_email_direction", "hs_email_from_email", "hs_email_to_email", "hs_attachment_ids",
+                "hs_email_subject",
+                "hs_email_text",
+                "hs_email_html",
+                "hs_email_direction",
+                "hs_email_from_email",
+                "hs_email_to_email",
+                "hs_attachment_ids",
             ],
-            Self::Tasks => &["hs_task_subject", "hs_task_body", "hs_task_status", "hs_task_priority", "hs_task_type", "hs_createdate", "hs_task_completion_date", "hs_attachment_ids"],
+            Self::Tasks => &[
+                "hs_task_subject",
+                "hs_task_body",
+                "hs_task_status",
+                "hs_task_priority",
+                "hs_task_type",
+                "hs_createdate",
+                "hs_task_completion_date",
+                "hs_attachment_ids",
+            ],
             _ => &[],
         }
     }
@@ -247,7 +292,10 @@ struct Place {
 enum Stop {
     /// The key has no right for this.
     Denied,
-    Halt { why: ImportWhy, again: Option<Duration> },
+    Halt {
+        why: ImportWhy,
+        again: Option<Duration>,
+    },
     Code(ErrorCode),
 }
 impl From<ErrorCode> for Stop {
@@ -265,7 +313,11 @@ struct Reader<'a> {
 }
 
 fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
-    value.get(name)?.as_str().map(str::trim).filter(|t| !t.is_empty())
+    value
+        .get(name)?
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
 }
 /// An id is a number here and a text there.
 fn number(value: &Value) -> Option<String> {
@@ -276,7 +328,11 @@ fn number(value: &Value) -> Option<String> {
     }
 }
 fn list<'a>(value: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
-    value.get(name).and_then(Value::as_array).into_iter().flatten()
+    value
+        .get(name)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
 }
 fn next(value: &Value) -> Option<String> {
     number(value.get("paging")?.get("next")?.get("after")?)
@@ -304,7 +360,9 @@ impl Reader<'_> {
             self.out.last = true;
             if self.place.files > 0 {
                 let files = Some(self.place.files.to_string());
-                self.out.problems.push((ImportKind::Note, ImportWhy::Files, files));
+                self.out
+                    .problems
+                    .push((ImportKind::Note, ImportWhy::Files, files));
             }
         }
         Ok(())
@@ -312,7 +370,9 @@ impl Reader<'_> {
     /// Says once which right is missing.
     fn closed(&mut self, kind: Kind, right: &str) {
         if !self.place.closed.iter().any(|c| c == right) {
-            self.out.problems.push((kind.of(), ImportWhy::NoRight, Some(right.to_owned())));
+            self.out
+                .problems
+                .push((kind.of(), ImportWhy::NoRight, Some(right.to_owned())));
             self.place.closed.push(right.to_owned());
         }
     }
@@ -321,7 +381,15 @@ impl Reader<'_> {
     }
 
     async fn account(&mut self) -> Result<bool, Stop> {
-        match self.ask(Method::GET, &format!("/account-info/{VERSION}/details"), &[], None).await {
+        match self
+            .ask(
+                Method::GET,
+                &format!("/account-info/{VERSION}/details"),
+                &[],
+                None,
+            )
+            .await
+        {
             Ok(answer) => self.out.account = answer.get("portalId").and_then(number),
             // The records come without it as well.
             Err(Stop::Denied) => {}
@@ -333,7 +401,10 @@ impl Reader<'_> {
     async fn people(&mut self, left: bool) -> Result<bool, Stop> {
         let mut query = vec![("limit", "100".to_owned()), ("archived", left.to_string())];
         query.extend(self.place.after.clone().map(|after| ("after", after)));
-        let answer = match self.ask(Method::GET, &format!("/crm/owners/{VERSION}"), &query, None).await {
+        let answer = match self
+            .ask(Method::GET, &format!("/crm/owners/{VERSION}"), &query, None)
+            .await
+        {
             Ok(answer) => answer,
             Err(Stop::Denied) => {
                 self.closed(Kind::Contacts, "crm.objects.owners.read");
@@ -346,9 +417,14 @@ impl Reader<'_> {
                 continue;
             };
             let mail = text(owner, "email");
-            let both: Vec<&str> = ["firstName", "lastName"].iter().filter_map(|n| text(owner, n)).collect();
+            let both: Vec<&str> = ["firstName", "lastName"]
+                .iter()
+                .filter_map(|n| text(owner, n))
+                .collect();
             let name = Some(both.join(" ")).filter(|n| !n.is_empty());
-            let name = name.or(mail.map(str::to_owned)).unwrap_or_else(|| id.clone());
+            let name = name
+                .or(mail.map(str::to_owned))
+                .unwrap_or_else(|| id.clone());
             self.out.people.push((id, name, mail.map(str::to_owned)));
         }
         self.place.after = next(&answer);
@@ -358,9 +434,21 @@ impl Reader<'_> {
     /// What Zack knows, and what the team made for itself. Everything else HubSpot counts by itself.
     async fn fields(&mut self, kind: Kind) -> Result<bool, Stop> {
         let of = kind.of();
-        let known = crm_columns::KNOWN.iter().filter(|k| k.of == of && k.field != "id");
-        let known: Vec<_> = known.filter(|k| !k.inside.is_empty() && !k.inside.starts_with("associa")).collect();
-        let answer = match self.ask(Method::GET, &format!("/crm/properties/{VERSION}/{}", kind.path()), &[], None).await {
+        let known = crm_columns::KNOWN
+            .iter()
+            .filter(|k| k.of == of && k.field != "id");
+        let known: Vec<_> = known
+            .filter(|k| !k.inside.is_empty() && !k.inside.starts_with("associa"))
+            .collect();
+        let answer = match self
+            .ask(
+                Method::GET,
+                &format!("/crm/properties/{VERSION}/{}", kind.path()),
+                &[],
+                None,
+            )
+            .await
+        {
             Ok(answer) => answer,
             Err(Stop::Denied) => {
                 self.closed(kind, kind.right());
@@ -377,9 +465,21 @@ impl Reader<'_> {
             let is = |flag: &str| property.get(flag).and_then(Value::as_bool) == Some(true);
             let options = || {
                 let all = list(property, "options");
-                all.filter_map(|o| Some((o.get("value").and_then(number)?, text(o, "label")?.to_owned())))
+                all.filter_map(|o| {
+                    Some((
+                        o.get("value").and_then(number)?,
+                        text(o, "label")?.to_owned(),
+                    ))
+                })
             };
-            let mut column = Known { of, column: inside.to_owned(), field: "-".into(), name, r#type: None, options: vec![] };
+            let mut column = Known {
+                of,
+                column: inside.to_owned(),
+                field: "-".into(),
+                name,
+                r#type: None,
+                options: vec![],
+            };
             if let Some(k) = known.iter().find(|k| k.inside == inside) {
                 column.field = k.field.to_owned();
                 if k.field == "fields.annual_revenue" {
@@ -398,7 +498,10 @@ impl Reader<'_> {
                     continue;
                 };
                 column.field = format!("fields.{key}");
-                column.r#type = match (text(property, "type").unwrap_or_default(), text(property, "fieldType").unwrap_or_default()) {
+                column.r#type = match (
+                    text(property, "type").unwrap_or_default(),
+                    text(property, "fieldType").unwrap_or_default(),
+                ) {
                     // Who that is and what is in a file nobody here can say.
                     _ if text(property, "referencedObjectType").is_some() => None,
                     (_, "file") => None,
@@ -416,7 +519,12 @@ impl Reader<'_> {
                 if column.r#type.is_none() {
                     column.field = "-".into();
                 }
-                let options = options().filter_map(|(key, name)| Some(FieldOption { key: Short::new(&key)?, name: Short::new(&name)? }));
+                let options = options().filter_map(|(key, name)| {
+                    Some(FieldOption {
+                        key: Short::new(&key)?,
+                        name: Short::new(&name)?,
+                    })
+                });
                 column.options = options.collect();
             }
             asks.push(inside.to_owned());
@@ -427,7 +535,15 @@ impl Reader<'_> {
     }
 
     async fn pipelines(&mut self) -> Result<bool, Stop> {
-        let answer = match self.ask(Method::GET, &format!("/crm/pipelines/{VERSION}/deals"), &[], None).await {
+        let answer = match self
+            .ask(
+                Method::GET,
+                &format!("/crm/pipelines/{VERSION}/deals"),
+                &[],
+                None,
+            )
+            .await
+        {
             Ok(answer) => answer,
             Err(Stop::Denied) => {
                 self.closed(Kind::Deals, Kind::Deals.right());
@@ -435,7 +551,11 @@ impl Reader<'_> {
             }
             Err(stop) => return Err(stop),
         };
-        let order = |v: &&Value| v.get("displayOrder").and_then(Value::as_i64).unwrap_or(i64::MAX);
+        let order = |v: &&Value| {
+            v.get("displayOrder")
+                .and_then(Value::as_i64)
+                .unwrap_or(i64::MAX)
+        };
         let mut all: Vec<&Value> = list(&answer, "results").collect();
         all.sort_by_key(order);
         for pipeline in all {
@@ -458,8 +578,15 @@ impl Reader<'_> {
                 Some(json!({"outside": stage.get("id").and_then(number)?, "name": text(stage, "label")?, "kind": kind, "probability": percent}))
             });
             let stages: Vec<Value> = stages.collect();
-            let data = Map::from_iter([("name".to_owned(), json!(text(pipeline, "label"))), ("stages".to_owned(), stages.into())]);
-            self.out.rows.push(Outside { of: ImportKind::Pipeline, id, data });
+            let data = Map::from_iter([
+                ("name".to_owned(), json!(text(pipeline, "label"))),
+                ("stages".to_owned(), stages.into()),
+            ]);
+            self.out.rows.push(Outside {
+                of: ImportKind::Pipeline,
+                id,
+                data,
+            });
         }
         Ok(true)
     }
@@ -481,11 +608,17 @@ impl Reader<'_> {
                 Err(stop) => return Err(stop),
             };
             for record in list(&page.0, "results") {
-                let (Some(id), Some(said)) = (record.get("id").and_then(number), record.get("properties")) else {
+                let (Some(id), Some(said)) =
+                    (record.get("id").and_then(number), record.get("properties"))
+                else {
                     continue;
                 };
                 let data = self.record(kind, said);
-                size += data.values().filter_map(Value::as_str).map(str::len).sum::<usize>();
+                size += data
+                    .values()
+                    .filter_map(Value::as_str)
+                    .map(str::len)
+                    .sum::<usize>();
                 found.push((id, data));
             }
             self.place.after = page.1;
@@ -520,7 +653,12 @@ impl Reader<'_> {
     }
     /// A hundred records, and where the next ones begin.
     async fn page(&mut self, kind: Kind) -> Result<(Value, Option<String>), Stop> {
-        let mut asks = self.place.asks.get(kind.path()).cloned().unwrap_or_default();
+        let mut asks = self
+            .place
+            .asks
+            .get(kind.path())
+            .cloned()
+            .unwrap_or_default();
         asks.extend(kind.reads().iter().map(|p| (*p).to_owned()));
         if !kind.reads().is_empty() {
             asks.extend(["hs_timestamp".to_owned(), "hubspot_owner_id".to_owned()]);
@@ -539,28 +677,47 @@ impl Reader<'_> {
             return Ok((answer, after));
         }
         // So many names go into the body of a second request.
-        let ids: Vec<Value> = list(&answer, "results").filter_map(|r| Some(json!({"id": number(r.get("id")?)?}))).collect();
+        let ids: Vec<Value> = list(&answer, "results")
+            .filter_map(|r| Some(json!({"id": number(r.get("id")?)?})))
+            .collect();
         if ids.is_empty() {
             return Ok((answer, after));
         }
         let body = json!({"properties": asks, "inputs": ids});
-        Ok((self.ask(Method::POST, &format!("{path}/batch/read"), &[], Some(body)).await?, after))
+        Ok((
+            self.ask(Method::POST, &format!("{path}/batch/read"), &[], Some(body))
+                .await?,
+            after,
+        ))
     }
     /// What each of these points at, the main one first.
-    async fn linked(&mut self, from: Kind, to: Kind, ids: &[&str]) -> Result<HashMap<String, Vec<String>>, Stop> {
-        let path = format!("/crm/associations/{VERSION}/{}/{}/batch/read", from.path(), to.path());
+    async fn linked(
+        &mut self,
+        from: Kind,
+        to: Kind,
+        ids: &[&str],
+    ) -> Result<HashMap<String, Vec<String>>, Stop> {
+        let path = format!(
+            "/crm/associations/{VERSION}/{}/{}/batch/read",
+            from.path(),
+            to.path()
+        );
         let mut out: HashMap<String, Vec<String>> = HashMap::new();
         for ids in ids.chunks(1000) {
             let mut asks: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
             while !asks.is_empty() {
-                let answer = match self.ask(Method::POST, &path, &[], Some(json!({"inputs": asks}))).await {
+                let answer = match self
+                    .ask(Method::POST, &path, &[], Some(json!({"inputs": asks})))
+                    .await
+                {
                     Ok(answer) => answer,
                     Err(Stop::Denied) => return Ok(out),
                     Err(stop) => return Err(stop),
                 };
                 asks.clear();
                 for one in list(&answer, "results") {
-                    let Some(id) = one.get("from").and_then(|f| f.get("id")).and_then(number) else {
+                    let Some(id) = one.get("from").and_then(|f| f.get("id")).and_then(number)
+                    else {
                         continue;
                     };
                     let all = out.entry(id.clone()).or_default();
@@ -568,7 +725,8 @@ impl Reader<'_> {
                         let Some(there) = link.get("toObjectId").and_then(number) else {
                             continue;
                         };
-                        let main = list(link, "associationTypes").any(|t| text(t, "label") == Some("Primary"));
+                        let main = list(link, "associationTypes")
+                            .any(|t| text(t, "label") == Some("Primary"));
                         match all.contains(&there) {
                             true => {}
                             false if main => all.insert(0, there),
@@ -609,7 +767,9 @@ impl Reader<'_> {
         };
         let raw = |name: &str| text(said, name).map(str::to_owned);
         let clean = |name: &str| text(said, name).map(plain).filter(|t| !t.is_empty());
-        let files = text(said, "hs_attachment_ids").map_or(0, |ids| ids.split(';').filter(|i| !i.trim().is_empty()).count());
+        let files = text(said, "hs_attachment_ids").map_or(0, |ids| {
+            ids.split(';').filter(|i| !i.trim().is_empty()).count()
+        });
         self.place.files += u32::try_from(files).unwrap_or(0);
         if kind == Kind::Tasks {
             put("due", raw("hs_timestamp"));
@@ -636,21 +796,38 @@ impl Reader<'_> {
             }
             Kind::Meetings => {
                 let (begin, end) = (raw("hs_meeting_start_time"), raw("hs_meeting_end_time"));
-                let at = |t: &Option<String>| chrono::DateTime::parse_from_rfc3339(t.as_deref()?).ok();
-                let long = at(&begin).zip(at(&end)).map(|(a, b)| (b - a).num_minutes()).filter(|m| *m > 0);
+                let at =
+                    |t: &Option<String>| chrono::DateTime::parse_from_rfc3339(t.as_deref()?).ok();
+                let long = at(&begin)
+                    .zip(at(&end))
+                    .map(|(a, b)| (b - a).num_minutes())
+                    .filter(|m| *m > 0);
                 put("kind", Some("meeting".into()));
                 put("at", begin.or_else(|| raw("hs_timestamp")));
                 put("title", raw("hs_meeting_title"));
-                let parts = [raw("hs_meeting_location"), clean("hs_meeting_body"), clean("hs_internal_meeting_notes")];
-                put("text", Some(parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n")));
-                put("outcome", raw("hs_meeting_outcome").map(|o| o.to_lowercase().replace('_', " ")));
+                let parts = [
+                    raw("hs_meeting_location"),
+                    clean("hs_meeting_body"),
+                    clean("hs_internal_meeting_notes"),
+                ];
+                put(
+                    "text",
+                    Some(parts.into_iter().flatten().collect::<Vec<_>>().join("\n\n")),
+                );
+                put(
+                    "outcome",
+                    raw("hs_meeting_outcome").map(|o| o.to_lowercase().replace('_', " ")),
+                );
                 put("minutes", long.map(|m| m.to_string()));
             }
             Kind::Emails => {
                 put("kind", Some("email".into()));
                 put("at", raw("hs_timestamp"));
                 put("title", raw("hs_email_subject"));
-                put("text", raw("hs_email_text").or_else(|| clean("hs_email_html")));
+                put(
+                    "text",
+                    raw("hs_email_text").or_else(|| clean("hs_email_html")),
+                );
                 put("direction", raw("hs_email_direction"));
                 put("from", raw("hs_email_from_email"));
                 put("to", raw("hs_email_to_email"));
@@ -665,8 +842,15 @@ impl Reader<'_> {
     }
 
     /// Asks HubSpot something, slowly enough, and again if it has no time.
-    async fn ask(&mut self, method: Method, path: &str, query: &[(&str, String)], body: Option<Value>) -> Result<Value, Stop> {
-        let mut url = Url::parse(&format!("https://{HOST}{path}")).map_err(|_| ErrorCode::Unavailable)?;
+    async fn ask(
+        &mut self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+    ) -> Result<Value, Stop> {
+        let mut url =
+            Url::parse(&format!("https://{HOST}{path}")).map_err(|_| ErrorCode::Unavailable)?;
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
@@ -676,20 +860,34 @@ impl Reader<'_> {
                 tokio::time::sleep_until(last + GAP).await;
             }
             self.last = Some(Instant::now());
-            let answer = self.send(method.clone(), url.clone(), body.as_ref()).await?;
+            let answer = self
+                .send(method.clone(), url.clone(), body.as_ref())
+                .await?;
             let wait = match answer {
-                Some((status, _, text)) if status.is_success() => match serde_json::from_slice(&text) {
-                    Ok(value) => return Ok(value),
-                    Err(_) => None,
-                },
-                Some((StatusCode::UNAUTHORIZED, ..)) => return Err(Stop::Halt { why: ImportWhy::KeyWrong, again: None }),
-                Some((StatusCode::FORBIDDEN | StatusCode::NOT_FOUND, ..)) => return Err(Stop::Denied),
+                Some((status, _, text)) if status.is_success() => {
+                    match serde_json::from_slice(&text) {
+                        Ok(value) => return Ok(value),
+                        Err(_) => None,
+                    }
+                }
+                Some((StatusCode::UNAUTHORIZED, ..)) => {
+                    return Err(Stop::Halt {
+                        why: ImportWhy::KeyWrong,
+                        again: None,
+                    });
+                }
+                Some((StatusCode::FORBIDDEN | StatusCode::NOT_FOUND, ..)) => {
+                    return Err(Stop::Denied);
+                }
                 Some((StatusCode::TOO_MANY_REQUESTS, wait, text)) => {
                     let said: Value = serde_json::from_slice(&text).unwrap_or_default();
                     if said["policyName"] == "DAILY" {
                         // Their day ends at midnight of the account, whenever that is.
                         let again = Some(Duration::from_secs(30 * 60));
-                        return Err(Stop::Halt { why: ImportWhy::DayOver, again });
+                        return Err(Stop::Halt {
+                            why: ImportWhy::DayOver,
+                            again,
+                        });
                     }
                     Some(wait.unwrap_or(10).min(60))
                 }
@@ -702,36 +900,65 @@ impl Reader<'_> {
             };
             failed += 1;
             if failed > if wait.is_some() { 12 } else { 4 } {
-                return Err(Stop::Halt { why: ImportWhy::NoAnswer, again: Some(Duration::from_secs(60)) });
+                return Err(Stop::Halt {
+                    why: ImportWhy::NoAnswer,
+                    again: Some(Duration::from_secs(60)),
+                });
             }
             let wait = wait.map_or(Duration::from_millis(500 << failed), Duration::from_secs);
             tokio::time::sleep(wait).await;
         }
     }
     /// One request with the key. `None` if there was no answer.
-    async fn send(&self, method: Method, url: Url, body: Option<&Value>) -> Result<Option<(StatusCode, Option<u64>, Vec<u8>)>, Stop> {
+    async fn send(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&Value>,
+    ) -> Result<Option<(StatusCode, Option<u64>, Vec<u8>)>, Stop> {
         let (app, auth) = (self.app, self.reading.auth);
         let root = app.core.root.as_ref().ok_or(ErrorCode::Unavailable)?;
         let mut tx = app.scoped(auth.workspace, auth.actor).await?;
         let once = format!("crm-import-{}", Id::new_v4());
-        let wanted = Wanted { key: &self.reading.key.r#ref, host: Some(HOST), method: method.as_str(), headers: &[], idempotency_key: &once };
-        let started = begin(&mut tx, root, auth, wanted).await.map_err(|refusal| {
-            let halt = |why| Stop::Halt { why, again: None };
-            match refusal {
-                Refusal::NotReleased | Refusal::Code(ErrorCode::Expired | ErrorCode::KeyChanged | ErrorCode::NotFound | ErrorCode::Forbidden) => {
-                    halt(ImportWhy::KeyNotReleased)
+        let wanted = Wanted {
+            key: &self.reading.key.r#ref,
+            host: Some(HOST),
+            method: method.as_str(),
+            headers: &[],
+            idempotency_key: &once,
+        };
+        let started = begin(&mut tx, root, auth, wanted)
+            .await
+            .map_err(|refusal| {
+                let halt = |why| Stop::Halt { why, again: None };
+                match refusal {
+                    Refusal::NotReleased
+                    | Refusal::Code(
+                        ErrorCode::Expired
+                        | ErrorCode::KeyChanged
+                        | ErrorCode::NotFound
+                        | ErrorCode::Forbidden,
+                    ) => halt(ImportWhy::KeyNotReleased),
+                    Refusal::NoHost | Refusal::OtherHost(_) | Refusal::OwnHeader(_) => {
+                        halt(ImportWhy::KeyHost)
+                    }
+                    Refusal::Code(ErrorCode::Unauthenticated) => halt(ImportWhy::SignedOut),
+                    Refusal::Code(code) => Stop::Code(code),
+                    Refusal::Repeated(_) => Stop::Code(ErrorCode::Unavailable),
                 }
-                Refusal::NoHost | Refusal::OtherHost(_) | Refusal::OwnHeader(_) => halt(ImportWhy::KeyHost),
-                Refusal::Code(ErrorCode::Unauthenticated) => halt(ImportWhy::SignedOut),
-                Refusal::Code(code) => Stop::Code(code),
-                Refusal::Repeated(_) => Stop::Code(ErrorCode::Unavailable),
-            }
-        })?;
+            })?;
         tx.commit().await.map_err(crate::db)?;
         let (name, value) = started.used.header(started.value.expose());
-        let mut value = header::HeaderValue::from_str(&value).map_err(|_| Stop::Halt { why: ImportWhy::KeyWrong, again: None })?;
+        let mut value = header::HeaderValue::from_str(&value).map_err(|_| Stop::Halt {
+            why: ImportWhy::KeyWrong,
+            again: None,
+        })?;
         value.set_sensitive(true);
-        let mut request = self.http.request(method, url).header(name, value).header(header::USER_AGENT, "zack");
+        let mut request = self
+            .http
+            .request(method, url)
+            .header(name, value)
+            .header(header::USER_AGENT, "zack");
         request = request.header(header::ACCEPT_ENCODING, "identity");
         if let Some(body) = body {
             request = request.json(body);
@@ -744,13 +971,18 @@ impl Reader<'_> {
         let mut tx = app.scoped(auth.workspace, auth.actor).await?;
         answered(&mut tx, auth.workspace, started.id, status.as_u16()).await?;
         tx.commit().await.map_err(crate::db)?;
-        let wait = response.headers().get(header::RETRY_AFTER).and_then(|v| v.to_str().ok()?.parse().ok());
+        let wait = response
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok()?.parse().ok());
         // Whatever comes back is kept, so a key that somebody repeats is taken out first.
         let mut scrubber = Scrubber::any_case(started.used.forms(started.value.expose()));
         let mut text: Vec<u8> = vec![];
         loop {
             match response.chunk().await {
-                Ok(Some(chunk)) if text.len() + chunk.len() <= LARGEST => text.extend_from_slice(&scrubber.push(&chunk)),
+                Ok(Some(chunk)) if text.len() + chunk.len() <= LARGEST => {
+                    text.extend_from_slice(&scrubber.push(&chunk))
+                }
                 Ok(None) => break,
                 _ => return Ok(None),
             }

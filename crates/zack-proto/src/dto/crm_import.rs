@@ -194,8 +194,12 @@ impl ImportWhy {
         match self {
             Self::KeyNotReleased => "Release the key to this connection, then go on.".into(),
             Self::KeyHost => "Store the key again with the host api.hubapi.com.".into(),
-            Self::KeyWrong => "HubSpot does not accept the key. Store a new one, then go on.".into(),
-            Self::NoRight => format!("The key has no right to read this. Add {with} to it in HubSpot."),
+            Self::KeyWrong => {
+                "HubSpot does not accept the key. Store a new one, then go on.".into()
+            }
+            Self::NoRight => {
+                format!("The key has no right to read this. Add {with} to it in HubSpot.")
+            }
             Self::SignedOut => "Sign in again, then go on.".into(),
             Self::NoAnswer => "HubSpot does not answer. Zack tries again by itself.".into(),
             Self::DayOver => {

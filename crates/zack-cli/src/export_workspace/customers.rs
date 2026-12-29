@@ -5,7 +5,8 @@ use crate::{client::Client, dir::Dir, error::Result};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use zack_proto::{
-    Company, Contact, ContactNote, CrmKind, CrmView, Deal, Field, FieldType, FieldValue, FieldValues, Id, List, Pipeline, csv, read_reply,
+    Company, Contact, ContactNote, CrmKind, CrmView, Deal, Field, FieldType, FieldValue,
+    FieldValues, Id, List, Pipeline, csv, read_reply,
 };
 
 /// A list of notes cuts longer texts. Then the note itself has all of it.
@@ -13,7 +14,10 @@ const CUT: usize = 4000;
 
 /// What was said with customers and came from another program. The other notes are in the replica.
 pub(super) async fn fetch(client: &Client, data: &mut Data) -> Result<()> {
-    let mut known: HashSet<Id> = data.each::<ContactNote>("contact_note").map(|row| Ok(row?.0)).collect::<Result<_>>()?;
+    let mut known: HashSet<Id> = data
+        .each::<ContactNote>("contact_note")
+        .map(|row| Ok(row?.0))
+        .collect::<Result<_>>()?;
     // Nothing was said with whoever has no last time. A company also tells what its people said.
     let mut asks: Vec<Value> = vec![];
     let mut asked: HashSet<Id> = HashSet::new();
@@ -26,7 +30,11 @@ pub(super) async fn fetch(client: &Client, data: &mut Data) -> Result<()> {
     }
     for row in data.each::<Contact>("contact") {
         let (id, contact) = row?;
-        let there = contact.companies.iter().flatten().any(|c| asked.contains(c));
+        let there = contact
+            .companies
+            .iter()
+            .flatten()
+            .any(|c| asked.contains(c));
         if contact.last.is_some() && !there {
             asks.push(json!({"contact": id, "limit": 100}));
         }
@@ -47,10 +55,13 @@ pub(super) async fn fetch(client: &Client, data: &mut Data) -> Result<()> {
                 }
                 let mut item = item;
                 if note.text.chars().count() >= CUT {
-                    let whole: List<Value> = read(client, "note.list", &json!({"id": note.id})).await?;
+                    let whole: List<Value> =
+                        read(client, "note.list", &json!({"id": note.id})).await?;
                     item = whole.items.into_iter().next().ok_or_else(unreadable)?;
                 }
-                data.add(&json!({"kind": "contact_note", "id": note.id, "rev": note.rev, "data": item}))?;
+                data.add(
+                    &json!({"kind": "contact_note", "id": note.id, "rev": note.rev, "data": item}),
+                )?;
             }
             let Some(cursor) = list.cursor else { break };
             input["cursor"] = cursor.into();
@@ -61,7 +72,9 @@ pub(super) async fn fetch(client: &Client, data: &mut Data) -> Result<()> {
 
 /// A cell of a table. Nothing hidden gets into it, and lines stay lines.
 fn cell(text: &str) -> String {
-    text.chars().filter(|c| matches!(c, '\n' | '\t') || !hidden(*c)).collect()
+    text.chars()
+        .filter(|c| matches!(c, '\n' | '\t') || !hidden(*c))
+        .collect()
 }
 fn money(cents: i64) -> String {
     let sign = if cents < 0 { "-" } else { "" };
@@ -78,12 +91,22 @@ fn say<T: ToString>(value: &Option<T>) -> String {
 
 type Column<'a, T> = (&'a str, Box<dyn Fn(&T) -> String + 'a>);
 /// The columns of one kind with those of its own fields. A column without any value stays out.
-fn table<T>(rows: &[T], columns: Vec<Column<T>>, own: &[&Field], book: &Book, fields: fn(&T) -> &Option<FieldValues>) -> String {
+fn table<T>(
+    rows: &[T],
+    columns: Vec<Column<T>>,
+    own: &[&Field],
+    book: &Book,
+    fields: fn(&T) -> &Option<FieldValues>,
+) -> String {
     let mut heads: Vec<String> = columns.iter().map(|(head, _)| (*head).to_owned()).collect();
     for field in own {
         // Two fields can have one name, and a name can be the one of a column of every record.
         let twice = heads.iter().any(|h| h.eq_ignore_ascii_case(&field.name));
-        heads.push(if twice { format!("{} ({})", field.name, field.key) } else { field.name.clone() });
+        heads.push(if twice {
+            format!("{} ({})", field.name, field.key)
+        } else {
+            field.name.clone()
+        });
     }
     let line = |row: &T| -> Vec<String> {
         let own = own.iter().map(|field| {
@@ -94,7 +117,9 @@ fn table<T>(rows: &[T], columns: Vec<Column<T>>, own: &[&Field], book: &Book, fi
         known.chain(own).map(|text| cell(&text)).collect()
     };
     let lines: Vec<Vec<String>> = rows.iter().map(line).collect();
-    let full: Vec<usize> = (0..heads.len()).filter(|n| *n == 0 || lines.iter().any(|line| !line[*n].is_empty())).collect();
+    let full: Vec<usize> = (0..heads.len())
+        .filter(|n| *n == 0 || lines.iter().any(|line| !line[*n].is_empty()))
+        .collect();
     let mut text = csv::line(full.iter().map(|n| &*heads[*n]));
     for line in &lines {
         text.push_str(&csv::line(full.iter().map(|n| &*line[*n])));
@@ -112,22 +137,46 @@ fn own_value(field: &Field, value: &FieldValue, book: &Book) -> String {
         FieldValue::Number(n) => n.to_string(),
         FieldValue::Text(text) => match field.r#type {
             FieldType::Choice => option(text),
-            FieldType::Person => text.parse().map_or_else(|_| text.to_string(), |id| book.person(id)),
+            FieldType::Person => text
+                .parse()
+                .map_or_else(|_| text.to_string(), |id| book.person(id)),
             _ => text.to_string(),
         },
-        FieldValue::Many(all) => all.iter().map(|key| option(key)).collect::<Vec<_>>().join(";"),
+        FieldValue::Many(all) => all
+            .iter()
+            .map(|key| option(key))
+            .collect::<Vec<_>>()
+            .join(";"),
     }
 }
 
 /// Writes `customers/` and says what is in it. Nothing if there is nobody.
 pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<String>> {
-    let companies: Vec<Company> = data.each("company").map(|r| Ok(r?.1)).collect::<Result<_>>()?;
-    let contacts: Vec<Contact> = data.each("contact").map(|r| Ok(r?.1)).collect::<Result<_>>()?;
+    let companies: Vec<Company> = data
+        .each("company")
+        .map(|r| Ok(r?.1))
+        .collect::<Result<_>>()?;
+    let contacts: Vec<Contact> = data
+        .each("contact")
+        .map(|r| Ok(r?.1))
+        .collect::<Result<_>>()?;
     let deals: Vec<Deal> = data.each("deal").map(|r| Ok(r?.1)).collect::<Result<_>>()?;
-    let mut notes: Vec<ContactNote> = data.each("contact_note").map(|r| Ok(r?.1)).collect::<Result<_>>()?;
-    let fields: Vec<Field> = data.each("crm_field").map(|r| Ok(r?.1)).collect::<Result<_>>()?;
-    let pipelines: Vec<Pipeline> = data.each("crm_pipeline").map(|r| Ok(r?.1)).collect::<Result<_>>()?;
-    let views: Vec<CrmView> = data.each("crm_view").map(|r| Ok(r?.1)).collect::<Result<_>>()?;
+    let mut notes: Vec<ContactNote> = data
+        .each("contact_note")
+        .map(|r| Ok(r?.1))
+        .collect::<Result<_>>()?;
+    let fields: Vec<Field> = data
+        .each("crm_field")
+        .map(|r| Ok(r?.1))
+        .collect::<Result<_>>()?;
+    let pipelines: Vec<Pipeline> = data
+        .each("crm_pipeline")
+        .map(|r| Ok(r?.1))
+        .collect::<Result<_>>()?;
+    let views: Vec<CrmView> = data
+        .each("crm_view")
+        .map(|r| Ok(r?.1))
+        .collect::<Result<_>>()?;
     if companies.is_empty() && contacts.is_empty() && deals.is_empty() {
         return Ok(None);
     }
@@ -139,20 +188,34 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
     };
     let person = |id: &Option<Id>| id.map(|id| book.person(id)).unwrap_or_default();
     let labels = |all: &Option<Vec<Id>>| {
-        let all: Vec<&str> = all.iter().flatten().filter_map(|l| book.names.get(l)).map(String::as_str).collect();
+        let all: Vec<&str> = all
+            .iter()
+            .flatten()
+            .filter_map(|l| book.names.get(l))
+            .map(String::as_str)
+            .collect();
         all.join(";")
     };
     let firms: HashMap<Id, &str> = companies.iter().map(|c| (c.id, &*c.name)).collect();
     let people: HashMap<Id, &str> = contacts.iter().map(|c| (c.id, &*c.name)).collect();
     let sales: HashMap<Id, &str> = deals.iter().map(|d| (d.id, &*d.name)).collect();
     let named = |of: &HashMap<Id, &str>, all: &Option<Vec<Id>>| {
-        let all: Vec<&str> = all.iter().flatten().filter_map(|id| of.get(id).copied()).collect();
+        let all: Vec<&str> = all
+            .iter()
+            .flatten()
+            .filter_map(|id| of.get(id).copied())
+            .collect();
         all.join(";")
     };
     let first = |of: &HashMap<Id, &str>, all: &Option<Vec<Id>>| {
-        all.iter().flatten().next().and_then(|id| of.get(id)).map(|n| (*n).to_owned())
+        all.iter()
+            .flatten()
+            .next()
+            .and_then(|id| of.get(id))
+            .map(|n| (*n).to_owned())
     };
-    let list = |all: &Option<Vec<String>>| all.iter().flatten().cloned().collect::<Vec<_>>().join(";");
+    let list =
+        |all: &Option<Vec<String>>| all.iter().flatten().cloned().collect::<Vec<_>>().join(";");
 
     let columns: Vec<Column<Company>> = vec![
         ("Record ID", Box::new(|c| c.id.to_string())),
@@ -171,12 +234,24 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         ("Description", Box::new(|c| say(&c.about))),
         ("Parent Company ID", Box::new(|c| say(&c.parent))),
         ("Company owner", Box::new(|c| person(&c.owner))),
-        ("Lifecycle Stage", Box::new(|c| c.lifecycle.map(|l| word(&l)).unwrap_or_default())),
-        ("Lead Status", Box::new(|c| c.lead.map(|l| word(&l)).unwrap_or_default())),
+        (
+            "Lifecycle Stage",
+            Box::new(|c| c.lifecycle.map(|l| word(&l)).unwrap_or_default()),
+        ),
+        (
+            "Lead Status",
+            Box::new(|c| c.lead.map(|l| word(&l)).unwrap_or_default()),
+        ),
         ("Labels", Box::new(|c| labels(&c.labels))),
         ("Create Date", Box::new(|c| c.created.to_rfc3339())),
     ];
-    write(root, "customers/companies.csv", &table(&companies, columns, &own(CrmKind::Company), book, |c| &c.fields))?;
+    write(
+        root,
+        "customers/companies.csv",
+        &table(&companies, columns, &own(CrmKind::Company), book, |c| {
+            &c.fields
+        }),
+    )?;
 
     let columns: Vec<Column<Contact>> = vec![
         ("Record ID", Box::new(|c| c.id.to_string())),
@@ -186,7 +261,14 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         ("Phone Number", Box::new(|c| say(&c.phone))),
         ("Mobile Phone Number", Box::new(|c| say(&c.mobile))),
         ("Job Title", Box::new(|c| say(&c.role))),
-        ("Company name", Box::new(|c| first(&firms, &c.companies).or(c.company.clone()).unwrap_or_default())),
+        (
+            "Company name",
+            Box::new(|c| {
+                first(&firms, &c.companies)
+                    .or(c.company.clone())
+                    .unwrap_or_default()
+            }),
+        ),
         ("Associated Company IDs", Box::new(|c| ids(&c.companies))),
         ("Website URL", Box::new(|c| say(&c.website))),
         ("LinkedIn URL", Box::new(|c| say(&c.linkedin))),
@@ -195,37 +277,103 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         ("City", Box::new(|c| say(&c.city))),
         ("Country/Region", Box::new(|c| say(&c.country))),
         ("Contact owner", Box::new(|c| person(&c.owner))),
-        ("Lifecycle Stage", Box::new(|c| c.lifecycle.map(|l| word(&l)).unwrap_or_default())),
-        ("Lead Status", Box::new(|c| c.lead.map(|l| word(&l)).unwrap_or_default())),
-        ("Unsubscribed from all email", Box::new(|c| if c.no_mail == Some(true) { "Yes".into() } else { String::new() })),
+        (
+            "Lifecycle Stage",
+            Box::new(|c| c.lifecycle.map(|l| word(&l)).unwrap_or_default()),
+        ),
+        (
+            "Lead Status",
+            Box::new(|c| c.lead.map(|l| word(&l)).unwrap_or_default()),
+        ),
+        (
+            "Unsubscribed from all email",
+            Box::new(|c| {
+                if c.no_mail == Some(true) {
+                    "Yes".into()
+                } else {
+                    String::new()
+                }
+            }),
+        ),
         ("Labels", Box::new(|c| labels(&c.labels))),
-        ("Create Date", Box::new(|c| c.created.map(|t| t.to_rfc3339()).unwrap_or_default())),
+        (
+            "Create Date",
+            Box::new(|c| c.created.map(|t| t.to_rfc3339()).unwrap_or_default()),
+        ),
     ];
-    write(root, "customers/contacts.csv", &table(&contacts, columns, &own(CrmKind::Contact), book, |c| &c.fields))?;
+    write(
+        root,
+        "customers/contacts.csv",
+        &table(&contacts, columns, &own(CrmKind::Contact), book, |c| {
+            &c.fields
+        }),
+    )?;
 
-    let stages: HashMap<Id, (&str, &str)> = pipelines.iter().flat_map(|p| p.stages.iter().map(move |s| (s.id, (&*p.name, &*s.name)))).collect();
+    let stages: HashMap<Id, (&str, &str)> = pipelines
+        .iter()
+        .flat_map(|p| p.stages.iter().map(move |s| (s.id, (&*p.name, &*s.name))))
+        .collect();
     let columns: Vec<Column<Deal>> = vec![
         ("Record ID", Box::new(|d| d.id.to_string())),
         ("Deal Name", Box::new(|d| d.name.clone())),
-        ("Amount", Box::new(|d| d.cents.map(money).unwrap_or_default())),
-        ("Currency", Box::new(|d| if d.cents.is_some() { d.currency.clone() } else { String::new() })),
-        ("Pipeline", Box::new(|d| stages.get(&d.stage).map_or("", |s| s.0).into())),
-        ("Deal Stage", Box::new(|d| stages.get(&d.stage).map_or("", |s| s.1).into())),
-        ("Close Date", Box::new(|d| d.closed.map(|t| t.to_rfc3339()).or(d.close_on.map(|d| d.to_string())).unwrap_or_default())),
+        (
+            "Amount",
+            Box::new(|d| d.cents.map(money).unwrap_or_default()),
+        ),
+        (
+            "Currency",
+            Box::new(|d| {
+                if d.cents.is_some() {
+                    d.currency.clone()
+                } else {
+                    String::new()
+                }
+            }),
+        ),
+        (
+            "Pipeline",
+            Box::new(|d| stages.get(&d.stage).map_or("", |s| s.0).into()),
+        ),
+        (
+            "Deal Stage",
+            Box::new(|d| stages.get(&d.stage).map_or("", |s| s.1).into()),
+        ),
+        (
+            "Close Date",
+            Box::new(|d| {
+                d.closed
+                    .map(|t| t.to_rfc3339())
+                    .or(d.close_on.map(|d| d.to_string()))
+                    .unwrap_or_default()
+            }),
+        ),
         ("Deal owner", Box::new(|d| person(&d.owner))),
-        ("Associated Company", Box::new(|d| named(&firms, &d.companies))),
+        (
+            "Associated Company",
+            Box::new(|d| named(&firms, &d.companies)),
+        ),
         ("Associated Company IDs", Box::new(|d| ids(&d.companies))),
         ("Contacts", Box::new(|d| named(&people, &d.contacts))),
         ("Associated Contact IDs", Box::new(|d| ids(&d.contacts))),
-        ("Deal Type", Box::new(|d| d.kind.map(|k| word(&k)).unwrap_or_default())),
-        ("Priority", Box::new(|d| d.priority.map(|p| word(&p)).unwrap_or_default())),
+        (
+            "Deal Type",
+            Box::new(|d| d.kind.map(|k| word(&k)).unwrap_or_default()),
+        ),
+        (
+            "Priority",
+            Box::new(|d| d.priority.map(|p| word(&p)).unwrap_or_default()),
+        ),
         ("Next step", Box::new(|d| say(&d.next))),
         ("Deal Description", Box::new(|d| say(&d.about))),
         ("Closed Lost Reason", Box::new(|d| say(&d.reason))),
         ("Labels", Box::new(|d| labels(&d.labels))),
         ("Create Date", Box::new(|d| d.created.to_rfc3339())),
     ];
-    write(root, "customers/deals.csv", &table(&deals, columns, &own(CrmKind::Deal), book, |d| &d.fields))?;
+    write(
+        root,
+        "customers/deals.csv",
+        &table(&deals, columns, &own(CrmKind::Deal), book, |d| &d.fields),
+    )?;
 
     let about = |n: &ContactNote| n.about.clone().unwrap_or_default();
     let columns: Vec<Column<ContactNote>> = vec![
@@ -233,23 +381,46 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         ("Activity type", Box::new(|n| word(&n.kind))),
         ("Activity date", Box::new(|n| n.at.to_rfc3339())),
         ("Activity assigned to", Box::new(|n| book.person(n.author))),
-        ("Contacts", Box::new(|n| named(&people, &about(n).contacts.or(n.contact.map(|c| vec![c]))))),
-        ("Companies", Box::new(|n| named(&firms, &about(n).companies))),
+        (
+            "Contacts",
+            Box::new(|n| named(&people, &about(n).contacts.or(n.contact.map(|c| vec![c])))),
+        ),
+        (
+            "Companies",
+            Box::new(|n| named(&firms, &about(n).companies)),
+        ),
         ("Deals", Box::new(|n| named(&sales, &about(n).deals))),
         ("Title", Box::new(|n| say(&n.title))),
         ("Note body", Box::new(|n| n.text.clone())),
         ("Outcome", Box::new(|n| say(&n.outcome))),
-        ("Direction", Box::new(|n| n.direction.map(|d| word(&d)).unwrap_or_default())),
+        (
+            "Direction",
+            Box::new(|n| n.direction.map(|d| word(&d)).unwrap_or_default()),
+        ),
         ("Minutes", Box::new(|n| say(&n.minutes))),
         ("From", Box::new(|n| say(&n.from))),
         ("To", Box::new(|n| list(&n.to))),
         ("Attendees", Box::new(|n| n.attendees.join(";"))),
-        ("Associated Contact IDs", Box::new(|n| ids(&about(n).contacts.or(n.contact.map(|c| vec![c]))))),
-        ("Associated Company IDs", Box::new(|n| ids(&about(n).companies))),
+        (
+            "Associated Contact IDs",
+            Box::new(|n| ids(&about(n).contacts.or(n.contact.map(|c| vec![c])))),
+        ),
+        (
+            "Associated Company IDs",
+            Box::new(|n| ids(&about(n).companies)),
+        ),
         ("Associated Deal IDs", Box::new(|n| ids(&about(n).deals))),
     ];
-    write(root, "customers/activities.csv", &table(&notes, columns, &[], book, |_| &None))?;
-    write(root, "customers/README.md", &setup(book, &fields, &pipelines, &views))?;
+    write(
+        root,
+        "customers/activities.csv",
+        &table(&notes, columns, &[], book, |_| &None),
+    )?;
+    write(
+        root,
+        "customers/README.md",
+        &setup(book, &fields, &pipelines, &views),
+    )?;
     let counts = [
         (companies.len(), "company", "companies"),
         (contacts.len(), "contact", "contacts"),
@@ -257,26 +428,52 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         (notes.len(), "activity", "activities"),
     ];
     let counts = counts.iter().filter(|(n, ..)| *n > 0);
-    let counts: Vec<String> = counts.map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many })).collect();
+    let counts: Vec<String> = counts
+        .map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many }))
+        .collect();
     Ok(Some(counts.join(", ")))
 }
 
 /// Pipelines, own fields and saved views, for somebody who sets this up elsewhere.
 fn setup(book: &Book, fields: &[Field], pipelines: &[Pipeline], views: &[CrmView]) -> String {
-    let mut text = String::from("# Customers\n\nThe tables open in any spreadsheet. `zack crm import` takes them back into a Zack.\n");
+    let mut text = String::from(
+        "# Customers\n\nThe tables open in any spreadsheet. `zack crm import` takes them back into a Zack.\n",
+    );
     let gone = |archived: bool| if archived { " · archived" } else { "" };
     for pipeline in pipelines {
-        text.push_str(&format!("\n## Pipeline {}{}\n\n", plain(&pipeline.name), gone(pipeline.archived)));
+        text.push_str(&format!(
+            "\n## Pipeline {}{}\n\n",
+            plain(&pipeline.name),
+            gone(pipeline.archived)
+        ));
         for (n, stage) in pipeline.stages.iter().enumerate() {
-            text.push_str(&format!("{}. {} · {} · {} %\n", n + 1, plain(&stage.name), word(&stage.kind), stage.probability));
+            text.push_str(&format!(
+                "{}. {} · {} · {} %\n",
+                n + 1,
+                plain(&stage.name),
+                word(&stage.kind),
+                stage.probability
+            ));
         }
     }
     let of = |kind: CrmKind| word(&kind);
     if !fields.is_empty() {
         text.push_str("\n## Own fields\n\n");
         for field in fields {
-            text.push_str(&format!("- {} · {} · {} · `{}`{}", of(field.of), plain(&field.name), word(&field.r#type), field.key, gone(field.archived)));
-            let options: Vec<String> = field.options.iter().flatten().map(|o| plain(&o.name)).collect();
+            text.push_str(&format!(
+                "- {} · {} · {} · `{}`{}",
+                of(field.of),
+                plain(&field.name),
+                word(&field.r#type),
+                field.key,
+                gone(field.archived)
+            ));
+            let options: Vec<String> = field
+                .options
+                .iter()
+                .flatten()
+                .map(|o| plain(&o.name))
+                .collect();
             if !options.is_empty() {
                 text.push_str(&format!(": {}", options.join(", ")));
             }
@@ -284,10 +481,18 @@ fn setup(book: &Book, fields: &[Field], pipelines: &[Pipeline], views: &[CrmView
         }
     }
     if !views.is_empty() {
-        text.push_str("\n## Views\n\nTheir rules are in [data/crm_view.json](../data/crm_view.json).\n\n");
+        text.push_str(
+            "\n## Views\n\nTheir rules are in [data/crm_view.json](../data/crm_view.json).\n\n",
+        );
         for view in views {
             let whose = book.person(view.owner);
-            text.push_str(&format!("- {} · {} · {} · {whose}{}\n", of(view.of), plain(&view.name), word(&view.layout), gone(view.archived)));
+            text.push_str(&format!(
+                "- {} · {} · {} · {whose}{}\n",
+                of(view.of),
+                plain(&view.name),
+                word(&view.layout),
+                gone(view.archived)
+            ));
         }
     }
     text.push_str("\nThe same with everything else is in `data/`, as the server sends it. What was changed in the past is not in it.\n");

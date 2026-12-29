@@ -519,7 +519,7 @@ fn operations(w: &World) -> Vec<Row> {
             "note.list",
             "hers",
             json!({"contact":id("contact")}),
-            "200 200 200 200 401",
+            "404 200 404 404 401",
         ),
         ("contact.list", "", json!({}), "200 200 200 200 401"),
         (
@@ -681,7 +681,7 @@ fn operations(w: &World) -> Vec<Row> {
             json!({"of":"contact","keep":id("contact"),"expected":rev("contacts","contact"),"gone":Id::new_v4(),"gone_expected":"1"}),
             "404 404 404 404 401",
         ),
-        ("crm.import", "runs", json!({}), "200 403 403 403 401"),
+        ("crm.import", "runs", json!({}), "200 200 200 200 401"),
         (
             "contact.save",
             "hers",

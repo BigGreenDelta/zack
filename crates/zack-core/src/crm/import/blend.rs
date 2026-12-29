@@ -10,30 +10,102 @@ use zack_proto::*;
 pub(super) const fn columns(of: ImportKind) -> &'static [&'static str] {
     match of {
         ImportKind::Contact => &[
-            "name", "company", "email", "emails", "phone", "mobile", "role", "website", "linkedin", "address", "zip", "city",
-            "country", "owner_id", "lifecycle", "lead", "no_mail", "companies",
+            "name",
+            "company",
+            "email",
+            "emails",
+            "phone",
+            "mobile",
+            "role",
+            "website",
+            "linkedin",
+            "address",
+            "zip",
+            "city",
+            "country",
+            "owner_id",
+            "lifecycle",
+            "lead",
+            "no_mail",
+            "companies",
         ],
         ImportKind::Company => &[
-            "name", "domain", "domains", "phone", "website", "linkedin", "industry", "size", "address", "zip", "city", "country",
-            "about", "owner_id", "lifecycle", "lead",
+            "name",
+            "domain",
+            "domains",
+            "phone",
+            "website",
+            "linkedin",
+            "industry",
+            "size",
+            "address",
+            "zip",
+            "city",
+            "country",
+            "about",
+            "owner_id",
+            "lifecycle",
+            "lead",
         ],
         ImportKind::Deal => &[
-            "name", "cents", "currency", "close_on", "owner_id", "priority", "kind", "next", "about", "reason", "companies",
-            "contacts", "pipeline_id", "stage_id", "state", "closed_at", "stage_since",
+            "name",
+            "cents",
+            "currency",
+            "close_on",
+            "owner_id",
+            "priority",
+            "kind",
+            "next",
+            "about",
+            "reason",
+            "companies",
+            "contacts",
+            "pipeline_id",
+            "stage_id",
+            "state",
+            "closed_at",
+            "stage_since",
         ],
         ImportKind::Note => &[
-            "kind", "at", "title", "text", "outcome", "direction", "minutes", "sender", "receivers", "attendees", "author_id",
-            "contacts", "companies", "deals",
+            "kind",
+            "at",
+            "title",
+            "text",
+            "outcome",
+            "direction",
+            "minutes",
+            "sender",
+            "receivers",
+            "attendees",
+            "author_id",
+            "contacts",
+            "companies",
+            "deals",
         ],
         ImportKind::Task => &[
-            "title", "body", "status", "priority", "assignee_id", "due_on", "due_time", "task", "about_contacts",
-            "about_companies", "about_deals",
+            "title",
+            "body",
+            "status",
+            "priority",
+            "assignee_id",
+            "due_on",
+            "due_time",
+            "task",
+            "about_contacts",
+            "about_companies",
+            "about_deals",
         ],
         ImportKind::Pipeline | ImportKind::Field => &[],
     }
 }
 /// What all of these say together, so they change together.
-pub(super) const STAGE: [&str; 5] = ["pipeline_id", "stage_id", "state", "closed_at", "stage_since"];
+pub(super) const STAGE: [&str; 5] = [
+    "pipeline_id",
+    "stage_id",
+    "state",
+    "closed_at",
+    "stage_since",
+];
 
 /// The name of a column in the record that everybody reads.
 pub(super) fn word(column: &str) -> &str {
@@ -77,7 +149,11 @@ fn takes(here: Option<&Value>, seen: Option<&Value>, there: &Value, by_hand: boo
     }
     if blank(here) {
         // Somebody emptied it on purpose.
-        return if by_hand && seen.is_some() { Take::Keep } else { Take::Yes };
+        return if by_hand && seen.is_some() {
+            Take::Keep
+        } else {
+            Take::Yes
+        };
     }
     match here.zip(seen) {
         Some((here, seen)) if same(here, seen) && !by_hand => Take::Yes,
@@ -95,7 +171,12 @@ impl Here<'_> {
         self.by_hand.iter().any(|f| f == word(column))
     }
     fn takes(&self, column: &str, there: &Value) -> Take {
-        takes(self.now.get(column), self.seen.get(column), there, self.hand(column))
+        takes(
+            self.now.get(column),
+            self.seen.get(column),
+            there,
+            self.hand(column),
+        )
     }
 }
 #[derive(Default)]
@@ -109,17 +190,37 @@ pub(super) struct Blend {
 }
 
 /// `refs` are the ids of the records here, by column.
-pub(super) fn blend(of: ImportKind, here: &Here, there: &Shaped, refs: &[(&'static str, Vec<Id>)]) -> Blend {
-    let mut out = Blend { seen: here.seen.clone(), ..Blend::default() };
+pub(super) fn blend(
+    of: ImportKind,
+    here: &Here,
+    there: &Shaped,
+    refs: &[(&'static str, Vec<Id>)],
+) -> Blend {
+    let mut out = Blend {
+        seen: here.seen.clone(),
+        ..Blend::default()
+    };
     let mut there_all = there.cols.clone();
-    there_all.extend(there.own.iter().map(|(key, value)| (format!("fields.{key}"), value.clone())));
+    there_all.extend(
+        there
+            .own
+            .iter()
+            .map(|(key, value)| (format!("fields.{key}"), value.clone())),
+    );
     match of {
         ImportKind::Note | ImportKind::Task => {
             text(of, here, &there_all, &mut out);
         }
         _ => {
             for (one, many) in [("email", "emails"), ("domain", "domains")] {
-                addresses(here, one, many, there.weak.contains(&one), &mut there_all, &mut out);
+                addresses(
+                    here,
+                    one,
+                    many,
+                    there.weak.contains(&one),
+                    &mut there_all,
+                    &mut out,
+                );
             }
             if of == ImportKind::Deal {
                 money(here, there, &mut there_all, &mut out);
@@ -133,7 +234,9 @@ pub(super) fn blend(of: ImportKind, here: &Here, there: &Shaped, refs: &[(&'stat
                 // Whoever does not want mail said it in one of the two places. That counts in both.
                 let wins = column == "no_mail";
                 match here.takes(&column, &value) {
-                    _ if wins && blank(here.now.get(&column)) => drop(out.change.insert(column.clone(), value.clone())),
+                    _ if wins && blank(here.now.get(&column)) => {
+                        drop(out.change.insert(column.clone(), value.clone()))
+                    }
                     Take::Yes => drop(out.change.insert(column.clone(), value.clone())),
                     Take::Keep => out.kept.push(word(&column).to_owned()),
                     Take::Same => {}
@@ -156,7 +259,14 @@ fn texts(value: Option<&Value>) -> Vec<String> {
     all.filter_map(Value::as_str).map(str::to_owned).collect()
 }
 /// The main address and the others. None of them is ever lost.
-fn addresses(here: &Here, one: &str, many: &str, weak: bool, there: &mut Map<String, Value>, out: &mut Blend) {
+fn addresses(
+    here: &Here,
+    one: &str,
+    many: &str,
+    weak: bool,
+    there: &mut Map<String, Value>,
+    out: &mut Blend,
+) {
     let (main, more) = (there.remove(one), there.remove(many));
     let has = |all: &[String], t: &str| all.iter().any(|a| a.eq_ignore_ascii_case(t));
     let first = here.now.get(one).and_then(Value::as_str).map(str::to_owned);
@@ -165,7 +275,9 @@ fn addresses(here: &Here, one: &str, many: &str, weak: bool, there: &mut Map<Str
     let mut now = first.clone();
     let seen = texts(here.seen.get(many));
     if let Some(text) = main.as_ref().and_then(Value::as_str) {
-        let known = first.as_deref().is_some_and(|f| f.eq_ignore_ascii_case(text));
+        let known = first
+            .as_deref()
+            .is_some_and(|f| f.eq_ignore_ascii_case(text));
         match here.takes(one, &text.into()) {
             Take::Yes if !known => {
                 all.extend(now.replace(text.to_owned()));
@@ -184,7 +296,11 @@ fn addresses(here: &Here, one: &str, many: &str, weak: bool, there: &mut Map<Str
     }
     let mut once: Vec<String> = vec![];
     for text in all {
-        if !has(&once, &text) && !now.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&text)) {
+        if !has(&once, &text)
+            && !now
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(&text))
+        {
             once.push(text);
         }
     }
@@ -210,7 +326,10 @@ fn money(here: &Here, there: &Shaped, all: &mut Map<String, Value>, out: &mut Bl
     let guess = there.weak.contains(&"currency");
     let fits = guess || here.now.get("currency").is_none_or(|c| *c == currency);
     let currency_seen = here.seen.get("currency");
-    let both = match (here.takes("cents", &cents), here.takes("currency", &currency)) {
+    let both = match (
+        here.takes("cents", &cents),
+        here.takes("currency", &currency),
+    ) {
         (Take::Same, _) if fits => Take::Same,
         (Take::Same, Take::Same) => Take::Same,
         (Take::Yes, _) if free || fits => Take::Yes,
@@ -263,7 +382,12 @@ fn links(here: &Here, column: &str, ids: &[Id], most: usize, out: &mut Blend) {
             now = there.clone();
         } else {
             let seen = seen.unwrap_or_default();
-            now.extend(there.iter().filter(|id| !held.contains(id) && !seen.contains(id)).cloned());
+            now.extend(
+                there
+                    .iter()
+                    .filter(|id| !held.contains(id) && !seen.contains(id))
+                    .cloned(),
+            );
         }
         now.truncate(most);
     }
@@ -293,7 +417,10 @@ fn text(of: ImportKind, here: &Here, there: &Map<String, Value>, out: &mut Blend
     }
     if !here.now.contains_key("id") || word("here") == Some(&print(here.now)) {
         let mut after = here.now.clone();
-        for column in columns(of).iter().filter(|c| **c != "author_id" && !LISTS.contains(c)) {
+        for column in columns(of)
+            .iter()
+            .filter(|c| **c != "author_id" && !LISTS.contains(c))
+        {
             let value = there.get(*column).cloned().unwrap_or(Value::Null);
             let held = here.now.get(*column).unwrap_or(&Value::Null);
             if !same(held, &value) && !(value.is_null() && NEEDED.contains(column)) {
@@ -308,13 +435,36 @@ fn text(of: ImportKind, here: &Here, there: &Map<String, Value>, out: &mut Blend
         }
         out.seen.insert("here".into(), print(&after).into());
     } else {
-        out.kept.push(if of == ImportKind::Note { "text" } else { "title" }.into());
+        out.kept.push(
+            if of == ImportKind::Note {
+                "text"
+            } else {
+                "title"
+            }
+            .into(),
+        );
     }
     out.seen.insert("there".into(), new.into());
 }
 /// These are compared by themselves, or come back in another writing.
-const SELF: [&str; 8] = ["at", "author_id", "contacts", "companies", "deals", "about_contacts", "about_companies", "about_deals"];
-const LISTS: [&str; 6] = ["contacts", "companies", "deals", "about_contacts", "about_companies", "about_deals"];
+const SELF: [&str; 8] = [
+    "at",
+    "author_id",
+    "contacts",
+    "companies",
+    "deals",
+    "about_contacts",
+    "about_companies",
+    "about_deals",
+];
+const LISTS: [&str; 6] = [
+    "contacts",
+    "companies",
+    "deals",
+    "about_contacts",
+    "about_companies",
+    "about_deals",
+];
 /// The database wants something in them.
 const NEEDED: [&str; 6] = ["kind", "at", "text", "title", "status", "priority"];
 
@@ -327,12 +477,25 @@ mod tests {
         value.as_object().cloned().unwrap()
     }
     fn shaped(cols: Value) -> Shaped {
-        Shaped { cols: map(cols), ..Shaped::default() }
+        Shaped {
+            cols: map(cols),
+            ..Shaped::default()
+        }
     }
-    fn go(of: ImportKind, now: Value, by_hand: &[&str], seen: Value, there: &Shaped) -> (Value, Vec<String>) {
+    fn go(
+        of: ImportKind,
+        now: Value,
+        by_hand: &[&str],
+        seen: Value,
+        there: &Shaped,
+    ) -> (Value, Vec<String>) {
         let by_hand: Vec<String> = by_hand.iter().map(|s| s.to_string()).collect();
         let (now, seen) = (map(now), map(seen));
-        let here = Here { now: &now, by_hand: &by_hand, seen: &seen };
+        let here = Here {
+            now: &now,
+            by_hand: &by_hand,
+            seen: &seen,
+        };
         let out = blend(of, &here, there, &[]);
         (out.change.into(), out.kept)
     }
@@ -342,8 +505,17 @@ mod tests {
         let of = ImportKind::Contact;
         let there = shaped(json!({"name":"Ida Holm","phone":"2","city":"Kiel"}));
         // Never seen before: only what is empty.
-        let (change, kept) = go(of, json!({"name":"Ida H.","phone":null}), &[], json!({}), &there);
-        assert_eq!((change, kept), (json!({"phone":"2","city":"Kiel"}), vec!["name".to_owned()]));
+        let (change, kept) = go(
+            of,
+            json!({"name":"Ida H.","phone":null}),
+            &[],
+            json!({}),
+            &there,
+        );
+        assert_eq!(
+            (change, kept),
+            (json!({"phone":"2","city":"Kiel"}), vec!["name".to_owned()])
+        );
         // It said the same here as there, so it follows. What somebody wrote or emptied does not.
         let seen = json!({"name":"Ida H.","phone":"1","city":"Bonn"});
         let now = json!({"name":"Ida H.","phone":"9","city":null});
@@ -352,27 +524,53 @@ mod tests {
         assert_eq!(kept, ["city", "phone"]);
         // Nothing new there is nothing at all.
         let seen = json!({"name":"Ida Holm","phone":"2","city":"Kiel"});
-        assert_eq!(go(of, json!({"name":"X"}), &["name"], seen, &there), (json!({}), vec![]));
+        assert_eq!(
+            go(of, json!({"name":"X"}), &["name"], seen, &there),
+            (json!({}), vec![])
+        );
     }
     #[test]
     fn an_address_is_never_lost_and_no_mail_wins() {
         let of = ImportKind::Contact;
-        let there = shaped(json!({"email":"new@example.com","emails":["b@example.com"],"no_mail":true}));
+        let there =
+            shaped(json!({"email":"new@example.com","emails":["b@example.com"],"no_mail":true}));
         let now = json!({"email":"old@example.com","emails":[],"no_mail":false});
         let (change, kept) = go(of, now.clone(), &["email"], json!({}), &there);
-        assert_eq!(change, json!({"emails":["new@example.com","b@example.com"],"no_mail":true}));
+        assert_eq!(
+            change,
+            json!({"emails":["new@example.com","b@example.com"],"no_mail":true})
+        );
         assert!(kept.is_empty());
-        let (change, _) = go(of, now, &[], json!({"email":"old@example.com","no_mail":false}), &there);
-        assert_eq!(change, json!({"email":"new@example.com","emails":["old@example.com","b@example.com"],"no_mail":true}));
+        let (change, _) = go(
+            of,
+            now,
+            &[],
+            json!({"email":"old@example.com","no_mail":false}),
+            &there,
+        );
+        assert_eq!(
+            change,
+            json!({"email":"new@example.com","emails":["old@example.com","b@example.com"],"no_mail":true})
+        );
     }
     #[test]
     fn an_amount_goes_with_its_currency_and_a_stage_with_all_of_it() {
         let mut there = shaped(json!({"cents":500,"currency":"USD","reason":"price"}));
-        there.stage = map(json!({"stage_id":"s2","state":"lost","closed_at":"2026-01-01T00:00:00Z"}));
+        there.stage =
+            map(json!({"stage_id":"s2","state":"lost","closed_at":"2026-01-01T00:00:00Z"}));
         let now = json!({"cents":400,"currency":"EUR","stage_id":"s1","state":"open"});
         let seen = json!({"cents":400,"currency":"EUR","stage_id":"s1"});
-        let (change, kept) = go(ImportKind::Deal, now.clone(), &["cents", "stage"], seen.clone(), &there);
-        assert_eq!((change, kept), (json!({}), vec!["cents".to_owned(), "stage".to_owned()]));
+        let (change, kept) = go(
+            ImportKind::Deal,
+            now.clone(),
+            &["cents", "stage"],
+            seen.clone(),
+            &there,
+        );
+        assert_eq!(
+            (change, kept),
+            (json!({}), vec!["cents".to_owned(), "stage".to_owned()])
+        );
         let (change, _) = go(ImportKind::Deal, now, &[], seen, &there);
         let all = json!({"cents":500,"currency":"USD","reason":"price","stage_id":"s2","state":"lost","closed_at":"2026-01-01T00:00:00Z"});
         assert_eq!(change, all);
@@ -382,17 +580,53 @@ mod tests {
         let of = ImportKind::Note;
         let (none, base) = (Map::new(), map(json!({"text":"","receivers":[]})));
         let first = shaped(json!({"kind":"note","text":"one","at":"2026-01-01T00:00:00Z"}));
-        let made = blend(of, &Here { now: &base, by_hand: &[], seen: &none }, &first, &[]);
+        let made = blend(
+            of,
+            &Here {
+                now: &base,
+                by_hand: &[],
+                seen: &none,
+            },
+            &first,
+            &[],
+        );
         let mut now = base;
         now.extend(made.change);
         now.insert("id".into(), "x".into());
-        let again = blend(of, &Here { now: &now, by_hand: &[], seen: &made.seen }, &first, &[]);
+        let again = blend(
+            of,
+            &Here {
+                now: &now,
+                by_hand: &[],
+                seen: &made.seen,
+            },
+            &first,
+            &[],
+        );
         assert!(again.change.is_empty() && again.kept.is_empty() && again.seen == made.seen);
         let second = shaped(json!({"kind":"note","text":"two","at":"2026-01-01T00:00:00Z"}));
-        let next = blend(of, &Here { now: &now, by_hand: &[], seen: &made.seen }, &second, &[]);
+        let next = blend(
+            of,
+            &Here {
+                now: &now,
+                by_hand: &[],
+                seen: &made.seen,
+            },
+            &second,
+            &[],
+        );
         assert_eq!(Value::Object(next.change), json!({"text":"two"}));
         now.insert("text".into(), "mine".into());
-        let next = blend(of, &Here { now: &now, by_hand: &[], seen: &made.seen }, &second, &[]);
+        let next = blend(
+            of,
+            &Here {
+                now: &now,
+                by_hand: &[],
+                seen: &made.seen,
+            },
+            &second,
+            &[],
+        );
         assert!(next.change.is_empty());
         assert_eq!(next.kept, ["text"]);
     }
@@ -403,16 +637,35 @@ mod tests {
         let go = |now: Value, by_hand: &[String], seen: Value, there: Vec<Id>| {
             let (now, seen) = (map(json!({"companies": now})), map(seen));
             let mut out = Blend::default();
-            links(&Here { now: &now, by_hand, seen: &seen }, "companies", &there, 20, &mut out);
+            links(
+                &Here {
+                    now: &now,
+                    by_hand,
+                    seen: &seen,
+                },
+                "companies",
+                &there,
+                20,
+                &mut out,
+            );
             out.change.get("companies").cloned()
         };
         let there = vec![ids[2], ids[1]];
         // New to Zack: the main one of here stays in front.
-        assert_eq!(go(text(&ids[..2]), &[], json!({}), there.clone()), Some(text(&ids[..3])));
+        assert_eq!(
+            go(text(&ids[..2]), &[], json!({}), there.clone()),
+            Some(text(&ids[..3]))
+        );
         // Untouched since: it follows, with what went.
         let seen = json!({"companies": text(&ids[..2])});
-        assert_eq!(go(text(&ids[..2]), &[], seen.clone(), there.clone()), Some(text(&there)));
+        assert_eq!(
+            go(text(&ids[..2]), &[], seen.clone(), there.clone()),
+            Some(text(&there))
+        );
         // Somebody took one away here. It does not come back.
-        assert_eq!(go(text(&ids[..1]), &["companies".into()], seen, there), Some(text(&[ids[0], ids[2]])));
+        assert_eq!(
+            go(text(&ids[..1]), &["companies".into()], seen, there),
+            Some(text(&[ids[0], ids[2]]))
+        );
     }
 }

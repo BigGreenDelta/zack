@@ -31,8 +31,18 @@ pub enum Moves {
     /// It stays where it is, and this is why.
     Stays(&'static str),
 }
-const fn p(table: &'static str, column: &'static str, to: Option<CrmKind>, moves: Moves) -> Pointer {
-    Pointer { table, column, to, moves }
+const fn p(
+    table: &'static str,
+    column: &'static str,
+    to: Option<CrmKind>,
+    moves: Moves,
+) -> Pointer {
+    Pointer {
+        table,
+        column,
+        to,
+        moves,
+    }
 }
 use CrmKind::{Company as Firm, Contact as Person, Deal as Sale};
 
@@ -52,15 +62,60 @@ pub const POINTERS: &[Pointer] = &[
     p("issues", "about_deals", Some(Sale), Moves::Many(50)),
     p("visits", "contact_id", Some(Person), Moves::One),
     p("import_links", "id", None, Moves::Own),
-    p("deal_moves", "deal_id", Some(Sale), Moves::Stays("the way that the other deal took is not the way of this one")),
-    p("import_before", "id", None, Moves::Stays("a run takes back only what is still as it wrote it")),
-    p("import_seen", "id", None, Moves::Stays("a run takes back only what is still as it wrote it")),
-    p("import_rows", "is_id", None, Moves::Stays("a run looks for the record again when it writes")),
-    p("crm_merges", "keep_id", None, Moves::Stays("it says what happened")),
-    p("crm_merges", "gone_id", None, Moves::Stays("it says what happened")),
-    p("memory_entities", "object_id", None, Moves::Stays("every record has its own place in the search")),
-    p("search_sources", "object_id", None, Moves::Stays("every record has its own place in the search")),
-    p("link_mentions", "object_id", None, Moves::Stays("it is about the text of the record itself")),
+    p(
+        "deal_moves",
+        "deal_id",
+        Some(Sale),
+        Moves::Stays("the way that the other deal took is not the way of this one"),
+    ),
+    p(
+        "import_before",
+        "id",
+        None,
+        Moves::Stays("a run takes back only what is still as it wrote it"),
+    ),
+    p(
+        "import_seen",
+        "id",
+        None,
+        Moves::Stays("a run takes back only what is still as it wrote it"),
+    ),
+    p(
+        "import_rows",
+        "is_id",
+        None,
+        Moves::Stays("a run looks for the record again when it writes"),
+    ),
+    p(
+        "crm_merges",
+        "keep_id",
+        None,
+        Moves::Stays("it says what happened"),
+    ),
+    p(
+        "crm_merges",
+        "gone_id",
+        None,
+        Moves::Stays("it says what happened"),
+    ),
+    p(
+        "memory_entities",
+        "object_id",
+        None,
+        Moves::Stays("every record has its own place in the search"),
+    ),
+    p(
+        "search_sources",
+        "object_id",
+        None,
+        Moves::Stays("every record has its own place in the search"),
+    ),
+    p(
+        "link_mentions",
+        "object_id",
+        None,
+        Moves::Stays("it is about the text of the record itself"),
+    ),
 ];
 
 fn table(of: CrmKind) -> Result<(&'static str, &'static str), ErrorCode> {
@@ -76,16 +131,45 @@ fn table(of: CrmKind) -> Result<(&'static str, &'static str), ErrorCode> {
 fn gaps(of: CrmKind) -> &'static [&'static [&'static str]] {
     match of {
         Person => &[
-            &["project_id"], &["owner_id"], &["email"], &["phone"], &["mobile"], &["role"], &["website"], &["linkedin"],
-            &["address", "zip", "city", "country"], &["lifecycle"], &["lead"], &["source"],
+            &["project_id"],
+            &["owner_id"],
+            &["email"],
+            &["phone"],
+            &["mobile"],
+            &["role"],
+            &["website"],
+            &["linkedin"],
+            &["address", "zip", "city", "country"],
+            &["lifecycle"],
+            &["lead"],
+            &["source"],
         ],
         Firm => &[
-            &["owner_id"], &["domain"], &["phone"], &["website"], &["linkedin"], &["industry"], &["size"],
-            &["address", "zip", "city", "country"], &["about"], &["lifecycle"], &["lead"], &["source"],
+            &["owner_id"],
+            &["domain"],
+            &["phone"],
+            &["website"],
+            &["linkedin"],
+            &["industry"],
+            &["size"],
+            &["address", "zip", "city", "country"],
+            &["about"],
+            &["lifecycle"],
+            &["lead"],
+            &["source"],
         ],
         _ => &[
-            &["owner_id"], &["project_id"], &["cents", "currency"], &["close_on"], &["priority"], &["kind"], &["probability"],
-            &["next"], &["about"], &["reason"], &["source"],
+            &["owner_id"],
+            &["project_id"],
+            &["cents", "currency"],
+            &["close_on"],
+            &["priority"],
+            &["kind"],
+            &["probability"],
+            &["next"],
+            &["about"],
+            &["reason"],
+            &["source"],
         ],
     }
 }
@@ -102,13 +186,27 @@ fn blank(row: &Row, column: &str) -> bool {
     row.get(column).is_none_or(Value::is_null)
 }
 fn list(row: &Row, column: &str) -> Vec<Value> {
-    row.get(column).and_then(Value::as_array).cloned().unwrap_or_default()
+    row.get(column)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
 }
 /// Both lists, without what is there twice, in any case of letters.
-fn both(keep: &Row, gone: &Row, column: &str, extra: &Value, not: &Value, most: usize) -> Vec<Value> {
+fn both(
+    keep: &Row,
+    gone: &Row,
+    column: &str,
+    extra: &Value,
+    not: &Value,
+    most: usize,
+) -> Vec<Value> {
     let low = |v: &Value| v.as_str().map(str::to_lowercase);
     let mut all: Vec<Value> = vec![];
-    for one in list(keep, column).into_iter().chain([extra.clone()]).chain(list(gone, column)) {
+    for one in list(keep, column)
+        .into_iter()
+        .chain([extra.clone()])
+        .chain(list(gone, column))
+    {
         if !one.is_null() && low(&one) != low(not) && !all.iter().any(|a| low(a) == low(&one)) {
             all.push(one);
         }
@@ -119,8 +217,14 @@ fn both(keep: &Row, gone: &Row, column: &str, extra: &Value, not: &Value, most: 
 /// What the record that stays gets. `gone` fills gaps and replaces nothing.
 fn filled(of: CrmKind, keep: &Row, gone: &Row) -> Row {
     let mut new = keep.clone();
-    let mut hand: BTreeSet<String> = list(keep, "by_hand").iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
-    let theirs: BTreeSet<String> = list(gone, "by_hand").iter().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    let mut hand: BTreeSet<String> = list(keep, "by_hand")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let theirs: BTreeSet<String> = list(gone, "by_hand")
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
     let mut take = |new: &mut Row, columns: &[&str]| {
         for column in columns {
             let value = gone.get(*column).cloned().unwrap_or_default();
@@ -137,7 +241,10 @@ fn filled(of: CrmKind, keep: &Row, gone: &Row) -> Row {
             ["cents", ..] => blank(keep, "cents"),
             all => all.iter().all(|c| blank(keep, c)),
         };
-        if empty && columns.iter().any(|c| !blank(gone, c)) && !(columns[0] == "cents" && blank(gone, "cents")) {
+        if empty
+            && columns.iter().any(|c| !blank(gone, c))
+            && !(columns[0] == "cents" && blank(gone, "cents"))
+        {
             take(&mut new, columns);
         }
     }
@@ -151,28 +258,51 @@ fn filled(of: CrmKind, keep: &Row, gone: &Row) -> Row {
             }
             let main = new.get("email").cloned().unwrap_or_default();
             let other = gone.get("email").cloned().unwrap_or_default();
-            new.insert("emails".into(), both(keep, gone, "emails", &other, &main, 20).into());
+            new.insert(
+                "emails".into(),
+                both(keep, gone, "emails", &other, &main, 20).into(),
+            );
             // The name of the company belongs to the first one that is linked.
-            if list(keep, "companies").is_empty() && !blank(gone, "company") && (blank(keep, "company") || !list(gone, "companies").is_empty()) {
+            if list(keep, "companies").is_empty()
+                && !blank(gone, "company")
+                && (blank(keep, "company") || !list(gone, "companies").is_empty())
+            {
                 take(&mut new, &["company"]);
             }
-            new.insert("companies".into(), both(keep, gone, "companies", &Value::Null, &Value::Null, 20).into());
+            new.insert(
+                "companies".into(),
+                both(keep, gone, "companies", &Value::Null, &Value::Null, 20).into(),
+            );
             let no = |row: &Row| row.get("no_mail") == Some(&Value::Bool(true));
             new.insert("no_mail".into(), (no(keep) || no(gone)).into());
         }
         Firm => {
             let main = new.get("domain").cloned().unwrap_or_default();
             let other = gone.get("domain").cloned().unwrap_or_default();
-            new.insert("domains".into(), both(keep, gone, "domains", &other, &main, 20).into());
+            new.insert(
+                "domains".into(),
+                both(keep, gone, "domains", &other, &main, 20).into(),
+            );
         }
         _ => {
             for column in ["companies", "contacts"] {
-                new.insert(column.into(), both(keep, gone, column, &Value::Null, &Value::Null, 50).into());
+                new.insert(
+                    column.into(),
+                    both(keep, gone, column, &Value::Null, &Value::Null, 50).into(),
+                );
             }
         }
     }
-    new.insert("labels".into(), both(keep, gone, "labels", &Value::Null, &Value::Null, 50).into());
-    let own = |row: &Row| row.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
+    new.insert(
+        "labels".into(),
+        both(keep, gone, "labels", &Value::Null, &Value::Null, 50).into(),
+    );
+    let own = |row: &Row| {
+        row.get("fields")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default()
+    };
     let mut fields = own(keep);
     for (key, value) in own(gone) {
         if fields.get(&key).is_none_or(Value::is_null) {
@@ -236,7 +366,13 @@ fn rev_of(row: &Row) -> Result<Rev, ErrorCode> {
 }
 impl Pair {
     /// Both records, if this viewer may change them.
-    async fn load(tx: &mut Tx<'_>, viewer: &Viewer, of: CrmKind, keep: Id, gone: Id) -> Result<Self, ErrorCode> {
+    async fn load(
+        tx: &mut Tx<'_>,
+        viewer: &Viewer,
+        of: CrmKind,
+        keep: Id,
+        gone: Id,
+    ) -> Result<Self, ErrorCode> {
         let (kind, table) = table(of)?;
         let rows: Vec<Value> = sqlx::query_scalar(&format!(
             "SELECT to_jsonb(k) FROM {table} k WHERE workspace_id=$1 AND id=ANY($2) ORDER BY id FOR UPDATE"
@@ -248,7 +384,10 @@ impl Pair {
         .map_err(db)?;
         let mut two = vec![];
         for id in [keep, gone] {
-            let row = rows.iter().filter_map(Value::as_object).find(|r| text(r, "id") == id.to_string());
+            let row = rows
+                .iter()
+                .filter_map(Value::as_object)
+                .find(|r| text(r, "id") == id.to_string());
             // Somebody else's private record looks missing.
             let row = row.ok_or(NotFound)?;
             if !visible(tx, viewer, kind, id).await? {
@@ -259,7 +398,10 @@ impl Pair {
                 if owner != viewer.owner {
                     return Err(refuse(
                         Forbidden,
-                        format!("An agent merges only what belongs to its own person or to nobody. {} belongs to somebody else.", text(row, "name")),
+                        format!(
+                            "An agent merges only what belongs to its own person or to nobody. {} belongs to somebody else.",
+                            text(row, "name")
+                        ),
                         "Ask them to merge the two.",
                     ));
                 }
@@ -268,8 +410,16 @@ impl Pair {
         }
         let (gone, keep) = (two.pop().ok_or(Unavailable)?, two.pop().ok_or(Unavailable)?);
         let scope: Scope = unjson(keep["scope"].clone())?;
-        let audience = links::circle(tx, viewer.workspace, scope, id_of(&keep, "creator_id")?).await?;
-        Ok(Self { of, kind, table, keep, gone, audience })
+        let audience =
+            links::circle(tx, viewer.workspace, scope, id_of(&keep, "creator_id")?).await?;
+        Ok(Self {
+            of,
+            kind,
+            table,
+            keep,
+            gone,
+            audience,
+        })
     }
     fn ids(&self) -> Result<(Id, Id), ErrorCode> {
         Ok((id_of(&self.keep, "id")?, id_of(&self.gone, "id")?))
@@ -284,7 +434,13 @@ async fn told(tx: &mut Tx<'_>, workspace: Id, of: CrmKind, id: Id) -> Result<Val
     }
 }
 /// Writes these columns of a record, and says the new revision.
-async fn write(tx: &mut Tx<'_>, workspace: Id, table: &str, id: Id, row: &Row) -> Result<i64, ErrorCode> {
+async fn write(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    table: &str,
+    id: Id,
+    row: &Row,
+) -> Result<i64, ErrorCode> {
     let sets: String = row.keys().map(|c| format!("\"{c}\"=n.\"{c}\",")).collect();
     sqlx::query_scalar(&format!(
         "UPDATE {table} k SET {sets}rev=k.rev+1,updated_at=now() FROM jsonb_populate_record(NULL::{table},$3) n
@@ -310,7 +466,11 @@ async fn above(tx: &mut Tx<'_>, workspace: Id, company: Id) -> Result<Vec<Id>, E
     .map_err(db)
 }
 
-pub async fn crm_merge(tx: &mut Tx<'_>, call: Call<'_>, input: CrmMergeInput) -> Result<CrmMergeOutput, ErrorCode> {
+pub async fn crm_merge(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    input: CrmMergeInput,
+) -> Result<CrmMergeOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let workspace = viewer.workspace;
     let pair = Pair::load(tx, &viewer, input.of, input.keep, input.gone).await?;
@@ -318,7 +478,11 @@ pub async fn crm_merge(tx: &mut Tx<'_>, call: Call<'_>, input: CrmMergeInput) ->
     guard(input.gone_expected, Some(rev_of(&pair.gone)?))?;
     for row in [&pair.keep, &pair.gone] {
         if !blank(row, "archived_at") {
-            return Err(refuse(InvalidTransition, format!("{} is archived.", text(row, "name")), "Bring it back first."));
+            return Err(refuse(
+                InvalidTransition,
+                format!("{} is archived.", text(row, "name")),
+                "Bring it back first.",
+            ));
         }
     }
     // What only one person knows must not reach everybody by the way of a merge.
@@ -329,7 +493,10 @@ pub async fn crm_merge(tx: &mut Tx<'_>, call: Call<'_>, input: CrmMergeInput) ->
             "Share the private one first, or make both private.",
         ));
     }
-    let old = (told(tx, workspace, pair.of, input.keep).await?, told(tx, workspace, pair.of, input.gone).await?);
+    let old = (
+        told(tx, workspace, pair.of, input.keep).await?,
+        told(tx, workspace, pair.of, input.gone).await?,
+    );
 
     let mut new = filled(pair.of, &pair.keep, &pair.gone);
     if pair.of == Firm {
@@ -341,19 +508,27 @@ pub async fn crm_merge(tx: &mut Tx<'_>, call: Call<'_>, input: CrmMergeInput) ->
         } else if blank(&pair.keep, "parent_id")
             && !theirs.is_null()
             && theirs != pair.keep["id"]
-            && !above(tx, workspace, input.gone).await?.contains(&input.keep)
+            && !above(tx, workspace, input.gone)
+                .await?
+                .contains(&input.keep)
         {
             new.insert("parent_id".into(), theirs);
         }
     }
     new.retain(|column, value| pair.keep.get(column) != Some(value));
     let mut before = Before {
-        was: new.keys().map(|c| (c.clone(), pair.keep.get(c).cloned().unwrap_or_default())).collect(),
+        was: new
+            .keys()
+            .map(|c| (c.clone(), pair.keep.get(c).cloned().unwrap_or_default()))
+            .collect(),
         now: new,
         gone: 0,
         moved: vec![],
         named: vec![],
-        names: (text(&pair.gone, "name").into(), text(&pair.keep, "name").into()),
+        names: (
+            text(&pair.gone, "name").into(),
+            text(&pair.keep, "name").into(),
+        ),
         links: vec![],
         views: vec![],
     };
@@ -365,12 +540,24 @@ pub async fn crm_merge(tx: &mut Tx<'_>, call: Call<'_>, input: CrmMergeInput) ->
 
     if pair.of == Firm {
         let sql = "UPDATE contacts SET company=$4 WHERE workspace_id=$1 AND companies[1]=$2 AND lower(company)=lower($3) RETURNING id";
-        before.named = rename(tx, workspace, sql, input.gone, &before.names.0, &before.names.1).await?;
+        before.named = rename(
+            tx,
+            workspace,
+            sql,
+            input.gone,
+            &before.names.0,
+            &before.names.1,
+        )
+        .await?;
     }
     for pointer in POINTERS.iter().filter(|p| p.to == Some(pair.of)) {
         let rows = point(tx, workspace, pointer, input.gone, input.keep, &mut frame).await?;
         if !rows.is_empty() {
-            before.moved.push(Moved { table: pointer.table.into(), column: pointer.column.into(), rows });
+            before.moved.push(Moved {
+                table: pointer.table.into(),
+                column: pointer.column.into(),
+                rows,
+            });
         }
     }
     before.links = sqlx::query_scalar(
@@ -409,29 +596,66 @@ pub async fn crm_merge(tx: &mut Tx<'_>, call: Call<'_>, input: CrmMergeInput) ->
         .execute(&mut **tx)
         .await
         .map_err(db)?;
-    let mut out = CrmMergeOutput { contact: None, company: None, deal: None };
+    let mut out = CrmMergeOutput {
+        contact: None,
+        company: None,
+        deal: None,
+    };
     match pair.of {
         Person => out.contact = contacts::contacts(tx, &viewer, &[input.keep]).await?.pop(),
-        Firm => out.company = companies::companies(tx, &viewer, &[input.keep]).await?.pop(),
+        Firm => {
+            out.company = companies::companies(tx, &viewer, &[input.keep])
+                .await?
+                .pop()
+        }
         _ => out.deal = deals::deals(tx, &viewer, &[input.keep]).await?.pop(),
     }
     Ok(out)
 }
-async fn rename(tx: &mut Tx<'_>, workspace: Id, sql: &str, at: Id, from: &str, to: &str) -> Result<Vec<Id>, ErrorCode> {
-    let rows = sqlx::query_scalar(sql).bind(workspace).bind(at).bind(from).bind(to);
+async fn rename(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    sql: &str,
+    at: Id,
+    from: &str,
+    to: &str,
+) -> Result<Vec<Id>, ErrorCode> {
+    let rows = sqlx::query_scalar(sql)
+        .bind(workspace)
+        .bind(at)
+        .bind(from)
+        .bind(to);
     rows.fetch_all(&mut **tx).await.map_err(db)
 }
 /// Whoever sees a view hears that it changed.
-async fn follow_views(tx: &mut Tx<'_>, workspace: Id, views: Vec<(Id, i64, Value, bool, Id)>, frame: &mut Frame) -> Result<Vec<Value>, ErrorCode> {
+async fn follow_views(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    views: Vec<(Id, i64, Value, bool, Id)>,
+    frame: &mut Frame,
+) -> Result<Vec<Value>, ErrorCode> {
     let mut all = vec![];
     for (id, rev, row, private, owner) in views {
-        deals::follow(tx, workspace, "crm_view", vec![(id, rev, private, owner)], frame).await?;
+        deals::follow(
+            tx,
+            workspace,
+            "crm_view",
+            vec![(id, rev, private, owner)],
+            frame,
+        )
+        .await?;
         all.push(row);
     }
     Ok(all)
 }
 /// One line in the history about both, and everything that a commit about them needs.
-async fn tell(tx: &mut Tx<'_>, call: &Call<'_>, pair: &Pair, old: (Value, Value), mut frame: Frame) -> Result<Id, ErrorCode> {
+async fn tell(
+    tx: &mut Tx<'_>,
+    call: &Call<'_>,
+    pair: &Pair,
+    old: (Value, Value),
+    mut frame: Frame,
+) -> Result<Id, ErrorCode> {
     let workspace = call.auth.workspace;
     let (keep, gone) = pair.ids()?;
     let mut changes = vec![];
@@ -457,9 +681,25 @@ async fn tell(tx: &mut Tx<'_>, call: &Call<'_>, pair: &Pair, old: (Value, Value)
 }
 
 /// Whatever pointed at `from` points at `to`.
-async fn point(tx: &mut Tx<'_>, workspace: Id, pointer: &Pointer, from: Id, to: Id, frame: &mut Frame) -> Result<Vec<Value>, ErrorCode> {
-    let Pointer { table, column, moves, .. } = pointer;
-    let marks = if *table == "visits" { "" } else { ",rev=k.rev+1,updated_at=now()" };
+async fn point(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    pointer: &Pointer,
+    from: Id,
+    to: Id,
+    frame: &mut Frame,
+) -> Result<Vec<Value>, ErrorCode> {
+    let Pointer {
+        table,
+        column,
+        moves,
+        ..
+    } = pointer;
+    let marks = if *table == "visits" {
+        ""
+    } else {
+        ",rev=k.rev+1,updated_at=now()"
+    };
     let sql = match moves {
         Moves::One => format!(
             "UPDATE {table} k SET {column}=$3{marks} WHERE k.workspace_id=$1 AND k.{column}=$2 AND k.id<>$3 RETURNING k.id,jsonb_build_object('id',k.id)"
@@ -475,13 +715,25 @@ async fn point(tx: &mut Tx<'_>, workspace: Id, pointer: &Pointer, from: Id, to: 
         ),
         Moves::Own | Moves::Stays(_) => return Ok(vec![]),
     };
-    let rows: Vec<(Id, Value)> = sqlx::query_as(&sql).bind(workspace).bind(from).bind(to).fetch_all(&mut **tx).await.map_err(db)?;
+    let rows: Vec<(Id, Value)> = sqlx::query_as(&sql)
+        .bind(workspace)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
     let (ids, rows): (Vec<Id>, Vec<Value>) = rows.into_iter().unzip();
     news(tx, workspace, table, &ids, frame).await?;
     Ok(rows)
 }
 /// Computers that keep these records get them again.
-async fn news(tx: &mut Tx<'_>, workspace: Id, table: &str, ids: &[Id], frame: &mut Frame) -> Result<(), ErrorCode> {
+async fn news(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    table: &str,
+    ids: &[Id],
+    frame: &mut Frame,
+) -> Result<(), ErrorCode> {
     let kind = match table {
         "contacts" => "contact",
         "companies" => "company",
@@ -489,7 +741,11 @@ async fn news(tx: &mut Tx<'_>, workspace: Id, table: &str, ids: &[Id], frame: &m
         "issues" => "issue",
         // They are read page by page. Older programs keep those that somebody typed.
         "contact_notes" => {
-            for note in contacts::stored_notes(tx, workspace, ids).await?.iter().filter(|n| n.source.is_none()) {
+            for note in contacts::stored_notes(tx, workspace, ids)
+                .await?
+                .iter()
+                .filter(|n| n.source.is_none())
+            {
                 let audience = contacts::note_audience(tx, workspace, note).await?;
                 frame.follow("contact_note", note.id, note.rev, audience);
             }
@@ -497,12 +753,14 @@ async fn news(tx: &mut Tx<'_>, workspace: Id, table: &str, ids: &[Id], frame: &m
         }
         _ => return Ok(()),
     };
-    let rows = sqlx::query_as(&format!("SELECT id,rev,scope='private',creator_id FROM {table} WHERE workspace_id=$1 AND id=ANY($2)"))
-        .bind(workspace)
-        .bind(ids)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
+    let rows = sqlx::query_as(&format!(
+        "SELECT id,rev,scope='private',creator_id FROM {table} WHERE workspace_id=$1 AND id=ANY($2)"
+    ))
+    .bind(workspace)
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
     deals::follow(tx, workspace, kind, rows, frame).await
 }
 
@@ -531,23 +789,41 @@ pub(crate) async fn undo(tx: &mut Tx<'_>, call: Call<'_>, event: &Event) -> Resu
     if rev_of(&pair.gone)? != Rev::new(before.gone)? {
         return Err(StaleRevision);
     }
-    let old = (told(tx, workspace, pair.of, keep).await?, told(tx, workspace, pair.of, gone).await?);
+    let old = (
+        told(tx, workspace, pair.of, keep).await?,
+        told(tx, workspace, pair.of, gone).await?,
+    );
     let mut frame = Frame::default();
 
     // Those that belong together go back together.
     let mut groups: Vec<Vec<&str>> = gaps(pair.of).iter().map(|g| g.to_vec()).collect();
-    groups.extend([vec!["next_id", "next_step", "next_on"], vec!["company", "companies"]]);
-    let same = |c: &str| before.now.get(c).is_none_or(|now| pair.keep.get(c) == Some(now));
+    groups.extend([
+        vec!["next_id", "next_step", "next_on"],
+        vec!["company", "companies"],
+    ]);
+    let same = |c: &str| {
+        before
+            .now
+            .get(c)
+            .is_none_or(|now| pair.keep.get(c) == Some(now))
+    };
     let mut back = before.was.clone();
-    back.retain(|column, _| match groups.iter().find(|g| g.contains(&&**column)) {
-        Some(group) => group.iter().all(|c| same(c)),
-        None => same(column),
-    });
+    back.retain(
+        |column, _| match groups.iter().find(|g| g.contains(&&**column)) {
+            Some(group) => group.iter().all(|c| same(c)),
+            None => same(column),
+        },
+    );
     if let (Some(was), Some(now)) = (before.was.get("fields"), before.now.get("fields"))
         && !back.contains_key("fields")
     {
         // Somebody wrote another own field since. The ones that came over go all the same.
-        let mut fields = pair.keep.get("fields").and_then(Value::as_object).cloned().unwrap_or_default();
+        let mut fields = pair
+            .keep
+            .get("fields")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         fields.retain(|key, value| was.get(key).is_some() || now.get(key) != Some(value));
         back.insert("fields".into(), fields.into());
     }
@@ -556,10 +832,21 @@ pub(crate) async fn undo(tx: &mut Tx<'_>, call: Call<'_>, event: &Event) -> Resu
     write(tx, workspace, pair.table, gone, &here).await?;
 
     for moved in &before.moved {
-        let Some(pointer) = POINTERS.iter().find(|p| p.table == moved.table && p.column == moved.column) else {
+        let Some(pointer) = POINTERS
+            .iter()
+            .find(|p| p.table == moved.table && p.column == moved.column)
+        else {
             continue;
         };
-        unpoint(tx, workspace, pointer, &moved.rows, (gone, keep), &mut frame).await?;
+        unpoint(
+            tx,
+            workspace,
+            pointer,
+            &moved.rows,
+            (gone, keep),
+            &mut frame,
+        )
+        .await?;
     }
     if !before.named.is_empty() {
         sqlx::query("UPDATE contacts SET company=$4 WHERE workspace_id=$1 AND id=ANY($2) AND company=$3 AND companies[1]=$5")
@@ -612,8 +899,17 @@ async fn unpoint(
     (gone, keep): (Id, Id),
     frame: &mut Frame,
 ) -> Result<(), ErrorCode> {
-    let Pointer { table, column, moves, .. } = pointer;
-    let marks = if *table == "visits" { "" } else { ",rev=k.rev+1,updated_at=now()" };
+    let Pointer {
+        table,
+        column,
+        moves,
+        ..
+    } = pointer;
+    let marks = if *table == "visits" {
+        ""
+    } else {
+        ",rev=k.rev+1,updated_at=now()"
+    };
     let sql = match moves {
         Moves::One => format!(
             "UPDATE {table} k SET {column}=$3{marks} FROM jsonb_array_elements($4) x WHERE k.workspace_id=$1 AND k.id=(x->>'id')::uuid AND k.{column}=$2 RETURNING k.id"
@@ -628,6 +924,13 @@ async fn unpoint(
         Moves::Own | Moves::Stays(_) => return Ok(()),
     };
     let rows = Value::Array(rows.to_vec());
-    let ids: Vec<Id> = sqlx::query_scalar(&sql).bind(workspace).bind(keep).bind(gone).bind(rows).fetch_all(&mut **tx).await.map_err(db)?;
+    let ids: Vec<Id> = sqlx::query_scalar(&sql)
+        .bind(workspace)
+        .bind(keep)
+        .bind(gone)
+        .bind(rows)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
     news(tx, workspace, table, &ids, frame).await
 }

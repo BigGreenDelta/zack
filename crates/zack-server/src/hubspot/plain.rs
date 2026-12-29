@@ -18,7 +18,8 @@ pub(super) fn plain(html: &str) -> String {
             rest = comment.split_once("-->").map_or("", |(_, after)| after);
             continue;
         }
-        let begins = rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
+        let begins =
+            rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!');
         let Some(end) = end(rest).filter(|_| begins) else {
             out.words(&rest[..1]);
             rest = &rest[1..];
@@ -30,7 +31,11 @@ pub(super) fn plain(html: &str) -> String {
             Some(tag) => (true, tag),
             None => (false, tag),
         };
-        let name = tag.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default().to_ascii_lowercase();
+        let name = tag
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         match &*name {
             "script" | "style" | "head" | "title" if !closes => {
                 // Nothing in there was written by anybody.
@@ -39,7 +44,8 @@ pub(super) fn plain(html: &str) -> String {
                 rest = &rest[close..];
             }
             "br" => out.line(1),
-            "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "table" | "ul" | "ol" | "pre" => out.line(2),
+            "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "table" | "ul"
+            | "ol" | "pre" => out.line(2),
             "div" | "tr" | "section" | "article" | "hr" => out.line(1),
             "li" if !closes => {
                 out.line(1);
@@ -96,27 +102,65 @@ fn address(tag: &str) -> Option<String> {
         rest = after;
     }
     to.push_str(rest);
-    let fine = ["https://", "http://", "mailto:"].iter().any(|s| to.to_ascii_lowercase().starts_with(s));
+    let fine = ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|s| to.to_ascii_lowercase().starts_with(s));
     fine.then_some(to)
 }
 /// The sign at the start of the text, and what follows it.
 fn entity(text: &str) -> (char, &str) {
     let plain = ('&', &text[1..]);
-    let Some(end) = text.char_indices().take(12).find(|(_, c)| *c == ';').map(|(at, _)| at) else {
+    let Some(end) = text
+        .char_indices()
+        .take(12)
+        .find(|(_, c)| *c == ';')
+        .map(|(at, _)| at)
+    else {
         return plain;
     };
     let name = &text[1..end];
-    let number = name.strip_prefix('#').and_then(|n| match n.strip_prefix(['x', 'X']) {
-        Some(hex) => u32::from_str_radix(hex, 16).ok(),
-        None => n.parse().ok(),
-    });
+    let number = name
+        .strip_prefix('#')
+        .and_then(|n| match n.strip_prefix(['x', 'X']) {
+            Some(hex) => u32::from_str_radix(hex, 16).ok(),
+            None => n.parse().ok(),
+        });
     const SIGNS: &[(&str, char)] = &[
-        ("amp", '&'), ("lt", '<'), ("gt", '>'), ("quot", '"'), ("apos", '\''), ("nbsp", ' '),
-        ("auml", 'ä'), ("ouml", 'ö'), ("uuml", 'ü'), ("Auml", 'Ä'), ("Ouml", 'Ö'), ("Uuml", 'Ü'), ("szlig", 'ß'),
-        ("eacute", 'é'), ("egrave", 'è'), ("agrave", 'à'), ("ccedil", 'ç'), ("euro", '€'), ("pound", '£'),
-        ("ndash", '–'), ("mdash", '—'), ("hellip", '…'), ("bull", '•'), ("middot", '·'), ("copy", '©'), ("reg", '®'),
-        ("lsquo", '‘'), ("rsquo", '’'), ("ldquo", '“'), ("rdquo", '”'), ("bdquo", '„'), ("laquo", '«'), ("raquo", '»'),
-        ("zwnj", ' '), ("shy", '\u{ad}'),
+        ("amp", '&'),
+        ("lt", '<'),
+        ("gt", '>'),
+        ("quot", '"'),
+        ("apos", '\''),
+        ("nbsp", ' '),
+        ("auml", 'ä'),
+        ("ouml", 'ö'),
+        ("uuml", 'ü'),
+        ("Auml", 'Ä'),
+        ("Ouml", 'Ö'),
+        ("Uuml", 'Ü'),
+        ("szlig", 'ß'),
+        ("eacute", 'é'),
+        ("egrave", 'è'),
+        ("agrave", 'à'),
+        ("ccedil", 'ç'),
+        ("euro", '€'),
+        ("pound", '£'),
+        ("ndash", '–'),
+        ("mdash", '—'),
+        ("hellip", '…'),
+        ("bull", '•'),
+        ("middot", '·'),
+        ("copy", '©'),
+        ("reg", '®'),
+        ("lsquo", '‘'),
+        ("rsquo", '’'),
+        ("ldquo", '“'),
+        ("rdquo", '”'),
+        ("bdquo", '„'),
+        ("laquo", '«'),
+        ("raquo", '»'),
+        ("zwnj", ' '),
+        ("shy", '\u{ad}'),
     ];
     let named = || SIGNS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c);
     match number.and_then(char::from_u32).or_else(named) {
@@ -175,14 +219,32 @@ mod tests {
             ("a &lt; b &amp;&amp; c", "a < b && c"),
             ("3 < 4 and 5 > 4", "3 < 4 and 5 > 4"),
             ("<p>One</p><p>Two<br>Three</p>", "One\n\nTwo\nThree"),
-            ("<div style=\"x>y\">Gr&uuml;&szlig;e,&nbsp;<b>Mia</b></div>", "Grüße, Mia"),
-            ("<ul><li><p>first</p></li><li>second</li></ul>end", "- first\n- second\n\nend"),
-            ("<style>p{color:red}</style><!-- no --><script>bad()</script>Good<img src=x>", "Good"),
-            ("See <a href=\"https://example.com/a?b=1&amp;c=2\">the plan</a>.", "See the plan (https://example.com/a?b=1&c=2)."),
-            ("<a href='https://example.com/'>example.com</a>", "example.com"),
+            (
+                "<div style=\"x>y\">Gr&uuml;&szlig;e,&nbsp;<b>Mia</b></div>",
+                "Grüße, Mia",
+            ),
+            (
+                "<ul><li><p>first</p></li><li>second</li></ul>end",
+                "- first\n- second\n\nend",
+            ),
+            (
+                "<style>p{color:red}</style><!-- no --><script>bad()</script>Good<img src=x>",
+                "Good",
+            ),
+            (
+                "See <a href=\"https://example.com/a?b=1&amp;c=2\">the plan</a>.",
+                "See the plan (https://example.com/a?b=1&c=2).",
+            ),
+            (
+                "<a href='https://example.com/'>example.com</a>",
+                "example.com",
+            ),
             ("<a href='javascript:x()'>press</a>", "press"),
             ("&#8364; 5 &#x41;&unknown; R&D", "€ 5 A&unknown; R&D"),
-            ("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>", "a b\nc"),
+            (
+                "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>",
+                "a b\nc",
+            ),
             ("<script>never ends", ""),
             ("<p title=\"open>text</p>", "text"),
         ] {

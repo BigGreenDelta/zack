@@ -84,24 +84,38 @@ pub(super) async fn sense(tx: &mut Tx<'_>, run: &Run, of: ImportKind) -> Result<
         .map_err(db)?;
         for row in rows {
             let plan: Plan = unjson(row.get("plan"))?;
-            pipes.push(Pipe { outside: row.get("outside_id"), id: row.get("is_id"), stages: plan.stages });
+            pipes.push(Pipe {
+                outside: row.get("outside_id"),
+                id: row.get("is_id"),
+                stages: plan.stages,
+            });
         }
         if pipes.is_empty() {
             // Nothing there says anything about pipelines, so everything begins in the first one.
             let all = pipelines(tx, run.auth.workspace, None).await?;
-            pipes.extend(all.into_iter().find(|p| !p.archived).map(|p| Pipe {
-                outside: String::new(),
-                id: p.id,
-                stages: p.stages.iter().map(|s| (values::squeezed(&s.name), s.id, s.kind)).collect(),
+            pipes.extend(all.into_iter().find(|p| !p.archived).map(|p| {
+                Pipe {
+                    outside: String::new(),
+                    id: p.id,
+                    stages: p
+                        .stages
+                        .iter()
+                        .map(|s| (values::squeezed(&s.name), s.id, s.kind))
+                        .collect(),
+                }
             }));
         }
     }
-    let currency: Option<String> = sqlx::query_scalar("SELECT currency FROM crm_settings WHERE workspace_id=$1")
-        .bind(run.auth.workspace)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(db)?;
-    let people = run.people.iter().map(|p| (p.outside.clone(), (p.is, p.name.clone())));
+    let currency: Option<String> =
+        sqlx::query_scalar("SELECT currency FROM crm_settings WHERE workspace_id=$1")
+            .bind(run.auth.workspace)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?;
+    let people = run
+        .people
+        .iter()
+        .map(|p| (p.outside.clone(), (p.is, p.name.clone())));
     Ok(Sense {
         clock: clock(tx, &run.zone).await?,
         currency: currency.unwrap_or_else(|| "EUR".into()),
@@ -112,7 +126,11 @@ pub(super) async fn sense(tx: &mut Tx<'_>, run: &Run, of: ImportKind) -> Result<
     })
 }
 /// Rows of a kind that are or will be here.
-async fn staged(tx: &mut Tx<'_>, run: &Run, of: ImportKind) -> Result<Vec<(Value, Option<Id>)>, ErrorCode> {
+async fn staged(
+    tx: &mut Tx<'_>,
+    run: &Run,
+    of: ImportKind,
+) -> Result<Vec<(Value, Option<Id>)>, ErrorCode> {
     sqlx::query_as(
         "SELECT data,is_id FROM import_rows WHERE workspace_id=$1 AND run_id=$2 AND of=$3 AND does IN ('new','changed') ORDER BY place",
     )
@@ -158,7 +176,13 @@ pub(super) async fn work(
     }
 }
 
-async fn make_fields(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: &mut Frame, lines: Vec<Line>) -> Result<Vec<Done>, ErrorCode> {
+async fn make_fields(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    run: &mut Run,
+    frame: &mut Frame,
+    lines: Vec<Line>,
+) -> Result<Vec<Done>, ErrorCode> {
     let workspace = viewer.workspace;
     let dry = run.state == ImportState::Reading;
     let mut all = fields(tx, workspace, None).await?;
@@ -242,7 +266,16 @@ async fn make_fields(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: &mu
                 .await
                 .map_err(db)?;
                 let (was, wrote) = (json!({"options": old}), json!({"options": options}));
-                before(tx, run, of, id, was.as_object(), wrote.as_object().ok_or(Unavailable)?, rev).await?;
+                before(
+                    tx,
+                    run,
+                    of,
+                    id,
+                    was.as_object(),
+                    wrote.as_object().ok_or(Unavailable)?,
+                    rev,
+                )
+                .await?;
                 frame.upsert("crm_field", id, Rev::new(rev)?);
             }
         }
@@ -252,7 +285,13 @@ async fn make_fields(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: &mu
     Ok(done)
 }
 
-async fn make_pipelines(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: &mut Frame, lines: Vec<Line>) -> Result<Vec<Done>, ErrorCode> {
+async fn make_pipelines(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    run: &mut Run,
+    frame: &mut Frame,
+    lines: Vec<Line>,
+) -> Result<Vec<Done>, ErrorCode> {
     let workspace = viewer.workspace;
     let dry = run.state == ImportState::Reading;
     let of = ImportKind::Pipeline;
@@ -260,32 +299,76 @@ async fn make_pipelines(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: 
     let mut done = vec![];
     for line in lines {
         let new: NewPipeline = unjson(Value::Object(line.data.clone()))?;
-        let name = new.name.as_deref().map(|n| values::cut(n, 180).0).filter(|n| !n.is_empty());
+        let name = new
+            .name
+            .as_deref()
+            .map(|n| values::cut(n, 180).0)
+            .filter(|n| !n.is_empty());
         let who = (Some(line.outside.clone()), name.clone());
-        let stage_there = |s: &NewStage| format!("{}/{}", line.outside, s.outside).chars().take(200).collect::<String>();
+        let stage_there = |s: &NewStage| {
+            format!("{}/{}", line.outside, s.outside)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        };
         let asked: Vec<String> = new.stages.iter().map(stage_there).collect();
         let linked = link(tx, run, "pipeline", std::slice::from_ref(&line.outside)).await?;
         let linked_stages = link(tx, run, "stage", &asked).await?;
-        let by_name = |p: &&Pipeline| !p.archived && name.as_deref().is_none_or(|n| values::squeezed(&p.name) == values::squeezed(n));
-        let held = linked.get(&line.outside).and_then(|l| all.iter().position(|p| p.id == l.id && !p.archived));
+        let by_name = |p: &&Pipeline| {
+            !p.archived
+                && name
+                    .as_deref()
+                    .is_none_or(|n| values::squeezed(&p.name) == values::squeezed(n))
+        };
+        let held = linked
+            .get(&line.outside)
+            .and_then(|l| all.iter().position(|p| p.id == l.id && !p.archived));
         let held = held.or_else(|| all.iter().position(|p| by_name(&p)));
         // The ids that the look before gave to what is new.
-        let planned: Plan = line.plan.clone().map(unjson).transpose()?.unwrap_or_default();
-        let given = |outside: &str| planned.stages.iter().find(|(o, ..)| o == outside).map(|(_, id, _)| *id);
+        let planned: Plan = line
+            .plan
+            .clone()
+            .map(unjson)
+            .transpose()?
+            .unwrap_or_default();
+        let given = |outside: &str| {
+            planned
+                .stages
+                .iter()
+                .find(|(o, ..)| o == outside)
+                .map(|(_, id, _)| *id)
+        };
         let mut stages = held.map(|n| all[n].stages.clone()).unwrap_or_default();
         let old = stages.clone();
         let mut plan = Plan::default();
         let mut missing = vec![];
         for stage in &new.stages {
             let small = values::squeezed(&stage.name);
-            let by_link = linked_stages.get(&stage_there(stage)).and_then(|l| stages.iter().find(|s| s.id == l.id));
-            let by_name = || stages.iter().find(|s| values::squeezed(&s.name) == small && (s.kind == stage.kind || held.is_some()));
+            let by_link = linked_stages
+                .get(&stage_there(stage))
+                .and_then(|l| stages.iter().find(|s| s.id == l.id));
+            let by_name = || {
+                stages.iter().find(|s| {
+                    values::squeezed(&s.name) == small && (s.kind == stage.kind || held.is_some())
+                })
+            };
             // There is one stage for what is won, whatever it is called there.
-            let won = || stages.iter().find(|s| stage.kind == StageKind::Won && s.kind == StageKind::Won);
-            let one_lost = new.stages.iter().filter(|s| s.kind == StageKind::Lost).count() == 1;
+            let won = || {
+                stages
+                    .iter()
+                    .find(|s| stage.kind == StageKind::Won && s.kind == StageKind::Won)
+            };
+            let one_lost = new
+                .stages
+                .iter()
+                .filter(|s| s.kind == StageKind::Lost)
+                .count()
+                == 1;
             let lost = || {
                 let mut all = stages.iter().filter(|s| s.kind == StageKind::Lost);
-                let first = all.next().filter(|_| stage.kind == StageKind::Lost && one_lost);
+                let first = all
+                    .next()
+                    .filter(|_| stage.kind == StageKind::Lost && one_lost);
                 first.filter(|_| all.next().is_none())
             };
             if let Some(s) = by_link.or_else(by_name).or_else(won).or_else(lost) {
@@ -296,8 +379,14 @@ async fn make_pipelines(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: 
                 missing.push(stage.name.clone());
                 continue;
             }
-            let made = made(&stage.name, stage.kind, stage.probability, given(&stage.outside))?;
-            plan.stages.push((stage.outside.clone(), made.id, made.kind));
+            let made = made(
+                &stage.name,
+                stage.kind,
+                stage.probability,
+                given(&stage.outside),
+            )?;
+            plan.stages
+                .push((stage.outside.clone(), made.id, made.kind));
             // What ends stands at the end.
             let place = match made.kind {
                 StageKind::Open => stages.iter().position(|s| s.kind != StageKind::Open),
@@ -313,7 +402,11 @@ async fn make_pipelines(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: 
         }
         if held.is_none() {
             // Every pipeline has all three.
-            for (kind, name) in [(StageKind::Open, "Open"), (StageKind::Won, "Won"), (StageKind::Lost, "Lost")] {
+            for (kind, name) in [
+                (StageKind::Open, "Open"),
+                (StageKind::Won, "Won"),
+                (StageKind::Lost, "Lost"),
+            ] {
                 if !stages.iter().any(|s| s.kind == kind) {
                     let key = format!("+{}", wire(&kind));
                     let made = made(name, kind, None, given(&key))?;
@@ -329,7 +422,11 @@ async fn make_pipelines(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: 
             spread(&mut stages, &new.stages);
         }
         for name in missing {
-            let why = if viewer.admin { ImportWhy::TooMany } else { ImportWhy::AdminOnly };
+            let why = if viewer.admin {
+                ImportWhy::TooMany
+            } else {
+                ImportWhy::AdminOnly
+            };
             run.problem(of, who.clone(), why, Some(name));
         }
         let (id, does) = match held {
@@ -365,13 +462,25 @@ async fn make_pipelines(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: 
             let was = json!({"stages": old});
             let was = was.as_object().filter(|_| does == Does::Changed);
             let wrote = json!({"stages": stages});
-            before(tx, run, of, id, was, wrote.as_object().ok_or(Unavailable)?, rev).await?;
+            before(
+                tx,
+                run,
+                of,
+                id,
+                was,
+                wrote.as_object().ok_or(Unavailable)?,
+                rev,
+            )
+            .await?;
             frame.upsert("crm_pipeline", id, Rev::new(rev)?);
         }
         if !dry {
             let mut links = Links::default();
             for (outside, stage, _) in plan.stages.iter().filter(|(o, ..)| !o.starts_with('+')) {
-                let there = format!("{}/{outside}", line.outside).chars().take(200).collect();
+                let there = format!("{}/{outside}", line.outside)
+                    .chars()
+                    .take(200)
+                    .collect();
                 links.add("stage", there, *stage, Map::new());
             }
             links.save(tx, run).await?;
@@ -382,7 +491,12 @@ async fn make_pipelines(tx: &mut Tx<'_>, viewer: &Viewer, run: &mut Run, frame: 
     }
     Ok(done)
 }
-fn made(name: &str, kind: StageKind, probability: Option<u8>, id: Option<Id>) -> Result<DealStage, ErrorCode> {
+fn made(
+    name: &str,
+    kind: StageKind,
+    probability: Option<u8>,
+    id: Option<Id>,
+) -> Result<DealStage, ErrorCode> {
     Ok(DealStage {
         id: id.unwrap_or_else(Id::new_v4),
         name: Short::new(&values::cut(name, 80).0).ok_or(Unavailable)?,
@@ -399,9 +513,16 @@ fn made(name: &str, kind: StageKind, probability: Option<u8>, id: Option<Id>) ->
 }
 /// Nobody said how likely a stage is, so each one is a bit more likely than the one before.
 fn spread(stages: &mut [DealStage], new: &[NewStage]) {
-    let said: BTreeMap<String, u8> = new.iter().filter_map(|s| Some((values::squeezed(&s.name), s.probability?))).collect();
+    let said: BTreeMap<String, u8> = new
+        .iter()
+        .filter_map(|s| Some((values::squeezed(&s.name), s.probability?)))
+        .collect();
     let open = stages.iter().filter(|s| s.kind == StageKind::Open).count();
-    for (n, stage) in stages.iter_mut().filter(|s| s.kind == StageKind::Open).enumerate() {
+    for (n, stage) in stages
+        .iter_mut()
+        .filter(|s| s.kind == StageKind::Open)
+        .enumerate()
+    {
         if !said.contains_key(&values::squeezed(&stage.name)) {
             stage.probability = u8::try_from((n + 1) * 100 / (open + 1)).unwrap_or(50);
         }

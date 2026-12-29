@@ -13,7 +13,8 @@ use std::{
     time::Duration,
 };
 use zack_proto::{
-    CrmImportOutput, ErrorCode, Id, ImportKind, ImportRun, ImportState, ImportWhy, KeyName, crm_columns,
+    CrmImportOutput, ErrorCode, Id, ImportKind, ImportRun, ImportState, ImportWhy, KeyName,
+    crm_columns,
     csv::{self, Table},
     phrase,
 };
@@ -41,7 +42,10 @@ const LARGEST: u64 = 512 * 1024 * 1024;
 pub fn knows(verb: &str, args: &[String]) -> bool {
     let first = args.first().map_or("", String::as_str);
     let ours = ["--go", "--undo", "--key", "--yes", "--private", "--mails"];
-    verb == "import" && (commands::asks_help(first) || ours.contains(&first) || !first.is_empty() && !first.starts_with("--"))
+    verb == "import"
+        && (commands::asks_help(first)
+            || ours.contains(&first)
+            || !first.is_empty() && !first.starts_with("--"))
 }
 
 #[derive(Default)]
@@ -66,7 +70,8 @@ fn asked(args: &[String]) -> Result<Asked> {
         match &**arg {
             "--key" => {
                 let name = args.next().and_then(|v| v.parse().ok());
-                asked.key = Some(name.ok_or_else(|| Error::invalid("Name the key like tools/HUBSPOT."))?);
+                asked.key =
+                    Some(name.ok_or_else(|| Error::invalid("Name the key like tools/HUBSPOT."))?);
             }
             "--go" => asked.go = Some(run(args.next())?),
             "--undo" => asked.undo = Some(run(args.next())?),
@@ -78,8 +83,15 @@ fn asked(args: &[String]) -> Result<Asked> {
             file => asked.files.push(file.into()),
         }
     }
-    let ways = [asked.hubspot, !asked.files.is_empty(), asked.go.is_some(), asked.undo.is_some()];
-    if ways.iter().filter(|w| **w).count() != 1 || !asked.hubspot && (asked.key.is_some() || asked.mails) {
+    let ways = [
+        asked.hubspot,
+        !asked.files.is_empty(),
+        asked.go.is_some(),
+        asked.undo.is_some(),
+    ];
+    if ways.iter().filter(|w| **w).count() != 1
+        || !asked.hubspot && (asked.key.is_some() || asked.mails)
+    {
         return Err(Error::invalid(HELP.trim_end()));
     }
     Ok(asked)
@@ -118,7 +130,9 @@ pub async fn run(client: &Client, args: &[String]) -> Result<()> {
         return commands::print_line("Everything is here already.");
     }
     if !asked.yes && !agreed()? {
-        return commands::print_line(&format!("Nothing is written yet. To write it: zack crm import --go {id} --yes"));
+        return commands::print_line(&format!(
+            "Nothing is written yet. To write it: zack crm import --go {id} --yes"
+        ));
     }
     let run = step(client, id, "write").await?;
     let run = follow(client, run).await?;
@@ -171,7 +185,10 @@ async fn begin(client: &Client, asked: &Asked) -> Result<Id> {
             return Err(Error::invalid(format!("{} is too large.", path.display())));
         }
         let bytes = std::fs::read(path).at(path.display())?;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         for table in csv::tables(&name, &bytes).map_err(Error::invalid)? {
             let Some(heads) = table.rows.first().filter(|_| table.rows.len() > 1) else {
                 eprintln!("{} is empty.", table.name);
@@ -186,12 +203,23 @@ async fn begin(client: &Client, asked: &Asked) -> Result<Id> {
         return Err(Error::invalid("There is nothing in these files."));
     }
     // Companies first, so that contacts and deals find theirs.
-    let order = [ImportKind::Company, ImportKind::Contact, ImportKind::Deal, ImportKind::Task, ImportKind::Note];
+    let order = [
+        ImportKind::Company,
+        ImportKind::Contact,
+        ImportKind::Deal,
+        ImportKind::Task,
+        ImportKind::Note,
+    ];
     tables.sort_by_key(|(of, _)| order.iter().position(|o| o == of));
     start["source"] = "csv".into();
     start["zone"] = phrase::zone().into();
     let names: Vec<&str> = tables.iter().map(|(_, t)| &*t.name).collect();
-    start["name"] = names.join(", ").chars().take(180).collect::<String>().into();
+    start["name"] = names
+        .join(", ")
+        .chars()
+        .take(180)
+        .collect::<String>()
+        .into();
     send(client, json!({"start": start})).await?;
     let all = tables.len();
     // The lines of one kind count through all of its files.
@@ -231,9 +259,24 @@ fn parts(width: usize, lines: &[Vec<String>]) -> impl Iterator<Item = Vec<&[Stri
 /// The key as it is stored now.
 async fn stored(client: &Client, key: &KeyName) -> Result<Value> {
     let found = client.call_op("key.get", &json!({"ref": key}), None).await;
-    let missing = || Error::invalid(format!("There is no key {key} for you. Store it once: zack keys set {key} --host api.hubapi.com"));
-    let mut data = found.map_err(|e| if e.api_code() == Some(ErrorCode::NotFound) { missing() } else { e })?.body["data"].take();
-    Some(data["key_ref"].take()).filter(Value::is_object).ok_or_else(missing)
+    let missing = || {
+        Error::invalid(format!(
+            "There is no key {key} for you. Store it once: zack keys set {key} --host api.hubapi.com"
+        ))
+    };
+    let mut data = found
+        .map_err(|e| {
+            if e.api_code() == Some(ErrorCode::NotFound) {
+                missing()
+            } else {
+                e
+            }
+        })?
+        .body["data"]
+        .take();
+    Some(data["key_ref"].take())
+        .filter(Value::is_object)
+        .ok_or_else(missing)
 }
 
 fn progress(text: &str) {
@@ -246,7 +289,10 @@ fn progress(text: &str) {
 async fn follow(client: &Client, mut run: ImportRun) -> Result<ImportRun> {
     let mut said = String::new();
     loop {
-        let works = matches!(run.state, ImportState::Reading | ImportState::Writing | ImportState::Undoing);
+        let works = matches!(
+            run.state,
+            ImportState::Reading | ImportState::Writing | ImportState::Undoing
+        );
         if !works {
             progress("");
             return Ok(run);
@@ -254,7 +300,10 @@ async fn follow(client: &Client, mut run: ImportRun) -> Result<ImportRun> {
         let now = match &run.waits {
             Some(wait) => wait.says.clone(),
             None => {
-                let (all, done) = run.counts.iter().fold((0, 0), |(all, done), c| (all + c.all, done + c.done));
+                let (all, done) = run
+                    .counts
+                    .iter()
+                    .fold((0, 0), |(all, done), c| (all + c.all, done + c.done));
                 match run.state {
                     ImportState::Reading if done == 0 => format!("Reading: {all}"),
                     ImportState::Reading => format!("Looking: {done} of {all}"),
@@ -303,11 +352,17 @@ fn told(run: &ImportRun) -> String {
     }
     let shown = match run.state {
         ImportState::Undone => {
-            let _ = writeln!(out, "The import is taken back. What somebody changed since is still here.");
+            let _ = writeln!(
+                out,
+                "The import is taken back. What somebody changed since is still here."
+            );
             false
         }
         ImportState::Stopped | ImportState::Failed => {
-            let _ = writeln!(out, "It stopped. To go on: zack crm import --go {id}\nTo take it back: zack crm import --undo {id}");
+            let _ = writeln!(
+                out,
+                "It stopped. To go on: zack crm import --go {id}\nTo take it back: zack crm import --undo {id}"
+            );
             false
         }
         ImportState::Done => {
@@ -319,19 +374,46 @@ fn told(run: &ImportRun) -> String {
     if shown {
         for c in run.counts.iter().filter(|c| c.all > 0) {
             let _ = write!(out, "{:>7} {:<11}", c.all, name(c.of, c.all));
-            let parts = [(c.new, "new"), (c.changed, "changed"), (c.same, "as they are"), (c.left_out, "stay out")];
-            let parts: Vec<String> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {what}")).collect();
+            let parts = [
+                (c.new, "new"),
+                (c.changed, "changed"),
+                (c.same, "as they are"),
+                (c.left_out, "stay out"),
+            ];
+            let parts: Vec<String> = parts
+                .iter()
+                .filter(|(n, _)| *n > 0)
+                .map(|(n, what)| format!("{n} {what}"))
+                .collect();
             let _ = writeln!(out, "{}", parts.join(", "));
         }
-        let away: Vec<&str> = run.columns.iter().filter(|c| c.field == "-" && c.samples.as_ref().is_some_and(|s| !s.is_empty())).map(|c| &*c.column).collect();
+        let away: Vec<&str> = run
+            .columns
+            .iter()
+            .filter(|c| c.field == "-" && c.samples.as_ref().is_some_and(|s| !s.is_empty()))
+            .map(|c| &*c.column)
+            .collect();
         if !away.is_empty() && run.state == ImportState::Ready {
             let some: Vec<&str> = away.iter().copied().take(12).collect();
-            let more = if away.len() > some.len() { format!(" and {} more", away.len() - some.len()) } else { String::new() };
+            let more = if away.len() > some.len() {
+                format!(" and {} more", away.len() - some.len())
+            } else {
+                String::new()
+            };
             let _ = writeln!(out, "These columns stay out: {}{more}.", some.join(", "));
         }
-        let nobody: Vec<String> = run.people.iter().filter(|p| p.is.is_none() && p.records > 0).map(|p| format!("{} ({})", p.name, p.records)).collect();
+        let nobody: Vec<String> = run
+            .people
+            .iter()
+            .filter(|p| p.is.is_none() && p.records > 0)
+            .map(|p| format!("{} ({})", p.name, p.records))
+            .collect();
         if !nobody.is_empty() {
-            let _ = writeln!(out, "Nobody here is: {}. Their records come without an owner.", nobody.join(", "));
+            let _ = writeln!(
+                out,
+                "Nobody here is: {}. Their records come without an owner.",
+                nobody.join(", ")
+            );
         }
     }
     let mut same: Vec<(&str, u32)> = vec![];
@@ -342,15 +424,23 @@ fn told(run: &ImportRun) -> String {
         }
     }
     for (says, n) in same.iter().take(20) {
-        let times = if *n > 1 { format!(" ({n} times)") } else { String::new() };
+        let times = if *n > 1 {
+            format!(" ({n} times)")
+        } else {
+            String::new()
+        };
         let _ = writeln!(out, "- {says}{times}");
     }
     let told = run.problems.len() as u32;
     if run.problems_count > told {
         let _ = writeln!(out, "- and {} more", run.problems_count - told);
     }
-    if run.state == ImportState::Ready && run.problems.iter().any(|p| p.why == ImportWhy::AdminOnly) {
-        let _ = writeln!(out, "The command line is an agent of yours, and agents make no own fields and no pipelines. An admin can make them in Zack first, or do this import in the window, where they come along.");
+    if run.state == ImportState::Ready && run.problems.iter().any(|p| p.why == ImportWhy::AdminOnly)
+    {
+        let _ = writeln!(
+            out,
+            "The command line is an agent of yours, and agents make no own fields and no pipelines. An admin can make them in Zack first, or do this import in the window, where they come along."
+        );
     }
     out.trim_end().to_owned()
 }
@@ -364,7 +454,13 @@ mod tests {
     }
     #[test]
     fn files_and_accounts_are_for_us_and_fields_are_not() {
-        for ours in ["hubspot --key tools/HUBSPOT", "a.csv b.csv", "--undo x", "--help", "--yes a.csv"] {
+        for ours in [
+            "hubspot --key tools/HUBSPOT",
+            "a.csv b.csv",
+            "--undo x",
+            "--help",
+            "--yes a.csv",
+        ] {
             assert!(knows("import", &words(ours)), "{ours}");
         }
         for theirs in ["", "--run x", "--start {}"] {
@@ -375,10 +471,27 @@ mod tests {
     #[test]
     fn one_way_at_a_time() {
         let id = Id::new_v4();
-        assert!(asked(&words("hubspot --key tools/HUBSPOT --mails")).unwrap().mails);
+        assert!(
+            asked(&words("hubspot --key tools/HUBSPOT --mails"))
+                .unwrap()
+                .mails
+        );
         assert_eq!(asked(&words("a.csv --yes b.csv")).unwrap().files.len(), 2);
-        assert_eq!(asked(&words(&format!("--undo {id}"))).unwrap().undo, Some(id));
-        for wrong in ["", "--yes", "hubspot a.csv", "a.csv --key tools/X", "a.csv --mails", "--undo", "--undo x", "hubspot --key nothing", "a.csv --what"] {
+        assert_eq!(
+            asked(&words(&format!("--undo {id}"))).unwrap().undo,
+            Some(id)
+        );
+        for wrong in [
+            "",
+            "--yes",
+            "hubspot a.csv",
+            "a.csv --key tools/X",
+            "a.csv --mails",
+            "--undo",
+            "--undo x",
+            "hubspot --key nothing",
+            "a.csv --what",
+        ] {
             assert!(asked(&words(wrong)).is_err(), "{wrong}");
         }
     }
@@ -391,7 +504,10 @@ mod tests {
         assert_eq!(all[2][0], ["1000", "2"]);
         // A line that is larger than a portion goes alone.
         let lines = vec![line("a"), line(&"x".repeat(BYTES)), line("b")];
-        assert_eq!(parts(3, &lines).map(|p| p.len()).collect::<Vec<_>>(), [1, 1, 1]);
+        assert_eq!(
+            parts(3, &lines).map(|p| p.len()).collect::<Vec<_>>(),
+            [1, 1, 1]
+        );
         assert_eq!(parts(3, &[]).count(), 0);
     }
 }

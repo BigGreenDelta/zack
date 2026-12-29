@@ -1073,7 +1073,8 @@ async fn customers_have_a_place(admin: &Person) {
     admin.op("crm.save", json!({"field": field})).await;
     let stages = [("Offer", "open"), ("Won", "won"), ("Lost", "lost")];
     let stages = stages.map(|(name, kind)| json!({"id": Id::new_v4(), "name": name, "kind": kind}));
-    let pipeline = json!({"id": Id::new_v4(), "expected": "0", "name": "Sales Pipeline", "stages": stages});
+    let pipeline =
+        json!({"id": Id::new_v4(), "expected": "0", "name": "Sales Pipeline", "stages": stages});
     admin.op("crm.save", json!({"pipeline": pipeline})).await;
 }
 #[tokio::test]
@@ -1084,12 +1085,19 @@ async fn customers_come_in_from_files_and_go_out_again() {
     let home = &cli.home.0;
     let zack = async |args: &[&str]| {
         let output = cli.run(args).await;
-        assert!(output.status.success(), "{args:?}: {}", text(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
         text(&output.stdout)
     };
     // As a German Excel writes it: semicolons, and letters of its own.
     let companies = "Datensatz-ID;Unternehmensname;Domain-Name des Unternehmens;Ort;Kundennummer\r\n501;Nordlicht Werke;nordlicht.example;K\u{f6}ln;K-7\r\n";
-    let old: Vec<u8> = companies.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect();
+    let old: Vec<u8> = companies
+        .chars()
+        .map(|c| u8::try_from(u32::from(c)).unwrap())
+        .collect();
     fs::write(home.join("companies.csv"), old).unwrap();
     let contacts = "Record ID,First Name,Last Name,Email,Associated Company IDs,Create Date\n1,Ida,Holm,ida@nordlicht.example,501,2021-03-04 05:06\n2,Jon,\"Lund, B.\",jon@example.test,,2022-01-01 10:00\n";
     fs::write(home.join("contacts.csv"), contacts).unwrap();
@@ -1097,44 +1105,113 @@ async fn customers_come_in_from_files_and_go_out_again() {
     fs::write(home.join("deals.csv"), deals).unwrap();
     fs::write(home.join("nothing.csv"), "a,b\n1,2\n").unwrap();
 
-    let refused = cli.run(&["crm", "import", "contacts.csv", "nothing.csv"]).await;
-    assert!(!refused.status.success() && text(&refused.stderr).contains("nothing.csv"), "{}", text(&refused.stderr));
+    let refused = cli
+        .run(&["crm", "import", "contacts.csv", "nothing.csv"])
+        .await;
+    assert!(
+        !refused.status.success() && text(&refused.stderr).contains("nothing.csv"),
+        "{}",
+        text(&refused.stderr)
+    );
     // The command line is an agent, and what a whole team gets for its records is made by an admin.
-    let look = zack(&["crm", "import", "contacts.csv", "deals.csv", "companies.csv"]).await;
-    for line in ["Only an admin can make Kundennummer.", "Only an admin can make Sales Pipeline.", "agents make no own fields"] {
+    let look = zack(&[
+        "crm",
+        "import",
+        "contacts.csv",
+        "deals.csv",
+        "companies.csv",
+    ])
+    .await;
+    for line in [
+        "Only an admin can make Kundennummer.",
+        "Only an admin can make Sales Pipeline.",
+        "agents make no own fields",
+    ] {
         assert!(look.contains(line), "{line} missing in\n{look}");
     }
     let run = after(&look, "zack crm import --go ").expect("the way on");
     zack(&["crm", "import", "--undo", &run]).await;
     customers_have_a_place(&mara).await;
-    let look = zack(&["crm", "import", "contacts.csv", "deals.csv", "companies.csv"]).await;
+    let look = zack(&[
+        "crm",
+        "import",
+        "contacts.csv",
+        "deals.csv",
+        "companies.csv",
+    ])
+    .await;
     assert!(!look.contains("Only an admin"), "{look}");
-    for line in ["2 contacts", "1 company", "1 deal", "2 new", "Nothing is written yet"] {
+    for line in [
+        "2 contacts",
+        "1 company",
+        "1 deal",
+        "2 new",
+        "Nothing is written yet",
+    ] {
         assert!(look.contains(line), "{line} missing in\n{look}");
     }
     let count = async |table: &str| -> i64 {
-        let sql = format!("SELECT count(*) FROM {table} WHERE workspace_id=$1 AND archived_at IS NULL");
-        sqlx::query_scalar(&sql).bind(stack.ws).fetch_one(&stack.pool).await.unwrap()
+        let sql =
+            format!("SELECT count(*) FROM {table} WHERE workspace_id=$1 AND archived_at IS NULL");
+        sqlx::query_scalar(&sql)
+            .bind(stack.ws)
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap()
     };
     assert_eq!(count("contacts").await, 0, "a look writes nothing");
     let run = after(&look, "zack crm import --go ").expect("the way on");
     let done = zack(&["crm", "import", "--go", &run, "--yes"]).await;
-    assert!(done.contains("Done.") && done.contains(&format!("--undo {run}")), "{done}");
-    assert_eq!((count("contacts").await, count("companies").await, count("deals").await), (2, 1, 1));
-    let again = zack(&["crm", "import", "contacts.csv", "deals.csv", "companies.csv", "--yes"]).await;
+    assert!(
+        done.contains("Done.") && done.contains(&format!("--undo {run}")),
+        "{done}"
+    );
+    assert_eq!(
+        (
+            count("contacts").await,
+            count("companies").await,
+            count("deals").await
+        ),
+        (2, 1, 1)
+    );
+    let again = zack(&[
+        "crm",
+        "import",
+        "contacts.csv",
+        "deals.csv",
+        "companies.csv",
+        "--yes",
+    ])
+    .await;
     assert!(again.contains("Everything is here already."), "{again}");
 
     let said = cli.export(&["out"]).await;
     assert!(said.contains("1 company, 2 contacts, 1 deal"), "{said}");
     let out = home.join("out/customers");
     let companies = fs::read_to_string(out.join("companies.csv")).unwrap();
-    assert!(companies.contains("Kundennummer") && companies.contains("K\u{f6}ln") && companies.contains("K-7"), "{companies}");
+    assert!(
+        companies.contains("Kundennummer")
+            && companies.contains("K\u{f6}ln")
+            && companies.contains("K-7"),
+        "{companies}"
+    );
     let contacts = fs::read_to_string(out.join("contacts.csv")).unwrap();
-    assert!(contacts.contains("Ida Holm") && contacts.contains("2021-03-04") && contacts.contains("Nordlicht Werke"), "{contacts}");
+    assert!(
+        contacts.contains("Ida Holm")
+            && contacts.contains("2021-03-04")
+            && contacts.contains("Nordlicht Werke"),
+        "{contacts}"
+    );
     let deals = fs::read_to_string(out.join("deals.csv")).unwrap();
-    assert!(deals.contains("12500.50") && deals.contains("Offer") && deals.contains("Ida Holm;Jon"), "{deals}");
+    assert!(
+        deals.contains("12500.50") && deals.contains("Offer") && deals.contains("Ida Holm;Jon"),
+        "{deals}"
+    );
     let setup = fs::read_to_string(out.join("README.md")).unwrap();
-    assert!(setup.contains("Pipeline ") && setup.contains("Kundennummer"), "{setup}");
+    assert!(
+        setup.contains("Pipeline ") && setup.contains("Kundennummer"),
+        "{setup}"
+    );
     links_lead_to_files(&home.join("out"));
 
     // Into a Zack of somebody else, from what the export wrote.
@@ -1142,16 +1219,43 @@ async fn customers_come_in_from_files_and_go_out_again() {
     let ben = other.sign_in(OTHER).await;
     let there = other.cli(&ben, "Ben's MacBook", true).await;
     customers_have_a_place(&ben).await;
-    let files: Vec<String> = ["companies", "contacts", "deals"].map(|n| out.join(format!("{n}.csv")).display().to_string()).into();
+    let files: Vec<String> = ["companies", "contacts", "deals"]
+        .map(|n| out.join(format!("{n}.csv")).display().to_string())
+        .into();
     let mut args = vec!["crm", "import", "--yes"];
     args.extend(files.iter().map(String::as_str));
     let output = there.run(&args).await;
-    assert!(output.status.success() && text(&output.stdout).contains("Done."), "{}{}", text(&output.stderr), text(&output.stdout));
+    assert!(
+        output.status.success() && text(&output.stdout).contains("Done."),
+        "{}{}",
+        text(&output.stderr),
+        text(&output.stdout)
+    );
     let sql = "SELECT d.cents,d.currency,cardinality(d.contacts),c.name,c.fields->>'kundennummer' FROM deals d JOIN companies c ON c.workspace_id=$1 AND c.id=d.companies[1] WHERE d.workspace_id=$1";
-    let hall: (i64, String, i32, String, String) = sqlx::query_as(sql).bind(other.ws).fetch_one(&other.pool).await.unwrap();
-    assert_eq!(hall, (1_250_050, "EUR".into(), 2, "Nordlicht Werke".into(), "K-7".into()));
+    let hall: (i64, String, i32, String, String) = sqlx::query_as(sql)
+        .bind(other.ws)
+        .fetch_one(&other.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        hall,
+        (
+            1_250_050,
+            "EUR".into(),
+            2,
+            "Nordlicht Werke".into(),
+            "K-7".into()
+        )
+    );
 
     let undone = zack(&["crm", "import", "--undo", &run]).await;
     assert!(undone.contains("taken back"), "{undone}");
-    assert_eq!((count("contacts").await, count("companies").await, count("deals").await), (0, 0, 0));
+    assert_eq!(
+        (
+            count("contacts").await,
+            count("companies").await,
+            count("deals").await
+        ),
+        (0, 0, 0)
+    );
 }
