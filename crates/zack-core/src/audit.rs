@@ -632,6 +632,10 @@ async fn undo_customer(
         _ => {
             let part = kind.strip_prefix("crm_").ok_or(InvalidTransition)?;
             if part == "settings" {
+                // An address that was replaced, perhaps because it got around, does not come back.
+                if changes.iter().any(|c| c.field == "mail") {
+                    return Err(InvalidTransition);
+                }
                 save.as_object_mut().ok_or(Unavailable)?.remove("id");
             }
             if part == "field" && save.get("required").is_some_and(serde_json::Value::is_null) {
