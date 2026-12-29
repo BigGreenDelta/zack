@@ -67,6 +67,9 @@ pub struct Call<'a> {
     /// The owner of this agent wants to approve the write, so it becomes a suggestion. Only
     /// [`rights::gate`] decides that.
     pub waits: bool,
+    /// Whether the program knows companies and deals. One of 1.0 does not, and means them when it
+    /// writes a stage or a company into a contact.
+    pub crm: bool,
 }
 
 pub struct Envelope {
@@ -252,6 +255,7 @@ impl Core {
                 auth: p,
                 idempotency_key: envelope.idempotency_key.as_deref(),
                 waits: false,
+                crm,
             };
             let mut output = self
                 .route(&mut tx, call, envelope.input, question.as_ref(), crm)
@@ -267,7 +271,7 @@ impl Core {
         let (mut tx, current) = self.write(p).await?;
         let restored = restores.is_some_and(|value| value.get() != current);
         let mut done = self
-            .execute(&mut tx, p, envelope.input, key, restored)
+            .execute(&mut tx, p, envelope.input, key, restored, crm)
             .await?;
         if !crm {
             sync::legacy(&mut tx, p.workspace, op, &mut done.output).await?;
@@ -293,7 +297,9 @@ impl Core {
         }
         let key = envelope.idempotency_key.ok_or(ErrorCode::InvalidInput)?;
         well_formed(&key)?;
-        let done = self.execute(tx, p, envelope.input, key, false).await?;
+        let done = self
+            .execute(tx, p, envelope.input, key, false, true)
+            .await?;
         let hint = finish(tx, p, &done).await?;
         Ok((done.output, hint))
     }
@@ -319,6 +325,7 @@ impl Core {
         input: Input,
         key: String,
         restored: bool,
+        crm: bool,
     ) -> Result<Done, ErrorCode> {
         access::because(None);
         let op = input.name();
@@ -327,6 +334,7 @@ impl Core {
             auth: p,
             idempotency_key: Some(&key),
             waits: false,
+            crm,
         };
         // Before the answer of an earlier try too, which holds what is off now.
         parts::check_input(tx, p.workspace, &input).await?;

@@ -23,9 +23,9 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
-    Answer, Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List,
-    Milestone, Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody,
-    Scope, Status, Time, TimeEntry, Vouched, read_reply, sheet,
+    Answer, Comment, Contact, ContactNote, Cycle, Edge, ErrorCode, Fact, Id, Issue, IssueDetail,
+    List, Milestone, Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request,
+    RequestBody, Scope, Status, Time, TimeEntry, Vouched, read_reply, sheet,
 };
 
 mod customers;
@@ -78,8 +78,12 @@ const MISSING: &str = "Not in it: the log of changes, key values, linked files, 
 struct Listing {
     more: bool,
     cursor: Option<String>,
+    /// It is not from the copy that the page before was from.
+    newer: Option<bool>,
     objects: Vec<Value>,
 }
+/// So often the list may change under an export before it gives up.
+const STARTS: usize = 5;
 
 /// Writes the whole export. Returns what is in it.
 async fn fill(client: &Client, root: Dir) -> Result<String> {
@@ -87,30 +91,54 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
         dir: root.private_child("data")?,
         kinds: BTreeMap::new(),
     };
-    let mut target = "/api/v1/sync?since=0&limit=200".to_owned();
-    loop {
-        let page: Listing =
-            serde_json::from_slice(&client.get(&target).await?).map_err(|_| unreadable())?;
-        for row in &page.objects {
-            data.add(row)?;
+    let mut starts = 1;
+    while !list(client, &mut data).await? {
+        if starts == STARTS {
+            return Err(Error::Network(
+                "Another program with this sign-in keeps loading everything. Nothing was exported. Try again when it is done.".into(),
+            ));
         }
-        if !page.more {
-            break;
-        }
-        let cursor = page.cursor.ok_or_else(unreadable)?;
-        let cursor = client::form(&[("cursor", &cursor)]);
-        let cursor = String::from_utf8_lossy(&cursor);
-        let before = target;
-        target = format!("/api/v1/sync?since=0&limit=200&{cursor}");
-        // The same place again would never end.
-        if target == before {
-            return Err(unreadable());
-        }
+        starts += 1;
+        data.empty()?;
     }
     customers::fetch(client, &mut data).await?;
     let counts = Book::default().write(client, &mut data, &root).await?;
     data.close()?;
     Ok(counts)
+}
+
+/// Reads the list to its end. `false`: the server went on in a newer copy or has none any more, so
+/// what is there now does not fit together. Only the changes would settle that, and an export reads
+/// none.
+async fn list(client: &Client, data: &mut Data) -> Result<bool> {
+    let first = "/api/v1/sync?since=0&limit=200";
+    let mut target = first.to_owned();
+    loop {
+        let page = match client.get(&target).await {
+            Err(e) if target != first && e.api_code() == Some(ErrorCode::CursorExpired) => {
+                return Ok(false);
+            }
+            page => page?,
+        };
+        let page: Listing = serde_json::from_slice(&page).map_err(|_| unreadable())?;
+        if page.newer == Some(true) {
+            return Ok(false);
+        }
+        for row in &page.objects {
+            data.add(row)?;
+        }
+        if !page.more {
+            return Ok(true);
+        }
+        let cursor = page.cursor.ok_or_else(unreadable)?;
+        let cursor = client::form(&[("cursor", &cursor)]);
+        let next = format!("{first}&{}", String::from_utf8_lossy(&cursor));
+        // The same place again would never end.
+        if next == target {
+            return Err(unreadable());
+        }
+        target = next;
+    }
 }
 
 /// The answer of a read operation.
@@ -202,6 +230,15 @@ impl Data {
         let at = (kind.end + 2, line.len());
         kind.end += 2 + line.len() as u64;
         Ok(at)
+    }
+    /// Forgets every row.
+    fn empty(&mut self) -> Result<()> {
+        for kind in self.kinds.values_mut() {
+            kind.file.set_len(0).at("data")?;
+            kind.file.rewind().at("data")?;
+            (kind.end, kind.rows) = (0, BTreeMap::new());
+        }
+        Ok(())
     }
     fn close(&mut self) -> Result<()> {
         for kind in REPLICA_KINDS.split_whitespace() {

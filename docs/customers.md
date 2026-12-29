@@ -20,7 +20,7 @@ Contacts, companies and deals, with everything that was said and what comes next
 
 The first time 1.1 runs, the contacts of 1.0 become customers by themselves, once. People with the same company become one firm, however its name was written. Each firm, and each person without one, stands in the stage that the furthest of its people had, with its project, its assignee and its next issue. Private contacts stay among themselves. Archived contacts stay archived, and get no stage.
 
-A computer that still runs 1.0 goes on showing its contacts with their stages. A stage that somebody changes there is kept with the contact and does not move the customer, and a contact that somebody adds there has no stage in 1.1 yet. Update it soon.
+A computer that still runs 1.0 goes on showing its contacts with their stages, and somebody can work there. A stage that they change moves the customer, unless somebody else from the firm is further. One person who buys is enough for won, and lost needs all of them. A next issue that they choose is about the customer from then on, and a contact that they add gets a stage and its firm. The other way round, 1.0 does not show where a customer was moved in 1.1, so update it soon. What 1.0 cannot do any more is turn a contact private or shared that belongs to a customer: 1.1 says which link is in the way.
 
 ## Bring in what you have
 

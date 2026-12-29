@@ -876,10 +876,18 @@ enum Gate {
     SignOut,
     Empty,
     Change,
+    /// Another program with the same sign-in starts twice, so the copy of this one is gone.
+    Crowd,
 }
 
+type Work = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 /// Forwards to the server, and does what `gate` says on the way.
 async fn gate(stack: &Stack, gate: Gate) -> (String, Arc<Mutex<bool>>) {
+    gate_with(stack, gate, Box::pin(async {})).await
+}
+/// `crowd` happens before the second page of the list is asked for the first time.
+async fn gate_with(stack: &Stack, gate: Gate, crowd: Work) -> (String, Arc<Mutex<bool>>) {
+    let crowd = Arc::new(Mutex::new(Some(crowd)));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let reached = Arc::new(Mutex::new(false));
@@ -895,6 +903,7 @@ async fn gate(stack: &Stack, gate: Gate) -> (String, Arc<Mutex<bool>>) {
             let (stream, _) = listener.accept().await.unwrap();
             let (upstream, http, pool, seen) =
                 (upstream.clone(), http.clone(), pool.clone(), seen.clone());
+            let crowd = crowd.clone();
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 while let Some((method, target, headers, body)) = receive(&mut stream).await {
@@ -914,8 +923,12 @@ async fn gate(stack: &Stack, gate: Gate) -> (String, Arc<Mutex<bool>>) {
                             Gate::Change => Some(
                                 "UPDATE issues SET rev=rev+1 WHERE workspace_id=$1 AND status='done'",
                             ),
-                            Gate::Empty => None,
+                            Gate::Empty | Gate::Crowd => None,
                         };
+                        let crowd = crowd.lock().unwrap().take();
+                        if let Some(crowd) = crowd {
+                            crowd.await;
+                        }
                         if let Some(change) = change {
                             sqlx::query(change).bind(ws).execute(&pool).await.unwrap();
                         }
@@ -1056,6 +1069,28 @@ async fn a_half_export_never_takes_the_final_name() {
     assert!(*reached.lock().unwrap());
     assert!(why.contains("Nothing was exported"), "{why}");
     assert_eq!(beside(&home), Vec::<String>::new());
+
+    // Another program with this sign-in starts twice, and what it loads is newer. The export starts
+    // over by itself, so all of it is from one moment.
+    cli.point_at(&stack.origin);
+    let (client, person) = (cli.client(), mara.clone());
+    let crowd = Box::pin(async move {
+        for n in 0..2 {
+            person.issue(&format!("Later {n}"), json!({})).await;
+            let target = "/api/v1/sync?since=0&limit=1";
+            client.get(target).await.unwrap();
+        }
+    });
+    let (origin, reached) = gate_with(&stack, Gate::Crowd, crowd).await;
+    cli.point_at(&origin);
+    let said = cli.export(&["whole"]).await;
+    assert!(*reached.lock().unwrap());
+    assert!(said.starts_with("212 issues"), "{said}");
+    let rows = fs::read(home.join("whole/data/issue.json")).unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&rows).unwrap();
+    let ids: std::collections::BTreeSet<_> = rows.iter().map(|r| r["id"].to_string()).collect();
+    assert_eq!((rows.len(), ids.len()), (212, 212));
+    fs::remove_dir_all(home.join("whole")).unwrap();
 
     // Signed out halfway. This ends the sign-in, so it comes last.
     let (origin, reached) = gate(&stack, Gate::SignOut).await;
