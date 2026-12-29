@@ -1145,7 +1145,7 @@ POST /issues/{id} hers: 404 303 404 403 403
 POST /issues/{id}/details hers: 404 303 404 403 403
 POST /issues/{id}/edit hers: 404 303 404 403 403
 POST /issues/{id}/comments/{comment} hers: 404 303 404 403 403
-POST /wiki/{*slug} hers: 303 303 303 403 403
+POST /wiki/{*slug} hers: 404 303 404 403 403
 POST /saved/{id}/{action} hers: 404 303 404 403 403
 POST /approve/{id} hers: 404 303 404 403 403
 POST /runner her computer: 404 303 404 403 403
@@ -1702,8 +1702,8 @@ fn ways(w: &World) -> Vec<Way> {
         (
             "/wiki/{*slug}",
             "hers",
-            at("/wiki/hers"),
-            at("action=save&text=x"),
+            format!("/wiki/{}", id("page")),
+            at("action=check&rev=1&by=ACTOR"),
         ),
         (
             "/saved/{id}/{action}",
@@ -1963,6 +1963,7 @@ impl World {
                 .header("sec-fetch-site", "same-origin")
                 .header(header::ACCEPT, "text/html");
             if let Some(side) = self.side(who) {
+                body = body.replace("by=ACTOR", &format!("by={}", side.id));
                 request = request.header(header::COOKIE, &side.cookie);
             }
         } else if let Some(device) = self.device(who) {
