@@ -340,6 +340,12 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 - `inbox.list` starts with the cards that hold up the most. `waiting` counts the open issues behind the issue of a card, over any number of steps.
 - The answer to a `request.ask` with an `issue` is also a comment on that issue, below the quoted question, if `told` is `true`. Whoever reads the issue reads it, so a client sends `told` only when it has shown exactly that to the person who answers. If the issue was private when the question was asked, there is no comment.
 
+## End of a connection
+
+When a connection ends, by itself, from elsewhere, with its computer or with its person, `oauth::end_connection` ends in one transaction everything in the database that hangs on it: leases, the computer, its shared folders and who may read them, listeners, nudges and notifications. A call of it that still waits, such as `GET /api/v1/folders/asked` or a call of a service, answers `unauthenticated` at once. Its questions and the talk of its runs stay with its person.
+
+Every route that changes something needs the scope `write`, also those that are no operations. A connection with `read` alone gets `forbidden`.
+
 ## Errors
 
 Use the following closed ErrorCode set. Return a localized message with the safe offending field and a concrete next step with visible IDs substituted. The final column is the recovery template.

@@ -1,7 +1,10 @@
 //! Who may use what, until when, in one list, and every line ends with one press. What there is
 //! comes from `crate::access`. This page knows no thing of its own.
 use super::*;
-use crate::{access, hub};
+use crate::{
+    access, hub,
+    road::{self, Asker, Beside},
+};
 use zack_proto::access::{End, Reads, Receiver, Stands, Thing, Way, What};
 
 pub(super) const PATH: &str = "/access";
@@ -133,7 +136,7 @@ fn pressed(action: &str) -> Option<End> {
     Some(end)
 }
 /// `failed` is the press that did not work: its row says so.
-fn block(thing: &Thing, failed: Option<End>) -> String {
+fn block(thing: &Thing, beside: &[Beside], failed: Option<End>) -> String {
     let here = |way: Option<Id>| {
         let this = End {
             kind: thing.kind,
@@ -196,9 +199,10 @@ fn block(thing: &Thing, failed: Option<End>) -> String {
     if thing.removable {
         let _ = write!(
             out,
-            "<details><summary>{}</summary><p>{}</p><button name=\"action\" value=\"{}\">{}</button></details>",
+            "<details><summary>{}</summary><p>{}</p>{}<button name=\"action\" value=\"{}\">{}</button></details>",
             t!("access.remove_more"),
             t!("access.remove_about"),
+            computers::others(beside, thing.id),
             value("remove", thing, None),
             t!("access.remove_name", name = name)
         );
@@ -214,6 +218,11 @@ async fn page(
     failed: Option<(End, ErrorCode)>,
 ) -> Result<Response, ErrorCode> {
     let all = access::all(app, caller).await?.things;
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let asker = Asker::of(&mut tx, p, true).await?;
+    let beside = road::beside(&mut tx, &asker).await?;
+    drop(tx);
     if let Some((end, code)) = failed {
         let way = |t: &Thing| end.way.is_none_or(|id| t.ways.iter().any(|w| w.id == id));
         let there = |t: &Thing| t.kind == end.kind && t.id == end.thing && way(t);
@@ -262,7 +271,7 @@ async fn page(
         } else {
             let mut rows = String::new();
             for thing in &things {
-                let row = block(thing, failed.map(|one| one.0));
+                let row = block(thing, &beside, failed.map(|one| one.0));
                 if !room.push(&row) {
                     break;
                 }
@@ -331,7 +340,8 @@ async fn save(State(app): AppRef, request: Request) -> Response {
             return Err(ErrorCode::Forbidden);
         }
         let what = pressed(&form.action).ok_or(ErrorCode::InvalidInput)?;
-        match access::end(&app, &caller, what).await {
+        let beside = form.ticks.contains_key(&computers::tick(what.thing));
+        match access::end(&app, &caller, what, beside).await {
             // It ended by itself in between, or in another window. That is what they wanted.
             Ok(()) | Err(ErrorCode::NotFound) => Ok(redirect(PATH)),
             Err(code) => page(&app, &caller, Some((what, code))).await,

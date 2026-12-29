@@ -295,6 +295,7 @@ impl Lab {
             )
             .unwrap(),
             computers: Default::default(),
+            over: tokio::sync::broadcast::Sender::new(16),
             calls: crate::calls::Desk::new(None),
             hub: crate::hub::Hub::new(None),
             web: None,
@@ -621,6 +622,14 @@ async fn oauth_cutover_blocker_and_one_tap_answer() {
         .unwrap();
     assert_eq!(result.status(), 303);
     assert!(l.fake.lock().unwrap().revoked);
+    let told: Vec<String> = sqlx::query_scalar(
+        "SELECT op FROM audit_events WHERE workspace_id=$1 AND op LIKE 'slack.%' ORDER BY sync_seq",
+    )
+    .bind(l.ws)
+    .fetch_all(&l.db)
+    .await
+    .unwrap();
+    assert_eq!(told, ["slack.connect", "slack.disconnect"]);
     assert!(
         sqlx::query_scalar::<_, bool>(
             "SELECT NOT enabled AND slack_envelope IS NULL FROM connectors WHERE workspace_id=$1"

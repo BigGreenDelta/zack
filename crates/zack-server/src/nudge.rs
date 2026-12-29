@@ -1,5 +1,5 @@
 //! "Ask it" and "Stop" for a session that went quiet: its person says it, its computer takes it.
-use crate::{App, AppRef, Problem, auth, db, is_json, json, not_json, read, runner::installation};
+use crate::{App, AppRef, Problem, auth, db, is_json, json, not_json, read, runner::acting};
 use axum::{
     Router,
     extract::{Path, Request, State},
@@ -23,7 +23,7 @@ async fn say(
 ) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
-    if !caller.meets(auth::Needs::Person) || !caller.reads() {
+    if !caller.meets(auth::Needs::Person) || !caller.writes() {
         return Err(ErrorCode::Forbidden.into());
     }
     if !is_json(&parts.headers) {
@@ -41,7 +41,7 @@ async fn say(
 
 async fn take(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(&app, &parts, &body).await?;
+    let who = acting(&app, &parts, &body).await?;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     let viewer = Viewer::load(&mut tx, who).await?;
     let taken = nudge::take(&mut tx, &viewer).await?;

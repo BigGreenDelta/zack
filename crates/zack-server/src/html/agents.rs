@@ -198,7 +198,7 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
                 .map(|(b, _)| b.actor);
             // One that is over already is what this person wanted.
             if let (Some(agent), Some(web)) = (agent, app.web.clone()) {
-                web.stop(p.workspace, id).await;
+                web.stop(p, id).await;
                 tracing::info!(target: "security", workspace = %p.workspace, actor = %p.actor, %agent, "browser stopped");
             }
             return Ok(redirect(PATH));

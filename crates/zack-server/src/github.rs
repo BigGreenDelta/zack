@@ -388,14 +388,27 @@ pub(crate) async fn exchange(
     .await
     .map_err(db)?
     .rows_affected();
-    tx.commit().await.map_err(db)?;
     if stored != 1 {
         return Ok(Exchange::Second(new.slug));
     }
+    noted(app, tx, p, "github.connect").await?;
     tracing::info!(target: "security", workspace = %p.workspace, actor = %p.actor, "GitHub app connected");
     Ok(Exchange::Connected(new.slug))
 }
 
+/// Everybody reads in the history who connected GitHub and who ended it.
+async fn noted(
+    app: &App,
+    mut tx: Tx<'_>,
+    p: zack_core::Principal,
+    op: &str,
+) -> Result<(), ErrorCode> {
+    let (by, on) = (Some(p.connection), [("actor", p.actor)]);
+    let hint = crate::oauth::record(&mut tx, p.workspace, p.actor, by, op, &on).await?;
+    tx.commit().await.map_err(db)?;
+    app.core.publish_hint(hint);
+    Ok(())
+}
 /// Forgets the secrets and ends every binding. The app stays on GitHub until its owner deletes it.
 pub(crate) async fn disconnect(app: &App, caller: &Caller) -> Result<(), ErrorCode> {
     let p = caller.principal;
@@ -413,7 +426,7 @@ pub(crate) async fn disconnect(app: &App, caller: &Caller) -> Result<(), ErrorCo
             .map_err(db)?;
     }
     let hint = unbind_gone(&mut tx, p.workspace).await?;
-    tx.commit().await.map_err(db)?;
+    noted(app, tx, p, "github.disconnect").await?;
     tracing::info!(target: "security", workspace = %p.workspace, actor = %p.actor, "GitHub app disconnected");
     hint.into_iter().for_each(|h| app.core.publish_hint(h));
     Ok(())

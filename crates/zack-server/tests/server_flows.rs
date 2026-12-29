@@ -31,6 +31,8 @@ use zack_proto::{
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+#[path = "flows/ends.rs"]
+mod ends;
 #[path = "flows/files.rs"]
 mod files;
 #[path = "flows/hub.rs"]

@@ -832,6 +832,42 @@ fn examples() -> Vec<(Event, &'static str)> {
             "Mira connected a new app or agent",
         ),
         (
+            save("github.connect", "actor", json!([])),
+            "Mira connected GitHub",
+        ),
+        (
+            save("github.disconnect", "actor", json!([])),
+            "Mira disconnected GitHub",
+        ),
+        (
+            save("slack.connect", "actor", json!([])),
+            "Mira connected Slack",
+        ),
+        (
+            save("slack.disconnect", "actor", json!([])),
+            "Mira disconnected Slack",
+        ),
+        (
+            save("push.on", "actor", json!([])),
+            "Mira turned notifications on for a device",
+        ),
+        (
+            save("push.off", "actor", json!([])),
+            "Mira turned notifications off for a device",
+        ),
+        (
+            save("browser.open", "actor", json!([])),
+            "Mira opened a browser",
+        ),
+        (
+            save("browser.stop", "actor", json!([])),
+            "Mira closed a browser",
+        ),
+        (
+            save("browser.end", "actor", json!([])),
+            "The browser of Mira ended",
+        ),
+        (
             save("connection.revoke", "actor", json!([])),
             "Zack ended a connection",
         ),

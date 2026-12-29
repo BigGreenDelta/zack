@@ -199,7 +199,7 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Result<Respons
                 Err(Failure::Revoked) => {}
                 _ => return Err(Unavailable.into()),
             }
-            disconnect(&app, p.workspace, id, rev, "disconnected").await?;
+            disconnect(&app, p.workspace, id, rev, "disconnected", Some(p)).await?;
         }
         "stop" if caller.admin => {
             drop(tx);

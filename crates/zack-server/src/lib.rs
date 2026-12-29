@@ -174,6 +174,8 @@ pub struct App {
     pub(crate) relay: Arc<road::relay::Relay>,
     /// Counts the changes of the list of computers.
     pub(crate) computers: tokio::sync::watch::Sender<u64>,
+    /// The connections that end, for the calls of theirs that still wait.
+    over: tokio::sync::broadcast::Sender<Id>,
     home: OnceLock<Id>,
 }
 pub(crate) type AppRef = axum::extract::State<Arc<App>>;
@@ -456,6 +458,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     let app = Arc::new(App {
         relay: relay.clone(),
         computers: tokio::sync::watch::Sender::new(0),
+        over: tokio::sync::broadcast::Sender::new(1024),
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
         taps: auth::Taps::default(),

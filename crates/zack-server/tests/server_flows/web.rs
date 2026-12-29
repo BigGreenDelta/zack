@@ -706,6 +706,16 @@ async fn an_agent_uses_a_browser_and_its_person_sees_it() {
     let page = lab.get("/agents", &cookie).await.is(200);
     assert!(!page.body.contains("Browser of"));
     lab.get(&picture, &cookie).await.is(404);
+    // Both stand in the history: the agent opened it, its person closed it. Nobody waits for that line.
+    let told = "SELECT count(*) FROM audit_events e JOIN actors a ON a.id=e.actor_id WHERE e.workspace_id=$1
+         AND (e.op='browser.open' AND a.kind='agent' OR e.op='browser.stop' AND a.kind='human')";
+    for _ in 0..50 {
+        if lab.count(told).await >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(lab.count(told).await, 2);
 
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(

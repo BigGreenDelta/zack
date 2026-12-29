@@ -2,12 +2,11 @@
 //! memory of this process only. Sonde's own name for it, and with it the way to drive it past
 //! Zack, never leaves this file.
 use super::{LARGEST_TEXT, Refused, Web, on_the_web, one_line, page};
-use crate::{ServerConfig, calls::refuse, lock};
+use crate::{ServerConfig, calls::refuse, lock, oauth};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Method, Url};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use std::{
     collections::HashSet,
     fmt::Write,
@@ -15,7 +14,7 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::watch, time::Instant};
-use zack_core::Principal;
+use zack_core::{Core, Principal};
 use zack_proto::{ApiError, ErrorCode, Id, UNTRUSTED, WebAct, WebBrowseInput, WebBrowseOutput};
 
 /// Browsers at the same time: of one person or agent, of their workspace, and of everybody.
@@ -44,7 +43,7 @@ pub(super) struct Who {
     pub p: Principal,
     /// What this Zack is called at Sonde, so that it finds its own after a crash.
     pub home: Id,
-    pub pool: PgPool,
+    pub core: Arc<Core>,
 }
 /// Counts one browser until the last that works on it is done, also with its end at Sonde.
 struct Counted(watch::Sender<usize>);
@@ -190,6 +189,28 @@ impl Browsers {
         let mut theirs = running.iter().filter(|b| b.who.p.workspace == workspace);
         theirs.find(|b| b.id == id).cloned()
     }
+}
+
+/// A line in the history of everybody here: who opened a browser or ended it, and never where it was.
+/// Nobody waits for it but the process that stops.
+fn noted(browser: &Arc<Browser>, by: Principal, op: &'static str) {
+    let browser = browser.clone();
+    tokio::spawn(async move {
+        let (core, whose) = (&browser.who.core, browser.who.p.actor);
+        let write = async {
+            let mut tx = core.pool.begin().await.map_err(crate::db)?;
+            crate::set_scope(&mut tx, by.workspace, by.actor).await?;
+            let (at, on) = (Some(by.connection), [("actor", whose)]);
+            let hint = oauth::record(&mut tx, by.workspace, by.actor, at, op, &on).await?;
+            tx.commit().await.map_err(crate::db)?;
+            core.publish_hint(hint);
+            Ok::<_, ErrorCode>(())
+        };
+        let done = tokio::time::timeout(Duration::from_secs(5), write).await;
+        if !matches!(done, Ok(Ok(()))) {
+            tracing::error!(op, "a browser is missing in the history");
+        }
+    });
 }
 
 impl Browser {
@@ -400,7 +421,7 @@ impl Web {
         }
         if input.act == WebAct::Close {
             *host = Some(lock(&browser.seen).host.clone());
-            self.end(&browser).await;
+            self.end(&browser, Some(browser.who.p)).await;
             return Ok(WebBrowseOutput {
                 session: browser.id,
                 text: "The browser is closed.".into(),
@@ -466,7 +487,7 @@ impl Web {
                 // Nobody has the session of a browser that did not open. And from an address that
                 // is not public it does not go on.
                 if new || left {
-                    self.end(&browser).await;
+                    self.end(&browser, None).await;
                 }
                 let mut error = told(&why, input.act);
                 if left && !new {
@@ -513,6 +534,8 @@ impl Web {
         };
         if ended {
             self.close(&made.id).await;
+        } else {
+            noted(&browser, browser.who.p, "browser.open");
         }
         Ok(made.id)
     }
@@ -550,7 +573,7 @@ impl Web {
                 continue;
             }
             let may = tokio::select! {
-                may = super::may_browse(&browser.who.pool, browser.who.p) => may,
+                may = super::may_browse(&browser.who.core.pool, browser.who.p) => may,
                 () = &mut stopped => break,
                 () = browser.gone() => return,
             };
@@ -566,11 +589,12 @@ impl Web {
             }
             check = Instant::now() + all.check;
         }
-        self.end(&browser).await;
+        self.end(&browser, None).await;
     }
 
     /// From here on nobody can use it, whatever Sonde says. Sonde ends it after an hour by itself.
-    async fn end(&self, browser: &Browser) {
+    /// `by` is whoever wanted that, and nobody when its time or the right to it was over.
+    async fn end(&self, browser: &Arc<Browser>, by: Option<Principal>) {
         if let Some(all) = &self.browsers {
             lock(&all.running).retain(|b| b.id != browser.id);
         }
@@ -582,6 +606,10 @@ impl Web {
             sonde.clone()
         };
         if let Some(id) = id {
+            match by {
+                Some(by) => noted(browser, by, "browser.stop"),
+                None => noted(browser, browser.who.p, "browser.end"),
+            }
             self.close(&id).await;
         }
     }
@@ -600,15 +628,15 @@ impl Web {
         }
     }
     /// A person stops it. `false` if there is none.
-    pub async fn stop(self: &Arc<Self>, workspace: Id, id: Id) -> bool {
+    pub async fn stop(self: &Arc<Self>, by: Principal, id: Id) -> bool {
         let Some(all) = &self.browsers else {
             return false;
         };
-        let Some(browser) = all.named(workspace, id) else {
+        let Some(browser) = all.named(by.workspace, id) else {
             return false;
         };
         let web = self.clone();
-        let _ = tokio::spawn(async move { web.end(&browser).await }).await;
+        let _ = tokio::spawn(async move { web.end(&browser, Some(by)).await }).await;
         true
     }
     /// Ends every browser of a connection or an actor that lost its right, without waiting for
@@ -620,7 +648,7 @@ impl Web {
             .collect();
         for browser in theirs {
             let web = self.clone();
-            tokio::spawn(async move { web.end(&browser).await });
+            tokio::spawn(async move { web.end(&browser, None).await });
         }
     }
 
@@ -665,6 +693,9 @@ mod tests {
 
     const HERE: Id = Id::from_u128(1);
     fn me() -> Who {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(Duration::from_millis(10))
+            .connect_lazy("postgres://127.0.0.1:1/none");
         Who {
             p: Principal {
                 workspace: HERE,
@@ -673,7 +704,7 @@ mod tests {
                 private: false,
             },
             home: HERE,
-            pool: PgPool::connect_lazy("postgres://127.0.0.1:1/none").unwrap(),
+            core: Arc::new(Core::new(pool.unwrap(), None)),
         }
     }
 

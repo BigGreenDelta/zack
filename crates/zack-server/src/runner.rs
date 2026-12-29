@@ -40,17 +40,40 @@ struct Known {
 }
 
 /// The installation of an agent that signed this very request. A copied token is not enough.
+async fn signed(app: &App, parts: &Parts, body: &[u8]) -> Result<auth::Caller, ErrorCode> {
+    let caller = auth::authenticate(app, parts, body).await?;
+    let signed = caller.via == auth::Via::Bearer && caller.principal.private;
+    if caller.human || !signed {
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok(caller)
+}
+/// One that only asks.
 pub(crate) async fn installation(
     app: &App,
     parts: &Parts,
     body: &[u8],
 ) -> Result<zack_core::Principal, ErrorCode> {
-    let caller = auth::authenticate(app, parts, body).await?;
-    let signed = caller.via == auth::Via::Bearer && caller.principal.private;
-    if caller.human || !signed || !caller.reads() {
-        return Err(ErrorCode::Forbidden);
-    }
-    Ok(caller.principal)
+    let caller = signed(app, parts, body).await?;
+    let reads = caller.reads().then_some(caller.principal);
+    reads.ok_or(ErrorCode::Forbidden)
+}
+/// One that takes work or changes something.
+pub(crate) async fn working(
+    app: &App,
+    parts: &Parts,
+    body: &[u8],
+) -> Result<auth::Caller, ErrorCode> {
+    let caller = signed(app, parts, body).await?;
+    let works = caller.reads() && caller.writes();
+    works.then_some(caller).ok_or(ErrorCode::Forbidden)
+}
+pub(crate) async fn acting(
+    app: &App,
+    parts: &Parts,
+    body: &[u8],
+) -> Result<zack_core::Principal, ErrorCode> {
+    Ok(working(app, parts, body).await?.principal)
 }
 
 async fn work(State(app): AppRef, request: Request) -> Result<Response, Problem> {
@@ -82,7 +105,7 @@ async fn work(State(app): AppRef, request: Request) -> Result<Response, Problem>
 
 async fn left(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(&app, &parts, &body).await?;
+    let who = acting(&app, &parts, &body).await?;
     let input: Left = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     app.core.leave(who, input).await?;
     Ok(json(200, "{}"))
@@ -90,7 +113,7 @@ async fn left(State(app): AppRef, request: Request) -> Result<Response, Problem>
 
 async fn arrived(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(&app, &parts, &body).await?;
+    let who = acting(&app, &parts, &body).await?;
     let input: Arrived = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     app.core.arrive(who, input).await?;
     Ok(json(200, "{}"))
@@ -99,7 +122,7 @@ async fn arrived(State(app): AppRef, request: Request) -> Result<Response, Probl
 /// How the account of its agent is. What stopped with it goes on elsewhere only by a person's word.
 async fn account(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(&app, &parts, &body).await?;
+    let who = acting(&app, &parts, &body).await?;
     let input: Account = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     let paused = app.core.account(who, input).await?;
     let body = serde_json::to_vec(&paused).map_err(|_| ErrorCode::Unavailable)?;
@@ -107,7 +130,7 @@ async fn account(State(app): AppRef, request: Request) -> Result<Response, Probl
 }
 async fn talk(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(&app, &parts, &body).await?;
+    let who = acting(&app, &parts, &body).await?;
     let input: Said = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     app.core.talk(who, input).await?;
     Ok(json(200, "{}"))
@@ -139,7 +162,7 @@ async fn places(State(app): AppRef, request: Request) -> Result<Response, Proble
 
 async fn stop(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(&app, &parts, &body).await?;
+    let who = acting(&app, &parts, &body).await?;
     let (workspace, actor, connection) = (who.workspace, who.actor, who.connection);
     let mut tx = app.scoped(workspace, actor).await?;
     // Workspace first, the lock order every write uses.

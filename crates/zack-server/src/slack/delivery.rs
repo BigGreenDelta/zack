@@ -371,7 +371,7 @@ async fn deliver(app: &App, j: &Job) -> Result<String, Failure> {
         send(app, j, &row, &bot).await
     };
     if matches!(result, Err(Revoked)) {
-        disconnect(app, j.ws, j.connector, row.get("rev"), "reconnect").await?;
+        disconnect(app, j.ws, j.connector, row.get("rev"), "reconnect", None).await?;
     }
     result
 }

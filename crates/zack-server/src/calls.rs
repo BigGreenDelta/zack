@@ -490,14 +490,22 @@ async fn call(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let key = text(&parts.headers, "idempotency-key").unwrap_or_default();
     mcp::check_key(Some(key)).map_err(Problem)?;
     let input = parse(&body).map_err(Problem)?;
-    let answer = send(&app, &caller, input, key, LONGEST)
-        .await
-        .map_err(Problem)?;
+    let connection = caller.principal.connection;
+    let over = Box::pin(app.end_of(connection));
+    let sending = send(&app, &caller, input, key, LONGEST);
+    let answer = app.while_signed_in(connection, sending).await?;
+    let answer = answer.map_err(Problem)?;
     let headers = serde_json::to_vec(&answer.headers).map_err(|_| ErrorCode::Unavailable)?;
     let status = answer.status;
-    let stream = futures_util::stream::try_unfold(answer, |mut answer| async move {
-        Ok::<_, Cut>(answer.next().await?.map(|piece| (piece, answer)))
-    });
+    let stream =
+        futures_util::stream::try_unfold((answer, over), |(mut answer, mut over)| async move {
+            let piece = tokio::select! {
+                biased;
+                () = &mut over => return Err(Cut("this connection ended")),
+                piece = answer.next() => piece?,
+            };
+            Ok(piece.map(|piece| (piece, (answer, over))))
+        });
     // The answer of a stranger must never act as a page of this server.
     Response::builder()
         .header(header::CONTENT_TYPE, "application/octet-stream")

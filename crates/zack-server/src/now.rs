@@ -2,7 +2,7 @@
 //!
 //! Routes and no operations, like those of the runner. So no agent tool can write such a line, no
 //! line is kept as a receipt, and nobody but the reader hears of it.
-use crate::{App, AppRef, Problem, auth, db, is_json, json, not_json, read, runner::installation};
+use crate::{App, AppRef, Problem, auth, db, is_json, json, not_json, read, runner::acting};
 use axum::{
     Router,
     extract::{Request, State},
@@ -48,7 +48,7 @@ pub(crate) async fn quietly<T: DeserializeOwned, R: Serialize>(
     note: impl AsyncFnOnce(&mut Tx<'_>, &Viewer, T) -> Result<R, ErrorCode>,
 ) -> Result<Response, Problem> {
     let (parts, body) = read(request).await?;
-    let who = installation(app, &parts, &body).await?;
+    let who = acting(app, &parts, &body).await?;
     if !is_json(&parts.headers) {
         return Ok(not_json());
     }

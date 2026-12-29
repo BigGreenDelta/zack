@@ -338,7 +338,7 @@ async fn line(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let asker = Asker::of(&mut tx, who, caller.human).await?;
     oauth::lock_workspace(&mut tx, who.workspace).await?;
     auth::purge(&mut tx, who.workspace).await?;
-    abandoned(&mut tx, who.workspace).await?;
+    let ended = abandoned(&mut tx, who.workspace).await?;
     let me = computers(&app, &mut tx, &asker).await?.me;
     let me = me.ok_or(ErrorCode::InvalidTransition)?;
     sqlx::query(
@@ -355,6 +355,7 @@ async fn line(State(app): AppRef, request: Request) -> Result<Response, Problem>
     .await
     .map_err(db)?;
     tx.commit().await.map_err(db)?;
+    ended.into_iter().for_each(|id| app.forget(id));
     answer(&serde_json::json!({ "minutes": LINE_MINUTES }))
 }
 /// Whether a code still adds a computer. The page of the code asks this and uses nothing up.
@@ -373,7 +374,7 @@ pub(crate) async fn is_open(app: &App, code: &str) -> Result<bool, ErrorCode> {
     .map_err(db)
 }
 /// Ends the sign-ins of those that nobody signed for in time.
-async fn abandoned(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
+async fn abandoned(tx: &mut Tx<'_>, workspace: Id) -> Result<Vec<Id>, ErrorCode> {
     let left: Vec<(Id, Option<Id>, bool)> = sqlx::query_as(
         "SELECT c.id,f.id,c.scopes='{}' FROM machines m
          JOIN connections c ON c.workspace_id=m.workspace_id AND c.id=m.connection_id
@@ -386,8 +387,10 @@ async fn abandoned(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
+    let mut ended = vec![];
     for (connection, family, new) in left {
         if new {
+            ended.push(connection);
             let family = family.unwrap_or_default();
             oauth::end_connection(tx, workspace, family, connection).await?;
         } else {
@@ -396,7 +399,7 @@ async fn abandoned(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
             end.execute(&mut **tx).await.map_err(db)?;
         }
     }
-    Ok(())
+    Ok(ended)
 }
 
 /// What a line that was just used up leads to.
@@ -682,7 +685,7 @@ fn logged(mut log: Vec<Did>, before: &Screen, now: &Screen, at: Time) -> Vec<Did
 }
 /// What a computer says about its own screen. Nobody else can say that an agent may do more there.
 async fn screen(State(app): AppRef, request: Request) -> Result<Response, Problem> {
-    let (caller, body) = signed(&app, request).await?;
+    let (caller, body) = changes(&app, request).await?;
     let mut now: Screen = input(&body)?;
     if let Some(turn) = &mut now.turn {
         turn.stopping = false;
@@ -755,7 +758,7 @@ struct OneTurn {
 /// Asks a computer to end what an agent does or wants at its screen. This only takes away, so everybody may do it for
 /// their own.
 async fn stop_screen(State(app): AppRef, request: Request) -> Result<Response, Problem> {
-    let (caller, body) = signed(&app, request).await?;
+    let (caller, body) = changes(&app, request).await?;
     let OneTurn { id, turn } = input(&body)?;
     let who = caller.principal;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
@@ -790,11 +793,17 @@ async fn remove(State(app): AppRef, request: Request) -> Result<Response, Proble
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     let asker = Asker::of(&mut tx, who, caller.human).await?;
     drop(tx);
-    take_out(&app, &asker, id).await?;
+    take_out(&app, &asker, id, false).await?;
     answer(&serde_json::json!({}))
 }
 /// Ends the sign-in of a computer too, because whoever has it in their hands has that as well.
-pub(crate) async fn take_out(app: &App, asker: &Asker, id: Id) -> Result<(), ErrorCode> {
+/// With `beside`, everything else of this person that is signed in there ends in the same step.
+pub(crate) async fn take_out(
+    app: &App,
+    asker: &Asker,
+    id: Id,
+    beside: bool,
+) -> Result<(), ErrorCode> {
     let who = asker.who;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     oauth::lock_workspace(&mut tx, who.workspace).await?;
@@ -810,12 +819,60 @@ pub(crate) async fn take_out(app: &App, asker: &Asker, id: Id) -> Result<(), Err
     .await
     .map_err(db)?;
     let (connection, family) = found.ok_or(ErrorCode::NotFound)?;
-    let mut subjects = vec![("connection", connection)];
-    let family = family.unwrap_or_default();
-    subjects.extend(oauth::end_connection(&mut tx, who.workspace, family, connection).await?);
+    let mut ends = vec![(connection, family.unwrap_or_default())];
+    if beside {
+        let all = self::beside(&mut tx, asker).await?;
+        let here = all.into_iter().filter(|one| one.computer == id);
+        ends.extend(here.map(|one| (one.connection, one.family)));
+    }
+    let mut subjects = vec![];
+    for (connection, family) in &ends {
+        subjects.push(("connection", *connection));
+        let leases = oauth::end_connection(&mut tx, who.workspace, *family, *connection).await?;
+        subjects.extend(leases);
+    }
     done(app, tx, asker, "computer.remove", &subjects).await?;
-    app.forget(connection);
+    ends.iter().for_each(|(id, _)| app.forget(*id));
     Ok(())
+}
+/// Something else of this person that is signed in on one of their computers: an agent, or the app.
+pub(crate) struct Beside {
+    pub computer: Id,
+    pub connection: Id,
+    family: Id,
+    pub name: String,
+    /// The person's own sign-in, which has their name.
+    pub own: bool,
+}
+/// A computer says its name when something signs in there. Another computer in the list with the same
+/// name is never one of them, and neither is whoever asks.
+pub(crate) async fn beside(tx: &mut Tx<'_>, asker: &Asker) -> Result<Vec<Beside>, ErrorCode> {
+    let rows: Vec<(Id, Id, Id, String, bool)> = sqlx::query_as(&format!(
+        "SELECT m.id AS computer,c.id AS connection,f.id AS family,a.name,a.id=$2 AS own
+         FROM machines m JOIN connections there ON there.workspace_id=m.workspace_id AND there.id=m.connection_id
+         JOIN connections c ON c.workspace_id=m.workspace_id AND c.host=there.host AND c.id NOT IN (there.id,$3)
+         JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
+         JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id AND $2 IN (a.id,a.owner_id)
+         WHERE m.workspace_id=$1 AND m.person_id=$2 AND m.removed_at IS NULL AND {}
+           AND NOT EXISTS(SELECT FROM machines other WHERE other.workspace_id=c.workspace_id
+             AND other.connection_id=c.id AND other.removed_at IS NULL)
+         ORDER BY own,a.name,c.id",
+        zack_core::auth::signed_in_sql("c")
+    ))
+    .bind(asker.who.workspace)
+    .bind(asker.person)
+    .bind(asker.who.connection)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let one = |(computer, connection, family, name, own)| Beside {
+        computer,
+        connection,
+        family,
+        name,
+        own,
+    };
+    Ok(rows.into_iter().map(one).collect())
 }
 
 /// The grant that signs a new computer in with the code of a line.
