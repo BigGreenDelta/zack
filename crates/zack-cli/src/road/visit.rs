@@ -1,5 +1,6 @@
 //! A visit on this computer: the server side of SSH for one visitor. Who it is was proven by the road
 //! before the first byte arrived here, so this asks for no key and no password.
+use super::here::Tell;
 use super::host::{End, Host, Run, Said, Size, Start, Terminal, Work};
 use russh::{
     Channel, ChannelId, ChannelMsg, ChannelOpenFailure, ChannelReadHalf, ChannelWriteHalf,
@@ -39,8 +40,6 @@ pub fn settings() -> Result<Arc<server::Config>, russh::Error> {
 
 /// Everything that runs for this visitor.
 type Works = Arc<Mutex<Vec<End>>>;
-/// Hears all of it whenever more begins.
-type Tell = Arc<dyn Fn(&[End]) + Send + Sync>;
 struct Visitor {
     host: Arc<dyn Host>,
     works: Works,

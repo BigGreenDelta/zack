@@ -10,7 +10,7 @@ use tokio::process::{ChildStdin, ChildStdout};
 const DRIVER: &str = r#"#!/usr/bin/env python3
 import json, os, sys, time
 note = open(__file__ + ".log", "a", buffering=1)
-note.write(json.dumps({"pid": os.getpid(), "args": sys.argv[1:], "env": sorted(k for k in os.environ if k.startswith("ZACK_"))}) + "\r")
+note.write(json.dumps({"pid": os.getpid(), "args": sys.argv[1:], "env": sorted(k for k in os.environ if k.startswith("ZACK_"))}) + "\n")
 field = ""
 for line in sys.stdin:
     m = json.loads(line)
@@ -20,7 +20,7 @@ for line in sys.stdin:
         r = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "stand-in", "version": "0"}}
     else:
         call = m["params"]
-        note.write(json.dumps(call) + "\r")
+        note.write(json.dumps(call) + "\n")
         a = call["arguments"]
         for act in a.get("actions", []):
             field = act.get("type", {}).get("value", field)

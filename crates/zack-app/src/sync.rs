@@ -797,7 +797,7 @@ async fn agents_here(
     let mut last = vec![];
     loop {
         let at = root.clone();
-        let now = tokio::task::spawn_blocking(move || signin::agents_at_work(&at)).await;
+        let now = tokio::task::spawn_blocking(move || signin::working_here(&at)).await;
         let now = now.unwrap_or_default();
         if now != last {
             last.clone_from(&now);
@@ -811,9 +811,7 @@ async fn agents_here(
         let at = root.clone();
         let done = tokio::task::spawn_blocking(move || signin::stop_agents(&at, &profile)).await;
         if !done.unwrap_or(false) {
-            let text =
-                "The agent was not stopped. Run this in a terminal: zack computer agents off";
-            tell(News::Warn(text.into()));
+            tell(News::Warn(t!("hands.not_stopped").into()));
         }
     }
 }

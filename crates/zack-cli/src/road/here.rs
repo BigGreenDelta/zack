@@ -108,6 +108,8 @@ impl Here {
         }
     }
 }
+/// Hears all that runs for a visitor whenever more begins.
+pub type Tell = Arc<dyn Fn(&[End]) + Send + Sync>;
 /// One visitor, until this is dropped.
 pub struct Guest {
     here: Arc<Here>,
@@ -115,7 +117,7 @@ pub struct Guest {
 }
 impl Guest {
     /// Takes down what runs for it.
-    pub fn tell(&self) -> Arc<dyn Fn(&[End]) + Send + Sync> {
+    pub fn tell(&self) -> Tell {
         let (here, id) = (self.here.clone(), self.id);
         Arc::new(move |all| {
             here.change(|visitors| {
@@ -156,7 +158,7 @@ pub fn agents(store: &Store) -> Result<Value> {
 pub async fn shut(dir: &Dir, agents: bool) -> Result<()> {
     let mut own = Own::load(dir)?.ok_or_else(|| Error::invalid("Nobody can come here."))?;
     match agents {
-        true => own.agents_allowed = false,
+        true => (own.agents_allowed, own.agents_opened) = (false, false),
         false => (own.closed, own.opened) = (true, false),
     }
     own.save(dir)?;

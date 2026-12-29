@@ -130,9 +130,8 @@ def on_this_computer():
 def without_bash():
     """A Windows as it comes, without Git."""
     system = pathlib.Path(os.environ["SYSTEMROOT"]) / "System32"
-    bare = {"ProgramFiles": str(OUT), "ProgramFiles(x86)": str(OUT), "PATH": str(system / "WindowsPowerShell" / "v1.0")}
-    bare = {k: v for k, v in os.environ.items() if k.upper() not in {name.upper() for name in bare}} | bare
-    terminal = Terminal(more=bare)
+    # In capitals, as Python has them. Else both would be there, and the old ones count.
+    terminal = Terminal(more={"PROGRAMFILES": str(OUT), "PROGRAMFILES(X86)": str(OUT), "PATH": str(system / "WindowsPowerShell" / "v1.0")})
     terminal.sees("run in PowerShell")
     answer, folder = works(terminal, "powershell", WORK / "file.txt")
     true(f"in the folder of the person: {answer}", folder.name in answer)

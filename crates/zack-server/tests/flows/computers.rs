@@ -666,7 +666,11 @@ async fn a_removed_computer_is_out_at_once() {
     let (mut input, mut output) = (open.stdin.take().unwrap(), open.stdout.take().unwrap());
     echo(&mut input, &mut output, "one\n").await;
     let list = c.says(&["computer", "list"]).await;
-    assert!(list.contains("b is on this computer now"), "{list}");
+    // Without a terminal it counts as an agent.
+    assert!(
+        list.contains("An agent from b works on this computer now"),
+        "{list}"
+    );
 
     // On the phone.
     let page = stack.get("/computers").await.is(200);

@@ -255,9 +255,10 @@ fn notices_height(s: &State, width: f32) -> f32 {
         let button = rune::text::measure(&worded(AGAIN), &[], MEDIUM, None).0 + 20.0;
         notice_height(&worded(text), &worded(ONCE_MORE), button, width)
     });
+    let (stop, stops) = (t!("hands.stop"), t!("hands.stop_ends_it_now"));
     let here = s.agents_here.iter().map(|agent| {
-        let button = rune::text::measure(STOP, &[], MEDIUM, None).0 + 20.0;
-        notice_height(&works_here(agent), STOPS, button, width)
+        let button = rune::text::measure(&stop, &[], MEDIUM, None).0 + 20.0;
+        notice_height(&works_here(agent), &stops, button, width)
     });
     old.chain(agents).chain(here).sum::<f32>() + screens::height(s, width)
 }
@@ -303,17 +304,21 @@ fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
     );
     notice(t, format!("legacy-{n}"), &l.notice(), how_to_read(l), hide)
 }
-const STOP: &str = "Stop";
-const STOPS: &str = "Stop ends it now. After that your agents may not work here until you allow it again in a terminal: zack computer agents on";
 fn works_here(agent: &Visitor) -> String {
-    format!("An agent from {} works on this computer", agent.name)
+    t!("hands.an_agent_works_here", name = agent.name)
 }
 /// An agent from another computer works on this one. It stays in sight on every screen until that ends.
 fn agent_here(t: &Tokens, agent: &Visitor) -> El {
     let act = Act::StopAgents(agent.profile.clone());
-    let stop = button(t, Kind::Secondary, None, STOP, "", act);
+    let stop = button(t, Kind::Secondary, None, &t!("hands.stop"), "", act);
     let key = format!("agent-here-{}", agent.name);
-    notice(t, key, &works_here(agent), STOPS.into(), stop)
+    notice(
+        t,
+        key,
+        &works_here(agent),
+        t!("hands.stop_ends_it_now").into(),
+        stop,
+    )
 }
 const AGAIN: &str = "Try again";
 const ONCE_MORE: &str = "You approve once more in your browser.";
