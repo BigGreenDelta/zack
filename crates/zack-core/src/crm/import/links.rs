@@ -141,16 +141,26 @@ fn alike_to(row: &Value, there: &Shaped) -> bool {
     at || ["name", "title", "text"].into_iter().any(has) || keys.any(|k| there.keys.contains(&k))
 }
 
+/// What these ids there are here. Several only if two accounts of a file have an id for two records:
+/// then it says nothing by itself.
+pub(super) type Linked = HashMap<String, Vec<Link>>;
+/// The one record of an id.
+pub(super) fn only<'a>(linked: &'a Linked, outside: &str) -> Option<&'a Link> {
+    match linked.get(outside).map(Vec::as_slice) {
+        Some([one]) => Some(one),
+        _ => None,
+    }
+}
 /// The links of these ids there.
 pub(super) async fn link(
     tx: &mut Tx<'_>,
     run: &Run,
     kind: &str,
     outside: &[String],
-) -> Result<HashMap<String, Link>, ErrorCode> {
+) -> Result<Linked, ErrorCode> {
     let (source, _, whose) = origin(run);
     let rows: Vec<(String, String, Id, Value)> = sqlx::query_as(&format!(
-        "SELECT DISTINCT ON (outside_id) outside_id,account,id,seen FROM import_links
+        "SELECT outside_id,account,id,seen FROM import_links
          WHERE workspace_id=$1 AND source=$2 AND kind=$3 AND outside_id=ANY($4)
            AND (account=ANY($5) OR {OWN} AND split_part(account,'#',2)=$6)
          ORDER BY outside_id,array_position($5,account),updated_at DESC"
@@ -164,14 +174,22 @@ pub(super) async fn link(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let one = |(outside, account, id, seen)| {
+    // A key knows its account, and that one counts first.
+    let own = run.place.accounts.first();
+    let own = own.filter(|_| run.source == ImportSource::Hubspot);
+    let mut out = Linked::new();
+    for (outside, account, id, seen) in rows {
+        let held = out.entry(outside).or_default();
+        if held.iter().any(|l| l.id == id || Some(&l.account) == own) {
+            continue;
+        }
         let seen = match seen {
             Value::Object(seen) => seen,
             _ => Map::new(),
         };
-        (outside, Link { account, id, seen })
-    };
-    Ok(rows.into_iter().map(one).collect())
+        held.push(Link { account, id, seen });
+    }
+    Ok(out)
 }
 /// Links to keep.
 #[derive(Default)]

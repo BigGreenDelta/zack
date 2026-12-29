@@ -1960,6 +1960,44 @@ async fn the_same_id_twice_in_a_file_mixes_nobody() {
     );
 }
 
+/// Two accounts have the same id for two people who look alike. Then the id says nothing, and only an
+/// address can.
+#[tokio::test]
+async fn an_id_that_two_accounts_have_says_nothing() {
+    let w = World::new().await;
+    for (account, mail, phone) in [("4711", "ida.a", "1"), ("4712", "ida.b", "9")] {
+        let row =
+            json!({"=name": "Ida", "=email": format!("{mail}@example.test"), "=phone": phone});
+        let look = w
+            .account(account, &[(ImportKind::Contact, "901", row)], vec![])
+            .await;
+        w.write(w.ada, &look).await;
+    }
+    let all = "SELECT email,phone FROM contacts WHERE workspace_id=$1 AND archived_at IS NULL ORDER BY email";
+    let is =
+        |mail: &str, phone: &str| json!({"email": format!("{mail}@example.test"), "phone": phone});
+    let text = "Record ID|First name|Phone Number\n901|Ida|5";
+    let look = w.files(w.ada, json!({}), &[("contact", text)]).await;
+    assert_eq!(count(&look, "contact"), [1, 0, 0, 0, 1], "{look}");
+    assert!(has(&look, "fits_two", ""), "{look}");
+    w.write(w.ada, &look).await;
+    assert_eq!(w.rows(all).await, [is("ida.a", "1"), is("ida.b", "9")]);
+    // What points at it points at nobody.
+    let calls =
+        "Record ID|Activity date|Note body|Associated Contact IDs\n801|2022-02-01 08:00|Hello|901";
+    let files = [("contact", text), ("note", calls)];
+    let look = w.files(w.ada, json!({}), &files).await;
+    assert!(has(&look, "missing", "contact 901"), "{look}");
+    for (mail, phone) in [("ida.b", "6"), ("ida.a", "7"), ("ida.b", "8")] {
+        let text =
+            format!("Record ID|First name|Email|Phone Number\n901|Ida|{mail}@example.test|{phone}");
+        let look = w.files(w.ada, json!({}), &[("contact", &text)]).await;
+        assert_eq!(count(&look, "contact"), [1, 0, 1, 0, 0], "{look}");
+        w.write(w.ada, &look).await;
+    }
+    assert_eq!(w.rows(all).await, [is("ida.a", "7"), is("ida.b", "8")]);
+}
+
 /// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.
 #[tokio::test]
 #[ignore = "measures a run of 25,000 records"]

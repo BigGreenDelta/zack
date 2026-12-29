@@ -5,7 +5,7 @@
 //! same, so its numbers are the ones that somebody said yes to.
 use super::super::{hand, home, notes};
 use super::blend::{Here, blend, columns, word};
-use super::links::{Link, Links, accounts, link, source};
+use super::links::{Linked, Links, accounts, link, only, source};
 use super::shape::{self, Shaped, To};
 use super::{Next, ORDER, Run, finish, setup, values};
 use crate::access::{Viewer, db, object, wire};
@@ -305,7 +305,7 @@ async fn refs(
                     .and_then(|all| all.iter().next().copied())
             };
             let found = ways.iter().find_map(|way| one(way));
-            let known = || linked.get(id).map(|l| l.id);
+            let known = || only(&linked, id).map(|l| l.id);
             let named = || ours(id).filter(|id| named.contains_key(id));
             if let Some(found) = found.or_else(known).or_else(named) {
                 out.ids.insert((of, (*to).clone()), Some(found));
@@ -483,18 +483,16 @@ fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
     if ours.is_some_and(|(_, mine)| !mine) {
         return Is::Out(ImportWhy::OtherScope);
     }
-    let linked = || known.linked.get(&line.outside).map(|l| l.id);
-    let linked = ours.map(|(id, _)| *id).or_else(linked).map(|id| vec![id]);
-    let linked = linked.unwrap_or_else(|| {
-        let merged = shaped.merged.iter();
-        let mut ids: Vec<Id> = merged
-            .filter_map(|m| known.linked.get(m))
-            .map(|l| l.id)
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids
-    });
+    let ids = |outside: &String| {
+        let all = known.linked.get(outside).into_iter().flatten();
+        all.map(|l| l.id).collect::<Vec<_>>()
+    };
+    let mut linked = ours.map_or_else(|| ids(&line.outside), |(id, _)| vec![*id]);
+    if linked.is_empty() {
+        linked = shaped.merged.iter().flat_map(ids).collect();
+        linked.sort_unstable();
+        linked.dedup();
+    }
     let guess = shaped.weak.contains(&"domain");
     let (strong, names): (Vec<&String>, Vec<&String>) = shaped
         .keys
@@ -545,7 +543,7 @@ fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
 /// What the ids of some rows are here.
 struct Known {
     /// As far as the run may change it.
-    linked: HashMap<String, Link>,
+    linked: Linked,
     /// See [`seen`].
     ours: HashMap<Id, bool>,
 }
@@ -720,11 +718,14 @@ async fn records(
     let mut outside: Vec<String> = all.iter().map(|(l, _)| l.outside.clone()).collect();
     outside.extend(all.iter().flat_map(|(_, s)| s.merged.iter().cloned()));
     let mut linked = link(tx, run, &kind, &outside).await?;
-    let mut ids: Vec<Id> = linked.values().map(|l| l.id).collect();
+    let mut ids: Vec<Id> = linked.values().flatten().map(|l| l.id).collect();
     ids.extend(all.iter().filter_map(|(l, _)| ours(&l.outside)));
     // Somebody may have shared it since, or taken it back for themselves.
     let there = seen(tx, viewer, run, of, ids).await?;
-    linked.retain(|_, l| there.get(&l.id) == Some(&true));
+    linked.retain(|_, all| {
+        all.retain(|l| there.get(&l.id) == Some(&true));
+        !all.is_empty()
+    });
     let known = Known {
         linked,
         ours: there,
@@ -863,7 +864,8 @@ async fn records(
             done.push(Done::out(line));
             continue;
         }
-        let link = known.linked.get(&line.outside).filter(|l| l.id == id);
+        let mut link = known.linked.get(&line.outside).into_iter().flatten();
+        let link = link.find(|l| l.id == id);
         let named = link.is_none() && ours(&line.outside) == Some(id);
         let started = match named {
             true => begun(tx, run, of, id, state).await?,
