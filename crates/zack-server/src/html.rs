@@ -2906,8 +2906,8 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
                 return Err(ErrorCode::InvalidInput);
             }
             // The field of such a card is there for a no with its reason.
-            let text = match d.gives() && !zack_core::requests::says_no(text) {
-                true => format!("No. {text}"),
+            let text = match d.gives() {
+                true => zack_core::requests::as_no(text),
                 false => text.into(),
             };
             if text.chars().count() > 4000 {

@@ -567,7 +567,8 @@ pub async fn sweep(core: &Core, workspace: Id) -> Result<(), sqlx::Error> {
     .execute(&mut *tx)
     .await?;
     // Their person writes the note, as at any other end. Without a sign-in of theirs nobody does.
-    let left: Vec<(Id, Id, Option<Id>, Option<Id>, Time)> = sqlx::query_as(&format!(
+    type Left = (Id, Id, Option<Id>, Option<Id>, Time);
+    let left: Vec<Left> = sqlx::query_as(&format!(
         "UPDATE visits v SET ended_at=now(),ended_by='server' WHERE workspace_id=$1 AND ended_at IS NULL
          RETURNING id,actor_id,contact_id,(SELECT c.id FROM connections c WHERE c.workspace_id=$1
            AND c.actor_id=v.actor_id AND {} ORDER BY c.created_at DESC,c.id LIMIT 1),created_at",

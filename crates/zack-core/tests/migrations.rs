@@ -427,8 +427,8 @@ async fn an_owner_without_superuser_migrates_to_the_same() -> Result<(), Box<dyn
     // The files that the released server came with. Later ones have smaller numbers too.
     let released =
         |file: &str| file < "0073" && !["0059", "0060", "0061"].iter().any(|n| file.starts_with(n));
-    let steps: [(&str, &dyn Fn(&str) -> bool); 2] =
-        [(EARLY, &|file| file < "0006"), (RELEASED, &released)];
+    type Has<'a> = &'a dyn Fn(&str) -> bool;
+    let steps: [(&str, Has); 2] = [(EARLY, &|file| file < "0006"), (RELEASED, &released)];
     let mut results = vec![];
     // The superuser goes first and makes the role of the server if it is not there yet.
     for plain in [false, true] {

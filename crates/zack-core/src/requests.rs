@@ -2002,6 +2002,13 @@ pub fn says_no(text: &str) -> bool {
     ["no", "nein"].contains(&&*word.to_lowercase())
         && (rest.is_empty() || rest.starts_with(['.', ',', ':', ';', '!']))
 }
+/// The same words as a no, as the one who asked reads it.
+pub fn as_no(text: &str) -> String {
+    match says_no(text) {
+        true => text.into(),
+        false => format!("No. {text}"),
+    }
+}
 /// Whether a yes to this request gives access or allows a call. That yes is given on its page.
 pub fn gives(body: &serde_json::Value) -> bool {
     body["call"].is_object() || body["open"].as_array().is_some_and(|open| !open.is_empty())
