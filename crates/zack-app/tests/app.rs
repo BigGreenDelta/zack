@@ -730,6 +730,12 @@ fn a_computer_is_removed_with_the_second_press_only() {
     let mut ui = scene("access-states");
     ui.words("Asked to close. It has not looked since");
     ui.words("Removed. It has not looked since");
+    // When that will be, nobody knows.
+    let web = ui.s().things().iter().find(|t| t.name == "web-2").unwrap();
+    let row = format!("access-{}", web.id);
+    let no_end = |e: &rune::ElementInfo| e.text.as_deref() == Some("No end");
+    let all = ui.0.elements();
+    assert!(!all.iter().any(|e| e.path.contains(&row) && no_end(e)));
     let id = ui.s().things()[1].id;
     ui.click(&format!("remove-{id}"));
     assert_eq!(ui.s().sure, Some(format!("c:{id}")));

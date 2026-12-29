@@ -179,7 +179,7 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
         let words = txt(t!("access.ending"), META_M, t.ink3);
         words.key(format!("ending-{id}"))
     };
-    let line = |n: usize, cells: [El; 3], end: Option<El>| {
+    let line = |n: usize, cells: Vec<El>, end: Option<El>| {
         let id = ways.get(n).map_or(thing.id, |w| w.id);
         let mut acts = row().w(ACTS_W).gap(8.0).items_center().justify_end();
         let sure = format!("c:{}", thing.id);
@@ -220,12 +220,7 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
                 0 => cell(WHAT_W, what(s, thing)),
                 _ => cell(WHAT_W, row()),
             })
-            .children(
-                cells
-                    .into_iter()
-                    .zip([WHO_W, MAY_W, ENDS_W])
-                    .map(|(e, w)| cell(w, e)),
-            )
+            .children(spread(cells))
             .child(acts)
     };
     let failed = |refused: bool| refused.then(|| Cow::from(t!("access.refused")));
@@ -236,7 +231,7 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
             _ => t!("access.nobody").into(),
         });
         let words = row().child(cut(&*words, BODY, t.ink3).help_when_truncated(&*words));
-        return vec![line(0, [words, row(), row()], None)];
+        return vec![line(0, vec![words], None)];
     }
     let each = ways.iter().enumerate().map(|(n, way)| {
         let (end, waiting, refused) = press(Some(way.id));
@@ -255,14 +250,28 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
             t.ink2
         };
         let may = refused.unwrap_or_else(|| may(thing, way));
-        let cells = [
+        let mut cells = vec![
             who(s, &way.to),
             row().child(cut(&*may, BODY, ink).help_when_truncated(&*may)),
-            row().child(ends(t, way, now)),
         ];
+        // When something ends that was asked to, nobody knows.
+        cells.extend((!way.ending).then(|| row().child(ends(t, way, now))));
         line(n, cells, end)
     });
     each.collect()
+}
+/// The columns between the name and the buttons. The last cell has the room of those that are missing.
+fn spread(cells: Vec<El>) -> impl Iterator<Item = El> {
+    let widths = [WHO_W, MAY_W, ENDS_W];
+    let last = cells.len() - 1;
+    cells.into_iter().enumerate().map(move |(n, e)| match n {
+        // Each column keeps its gap, so that the others stay in line.
+        n if n == last => {
+            let rest = &widths[n..];
+            cell(rest.iter().sum(), e).pr(12.0 * rest.len() as f32)
+        }
+        n => cell(widths[n], e),
+    })
 }
 /// What somebody may do with it, or what keeps an end from being true.
 fn may(thing: &Thing, way: &Way) -> Cow<'static, str> {
