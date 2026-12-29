@@ -543,6 +543,11 @@ fn the_row_counts_from_the_newest_entry_of_the_history() {
     };
     ui.0.update(|s, _| s.db.notes.push(note.into()));
     agree(ui.s());
+    ui.settle();
+    // Under the pointer it says what it is, and the whole day.
+    let all = ui.0.elements();
+    let mut says = all.iter().filter_map(|e| e.help.as_deref());
+    assert!(says.any(|x| x.starts_with("Last contact: Dec ") && x.ends_with(", 2026")));
 }
 
 /// The sample is what somebody sees first, and the pictures are taken of it.

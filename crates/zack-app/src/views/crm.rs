@@ -10,6 +10,7 @@ use crate::state::crm_field::{cash, stage_glyph};
 use crate::state::crm_lists::{Do, Tab};
 use crate::state::{Act, Screen, State, ToastAct};
 use crate::theme::Tokens;
+use chrono::{DateTime, Local, Utc};
 use rune::{Cx, El, Tx, col, row, text_input};
 use zack_i18n::worded;
 
@@ -294,7 +295,16 @@ pub(super) fn line(s: &State, c: &Customer, width: f32) -> El {
         let owner = c.owner(&s.db);
         let owner = (!owner.is_empty()).then(|| badge(s, &owner));
         e = e.child(row().w(18.0).children(owner));
-        e = e.child(age(t, &s.since(c.last(&s.db, s.now()))));
+        let last = c.last(&s.db, s.now());
+        let e_ = age(t, &s.since(last));
+        let full = |at: DateTime<Utc>| {
+            let day = at.with_timezone(&Local).format("%b %-d, %Y").to_string();
+            t!("crm_table.last_contact", at = worded(&day))
+        };
+        e = e.child(match last {
+            Some(at) => e_.help(full(at)),
+            None => e_,
+        });
     }
     let name = c.name();
     let e = end_row(e, s, (&main.id, name), label(s, c, &steps));
