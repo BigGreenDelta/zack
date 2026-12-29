@@ -53,6 +53,8 @@ pub enum PageCmd {
         page: String,
         cursor: Option<String>,
     },
+    /// Which page has this address, or had it once.
+    Find(String),
     /// Show the replica again.
     Refresh,
 }
@@ -908,11 +910,27 @@ impl Worker {
                 }
             }
             PageCmd::History { page, cursor } => self.asks.push((page, cursor)),
+            PageCmd::Find(address) => self.finds.push(address),
         }
     }
 
     /// Fetch the versions somebody asked for. `reached` is false when there is no connection.
     pub(super) async fn answer(&mut self, reached: bool) {
+        while let Some(address) = self.finds.first().cloned() {
+            let sent = if reached {
+                let body = json!({"ref": format!("wiki:{address}")});
+                self.read("page.get", body.to_string()).await
+            } else {
+                Err(Fail::Later(String::new()))
+            };
+            let found = match sent {
+                Ok(v) => Ok(v["data"]["id"].as_str().map(Into::into)),
+                Err(Fail::No(e)) if e["code"] == "not_found" => Ok(None),
+                Err(_) => Err("This link needs a connection".to_string()),
+            };
+            self.finds.remove(0);
+            self.tell(News::Page { address, found });
+        }
         while let Some((page, cursor)) = self.asks.first().cloned() {
             let mut body = json!({"page": page, "limit": 30});
             if let Some(c) = &cursor {

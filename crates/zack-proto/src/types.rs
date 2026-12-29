@@ -209,6 +209,12 @@ impl Ref {
         digits.parse().ok().filter(|n| plain && *n > 0)
     }
 }
+/// The page a Markdown link of version 1 leads to: `/wiki/ops/deploy`, also with a place in it.
+pub fn wiki_address(url: &str) -> Option<&str> {
+    let name = url.strip_prefix("/wiki/")?;
+    let name = name.split(['#', '?']).next()?.trim_end_matches('/');
+    (slug(name, true) && name.len() <= 120).then_some(name)
+}
 impl fmt::Display for Ref {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

@@ -1056,6 +1056,14 @@ pub enum RequestBody {
         /// More than one of the options can be the answer.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         several: bool,
+        /// The comment that names this person. Its text is the question.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "Id")]
+        mention: Option<Id>,
     },
     Handoff {
         #[serde(

@@ -320,6 +320,7 @@ pub async fn event_undo(
                 .await?
                 .audience();
             archive(tx, call, kind, id, audience, &json(&comment)?).await?;
+            crate::requests::unmention(tx, call, id).await?;
         }
         "page" => undo_page(tx, call, &viewer, id, changes, created("version")).await?,
         "contact_note" => undo_save(tx, call, &viewer, kind, id, changes, created("text")).await?,

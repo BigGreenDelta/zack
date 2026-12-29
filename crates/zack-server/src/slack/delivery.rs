@@ -828,9 +828,10 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         let r = sqlx::query(&format!(
             "SELECT r.*,coalesce(r.deadline>clock_timestamp(),true) AS timely,
             coalesce(claimant.owner_id,claimant.id) AS releaser,
-            recipient.name, i.id AS open_issue, {public} AS public, {visible} AS visible
+            recipient.name, asker.name AS asker, i.number AS issue_number, i.id AS open_issue, {public} AS public, {visible} AS visible
             FROM requests r LEFT JOIN actors claimant ON claimant.workspace_id=r.workspace_id AND claimant.id=r.claimed_by
             JOIN actors recipient ON recipient.workspace_id=r.workspace_id AND recipient.id=$3
+            JOIN actors asker ON asker.workspace_id=r.workspace_id AND asker.id=r.requester_id
             LEFT JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.issue_id AND i.archived_at IS NULL
             WHERE r.workspace_id=$1 AND r.id=$2 AND r.archived_at IS NULL",
             public = zack_core::slack_request_visible_sql(None),
@@ -856,7 +857,9 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         };
         let state = r.get::<&str, _>("state");
         let body = r.get::<Value, _>("body");
+        let mention = body["mention"].is_string();
         let fallback = match category {
+            "ask" if mention => "Zack mention",
             "ask" => "Zack question",
             "handoff" => "Zack handoff",
             "key" => "Zack key request",
@@ -902,10 +905,16 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     buttons.push(json!({"type":"button","text":{"type":"plain_text","text":"Write an answer"},
                         "action_id":"zack.write","value":answer_value(app,j.id,r.get("rev"),&body,WRITE)}));
                 }
-                body["question"]
-                    .as_str()
-                    .ok_or(Skip("invalid_question"))?
-                    .to_owned()
+                let question = body["question"].as_str().ok_or(Skip("invalid_question"))?;
+                match r.get::<Option<i64>, _>("issue_number").filter(|_| mention) {
+                    Some(number) => format!(
+                        "{} mentioned you on Z-{number}:\n{question}",
+                        r.get::<&str, _>("asker")
+                    ),
+                    None => question.to_owned(),
+                }
+            } else if mention {
+                "A comment on a private issue mentions you.".into()
             } else {
                 "A private question needs your answer.".into()
             }

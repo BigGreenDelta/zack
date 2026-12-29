@@ -686,10 +686,9 @@ fn device_intro(device: &Device) -> String {
         None => "It did not say its name".into(),
     };
     let mut out = format!(
-        "<h1>Connect {}?</h1><p>Only continue if you started this yourself.</p><dl><dt>Computer</dt><dd>{computer}</dd><dt>Asked</dt><dd>{}, at {}</dd>",
+        "<h1>Connect {}?</h1><p>Only continue if you started this yourself.</p><dl><dt>Computer</dt><dd>{computer}</dd><dt>Asked</dt><dd>{}</dd>",
         cut(&p.label, 120),
-        home::ago(device.asked),
-        device.asked.format("%H:%M UTC")
+        home::ago(device.asked)
     );
     if let Some((_, agents)) = &device.agents {
         let _ = write!(
@@ -1063,6 +1062,8 @@ struct Decision {
     recommended: Option<String>,
     /// Something to know that cannot be answered here.
     notice: bool,
+    /// A comment names this person. It asks for nothing.
+    mention: bool,
     /// More than one of the options can be the answer.
     several: bool,
     /// Where the record itself is shown on the web, and what it is called there.
@@ -1139,6 +1140,24 @@ fn lines(shown: &[card::Line]) -> String {
     let mut out = String::new();
     for line in shown {
         let _ = write!(out, "<dt>{}</dt><dd class=\"exact\">", esc(&line.field));
+        if !line.parts.is_empty() {
+            for part in &line.parts {
+                let (sign, words) = part.told();
+                let class = match part {
+                    card::Part::New(_) => "new",
+                    card::Part::Gone(_) => "gone",
+                    card::Part::Same(_) => "same",
+                    card::Part::Rest(_) => "rest",
+                };
+                let _ = write!(
+                    out,
+                    "<div class=\"{class}\"><i>{sign}</i><span>{}</span></div>",
+                    esc(&words)
+                );
+            }
+            out.push_str("</dd>");
+            continue;
+        }
         if let Some(before) = &line.before {
             let _ = write!(out, "<span class=\"fine\">{} becomes</span> ", esc(before));
         }
@@ -1433,6 +1452,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         options: vec![],
         recommended: field("recommended"),
         notice: body["notice"] == true,
+        mention: body["mention"].is_string(),
         several: body["several"] == true,
         record: None,
         card: Card::new(Base::Same),
@@ -1825,6 +1845,7 @@ async fn proposal(
         options: vec![],
         recommended: None,
         notice: false,
+        mention: false,
         several: false,
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
@@ -1878,6 +1899,7 @@ fn card(
         Kind::Handoff => "hands over",
         Kind::Key => "asks for keys",
         Kind::Proposal => "suggests",
+        _ if d.mention => "mentioned you",
         _ => "asks",
     };
     let _ = write!(
@@ -1948,11 +1970,7 @@ fn card(
         let _ = write!(rows, "<dt>More</dt><dd>{more} further fields</dd>");
     }
     if let (true, Some(expires)) = (d.open(), d.expires) {
-        let _ = write!(
-            rows,
-            "<dt>Until</dt><dd>{}</dd>",
-            expires.format("%b %-d, %H:%M UTC")
-        );
+        let _ = write!(rows, "<dt>Ends</dt><dd>{}</dd>", home::ahead(expires));
     }
     if !rows.is_empty() {
         let _ = write!(out, "<dl>{rows}</dl>");
@@ -1961,6 +1979,13 @@ fn card(
     if !d.open() {
         if !whole && !full && !matches!(offer, Offer::Never(_)) {
             out.push_str(&all);
+        }
+        if d.mention {
+            let _ = write!(
+                out,
+                "<p class=\"ok\" role=\"status\">You have read this.</p>{BACK}"
+            );
+            return finish(out);
         }
         if let Some(said) = &d.said {
             let _ = write!(out, "<blockquote>{}</blockquote>", cut(said, 1500));
@@ -1972,6 +1997,14 @@ fn card(
             d.outcome()
         );
         return finish(out);
+    }
+    if d.mention {
+        let _ = write!(
+            out,
+            "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><button class=\"p\" name=\"action\" value=\"seen\">Done</button></form>",
+            csrf(app, &holder(caller), &view(&path, full)),
+            d.rev
+        );
     }
     if d.notice {
         out.push_str(BACK);
@@ -1990,6 +2023,13 @@ fn card(
     out.push_str(&form);
     let agreed = offer == Offer::Approve;
     match &offer {
+        Offer::Approve if d.card.differs() => {
+            let (query, words) = match full {
+                true => ("", "Show only what changes"),
+                false => ("?all=1", "Show the whole text"),
+            };
+            let _ = write!(out, "<a class=\"b\" href=\"{path}{query}\">{words}</a>");
+        }
         Offer::Approve => {}
         Offer::ShowAll => {
             let _ = write!(out, "<p role=\"status\">{SHOW_ALL}</p>{all}");
@@ -2080,8 +2120,13 @@ fn card(
             let _ = write!(out, "</form>{form}{told}");
             let _ = write!(
                 out,
-                "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">Or answer in your own words<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>",
+                "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">{}<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>",
                 caller.principal.actor,
+                if d.options.is_empty() {
+                    "Your answer"
+                } else {
+                    "Or answer in your own words"
+                },
                 tagless(&d.typed)
             );
             out.push_str(&button("", "answer", "Send answer"));
@@ -2168,6 +2213,11 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             }
             Some(answer(Reply::Answer { text: text.into() }))
         }
+        (Kind::Ask, "seen") if d.mention => Some(Input::RequestStop(Box::new(RequestStopInput {
+            id: d.id,
+            expected,
+            reason: "Seen".to_owned().try_into()?,
+        }))),
         (Kind::Ask, "several") if d.several => {
             let on = |(n, _): &(usize, &String)| form.ticks.contains_key(&format!("on{n}"));
             let picked = d.options.iter().enumerate().filter(on);
@@ -2283,7 +2333,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             return again(410, "This is already closed. Your tap changed nothing.");
         }
         // A hand-made form does not get around the missing button.
-        if form.action != "reject" {
+        if !matches!(form.action.as_str(), "reject" | "seen") {
             let moved = current.card.base == Base::Moved;
             match current.offer(full) {
                 Offer::Approve => {}
@@ -2305,6 +2355,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             return Ok(redirect(&path));
         }
         match phone::write(&app, &caller, &form, input).await {
+            Ok(_) if form.action == "seen" => Ok(redirect("/")),
             Ok(_) => Ok(redirect(&path)),
             Err(code) => {
                 let latest = decision(&app, &caller, id).await?;
@@ -2655,6 +2706,7 @@ mod tests {
             options: vec!["Yes".into()],
             recommended: None,
             notice: false,
+            mention: false,
             several: false,
             record: None,
             card: Card::new(Base::Same),

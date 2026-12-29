@@ -79,8 +79,18 @@ pub fn view(s: &State) -> El {
         );
     }
     body = body.child(props(s, i));
+    if let Some(end) = i.ends {
+        let end = end.format("%b %-d, %Y");
+        let words = format!("Leaves the backlog on {end} unless somebody keeps it");
+        body = body.child(para(words, BODY, t.ink3).mt(10.0));
+    }
     if let Some(x) = &i.stand {
-        body = body.child(stand(s, x, true).mt(16.0));
+        // What was open when the work ended is no question to anybody any more.
+        let mut x = x.clone();
+        if i.st == St::Done {
+            x.needs.clear();
+        }
+        body = body.child(stand(s, &x, true).mt(16.0));
     }
     if let Some(e) = proof(s, i) {
         body = body.child(e.mt(16.0));
@@ -143,7 +153,7 @@ pub fn view(s: &State) -> El {
     let input = text_input(&s.comment, BODY)
         .key("comment")
         .label("Comment")
-        .placeholder("Comment, or @ an agent to wake it", t.ink3)
+        .placeholder("Comment, or @ somebody", t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.comment)
         .on_input_change(|s: &mut State, _| s.mention = Some(0))
@@ -395,12 +405,16 @@ fn activity(s: &State, i: &Issue) -> El {
         });
     }
     section(s, "Activity", "").children(list.into_iter().enumerate().map(|(n, a)| {
-        let name = s.db.name(&a.who).to_string();
+        // An agent that was archived is no longer among the people here, its words are.
+        let name = match s.db.name(&a.who) {
+            "" => "Someone who left".to_string(),
+            name => name.to_string(),
+        };
         let ink = if a.undone { t.ink3 } else { t.ink2 };
         let words = if a.say {
             col()
                 .child(txt(&name, MEDIUM, t.ink))
-                .child(para(&a.text, BODY, t.ink).selectable(true))
+                .child(super::wiki::written(s, &a.text).selectable(true))
         } else {
             let all = format!("{name} {}", a.text);
             let who = rune::Span::new(0, name.len())

@@ -47,6 +47,10 @@ fn act(a: Do) -> Act {
 fn flow(s: impl Into<String>, style: rune::TextStyle, c: rune::Color) -> El {
     para(s, style, c).wrap_anywhere()
 }
+/// Words somebody wrote elsewhere, with their marks as they look on a page.
+pub(super) fn written(s: &State, text: &str) -> El {
+    block::dress(s, flow(text, BODY, s.t.ink), None, text, BODY, None)
+}
 
 /// What stands side by side in the room there is. When it gets narrow one thing goes after the other:
 /// first the page tree, then the list of versions.
@@ -381,7 +385,7 @@ fn tree(s: &State, width: f32) -> El {
             .h(30.0)
             .mb(1.0)
             .pl(8.0 + 18.0 * depth.min(6) as f32)
-            .pr(2.0)
+            .pr(8.0)
             .gap(9.0)
             .items_center()
             .radius(6.0)
@@ -419,8 +423,12 @@ fn tree(s: &State, width: f32) -> El {
             &format!("Actions for {}", p.name),
             act(Do::Menu(p.id.clone())),
         );
+        // The title has the whole row, and the menu lies over its end while the pointer is here.
+        let plate = el().radius(6.0).fill(t.panel_solid).child(menu);
         let e = e.child(
-            menu.group_opacity(if cur { 1.0 } else { 0.0 }, 1.0)
+            plate
+                .ml(-37.0)
+                .group_opacity(0.0, 1.0)
                 .group_focus_within(format!("page-{}", p.id)),
         );
         let e = e

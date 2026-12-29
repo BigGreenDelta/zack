@@ -8,6 +8,7 @@ mod index;
 pub use index::{catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
 pub mod meaning;
+mod mentions;
 pub mod migrate_v1;
 pub mod projects;
 pub mod ready;

@@ -7,6 +7,7 @@
 use super::{Block, Doc, Kind};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use zack_proto::diff::pairs;
 
 /// Both sides changed the same place. The merged text has `mine` there, at `at`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,53 +28,10 @@ fn face(b: &Block) -> String {
     s
 }
 
-/// Longest common subsequence of two lists. Rewriting thousands of blocks at once is one change.
-fn common<T: PartialEq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
-    let (h, w) = (a.len(), b.len());
-    let mut out = vec![];
-    if h * w > 4_000_000 {
-        return out;
-    }
-    let mut len = vec![0u32; (h + 1) * (w + 1)];
-    for y in (0..h).rev() {
-        for x in (0..w).rev() {
-            len[y * (w + 1) + x] = if a[y] == b[x] {
-                len[(y + 1) * (w + 1) + x + 1] + 1
-            } else {
-                len[(y + 1) * (w + 1) + x].max(len[y * (w + 1) + x + 1])
-            };
-        }
-    }
-    let (mut y, mut x) = (0, 0);
-    while y < h && x < w {
-        if a[y] == b[x] {
-            out.push((y, x));
-            (y, x) = (y + 1, x + 1);
-        } else if len[(y + 1) * (w + 1) + x] >= len[y * (w + 1) + x + 1] {
-            y += 1;
-        } else {
-            x += 1;
-        }
-    }
-    out
-}
-
 /// Pairs of equal blocks in `a` and `b`, in order, as many as there are.
 pub(super) fn matches(a: &[Block], b: &[Block]) -> Vec<(usize, usize)> {
     let [a, b] = [a, b].map(|x| x.iter().map(face).collect::<Vec<_>>());
     pairs(&a, &b)
-}
-fn pairs(a: &[String], b: &[String]) -> Vec<(usize, usize)> {
-    let short = a.len().min(b.len());
-    let head = (0..short).take_while(|n| a[*n] == b[*n]).count();
-    let tail = (0..short - head)
-        .take_while(|n| a[a.len() - 1 - n] == b[b.len() - 1 - n])
-        .count();
-    let mut out: Vec<_> = (0..head).map(|n| (n, n)).collect();
-    let middle = common(&a[head..a.len() - tail], &b[head..b.len() - tail]);
-    out.extend(middle.into_iter().map(|(y, x)| (head + y, head + x)));
-    out.extend((0..tail).rev().map(|n| (a.len() - 1 - n, b.len() - 1 - n)));
-    out
 }
 /// Pairs that come out the same from the top and from the bottom. Which of three equal lines somebody
 /// took out cannot be told, so none of the three has one.

@@ -1,5 +1,6 @@
 pub mod calls;
 pub mod card;
+pub mod diff;
 pub mod dto;
 pub mod fixtures;
 pub mod fork;

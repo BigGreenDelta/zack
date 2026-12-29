@@ -165,13 +165,20 @@ fn span(text: &str) -> Option<(String, usize)> {
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;
+    // Version 1 wrote links between pages like this.
+    let page = zack_proto::wiki_address(url).and_then(wiki_path);
     let web = url.starts_with("https://") || url.starts_with("http://");
-    (web && !label.contains(['[', ']']) && !url.contains(char::is_whitespace)).then(|| {
-        (
-            format!("<a href=\"{}\">{}</a>", prose(url), prose(label)),
-            label.len() + url.len() + 4,
-        )
-    })
+    ((web || page.is_some()) && !label.contains(['[', ']']) && !url.contains(char::is_whitespace))
+        .then(|| {
+            (
+                format!(
+                    "<a href=\"{}\">{}</a>",
+                    page.unwrap_or_else(|| prose(url)),
+                    prose(label)
+                ),
+                label.len() + url.len() + 4,
+            )
+        })
 }
 
 // Sign-in
@@ -359,6 +366,17 @@ pub(super) fn ago(at: Time) -> String {
     };
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
+/// How far a time is that comes. A page without a script does not know the clock of its reader.
+pub(super) fn ahead(at: Time) -> String {
+    let minutes = (at - Utc::now()).num_minutes();
+    let (n, unit) = match minutes {
+        ..=0 => return "now".into(),
+        1..=59 => (minutes, "minute"),
+        60..=1439 => (minutes / 60, "hour"),
+        _ => (minutes / 1440, "day"),
+    };
+    format!("in {n} {unit}{}", if n == 1 { "" } else { "s" })
+}
 /// A list of links within `limit` bytes. `more` says what follows it, with `#` for the number of
 /// rows that are left.
 pub(super) fn list<T>(
@@ -442,7 +460,7 @@ pub(super) async fn needs(
 ) -> Result<Vec<PgRow>, ErrorCode> {
     sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
-           SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
+           SELECT r.id,CASE WHEN r.body->>'mention' IS NULL THEN r.kind ELSE 'mention' END AS kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
                   CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
@@ -510,6 +528,7 @@ pub(super) fn chip(kind: &str) -> &'static str {
         "key" => "Key",
         "handoff" => "Handoff",
         "ask" => "Question",
+        "mention" => "Mention",
         "approval" => "Approval",
         "review" => "Finished work",
         _ => "Proposal",
@@ -529,7 +548,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
         let title = match kind {
             "key" => key_question(&receiver, keys),
             "handoff" => release_question(&receiver),
-            "ask" | "review" => title,
+            "ask" | "review" | "mention" => title,
             "approval" => APPROVAL_QUESTION.into(),
             op => proposal_question(op, &title, Some(&title), row.get("replaces")),
         };
@@ -848,7 +867,7 @@ pub(super) async fn issue_page(
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
                 cut(comment.get("name"), 80),
-                at.format("%b %-d, %Y, %H:%M UTC"),
+                ago(at),
                 piece.html,
                 if piece.full { part(full) } else { "" }
             ));
@@ -978,6 +997,23 @@ mod tests {
             for bad in ["<script", "<img", "href=\"javascript", "\"onclick"] {
                 assert!(!html.contains(bad), "{text}: {html}");
             }
+        }
+    }
+    #[test]
+    fn links_of_version_1_lead_to_their_page() {
+        let html = |text: &str| render(text, 3_000).html;
+        assert_eq!(
+            html("[Fees & more](/wiki/ops/fees)"),
+            "<p><a href=\"/wiki/ops/fees\">Fees &amp; more</a></p>"
+        );
+        assert!(html("- [a](/wiki/fees/#top)").contains("<a href=\"/wiki/fees\">a</a>"));
+        for text in [
+            "[a](/wiki/)",
+            "[a](/wiki/A\"b)",
+            "[a](/issues/1)",
+            "[a](//x/wiki/b)",
+        ] {
+            assert!(!html(text).contains("<a"), "{text}");
         }
     }
     #[test]

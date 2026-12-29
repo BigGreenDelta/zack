@@ -21,6 +21,8 @@ pub enum Do {
     Menu(String),
     Rename(String),
     Move(String, Option<String>),
+    /// Choose the page it goes below.
+    Below(String),
     Archive(String),
     /// Close or open the list of versions.
     History,
@@ -179,7 +181,10 @@ pub struct Wiki {
     asked: Option<(String, f64)>,
     /// The field that lost the focus right after it was asked for, and gets it back.
     back: Option<String>,
+    /// The address somebody pressed that only the server may know.
+    finding: Option<String>,
 }
+const NO_PAGE: &str = "This page is not in your workspace";
 
 pub fn field_key(s: Spot) -> String {
     match s.cell {
@@ -944,6 +949,17 @@ impl State {
                 .unwrap_or_default();
         }
     }
+    /// Where a page can go: below every other one, but not below itself or where it is already.
+    pub fn places<'a>(&'a self, p: &'a Page) -> impl Iterator<Item = &'a Page> {
+        let below = format!("{}/", p.id);
+        let can = move |q: &&Page| {
+            q.id != p.id
+                && p.parent.as_ref() != Some(&q.id)
+                && !q.id.starts_with(&below)
+                && !self.db.stands_below(&q.id, &p.id)
+        };
+        self.db.pages.iter().map(|q| &**q).filter(can)
+    }
     /// Move a page below another one. Its own pages come along.
     fn move_page(&mut self, page: &str, parent: Option<&str>) {
         let below = format!("{page}/");
@@ -1062,6 +1078,19 @@ impl State {
                 let len = self.wiki.title.text.len();
                 self.wiki.title.set_selection(0, len);
                 self.wiki.want = Some(TITLE.into());
+            }
+            Do::Below(page) => {
+                let Some(p) = self.db.page(&page) else { return };
+                let item = |q: &Page| MenuItem {
+                    glyph: Glyph::Icon(&icons::PAGE),
+                    text: q.name.clone(),
+                    on: false,
+                    act: Act::Wiki(Do::Move(page.clone(), Some(q.id.clone()))),
+                };
+                let mut items: Vec<_> = self.places(p).map(item).collect();
+                items.sort_by_cached_key(|i| i.text.to_lowercase());
+                let title = format!("Move {} below", p.name);
+                self.menu(About::Nothing, &title, &format!("page-{page}"), items);
             }
             Do::Move(page, parent) => {
                 self.wiki_save();
@@ -1582,17 +1611,51 @@ impl State {
             return false;
         };
         self.pointer = true;
+        // Whatever comes of it, the press was for the link and never places the caret.
         match m.style {
-            inline::Style::Page(p) if self.db.page(&p).is_some() => {
-                self.run(Act::OpenPage(p), tx);
-            }
+            inline::Style::Page(p) => self.follow_link(p, tx),
             inline::Style::Issue(i) if self.db.issue(&i).is_some() => self.run(Act::Open(i), tx),
+            inline::Style::Issue(_) => self.no_way("This issue is not in your workspace", tx),
             inline::Style::Link(u) if u.starts_with("http") || u.starts_with("mailto:") => {
                 self.run(Act::OpenUrl(u), tx);
             }
-            _ => return false,
+            _ => self.no_way("Zack cannot open this link", tx),
         }
         true
+    }
+    fn no_way(&mut self, why: &str, tx: &mut Tx) {
+        self.warn(why, ToastAct::None);
+        self.arm(tx);
+    }
+    /// Opens the page a link names. An address that no page here has can be one from before the page
+    /// moved, and only the server remembers those.
+    fn follow_link(&mut self, address: String, tx: &mut Tx) {
+        let page = self.db.page(&address);
+        let page = page.or_else(|| self.db.page_by(&address));
+        if let Some(id) = page.map(|p| p.id.clone()) {
+            return self.run(Act::OpenPage(id), tx);
+        }
+        let Some(live) = &mut self.live else {
+            return self.no_way(NO_PAGE, tx);
+        };
+        live.page(PageCmd::Find(address.clone()));
+        self.wiki.finding = Some(address);
+    }
+    /// What the server says about an address: the key of the page, or none. Whoever went on
+    /// meanwhile stays where they are.
+    pub(super) fn wiki_found(&mut self, address: &str, found: Result<Option<String>, String>) {
+        if self.screen != Screen::Wiki || self.wiki.finding.take_if(|a| a == address).is_none() {
+            return;
+        }
+        let page = found.map(|key| {
+            let page = key.and_then(|key| self.db.page_by(&key));
+            page.map(|p| p.id.clone())
+        });
+        match page {
+            Ok(Some(id)) => self.apply(Act::OpenPage(id)),
+            Ok(None) => self.warn(NO_PAGE, ToastAct::None),
+            Err(why) => self.warn(why, ToastAct::None),
+        }
     }
     /// The mouse went on into another block with its button down.
     pub fn wiki_dragged(&mut self, block: u64, held: bool, tx: &mut Tx) {

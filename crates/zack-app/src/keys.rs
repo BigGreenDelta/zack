@@ -266,6 +266,11 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return go(s, act);
     }
     if s.screen == Screen::Inbox && s.open.is_none() {
+        if matches!(e.key, Key::Home | Key::End | Key::PageUp | Key::PageDown) {
+            // The pane scrolls by itself.
+            s.leaf(now);
+            return false;
+        }
         return inbox(s, &k, tx);
     }
     if s.on_contacts() && s.open.is_none() {
@@ -479,7 +484,7 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         K::Char("r" | "R")
             if !matches!(
                 ask.kind,
-                AskKind::Proposal | AskKind::Notice | AskKind::Backlog
+                AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog
             ) =>
         {
             tx.instant();
@@ -495,6 +500,16 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         K::Enter if s.unread() => {
             s.pointer = false;
             s.read_on(tx);
+            true
+        }
+        // Whoever wants to answer does it where the comment stands.
+        K::Enter if ask.kind == AskKind::Mention && !ask.issue.is_empty() => {
+            go(s, Act::Open(ask.issue))
+        }
+        K::Enter if opts > 0 && s.paged(&ask) => {
+            s.pointer = false;
+            tx.instant();
+            s.at_end(&ask, tx);
             true
         }
         K::Enter if opts > 0 => go(s, Act::Choose(id, 0)),
