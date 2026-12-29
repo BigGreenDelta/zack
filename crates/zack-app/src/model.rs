@@ -1372,10 +1372,9 @@ impl Db {
     /// Open work whose day is over, or comes in the next seven.
     fn is_due(&self, i: &Issue, soon: Soon) -> bool {
         let day = i.due.as_ref().filter(|_| i.st != St::Done);
-        day.is_some_and(|d| match (d.day - self.timeline.today, soon) {
-            (..0, Soon::Overdue) => true,
-            (0..7, Soon::Week) => true,
-            _ => false,
+        day.is_some_and(|d| {
+            let left = d.day - self.timeline.today;
+            matches!((left, soon), (..0, Soon::Overdue) | (0..7, Soon::Week))
         })
     }
 
