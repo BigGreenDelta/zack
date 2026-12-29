@@ -5,14 +5,14 @@ use super::*;
 use crate::hub::{
     self, KNOWN, Known, SignsIn, Trouble,
     account::{self, Allowed, CALLBACK},
-    setup::{self, Change, Mine, Shown, Somebody},
+    setup::{self, Change, Mine, Reach, Shown, Somebody},
 };
 use axum::extract::Query;
 use zack_core::{
-    rights::{Given, end_pass, passes, says},
+    rights::{Ends, Given, WEEK, end_pass, says},
     services::{whose, words as spelled},
 };
-use zack_proto::{Level, PassKind, PassTo, Role};
+use zack_proto::{Level, PassTo, Role};
 
 const PATH: &str = "/tools";
 const INTRO: Words = Words(|| intro(t!("hub.intro_title"), t!("hub.intro_text")));
@@ -65,7 +65,7 @@ async fn list_page(
 ) -> Result<Response, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let mine = passes(&mut tx, p.workspace, p.actor, PassKind::Service).await?;
+    let mine = setup::reach(&mut tx, p.workspace, p.actor).await?;
     let servers = hub::servers(&mut tx, p.workspace).await?;
     drop(tx);
     let mut rows = String::new();
@@ -76,20 +76,23 @@ async fn list_page(
     for known in KNOWN.iter().chain(&own) {
         let server = servers.iter().find(|server| server.slug == known.slug);
         let connected = server.is_some_and(|server| server.listed_at.is_some());
-        let level = mine
-            .iter()
-            .filter(|pass| server.is_some_and(|server| server.id == pass.object))
-            .map(|pass| pass.level)
-            .max();
+        let furthest = |agent: bool| {
+            let here = |one: &&Reach| {
+                one.agent == agent && server.is_some_and(|server| server.id == one.server)
+            };
+            mine.iter().filter(here).map(|one| one.level).max()
+        };
+        let (level, agents) = (furthest(false), furthest(true));
         // Whoever cannot connect it learns only of what they may use or ask for.
-        if !caller.admin && (!connected || level.is_none()) {
+        if !caller.admin && (!connected || level.max(agents).is_none()) {
             continue;
         }
         let chip = match (connected, level) {
             (false, _) => t!("hub.connect"),
-            (true, None) => t!("hub.not_open"),
-            (true, Some(Level::Ask)) => t!("hub.may_ask_you"),
-            (true, Some(_)) => t!("hub.open_to_you"),
+            (true, Some(Level::Look | Level::Work)) => t!("hub.open_to_you"),
+            (true, _) if agents > Some(Level::Ask) => t!("hub.open_to_agent"),
+            (true, None) if agents.is_none() => t!("hub.not_open"),
+            (true, _) => t!("hub.may_ask_you"),
         };
         let _ = write!(
             rows,
@@ -190,11 +193,12 @@ fn own(name: &str, address: &str) -> Result<Known, &'static str> {
     })
 }
 async fn add(app: &Arc<App>, caller: &Caller, form: &Form) -> Result<Response, ErrorCode> {
-    let change = Change::begin(app, caller).await?;
+    drop(Change::begin(app, caller).await?);
     let mut known = match own(&form.name, &form.endpoint) {
         Ok(known) => known,
         Err(why) => return list_page(app, caller, Some(why)).await,
     };
+    let change = Change::begin(app, caller).await?;
     if !change.free(app, &known.slug).await? {
         let why = t!("hub.name_taken");
         return list_page(app, caller, Some(why)).await;
@@ -260,6 +264,48 @@ fn chosen(text: &str) -> Option<PassTo> {
         Some(("agent", id)) => PassTo::Agent(id.parse().ok()?),
         _ => return None,
     })
+}
+/// When a pass ends, for the list.
+fn ends(shown: &Shown, pass: &Given) -> String {
+    let issue = pass.issue.and_then(|id| shown.issues.get(&id));
+    match (issue, pass.until) {
+        (Some(number), _) => t!("hub.ends_with", issue = format!("Z-{number}")),
+        (None, Some(at)) => t!(
+            "hub.ends_at",
+            when = format!(
+                "{}{}",
+                worded(&at.format("%b %-d").to_string()),
+                at.format(", %H:%M UTC")
+            )
+        ),
+        (None, None) => t!("hub.ends_never").into(),
+    }
+}
+/// How long the pressed button gives access. What changes things ends by itself if nobody says more.
+fn lasts(form: &Form) -> Result<Ends, ErrorCode> {
+    let action = form.action.as_str();
+    Ok(match (action, form.ticks.get(action).map(String::as_str)) {
+        ("give" | "work", Some("8h")) => Ends::After(TimeDelta::hours(8)),
+        ("give" | "work", Some("7d")) | ("work", None) => Ends::After(WEEK),
+        ("give" | "work", Some("stop")) | (_, None) => Ends::Never,
+        _ => return Err(ErrorCode::InvalidInput),
+    })
+}
+/// The choice of that for one button.
+fn how_long(action: &str, preset: &str) -> String {
+    let mut options = String::new();
+    for (value, text) in [
+        ("8h", t!("hub.for_8_hours")),
+        ("7d", t!("hub.for_7_days")),
+        ("stop", t!("hub.until_i_stop")),
+    ] {
+        let on = if value == preset { " selected" } else { "" };
+        let _ = write!(options, "<option value=\"{value}\"{on}>{text}</option>");
+    }
+    format!(
+        "<label class=\"f\">{how_long}<select class=\"t\" name=\"{action}\">{options}</select></label>",
+        how_long = t!("hub.how_long")
+    )
 }
 /// The room for tools and for people, in bytes.
 const TOOLS: usize = 16_000;
@@ -372,8 +418,13 @@ fn service_page(
     }
     let mut rows = Bounded::new(PEOPLE);
     for pass in &shown.given {
-        let theirs = matches!(pass.to, PassTo::Person(id) if id == me);
-        if !caller.admin && !theirs && pass.to != PassTo::Everyone {
+        let theirs = match pass.to {
+            PassTo::Person(id) => id == me,
+            PassTo::Agent(id) => shown.team.iter().any(|one| one.id == id && one.mine),
+            _ => false,
+        };
+        let everybody = matches!(pass.to, PassTo::Everyone | PassTo::Role(Role::Member));
+        if !caller.admin && !theirs && !everybody {
             continue;
         }
         let level = match pass.level {
@@ -390,8 +441,9 @@ fn service_page(
             false => String::new(),
         };
         let row = format!(
-            "<li><div><span><b>{}</b><small>{level}</small></span>{end}</div></li>",
-            esc(&receiver(&shown.team, me, &pass.to))
+            "<li><div><span><b>{}</b><small>{level}. {}</small></span>{end}</div></li>",
+            esc(&receiver(&shown.team, me, &pass.to)),
+            esc(&ends(shown, pass))
         );
         if !rows.push(&row) {
             break;
@@ -422,16 +474,18 @@ fn service_page(
                 }
             }
             let give = format!(
-                "<label class=\"f\">{give_to}<select class=\"t\" name=\"role\"><option value=\"person:{me}\">{you_and_agents}</option><option value=\"everyone\">{everyone}</option><option value=\"owners\">{owners}</option><option value=\"admins\">{admins}</option><option value=\"members\">{members}</option>{}</select></label><button name=\"action\" value=\"give\">{may_look}</button>{}<button class=\"q\" name=\"action\" value=\"ask\">{may_ask_it}</button>",
+                "<label class=\"f\">{give_to}<select class=\"t\" name=\"role\"><option value=\"person:{me}\">{you_and_agents}</option><option value=\"everyone\">{everyone}</option><option value=\"owners\">{owners}</option><option value=\"admins\">{admins}</option><option value=\"members\">{members}</option>{}</select></label>{look_long}<button name=\"action\" value=\"give\">{may_look}</button>{}<button class=\"q\" name=\"action\" value=\"ask\">{may_ask_it}</button>",
                 people.html,
                 match each {
                     true => String::new(),
                     false => format!(
-                        "<button name=\"action\" value=\"work\">{may_work}</button><p class=\"fine\">{asks_each}</p>",
+                        "{work_long}<button name=\"action\" value=\"work\">{may_work}</button><p class=\"fine\">{asks_each}</p>",
+                        work_long = how_long("work", "7d"),
                         may_work = t!("hub.may_work"),
                         asks_each = t!("hub.asks_each")
                     ),
                 },
+                look_long = how_long("give", "stop"),
                 you_and_agents = t!("hub.you_and_agents"),
                 everyone = t!("hub.everyone"),
                 owners = t!("hub.owners"),
@@ -450,7 +504,7 @@ fn service_page(
         }
         main += "</section>";
     }
-    let sees = caller.admin || shown.given.iter().any(|pass| open(&pass));
+    let sees = caller.admin || shown.level > Some(Level::Ask);
     if sees {
         main += &tools_card(caller, shown, &form);
     }
@@ -539,16 +593,10 @@ async fn named(app: &App, caller: &Caller, slug: &str) -> Result<Known, ErrorCod
     }
     let found = setup::show(app, caller, slug).await?;
     let found = found.ok_or(ErrorCode::NotFound)?;
-    match caller.admin || has(app, caller, found.server.id).await? {
+    match caller.admin || found.level.is_some() {
         true => Ok(found.server.known()),
         false => Err(ErrorCode::NotFound),
     }
-}
-async fn has(app: &App, caller: &Caller, server: Id) -> Result<bool, ErrorCode> {
-    let p = caller.principal;
-    let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let mine = passes(&mut tx, p.workspace, p.actor, PassKind::Service).await?;
-    Ok(mine.iter().any(|pass| pass.object == server))
 }
 /// Whichever page this person gets of this service.
 async fn shown(
@@ -564,7 +612,7 @@ async fn shown(
     let mine = mine.as_ref();
     let found = setup::show(app, caller, &known.slug).await?;
     if let Some(found) = found.filter(|found| found.server.listed_at.is_some())
-        && (caller.admin || has(app, caller, found.server.id).await?)
+        && (caller.admin || found.level.is_some())
     {
         return Ok(service_page(app, caller, known, &found, mine, message));
     }
@@ -652,13 +700,17 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
         if form.action == "end" {
             // Whoever has it may end it as well.
             let id = value().parse().map_err(|_| ErrorCode::InvalidInput)?;
+            let here = setup::show(&app, &caller, &known.slug).await?;
+            if !here.is_some_and(|here| here.given.iter().any(|pass| pass.id == id)) {
+                return Err(ErrorCode::NotFound);
+            }
             let p = caller.principal;
             let mut tx = app.scoped(p.workspace, p.actor).await?;
             end_pass(&mut tx, p.workspace, p.actor, id).await?;
             tx.commit().await.map_err(db)?;
             return Ok(redirect(&path));
         }
-        let change = Change::begin(&app, &caller).await?;
+        let mut change = Change::begin(&app, &caller).await?;
         if form.action == "connect" {
             drop(change);
             return match (known.signs_in, &form.value) {
@@ -671,7 +723,7 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
                 _ => connect(&app, &caller, &known, None).await,
             };
         }
-        let found = setup::show(&app, &caller, &known.slug).await?;
+        let found = change.shown(&known.slug).await?;
         let found = found.ok_or(ErrorCode::NotFound)?;
         let (server, me) = (found.server.id, caller.principal.actor);
         let connected = found.server.listed_at.is_some();
@@ -692,12 +744,18 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
                     "work" => Level::Work,
                     _ => Level::Look,
                 };
+                let ends = lasts(&form)?;
                 // Kept as one language, whoever reads it later.
                 let who = async { receiver(&found.team, me, &to) };
                 let who = crate::lang::follow(Some("en"), who).await;
                 let each = matches!(known.signs_in, SignsIn::Each(_));
-                let decision = says(&who, &whose(&known.name, each), level, None);
-                change.give(&app, server, to, level, &decision).await?;
+                let decision = says(&who, &whose(&known.name, each), level, ends);
+                let until = match ends {
+                    Ends::After(time) => Some(Utc::now() + time),
+                    _ => None,
+                };
+                let change = change.give(&app, server, to, level, until, &decision);
+                change.await?;
             }
             (_, "on" | "off") => {
                 let on = form.action == "on";

@@ -2,10 +2,22 @@
 use super::{Give, give_pass, pass};
 use crate::access::{Viewer, Why, because, db};
 use crate::{Tx, services};
+use chrono::{TimeDelta, Utc};
 use zack_proto::{ErrorCode::*, *};
 
+/// How long access lasts that an agent asked for without an issue.
+pub const WEEK: TimeDelta = TimeDelta::days(7);
+/// When access ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ends {
+    /// When a person ends it.
+    Never,
+    After(TimeDelta),
+    /// When the issue with this number is closed.
+    Issue(i64),
+}
 /// What a person reads before they say yes. It is kept with what they gave.
-pub fn says(who: &str, name: &str, level: Level, issue: Option<i64>) -> String {
+pub fn says(who: &str, name: &str, level: Level, ends: Ends) -> String {
     let what = match level {
         Level::Ask => format!("{who} may ask for {name}"),
         Level::Look => format!("{who} may look at everything in {name}, and change nothing"),
@@ -13,9 +25,13 @@ pub fn says(who: &str, name: &str, level: Level, issue: Option<i64>) -> String {
             "{who} may change things in {name}. Whatever could delete something asks a person first, each time"
         ),
     };
-    match issue {
-        Some(number) => format!("{what}. It ends when Z-{number} is closed."),
-        None => format!("{what}."),
+    match ends {
+        Ends::Never => format!("{what}. It stays until a person ends it."),
+        Ends::After(time) if time.num_hours() < 48 => {
+            format!("{what}. It ends after {} hours.", time.num_hours())
+        }
+        Ends::After(time) => format!("{what}. It ends after {} days.", time.num_days()),
+        Ends::Issue(number) => format!("{what}. It ends when Z-{number} is closed."),
     }
 }
 /// The sentences for a card.
@@ -44,9 +60,10 @@ pub async fn sentences(
     } else {
         name
     };
+    let ends = number.map_or(Ends::After(WEEK), Ends::Issue);
     let all = open.iter();
     Ok(all
-        .map(|one| says(&who, &one.name, one.level, number))
+        .map(|one| says(&who, &one.name, one.level, ends))
         .collect())
 }
 
@@ -134,7 +151,7 @@ pub(crate) async fn opened(
             scope: None,
             to,
             level: one.level,
-            until: None,
+            until: issue.is_none().then(|| Utc::now() + WEEK),
             issue,
             parent: None,
             decision,
