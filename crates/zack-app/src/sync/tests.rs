@@ -1599,6 +1599,17 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             409,
             json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
+    } else if f.released
+        && line.ends_with("/op/project.save")
+        && serde_json::from_slice::<Value>(&body)
+            .unwrap()
+            .get("prefix")
+            .is_some()
+    {
+        (
+            400,
+            json!({"error":{"code":"invalid_input","message":"project.save has no field prefix.","next_step":"Read ops."}}),
+        )
     } else if let Some(why) = f.older.then(|| too_new_for(&line, &body)).flatten() {
         let error = json!({"code": "invalid_input", "message": why, "next_step": "Read ops."});
         (400, json!({ "error": error }))
@@ -6316,6 +6327,55 @@ fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
     assert!(all("pending_release", true).handed.is_empty());
     // Delivered is done, even while the receiver goes on with something else there.
     assert!(all("delivered", true).handed.is_empty());
+}
+
+#[test]
+fn a_queued_prefix_waits_without_hiding_released_features() {
+    let (fake, device, mut ui) = released_window();
+    let change = json!({"id": P1, "expected": "1", "prefix": "MAR"});
+    ui.update(|s, _| {
+        s.live
+            .as_mut()
+            .unwrap()
+            .send("project.save", "1".into(), change.clone());
+    });
+    wait(&mut ui, "the queued prefix", |s| {
+        toasted(s, t!("sync.server_older"))
+    });
+    assert_eq!(kept(&device), (1, 0));
+    assert!(!ui.state.db.older);
+    fake.lock().unwrap().released = false;
+    round_now(&mut ui);
+    wait(&mut ui, "the prefix sent after the update", |_| {
+        kept(&device) == (0, 0)
+    });
+}
+
+#[test]
+fn without_issue_keys_the_released_app_features_still_work() {
+    use zack_proto::parts::Part;
+    let (fake, _device, mut ui) = released_window();
+    assert!(ui.state.db.project(P1).unwrap().prefix.is_none());
+    for part in [Part::Time, Part::Services] {
+        assert!(!ui.state.off(part));
+    }
+    ui.update(|s, _| s.apply(Act::Go(Screen::Access)));
+    assert!(ui.state.screen == Screen::Access);
+    ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
+    ui.frame(0.0);
+    assert!(ui.find("plan-name-text").is_some());
+    assert!(ui.find("plan-prefix-text").is_none());
+    let view = json!({"id": Id::new_v4(), "expected": "0", "name": "Plain", "filter": {},
+        "layout": "list", "visibility": "private", "icon": null, "display": Shape::default().wire()});
+    ui.update(|s, _| {
+        s.live
+            .as_mut()
+            .unwrap()
+            .send("view.save", "0".into(), view.clone());
+    });
+    wait(&mut ui, "the full view reset", |_| {
+        fake.lock().unwrap().seen.iter().any(|s| s.body == view)
+    });
 }
 
 #[test]

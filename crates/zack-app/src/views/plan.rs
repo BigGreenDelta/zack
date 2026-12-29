@@ -157,7 +157,10 @@ pub fn facts(s: &State, p: &Project) -> [El; 4] {
             t!("projects.target_2"),
             End::Target,
         ));
-    let prefix = if s
+    let prefix = if s.live.is_some() && !zack_proto::names(&s.db.additions, zack_proto::ISSUE_KEYS)
+    {
+        el()
+    } else if s
         .plan
         .typing
         .as_ref()
