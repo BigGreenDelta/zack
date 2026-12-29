@@ -3184,6 +3184,7 @@
   "slack.channels": "Channels eines Projekts",
   "slack.close": "Schließen",
   "slack.connect_again": "Neu verbinden",
+  "slack.driven": "Ein Agent bedient gerade deinen Rechner. Antworte, wenn er fertig ist, oder beende ihn.",
   "slack.elsewhere": "Anderswo gesagt",
   "slack.ended": "Fertig. Von diesem Channel ist nichts mehr in Zack.",
   "slack.file": "Datei",

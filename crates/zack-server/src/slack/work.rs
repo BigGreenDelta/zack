@@ -4,7 +4,10 @@ use super::*;
 use crate::{json as reply, keys::sha256, lang, problem};
 use axum::response::Response;
 use std::sync::Arc;
-use zack_core::{Envelope as Write, Output};
+use zack_core::{
+    Envelope as Write, Output,
+    access::{Why, explained},
+};
 use zack_proto::{Fields, Hint, Input, IssueCreateInput, Mode};
 
 /// Slack waits three seconds.
@@ -121,14 +124,14 @@ pub(super) fn link(place: &str, ts: &str, thread: Option<&str>) -> Option<String
     Some(link)
 }
 
-fn whisper(text: &str) -> Value {
+pub(crate) fn whisper(text: &str) -> Value {
     json!({"response_type":"ephemeral","text":text})
 }
 fn answer(value: &Value) -> Response {
     reply(200, value.to_string())
 }
 /// The later answer to a command. Only Slack's own address may get it.
-async fn later(app: &App, url: &str, body: Value) {
+pub(crate) async fn later(app: &App, url: &str, body: Value) {
     let Ok(to) = app.slack.out(url, "https://hooks.slack.com/") else {
         return;
     };
@@ -350,6 +353,7 @@ async fn make(
 }
 fn why(code: ErrorCode) -> String {
     match code {
+        _ if zack_core::access::why() == Some(Why::Driven) => words::driven().into(),
         Unavailable => words::busy().into(),
         code => words::refused(&problem(code, None).message),
     }
@@ -385,7 +389,7 @@ pub(crate) async fn command(app: &Arc<App>, sent: Command) -> Response {
         return off();
     }
     let (task_app, order) = (app.clone(), sent.clone());
-    let mut task = tokio::spawn(async move { ordered(&task_app, &order).await });
+    let mut task = tokio::spawn(explained(async move { ordered(&task_app, &order).await }));
     if let Ok(done) = tokio::time::timeout(PATIENCE, &mut task).await {
         return answer(&done.unwrap_or_else(|_| whisper(words::busy())));
     }
@@ -673,7 +677,7 @@ pub(crate) async fn pressed(app: &Arc<App>, payload: Value) -> Response {
 /// The window came back.
 pub(crate) async fn submitted(app: &Arc<App>, payload: Value) -> Response {
     let app = app.clone();
-    let task = tokio::spawn(async move { filled(&app, &payload).await });
+    let task = tokio::spawn(explained(async move { filled(&app, &payload).await }));
     let done = match tokio::time::timeout(PATIENCE, task).await {
         Ok(done) => done.unwrap_or_else(|_| Err(words::busy().into())),
         Err(_) => Err(words::again().into()),

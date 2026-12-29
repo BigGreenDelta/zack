@@ -1358,6 +1358,11 @@ async fn callback(State(app): AppRef, request: Request) -> Response {
             t!("webhooks.slack_was_not_connected"),
             t!("webhooks.the_request_was_canceled_in"),
         ),
+        Err(code) if zack_core::access::why() == Some(zack_core::access::Why::Driven) => (
+            code.http_status(),
+            t!("screens.driven"),
+            t!("screens.driven_next"),
+        ),
         Err(code) => (
             code.http_status(),
             t!("webhooks.this_slack_link_does_not"),
@@ -1411,11 +1416,15 @@ async fn answer_button(
     // A timeout before confirmation must never be reported as a stored
     // press. After commit, recovery owns it even if verification is slow.
     let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
-    let Some((ws, intake)) =
-        tokio::time::timeout_at(deadline, store_button(app, team, nonce, body, payload))
-            .await
-            .map_err(|_| ErrorCode::Unavailable)??
-    else {
+    let stored = store_button(app, team, nonce, body, payload);
+    let stored = tokio::time::timeout_at(deadline, stored)
+        .await
+        .map_err(|_| ErrorCode::Unavailable)?;
+    let Some((ws, intake)) = (match stored {
+        Ok(stored) => stored,
+        Err(Unstored::Driven) => return Ok(driven(app, payload)),
+        Err(Unstored::Failed(why)) => return Err(why),
+    }) else {
         return Ok(status("opened"));
     };
     let acknowledge = |state| {
@@ -1446,13 +1455,39 @@ async fn answer_button(
     }
 }
 
+/// Nothing is kept of the press, so the same button and the same window work once the agent is done.
+fn driven(app: &Arc<App>, payload: &Value) -> Response {
+    let why = crate::slack::words::driven();
+    if payload["type"] == "view_submission" {
+        return answer_error(why);
+    }
+    let (app, url) = (app.clone(), payload["response_url"].as_str());
+    if let Some(url) = url.map(str::to_owned) {
+        tokio::spawn(async move {
+            let mut told = crate::slack::whisper(why);
+            told["replace_original"] = false.into();
+            crate::slack::later(&app, &url, told).await;
+        });
+    }
+    status("driven")
+}
+enum Unstored {
+    /// An agent uses a computer of this person.
+    Driven,
+    Failed(Problem),
+}
+impl<T: Into<Problem>> From<T> for Unstored {
+    fn from(why: T) -> Self {
+        Self::Failed(why.into())
+    }
+}
 async fn store_button(
     app: &Arc<App>,
     team: &str,
     nonce: &str,
     body: &[u8],
     payload: &Value,
-) -> Result<Option<(Id, Intake)>, Problem> {
+) -> Result<Option<(Id, Intake)>, Unstored> {
     use zack_proto::ErrorCode::*;
     let action = &payload["actions"][0];
     let submitting = payload["type"] == "view_submission";
@@ -1505,6 +1540,10 @@ async fn store_button(
     let connector = row.get("id");
     if !crate::slack::enabled_for(app, row.get("recipient")) {
         return Err(Forbidden.into());
+    }
+    match crate::gate::slack(&mut tx, ws, row.get("recipient")).await {
+        Err(Forbidden) => return Err(Unstored::Driven),
+        asked => asked?,
     }
     let nonce = format!("action:{nonce}");
     if opening {
