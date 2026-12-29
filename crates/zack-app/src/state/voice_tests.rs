@@ -162,7 +162,7 @@ fn the_model_comes_after_a_yes_to_its_size() {
     };
     assert_eq!(m.anchor, Place::Draft.key());
     assert_eq!(m.items[0].text, "Download 528 MB once");
-    assert_eq!(m.items[0].act, Act::Voice(Voice::Fetch(false)));
+    assert!(matches!(m.items[0].act, Act::Voice(Voice::Fetch(false))));
     assert!(s.speech.fetching.is_none() && s.speech.at().is_none());
     // Not now: back to the issue somebody was writing.
     s.apply(Act::MenuRun(1));

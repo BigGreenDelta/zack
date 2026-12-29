@@ -299,7 +299,7 @@ impl State {
         }
     }
     /// The field is still on screen.
-    fn takes(&self, f: &Field) -> bool {
+    fn in_sight(&self, f: &Field) -> bool {
         let clear = self.dialog().is_none();
         match f {
             Field::Title | Field::Details => matches!(self.dialog(), Some(Overlay::NewIssue)),
@@ -318,7 +318,7 @@ impl State {
         }
     }
     fn edit_of(&mut self, f: &Field) -> Option<&mut TextEdit> {
-        if !self.takes(f) {
+        if !self.in_sight(f) {
             return None;
         }
         Some(match f {
@@ -514,7 +514,7 @@ impl State {
         let mut news = false;
         // Nobody is heard without seeing it.
         if let Now::Listening { into, .. } = &self.speech.now
-            && !self.takes(into)
+            && !self.in_sight(into)
         {
             self.hush(true);
             news = true;

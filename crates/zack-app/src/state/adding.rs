@@ -193,7 +193,9 @@ impl State {
 
     pub(super) fn add(&mut self, add: Add) {
         match add {
-            Add::Open(project) => self.add_open(project),
+            Add::Open(project) => {
+                self.add_open(project);
+            }
             Add::Files(files, project) => self.add_files(files, project),
             Add::Choose => {}
             Add::Leave(id) => {

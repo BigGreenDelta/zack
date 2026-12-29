@@ -521,7 +521,7 @@ impl State {
 
     // ── Saving ─────────────────────────────────────────────────────────────
 
-    fn wiki_text(&self) -> Text {
+    pub(super) fn wiki_text(&self) -> Text {
         self.wiki.text()
     }
     fn wiki_dirty(&mut self) {
