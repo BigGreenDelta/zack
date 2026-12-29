@@ -27,12 +27,12 @@ impl St {
     ];
     pub fn name(self) -> &'static str {
         match self {
-            St::Needs => "Needs you",
-            St::Working => "Working",
-            St::Blocked => "Blocked",
-            St::Todo => "Todo",
-            St::Backlog => "Backlog",
-            St::Done => "Done",
+            St::Needs => t!("model.needs_you"),
+            St::Working => t!("model.working"),
+            St::Blocked => t!("model.blocked"),
+            St::Todo => t!("model.todo"),
+            St::Backlog => t!("model.backlog"),
+            St::Done => t!("model.done"),
         }
     }
     /// The stored status a direct change writes. Needs you and Blocked follow from questions and relations.
@@ -161,9 +161,9 @@ pub enum PrState {
 impl PrState {
     pub fn name(self) -> &'static str {
         match self {
-            PrState::Draft => "draft",
-            PrState::Open => "open",
-            PrState::Merged => "merged",
+            PrState::Draft => t!("model.draft_2"),
+            PrState::Open => t!("model.open"),
+            PrState::Merged => t!("model.merged"),
         }
     }
 }
@@ -252,8 +252,8 @@ impl Issue {
     /// What stands where the number goes. Only for people: two new issues are both "New".
     pub fn number(&self) -> &str {
         match self.draft {
-            true => "Draft",
-            false if self.unnumbered() => "New",
+            true => t!("model.draft"),
+            false if self.unnumbered() => t!("model.new"),
             false => &self.id,
         }
     }
@@ -308,10 +308,10 @@ impl Health {
     pub const SET: [Health; 3] = [Health::On, Health::Risk, Health::Off];
     pub fn name(self) -> &'static str {
         match self {
-            Health::On => "On track",
-            Health::Risk => "At risk",
-            Health::Off => "Off track",
-            Health::Unknown => "No update",
+            Health::On => t!("model.on_track"),
+            Health::Risk => t!("model.at_risk"),
+            Health::Off => t!("model.off_track"),
+            Health::Unknown => t!("model.no_update"),
         }
     }
     pub fn wire(self) -> &'static str {
@@ -357,10 +357,10 @@ pub enum AgentState {
 impl AgentState {
     pub fn name(self) -> &'static str {
         match self {
-            AgentState::Working => "Working",
-            AgentState::Waiting => "Waiting",
-            AgentState::HandingOff => "Handing off",
-            AgentState::Idle => "Idle",
+            AgentState::Working => t!("model.working"),
+            AgentState::Waiting => t!("model.waiting"),
+            AgentState::HandingOff => t!("model.handing_off"),
+            AgentState::Idle => t!("model.idle"),
         }
     }
 }
@@ -386,10 +386,10 @@ impl Agent {
         let min = (now - self.heard?).num_minutes();
         let time = match min {
             ..5 => return None,
-            5..60 => format!("{min} min"),
+            5..60 => t!("model.min", min = min),
             _ => format!("{} h", min / 60),
         };
-        (self.state == AgentState::Working).then(|| format!("Quiet for {time}"))
+        (self.state == AgentState::Working).then(|| t!("model.quiet_for", time = time))
     }
 }
 
@@ -411,9 +411,9 @@ pub enum AskKind {
 /// The kind of a project in words.
 pub fn tier(k: &str) -> &str {
     match k {
-        "firma" => "Company",
-        "produkt" => "Product",
-        "beratung" => "Consulting",
+        "firma" => t!("model.company"),
+        "produkt" => t!("model.product"),
+        "beratung" => t!("model.consulting"),
         k => k,
     }
 }
@@ -453,15 +453,15 @@ impl Suggested {
     }
     pub fn options(&self) -> Vec<Opt> {
         let yes = match self.offer() {
-            Offer::Approve => Opt::new("Approve", Does::Approve),
-            Offer::ShowAll => Opt::new("Show all", Does::ShowAll),
+            Offer::Approve => Opt::new(t!("actions.approve"), Does::Approve),
+            Offer::ShowAll => Opt::new(t!("model.show_all"), Does::ShowAll),
             Offer::Never(_) => return self.unread(),
         };
-        vec![yes, Opt::new("Reject", Does::Reject)]
+        vec![yes, Opt::new(t!("model.reject"), Does::Reject)]
     }
     /// What is left where the card cannot show the change.
     pub fn unread(&self) -> Vec<Opt> {
-        let mut left = vec![Opt::new("Reject", Does::Reject)];
+        let mut left = vec![Opt::new(t!("model.reject"), Does::Reject)];
         if self.card.base == Base::Same {
             left.push(Opt::browser());
         }
@@ -495,7 +495,7 @@ impl Opt {
         }
     }
     pub fn browser() -> Self {
-        Self::new("Open in the browser", Does::Open)
+        Self::new(t!("model.open_in_the_browser"), Does::Open)
     }
 }
 
@@ -690,11 +690,11 @@ impl Stage {
     ];
     pub fn name(self) -> &'static str {
         match self {
-            Stage::Lead => "Lead",
-            Stage::Talking => "Talking",
-            Stage::Offer => "Offer",
-            Stage::Won => "Won",
-            Stage::Lost => "Lost",
+            Stage::Lead => t!("model.lead"),
+            Stage::Talking => t!("model.talking"),
+            Stage::Offer => t!("model.offer"),
+            Stage::Won => t!("model.won"),
+            Stage::Lost => t!("model.lost"),
         }
     }
     pub fn wire(self) -> &'static str {
@@ -956,7 +956,7 @@ impl Db {
     pub fn readers(&self, a: &Ask) -> Option<String> {
         let i = self.issue(&a.issue).filter(|i| !i.private)?;
         matches!(a.kind, AskKind::Single | AskKind::Multi | AskKind::Review)
-            .then(|| format!("Everyone who can see {} can read this.", i.id))
+            .then(|| t!("model.readers", issue = i.id))
     }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
         self.issues.row(|i| i.is(id)).map(Arc::make_mut)

@@ -42,13 +42,13 @@ pub enum Why {
 impl Why {
     pub fn text(self) -> &'static str {
         match self {
-            Self::Kind => "Zack cannot read this kind of file",
-            Self::Size => "Larger than 25 MB",
-            Self::Gone => "This file cannot be opened",
-            Self::Locked => "Protected with a password",
-            Self::Broken => "This file is damaged",
-            Self::Empty => "Nothing in it",
-            Self::Long => "Too long for the wiki",
+            Self::Kind => t!("voice.why_kind"),
+            Self::Size => t!("voice.why_size"),
+            Self::Gone => t!("voice.why_gone"),
+            Self::Locked => t!("voice.why_locked"),
+            Self::Broken => t!("voice.why_broken"),
+            Self::Empty => t!("voice.why_empty"),
+            Self::Long => t!("voice.why_long"),
         }
     }
 }
@@ -269,15 +269,9 @@ impl Paper {
         let (pages, all) = &self.pictures;
         match pages.len() {
             0 => None,
-            n if n as u32 >= *all => Some("A scan, so its words are only in the file.".into()),
-            1 => Some(format!(
-                "Page {} is a picture. Its words are only in the file.",
-                pages[0]
-            )),
-            _ => Some(format!(
-                "Pages {} are pictures. Their words are only in the file.",
-                ranges(pages)
-            )),
+            n if n as u32 >= *all => Some(t!("voice.scan").into()),
+            1 => Some(t!("voice.one_picture", n = pages[0])),
+            _ => Some(t!("voice.some_pictures", n = ranges(pages))),
         }
     }
     /// The text of the page with this ID, and of those below it when one cannot hold it all.

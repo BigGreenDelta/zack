@@ -41,8 +41,8 @@ pub(super) async fn run(
             Ask::Keep(page, ..) | Ask::Fetch(page) => *page,
         };
         let moved = match (login, ask) {
-            (None, Ask::Keep(..)) => Moved::Kept(Err(AWAY.into())),
-            (None, Ask::Fetch(_)) => Moved::Fetched(Err(AWAY.into())),
+            (None, Ask::Keep(..)) => Moved::Kept(Err(away())),
+            (None, Ask::Fetch(_)) => Moved::Fetched(Err(away())),
             (Some(login), Ask::Keep(page, name, bytes)) => {
                 Moved::Kept(keep(&login, &http, page, &name, bytes).await)
             }
@@ -52,11 +52,13 @@ pub(super) async fn run(
     }
 }
 
-const AWAY: &str = "No connection. Try again when you are online.";
+fn away() -> String {
+    t!("voice.no_connection").into()
+}
 
 async fn answer(r: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
     let r = r.timeout(PATIENCE).send().await;
-    let r = r.map_err(|_| AWAY.to_owned())?;
+    let r = r.map_err(|_| away())?;
     if r.status().is_success() {
         return Ok(r);
     }
@@ -64,10 +66,10 @@ async fn answer(r: reqwest::RequestBuilder) -> Result<reqwest::Response, String>
     let why = r.json::<Value>().await.unwrap_or_default();
     Err(match (status.as_u16(), why["error"]["message"].as_str()) {
         // A server from before files, or a page somebody took away.
-        (404 | 405, _) => "The server does not have this file.".into(),
-        (400 | 403 | 413, Some(why)) => why.to_owned(),
-        (401, _) => "Your sign-in is being renewed. Try again.".into(),
-        _ => "The server could not take it now. Try again.".into(),
+        (404 | 405, _) => t!("voice.server_has_no_file").into(),
+        (400 | 403 | 413, Some(why)) => zack_i18n::worded(why).into_owned(),
+        (401, _) => t!("voice.sign_in_renewed").into(),
+        _ => t!("voice.server_busy").into(),
     })
 }
 async fn keep(
@@ -91,16 +93,16 @@ async fn fetch(login: &Login, http: &reqwest::Client, page: Id) -> Result<PathBu
     let name = named.map(|n| plain(n.1)).unwrap_or_default();
     // The name comes from somewhere else. It must not lead out of the folder or start a program.
     if !original::is_name(&name) || original::kind(&name).is_none() {
-        return Err("The server does not have this file.".into());
+        return Err(t!("voice.server_has_no_file").into());
     }
     let mut bytes = vec![];
-    while let Some(piece) = r.chunk().await.map_err(|_| AWAY.to_owned())? {
+    while let Some(piece) = r.chunk().await.map_err(|_| away())? {
         bytes.extend_from_slice(&piece);
         if bytes.len() > original::MOST {
-            return Err("This file is too large.".into());
+            return Err(t!("voice.file_too_large").into());
         }
     }
-    put(&downloads(), &name, &bytes).map_err(|e| format!("Not saved: {e}"))
+    put(&downloads(), &name, &bytes).map_err(|e| t!("voice.not_saved", why = e))
 }
 /// "%C3%BC" as "ü".
 fn plain(text: &str) -> String {

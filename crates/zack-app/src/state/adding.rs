@@ -8,6 +8,7 @@ use rune::FileDialogOptions;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use wiki::Did;
+use zack_i18n::worded;
 use zack_proto::{Id, original};
 use zack_speech::{Engine, Stop, audio};
 
@@ -130,7 +131,7 @@ fn recording(
     stop: &Stop,
     far: &dyn Fn(f32),
 ) -> Result<Paper, String> {
-    let said = |e: zack_speech::Fail| e.to_string();
+    let said = |e: zack_speech::Fail| worded(&e.to_string()).into_owned();
     // Reading it is quick beside listening to it.
     let wave = audio::read(path, stop, &|x| far(x * 0.05)).map_err(said)?;
     let engine = match engine {
@@ -142,7 +143,10 @@ fn recording(
         .map_err(said)?
         .into_iter()
         .map(|t| Said {
-            who: t.who.map(|n| format!("Speaker {n}")).unwrap_or_default(),
+            who: t
+                .who
+                .map(|n| t!("voice.speaker", n = n))
+                .unwrap_or_default(),
             at: Some(t.at),
             words: t.words,
         })
@@ -152,9 +156,12 @@ fn recording(
     let day = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let day = day.map(|d| chrono::DateTime::<chrono::Local>::from(d).format(", %Y-%m-%d"));
     let day = day.map(|d| d.to_string()).unwrap_or_default();
-    let head = format!(
-        "Written down from {}{day}, {long} long.",
-        meetings::escaped(&name)
+    let file = meetings::escaped(&name);
+    let head = t!(
+        "voice.written_down_from",
+        file = file,
+        day = day,
+        long = long
     );
     Ok(papers::written(
         &name,
@@ -180,14 +187,14 @@ impl State {
             return;
         }
         let ends: Vec<&str> = original::endings().chain(audio::KINDS).collect();
-        let options = FileDialogOptions::new().filter("Documents", &ends);
+        let options = FileDialogOptions::new().filter(t!("voice.documents_name"), &ends);
         tx.open_files(options, |s: &mut Self, chosen, _| match chosen {
             Ok(Some(files)) => {
                 let project = s.adding.project.clone();
                 s.apply(Act::Adding(Add::Files(files, project)));
             }
             Ok(None) => {}
-            Err(e) => s.warn(format!("No files chosen. {}", e.0), ToastAct::None),
+            Err(e) => s.warn(t!("voice.no_files_chosen", why = e.0), ToastAct::None),
         });
     }
 
@@ -209,10 +216,10 @@ impl State {
             Add::Original(page) => match &self.live {
                 Some(live) if !self.offline => {
                     live.fetch_file(page);
-                    self.say("Fetching the file…", ToastAct::None);
+                    self.say(t!("voice.fetching"), ToastAct::None);
                 }
-                Some(_) => self.warn("Offline. The file is on the server.", ToastAct::None),
-                None => self.say("The sample data has no files", ToastAct::None),
+                Some(_) => self.warn(t!("voice.offline_file"), ToastAct::None),
+                None => self.say(t!("voice.sample_has_no_files"), ToastAct::None),
             },
         }
     }
@@ -220,7 +227,7 @@ impl State {
     fn add_open(&mut self, project: Option<String>) -> bool {
         self.adding.over = false;
         if self.needs_proof() {
-            self.warn("Only a person can add files", ToastAct::None);
+            self.warn(t!("voice.only_a_person"), ToastAct::None);
             return false;
         }
         if !matches!(self.ov, Some(Overlay::Adding)) {
@@ -239,7 +246,7 @@ impl State {
         let mut read = vec![];
         for path in files {
             if self.adding.items.len() == MOST {
-                self.warn(format!("{MOST} files at once are enough"), ToastAct::None);
+                self.warn(t!("voice.enough_files", n = MOST), ToastAct::None);
                 break;
             }
             self.ids += 1;
@@ -293,9 +300,7 @@ impl State {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                 let read = match (&dir, audio::is_recording(&name)) {
                     (_, false) => papers::read(&path).map_err(|why| why.text().into()),
-                    _ if !runs => {
-                        Err("This computer's processor is too old to write it down".into())
-                    }
+                    _ if !runs => Err(t!("voice.too_old_for_recording").into()),
                     (None, true) => {
                         say(Heard::Waits(path));
                         continue;
@@ -330,7 +335,7 @@ impl State {
             return self.add_done();
         };
         if self.offline {
-            let why = "Offline. Files need the server, so add them when you are back.";
+            let why = t!("voice.offline_add");
             return self.warn(why, ToastAct::None);
         }
         for i in &mut self.adding.items {
@@ -418,13 +423,15 @@ impl State {
         let papers = papers - done.iter().filter(|d| below(&d.0)).count();
         let what = match papers {
             1 => text.title.clone(),
-            n => format!("{n} documents"),
+            n => tn!("voice.documents", n),
         };
-        let who = match self.adding.private {
-            true => "Only you see it.",
-            false => "The team sees it.",
-        };
-        self.page_step(Did::Added(done), format!("{what} added. {who}"));
+        self.page_step(
+            Did::Added(done),
+            match self.adding.private {
+                true => t!("voice.added_private", what = what),
+                false => t!("voice.added_team", what = what),
+            },
+        );
         if !self.adding.items.is_empty() {
             return;
         }
@@ -466,7 +473,7 @@ impl State {
         if let Some(path) = self.adding.fetched.take() {
             heard = true;
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.say(format!("{name} is in your downloads"), ToastAct::None);
+            self.say(t!("voice.in_your_downloads", name = name), ToastAct::None);
             let shown = match opens(&path) {
                 true => tx.open_path(&path),
                 false => tx.reveal_path(&path),

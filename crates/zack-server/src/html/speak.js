@@ -1,7 +1,8 @@
 // The browser's own speech. Zack never hears anything, but some browsers ask their maker for the words.
+const say = document.currentScript.dataset;
 const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
 for (const field of Speech ? document.querySelectorAll("textarea[data-speak]") : []) {
-  const [speak, back] = ["Speak", "Take the words back"].map(name => {
+  const [speak, back] = [say.start, say.back].map(name => {
     const b = document.createElement("button");
     b.type = "button"; b.className = "q"; b.textContent = name;
     return b;
@@ -29,12 +30,12 @@ for (const field of Speech ? document.querySelectorAll("textarea[data-speak]") :
       speak.after(back);
     };
     now.onerror = e => {
-      now.why = { "not-allowed": "Allow the microphone for this page first.", "no-speech": "Nothing was heard." }[e.error]
-        || "This browser cannot do it here. The microphone of your keyboard can.";
+      now.why = { "not-allowed": say.allow, "no-speech": say.nothing }[e.error]
+        || say.cannot;
     };
-    now.onend = () => { note.textContent = now.why || ""; now = null; speak.textContent = "Speak"; };
-    speak.textContent = "Stop";
-    note.textContent = "Listening. Your browser writes it down, not Zack.";
+    now.onend = () => { note.textContent = now.why || ""; now = null; speak.textContent = say.start; };
+    speak.textContent = say.stop;
+    note.textContent = say.listening;
     now.start();
   };
   back.onclick = () => { if (field.value === mine) field.value = before; back.remove(); };

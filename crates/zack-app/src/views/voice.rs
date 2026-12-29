@@ -28,11 +28,11 @@ pub fn mic(s: &State, place: Place) -> Option<El> {
                 .child(row().gap(2.0).h(14.0).items_center().children(bars))
                 .child(txt(time, num(META), t.accent.ink))
                 .child(ic(&icons::STOP, 12.0, t.accent.ink));
-            (e, format!("Stop and write, {KEYS}"))
+            (e, t!("voice.stop_and_write", keys = KEYS))
         }
         Now::Writing(_) if here => {
-            let e = row().child(txt("Writing…", META, t.ink2));
-            (e, "Writing what you said".to_owned())
+            let e = row().child(txt(t!("voice.writing"), META, t.ink2));
+            (e, t!("voice.writing_what_you_said").to_owned())
         }
         _ => match &s.speech.fetching {
             // The first press asked for the model. It is not worth a word on every other screen.
@@ -42,10 +42,10 @@ pub fn mic(s: &State, place: Place) -> Option<El> {
                     .gap(4.0)
                     .child(ic(&icons::ARROWDOWN, 12.0, t.ink3))
                     .child(txt(format!("{far} %"), num(META), t.ink3));
-                (e, format!("The speech model is coming, {far} percent"))
+                (e, t!("voice.model_is_coming", far = far))
             }
             None => {
-                let e = icon_button(t, &icons::MIC, &format!("Speak, {KEYS}"), press);
+                let e = icon_button(t, &icons::MIC, &t!("voice.speak", keys = KEYS), press);
                 return Some(e.key(place.key()).preserve_focus_on_press(true));
             }
         },

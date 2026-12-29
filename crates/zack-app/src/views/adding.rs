@@ -32,8 +32,8 @@ pub fn target(s: &State, e: El, project: Option<&str>) -> El {
         return e;
     }
     let place = match project.and_then(|p| s.db.project(p)) {
-        Some(p) => format!("Add to {}", p.name),
-        None => "Add to the wiki".into(),
+        Some(p) => t!("voice.add_to", name = p.name),
+        None => t!("voice.add_to_the_wiki").into(),
     };
     let note = overlay(
         t,
@@ -66,13 +66,13 @@ pub fn target(s: &State, e: El, project: Option<&str>) -> El {
 fn item(s: &State, i: &Item) -> El {
     let t = &s.t;
     let (name, about, warns) = match &i.stage {
-        Stage::Reading => (&i.name, "Reading…".to_owned(), false),
-        Stage::Waits(_) => (&i.name, "Waits for the speech models".to_owned(), false),
+        Stage::Reading => (&i.name, t!("voice.reading").to_owned(), false),
+        Stage::Waits(_) => (&i.name, t!("voice.waits").to_owned(), false),
         Stage::Hearing(x) => {
             let far = (x * 100.0) as u32;
-            (&i.name, format!("Writing it down, {far} %"), false)
+            (&i.name, t!("voice.writing_it_down", far = far), false)
         }
-        Stage::Going(_, p) => (&p.title, "Adding…".to_owned(), false),
+        Stage::Going(_, p) => (&p.title, t!("voice.adding").to_owned(), false),
         Stage::Failed(why, _) => (&i.name, why.clone(), true),
         Stage::Ready(p) => {
             let size = p.bytes.as_ref().map(|b| papers::size(b.len() as u64));
@@ -81,7 +81,7 @@ fn item(s: &State, i: &Item) -> El {
             // The sound of a meeting stays where it is, and the page has its words alone.
             let kept = match p.bytes {
                 Some(_) => kept.join(" · "),
-                None => "Written down. The recording stays on this computer".into(),
+                None => t!("voice.written_down").into(),
             };
             (&p.title, kept, false)
         }
@@ -105,7 +105,7 @@ fn item(s: &State, i: &Item) -> El {
         e = e.child(icon_button(
             t,
             &icons::X,
-            &format!("Leave out {}", i.name),
+            &t!("voice.leave_out", name = i.name),
             away,
         ));
     }
@@ -118,15 +118,17 @@ fn models(s: &State) -> El {
     let act = |v| Act::Voice(v);
     let (words, key) = match &s.speech.fetching {
         Some(f) => {
-            let words = format!("{} of {} are here.", mb(f.have), mb(f.all));
+            let words = t!("voice.are_here", have = mb(f.have), all = mb(f.all));
             let stop = act(Voice::StopFetch);
-            (words, button(t, Kind::Secondary, None, "Stop", "", stop))
+            (
+                words,
+                button(t, Kind::Secondary, None, t!("voice.stop"), "", stop),
+            )
         }
         None => {
             let size = Speech::size(&s.speech.missing(true));
-            let words = "Recordings are written down on this computer and never leave it. \
-                         The speech models for that come once, and Cmd K removes them again.";
-            let label = format!("Download {size}");
+            let words = t!("voice.recordings_need_models", keys = cmd_k());
+            let label = t!("voice.download", size = size);
             let fetch = act(Voice::Fetch(true));
             let e = button(
                 t,
@@ -136,7 +138,7 @@ fn models(s: &State) -> El {
                 "",
                 fetch,
             );
-            (words.replace("Cmd K", cmd_k()), e)
+            (words, e)
         }
     };
     row()
@@ -171,8 +173,8 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
     let a = &s.adding;
     let project = a.project.as_deref();
     let title = match project.and_then(|p| s.db.project(p)) {
-        Some(p) => format!("Add documents to {}", p.name),
-        None => "Add documents to the wiki".into(),
+        Some(p) => t!("voice.add_documents_to", name = p.name),
+        None => t!("voice.add_documents_to_the_wiki").into(),
     };
     let mut body = col()
         .px(20.0)
@@ -198,26 +200,22 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             .items_center()
             .radius(8.0)
             .border(1.0, if a.over { t.accent.mark } else { t.line2 })
-            .child(txt("Drop files here", MEDIUM, t.ink))
-            .child(choose("Choose files").autofocus())
-            .child(txt(
-                "PDF, Word, slides, tables, web pages, notes, transcripts, recordings",
-                META,
-                t.ink3,
-            ));
+            .child(txt(t!("voice.drop_files_here"), MEDIUM, t.ink))
+            .child(choose(t!("voice.choose_files")).autofocus())
+            .child(txt(t!("voice.kinds"), META, t.ink3));
         body = body.child(hole);
     } else {
         body = body
             .child(col().mt(8.0).children(a.items.iter().map(|i| item(s, i))))
             .children(a.waits().then(|| models(s)))
-            .child(row().mt(8.0).child(choose("More files")));
+            .child(row().mt(8.0).child(choose(t!("voice.more_files"))));
     }
-    let note = "They are read on this computer. The wiki keeps the text and the file.";
+    let note = t!("voice.read_here");
     let body = body.child(para(note, META, t.ink3).mt(14.0));
     let n = a.ready();
     let label = match n {
-        0 | 1 => "Add".to_owned(),
-        n => format!("Add {n}"),
+        0 | 1 => t!("voice.add").to_owned(),
+        n => t!("voice.add_n", n = n),
     };
     // Nothing to press before something can be added.
     let add = (n > 0).then(|| button(t, Kind::Primary, None, &label, "cmd ret", act(Add::Save)));
@@ -239,5 +237,5 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
             tx.instant();
             s.adding.over = over;
         });
-    dialog(s, size, "Add documents", 520.0, all)
+    dialog(s, size, t!("voice.add_documents"), 520.0, all)
 }

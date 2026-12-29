@@ -7,11 +7,13 @@ use crate::state::{Act, State, ToastAct};
 use rune::{App, ShortcutError, Tx};
 
 /// The key as this system writes it.
-pub const KEYS: &str = if cfg!(target_os = "macos") {
-    "⌃⌥Z"
-} else {
-    "Ctrl Alt Z"
-};
+pub fn keys() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌃⌥Z"
+    } else {
+        t!("anywhere.ctrl_alt_z")
+    }
+}
 /// Rune names a key by what a US keyboard has in its place. These are the numbers of the places.
 const ROWS: [(u32, &str); 3] = [(16, "qwertyuiop"), (30, "asdfghjkl;'"), (44, "zxcvbnm,./")];
 fn places() -> impl Iterator<Item = (u32, String)> {
@@ -95,7 +97,7 @@ pub(super) fn key() -> Option<String> {
     (!costs()).then(|| place().unwrap_or_else(|| "ctrl+alt+z".into()))
 }
 pub(super) fn add(app: App<State>, key: &str) -> App<State> {
-    app.global_shortcut_named(key, "new-issue", "New issue", pressed)
+    app.global_shortcut_named(key, "new-issue", t!("actions.new_issue"), pressed)
 }
 
 /// Opens the form unless something else waits for the person. Then Zack only comes forward.
@@ -114,8 +116,8 @@ pub fn pressed(s: &mut State, tx: &mut Tx) {
 pub(super) fn refused(s: &mut State, why: &[ShortcutError], tx: &mut Tx) {
     if why.contains(&ShortcutError::Conflict) && s.shell.leave.alone().is_ok() {
         s.shell.leave.share();
-        let key = KEYS.replace(' ', "+");
-        s.say(format!("{key} is taken by another program"), ToastAct::None);
+        let key = keys().replace(' ', "+");
+        s.say(t!("anywhere.is_taken", key = key), ToastAct::None);
         s.arm(tx);
     }
 }

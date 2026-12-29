@@ -8,6 +8,7 @@ use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 use target::About;
 use wiki::Did;
+use zack_i18n::worded;
 use zack_speech::model::{self, Model};
 use zack_speech::{Engine, Fail, Mic, NoMic, Stop};
 
@@ -359,10 +360,10 @@ impl State {
                 match model::remove(dir) {
                     Ok(()) => {
                         let freed = mb(std::mem::take(&mut self.speech.space));
-                        let said = format!("Speech model removed. {freed} are free again.");
+                        let said = t!("voice.model_removed", size = freed);
                         self.say(said, ToastAct::None);
                     }
-                    Err(why) => self.warn(why.to_string(), ToastAct::None),
+                    Err(why) => self.warn(worded(&why.to_string()), ToastAct::None),
                 }
             }
         }
@@ -370,7 +371,7 @@ impl State {
     /// Opens the microphone, or says what is missing for it.
     fn speak(&mut self, place: Place, held: Option<f64>) {
         if !self.speech.works() {
-            let why = "This computer's processor is too old to write down speech.";
+            let why = t!("voice.processor_too_old");
             return self.warn(why, ToastAct::None);
         }
         let missing = self.speech.missing(false);
@@ -386,14 +387,18 @@ impl State {
             let items = match &self.speech.fetching {
                 Some(_) => {
                     let stop = Act::Voice(Voice::StopFetch);
-                    vec![item(&icons::X, "Stop the download".into(), stop)]
+                    vec![item(&icons::X, t!("voice.stop_the_download").into(), stop)]
                 }
                 None => vec![
-                    item(&icons::ARROWDOWN, format!("Download {size} once"), fetch),
-                    item(&icons::X, "Not now".into(), Act::CloseOverlay),
+                    item(
+                        &icons::ARROWDOWN,
+                        t!("voice.download_once", size = size),
+                        fetch,
+                    ),
+                    item(&icons::X, t!("voice.not_now").into(), Act::CloseOverlay),
                 ],
             };
-            let title = "Speech is written on this computer";
+            let title = t!("voice.written_on_this_computer");
             return self.menu(About::Nothing, title, place.key(), items);
         }
         if place == Place::Page && self.wiki.ed.focus.is_none() {
@@ -532,9 +537,9 @@ impl State {
                     self.speech.now = Now::Idle;
                     let why = match why {
                         NoMic::Forbidden => {
-                            "Zack may not use the microphone. Allow it in the settings of your system."
+                            t!("voice.microphone_forbidden")
                         }
-                        NoMic::Missing => "No microphone found",
+                        NoMic::Missing => t!("voice.no_microphone"),
                     };
                     self.warn(why, ToastAct::None);
                 }
@@ -546,8 +551,8 @@ impl State {
                     self.speech.now = Now::Idle;
                     match said {
                         Ok(words) => self.land(&into, &words, tx),
-                        Err(Fail::Silent) => self.warn("Nothing was heard", ToastAct::None),
-                        Err(why) => self.warn(why.to_string(), ToastAct::None),
+                        Err(Fail::Silent) => self.warn(t!("voice.nothing_heard"), ToastAct::None),
+                        Err(why) => self.warn(worded(&why.to_string()), ToastAct::None),
                     }
                 }
                 Heard::Have(have) => {
@@ -561,14 +566,14 @@ impl State {
                     match got {
                         Ok(()) if self.adding.waits() => self.write_recordings(),
                         Ok(()) => {
-                            let said = "Speech is ready. Press the microphone and speak.";
+                            let said = t!("voice.ready");
                             self.say(said, ToastAct::None);
                         }
                         Err(Fail::Stopped) => {
-                            let said = "Stopped. The next download goes on from here.";
+                            let said = t!("voice.stopped");
                             self.say(said, ToastAct::None);
                         }
-                        Err(why) => self.warn(why.to_string(), ToastAct::None),
+                        Err(why) => self.warn(worded(&why.to_string()), ToastAct::None),
                     }
                 }
             }
@@ -582,7 +587,7 @@ impl State {
         let Some(edit) = self.edit_of(into) else {
             // The field went away in the meantime. What was said is not lost.
             tx.copy(words.to_owned());
-            let said = "The field is gone. Your words are in the clipboard.";
+            let said = t!("voice.field_gone");
             return self.warn(said, ToastAct::None);
         };
         let before = edit.text.clone();
@@ -596,15 +601,12 @@ impl State {
             self.wiki_done(tx);
         }
         let n = words.split_whitespace().count();
-        let said = match n {
-            1 => "1 word written".to_owned(),
-            n => format!("{n} words written"),
-        };
+        let said = tn!("voice.words_written", n);
         self.page_step(Did::Said(into.clone(), before, after), said);
     }
     /// Takes spoken words out again, unless somebody wrote on.
     pub(super) fn unsay(&mut self, into: &Field, before: &str, after: &str) -> Result<(), String> {
-        let stays = || "The text is another one now. Your words stay in it.".to_owned();
+        let stays = || t!("voice.text_changed").to_owned();
         let edit = self.edit_of(into).ok_or_else(stays)?;
         if edit.text != after {
             // Rune took them back already.

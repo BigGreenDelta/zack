@@ -6,6 +6,7 @@ use crate::document::edit::{Caret, Editor, Pick, Source, Spot, fresh};
 use crate::document::{self, Doc, Kind, inline};
 use crate::sync::{Kept, PageCmd, Text, united};
 use rune::{ClipboardContent, InputPress, Key, KeyEvent};
+use zack_i18n::worded;
 use zack_proto::{Id, original};
 
 const GONE: &str = "This page is no longer there";
@@ -232,23 +233,22 @@ fn changes(old: &Version, new: &Version) -> String {
     let gone: i64 = -lines.values().filter(|n| **n < 0).sum::<i64>();
     let mut out = vec![];
     if old.title != new.title {
-        out.push("Renamed".to_string());
+        out.push(t!("wiki.renamed").to_string());
     }
-    let line = |n: i64| if n == 1 { "line" } else { "lines" };
     if added > 0 {
-        out.push(format!("{added} {} added", line(added)));
+        out.push(tn!("wiki.added", added));
     }
     if gone > 0 && added > 0 {
-        out.push(format!("{gone} removed"));
+        out.push(t!("wiki.removed_2", gone = gone));
     } else if gone > 0 {
-        out.push(format!("{gone} {} removed", line(gone)));
+        out.push(tn!("wiki.removed", gone));
     }
     if out.is_empty() {
         out.push(
             if old.md == new.md {
-                "Moved"
+                t!("wiki.moved")
             } else {
-                "Moved lines"
+                t!("wiki.moved_lines")
             }
             .into(),
         );
@@ -586,7 +586,7 @@ impl State {
             if text == self.wiki.base {
                 self.settle_kept(&k);
                 if k.proof.is_some() {
-                    let text = format!("Your evidence for {} is discarded", k.mine.title);
+                    let text = t!("wiki.your_evidence_for_is_discarded", title = k.mine.title);
                     self.page_step(Did::Dropped(k), text);
                 }
                 return;
@@ -617,7 +617,7 @@ impl State {
         let (remote, project) = (p.remote.clone(), p.project.clone());
         let renamed = p.name != text.title;
         (p.name, p.md) = (text.title.clone(), text.md.clone());
-        p.editor = "you, now".into();
+        p.editor = t!("wiki.you_now").into();
         let to = slug.unwrap_or(page).to_string();
         let mut input = json!({"title": text.title, "markdown": text.md, "slug": address(&to),
             "scope": scope, "base": {"title": base.title, "markdown": base.md, "slug": address(page)}});
@@ -728,7 +728,7 @@ impl State {
     pub(super) fn wiki_changed_page(&mut self, page: String, seen: Text) {
         self.undo
             .retain(|step| !matches!(&*step.3, [Did::Archived(p, _)] if p.key() == page));
-        let text = format!("{} is not archived. Somebody changed it", seen.title);
+        let text = t!("wiki.is_not_archived_somebody_changed", title = seen.title);
         self.wiki.changed.insert(page.clone(), seen);
         self.warn(text, ToastAct::Lost(page));
     }
@@ -788,9 +788,9 @@ impl State {
         let slug = self.db.page_by(page).map(|p| p.id.clone());
         let title = k.mine.title.clone();
         let text = match (&k.why, &slug) {
-            (Some(w), _) => format!("{title} is not saved. {w}"),
-            (None, None) => format!("{title} is not saved. {GONE}"),
-            (None, _) => format!("Someone else changed {title} too"),
+            (Some(w), _) => t!("wiki.is_not_saved", title = title, why = worded(w)),
+            (None, None) => t!("wiki.is_not_saved", title = title, why = worded(GONE)),
+            (None, _) => t!("wiki.someone_else_changed_too", title = title),
         };
         if !(open && slug.is_some() && self.screen == Screen::Wiki) {
             let act = slug.map_or(ToastAct::Lost(page.into()), ToastAct::Page);
@@ -826,7 +826,7 @@ impl State {
     fn undo_page(&mut self, did: Did) -> Result<(), String> {
         let find = |s: &Self, key: &str| {
             let p = s.db.page_by(key).cloned();
-            p.ok_or_else(|| format!("Nothing to undo. {GONE}"))
+            p.ok_or_else(|| t!("wiki.nothing_to_undo", why = worded(GONE)))
         };
         match did {
             Did::Made(key) => {
@@ -837,7 +837,7 @@ impl State {
                     .iter()
                     .any(|q| q.parent.as_ref() == Some(&p.id));
                 if below || p.name != "Untitled" || !p.md.trim().is_empty() {
-                    return Err(format!("{} is in use now and stays", p.name));
+                    return Err(t!("wiki.is_in_use_now_and", name = p.name));
                 }
                 self.drop_page(&p.id);
             }
@@ -860,19 +860,16 @@ impl State {
             Did::Moved { page, from, to } => {
                 let p = find(self, &page)?;
                 if p.id != to {
-                    return Err(format!("{} was moved again and stays", p.name));
+                    return Err(t!("wiki.was_moved_again_and_stays", name = p.name));
                 }
                 if self.db.page(&from).is_some() {
-                    return Err(format!(
-                        "{} stays. Another page is at its old place",
-                        p.name
-                    ));
+                    return Err(t!("wiki.stays_another_page_is_at", name = p.name));
                 }
                 self.relocate(&to, &from);
             }
             Did::Archived(p, below) => {
                 if self.db.page_by(p.key()).is_some() {
-                    return Err(format!("{} is back already", p.name));
+                    return Err(t!("wiki.is_back_already", name = p.name));
                 }
                 self.unarchive(*p, &below);
             }
@@ -893,10 +890,7 @@ impl State {
                     self.renew_history();
                 }
                 if !md {
-                    return Err(format!(
-                        "{} changed since. Its history has every version",
-                        p.name
-                    ));
+                    return Err(t!("wiki.changed_since_its_history_has", name = p.name));
                 }
             }
             Did::Dropped(k) => {
@@ -982,10 +976,7 @@ impl State {
         let (name, key) = (p.name.clone(), p.key().to_string());
         let whole = p.part_of.as_ref().and_then(|k| self.db.page_by(k));
         if let Some(q) = whole.filter(|_| parent.is_none()) {
-            let why = format!(
-                "{name} belongs below {}, so it cannot go to the top",
-                q.name
-            );
+            let why = t!("wiki.belongs_below", name = name, whole = q.name);
             return self.warn(why, ToastAct::None);
         }
         let leaf = address(page).rsplit('/').next().unwrap_or(page).to_string();
@@ -998,8 +989,8 @@ impl State {
         let page_key = self.db.page(&to).map_or(key, |p| p.key().to_string());
         let above = parent.and_then(|q| self.db.page(q)).map(|q| &q.name);
         let text = match above {
-            Some(q) => format!("{name} is now below {q}"),
-            None => format!("{name} is now at the top"),
+            Some(q) => t!("wiki.is_now_below", name = name, q = q),
+            None => t!("wiki.is_now_at_the_top", name = name),
         };
         let did = Did::Moved {
             page: page_key,
@@ -1051,7 +1042,7 @@ impl State {
             name: title.into(),
             private,
             parent: parent.map(Into::into),
-            editor: "you, now".into(),
+            editor: t!("wiki.you_now").into(),
             md: md.clone(),
             facts: vec![],
             back: vec![],
@@ -1077,9 +1068,12 @@ impl State {
                 self.wiki_save();
                 let slug = self.new_page(parent.as_deref(), "", String::new(), private);
                 let key = self.db.page(&slug).map(|p| p.key().to_string());
-                self.page_step(Did::Made(key.unwrap_or_default()), "Page created".into());
+                self.page_step(
+                    Did::Made(key.unwrap_or_default()),
+                    t!("wiki.page_created").into(),
+                );
                 if self.awaiting_proof.is_empty() {
-                    self.say(self.created("Page"), ToastAct::Undo);
+                    self.say(self.created(t!("wiki.page")), ToastAct::Undo);
                 }
                 // Not a whole action of its own: the page may just have asked for evidence.
                 self.act(Act::OpenPage(slug));
@@ -1112,7 +1106,7 @@ impl State {
                 let below = self.db.pages.iter();
                 let below = below.filter(|q| q.parent.as_ref() == Some(&page));
                 let below = below.map(|q| q.key().to_string()).collect();
-                let text = format!("{} archived", p.name);
+                let text = t!("state.archived", name = p.name);
                 self.drop_page(&page);
                 self.page_step(Did::Archived(Box::new(p), below), text);
             }
@@ -1176,7 +1170,7 @@ impl State {
                     after: text,
                 };
                 let day = v.at;
-                self.page_step(did, format!("Version from {day} restored"));
+                self.page_step(did, t!("wiki.version_from_restored", day = day));
                 self.wiki_sync();
                 self.renew_history();
             }
@@ -1197,7 +1191,7 @@ impl State {
                         format!("# {title}\n\n{md}")
                     }
                 });
-                self.say("Your text is copied", ToastAct::None);
+                self.say(t!("wiki.your_text_is_copied"), ToastAct::None);
             }
             Do::SaveLost(key) => {
                 let Some(k) = self.wiki.kept.get_mut(&key).filter(|k| !k.saving) else {
@@ -1214,7 +1208,7 @@ impl State {
                 }
                 self.act(Act::OpenPage(slug));
                 self.say(
-                    format!("{} is a new page now", k.mine.title),
+                    t!("wiki.is_a_new_page_now", title = k.mine.title),
                     ToastAct::None,
                 );
             }
@@ -1224,7 +1218,7 @@ impl State {
                 };
                 self.wiki.lost = None;
                 self.settle_kept(&k);
-                let text = format!("Your text for {} is discarded", k.mine.title);
+                let text = t!("wiki.your_text_for_is_discarded", title = k.mine.title);
                 self.page_step(Did::Dropped(k), text);
             }
             Do::ArchiveAnyway(key) => {
@@ -1324,7 +1318,12 @@ impl State {
                 };
                 let item = |l: &str| MenuItem {
                     glyph: Glyph::None,
-                    text: if l.is_empty() { "Plain text" } else { l }.into(),
+                    text: if l.is_empty() {
+                        t!("wiki.plain_text")
+                    } else {
+                        l
+                    }
+                    .into(),
                     on: l == now,
                     act: Act::Wiki(Do::SetLanguage(id, l.into())),
                 };
@@ -1332,7 +1331,12 @@ impl State {
                 if !LANGUAGES.contains(&&*now) {
                     items.insert(1, item(&now));
                 }
-                self.menu(About::Nothing, "Language", &format!("lang-{id}"), items);
+                self.menu(
+                    About::Nothing,
+                    t!("wiki.language"),
+                    &format!("lang-{id}"),
+                    items,
+                );
             }
             Do::SetLanguage(id, l) => {
                 self.wiki.ed.set_language(id, &l);
@@ -1393,15 +1397,15 @@ impl State {
         let mut items = vec![];
         if b.is_prose() {
             for (kind, name) in [
-                (Kind::Text, "Text"),
-                (Kind::Heading(1), "Heading 1"),
-                (Kind::Heading(2), "Heading 2"),
-                (Kind::Heading(3), "Heading 3"),
-                (Kind::Bullet, "Bulleted list"),
-                (Kind::Number, "Numbered list"),
-                (Kind::Check(false), "To-do list"),
-                (Kind::Quote, "Quote"),
-                (Kind::Code(String::new()), "Code"),
+                (Kind::Text, t!("wiki.text")),
+                (Kind::Heading(1), t!("wiki.heading_1")),
+                (Kind::Heading(2), t!("wiki.heading_2")),
+                (Kind::Heading(3), t!("wiki.heading_3")),
+                (Kind::Bullet, t!("wiki.bulleted_list")),
+                (Kind::Number, t!("wiki.numbered_list")),
+                (Kind::Check(false), t!("wiki.to_do_list")),
+                (Kind::Quote, t!("wiki.quote")),
+                (Kind::Code(String::new()), t!("wiki.code")),
             ] {
                 items.push(MenuItem {
                     glyph: Glyph::None,
@@ -1411,7 +1415,10 @@ impl State {
                 });
             }
         }
-        for (text, act) in [("Duplicate", Do::Duplicate), ("Delete", Do::Delete)] {
+        for (text, act) in [
+            (t!("wiki.duplicate"), Do::Duplicate),
+            (t!("wiki.delete"), Do::Delete),
+        ] {
             items.push(MenuItem {
                 glyph: Glyph::None,
                 text: text.into(),
@@ -1444,7 +1451,7 @@ impl State {
                 let r = w.remote.as_ref().map(|r| r.id.as_str());
                 r == id.as_str()
             });
-            p.map_or_else(|| "Someone".into(), |w| w.name.clone())
+            p.map_or_else(|| t!("wiki.someone").into(), |w| w.name.clone())
         };
         let list: Vec<Version> = found
             .as_ref()
@@ -1476,7 +1483,7 @@ impl State {
                 for n in 0..h.list.len() {
                     let what = match h.list.get(n + 1) {
                         Some(old) => changes(old, &h.list[n]),
-                        None if h.cursor.is_none() => "Page created".into(),
+                        None if h.cursor.is_none() => t!("wiki.page_created").into(),
                         None => String::new(),
                     };
                     h.list[n].what = what;
@@ -1787,50 +1794,70 @@ impl State {
         if p.kind == Pop::Block {
             let kind = |k| Choice::Block(Some(k));
             let all = [
-                ("Text", "", "paragraph absatz", kind(Kind::Text)),
                 (
-                    "Heading 1",
+                    t!("wiki.text"),
+                    "",
+                    t!("wiki.paragraph_absatz"),
+                    kind(Kind::Text),
+                ),
+                (
+                    t!("wiki.heading_1"),
                     "#",
-                    "title h1 überschrift",
+                    t!("wiki.title_h1_berschrift"),
                     kind(Kind::Heading(1)),
                 ),
                 (
-                    "Heading 2",
+                    t!("wiki.heading_2"),
                     "##",
-                    "title h2 überschrift",
+                    t!("wiki.title_h2_berschrift"),
                     kind(Kind::Heading(2)),
                 ),
                 (
-                    "Heading 3",
+                    t!("wiki.heading_3"),
                     "###",
-                    "title h3 überschrift",
+                    t!("wiki.title_h3_berschrift"),
                     kind(Kind::Heading(3)),
                 ),
-                ("Bulleted list", "-", "ul punkte liste", kind(Kind::Bullet)),
                 (
-                    "Numbered list",
+                    t!("wiki.bulleted_list"),
+                    "-",
+                    t!("wiki.ul_punkte_liste"),
+                    kind(Kind::Bullet),
+                ),
+                (
+                    t!("wiki.numbered_list"),
                     "1.",
-                    "ol nummern liste",
+                    t!("wiki.ol_nummern_liste"),
                     kind(Kind::Number),
                 ),
                 (
-                    "To-do list",
+                    t!("wiki.to_do_list"),
                     "[]",
-                    "check task aufgabe",
+                    t!("wiki.check_task_aufgabe"),
                     kind(Kind::Check(false)),
                 ),
-                ("Quote", ">", "zitat", kind(Kind::Quote)),
-                ("Code", "```", "", kind(Kind::Code(String::new()))),
-                ("Table", "", "tabelle", kind(Kind::Table)),
-                ("Divider", "---", "line linie trenner", kind(Kind::Rule)),
+                (t!("wiki.quote"), ">", "zitat", kind(Kind::Quote)),
+                (t!("wiki.code"), "```", "", kind(Kind::Code(String::new()))),
+                (t!("wiki.table"), "", "tabelle", kind(Kind::Table)),
                 (
-                    "Diagram",
+                    t!("wiki.divider"),
+                    "---",
+                    t!("wiki.line_linie_trenner"),
+                    kind(Kind::Rule),
+                ),
+                (
+                    t!("wiki.diagram"),
                     "",
-                    "mermaid flow chart",
+                    t!("wiki.mermaid_flow_chart"),
                     kind(Kind::Code("mermaid".into())),
                 ),
-                ("Image", "", "picture bild", Choice::Image),
-                ("Link to a page", "[[", "issue seite", Choice::LinkPage),
+                (t!("wiki.image"), "", t!("wiki.picture_bild"), Choice::Image),
+                (
+                    t!("wiki.link_to_a_page"),
+                    "[[",
+                    t!("wiki.issue_seite"),
+                    Choice::LinkPage,
+                ),
             ];
             return all
                 .into_iter()
@@ -1901,7 +1928,7 @@ impl State {
             if !out.iter().any(exact) {
                 let name = q.trim().to_string();
                 out.push((
-                    format!("New page “{name}”"),
+                    t!("wiki.new_page", name = name),
                     String::new(),
                     Choice::Create(name),
                 ));
