@@ -1,6 +1,7 @@
 pub mod access;
 pub mod calls;
 pub mod card;
+pub mod crm_fields;
 pub mod csv;
 pub mod diff;
 pub mod dto;
@@ -28,6 +29,7 @@ pub mod place;
 pub mod proof;
 pub mod registry;
 pub mod road;
+pub mod rules;
 pub mod runner;
 pub mod same;
 pub mod screen;
