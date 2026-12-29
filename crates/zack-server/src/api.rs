@@ -31,6 +31,7 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/op/{name}", routing::post(op))
         .route("/api/v1/ops", routing::get(ops))
+        .route("/api/v1/files/{id}", routing::get(crate::files::download))
 }
 
 /// Longer than the 12 s wait ceiling, short enough to free a stuck client.
@@ -98,7 +99,7 @@ pub(crate) async fn run(
     app: &App,
     caller: &Caller,
     op: &Operation,
-    input: Input,
+    mut input: Input,
     key: Option<String>,
     deadline: Deadline,
     source: Source,
@@ -109,6 +110,10 @@ pub(crate) async fn run(
     };
     if !caller.permits(op) || !caller.may_send(&input) {
         return Err(ErrorCode::Forbidden);
+    }
+    // Do not leave file bytes in an offloaded result after a link disappears.
+    if mcp && let Input::FileGet(part) = &mut input {
+        part.limit = Some(part.limit.unwrap_or(3072).min(3072));
     }
     let read = op.kind == Kind::Read;
     // Taken before a read, so the data is at least as new as its sequence.

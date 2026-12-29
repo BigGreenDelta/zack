@@ -2302,3 +2302,40 @@ pub struct ConnectorSaveInput {
     pub enabled: bool,
 }
 pub type ConnectorSaveOutput = Connector;
+
+/// The raw bytes in one full part. The last part may be shorter.
+pub const FILE_PART: u32 = 192 * 1024;
+
+record! {
+    /// Send name on the first call, then id and the returned byte offset.
+    pub struct FileAddInput {
+        pub name: Option<String>,
+        pub id: Option<Id>,
+        pub offset: Option<u32>,
+        /// Standard base64. Send 196608 bytes per call except on the last.
+        #[schemars(length(max = 262144))]
+        pub data: String,
+        pub last: bool,
+    }
+    pub struct FileAddOutput {
+        pub id: Id,
+        pub offset: u32,
+        /// Save this Markdown in an issue, comment or page with the same connection.
+        pub markdown: Option<String>,
+    }
+    pub struct FileGetInput {
+        pub id: Id,
+        /// Start at zero and follow next until absent.
+        pub offset: Option<u32>,
+        /// Bytes to return. MCP reads up to 3072 bytes at a time.
+        #[schemars(range(min = 1, max = 196608))]
+        pub limit: Option<u32>,
+    }
+    pub struct FileGetOutput {
+        pub name: String,
+        pub mime: String,
+        pub size: u32,
+        pub data: String,
+        pub next: Option<u32>,
+    }
+}

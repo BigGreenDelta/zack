@@ -14,6 +14,9 @@ mod edit;
 mod task;
 mod today;
 const TODAY: &str = "/today";
+const UPLOAD: &str = include_str!("attach.js");
+const PICKER: &str = r#"<label class="f" hidden data-attach>Attach a file<input type="file"><output role="status"></output></label>"#;
+
 const FIND: &str = "/find";
 const NEW: &str = "/issues/new";
 const TITLE: usize = 180;
@@ -53,7 +56,17 @@ pub(super) fn shell(status: u16, title: &str, here: &str, extra: usize, main: &s
     });
     let main = format!("{main}<nav>{}</nav>", tabs.concat());
     let class = " class=\"wide tabs\"";
-    sized(PAGE_LIMIT + extra, status, title, class, "", &main)
+    let mut reply = sized(PAGE_LIMIT + extra, status, title, class, "", &main);
+    if main.contains(PICKER) {
+        let hash = STANDARD.encode(sha256(UPLOAD.as_bytes()));
+        let policy = POLICY.to_str().expect("policy characters");
+        let policy = format!("{policy}; connect-src 'self'; script-src 'sha256-{hash}'");
+        reply.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            policy.parse().expect("policy characters"),
+        );
+    }
+    reply
 }
 
 // Find
@@ -268,7 +281,7 @@ pub(super) async fn forms(
         row.get::<i64, _>("rev")
     );
     let comment = format!(
-        "{open}<textarea class=\"t\" name=\"text\" rows=\"2\" required aria-label=\"Comment\" placeholder=\"Comment\">\n{}</textarea><button name=\"action\" value=\"comment\">Send</button></form>",
+        "{open}<textarea class=\"t\" name=\"text\" rows=\"2\" required aria-label=\"Comment\" placeholder=\"Comment\">\n{}</textarea>{PICKER}<script>{UPLOAD}</script><button name=\"action\" value=\"comment\">Send</button></form>",
         tagless(typed)
     );
     let status: &str = row.get("status");
@@ -548,7 +561,7 @@ async fn new_page(
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let main = format!(
-        "<article class=\"card\">{}<h1>New issue</h1>{}<label class=\"f\">Title<input class=\"t\" name=\"title\" value=\"{}\" required enterkeyhint=\"next\"></label><label class=\"f\">Details<textarea class=\"t\" name=\"text\" rows=\"4\">\n{}</textarea></label>{}<button class=\"p\">Create</button></form></article>",
+        "<article class=\"card\">{}<h1>New issue</h1>{}<label class=\"f\">Title<input class=\"t\" name=\"title\" value=\"{}\" required enterkeyhint=\"next\"></label><label class=\"f\">Details<textarea class=\"t\" name=\"text\" rows=\"4\">\n{}</textarea></label>{PICKER}<script>{UPLOAD}</script>{}<button class=\"p\">Create</button></form></article>",
         note(message),
         opening(app, caller, NEW),
         tagless(&form.title),

@@ -28,6 +28,8 @@ use zack_proto::{BASE_SKILL_MD, Id, MCP_TOOLS_LIST_JSON, described, instructions
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+#[path = "flows/files.rs"]
+mod files;
 mod key_calls;
 #[path = "flows/key_doors.rs"]
 mod key_doors;
@@ -506,7 +508,7 @@ fn check_page(name: &str, page: &Res) {
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    // The pages for keys and for the download have one script of ours, and their policy lets no other one run.
+    // A page may carry one script of ours. Its policy lets no other one run.
     let ours = page.body.split_once("<script>").map(|(_, rest)| {
         let script = rest.split("</script>").next().unwrap();
         let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
@@ -516,7 +518,9 @@ fn check_page(name: &str, page: &Res) {
     });
     assert_eq!(
         ours.is_some(),
-        page.body.contains("<h1>Add key</h1>") || page.body.contains("<h1>Get Zack"),
+        page.body.contains("<h1>Add key</h1>")
+            || page.body.contains("<h1>Get Zack")
+            || page.body.contains("hidden data-attach>"),
         "{name}"
     );
     let low = page
@@ -682,6 +686,8 @@ async fn only_a_person_decides() {
 /// Every operation that leaves keys alone, and why the ones that look like it are fine for the
 /// sign-in that the app saves. A new operation has to be put here or into the test below.
 const NOTHING_ABOUT_KEYS: &[&str] = &[
+    "file.add",
+    "file.get",
     // These end access.
     "key.revoke",
     "request.stop",

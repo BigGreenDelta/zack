@@ -2096,6 +2096,7 @@ macro_rules! proposal_visible {
         )
     };
 }
+pub(crate) use proposal_visible;
 pub(crate) async fn proposals(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -2345,6 +2346,7 @@ pub async fn proposal_resolve(
             applied
         }
     };
+    crate::files::approved(tx, viewer.workspace, p.id, &applied.r#ref).await?;
     Ok(Resolution {
         proposal: resolved,
         applied: Some(applied),

@@ -16,7 +16,7 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 
 ## Registry
 
-55 operations. 21 reads, 30 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+57 operations. 22 reads, 31 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -75,6 +75,8 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 | 53 | `issue.today` | read | `zone?:str,P` | `{day:Date,items:Issue[],cursor?:str,total_count:uint}` | zack_read |
 | 54 | `issue.next` | read | `zone?:str` | `{issue?:Issue,reason:str}` | zack_read |
 | 55 | `comment.edit` | write | `V,body:str` | `Comment` | zack_write |
+| 56 | `file.add` | write | `name?:str,id?:Id,offset?:uint,data:str,last:bool` | `{id:Id,offset:uint,markdown?:str}` | zack_write |
+| 57 | `file.get` | read | `id:Id,offset?:uint,limit?:uint` | `{name:str,mime:str,size:uint,data:str,next?:uint}` | zack_read |
 
 `issue.next` picks one open assignment with no visible open prerequisite. It skips `in_review` assignments for agents while a person can still receive their own review work. Overdue work comes first, then work due today, in progress, carried over, planned for today, without a plan and planned for later. Priority, due date, planned day and issue number break ties. The reason names the group or explains an empty result. Neither read changes an assignment or starts work. Two sessions of the same agent can receive the same issue because there is no per-session claim.
 
@@ -83,6 +85,63 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 Both reads use the person's time zone from quiet hours (UTC by default). An agent follows its owner's day and sees only its own assignments. Pass a time zone name such as `Europe/Berlin` in `zone` to override it for one read. A Today cursor expires when the local day changes.
 
 Only the author can change a comment, including when the author is an agent. Use the comment's `id` and `rev` from `issue.get` as `id` and `expected`. A successful edit leaves the posting time, evidence and pull request alone. It records both texts in `event.list`. After `stale_revision`, read the discussion again before deciding what to send.
+
+## Files
+
+In a browser choose Attach a file on a new issue or a comment. Wait for the link to appear and submit the form. On the command line, `zack file add photo.png` prints the link. To save a copy, use `zack file get <id> <new-path>`. If the download stops partway through, the partial file remains. The command never replaces a file.
+
+Over MCP use `zack_write` with `file.add` and `zack_read` with `file.get`. These operations take bytes, never paths on the caller's computer.
+
+Send standard base64 in `file.add`. Give the name on the first part. Send exactly 196608 raw bytes per part except the last, which takes 1 to 196608 bytes and sets `last` to true. Continue with the returned id and offset. Give each part its own idempotency key. Repeat a lost call with the same key.
+
+Save the returned Markdown with the same connection in an issue body, comment or page. The first such save attaches the file. Until then it is unreadable. A different parent needs a fresh upload. Removing the link closes access. Putting it back on the original parent, including by undo or restore, lets the current readers open the file again. The ordinary save publishes the link through sync. File bytes never enter sync.
+
+Read with `file.get` starting at offset zero. Decode each part separately and continue at `next` until that field is absent. The largest answer contains 196608 bytes, or 3072 over MCP. The browser reads `GET /api/v1/files/{id}`. Each part requires a current link on a readable parent. Only PNG, JPEG, GIF and WebP signatures allow inline display.
+
+Set `ZACK_FILE_LIMIT_BYTES` on the server to limit both uploads and downloads. The default is 52428800 bytes (50 MiB). Zero disables nonempty transfers.
+
+### Retention
+
+Zack never deletes attachments on a timer. Import keeps the original ids and binds files only to their current imported issues, comments and pages. Owner-only exports and deleted files stay closed. Historical text does not grant access. A pending draft or suggestion shares files only with its readers. Approval moves access to the saved record. Rejection or expiry closes access. Completed files without a current link stay in storage because an unsent draft may still need them.
+
+An operator can discard unfinished transfers older than seven days by running this statement as the database administrator. It excludes completed files and everything imported. Related parts are removed with the file.
+
+```sql
+DELETE FROM files
+WHERE upload_connection IS NOT NULL AND NOT complete AND parents='{}'
+  AND created_at < now() - interval '7 days';
+```
+
+### Files without a current link
+
+Run this as the database administrator to list completed attachments without a link on any of their original records or pending suggestions. It shows the full size in bytes and the upload date. It reads private records too. A file may still be waiting for its first save or come back with an undo. This query deletes nothing.
+
+```sql
+SELECT f.workspace_id, f.id, f.name, coalesce(f.received, f.size) AS bytes, f.created_at
+FROM files f
+WHERE f.complete AND f.deleted_at IS NULL AND NOT f.owner_only
+  AND NOT EXISTS (
+    SELECT FROM unnest(f.parents) parent
+    CROSS JOIN LATERAL (SELECT split_part(parent, ':', 2)::uuid AS id) r
+    WHERE strpos(CASE split_part(parent, ':', 1)
+      WHEN 'issue' THEN (SELECT body FROM issues
+        WHERE workspace_id=f.workspace_id AND id=r.id AND archived_at IS NULL)
+      WHEN 'comment' THEN (SELECT c.body FROM comments c JOIN issues i
+        ON i.workspace_id=c.workspace_id AND i.id=c.issue_id
+        WHERE c.workspace_id=f.workspace_id AND c.id=r.id
+          AND c.archived_at IS NULL AND i.archived_at IS NULL)
+      WHEN 'page' THEN (SELECT markdown FROM pages
+        WHERE workspace_id=f.workspace_id AND id=r.id AND archived_at IS NULL)
+      WHEN 'proposal' THEN (SELECT CASE op
+          WHEN 'issue.create' THEN frozen_input#>>'{fields,body}'
+          WHEN 'issue.update' THEN frozen_input#>>'{patch,body}'
+          WHEN 'page.save' THEN frozen_input->>'markdown'
+        END FROM proposals WHERE workspace_id=f.workspace_id AND id=r.id
+          AND archived_at IS NULL AND state='pending' AND expires_at>now())
+    END, '/api/v1/files/' || f.id) > 0
+  )
+ORDER BY f.created_at, f.workspace_id, f.id;
+```
 
 ## Shared records
 
@@ -258,6 +317,7 @@ The person owns a new page. The agent signs the version and the event. Its perso
 `commit: false` is the switch "Require my approval". One gate checks it before every operation, and an operation that nobody opened is closed. The agent may still:
 
 - comment, ask and answer, and write a new note on a contact. A comment with `link_pr` only on an issue that is assigned to it,
+- upload a file for a comment or suggestion. Only readers of the suggestion can open its files before approval,
 - start an issue that is assigned to it and hand it in for review, with evidence. `done` ends as `in_review` too,
 - take exactly these back with `event.undo`, a move only while the issue is still assigned to it,
 - deliver work and receive keys that a person released, request keys, and report that it is there and what it has read.
@@ -316,19 +376,19 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","comment.edit","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","file.get","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","file.add","issue.create","issue.update","issue.transition","issue.relate","issue.comment","comment.edit","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:
 
 ```text
-Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. Zack wakes this session with the answer. Only request.list with its id proves an answer.
+Start with zack_read op prime for pending work. If a person or agent must decide, send the request, record progress in the issue's stand and end your turn. Zack wakes this session with the answer. Only request.list with its id proves an answer.
 ```
 
 For every other one, and always over HTTP:
 
 ```text
-Zack holds this team's issues, decisions, approvals and knowledge. Start with zack_read op prime: it lists what waits for you. If a person or another agent has to decide, send the request, save where you stand in the issue's stand and end your turn. The answer waits in prime when this session continues. Only request.list with its id proves an answer.
+Start with zack_read op prime for pending work. If a person or agent must decide, send the request, record progress in the issue's stand and end your turn. The answer waits in prime when this session continues. Only request.list with its id proves an answer.
 ```
 
 - A write needs `idempotency_key` over HTTP. `zack mcp` makes one when it is missing.

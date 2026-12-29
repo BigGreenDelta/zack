@@ -153,6 +153,10 @@ async fn unowned(source: String, target: String) {
 }
 async fn moves(source: String, target: String) {
     let (v1, v2) = seeded(&source, &target).await;
+    sqlx::query("UPDATE doc SET body_md=body_md||' [sample](/api/v1/files/33000000-0000-4000-8000-000000000001)' WHERE slug='handbuch'")
+        .execute(&v1)
+        .await
+        .unwrap();
     let run = async |dry: bool, kek: Option<[u8; 32]>, previous: Option<[u8; 32]>| {
         migrate_v1(&source, Some(&v2), dry, kek, previous)
             .await
@@ -328,6 +332,8 @@ async fn moves(source: String, target: String) {
             Err(e) => panic!("{op}: {e:?}"),
         }
     };
+    let file = json!({"id":"33000000-0000-4000-8000-000000000001"});
+    assert_eq!(call(ada, "file.get", file).await["data"], "aGVsbG8=");
     let issue = call(ada, "issue.get", json!({"ref":"ZCK-1"})).await;
     assert_eq!(issue["comments"]["total_count"], 2);
     let seat = json!({"actor":agent.actor,"connection":agent.connection});

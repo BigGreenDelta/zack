@@ -4,6 +4,7 @@ pub mod auth;
 mod backlinks;
 pub mod connectors;
 pub mod contacts;
+mod files;
 mod index;
 pub use index::{catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
@@ -35,6 +36,7 @@ pub struct Core {
     pub model: std::sync::OnceLock<std::sync::Arc<dyn zack_memory::meaning::Model>>,
     pub public_origin: String,
     pub dev_mode: bool,
+    pub file_limit: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +120,7 @@ impl Core {
             model: std::sync::OnceLock::new(),
             public_origin: "http://127.0.0.1:3000".into(),
             dev_mode: false,
+            file_limit: 50 * 1024 * 1024,
         }
     }
 
@@ -259,6 +262,7 @@ impl Core {
         let creates = wanted.is_some_and(|w| w.creates());
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
+        let links = files::links(&input);
         let output = match self.route(tx, call, input, None).await {
             // The first one reserved the id of this new record. That it exists is the answer.
             Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
@@ -266,6 +270,9 @@ impl Core {
             }
             output => output?,
         };
+        if let Some(links) = links {
+            files::attach(tx, p, links, &output).await?;
+        }
         if twin.is_some() && waits(&output) {
             return Err(ErrorCode::InvalidTransition);
         }
@@ -277,8 +284,9 @@ impl Core {
         if sync::progress(tx, p.workspace).await? == start {
             sync::after(tx, p, seen, &output).await?;
         }
-        // A repeated heartbeat changes no shared state, so it wakes nobody.
-        let quiet = op == "session.beat" && sync::progress(tx, p.workspace).await? == start;
+        // A repeated heartbeat or a private upload changes no shared state.
+        let quiet = matches!(op, "session.beat" | "file.add")
+            && sync::progress(tx, p.workspace).await? == start;
         let event = if quiet {
             None
         } else {
@@ -352,6 +360,8 @@ impl Core {
                 serde_json::to_value(contacts::contact_save(tx, call, *v).await?)
             }
             Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
+            Input::FileAdd(v) => serde_json::to_value(files::add(tx, call, *v).await?),
+            Input::FileGet(v) => serde_json::to_value(files::get(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::IssueToday(v) => serde_json::to_value(issues::plan::today(tx, call, *v).await?),
             Input::IssueNext(v) => serde_json::to_value(issues::plan::next(tx, call, *v).await?),

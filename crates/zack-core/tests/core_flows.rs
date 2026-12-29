@@ -11,6 +11,8 @@ use zack_vault::VaultRoot;
 #[path = "core_flows/comment_edit.rs"]
 mod comment_edit;
 mod common;
+#[path = "core_flows/files.rs"]
+mod files;
 
 const ROOT: [u8; 32] = [7; 32];
 

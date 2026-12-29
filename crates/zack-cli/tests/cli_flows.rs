@@ -5795,3 +5795,45 @@ async fn page_save_says_whether_it_changed_the_page_in_the_cli_and_stdio() {
         assert_eq!(shown["file"].is_string(), outcome == "saved");
     }
 }
+
+#[tokio::test]
+async fn file_commands_send_separate_parts_and_never_overwrite() {
+    let bench = Bench::new();
+    let id = Id::new_v4();
+    let n = zack_proto::FILE_PART;
+    let mock = bench.mock(move |call| match call.target.as_str() {
+        "/api/v1/op/file.add" if call.json()["last"] == false => ok(json!({"id":id,"offset":n})),
+        "/api/v1/op/file.add" => ok(json!({"id":id,"offset":n+1,"markdown":"[file]"})),
+        "/api/v1/op/file.get" if call.json()["offset"] == 0 => {
+            ok(json!({"name":"ignored","mime":"application/octet-stream","data":"YQ==","size":2,"next":1}))
+        }
+        "/api/v1/op/file.get" => ok(json!({"name":"ignored","mime":"application/octet-stream","data":"Yg==","size":2})),
+        _ => refused(404, "not_found"),
+    }).await;
+    bench.sign_in(&mock.origin, 3600);
+    let path = bench.home.write("sample", &"b".repeat(n as usize + 1));
+    let upload = bench
+        .zack(&["file", "add", path.to_str().unwrap()], "")
+        .await;
+    assert!(upload.status.success(), "{}", err(&upload));
+    let sent = mock.op("file.add");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].json()["name"], "sample");
+    assert_eq!(
+        sent[1].json(),
+        json!({"id":id,"offset":n,"data":"Yg==","last":true})
+    );
+    let dest = bench.home.0.join("result");
+    let get = async || {
+        bench
+            .zack(
+                &["file", "get", &id.to_string(), dest.to_str().unwrap()],
+                "",
+            )
+            .await
+    };
+    let reply = get().await;
+    assert!(reply.status.success(), "{}", err(&reply));
+    assert!(!get().await.status.success());
+    assert_eq!(fs::read(dest).unwrap(), b"ab");
+}
