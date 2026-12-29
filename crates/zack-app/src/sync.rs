@@ -5,6 +5,7 @@ use crate::model::*;
 use crate::signin::{self, Visitor};
 use crate::state::Snooze;
 use crate::store::{self, Delta, Identity, Legacy, Pending, Row, Store};
+use crate::table::Table;
 use crate::theme::Bead;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{
@@ -23,9 +24,11 @@ use std::sync::{
 };
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
+mod asks;
 pub mod files;
 mod originals;
 mod pages;
+pub use asks::No;
 pub use originals::Moved;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
@@ -145,6 +148,8 @@ pub enum News {
     /// asked for.
     Past(String, Option<(Vec<zack_proto::Event>, bool)>),
     File(files::Told),
+    /// What the server said to [`Handle::ask`] with this key.
+    Answer(String, Result<Value, No>),
     /// The file a page was made from arrived there, or here.
     Moved(Id, Moved),
     /// Who is signed in and what the team has turned off, or why the server did not change it.
@@ -245,7 +250,8 @@ struct Own {
     said: Option<Value>,
 }
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Seen {
+/// What a window showed of a row when somebody began to change it.
+pub struct Seen {
     row: Option<Arc<Row>>,
     restores: Option<String>,
     /// The change waited in a closed dialog, so our own writes since then are not part of it.
@@ -306,6 +312,8 @@ pub struct Handle {
     files: chan::UnboundedSender<files::Ask>,
     /// So do the files that pages were made from.
     originals: chan::UnboundedSender<originals::Ask>,
+    /// And what a screen asks for itself.
+    asks: chan::UnboundedSender<asks::Ask>,
     /// The sign-ins on this computer whose agents have to go.
     stops: chan::UnboundedSender<String>,
     lives: watch::Sender<Option<Pace>>,
@@ -331,6 +339,7 @@ impl Handle {
             query: watch::channel(String::new()).0,
             files: chan::unbounded_channel().0,
             originals: chan::unbounded_channel().0,
+            asks: chan::unbounded_channel().0,
             stops: chan::unbounded_channel().0,
             lives: watch::channel(None).0,
             hurry: Arc::new(Notify::new()),
@@ -469,7 +478,7 @@ impl Handle {
         {
             let row = Arc::make_mut(row);
             for (name, value) in fields {
-                row.data[name] = value;
+                store::set_field(&mut row.data, &name, value);
             }
         }
         self.submit(Cmd::Write(write, replaces, seen));
@@ -942,7 +951,8 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
-    let (files, asks) = chan::unbounded_channel();
+    let (files, wanted) = chan::unbounded_channel();
+    let (asks, questions) = chan::unbounded_channel();
     let (originals, papers) = chan::unbounded_channel();
     let (lives, shown) = watch::channel(None);
     let wake = Arc::new(Mutex::new(wake));
@@ -972,14 +982,17 @@ pub fn start(
             let (logins, http, said) = with();
             let find = find(logins, http, queries, said);
             let (logins, http, said) = with();
-            let serve = files::serve(logins, http, asks, said);
+            let serve = files::serve(logins, http, wanted, said);
             let (logins, http, said) = with();
             let originals = originals::run(logins, http, papers, said);
+            let (logins, http, said) = with();
+            let answers = asks::run(logins, http, questions, said);
             rt.block_on(async {
                 tokio::spawn(find);
                 tokio::spawn(now);
                 tokio::spawn(serve);
                 tokio::spawn(originals);
+                tokio::spawn(answers);
                 if let Some(root) = root {
                     tokio::spawn(agents_here(root, stopped, tell));
                 }
@@ -997,6 +1010,7 @@ pub fn start(
         lives,
         files,
         originals,
+        asks,
         stops,
         hurry,
         rx,
@@ -1091,6 +1105,8 @@ struct Worker {
     clock: Option<(DateTime<Utc>, Instant)>,
     /// Whether the server is older than this version. Nobody knows before its first answer.
     older: Option<bool>,
+    /// The server knows companies and deals.
+    crm: bool,
     /// The window heard that something waits for a newer server.
     older_told: bool,
     // A second command can arrive while the first is already in flight.
@@ -1217,6 +1233,7 @@ impl Worker {
             uncertain: HashSet::new(),
             clock: None,
             older: None,
+            crm: false,
             older_told: false,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
@@ -1526,6 +1543,7 @@ impl Worker {
         let clock = Clock(self.clock);
         let mut db = project_rows(&rows, today, self.actor, &mut self.built, clock.now());
         (db.clock, db.leases_read) = (clock, self.leases_read);
+        db.crm = self.crm;
         if self.older == Some(true) {
             db.older = true;
             // It answers nothing about these, so they are not offered.
@@ -2249,7 +2267,7 @@ impl Worker {
                 Err(Fail::No(e)) if too_new(p.wire().0, &e) => {
                     let (op, mut input) = p.wire();
                     let less = for_older(op, &mut input);
-                    if self.older.replace(true) != Some(true) && less {
+                    if less && self.older.replace(true) != Some(true) {
                         continue;
                     }
                     blocked.insert(p.subject().to_owned());
@@ -2793,9 +2811,10 @@ impl Worker {
                 .timeout(std::time::Duration::from_secs(60));
             let mut heard = Stamp::default();
             let v = self.receiving(response(r, None, &mut heard)).await;
-            if v.is_ok() && self.older != Some(heard.older) {
-                (self.older, self.stale) = (Some(heard.older), true);
-                self.older_told &= heard.older;
+            if v.is_ok() && (self.older, self.crm) != (Some(heard.older), heard.crm) {
+                (self.older, self.crm) = (Some(heard.older), heard.crm);
+                self.stale = true;
+                self.older_told &= heard.older || !heard.newest;
             }
             // The header has whole seconds, so only more than that is news.
             let news = heard.clock.filter(|(at, now)| {
@@ -2999,9 +3018,15 @@ async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
 #[derive(Default)]
 struct Stamp {
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// It does not name what came with this version.
+    /// It lacks what every screen needs.
     older: bool,
+    /// It knows companies and deals. Without them the rest works as ever.
+    crm: bool,
+    /// It names everything that this version knows.
+    newest: bool,
 }
+/// The last addition to the protocol that more than one screen needs.
+const NEEDED: &str = "2026-12";
 /// Whether an older server stopped at something that it does not know yet. This app checks each
 /// write against its own contract first, so the write itself is right. Those servers only have words
 /// for it.
@@ -3053,7 +3078,9 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     heard.clock = date.map(|d| (d.to_utc(), Instant::now()));
     let knows = res.headers().get(zack_proto::KNOWS);
     let knows = knows.and_then(|k| k.to_str().ok()).unwrap_or_default();
-    heard.older = !zack_proto::names(knows, zack_proto::NEWEST);
+    heard.older = !zack_proto::names(knows, NEEDED);
+    heard.crm = zack_proto::names(knows, "crm");
+    heard.newest = zack_proto::names(knows, zack_proto::NEWEST);
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -3126,7 +3153,7 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
         };
     }
     let mut why = refused(status, body.ok());
-    if heard.older && op.is_some() {
+    if !heard.newest && op.is_some() {
         why["older"] = json!(true);
     }
     Err(Fail::No(why))
@@ -3386,11 +3413,15 @@ fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
     let row = match p.op.as_str() {
         "time.save" => &data["entry"],
         "time.worth" => &data["project"],
+        op if op.starts_with("crm.") => &data[&op[4..]],
         _ => data.get("value").unwrap_or(data),
     };
     let to = row["rev"].as_str()?;
     // The server leaves out what is not so: `archived` of an open milestone.
-    let kept = |k: &String, v: &Value| row[k] == *v || row[k].is_null() && *v == false;
+    let kept = |k: &String, v: &Value| {
+        let now = store::field(row, k);
+        now == v || now.is_null() && *v == false
+    };
     if row["id"].as_str()? != p.input["id"].as_str()?
         || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
         || staged(&p.op, data)
@@ -3714,23 +3745,45 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
-            "page.save" | "contact.save" if p.input["archived"] == true => {
+            "page.save" | "contact.save" | "note.save" | "company.save" | "deal.save"
+                if p.input["archived"] == true =>
+            {
                 rows.retain(|r| !r.is(kind, id))
             }
             "milestone.save" | "cycle.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
-            "contact.save" | "note.save" | "project.save" | "milestone.save" | "cycle.save"
+            "contact.save" | "note.save" | "company.save" | "deal.save" | "crm.view"
+            | "crm.field" | "crm.pipeline" | "project.save" | "milestone.save" | "cycle.save"
                 if at.is_none() =>
             {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
                     data["at"] = json!(Utc::now().to_rfc3339());
                 }
+                if crm_row(kind) {
+                    let mut whole = json!({ "unsent": true });
+                    crate::model::merge(&mut whole, &data);
+                    data = whole;
+                }
                 add(&mut rows, data);
             }
-            "project.save" | "page.save" | "contact.save" | "note.save" | "milestone.save"
-            | "cycle.save"
+            // Only one of them exists, and the server makes it.
+            "crm.settings" if at.is_none() => {}
+            "contact.save" | "company.save" | "deal.save" | "crm.view" | "crm.field"
+            | "crm.pipeline" | "crm.settings" => {
+                if let Some(n) = at {
+                    let data = &mut Arc::make_mut(&mut rows[n]).data;
+                    let was = data["stage"].clone();
+                    crate::model::merge(data, &p.input);
+                    data["unsent"] = json!(true);
+                    // The day counts from the move, here as on the server.
+                    if kind == "deal" && data["stage"] != was {
+                        data["stage_since"] = json!(Utc::now().to_rfc3339());
+                    }
+                }
+            }
+            "project.save" | "page.save" | "note.save" | "milestone.save" | "cycle.save"
                 if at.is_some() =>
             {
                 for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
@@ -3850,7 +3903,10 @@ pub fn ago(at: &str) -> String {
     let Ok(t) = DateTime::parse_from_rfc3339(at) else {
         return at.into();
     };
-    match (Utc::now() - t.to_utc()).num_minutes() {
+    ago_from(t.to_utc(), Utc::now())
+}
+pub(crate) fn ago_from(at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match (now - at).num_minutes() {
         ..1 => "now".into(),
         m @ 1..60 => format!("{m}m"),
         m @ 60..1440 => format!("{}h", m / 60),
@@ -4122,6 +4178,42 @@ pub fn project(rows: Vec<impl Into<Arc<Row>>>, today: NaiveDate, actor: Option<I
 struct Built {
     rows: Vec<Arc<Row>>,
     issues: HashMap<u64, Arc<Issue>>,
+    contacts: Same<Contact>,
+    notes: Same<Note>,
+    companies: Same<Rec<Company>>,
+    deals: Same<Rec<Deal>>,
+}
+/// Rows of one kind that are made of the same as the last time.
+struct Same<T>(HashMap<u64, Arc<T>>);
+impl<T> Default for Same<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+impl<T> Same<T> {
+    /// Every row in its order, made only where something changed. `of` is a hash of all it is made of.
+    fn all<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a Row>,
+        of: impl Fn(&'a Row) -> u64,
+        make: impl Fn(&'a Row) -> Option<T>,
+    ) -> Table<Arc<T>> {
+        let mut last = std::mem::take(&mut self.0);
+        let mut all = vec![];
+        for r in rows {
+            let of = of(r);
+            let one = last.remove(&of).or_else(|| Some(Arc::new(make(r)?)));
+            if let Some(one) = one {
+                self.0.insert(of, one.clone());
+                all.push(one);
+            }
+        }
+        all.into()
+    }
+}
+/// The rows that show whether something of them still waits here.
+fn crm_row(kind: &str) -> bool {
+    matches!(kind, "company" | "deal") || kind.starts_with("crm_")
 }
 /// Takes from `built` what is still made of the same, and leaves there what came out this time. `now`
 /// is the time of the server.
@@ -4326,6 +4418,9 @@ fn project_rows(
         i.due = due(&d["due_on"]);
         i.planned = due(&d["planned_on"]);
         i.position = d["position"].as_f64().unwrap_or_default();
+        i.about = crate::model::read_about(&d["about"]);
+        i.task = serde_json::from_value(d["task"].clone()).ok();
+        i.due_time = s(&d["due_time"]);
         i.milestone = s(&d["milestone"]);
         i.cycle = s(&d["cycle"]);
         i.expires = due(&d["expires_at"]);
@@ -4497,70 +4592,76 @@ fn project_rows(
         )
     });
 
-    let mut said: HashMap<&str, Vec<&Row>> = HashMap::new();
-    for r in all("contact_note").filter(|r| r.data["archived"] != true) {
-        said.entry(r.data["contact"].as_str().unwrap_or_default())
-            .or_default()
-            .push(r);
-    }
-    for r in all("contact").filter(|r| r.data["archived"] != true) {
-        let d = &r.data;
-        let Some(project) = d["project"].as_str().and_then(|p| projects.get(p)) else {
-            continue;
+    let me = actor.and_then(|id| who.get(&id.to_string()));
+    let me = me.cloned().unwrap_or_default();
+    // What still waits here has no author yet.
+    let mine = |v: &Value| match v {
+        Value::Null => me.clone(),
+        v => person(v),
+    };
+    let place = |v: &Value| {
+        let known = v.as_str().and_then(|p| projects.get(p));
+        known.cloned().unwrap_or_default()
+    };
+    let read = |r: &Row, issue: &str| {
+        let names = Names {
+            person: &person,
+            project: &place,
+            issue: &|_| issue.into(),
         };
-        let mut notes = said.remove(r.id.as_str()).unwrap_or_default();
-        let at = |r: &Row| DateTime::parse_from_rfc3339(r.data["at"].as_str().unwrap_or("")).ok();
-        notes.sort_by_key(|n| std::cmp::Reverse(at(n)));
-        db.contacts.push(Arc::new(Contact {
-            id: r.id.clone(),
-            project: project.clone(),
-            name: s(&d["name"]),
-            company: s(&d["company"]),
-            email: s(&d["email"]),
-            phone: s(&d["phone"]),
-            role: s(&d["role"]),
-            website: s(&d["website"]),
-            next_step: s(&d["next_step"]),
-            next_on: d["next_on"].as_str().and_then(date),
-            stage: Stage::ALL
-                .into_iter()
-                .find(|x| d["stage"] == x.wire())
-                .unwrap_or(Stage::Lead),
-            owner: person(&d["owner"]),
-            creator: person(&d["creator"]),
-            next: number(&d["next"]),
-            private: d["scope"] == "private",
-            up: notes
-                .first()
-                .map(|n| ago(n.data["at"].as_str().unwrap_or_default()))
-                .unwrap_or_default(),
-            notes: notes
-                .into_iter()
-                .map(|n| Note {
-                    id: n.id.clone(),
-                    rev: n.rev.clone(),
-                    meeting: n.data["kind"] == "meeting",
-                    at: at(n).map_or_else(String::new, |t| {
-                        let d = t.with_timezone(&Local).date_naive();
-                        if d.year() == today.year() {
-                            short(d)
-                        } else {
-                            d.format("%b %-d, %Y").to_string()
-                        }
-                    }),
-                    text: s(&n.data["text"]),
-                    with: n.data["attendees"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(&s)
-                        .collect(),
-                    who: person(&n.data["author"]),
-                })
-                .collect(),
-            remote: remote(r),
-        }));
-    }
+        let creator = mine(&r.data["creator"]);
+        Contact {
+            creator,
+            ..Contact::read(&r.id, &r.rev, &r.data, names)
+        }
+    };
+    let here = |r: &&Row| r.data["archived"] != true;
+    // Which row it is, and what the names in it are.
+    let made_of = |r: &Row, next: &str| {
+        let mut of = names.clone();
+        std::ptr::hash(r, &mut of);
+        next.hash(&mut of);
+        of.finish()
+    };
+    db.contacts = built.contacts.all(
+        all("contact").filter(here),
+        |r| made_of(r, &number(&r.data["next"])),
+        |r| Some(read(r, &number(&r.data["next"]))),
+    );
+    db.notes = built.notes.all(
+        all("contact_note").filter(here),
+        |r| made_of(r, ""),
+        |r| {
+            let names = Names {
+                person: &mine,
+                project: &place,
+                issue: &s,
+            };
+            Some(Note::read(&r.id, &r.rev, &r.data, names, now))
+        },
+    );
+    let of_row = |r: &Row| {
+        let mut of = DefaultHasher::new();
+        std::ptr::hash(r, &mut of);
+        of.finish()
+    };
+    db.companies = built
+        .companies
+        .all(all("company").filter(here), of_row, |r| {
+            crate::model::read(["company", &r.id, &r.rev], &r.data, actor, now)
+        });
+    db.deals = built.deals.all(all("deal").filter(here), of_row, |r| {
+        crate::model::read(["deal", &r.id, &r.rev], &r.data, actor, now)
+    });
+    db.pipelines = set_up(all("crm_pipeline"), actor, now);
+    db.fields = set_up(all("crm_field"), actor, now);
+    db.crm_views = set_up(all("crm_view"), actor, now);
+    db.crm_settings = set_up(all("crm_settings"), actor, now);
+    db.pipelines
+        .sort_by(|a, b| a.position.total_cmp(&b.position));
+    db.fields.sort_by(|a, b| a.position.total_cmp(&b.position));
+    db.crm_views
+        .sort_by(|a, b| a.position.total_cmp(&b.position));
 
     for r in all("time_project") {
         let d = &r.data;
@@ -4774,13 +4875,6 @@ fn project_rows(
     work.sort_by(|a, b| (b.start, &b.id).cmp(&(a.start, &a.id)));
     cut_timers(&mut work);
     db.work = work.into_iter().map(Arc::new).collect();
-    // What still waits here has no author yet.
-    for c in db.contacts.iter_mut().map(Arc::make_mut) {
-        let notes = c.notes.iter_mut().map(|n| &mut n.who);
-        for who in notes.chain([&mut c.creator]).filter(|w| w.is_empty()) {
-            who.clone_from(&db.me);
-        }
-    }
     // Only the session itself knows that it read the fallback.
     let went_on: HashMap<&str, String> = all("agent_session")
         .flat_map(|s| s.data["receipts"].as_array().into_iter().flatten())
@@ -5330,6 +5424,15 @@ fn project_rows(
 
 /// The card of finished work: what the agent left, its proof with whose word that is, and where the
 /// work can be looked at.
+/// What a team set up, each as a record of its own.
+fn set_up<'a, T: serde::de::DeserializeOwned + Clone>(
+    rows: impl Iterator<Item = &'a Row>,
+    actor: Option<Id>,
+    now: DateTime<Utc>,
+) -> Table<Rec<T>> {
+    let one = |r: &Row| crate::model::read([&r.kind, &r.id, &r.rev], &r.data, actor, now);
+    rows.filter_map(one).collect()
+}
 /// The files on a request. What this app does not understand is left out.
 fn hung(files: &Value, person: &impl Fn(&Value) -> String) -> Vec<Hung> {
     let one = |f: &Value| {

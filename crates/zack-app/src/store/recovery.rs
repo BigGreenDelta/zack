@@ -613,8 +613,7 @@ impl Store {
                 "request.ask" => Some("request"),
                 "view.save" if p.input["expected"] == "0" => Some("saved_view"),
                 // An edit queued behind a new contact or note can also have revision zero.
-                "contact.save" if !p.input["project"].is_string() => None,
-                "note.save" if !p.input["contact"].is_string() => None,
+                op if REPLACEMENTS.iter().any(|r| r.0 == op) && !p.creates() => None,
                 "time.save" if !p.input["start"].is_string() => None,
                 op if p.is_save() && p.input["expected"] == "0" => replacement(op),
                 _ => None,

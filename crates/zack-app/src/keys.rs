@@ -4,6 +4,7 @@ use crate::model::*;
 use crate::signin::Step;
 use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
+use crate::state::crm::CrmAct;
 use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
 use crate::state::*;
@@ -51,7 +52,7 @@ fn digit(k: &K) -> Option<usize> {
 }
 
 /// Fields in which Enter starts a new line.
-pub const LINES: [&str; 10] = [
+pub const LINES: [&str; 12] = [
     "house-team",
     "house-own",
     "new-details",
@@ -61,6 +62,8 @@ pub const LINES: [&str; 10] = [
     "contact-note",
     "proof-note",
     "question-input",
+    "record-long",
+    "record-note",
     "reply",
 ];
 /// Whether this key runs a command here. A held key may type and move, but it runs nothing twice:
@@ -188,6 +191,9 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if s.screen == Screen::Wiki && s.open.is_none() && s.wiki_key(e, tx) {
         return true;
     }
+    if s.on_crm() && s.open.is_none() && tx.text_focused() && s.crm_key(e, true, tx) {
+        return true;
+    }
     // The names under an "@" take these keys before the comment does.
     if tx.focused() == Some("comment")
         && matches!(k, K::Down | K::Up | K::Enter | K::Tab | K::Esc)
@@ -260,6 +266,9 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.run(Act::Plan(plan::Do::Today), tx);
         return true;
     }
+    if s.on_crm() && s.open.is_none() && s.crm_key(e, false, tx) {
+        return true;
+    }
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -282,6 +291,8 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 Act::Close
             } else if s.on_contacts() && s.contacts.open.is_some() {
                 Act::Contact(ContactAct::Close)
+            } else if s.on_crm() && s.record().is_some() {
+                Act::Crm(CrmAct::Close)
             } else if !s.sel.is_empty() {
                 Act::Unselect
             } else if s.proj.is_some() {
@@ -348,7 +359,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return list(s, &k, e.mods.shift, tx);
     }
     // An issue can be open over any screen.
-    s.open.is_some() && thing(s, &k, tx)
+    (s.open.is_some() || s.on_crm()) && thing(s, &k, tx)
 }
 /// The key as the list of actions shows it.
 fn shown(k: &K, shift: bool) -> Option<String> {
@@ -374,6 +385,7 @@ fn thing(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         return false;
     };
     let open = s.open.is_some() || s.on_contacts() && s.contacts.open.is_some();
+    let open = open || s.on_crm() && s.record().is_some();
     // A menu looks for itself whether anybody can see what it hangs on.
     if open || !s.choices(&act).is_empty() {
         s.pointer = false;
@@ -432,6 +444,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         }
         Overlay::Props(_) => props::key(s, e, tx),
         Overlay::Plan(_) => plan::key(s, e, tx),
+        Overlay::Crm(sheet) => s.sheet_key(&sheet, e, tx),
         Overlay::File(_) => match k {
             K::Left => go(s, Act::Files(files::Do::Step(-1))),
             K::Right => go(s, Act::Files(files::Do::Step(1))),

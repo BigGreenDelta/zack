@@ -1,4 +1,6 @@
 //! `zack://` links: from a browser, another app, a notification or a second launch.
+use crate::model::{CrmKind, RecordId};
+use crate::state::crm::CrmAct;
 use crate::state::{Act, Screen, State, ToastAct};
 use crate::sync::canonical_origin;
 use reqwest::Url;
@@ -15,6 +17,8 @@ pub enum Link {
     Ask(String),
     Project(String),
     Page(String),
+    /// A contact, a company or a deal.
+    Record(CrmKind, String),
     /// The address of a server, for the sign-in screen. `None`: the link has none that Zack can use.
     Connect(Option<String>),
 }
@@ -48,6 +52,14 @@ impl Link {
             ("access", false) => Self::Go(Screen::Access),
             ("time", false) => Self::Go(Screen::Time),
             ("agents", false) => Self::Go(Screen::Agents),
+            ("contacts", false) => Self::Go(Screen::Contacts),
+            ("companies", false) => Self::Go(Screen::Companies),
+            ("deals", false) => Self::Go(Screen::Deals),
+            ("tasks", false) => Self::Go(Screen::Tasks),
+            ("reports", false) => Self::Go(Screen::Reports),
+            ("contact", true) => Self::Record(CrmKind::Contact, id()?),
+            ("company", true) => Self::Record(CrmKind::Company, id()?),
+            ("deal", true) => Self::Record(CrmKind::Deal, id()?),
             ("settings", false) => Self::Go(Screen::Settings),
             _ => Self::Front,
         })
@@ -164,6 +176,10 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
             s.db.project(id).is_some(),
         ),
         Link::Page(id) => (t!("links.this_page_is_not_in"), s.db.page(id).is_some()),
+        Link::Record(kind, id) => (
+            t!("crm_app.it_is_gone"),
+            s.db.record_name(&RecordId::new(*kind, id)).is_some(),
+        ),
     };
     if !here {
         s.warn(missing, ToastAct::None);
@@ -182,6 +198,7 @@ fn go(s: &mut State, now: bool, tx: &mut Tx) -> bool {
         Link::Ask(id) => vec![Act::Go(Screen::Inbox), Act::Item(id)],
         Link::Project(id) => vec![Act::OpenProject(id)],
         Link::Page(id) => vec![Act::OpenPage(id)],
+        Link::Record(kind, id) => vec![Act::Crm(CrmAct::Open(RecordId::new(kind, id)))],
     };
     s.pointer = false;
     tx.instant();

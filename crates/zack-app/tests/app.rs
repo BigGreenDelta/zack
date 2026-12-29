@@ -1313,7 +1313,8 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         | Overlay::Plan(_)
         | Overlay::File(_)
         | Overlay::Import(_)
-        | Overlay::Pad => vec![],
+        | Overlay::Pad
+        | Overlay::Crm(_) => vec![],
         Overlay::Evidence | Overlay::Question { .. } => vec![send()],
         Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys | Overlay::Adding => vec![],
     };
@@ -1744,6 +1745,10 @@ impl Ui {
             .find(|c| c.name == name)
             .unwrap_or_else(|| panic!("no contact {name}"))
     }
+    /// What was said with somebody, the last first.
+    fn notes(&self, name: &str) -> Vec<&zack_app::model::Note> {
+        self.s().db.notes_of(&self.contact(name).id)
+    }
     fn type_into(&mut self, key: &str, text: &str) {
         self.click(key);
         self.keys(text);
@@ -1930,10 +1935,10 @@ fn a_contact_moves_and_keeps_notes_by_keyboard_and_undo_takes_each_back() {
     ui.key(Key::Enter);
     assert!(ui.has("contact"));
     ui.type_into("contact-note", "Wants a call in January.");
-    let note = &ui.contact("Sofia Marin").notes[0];
+    let note = ui.notes("Sofia Marin")[0];
     assert_eq!(
-        (&*note.text, note.meeting),
-        ("Wants a call in January.", false)
+        (&*note.text, note.kind),
+        ("Wants a call in January.", NoteKind::Note)
     );
 
     // A meeting asks who was there and knows the likely answer.
@@ -1946,10 +1951,11 @@ fn a_contact_moves_and_keeps_notes_by_keyboard_and_undo_takes_each_back() {
     ui.click("contact-day");
     ui.keys("2");
     ui.type_into("contact-note", "Two shops, starts in March.");
-    let note = &ui.contact("Sofia Marin").notes[0];
-    assert!(note.meeting);
+    // It was yesterday, so it stands below the note of today.
+    let note = ui.notes("Sofia Marin")[1];
+    assert_eq!(note.kind, NoteKind::Meeting);
     assert_eq!(
-        (&*note.at, note.with[0].as_str()),
+        (&*ui.s().day_of(note.at), note.with[0].as_str()),
         ("Dec 26", "Sofia Marin")
     );
     assert_eq!(note.with.len(), 2);
@@ -1959,11 +1965,11 @@ fn a_contact_moves_and_keeps_notes_by_keyboard_and_undo_takes_each_back() {
     assert!(ui.has("contact"));
     ui.key(Key::Escape);
     assert!(!ui.has("contact"));
-    let had = ui.contact("Sofia Marin").notes.len();
+    let had = ui.notes("Sofia Marin").len();
     ui.keys("z");
-    assert_eq!(ui.contact("Sofia Marin").notes.len(), had - 1);
+    assert_eq!(ui.notes("Sofia Marin").len(), had - 1);
     ui.keys("z");
-    assert_eq!(ui.contact("Sofia Marin").notes.len(), had - 2);
+    assert_eq!(ui.notes("Sofia Marin").len(), had - 2);
 }
 
 #[test]
@@ -2041,7 +2047,7 @@ fn several_pasted_lines_are_several_contacts_and_one_undo() {
         ui.label("toast"),
         "2 contacts added, Lena Vogt is already here"
     );
-    assert_eq!(ui.contact("Anna").notes[0].text, "met at a fair");
+    assert_eq!(ui.notes("Anna")[0].text, "met at a fair");
     ui.key(Key::Escape);
     ui.keys("z");
     assert_eq!(ui.s().db.contacts.len(), had);
@@ -2099,11 +2105,11 @@ fn a_note_is_changed_by_its_author_and_removed_by_the_keeper_too() {
     ui.keys(" In May.");
     ui.key(Key::Enter);
     let text = "Found us through the trade fair. Two shops, one online store. In May.";
-    assert_eq!(ui.contact("Lena Vogt").notes[1].text, text);
+    assert_eq!(ui.notes("Lena Vogt")[1].text, text);
     ui.0.frame(1.0 / 60.0);
     assert!(!ui.has("contact-fix"));
     ui.keys("z");
-    assert_ne!(ui.contact("Lena Vogt").notes[1].text, text);
+    assert_ne!(ui.notes("Lena Vogt")[1].text, text);
 
     // An emptied note keeps its words: removing is its own act.
     ui.0.update(|s, _| {
@@ -2111,7 +2117,7 @@ fn a_note_is_changed_by_its_author_and_removed_by_the_keeper_too() {
         s.contacts.words.clear();
         s.commit_inspector();
     });
-    assert!(!ui.contact("Lena Vogt").notes[1].text.is_empty());
+    assert!(!ui.notes("Lena Vogt")[1].text.is_empty());
 
     // Whoever looks after the contact removes the note of a colleague, but does not rewrite it.
     ui.0.update(|s, _| {
@@ -2121,9 +2127,9 @@ fn a_note_is_changed_by_its_author_and_removed_by_the_keeper_too() {
     ui.0.frame(0.0);
     assert_eq!(items(&mut ui, "mara Dec 9"), ["Remove"]);
     ui.keys("1");
-    assert_eq!(ui.contact("Lena Vogt").notes.len(), 1);
+    assert_eq!(ui.notes("Lena Vogt").len(), 1);
     ui.keys("z");
-    assert_eq!(ui.contact("Lena Vogt").notes.len(), 2);
+    assert_eq!(ui.notes("Lena Vogt").len(), 2);
 }
 
 #[test]

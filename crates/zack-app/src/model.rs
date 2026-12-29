@@ -11,6 +11,9 @@ use zack_proto::pick::Pick;
 use zack_proto::runner::Halted;
 use zack_proto::{LockState, phrase};
 
+mod crm;
+pub use crm::*;
+
 /// The six states a person sees. Derived, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum St {
@@ -242,6 +245,11 @@ pub struct Issue {
     pub position: f64,
     /// Of a backlog issue: when it is archived unless somebody keeps it.
     pub ends: Option<NaiveDate>,
+    /// The customers it is about, and what kind of work with them it is.
+    pub about: Vec<RecordId>,
+    pub task: Option<TaskKind>,
+    /// `14:30` on the day it is due, or empty.
+    pub due_time: String,
 }
 impl Issue {
     /// Takes a field away that belongs to the project it leaves.
@@ -314,6 +322,9 @@ impl Issue {
             private: false,
             position: 0.0,
             ends: None,
+            about: vec![],
+            task: None,
+            due_time: String::new(),
         }
     }
     pub fn canceled(&self) -> bool {
@@ -1048,44 +1059,6 @@ pub struct Heard {
     pub link: Option<String>,
 }
 
-/// One entry in the timeline of a contact.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Note {
-    pub id: String,
-    pub rev: String,
-    pub meeting: bool,
-    pub at: String,
-    pub text: String,
-    pub with: Vec<String>,
-    pub who: String,
-}
-
-/// Somebody a project talks to. The next step is a follow-up here or a linked issue.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Contact {
-    pub id: String,
-    pub project: String,
-    pub name: String,
-    pub company: String,
-    pub email: String,
-    pub phone: String,
-    pub role: String,
-    pub website: String,
-    pub next_step: String,
-    pub next_on: Option<NaiveDate>,
-    pub stage: Stage,
-    pub owner: String,
-    /// Who added it.
-    pub creator: String,
-    pub next: String,
-    pub private: bool,
-    /// Newest first.
-    pub notes: Vec<Note>,
-    /// Since the newest note, "3d".
-    pub up: String,
-    pub remote: Option<Remote>,
-}
-
 /// Time somebody worked. Without an end it runs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Work {
@@ -1285,6 +1258,19 @@ pub struct Db {
     pub label_ids: HashMap<String, String>,
     pub pages: Table<Arc<Page>>,
     pub contacts: Table<Arc<Contact>>,
+    pub companies: Table<Arc<Rec<Company>>>,
+    pub deals: Table<Arc<Rec<Deal>>>,
+    /// What happened with customers, as far as it was written in Zack.
+    pub notes: Table<Arc<Note>>,
+    /// Pipelines, own fields and views in their order, also those that are put away.
+    pub pipelines: Table<Rec<Pipeline>>,
+    pub fields: Table<Rec<Field>>,
+    pub crm_views: Table<Rec<CrmView>>,
+    /// One row, or none before the server said it.
+    pub crm_settings: Table<Rec<CrmSettings>>,
+    pub looked: Looked,
+    /// The server knows companies and deals.
+    pub crm: bool,
     pub work: Table<Arc<Work>>,
     pub worth: Table<Worth>,
     pub closed: Table<Closed>,
@@ -1332,13 +1318,14 @@ macro_rules! named {
 }
 named!(
     Who by id, Project by id, Agent by id, Issue by id, Ask by id, Quiet by id, Collection by name,
-    Lease by id, SavedView by id, Page by id, Contact by id, Label by id, Cycle by id, Work by id, Worth by id, Closed by id
+    Lease by id, SavedView by id, Page by id, Note by id, Label by id, Cycle by id, Work by id, Worth by id, Closed by id
 );
 /// The same step for every table of two workspaces.
 macro_rules! tables {
     ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
         tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed elsewhere quiet vault
-            leases views pages contacts work worth archived labels cycles)
+            leases views pages contacts companies deals notes pipelines fields crm_views crm_settings work
+            worth archived labels cycles)
     };
     (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
         $({
@@ -1395,6 +1382,15 @@ impl Db {
             label_ids: HashMap::new(),
             pages: vec![].into(),
             contacts: vec![].into(),
+            companies: vec![].into(),
+            deals: vec![].into(),
+            notes: vec![].into(),
+            pipelines: vec![].into(),
+            fields: vec![].into(),
+            crm_views: vec![].into(),
+            crm_settings: vec![].into(),
+            looked: Looked::default(),
+            crm: false,
             work: vec![].into(),
             worth: vec![].into(),
             closed: vec![].into(),
@@ -1433,6 +1429,13 @@ impl Db {
             rows: std::mem::take(&mut **old),
         }));
         self.derive();
+    }
+    /// A day as something is due on it.
+    pub fn due(&self, d: NaiveDate) -> Due {
+        Due {
+            label: d.format("%b %-d").to_string(),
+            day: (d - self.timeline.start).num_days() as i32,
+        }
     }
     /// By its ID here or by the lasting one. Whatever outlives this picture of the workspace, such as
     /// a dialog, a menu or a draft on the disk, holds the lasting one: see [`Issue::lasting`].
@@ -1660,12 +1663,6 @@ impl Db {
     }
     pub fn page_mut(&mut self, id: &str) -> Option<&mut Page> {
         self.pages.row(|p| p.id == id).map(Arc::make_mut)
-    }
-    pub fn contact(&self, id: &str) -> Option<&Contact> {
-        self.contacts.iter().map(|c| &**c).find(|c| c.id == id)
-    }
-    pub fn contact_mut(&mut self, id: &str) -> Option<&mut Contact> {
-        self.contacts.row(|c| c.id == id).map(Arc::make_mut)
     }
     pub fn work_mut(&mut self, id: &str) -> Option<&mut Work> {
         self.work.row(|w| w.id == id).map(Arc::make_mut)

@@ -3,6 +3,16 @@ pub mod access;
 pub mod adding;
 pub mod agents;
 pub mod contacts;
+mod crm;
+pub mod crm_board;
+pub mod crm_import;
+pub mod crm_merge;
+pub mod crm_record;
+pub mod crm_report;
+pub mod crm_rules;
+pub mod crm_setup;
+pub mod crm_table;
+pub mod crm_tasks;
 pub mod files;
 pub mod heard;
 pub mod inbox;
@@ -123,7 +133,8 @@ impl Room {
         let contact = s.contacts.open.as_ref().filter(|_| s.on_contacts());
         let contact = contact.is_some_and(|id| s.db.contact(id).is_some());
         // With less left than this no list can be read beside the panel, so it stays whole below it.
-        let beside = (s.open.is_some() || contact) && inner - inspector::DRAWER >= 200.0;
+        let beside = s.open.is_some() || contact || s.peeked().is_some();
+        let beside = beside && inner - inspector::DRAWER >= 200.0;
         Self {
             width: inner,
             height: height - f.down - f.top - 8.0 - 2.0 - notices_height(s, inner + 2.0),
@@ -209,6 +220,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Time => time::view(s, room),
         Screen::Agents => agents::view(s, room.list()),
         Screen::Settings => settings::view(s),
+        _ => crm::view(s, room),
     };
     let mut panel = col()
         .key("panel")
@@ -221,6 +233,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content);
     if s.open.is_some() {
         panel = panel.child(inspector::view(s));
+    } else if let Some(r) = s.peeked() {
+        panel = panel.children(crm_record::peek(s, r));
     }
     let main = sheen(
         t,
@@ -685,6 +699,13 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
                 .on_press(on(Act::OpenProject(p.id.clone())));
             places = places.child(focusable(k, t));
         }
+    }
+    if s.has_crm() {
+        places = places
+            .child(el().h(apart))
+            .children(crm::group(s, mini, |i, name, keys, to| {
+                nav(s, mini, i, name, keys, crm::here(s, to), Act::Go(to))
+            }));
     }
     places = places.child(el().h(apart)).child(go(
         &icons::VIEWS,
