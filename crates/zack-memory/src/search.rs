@@ -58,11 +58,11 @@ impl PartialEq for Rrf {
 impl Eq for Rrf {}
 
 /// For a plain query a lexical match shares a lexeme with at least one of
-/// the three dictionaries. A trigram match must share at least 30% of the
+/// the dictionaries. A trigram match must share at least 30% of the
 /// query's distinct grams, even if the best extent contains no other grams.
 /// Combining title and body can only add candidates. All are rechecked below.
 const CANDIDATES: &str = r#"terms AS MATERIALIZED (
-    SELECT tsvector_to_array(to_tsvector('german',$6)||to_tsvector('english',$6)||to_tsvector('simple',$6)) AS words,
+    SELECT tsvector_to_array(to_tsvector('german',$6)||to_tsvector('english',$6)||to_tsvector('simple',$6)||zack_russian($6)) AS words,
            show_trgm(fuzzy) AS grams FROM q
 ), candidates AS (
     SELECT $9::uuid AS object_id
@@ -85,19 +85,22 @@ const CANDIDATES: &str = r#"terms AS MATERIALIZED (
 /// what it excludes.
 pub(crate) const QUERY: &str = r"q AS MATERIALIZED (
     SELECT websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6) AS multi,
+        CASE WHEN $6 ~ '[А-Яа-яЁё]' THEN websearch_to_tsquery('russian',zack_russian_text($6)) END AS ru,
         websearch_to_tsquery('simple',$6) AS plain,
         websearch_to_tsquery('german',$8)||websearch_to_tsquery('english',$8)||websearch_to_tsquery('simple',$8) AS excluded,
+        CASE WHEN $8 ~ '[А-Яа-яЁё]' THEN websearch_to_tsquery('russian',zack_russian_text($8)) END AS excluded_ru,
         btrim(lower(regexp_replace(normalize($7),'\s+',' ','g'))) AS fuzzy
 )";
-/// The words that neither dictionary leaves out, each as typed and by its stems. A text that matches
+/// The words the dictionaries keep, each as typed and by its stems. A text that matches
 /// has them all. Empty when the query has operators or only words like "the".
 pub(crate) const ASKED: &str = r#"asked AS MATERIALIZED (
-    SELECT w,x,'w'||x AS term FROM (SELECT w,ts_lexize('german_stem',w) AS g,ts_lexize('english_stem',w) AS e
-        FROM unnest(tsvector_to_array(to_tsvector('simple',$7))) w) t CROSS JOIN LATERAL unnest(g||e||w) x
-    WHERE g<>'{}' AND e<>'{}' AND $6 !~* '"|\yor\y'
+    SELECT w,x,'w'||x AS term FROM (SELECT w,ts_lexize('german_stem',w) AS g,ts_lexize('english_stem',w) AS e,
+        CASE WHEN w ~ '[а-яё]' THEN ts_lexize('russian_stem',zack_russian_text(w)) END AS r
+        FROM unnest(tsvector_to_array(to_tsvector('simple',$7))) w) t CROSS JOIN LATERAL unnest(g||e||r||w) x
+    WHERE g<>'{}' AND e<>'{}' AND r IS DISTINCT FROM '{}' AND $6 !~* '"|\yor\y'
 )"#;
 /// How well document `d` has the words.
-pub(crate) const SCORE: &str = "ts_rank_cd(d.ts_multi,q.multi)+ts_rank_cd(d.search,q.plain)";
+pub(crate) const SCORE: &str = "ts_rank_cd(d.ts_multi,q.multi)+ts_rank_cd(d.search,q.plain)+coalesce(ts_rank_cd(d.ts_ru,q.ru),0)";
 /// Whether the query is the whole name of object `o`. Case, spaces and marks at the ends do
 /// not matter. A fact or a comment has no name of its own.
 pub(crate) fn named() -> String {
@@ -116,21 +119,24 @@ const CLOSE: f64 = 0.5;
 /// refresh have no current document and are folded on the fly, so nothing visible is missing.
 const DOCUMENTS: &str = r#"CANDIDATE_CTE
 eligible AS MATERIALIZED (
-    SELECT o.*,o.kind||':'||o.id AS ref,d.id AS doc FROM objects o
+    SELECT o.*,o.kind||':'||o.id AS ref,d.id AS doc FROM objects o CROSS JOIN q
     LEFT JOIN (memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id)
         ON e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id AND d.source_rev=o.rev
     WHERE CANDIDATE_FILTER NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
     AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
     AND ELIGIBLE_OPEN
+    AND (q.excluded_ru IS NULL OR NOT coalesce(d.ts_ru,
+        (SELECT zack_russian(title||' '||left(body,100000)) FROM (SELECT ELIGIBLE_FOLDED) f)) @@ q.excluded_ru)
 ), loose AS MATERIALIZED (
     SELECT o.ref,f.title,f.body,setweight(to_tsvector('simple',f.title),'A')||setweight(to_tsvector('simple',f.body),'B') AS search,
-        to_tsvector('german',f.title||' '||f.body)||to_tsvector('english',f.title||' '||f.body)||to_tsvector('simple',f.title||' '||f.body) AS ts_multi
+        to_tsvector('german',f.title||' '||f.body)||to_tsvector('english',f.title||' '||f.body)||to_tsvector('simple',f.title||' '||f.body) AS ts_multi,
+        zack_russian(f.title||' '||f.body) AS ts_ru
     FROM eligible o CROSS JOIN LATERAL (SELECT title,left(body,100000) AS body FROM (SELECT ELIGIBLE_FOLDED) x) f WHERE o.doc IS NULL
 ), fts AS MATERIALIZED (
-    SELECT d.ref,DOCUMENT_SCORE AS score,d.search @@ q.plain AS said FROM loose d,q WHERE d.ts_multi @@ q.multi OR d.search @@ q.plain
+    SELECT d.ref,DOCUMENT_SCORE AS score,d.search @@ q.plain AS said FROM loose d,q WHERE d.ts_multi @@ q.multi OR d.search @@ q.plain OR d.ts_ru @@ q.ru
     UNION ALL
     SELECT o.ref,DOCUMENT_SCORE,d.search @@ q.plain FROM q
-        JOIN search_documents d ON d.workspace_id=$1 AND (d.ts_multi @@ q.multi OR d.search @@ q.plain)
+        JOIN search_documents d ON d.workspace_id=$1 AND (d.ts_multi @@ q.multi OR d.search @@ q.plain OR d.ts_ru @@ q.ru)
         JOIN eligible o ON o.doc=d.id
 ), similarities AS MATERIALIZED (
     SELECT ref,similarity(lower(title),q.fuzzy) AS whole,word_similarity(q.fuzzy,lower(title)) AS heading,
@@ -430,9 +436,19 @@ async fn excerpts(
         place.0 > 0 || h.words.is_some() || h.near.is_none()
     };
     let shows: Vec<bool> = hits.iter().map(shows).collect();
-    let web = "websearch_to_tsquery('german',$6)||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6)";
+    // The Russian dictionary reads English words too. Mark the original spelling in either case.
+    let russian = query.contains(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё'));
+    let first = if russian { "russian" } else { "german" };
+    let input = if russian {
+        "zack_russian_text($6)"
+    } else {
+        "$6"
+    };
+    let web = format!(
+        "websearch_to_tsquery('{first}',{input})||websearch_to_tsquery('english',$6)||websearch_to_tsquery('simple',$6)"
+    );
     let read = |text: &str| {
-        ["german", "english", "simple"]
+        [first, "english", "simple"]
             .map(|c| format!("to_tsvector('{c}',{text})"))
             .join("||")
     };
@@ -465,7 +481,7 @@ async fn excerpts(
             UNION ALL SELECT {web} WHERE NOT EXISTS (SELECT FROM asked) AND numnode({web})>0
          )
          SELECT o.kind||':'||o.id,CASE WHEN {passage} IS NOT NULL
-            THEN ts_headline('german',{passage},w.every,'StartSel=**,StopSel=**,HighlightAll=true')
+            THEN ts_headline('{first}',{passage},w.every,'StartSel=**,StopSel=**,HighlightAll=true')
             WHEN w.here IS NULL OR strpos(h.text,'**')>0 THEN h.text ELSE {} END
          FROM objects o JOIN unnest($3::text[],$4::uuid[],$5::bool[]) t(kind,id,shows) ON o.kind=t.kind AND o.id=t.id
          CROSS JOIN LATERAL (
@@ -477,7 +493,7 @@ async fn excerpts(
          WHERE o.id=ANY($4) AND {}",
         place("english"),
         read(body),
-        place("german"),
+        place(first),
         open("o.kind", "o.id")
     );
     let mut rows = sqlx::query_as::<_, (String, String)>(&sql)
