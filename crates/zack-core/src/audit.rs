@@ -327,6 +327,11 @@ pub async fn event_undo(
                 .await?
                 .audience();
             archive(tx, call, kind, id, audience, &json(&comment)?).await?;
+            // The cards that go with it are events of their own. Only one takes back the original.
+            sqlx::query("SELECT set_config('zack.undo','',true)")
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
             crate::requests::unmention(tx, call, id).await?;
         }
         "page" => undo_page(tx, call, &viewer, id, changes, created("version")).await?,
