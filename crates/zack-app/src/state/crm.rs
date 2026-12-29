@@ -233,14 +233,17 @@ impl State {
                 if self.db.record_name(&r).is_none() {
                     return self.warn(t!("crm_app.it_is_gone"), ToastAct::None);
                 }
+                if self.crm_shut().is_some() {
+                    return self.apply(Act::Go(Screen::Record));
+                }
+                // What was typed belongs to the record that was here until now.
+                self.commit_inspector();
                 // From one page to the next it still goes back to the list.
-                let from = match self.screen {
-                    Screen::Record => self.crm.from,
-                    screen => Some(screen),
-                };
+                if self.screen != Screen::Record {
+                    self.crm.from = Some(self.screen);
+                }
+                self.crm.on = Some(r);
                 self.apply(Act::Go(Screen::Record));
-                (self.crm.on, self.crm.from) = (Some(r), from);
-                crm_record::opened(self);
             }
             CrmAct::Peek(r) => {
                 if self.db.record_name(&r).is_some() {
@@ -427,10 +430,7 @@ impl State {
         let here = |db: &Db, r: &RecordId| db.record_name(r).is_some();
         let db = &self.db;
         self.crm.peek.take_if(|r| !here(db, r));
-        if self.screen == Screen::Record
-            && self.crm.on.as_ref().is_none_or(|r| !here(db, r))
-            && self.crm.from.is_some()
-        {
+        if self.screen == Screen::Record && self.crm.on.as_ref().is_none_or(|r| !here(db, r)) {
             self.crm(CrmAct::Close);
         }
         crm_record::follow(self);
