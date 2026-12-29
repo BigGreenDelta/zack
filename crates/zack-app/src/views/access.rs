@@ -14,12 +14,12 @@ use zack_proto::access::{End, Reads, Receiver, Stands, Thing, Way, What};
 use zack_proto::parts::Part;
 
 /// The same columns under every title, so the eye goes down one line.
-const WHAT_W: f32 = 0.31;
-const WHO_W: f32 = 0.31;
-const MAY_W: f32 = 0.24;
+const WHAT_W: f32 = 0.34;
+const WHO_W: f32 = 0.25;
+const MAY_W: f32 = 0.27;
 const ENDS_W: f32 = 0.14;
-/// Four words fit into it.
-const ACTS_W: f32 = 300.0;
+/// The longest question fits into it: remove now, or keep.
+const ACTS_W: f32 = 212.0;
 const HEADS: [(&str, f32); 5] = [
     ("What", WHAT_W),
     ("Who", WHO_W),
@@ -289,8 +289,8 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
                 .key(format!("open-{}", thing.id))
             }));
             acts = acts.children(whole.then(|| {
-                ghost(t, t!("access.remove"), t.ink3, Act::Sure(Some(sure)))
-                    .label(t!("access.remove_name", name = title(thing)))
+                let words = t!("access.remove_name", name = title(thing));
+                icon_button(t, &icons::X, &words, Act::Sure(Some(sure)))
                     .key(format!("remove-{}", thing.id))
             }));
             acts = acts.children(end);

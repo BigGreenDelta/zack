@@ -990,7 +990,7 @@ pub fn table_head(t: &Tokens, cells: &[(&str, f32)]) -> El {
         .px(8.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .children(cells.iter().enumerate().map(|(n, (c, w))| {
-            let e = cell(*w, row().child(txt(*c, META, t.ink3)));
+            let e = cell(*w, row().child(cut(*c, META, t.ink3)));
             // The last column is right-aligned, like its values.
             if n + 1 == cells.len() {
                 e.pr(0.0).justify_end()

@@ -193,9 +193,6 @@ fn block(thing: &Thing, failed: Option<End>) -> String {
             here(Some(way.id))
         );
     }
-    if thing.kind == What::Machine && thing.ways.iter().any(|way| way.ends) {
-        let _ = write!(out, "<div><small>{}</small></div>", t!("road.shares_end"));
-    }
     if thing.ways.is_empty() && !matches!(thing.state, Stands::Leaving) {
         let _ = write!(out, "<div><small>{}</small></div>", t!("access.nobody_may"));
     }
@@ -291,6 +288,10 @@ async fn page(
                 card,
                 "<form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><ul class=\"rows ends\">{rows}</ul></form>"
             );
+            // Whoever ends agents at a computer also ends what it hands out.
+            if kind == What::Machine && things.iter().any(|t| t.ways.iter().any(|way| way.ends)) {
+                let _ = write!(card, "<p class=\"fine\">{}</p>", t!("road.shares_end"));
+            }
             if room.full {
                 let _ = write!(card, "<p>{}</p>", t!("access.there_are_more"));
             }

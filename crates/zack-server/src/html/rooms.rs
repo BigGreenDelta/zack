@@ -1263,7 +1263,7 @@ async fn list_page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     Ok(wide(
         200,
         t!("rooms.open_to_people_outside"),
-        ("/", t!("html.back_to_inbox")),
+        ("/access", t!("tools.back_to_access")),
         "",
         &main,
     ))

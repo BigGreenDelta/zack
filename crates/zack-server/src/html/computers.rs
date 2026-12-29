@@ -27,6 +27,10 @@ fn state(computer: &Computer) -> &'static str {
         _ => t!("road.off"),
     }
 }
+/// Whether [`state`] is one word.
+fn plain(computer: &Computer) -> bool {
+    computer.stop != Stop::Asked && !computer.closed
+}
 /// What an agent wants or does at the screen there. A yes is said at the computers themselves.
 fn screen(token: &str, computer: &Computer, turn: &Turn) -> String {
     let (what, button) = match turn.state {
@@ -104,9 +108,24 @@ fn row(token: &str, computer: &Computer) -> String {
         (true, 0) => t!("road.agents_may"),
         (true, _) => t!("road.agents_asked"),
     };
+    // What is short stands in one line, a sentence has its own.
+    let facts = [
+        (&*system, true),
+        (state(computer), plain(computer)),
+        (agents, computer.agents_asked == 0),
+    ];
+    let of = |short: bool| {
+        let all = facts
+            .iter()
+            .filter(move |f| f.1 == short && !f.0.is_empty());
+        all.map(|f| f.0)
+    };
+    let short: Vec<&str> = of(true).collect();
+    let long: String = of(false).map(|f| format!("<small>{f}</small>")).collect();
     let mut row = format!(
-        "<li><p><b>{name}</b><small>{system}</small><small>{}</small><small>{agents}</small></p>",
-        state(computer)
+        "<li><p><b>{}{name}</b><small>{}</small>{long}</p>",
+        mark::known(&computer.system),
+        short.join(" · ")
     );
     if !computer.removed {
         if let Some(turn) = &computer.screen.turn {
@@ -114,14 +133,15 @@ fn row(token: &str, computer: &Computer) -> String {
         }
         let agents = computer.agents_allowed && computer.agents_asked == 0;
         let close = !computer.closed && computer.stop != Stop::Asked;
+        let mut acts = String::new();
         if agents {
-            row += &button("agents", "", t!("road.no_agents"));
+            acts += &button("agents", "", t!("road.no_agents"));
         }
         if close {
-            row += &button("close", "", t!("road.close"));
+            acts += &button("close", "", t!("road.close"));
         }
-        if agents || close {
-            let _ = write!(row, "<p class=\"fine\">{}</p>", t!("road.shares_end"));
+        if !acts.is_empty() {
+            let _ = write!(row, "<div class=\"acts\">{acts}</div>");
         }
         let _ = write!(
             row,
@@ -172,9 +192,10 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
             let more = format!("<p>{more}</p>");
             let agents = code("zack computer agents on");
             format!(
-                "<ul class=\"rows\">{}</ul>{}<p class=\"fine\">{}</p>",
+                "<ul class=\"rows\">{}</ul>{}<p class=\"fine\">{} {}</p>",
                 list.html,
                 if list.full { &*more } else { "" },
+                t!("road.shares_end"),
                 t!("road.note_web", add = add, agents = agents)
             )
         }

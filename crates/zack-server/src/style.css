@@ -71,6 +71,8 @@ button{margin-top:8px}}
 .wide .card+.card,.wide main>div>.card,.wide main>div+.card{margin-top:12px}
 .wide .card>:first-child{margin-top:0}
 .wide dl+p{margin-top:14px}
+.wide .card:has(>details:only-child){padding-top:6px;padding-bottom:6px}
+.wide .card>form:first-child>label.f:first-of-type{margin-top:0}
 .bar{display:flex;align-items:center;gap:16px;margin-bottom:8px;font-size:14px;line-height:20px}
 .bar p{flex:1;min-width:0;margin:0}
 .bar b,.say b{color:var(--ink);font-weight:500}
@@ -81,6 +83,9 @@ button{margin-top:8px}}
 .rows li:first-child{border-top:0}
 .rows a,.rows div{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;padding:10px 0;color:var(--ink);text-decoration:none}
 .rows button{margin-top:0}
+.rows b a{display:inline;padding:0}
+.rows .acts{justify-content:flex-start;flex-wrap:wrap;gap:8px}
+.rows .acts .bar,.rows li>.bar{margin:0;padding:0}
 .rows .chip{flex:none;font-size:12px;line-height:18px}
 .rows b,.rows small,.pick b,.pick small,.keys small,.c small{display:block;overflow-wrap:anywhere}
 .rows b,.pick b{font-weight:500}

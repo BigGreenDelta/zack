@@ -2601,7 +2601,7 @@
   "road.remove_now": "Remove now",
   "road.removed": "Removed. It has not looked since.",
   "road.removed_short": "Removed, has not looked since",
-  "road.shares_end": "Shared folders of this computer end too.",
+  "road.shares_end": "Close a computer or end its agents, and its shared folders end too.",
   "road.sign_in": "Sign in to see your computers",
   "road.state": "State",
   "road.system": "System",
