@@ -18,6 +18,7 @@ use zack_proto::{
     card::{Base, suggestion},
     now::{Doing, Verb},
     parts::Part,
+    runner::Halted,
 };
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
@@ -26,6 +27,9 @@ fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     }
     s.pointer = false;
     s.freeze();
+}
+fn at_agents(s: &mut State) {
+    at(s, [Act::Go(Screen::Agents)]);
 }
 fn issues(s: &mut State) {
     at(s, [Act::Go(Screen::Issues)]);
@@ -142,6 +146,15 @@ fn selected(s: &mut State, t: Theme) {
         f.focused = true;
     }
     s.wiki.ed.focus = Some(spot);
+}
+/// A session that a person opened stopped at the limit of its account.
+fn limit(_: &mut Db, a: &mut Ask) {
+    a.q = "Claude Code on MacBook Pro reached its usage limit until 14:20.".into();
+    a.cx.clear();
+    let options = ["Go on at 14:20", "Give it to codex-hetzner", "Leave it"];
+    for (opt, text) in a.opts.iter_mut().zip(options) {
+        (opt.label, opt.note) = (text.into(), String::new());
+    }
 }
 /// What sync makes of work an agent has finished.
 fn finished(db: &mut Db, a: &mut Ask) {
@@ -549,6 +562,7 @@ type Scene = (&'static str, fn(&mut State));
 
 pub static SCENES: &[Scene] = &[
     ("inbox-dark", |s| at(s, [Act::Go(Screen::Inbox)])),
+    ("inbox-limit", |s| card(s, "i2", limit)),
     ("inbox-released", |s| at(s, [Act::Choose("i1".into(), 0)])),
     ("inbox-interrupted-dark", |s| interrupted(s, Theme::Dark)),
     ("inbox-interrupted-light", |s| interrupted(s, Theme::Light)),
@@ -675,7 +689,15 @@ pub static SCENES: &[Scene] = &[
     }),
     ("lestack-question", |s| lestack(s, Theme::Dark)),
     ("lestack-question-light", |s| lestack(s, Theme::Light)),
-    ("agents-connect", |s| at(s, [Act::Go(Screen::Agents)])),
+    ("agents-connect", at_agents),
+    ("agents-limited", |s| {
+        let at = chrono::Utc::now() + chrono::Duration::hours(2);
+        let halted = [Halted::LimitedUntil(at), Halted::SignedOut];
+        for (agent, halted) in s.db.agents.iter_mut().zip(halted) {
+            agent.halted = Some(halted);
+        }
+        at_agents(s);
+    }),
     ("agents-connected", |s| {
         at(s, [Act::Go(Screen::Agents), Act::CopyPrompt]);
         s.connect_studio();

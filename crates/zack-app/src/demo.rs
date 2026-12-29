@@ -34,6 +34,7 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         id: s(id),
         session: s(id),
         state,
+        halted: None,
         on: s(on),
         machine: s(machine),
         wake: s(wake),

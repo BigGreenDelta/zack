@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 pub use std::sync::Arc;
 pub use zack_proto::Soon;
 use zack_proto::card::{Base, Card, Offer};
+use zack_proto::runner::Halted;
 
 /// The six states a person sees. Derived, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -470,6 +471,8 @@ pub struct Agent {
     /// The one of its sessions that this row stands for. Empty before the first one.
     pub session: String,
     pub state: AgentState,
+    /// Its account cannot work now. Read it with `account`, because a limit ends by itself.
+    pub halted: Option<Halted>,
     pub on: String,
     pub machine: String,
     pub wake: String,
@@ -482,8 +485,20 @@ pub struct Agent {
     pub t3: Option<zack_proto::T3>,
 }
 impl Agent {
-    /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
+    /// "Limited until 14:20" or "Signed out", as long as that is so.
+    fn account(&self) -> Option<String> {
+        let halted = self.halted.filter(|h| h.holds(chrono::Utc::now()))?;
+        Some(match halted {
+            Halted::LimitedUntil(at) => t!("resume.limited_until", at = crate::sync::moment(at)),
+            Halted::SignedOut => t!("resume.signed_out").into(),
+        })
+    }
+    /// Why nothing happens there: its account, or "Quiet for 6 min" instead of "Working". That it is
+    /// stuck would be a guess.
     pub fn quiet(&self, db: &Db) -> Option<String> {
+        if let Some(account) = self.account() {
+            return Some(account);
+        }
         let (then, since) = db.clock.0?;
         let now = then + chrono::TimeDelta::from_std(since.elapsed()).ok()?;
         let min = (now - self.heard?).num_minutes();

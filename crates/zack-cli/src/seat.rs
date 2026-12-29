@@ -350,8 +350,7 @@ impl Seat {
             None => Proof::Unknown,
         }
     }
-    /// The file in which the client writes down what happens in this session.
-    pub fn record(&self) -> Option<PathBuf> {
+    pub(crate) fn record(&self) -> Option<PathBuf> {
         let config = self.config_dir()?;
         match self.host {
             Host::Claude => {

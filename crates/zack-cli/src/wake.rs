@@ -11,6 +11,7 @@ use crate::{
     course::{Seen, Watch},
     dir::Dir,
     door::own,
+    ending::{self, Ending, Why},
     error::{Error, Result},
     os,
     profile::Store,
@@ -34,6 +35,7 @@ use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use zack_proto::{
     Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, T3, Time, WaitPage,
     now::{Did, Doing, Heard, SESSIONS, Told},
+    runner::{Account, Halted},
 };
 
 /// Answers that arrive this close together are one wake-up. It also leaves an agent that waits
@@ -66,6 +68,8 @@ const POSTS: [Duration; 3] = [
     Duration::from_secs(5),
     Duration::from_secs(20),
 ];
+/// A session gets the same news again this often, if a limit or the service kept it from reading.
+const RESTS: u32 = 2;
 /// Wake-ups without a person: at most this many in ten minutes, and in a row.
 const BURST: usize = 5;
 const ROW: usize = 20;
@@ -273,6 +277,8 @@ pub struct Waker {
     errands: Errands,
     /// This server is from before threads.
     no_threads: AtomicBool,
+    /// An account here may be known as one that cannot work. The first turn that ends well says more.
+    halted: AtomicBool,
     /// There may be something to deliver.
     nudge: Arc<Notify>,
     /// Who is open changed.
@@ -389,6 +395,7 @@ impl Waker {
             places: Default::default(),
             errands: Errands::default(),
             no_threads: Default::default(),
+            halted: AtomicBool::new(true),
             nudge: Default::default(),
             moved: Default::default(),
         }))
@@ -643,11 +650,23 @@ impl Waker {
                 self.asks.done(*id);
                 continue;
             }
+            // A card about a limit. Every other answer leaves the session as it is.
+            let now = crate::now();
+            let at = match &ask.go {
+                // Its own words are not here yet, see `limited`.
+                Some((go, _)) if go.is_empty() => continue,
+                Some((go, _)) if found["outcome"]["text"] != **go => {
+                    self.asks.done(*id);
+                    continue;
+                }
+                Some((_, at)) => now.max(*at),
+                None => now,
+            };
             // What it means for the session is decided in `round`.
             let go_on = ask.role == Role::Guard && found["outcome"]["text"] == GO_ON;
             self.asks.change(*id, |ask| {
                 ask.answered = Some(Answered {
-                    at: crate::now(),
+                    at,
                     person: ask.person && state != "fallback",
                     go_on,
                 });
@@ -738,6 +757,7 @@ impl Waker {
                 sessions.insert(desk.seat.id(), (desk.seat, vec![]));
             }
         }
+        let mut later = 20 * BEAT;
         for ask in self.asks.list()? {
             if ask.role == Role::Guard && ask.answered.is_some() {
                 self.decided(&ask)?;
@@ -747,9 +767,13 @@ impl Waker {
                     .entry(ask.seat.id())
                     .or_insert_with(|| (ask.seat.clone(), vec![]));
                 entry.1.push(ask);
+            } else if let Some(answered) = ask.answered
+                && let Ok(wait) = (answered.at - crate::now()).to_std()
+            {
+                later = later.min(wait + CHECK);
             }
         }
-        let mut next = self.stands().await?;
+        let mut next = self.stands().await?.min(later);
         if young || torn {
             next = next.min(5 * CHECK);
         }
@@ -985,12 +1009,14 @@ impl Waker {
             return Ok(leaves.told && !busy && words);
         }
         let over = closed && !busy && (gone || ask.stand);
+        // An account at its limit has no last words. What it wrote before goes along.
+        let mute = closed && !busy && runner::full(self.client.store(), &ask.seat)?;
         self.asks.change(issue, |ask| {
             ask.stand &= over;
             ask.leaves = Some(Leaves {
                 since: crate::now(),
                 gone,
-                told: over,
+                told: over || mute,
                 out: None,
             });
         })?;
@@ -1017,7 +1043,7 @@ impl Waker {
         {
             return Ok(wait);
         }
-        self.ended(&mut desk)?;
+        self.ended(&mut desk).await?;
         let unread = !desk.started.is_empty() || !desk.told.is_empty();
         let owed = self.report(&mut desk).await? || unread;
         let idle = if owed { BEAT } else { 20 * BEAT };
@@ -1356,7 +1382,7 @@ impl Waker {
     }
     /// A session that got the news and stopped without reading the answer needs a person, for
     /// example because its client may not call Zack without asking.
-    fn ended(&self, desk: &mut Desk) -> Result<()> {
+    async fn ended(&self, desk: &mut Desk) -> Result<()> {
         let mut over = vec![];
         let free = self.free(desk);
         let mut told = vec![];
@@ -1385,8 +1411,60 @@ impl Waker {
         for id in over {
             unread.extend(self.asks.get(id)?);
         }
+        if self.rests(&desk.seat, &unread).await? {
+            return self.save(desk);
+        }
         self.leave(desk, &unread, Some(NotStarted::Unread))?;
         Ok(())
+    }
+    /// Whether a limit or its service kept the session from reading these, so it gets them once more
+    /// when that is over.
+    async fn rests(&self, seat: &Seat, unread: &[Ask]) -> Result<bool> {
+        let since = unread.iter().filter_map(|ask| ask.answered).map(|a| a.at);
+        let since = since.min();
+        let tired = unread.iter().any(|ask| ask.rested >= RESTS);
+        if unread.is_empty() || tired || seat.hosted {
+            return Ok(false);
+        }
+        let ending = ending::of(seat).await.flatten();
+        let new = |e: &Ending| since.is_some_and(|since| e.at >= since);
+        let Some(ending) = ending.filter(new) else {
+            return Ok(false);
+        };
+        let until = match ending.why {
+            Why::Limit => ending.free(),
+            Why::Service => crate::now() + chrono::Duration::minutes(2),
+            Why::SignedOut | Why::Refused => return Ok(false),
+        };
+        if ending.why == Why::Limit {
+            self.full(seat, until).await;
+        }
+        for ask in unread {
+            // Its person gets a new card for the new limit, see `limits`.
+            if ask.go.is_some() {
+                self.asks.done(ask.request);
+                continue;
+            }
+            self.asks.change(ask.request, |ask| {
+                ask.woken = None;
+                ask.rested += 1;
+                ask.answered.iter_mut().for_each(|a| a.at = until);
+            })?;
+        }
+        Ok(true)
+    }
+    /// Notes that this account is at its limit, here and for everybody who sees the agent.
+    async fn full(&self, seat: &Seat, until: Time) {
+        let account = Account {
+            halted: Some(Halted::LimitedUntil(until)),
+            ..Account::default()
+        };
+        let here = runner::remember(self.client.store(), seat, until);
+        let there = runner::account_is(&self.client, seat, account).await;
+        self.halted.store(true, Relaxed);
+        if let Err(e) = here.and(there.map(drop)) {
+            eprintln!("Account: {e}");
+        }
     }
     /// Whether the window of this session is gone, and not only for a moment.
     fn closed(&self, seat: &Seat) -> bool {
@@ -1652,18 +1730,7 @@ impl Waker {
         if opened() {
             return Ok(Posted::Gone);
         }
-        let mut args: Vec<&str> = match seat.host {
-            Host::Claude => vec!["-p", "--resume", &seat.session],
-            // With a server that ends together with the turn.
-            Host::Opencode => vec!["--standalone", "run", "--session", &seat.session],
-            Host::Codex => vec!["exec", "resume", "--skip-git-repo-check", &seat.session],
-        };
-        args.extend(allowed.args().iter().map(String::as_str));
-        if seat.host == Host::Claude {
-            // Some of its options take everything that follows.
-            args.push("--");
-        }
-        args.push(text);
+        let args = again(&seat, &allowed, text);
         let nudge = self.nudge.clone();
         let ended = move || nudge.notify_one();
         let ours = runner::started(&self.client, &seat)?;
@@ -1774,10 +1841,12 @@ impl Waker {
     async fn presence(&self) -> Error {
         let mut course = Course::default();
         let mut prompts: HashMap<Id, Instant> = HashMap::new();
+        let mut seen: HashMap<Id, Option<Mark>> = HashMap::new();
         loop {
             let result = async {
                 self.beats(&mut course).await?;
-                self.windows(&mut prompts).await
+                self.windows(&mut prompts).await?;
+                self.limits(&mut seen).await
             };
             let wait = match result.await {
                 Err(e) if e.is_final() => return e,
@@ -2027,6 +2096,116 @@ impl Waker {
         }
         Ok(())
     }
+    /// Sessions that a person opened, and what stopped them. At a limit the person is asked once what
+    /// becomes of it. `seen` is how far each record was read.
+    async fn limits(&self, seen: &mut HashMap<Id, Option<Mark>>) -> Result<()> {
+        let asks = self.asks.list()?;
+        let mut seats: BTreeMap<Id, (Seat, Presence)> = BTreeMap::new();
+        for open in held(&self.peers).values().flat_map(|p| &p.open) {
+            seats.insert(open.seat.id(), (open.seat.clone(), open.state));
+        }
+        // The window can be closed by now, and the card is still there.
+        let left = |a: &&Ask| a.go.is_some() || a.role == Role::Stand && a.leaves.is_none();
+        for ask in asks.iter().filter(left) {
+            let seat = || (ask.seat.clone(), Presence::Idle);
+            seats.entry(ask.seat.id()).or_insert_with(seat);
+        }
+        seen.retain(|id, _| seats.contains_key(id));
+        for (id, (seat, state)) in seats {
+            if state != Presence::Idle {
+                seen.insert(id, None);
+                continue;
+            }
+            if seat.hosted || runner::started(&self.client, &seat)?.is_some() {
+                continue;
+            }
+            let read = seat.clone();
+            let mark = blocking(move || read.mark()).await;
+            if seen.get(&id) == Some(&mark) {
+                continue;
+            }
+            let Some(ending) = ending::of(&seat).await else {
+                continue;
+            };
+            let card = asks.iter().find(|a| a.go.is_some() && a.seat.same(&seat));
+            let about = |e: &Ending| (seat::digest(&format!("limit:{id}:{}", e.at)), e.clone());
+            let limit = ending.as_ref().filter(|e| e.why == Why::Limit).map(about);
+            if let Some(card) = card
+                && limit.as_ref().is_none_or(|(new, _)| *new != card.request)
+            {
+                // It goes on already, so nobody has to decide that any more.
+                match card.answered {
+                    None => self.withdraw(card).await?,
+                    Some(a) if a.at > crate::now() => self.asks.done(card.request),
+                    Some(_) => {}
+                }
+            }
+            let fresh = |at: Time| crate::now() - at < chrono::Duration::minutes(10);
+            match (limit, ending) {
+                (Some((card, e)), _) if fresh(e.at) || e.free() > crate::now() => {
+                    self.limited(card, seat, &e, &asks).await?;
+                }
+                (None, Some(e)) if e.why == Why::SignedOut && fresh(e.at) => {
+                    let account = Account {
+                        halted: Some(Halted::SignedOut),
+                        ..Account::default()
+                    };
+                    refusable(runner::account_is(&self.client, &seat, account).await)?;
+                    self.halted.store(true, Relaxed);
+                }
+                (None, None) if seen.contains_key(&id) && self.halted.load(Relaxed) => {
+                    runner::works(self.client.store(), &seat)?;
+                    if !runner::apart(&self.client, &seat)? {
+                        let free = Account::default();
+                        refusable(runner::account_is(&self.client, &seat, free).await)?;
+                        self.halted.store(false, Relaxed);
+                    }
+                }
+                _ => {}
+            }
+            seen.insert(id, mark);
+        }
+        Ok(())
+    }
+    /// The one card about this limit of this session.
+    async fn limited(&self, id: Id, mut seat: Seat, ending: &Ending, asks: &[Ask]) -> Result<()> {
+        // A window does not say how it was started. Whatever it asked before does.
+        let same = |a: &&Ask| a.seat.same(&seat) && a.seat.terms.is_some();
+        if let Some(known) = asks.iter().rev().find(same) {
+            seat = known.seat.clone();
+        }
+        let issue = asks.iter().rev();
+        let mut issue = issue.filter(|a| a.role == Role::Stand && a.leaves.is_none());
+        let issue = issue.find(|a| a.seat.same(&seat)).map(|a| a.request);
+        let until = ending.free();
+        self.asks.begin(id, Role::Asked, true, seat.clone())?;
+        // Whoever decided about it already is not asked again.
+        if self.asks.get(id)?.is_none_or(|ask| ask.known) {
+            return Ok(());
+        }
+        self.asks
+            .change(id, |ask| ask.go = Some((String::new(), until)))?;
+        runner::remember(self.client.store(), &seat, until)?;
+        let account = Account {
+            halted: Some(Halted::LimitedUntil(until)),
+            issue,
+            ask: Some(id),
+            client: Some(seat.host.name().into()),
+            ..Account::default()
+        };
+        self.halted.store(true, Relaxed);
+        let paused = refusable(runner::account_is(&self.client, &seat, account).await)?;
+        match paused.and_then(|paused| paused.go) {
+            Some(go) => self.asks.change(id, |ask| {
+                (ask.known, ask.go) = (true, Some((go, until)));
+            }),
+            // It goes to somebody else already, or this server is too old to ask.
+            None => {
+                self.asks.done(id);
+                Ok(())
+            }
+        }
+    }
     async fn withdraw(&self, card: &Ask) -> Result<()> {
         let id = card.request;
         let reply = self
@@ -2058,6 +2237,36 @@ impl Desk {
         let owed = [&self.started, &self.told, &self.shut];
         self.wake.is_some() || !self.receipts.is_empty() || owed.iter().any(|ids| !ids.is_empty())
     }
+}
+/// `None` if the server does not want it, for example because it is older than this.
+fn refusable<T>(reply: Result<T>) -> Result<Option<T>> {
+    match reply {
+        Err(e)
+            if matches!(
+                e.api_code(),
+                Some(ErrorCode::NotFound | ErrorCode::InvalidInput)
+            ) =>
+        {
+            Ok(None)
+        }
+        reply => reply.map(Some),
+    }
+}
+/// What starts a closed session again with this line, under the rules that it had.
+pub(crate) fn again<'a>(seat: &'a Seat, allowed: &'a Allowed, text: &'a str) -> Vec<&'a str> {
+    let mut args: Vec<&str> = match seat.host {
+        Host::Claude => vec!["-p", "--resume", &seat.session],
+        // With a server that ends together with the turn.
+        Host::Opencode => vec!["--standalone", "run", "--session", &seat.session],
+        Host::Codex => vec!["exec", "resume", "--skip-git-repo-check", &seat.session],
+    };
+    args.extend(allowed.args().iter().map(String::as_str));
+    if seat.host == Host::Claude {
+        // Some of its options take everything that follows.
+        args.push("--");
+    }
+    args.push(text);
+    args
 }
 /// `None` for what another version wrote.
 fn parse(bytes: &[u8]) -> Option<Desk> {
@@ -2165,7 +2374,7 @@ pub(crate) fn message(seat: &Seat, wake: Id, text: &str) -> [String; 5] {
 }
 /// What OpenCode has of this session, newest first. `None` if it does not know the session. It is
 /// read with a server that ends again.
-async fn record(seat: &Seat) -> Option<Vec<Value>> {
+pub(crate) async fn record(seat: &Seat) -> Option<Vec<Value>> {
     let path = format!("/api/session/{}/message", seat.session);
     let said = said(seat, &["--standalone", "api", "GET", &path]).await?;
     let said: Value = serde_json::from_slice(&said).ok()?;

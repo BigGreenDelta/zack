@@ -1143,7 +1143,7 @@ async fn record_with(
         bump_epoch(tx, call.auth.workspace).await?;
     }
     let mut frame = Frame::default();
-    let undoable = op != crate::runner::LEFT;
+    let undoable = ![crate::runner::LEFT, crate::account::PASSED].contains(&op);
     let event = frame.event(op, vec![subject.clone()], changes, undoable, audience);
     frame.upsert("issue", after.issue.id, after.issue.rev);
     if let Some(parent) = before.and_then(|b| b.issue.parent)
@@ -1752,6 +1752,15 @@ pub(crate) async fn hand_over(tx: &mut Tx<'_>, call: Call<'_>, id: Id) -> Result
     issue.status = Status::Todo;
     let saved = store(tx, &viewer, &issue, old.evidence.as_ref()).await?;
     record(tx, call, crate::runner::LEFT, Some(&old), &saved).await
+}
+/// To another agent of the same person, who allowed that. `Core::account` checked it.
+pub(crate) async fn pass(tx: &mut Tx<'_>, call: Call<'_>, id: Id, to: Id) -> Result<(), ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let old = lock(tx, &viewer, id).await?;
+    let mut issue = old.issue.clone();
+    issue.assignee = Some(to);
+    let saved = store(tx, &viewer, &issue, old.evidence.as_ref()).await?;
+    record(tx, call, crate::account::PASSED, Some(&old), &saved).await
 }
 /// The person behind the new one said yes to what the agent `from` offered. It is the same as if they
 /// had picked it.

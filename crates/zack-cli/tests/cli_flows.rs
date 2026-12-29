@@ -5032,6 +5032,15 @@ impl Desk {
                     "/api/v1/runner/stop" if stands.lock().unwrap()["down"] != "/stop" => {
                         ok(json!({"on":false}))
                     }
+                    "/api/v1/runner/account" if stands.lock().unwrap()["paused"].is_object() => {
+                        // The card is there from now on, and no second time.
+                        if let Some(id) = input()["ask"].as_str() {
+                            let new = || ("pending".into(), String::new());
+                            shared.lock().unwrap().entry(id.into()).or_insert_with(new);
+                        }
+                        Answer::Json(200, stands.lock().unwrap()["paused"].clone())
+                    }
+                    "/api/v1/runner/account" => refused(404, "not_found"),
                     at if at.starts_with("/api/v1/runner") => match &*stands.lock().unwrap() {
                         Value::Null => refused(503, "unavailable"),
                         // All that this server says, and what it does not take at the moment.

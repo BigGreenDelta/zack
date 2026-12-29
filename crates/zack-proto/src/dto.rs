@@ -1449,6 +1449,9 @@ pub struct Destination {
     pub connection: Id,
     pub device_label: String,
     pub enabled: bool,
+    /// Its account cannot work now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted: Option<crate::runner::Halted>,
 }
 record! {
     pub struct KeyMeta {

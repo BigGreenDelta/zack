@@ -16,6 +16,8 @@ use zack_proto::{ErrorCode::*, fsm::request as machine, *};
 const WANTED: &str = "_key_batch";
 /// Not only help with an issue: the issue itself goes to whoever takes this on.
 const GIVES: &str = "_gives_issue";
+/// The option of a question that gives the issue away, and to whom. See `account`.
+const GIVES_TO: &str = "_gives_to";
 const RELEASED: &str = "_released";
 /// Inside the stored outcome. An `Outcome` cannot carry it, older listeners refuse new fields there.
 const LATE: &str = "late_at";
@@ -119,6 +121,7 @@ impl Record {
         if let Some(fields) = body.as_object_mut() {
             fields.remove(WANTED);
             fields.remove(GIVES);
+            fields.remove(GIVES_TO);
             fields.remove(RELEASED);
             fields.remove(SHARED);
             fields.remove(ALLOWED);
@@ -1555,6 +1558,24 @@ pub(crate) async fn unmention(
     }
     frame.stage(tx, call.auth).await
 }
+/// This option on a card that Zack itself wrote is the person's word that the issue goes to `to`.
+pub(crate) async fn gives_to(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    id: Id,
+    option: &str,
+    to: Id,
+) -> Result<(), ErrorCode> {
+    let gives = serde_json::json!({ GIVES_TO: { "option": option, "to": to } });
+    sqlx::query("UPDATE requests SET body=body||$3 WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(id)
+        .bind(gives)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
 /// Address a fresh card to one person.
 async fn opened(
     tx: &mut Tx<'_>,
@@ -1889,6 +1910,11 @@ pub async fn request_answer(
         r.gives(tx, call).await?;
     }
     if let Reply::Answer { text } = &input.reply {
+        let gives = &r.body[GIVES_TO];
+        if let (Some(issue), true) = (r.issue, gives["option"] == **text) {
+            let to = unjson(gives["to"].clone())?;
+            crate::issues::give(tx, call, issue, [r.requester, to]).await?;
+        }
         let mut outcome = serde_json::json!({ "text": text });
         if before == RequestState::Fallback {
             outcome[LATE] = json(&time)?;

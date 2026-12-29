@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::card::Card;
 use zack_proto::parts::Part;
+use zack_proto::runner::Halted;
 
 pub(crate) mod caret;
 pub mod contacts;
@@ -1702,8 +1703,14 @@ impl State {
         let is = |id: String| w.remote.as_ref().is_some_and(|r| r.id == id);
         let place = self.places.iter().find(|p| is(p.agent.to_string()));
         place.map_or(w.name.clone(), |p| {
-            let (computers, state) = (p.computers.join(", "), worded(p.words()));
-            format!("{} · {computers} · {state}", w.name)
+            let state = match p.halted {
+                Some(Halted::LimitedUntil(at)) => {
+                    t!("resume.is_limited_until", at = sync::moment(at))
+                }
+                Some(Halted::SignedOut) => t!("resume.is_signed_out").into(),
+                None => zack_i18n::worded(p.state.name()).into_owned(),
+            };
+            format!("{} · {} · {state}", w.name, p.computers.join(", "))
         })
     }
     /// Asks where the agents are as long as somebody chooses between them.
@@ -3159,6 +3166,7 @@ impl State {
                     id: ID.into(),
                     session: String::new(),
                     state: AgentState::Idle,
+                    halted: None,
                     on: String::new(),
                     machine: t!("demo.mac_studio").into(),
                     wake: t!("demo.instantly").into(),

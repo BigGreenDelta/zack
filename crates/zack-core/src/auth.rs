@@ -122,7 +122,7 @@ pub(crate) async fn actors(
     .await
     .map_err(db)?;
     let targets = sqlx::query(
-        "SELECT id,actor_id,device_label FROM connections WHERE workspace_id=$1 AND actor_id=ANY($2)
+        "SELECT id,actor_id,device_label,signed_out,CASE WHEN limited_until>now() THEN limited_until END AS limited FROM connections WHERE workspace_id=$1 AND actor_id=ANY($2)
            AND revoked_at IS NULL AND archived_at IS NULL ORDER BY created_at,id",
     )
     .bind(workspace)
@@ -164,6 +164,7 @@ pub(crate) async fn actors(
                         connection: t.get("id"),
                         device_label: t.get("device_label"),
                         enabled,
+                        halted: crate::account::halted(t.get("limited"), t.get("signed_out")),
                     })
                     .collect(),
                 sessions: live.iter().filter(|s| s.actor == id).cloned().collect(),

@@ -16,6 +16,7 @@ Nothing starts unless all of these are true at the same moment. Each one is off 
 | This folder is this project | the same person as the first, on a page that shows the full path | server, for connection and project |
 | The same folder, once more | `zack runner on` in that folder | a private file on the computer |
 | This issue | a person assigns it and a person moves it to `todo` | the audit trail |
+| At a usage limit another agent goes on with it | the same person as the first, in the browser. Without it the work waits | server, on the connection |
 
 The switches are a page with a form, `/runner`. They are no operation, so no agent tool, no command and
 no API token reaches them. The server never starts anything. It answers what is ready, and the listener
@@ -36,6 +37,8 @@ was told with `--client`, on macOS and Linux.
 | The agent does more than it should | It starts with the person's own client settings. Edits in its folder and Zack are allowed on top, and for Claude Code `git add` and `git commit`. Whatever would ask a person is refused. OpenCode never asks in `run`, so it gets rules of its own, see below. "Skip all permissions" is never used. | The agent runs as the same user, without a sandbox. |
 | Secrets leak into the agent | It gets a short list of environment variables. Keys still need a release each time. | Files of the same user. |
 | It never ends | One at a time for the whole computer, whichever profile it came from. A turn that ends without a result starts no other one, and a card asks the person. | A turn has no time limit. It runs until it ends or the person stops it. |
+| An account at its limit is started again and again | It waits until the time that the service itself named, goes on twice at most, and then a card asks. Nothing new starts with this account before that time. | Without a named time it tries once an hour. |
+| Work wanders between agents that nobody chose | Only if the person switched it on, only to a ready agent of the same person, only if nobody else changed the words, and twice at most after each pick of a person. The new computer needs all of the table above. | None known. |
 | Two starts for one issue | See below. | None known. |
 | A stop that does not stop | Stopping waits for a start that is on its way and forbids it. It ends everything the client started, politely first, then hard, also when the client itself is gone, and says so if something still runs. It finds what carries the mark of the session, and the group of each turn as long as its client or something with the mark is in it. | A process that took the mark off and left its group. macOS does not tell what its own programs carry, so there one of them (`sleep`, `tail`) can stay when all others in its group are gone. |
 | Private issues | Only if the person allowed the agent private access when connecting. | None beyond that. |
@@ -51,12 +54,14 @@ One small file on the computer holds the one issue at work. Each step is in it b
 - **Start.** First the worktree, then another look at the issue and all switches. The client begins
   behind a gate and goes on only after its number is on the disk. If the listener dies in between,
   the client ends without having done anything, and a card says so. An issue that has had a client
-  never gets a second one, until a person moves it to `todo` again.
+  never gets a second one, until a person moves it to `todo` again. The one exception is an account or a
+  service that stopped it, see below.
 - **Listener restarts, agent still runs.** The new listener knows it by number and start time.
 - **The agent asks.** Its turn ends. The answer wakes exactly that session, by the same code as every
   other session, but only while the server says that the issue is at work here, in the folder that
   is allowed. Without an answer of the server nobody is woken. Until then the place stays taken, so an open question holds up what comes next.
-- **The turn ends without a question and without handing in,** or a switch went off, the issue
+- **Its account or its service stops it.** See "When an account is at its limit".
+- **The turn ends without a question and without handing in** for any other reason, or a switch went off, the issue
   went to another project, or another folder was allowed for it. The client ends and a card tells the person. Nothing starts by itself.
 - **Handed in.** The client ends. The result is the card of every finished issue. The branch is
   `zack/z-<number>`. Codex and OpenCode cannot commit there, so Zack commits what they left.
@@ -150,6 +155,35 @@ who agrees to a proposal.
 | Files are lost | Nothing deletes, resets or overwrites the old folder. What comes back gets a new folder beside it (`z-5-2`), unless the old one is exactly what was handed over. |
 | The text of the issue changes after the pick | It waits until a person moves it to `todo`, as above. The Stand counts as text too, except what the leaving agent writes. |
 | One side has an older Zack | An older server gives no handovers, and `zack runner status` says so. An older computer gets no work that another one began, and the list says that it needs an update. |
+
+## When an account is at its limit
+
+Every client writes down how its last turn ended. Claude Code and Codex do it in the file of the session,
+OpenCode answers it. Zack reads that and tells these apart. It never guesses from what an agent said.
+
+| What the client noted | What happens to work that started by itself |
+|---|---|
+| A usage limit, with the time when it ends | It rests until then and the same session goes on. The issue says so in one comment. |
+| The service failed | It rests for 2 minutes, the second time for 10, and the same session goes on. |
+| Nobody is signed in | A card asks. Once the person signed in and says "Go on", the same session goes on. |
+| The service refuses it, or nothing of all this | It ended without a result. A card says so, and nothing starts by itself. |
+
+While it rests, the place on the computer is free for the other profiles. After it went on twice by itself, the next
+stop is a card: "Go on at 14:20", "Give it to Codex on the server" if such an agent is ready, "Leave it".
+"Give it to" is the same as a pick in the app, with everything that "Handing over" says. "Leave it" leaves
+the files where they are.
+
+**Another agent instead of waiting.** `/runner` has this switch for each computer, and it is off at first.
+Then the work goes over at once if another agent of the same person is ready. It takes the files along and
+no last words, because the account that stopped has none. What its Stand said before goes along.
+
+**A session that a person opened** gets the same card once per limit, in their Inbox. "Go on" resumes it when
+the limit ends, if its window is closed by then, and writes into the window if it is still open. Whoever
+goes on in the window before that needs no card, so it goes away. Sessions inside another program are left out.
+
+**Where it shows.** The agent says "Limited until 14:20" or "Signed out" wherever it is shown, and the list
+of who can take an issue does too. A computer says this only about itself, and the time ends it by itself. The
+name of the account, its plan and its numbers never leave the computer.
 
 ## Stopping
 

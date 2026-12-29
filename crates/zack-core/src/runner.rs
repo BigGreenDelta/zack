@@ -6,7 +6,7 @@ use crate::access::{Viewer, db};
 use crate::{Call, Core, Tx, issue_free, issue_ready, issue_visible, sync};
 use sqlx::Row;
 use zack_proto::{
-    ErrorCode, Id,
+    ErrorCode, Id, Time,
     runner::{Arrived, Files, Handed, Known, Leaving, Left, Offer, Place, Readiness, Task, Work},
 };
 
@@ -40,10 +40,20 @@ macro_rules! persons_word {
 macro_rules! lets_go {
     () => {
         concat!(
-            "(", persons_word!("given"), " OR given.op='issue.update' AND ", by_hand!("given"), "
+            "(", persons_word!("given"), " OR given.op='runner.passed' AND given.actor_id=$2 OR given.op='issue.update' AND ", by_hand!("given"), "
                AND EXISTS(SELECT FROM audit_events yes JOIN proposals p ON p.workspace_id=$1 AND 'proposal:'||p.id=yes.subjects[1] AND p.author_id=$3
                  JOIN audit_events made ON made.workspace_id=$1 AND made.subjects[1]=yes.subjects[1] AND made.actor_id=$3 AND made.sync_seq<yes.sync_seq
                  WHERE yes.workspace_id=$1 AND yes.sync_seq=given.sync_seq AND yes.op='proposal.resolve' AND ", by_hand!("made"), "))"
+        )
+    };
+}
+/// Whether agent $2 got the issue by a word of its person: this pick, or what they allowed before for
+/// the case that another agent of theirs is at its limit.
+macro_rules! picked {
+    () => {
+        concat!(
+            "(", persons_word!("given"), " OR given.op='runner.passed'
+               AND EXISTS(SELECT FROM actors p WHERE p.workspace_id=$1 AND p.id=given.actor_id AND p.owner_id=$3))"
         )
     };
 }
@@ -375,7 +385,7 @@ pub(crate) async fn tasks(
          WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND i.archived_at IS NULL AND ",
         issue_visible!(),
         " AND ",
-        persons_word!("given"),
+        picked!(),
         " AND (",
         issue_ready!(),
         // A pick after the departure is a new pick, whoever it was meant for before.
@@ -425,7 +435,7 @@ pub(crate) async fn tasks(
     Ok(rows.iter().map(task).collect())
 }
 
-async fn stand(
+pub(crate) async fn stand(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     known: Option<Id>,
@@ -478,8 +488,9 @@ pub async fn places(
         " LEFT JOIN ",
         last_run!(),
         " run ON true),
-         there AS (SELECT c.actor_id,c.device_label,CASE
+         there AS (SELECT c.actor_id,c.device_label,CASE WHEN c.limited_until>now() THEN c.limited_until END AS limited,CASE
              WHEN NOT COALESCE(s.here,false) THEN 'offline'
+             WHEN c.signed_out OR c.limited_until>now() THEN 'halted'
              WHEN ",
         folder!("c.id", "one.project_id"),
         " IS NULL OR one.scope='private' AND NOT ('private'=ANY(c.scopes) AND one.owner=a.owner_id) THEN 'by_hand'
@@ -492,9 +503,9 @@ pub async fn places(
              WHERE s.workspace_id=$1 AND s.connection_id=c.id AND s.archived_at IS NULL) s ON true
            WHERE c.workspace_id=$1 AND c.revoked_at IS NULL AND c.archived_at IS NULL AND $5::uuid IS NOT NULL),
          best AS (SELECT DISTINCT ON (actor_id) actor_id,state FROM there
-           ORDER BY actor_id,array_position(ARRAY['ready','working','old','by_hand','offline'],state))
+           ORDER BY actor_id,array_position(ARRAY['ready','working','halted','old','by_hand','offline'],state))
          SELECT actor_id,state,CASE state WHEN 'offline' THEN (array_agg(device_label ORDER BY seen DESC NULLS LAST))[1:1]
-             ELSE array_agg(device_label ORDER BY device_label) END AS computers
+             ELSE array_agg(device_label ORDER BY device_label) END AS computers,min(limited) AS limited
          FROM there JOIN best USING (actor_id,state) GROUP BY actor_id,state"
     )
     .bind(issue)
@@ -505,9 +516,18 @@ pub async fn places(
     let place = |row: &sqlx::postgres::PgRow| Place {
         agent: row.get("actor_id"),
         computers: row.get("computers"),
+        halted: (row.get::<&str, _>("state") == "halted")
+            .then(|| {
+                crate::account::halted(
+                    row.get("limited"),
+                    row.get::<Option<Time>, _>("limited").is_none(),
+                )
+            })
+            .flatten(),
         state: match row.get("state") {
             "ready" => Readiness::Ready,
-            "working" => Readiness::Working,
+            // An app from before `halted` shows this one, and that is no worse than the truth.
+            "working" | "halted" => Readiness::Working,
             "old" => Readiness::Old,
             "by_hand" => Readiness::ByHand,
             _ => Readiness::Offline,

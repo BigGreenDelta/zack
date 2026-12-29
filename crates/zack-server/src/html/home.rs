@@ -3,7 +3,7 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_core::{issue_acceptor, issue_live, rights};
+use zack_core::{account, issue_acceptor, issue_live, rights};
 use zack_proto::{Fact, FactListInput, List, Page, T3, Vouched, VouchedBy};
 
 /// Rows per list.
@@ -318,7 +318,8 @@ async fn computers(
            SELECT c.id,a.id=$2 AS me,a.name,coalesce(c.host,c.device_label) AS place,c.client_id='zack-web' AS web,
                   coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at,
                   (SELECT s.t3 FROM agent_sessions s WHERE s.workspace_id=c.workspace_id AND s.connection_id=c.id
-                    AND s.t3 IS NOT NULL AND s.archived_at IS NULL ORDER BY s.last_seen DESC,s.id LIMIT 1) AS t3
+                    AND s.t3 IS NOT NULL AND s.archived_at IS NULL ORDER BY s.last_seen DESC,s.id LIMIT 1) AS t3,
+                  c.signed_out,CASE WHEN c.limited_until>now() THEN c.limited_until END AS limited
            FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
            LEFT JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
            LEFT JOIN api_tokens t ON t.workspace_id=c.workspace_id AND t.id=c.id
@@ -326,7 +327,7 @@ async fn computers(
              AND a.enabled AND a.archived_at IS NULL
              AND (f.revoked_at IS NULL AND f.expires_at>now() OR t.id IS NOT NULL AND t.revoked_at IS NULL)
            UNION ALL
-           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at,NULL
+           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at,NULL,false,NULL
            FROM api_tokens t JOIN actors a ON a.workspace_id=t.workspace_id AND a.id=t.actor_id
            WHERE t.workspace_id=$1 AND $2 IN (a.id,a.owner_id) AND t.revoked_at IS NULL
              AND a.enabled AND a.archived_at IS NULL
@@ -376,8 +377,17 @@ async fn computers(
             let (link, label) = (esc(&t3.link()), cut(&t3.label, 100));
             format!("<small><a href=\"{link}\" rel=\"noreferrer\">T3 · {label}</a></small>")
         });
+        // What its computer said about its account.
+        let account = match row.get::<Option<Time>, _>("limited") {
+            _ if row.get("signed_out") => format!(" · {}", t!("resume.its_client_is_signed_out")),
+            Some(at) => {
+                let at = account::clock(tx, p.workspace, p.actor, at).await?;
+                format!(" · {}", t!("resume.limited_until", at = at))
+            }
+            None => String::new(),
+        };
         let piece = format!(
-            "<li><div><span><b>{logo}{title}</b><small>{whose}{used}</small>{t3}</span>{end}</div></li>"
+            "<li><div><span><b>{logo}{title}</b><small>{whose}{used}{account}</small>{t3}</span>{end}</div></li>"
         );
         if !out.push(&piece) {
             break;

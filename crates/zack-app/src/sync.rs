@@ -3254,17 +3254,20 @@ pub(crate) fn ahead(at: &Value) -> Option<String> {
 }
 fn clock(at: &Value) -> Option<String> {
     let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
+    Some(moment(at.to_utc()))
+}
+pub(crate) fn moment(at: DateTime<Utc>) -> String {
     let at = at.with_timezone(&Local);
     let today = at.date_naive() == Local::now().date_naive();
     let time = at.format("%H:%M").to_string();
-    Some(match today {
+    match today {
         true => time,
         false => t!(
             "sync.time_on_day",
             time = time,
             day = worded(&short(at.date_naive()))
         ),
-    })
+    }
 }
 /// The words for the clients are ours.
 fn client(receipt: &Value) -> &'static str {
@@ -3814,14 +3817,18 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let words = words.filter_map(|c| when(&c.data["at"]));
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
-            .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]))
-            .and_then(|t| t["device_label"].as_str());
+            .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]));
+        let halted = target.and_then(|t| serde_json::from_value(t["halted"].clone()).ok());
         db.agents.push(Agent {
             id,
             session: r.id.clone(),
             state,
+            halted,
             on: number(&r.data["issue"]),
-            machine: target.unwrap_or(t!("sync.unknown")).into(),
+            machine: target
+                .and_then(|t| t["device_label"].as_str())
+                .unwrap_or(t!("sync.unknown"))
+                .into(),
             wake: if listener {
                 t!("demo.instantly").into()
             } else {
@@ -3855,6 +3862,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             id,
             session: String::new(),
             state: asks.map_or(AgentState::Idle, |_| AgentState::Waiting),
+            halted: serde_json::from_value(target["halted"].clone()).ok(),
             on: asks.map_or_else(String::new, |r| number(&r.data["issue"])),
             machine: target["device_label"]
                 .as_str()

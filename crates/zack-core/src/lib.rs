@@ -1,4 +1,5 @@
 pub mod access;
+pub mod account;
 pub mod attachments;
 pub mod audit;
 pub mod auth;

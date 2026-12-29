@@ -415,3 +415,5 @@ async fn an_offer_becomes_a_card_and_nothing_more() {
     child.kill().await.unwrap();
     assert!(shop.desk.starts().is_empty() && shop.claim().is_none());
 }
+#[path = "resume.rs"]
+mod resume;
