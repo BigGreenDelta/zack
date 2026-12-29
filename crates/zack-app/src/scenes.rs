@@ -72,10 +72,15 @@ fn a_new_person(s: &State) -> RecordId {
     RecordId::new(CrmKind::Contact, one.map_or("", |c| &c.id))
 }
 const SAMPLE_LINE: &str = "Hotel Lindenhof, Clara Voss, clara@lindenhof.example";
-fn deal_in(s: &State, stage: usize) -> RecordId {
-    let stage = s.db.pipelines[0].stages[stage].id;
-    let one = s.db.deals.iter().find(|d| d.stage == stage);
-    RecordId::new(CrmKind::Deal, one.map_or("", |d| &d.id))
+/// The one with the longest history among the first rows, so that its row is in sight.
+fn in_sight(s: &State) -> RecordId {
+    let deck = s.crm_deck();
+    let rows = deck.groups.first().into_iter().flat_map(|g| &g.1);
+    let rows = rows
+        .take(6)
+        .filter_map(|n| s.db.customer_at(deck.id(&s.db, *n)?));
+    let one = rows.max_by_key(|c| (s.timeline(c).len(), c.people.len()));
+    one.map_or(RecordId::new(CrmKind::Deal, ""), |c| c.main())
 }
 fn at_agents(s: &mut State) {
     at(s, [Act::Go(Screen::Agents)]);
@@ -1683,34 +1688,37 @@ pub static SCENES: &[Scene] = &[
         customers(s, false);
         let stage = s.db.pipelines[0].stages[1].id;
         at(s, [Act::from(List::Name(stage))]);
+        if let Some((_, edit)) = &mut s.crm.lists.naming {
+            edit.focused = true;
+        }
     }),
-    ("crm-record", |s| record(s, |s| deal_in(s, 2), [])),
+    ("crm-record", |s| record(s, in_sight, [])),
     ("crm-record-company", |s| record(s, a_company, [])),
     ("crm-record-contact", |s| record(s, a_person, [])),
     // Nothing happened yet, as with most of what an import brings.
     ("crm-record-new", |s| record(s, a_new_person, [])),
     ("crm-record-person", |s| {
-        record(s, |s| deal_in(s, 2), []);
+        record(s, in_sight, []);
         let who = s.record().and_then(|r| s.db.customer_at(&r.id));
         let who = who.and_then(|c| Some(c.people.first()?.id.clone()));
         at(s, who.map(|id| crm_record::Do::Who(id).into()));
     }),
     ("crm-record-then", |s| {
         let call = crm_record::Do::Write(crm_record::Write::Call);
-        record(s, |s| deal_in(s, 2), [call]);
+        record(s, in_sight, [call]);
         s.comment = TextEdit::new(t!("crm_app.sample_call_prices"));
         s.crm.record.then = TextEdit::new(t!("contacts.send_the_offer_on_friday"));
         s.crm.record.then.focused = true;
     }),
     ("crm-record-lost", |s| {
-        record(s, |s| deal_in(s, 2), []);
+        record(s, in_sight, []);
         let lost = s.db.pipelines[0].stages[4].id;
         let row = s.open.clone().unwrap_or_default();
         at(s, [List::Set("stage", vec![row], json!(lost)).into()]);
     }),
     ("crm-record-plus", |s| {
-        let on = deal_in(s, 2);
-        record(s, |s| deal_in(s, 2), [crm_record::Do::Plus(on)]);
+        let on = in_sight(s);
+        record(s, in_sight, [crm_record::Do::Plus(on)]);
     }),
     // The worst that a workspace can hold.
     ("crm-record-worst", |s| {

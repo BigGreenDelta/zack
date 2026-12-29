@@ -220,16 +220,26 @@ fn blank(kind: &str, me: Option<Id>, now: DateTime<Utc>) -> Value {
         "created": now, "scope": "workspace", "stage_since": now, "currency": "EUR",
         "pipeline": Id::nil(), "stage": Id::nil(), "stages": [], "of": "contact", "key": "",
         "type": "text", "owner": me.unwrap_or_default(), "company_by_mail": true});
-    let needs = match kind {
-        "company" => "name archived creator created scope",
-        "deal" => "name archived creator created scope stage_since currency pipeline stage",
-        "crm_pipeline" => "name archived position stages",
-        "crm_field" => "name archived position of key type",
-        "crm_settings" => "currency company_by_mail",
-        _ => "",
+    let needs: &[&str] = match kind {
+        "company" => &["name", "archived", "creator", "created", "scope"],
+        "deal" => &[
+            "name",
+            "archived",
+            "creator",
+            "created",
+            "scope",
+            "stage_since",
+            "currency",
+            "pipeline",
+            "stage",
+        ],
+        "crm_pipeline" => &["name", "archived", "position", "stages"],
+        "crm_field" => &["name", "archived", "position", "of", "key", "type"],
+        "crm_settings" => &["currency", "company_by_mail"],
+        _ => &[],
     };
     if let Some(all) = all.as_object_mut() {
-        all.retain(|k, _| needs.split(' ').any(|n| n == k));
+        all.retain(|k, _| needs.contains(&&**k));
     }
     all
 }

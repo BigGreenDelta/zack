@@ -59,6 +59,19 @@ fn ago(days: i64, hour: u32, minute: u32) -> DateTime<Utc> {
 }
 
 pub(super) fn fill(db: &mut Db) {
+    let is = CrmSettings {
+        id: key_id("customers"),
+        rev: zack_proto::Rev::ZERO,
+        currency: s("EUR"),
+        company_by_mail: true,
+        mail: Some(s("customers@mail.example.com")),
+    };
+    db.crm_settings.push(Rec {
+        id: is.id.to_string(),
+        rev: s("0"),
+        unsent: false,
+        is,
+    });
     db.crm = true;
     setup(db);
     companies(db);
@@ -286,7 +299,7 @@ fn said(db: &mut Db) {
         for k in 0..1 + dice(n + 51, 5) {
             let (kind, text, outcome) = words[(n + k * 3) % words.len()];
             let mail = kind == NoteKind::Email;
-            let out = (n + k) % 3 != 0;
+            let out = text != t!("crm_app.sample_mail_terms") && (mail || (n + k) % 3 != 0);
             let who = db.person_called(&json!(d.owner));
             let theirs = person.map_or("", |c| &c.email);
             let ours = format!("{who}@example.com");
@@ -298,7 +311,7 @@ fn said(db: &mut Db) {
             );
             made.push(Arc::new(Note {
                 kind,
-                title: match mail {
+                title: match mail && out {
                     true => s(t!("crm_app.sample_mail_title")),
                     false => String::new(),
                 },
@@ -369,7 +382,8 @@ fn tasks(db: &mut Db) {
         about.extend(person.map(|c| RecordId::new(CrmKind::Contact, &*c.id)));
         about.sort();
         let day = today() + TimeDelta::days(days);
-        let who = ["leo", "mara", "leo", "jonas"][n % 4];
+        let who = db.person_called(&json!(d.owner));
+        let who = &*if who.is_empty() { s("leo") } else { who };
         made.push(Arc::new(Issue {
             about,
             task: Some(task),

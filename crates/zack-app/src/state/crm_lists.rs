@@ -78,6 +78,8 @@ pub struct Local {
     pub add: TextEdit,
     /// Somebody types in it, so the board has a card for it.
     pub adding: bool,
+    /// The row that was asked for from elsewhere, until the list has gone there.
+    pub(super) show: Option<String>,
     /// Who the typed line would add once more. True: beyond doubt.
     pub already: Option<(RecordId, bool)>,
     /// The row a customer had before their first deal, by that deal. Undo takes the deal away again.
@@ -152,9 +154,8 @@ impl State {
         let mut add = |kind, at: usize, id: &str| {
             let Some(c) = db.customer_at(id) else { return };
             let steps = c.steps(db);
-            let here = project.is_none_or(|p| {
-                c.project(db) == p || c.deal.is_none() && c.people.iter().any(|c| c.project == p)
-            });
+            let here = project
+                .is_none_or(|p| c.project(db) == p || c.people.iter().any(|c| c.project == p));
             if !here || !self.has_place(&c, tab, filter) {
                 return;
             }
@@ -439,6 +440,7 @@ impl State {
         if let Some(g) = self.group_at(&row).filter(|g| self.folded(g)) {
             self.apply(Act::Fold(g));
         }
+        self.crm.lists.show = Some(format!("row-{row}"));
         self.go_to(row);
     }
     pub(crate) fn customer_named(&self, id: &str) -> String {
@@ -542,11 +544,23 @@ impl State {
 
 /// Addresses that say nothing about where somebody works.
 fn is_free_mail(host: &str) -> bool {
-    const FREE: &str = "gmail googlemail outlook hotmail live yahoo icloud me gmx web t-online aol \
-                        proton protonmail";
-    host.split('.')
-        .next()
-        .is_some_and(|h| FREE.split(' ').any(|f| f == h))
+    const FREE: &[&str] = &[
+        "gmail",
+        "googlemail",
+        "outlook",
+        "hotmail",
+        "live",
+        "yahoo",
+        "icloud",
+        "me",
+        "gmx",
+        "web",
+        "t-online",
+        "aol",
+        "proton",
+        "protonmail",
+    ];
+    host.split('.').next().is_some_and(|h| FREE.contains(&h))
 }
 /// What one typed or pasted line says about a customer.
 #[derive(Debug, Default, PartialEq)]

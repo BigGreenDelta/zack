@@ -971,7 +971,7 @@ fn approve(s: &State, i: &Issue) -> El {
 /// A folded column, wide enough for "Verloren".
 const RAIL: f32 = 58.0;
 /// The same of customers, wide enough for "Gewonnen".
-const WIDE_RAIL: f32 = 72.0;
+const WIDE_RAIL: f32 = 78.0;
 pub(super) fn columns(key: &str) -> El {
     row()
         .key(key)

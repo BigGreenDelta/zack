@@ -533,7 +533,7 @@ impl State {
 
     pub(super) fn customers_menu(&mut self) {
         let mut items = vec![MenuItem::new(
-            &icons::DOWN,
+            &icons::ARROWDOWN,
             t!("crm_bring.import"),
             Act::Go(Screen::CrmImport),
         )];

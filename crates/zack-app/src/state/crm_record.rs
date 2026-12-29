@@ -186,8 +186,27 @@ impl Local {
 /// The parts of an address that is shown and typed as one.
 const PLACE: [&str; 4] = ["address", "zip", "city", "country"];
 /// Fields with a place of their own on the panel, or that nobody types.
-const ELSEWHERE: &str = "name companies contacts stage pipeline currency owner project labels scope \
-                         zip city country domains next parent industry size linkedin";
+const ELSEWHERE: &[&str] = &[
+    "name",
+    "companies",
+    "contacts",
+    "stage",
+    "pipeline",
+    "currency",
+    "owner",
+    "project",
+    "labels",
+    "scope",
+    "zip",
+    "city",
+    "country",
+    "domains",
+    "next",
+    "parent",
+    "industry",
+    "size",
+    "linkedin",
+];
 /// The ones that everybody has of a person, also as long as they are empty.
 const REACH: [&str; 3] = ["role", "email", "phone"];
 
@@ -770,8 +789,7 @@ impl State {
         let domain = |f: &Known| f.name() == "domain" && (!filled || !data["website"].is_null());
         let reach = |f: &Known| r.kind == CrmKind::Contact && REACH.contains(&&*f.name());
         let all = crm_fields::all(r.kind, own).into_iter();
-        let all =
-            all.filter(|f| f.edits() && !ELSEWHERE.split(' ').any(|x| x == f.name()) && !domain(f));
+        let all = all.filter(|f| f.edits() && !ELSEWHERE.contains(&&*f.name()) && !domain(f));
         // What a deal is about stands in its history, and nobody asks for a reason before it is lost.
         let quiet = |f: &Known| r.kind == CrmKind::Deal && matches!(&*f.name(), "about" | "reason");
         all.filter(|f| (says(f) || reach(f)) == filled && (filled || !quiet(f)))

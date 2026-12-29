@@ -3018,6 +3018,8 @@ impl State {
             tx.scroll_into_view(x.anchor.clone());
         } else if let Some(Overlay::Plan(x)) = &self.ov {
             tx.scroll_into_view(x.anchor());
+        } else if let Some(row) = self.crm.lists.show.take() {
+            tx.scroll_into_view(row);
         } else if !beside
             && self.open.is_some()
             && let Some(row) = self.cursor_row()

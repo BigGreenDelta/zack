@@ -728,6 +728,14 @@ fn opening_from_elsewhere_brings_the_row_into_view() {
     ui.run(Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Deal, &*won))));
     assert_eq!((&ui.s().cur, ui.s().crm_tab()), (&won, Tab::All));
     assert!(ui.has(&format!("row-{won}")) && ui.panel());
+    // Also with the pointer, from the search, while somebody else is open beside the list.
+    let far = ui.ids(2).pop().unwrap();
+    for id in [&far, &ui.ids(0)[0].clone()] {
+        ui.0.update(|s, _| s.pointer = true);
+        ui.run(Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Deal, &**id))));
+        let (_, y) = ui.at(&format!("row-{id}"));
+        assert!(y > 90.0 && y < 900.0, "{y}");
+    }
 }
 
 #[test]

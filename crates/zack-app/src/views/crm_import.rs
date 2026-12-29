@@ -197,7 +197,7 @@ fn how_to(s: &State) -> El {
             .on_press(copy_it(words.into()));
         focusable(e, t)
     };
-    let to_hubspot = quiet(t!("crm_bring.open_hubspot"), Act::OpenUrl(HUBSPOT.into()));
+    let to_hubspot = quiet(t!("crm_bring.open_hubspot"), Act::OpenUrl(HUBSPOT.into())).ml(-10.0);
     let to_keys = quiet(t!("crm_bring.open_keys"), Act::AddKey);
     let rights = RIGHTS.into_iter().map(word).collect();
     col()

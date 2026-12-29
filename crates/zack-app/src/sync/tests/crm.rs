@@ -249,7 +249,7 @@ fn what_a_screen_asks_comes_back_to_it() {
             std::thread::sleep(Wait::from_millis(5));
         }
     };
-    let input = json!({"limit": 5});
+    let input = json!({"contact": C1});
     let key = ask(&mut ui, input.clone());
     let said = heard(&mut ui, &key);
     assert!(said.is_ok(), "{said:?}");
@@ -471,6 +471,6 @@ fn a_stage_that_goes_offline_takes_its_deals_along() {
     fake.lock().unwrap().down = false;
     round_now(&mut ui);
     wait(&mut ui, "sent", |s| s.queued == 0);
-    let sent = bodies(&fake, "crm.pipeline").pop().unwrap();
-    assert_eq!(sent["moved"], json!({ FIRST: SECOND }));
+    let sent = bodies(&fake, "crm.save").pop().unwrap();
+    assert_eq!(sent["pipeline"]["moved"], json!({ FIRST: SECOND }));
 }

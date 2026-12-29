@@ -209,7 +209,10 @@ pub(super) fn stage_name(s: &State, stage: &str) -> Option<El> {
                 s.run(Do::Named.into(), tx);
             }
         });
-    (id.to_string() == stage).then(|| field(t, input, edit.focused).h(26.0).min_w(90.0))
+    // The words stay where the name stood.
+    let edge = field(t, input, edit.focused).min_h(24.0).h(24.0).pl(6.0);
+    let edge = edge.pr(6.0).mx(-7.0).radius(6.0).min_w(110.0);
+    (id.to_string() == stage).then_some(edge)
 }
 /// The grey words behind the name: which deal it is, if there is another one, and the person.
 fn more(s: &State, c: &Customer) -> Vec<String> {

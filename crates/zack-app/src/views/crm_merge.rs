@@ -32,7 +32,9 @@ pub(super) fn sheet(s: &State, size: (f32, f32)) -> El {
     let go = both.map(|_| {
         let go = button(t, Kind::Primary, None, title, "cmd ret", does(Do::Merge));
         let go = if here.busy() { go.opacity(0.45) } else { go };
-        foot(s).child(go.key("merge-go"))
+        let swap = t!("crm_bring.swap");
+        let swap = ghost(t, swap, t.ink2, does(Do::Swap)).key("merge-swap");
+        foot(s).child(swap).child(gap()).child(go.key("merge-go"))
     });
     let all = col().child(body).children(go).child(leave(t));
     dialog(s, size, title, 440.0, all)
@@ -56,7 +58,7 @@ fn one(s: &State, r: &RecordId) -> El {
         .items_center()
         .child(ic(kind_icon(r.kind), 14.0, t.ink3))
         .child(name)
-        .child(cut(about.join(" · "), META, t.ink3).shrink_by(20.0))
+        .child(cut(about.join(" · "), META, t.ink3).shrink_by(super::crm::LATER))
 }
 /// Who is the same as this one?
 fn find(s: &State) -> Vec<El> {
@@ -94,8 +96,7 @@ fn sure(s: &State, keep: &RecordId, gone: &RecordId) -> Vec<El> {
             .child(word)
             .child(one(s, r).grow(1.0).w(0.0).min_w(0.0))
     };
-    let swap = ghost(t, t!("crm_bring.swap"), t.ink2, does(Do::Swap)).key("merge-swap");
-    let stays = line(t!("crm_bring.stays"), keep).child(swap);
+    let stays = line(t!("crm_bring.stays"), keep);
     let moves = moving(&s.db, gone);
     let words = match moves.is_empty() {
         true => t!("crm_bring.merge_text").to_owned(),
