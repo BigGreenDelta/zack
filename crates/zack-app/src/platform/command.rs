@@ -11,7 +11,10 @@ pub fn run(
     words: &'static [&'static str],
     then: impl FnOnce(&mut State, Result<String, String>) + Send + 'static,
 ) -> bool {
-    let (Some(hand), Some(zack)) = (s.shell.hand.clone(), signin::cli()) else {
+    let Some(hand) = s.shell.hand.clone() else {
+        return false;
+    };
+    let Some(zack) = signin::cli() else {
         return false;
     };
     std::thread::spawn(move || {

@@ -28,6 +28,8 @@ pub enum Do {
     NoLeStack,
     /// The light icon.
     Light(bool),
+    /// Where the system decides about notifications.
+    System,
     Report,
     CopyReport,
     HideReport,
@@ -162,16 +164,18 @@ impl State {
     }
     /// Asks the command once whether LeStack is here. Snapshots and tests have no command.
     pub fn look_for_lestack(&mut self) {
-        if !std::mem::replace(&mut self.settings.looked, true) {
-            command::run(self, &["lestack", "status", "--json"], |s, said| {
-                let said = said.ok().and_then(|text| read(&text));
-                s.settings.lestack = match said {
-                    Some(v) if v["on"] == true => LeStack::On,
-                    Some(v) if v["possible"] == true => LeStack::Off,
-                    _ => LeStack::Unknown,
-                };
-            });
+        if self.settings.looked {
+            return;
         }
+        let words = &["lestack", "status", "--json"];
+        self.settings.looked = command::run(self, words, |s, said| {
+            let said = said.ok().and_then(|text| read(&text));
+            s.settings.lestack = match said {
+                Some(v) if v["on"] == true => LeStack::On,
+                Some(v) if v["possible"] == true => LeStack::Off,
+                _ => LeStack::Unknown,
+            };
+        });
     }
     fn lestack(&mut self, on: bool) {
         let before = self.settings.lestack;
@@ -221,6 +225,12 @@ impl State {
                 self.settings.light = on;
                 self.save_prefs();
                 icon::show(on);
+            }
+            Do::System => {
+                if rune_notify::open_settings().is_err() {
+                    let text = "Open the notification settings of your system.";
+                    self.say(text, ToastAct::None);
+                }
             }
             Do::Report => {
                 let started = command::run(self, &["report"], |s, said| match said {

@@ -129,6 +129,16 @@ fn you(s: &State) -> Vec<El> {
     all.push(line(t, "Language", "English", None));
 
     all.push(group(t, "How you hear about a question"));
+    let here = "While this window is not in front. Your system can hold them back.";
+    let system = button(
+        t,
+        Kind::Secondary,
+        None,
+        "System settings",
+        "",
+        act(Do::System),
+    );
+    all.push(line(t, "Notifications here", here, Some(system)));
     let sounds = "A quiet sound when somebody waits for you.";
     all.push(switch(
         t,
