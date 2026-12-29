@@ -139,7 +139,9 @@ async fn contacts_reach_a_project_that_is_no_product() {
     theirs["company"] = json!("Example GmbH");
     theirs["expected"] = theirs["rev"].take();
     let fields = theirs.as_object_mut().unwrap();
-    fields.retain(|k, _| k != "rev" && k != "creator");
+    // What only the server writes.
+    let read_only = ["rev", "creator", "source", "last", "contacted", "created"];
+    fields.retain(|k, _| !read_only.contains(&k.as_str()));
     stack.op("contact.save", theirs).await;
     until(&mut ui, "their company", async |s| {
         s.db.contact(&anna)

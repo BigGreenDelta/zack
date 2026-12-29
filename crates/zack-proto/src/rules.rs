@@ -145,6 +145,13 @@ pub fn probability(deal: &Deal, pipelines: &[Pipeline]) -> Option<u8> {
     let own = deal.probability;
     own.or_else(|| Some(stage(deal, pipelines)?.probability))
 }
+/// Whole cents of what it is worth, times how likely it is. Rounded once for each deal and exact, as
+/// `deal_weighted` does it in SQL.
+pub fn weighted(deal: &Deal, pipelines: &[Pipeline]) -> Option<i64> {
+    let all = i128::from(deal.cents?) * i128::from(probability(deal, pipelines)?);
+    let whole = (all.abs() + 50) / 100 * all.signum();
+    i64::try_from(whole).ok()
+}
 /// Whole days since it came to its stage.
 pub fn stage_days(deal: &Deal, now: Time) -> i64 {
     (now - deal.stage_since).num_days().max(0)
@@ -331,10 +338,7 @@ fn deal<'a>(
         "priority" => key(urgency(r.priority)),
         "kind" => key(r.kind.map(|k| k as usize)),
         "probability" => number(probability(r, seen.pipelines).map(f64::from)),
-        "weighted" => {
-            let likely = probability(r, seen.pipelines).map(f64::from);
-            number(cents.zip(likely).map(|(c, p)| c * p / 100.0))
-        }
+        "weighted" => number(weighted(r, seen.pipelines).map(|c| c as f64)),
         "stage_since" => Value::Moment(r.stage_since),
         "stage_days" => Value::Number(stage_days(r, seen.now) as f64),
         "stale" => Value::Yesno(stale(r, seen.pipelines, seen.now)),
@@ -1076,6 +1080,15 @@ mod tests {
         let open = || deal(json!({"cents":1050}));
         assert_eq!(is(open(), "probability"), "Number(20.0)");
         assert_eq!(is(open(), "weighted"), "Number(210.0)");
+        // Halves go away from zero, and no product is too large to be exact.
+        for (cents, percent, weighed) in [
+            (1001_i64, 50, 501_i64),
+            (-1001, 50, -501),
+            (99_999_999_999_951, 99, 98_999_999_999_951),
+        ] {
+            let one = deal(json!({"cents":cents,"probability":percent}));
+            assert_eq!(weighted(&one, &[]), Some(weighed));
+        }
         assert_eq!(is(open(), "state"), "Key(\"open\")");
         assert_eq!(is(open(), "stage_days"), "Number(10.0)");
         assert_eq!(is(open(), "stale"), "Yesno(true)");

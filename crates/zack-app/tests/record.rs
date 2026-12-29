@@ -37,6 +37,12 @@ impl Ui {
             }
         }
     }
+    /// Left, top, width and height.
+    fn rect(&self, key: &str) -> [f32; 4] {
+        let all = self.0.elements();
+        let e = all.iter().find(|e| e.key.as_deref() == Some(key));
+        e.unwrap_or_else(|| panic!("no {key}")).rect
+    }
     fn s(&self) -> &State {
         &self.0.state
     }
@@ -467,6 +473,28 @@ fn pages(width: f32) {
             ui.0.frame(DT);
         }
         assert!(ui.has("record-note"), "{r:?} at {width}");
+        // On a wide page the fields and what is linked have room to be read.
+        if width >= 1440.0 {
+            for side in ["facts", "links"] {
+                let [_, _, w, _] = ui.rect(&format!("record-{side}-{}", r.id));
+                assert!((256.0..=340.0).contains(&w), "{side} is {w} wide");
+            }
+        }
+    }
+    // The longest form of all, on the page and beside the list.
+    let r = contact(ui.s(), 0);
+    for open in [CrmAct::Open(r.clone()), CrmAct::Peek(r)] {
+        if matches!(open, CrmAct::Peek(_)) {
+            ui.run(Act::Go(Screen::Contacts));
+        }
+        ui.run(Act::Crm(open));
+        ui.act(Do::Write(Write::Call));
+        let [_, _, w, _] = ui.rect("record-then");
+        assert!(w >= 120.0, "the next step has {w} at {width}");
+        for key in ["record-save", "record-note", "record-then"] {
+            let [x, _, w, _] = ui.rect(key);
+            assert!(x >= 0.0 && x + w <= width, "{key} at {width}");
+        }
     }
 }
 #[test]

@@ -10,9 +10,10 @@ use crate::model::{
     CrmKind, DealStage, Direction, Issue, Note, NoteKind, Pipeline, RecordId, StageKind, TaskKind,
 };
 use crate::state::crm::CrmAct;
-use crate::state::crm_field::{self as field, read_moment, read_time};
+use crate::state::crm_field::{self as field, read_moment};
 use crate::state::crm_record::{
-    self as record, Do, Hit, Part, Seek, Sheet, Tab, Write, outcome, stage_glyph, typeable, written,
+    self as record, Do, Hit, Part, Seek, Sheet, Tab, Write, outcome, read_plan, stage_glyph,
+    typeable, written,
 };
 use crate::state::{Act, State, wiki_links};
 use crate::theme::Tokens;
@@ -77,10 +78,10 @@ pub fn view(s: &State, room: Room) -> El {
         e.px(20.0).pt(16.0).pb(64.0)
     };
     if width >= WIDE {
-        let side = (width * 0.24).clamp(232.0, 340.0).round();
+        let side = (width * 0.24).clamp(256.0, 340.0).round();
         let edge = |e: El, sides| e.border_sides(sides, s.t.line);
-        let left = pane("record-facts", facts(s, r)).w(side);
-        let right = pane("record-links", links(s, r)).w(side);
+        let left = pane("record-facts", facts(s, r)).grow(0.0).min_w(side);
+        let right = pane("record-links", links(s, r)).grow(0.0).min_w(side);
         let wide = width - side * 2.0;
         let past = pane("record-past", past(s, r, wide - 40.0))
             .grow(1.0)
@@ -134,11 +135,16 @@ fn page_head(s: &State, r: &RecordId, name: &str, width: f32) -> El {
         t!("crm_app.back_esc"),
         Act::Crm(CrmAct::Close),
     );
+    // The name stands large on the left. In one column it would be gone with its tab.
+    let title = match width >= WIDE {
+        true => txt(kind_name(r.kind), BODY, t.ink3),
+        false => cut(name, BOLD, t.ink).role("heading"),
+    };
     let mut e = head(t)
         .pl(8.0)
         .child(back.key("record-back"))
         .child(ic(kind_icon(r.kind), 16.0, t.ink3))
-        .child(cut(name, BOLD, t.ink).role("heading").min_w(0.0).shrink())
+        .child(title.min_w(0.0).shrink())
         .children(lock(t, is_private(s, r)))
         .child(gap());
     let all = s.around(r);
@@ -171,7 +177,9 @@ fn more(s: &State, r: &RecordId) -> El {
 }
 
 /// The record beside the list. `None` once it is gone.
-pub fn peek(s: &State, r: &RecordId) -> Option<El> {
+pub fn peek(s: &State, r: &RecordId, room: Room) -> Option<El> {
+    // In a small window the panel is narrower than it wants to be.
+    let wide = DRAWER.min(room.width);
     let t = &s.t;
     let name = s.db.record_name(r)?;
     let open = icon_button(
@@ -193,28 +201,33 @@ pub fn peek(s: &State, r: &RecordId) -> Option<El> {
             t!("contacts.close_esc"),
             Act::Crm(CrmAct::Close),
         ));
-    let room = DRAWER - 48.0;
     let body = scroll(&format!("record-peek-{}", r.id))
         .px(24.0)
         .pt(16.0)
         .pb(24.0)
-        .children(stages(s, r, DRAWER).map(|e| e.mx(-24.0).mt(-16.0).mb(12.0)))
+        .children(stages(s, r, wide).map(|e| e.mx(-24.0).mt(-16.0).mb(12.0)))
         .child(facts(s, r))
-        .child(links(s, r).mt(8.0))
-        .child(timeline(s, r, room).mt(24.0));
+        .child(links(s, r).mt(20.0))
+        .child(timeline(s, r, wide - 48.0).mt(24.0));
     let foot = col()
         .px(16.0)
         .pt(10.0)
         .pb(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(composer(s));
+        .child(composer(s, wide - 32.0));
     Some(drawer(s, "record", name.into(), [head, body, foot]))
 }
 
 // ── The stages of a deal ───────────────────────────────────────────────────
 
 fn mark(s: &State, p: &Pipeline, stage: &DealStage) -> Option<El> {
-    glyph(s, &stage_glyph(p, stage.id))
+    let open = p.stages.iter().filter(|x| x.kind == StageKind::Open);
+    let at = open.clone().position(|x| x.id == stage.id);
+    match at.filter(|at| *at > 0) {
+        // Here there is room to say how far it is.
+        Some(at) => Some(progress_ring(&s.t, at, open.count())),
+        None => glyph(s, &stage_glyph(p, stage.id)),
+    }
 }
 /// One press moves the deal. Where the names do not fit, the stage it is in says its own.
 fn stages(s: &State, r: &RecordId, width: f32) -> Option<El> {
@@ -434,6 +447,8 @@ fn input(s: &State, of: &str, label: &str, style: TextStyle) -> El {
     text_input(&s.crm.record.text, style)
         .key("record-field")
         .label(label)
+        // An address without a space stays inside the box.
+        .wrap_anywhere()
         .placeholder(t!("contacts.empty"), s.t.ink3)
         .color(s.t.ink)
         .on_edit(|s: &mut State| &mut s.crm.record.text)
@@ -479,7 +494,8 @@ fn fact(s: &State, f: &Known, data: &Value, typing: Option<&str>, edit: Act) -> 
     let t = &s.t;
     let (key, label) = (f.name(), field::name(f));
     let head = |e: El| {
-        let name = cut(&*label, META.lh(20.0), t.ink3).w(84.0).min_w(84.0);
+        let name = cut(&*label, META.lh(20.0), t.ink3).w(92.0).min_w(92.0);
+        let name = name.help_when_truncated(&*label);
         row().gap(4.0).items_start().child(name.mt(4.0)).child(e)
     };
     if typing == Some(&*key) {
@@ -496,14 +512,18 @@ fn fact(s: &State, f: &Known, data: &Value, typing: Option<&str>, edit: Act) -> 
         return head(e.grow(1.0).min_w(0.0)).py(1.0);
     }
     let v = field::value(data, &key);
-    let said = s.field_said(f, v, data);
+    let mut said = s.field_said(f, v, data);
+    if said.is_empty() && f.holds() == Holds::Yesno {
+        said = t!("crm_app.no").into();
+    }
     let empty = said.is_empty() || f.holds() == Holds::Yesno && *v != true;
     let mut e = row()
         .key(format!("field-{key}"))
         .grow(1.0)
         .min_w(0.0)
         .min_h(28.0)
-        .px(8.0)
+        .pl(8.0)
+        .pr(2.0)
         .py(4.0)
         .gap(6.0)
         .items_center()
@@ -518,7 +538,7 @@ fn fact(s: &State, f: &Known, data: &Value, typing: Option<&str>, edit: Act) -> 
         (_, "") => cut(t!("contacts.empty"), BODY, t.ink3),
         (true, no) => cut(no, BODY, t.ink3),
         _ if f.holds() == Holds::Long || !typeable(f) => para(&*said, BODY, t.ink),
-        _ => cut(&*said, num(BODY), t.ink),
+        _ => cut(&*said, num(BODY), t.ink).help_when_truncated(&*said),
     };
     e = e.child(words.grow(1.0).min_w(0.0)).label(t!(
         "crm_app.change",
@@ -537,7 +557,8 @@ fn fact(s: &State, f: &Known, data: &Value, typing: Option<&str>, edit: Act) -> 
         .hover_group()
         .child(e);
     if let Some((icon, name, to)) = target(f, &said).filter(|_| !empty) {
-        let open = icon_button(t, icon, name, Act::OpenUrl(to));
+        // Small, so that a whole phone number fits beside it.
+        let open = icon_button(t, icon, name, Act::OpenUrl(to)).size(24.0, 24.0);
         line = line.child(open.key(format!("go-{key}")).group_opacity(0.0, 1.0));
     }
     head(line)
@@ -552,7 +573,7 @@ fn past(s: &State, r: &RecordId, width: f32) -> El {
         .padding(10.0)
         .radius(10.0)
         .border(1.0, s.t.line)
-        .child(composer(s));
+        .child(composer(s, width.min(760.0) - 22.0));
     let width = width.min(760.0);
     let e = e.child(pad).child(timeline(s, r, width).mt(16.0));
     col().items_center().child(e)
@@ -589,7 +610,7 @@ fn save(s: &mut State, tx: &mut rune::Tx) {
     }
 }
 /// Always there. What a kind needs more shows up once somebody writes.
-fn composer(s: &State) -> El {
+fn composer(s: &State, width: f32) -> El {
     let t = &s.t;
     let x = &s.crm.record;
     let part = |w: Write| {
@@ -602,7 +623,12 @@ fn composer(s: &State) -> El {
             act(Do::Write(w)),
         )
     };
-    let kinds = segments(t, t!("state.kind"), Write::ALL.map(part).into());
+    let words = Write::ALL.map(|w| rune::text::measure(written(w), &[], MEDIUM, None).0 + 42.0);
+    // Where the words do not fit, the icons say it, and the field below says which one it is.
+    let kinds = match words.iter().sum::<f32>() <= width {
+        true => segment(t, t!("state.kind"), Write::ALL.map(part).into()),
+        false => segment_icons(t, t!("state.kind"), Write::ALL.map(part).into()),
+    };
     let hint = match x.write {
         Write::Note => t!("contacts.add_a_note"),
         Write::Call | Write::Meeting => t!("contacts.what_was_said"),
@@ -731,22 +757,21 @@ fn composer(s: &State) -> El {
         "cmd ret",
         act(Do::Save),
     );
-    e.child(
-        row()
-            .gap(8.0)
-            .items_center()
-            .child(then.grow(1.0).min_w(0.0))
-            .child(save.key("record-save")),
-    )
+    let save = save.key("record-save");
+    // A sentence and a button do not fit beside each other on a phone.
+    if width < 420.0 {
+        return e.child(then).child(row().justify_end().child(save));
+    }
+    let then = then.grow(1.0).min_w(0.0);
+    e.child(row().gap(8.0).items_center().child(then).child(save))
 }
 /// The day and the time that were read out of the line.
 fn planned(s: &State, text: &str) -> Option<El> {
     if text.trim().is_empty() {
         return None;
     }
-    let (words, time) = read_time(text);
-    let day = crate::state::contacts::read_step(&words, s.today()).1;
-    let day = day.or(time.map(|_| s.today()))?;
+    let (_, day, time) = read_plan(text, s.today());
+    let day = day?;
     let mut say = worded(&day.format("%a, %b %-d").to_string()).into_owned();
     if let Some(time) = time {
         say = format!("{say}, {}", time.format("%H:%M"));
@@ -781,7 +806,7 @@ fn timeline(s: &State, r: &RecordId, width: f32) -> El {
         .mx(-8.0)
         .mb(6.0)
         .gap(2.0)
-        .flex_wrap()
+        .scroll_x()
         .role("tablist")
         .children(Tab::ALL.map(tab));
     let e = col().child(tabs);
@@ -954,7 +979,9 @@ fn entry(s: &State, r: &RecordId, n: &Note, width: f32) -> El {
         .iter()
         .filter(|a| *a != r && a.kind == CrmKind::Contact);
     let other = other.filter_map(|a| s.db.record_name(a)).next();
-    if let Some(other) = other.filter(|_| r.kind != CrmKind::Contact) {
+    // A meeting names everybody anyway.
+    let single = r.kind != CrmKind::Contact && n.with.is_empty();
+    if let Some(other) = other.filter(|_| single) {
         by.push(other.into());
     }
     let id = &n.id;
@@ -1190,7 +1217,6 @@ fn linked(s: &State, r: &RecordId, main: bool) -> El {
     let name = s.db.record_name(r).unwrap_or_default();
     let mut under = String::new();
     let mut mark_ = logo(t, name, kind_icon(r.kind));
-    let mut end = None;
     match r.kind {
         CrmKind::Contact => {
             if let Some(c) = s.db.contact(&r.id) {
@@ -1213,8 +1239,10 @@ fn linked(s: &State, r: &RecordId, main: bool) -> El {
                     mark_ = mark(s, p, stage).unwrap_or(mark_);
                     under = stage.name.to_string();
                 }
-                let sum = d.cents.map(|c| field::amount(c, &d.currency));
-                end = sum.map(|sum| txt(sum, num(META), t.ink2));
+                // Below the name: the deals of one company often begin with the same words.
+                if let Some(cents) = d.cents {
+                    under = format!("{} · {under}", field::amount(cents, &d.currency));
+                }
             }
         }
         CrmKind::Task => {}
@@ -1229,7 +1257,7 @@ fn linked(s: &State, r: &RecordId, main: bool) -> El {
     }
     words = words.child(line);
     if !under.is_empty() {
-        words = words.child(cut(under, META, t.ink3));
+        words = words.child(cut(under, num(META), t.ink3));
     }
     let e = row()
         .key(format!("link-{}", r.id))
@@ -1245,7 +1273,6 @@ fn linked(s: &State, r: &RecordId, main: bool) -> El {
         .held(t.pressed)
         .child(mark_)
         .child(words)
-        .children(end)
         .role("button")
         .label(name);
     let e = focusable(e.on_press(on(Act::Crm(CrmAct::Open(r.clone())))), t);

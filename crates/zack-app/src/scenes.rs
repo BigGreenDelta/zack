@@ -672,6 +672,7 @@ fn history(s: &mut State) {
                 }],
                 undoable: true,
                 inverse_of: None,
+                left: None,
             })
         });
     s.past.of = known(40);
@@ -1641,7 +1642,8 @@ pub static SCENES: &[Scene] = &[
     }),
     ("crm-record-link", |s| {
         let seek = crm_record::Seek::Of(CrmKind::Company);
-        record(s, a_person, [crm_record::Do::Seek(seek)]);
+        let part = crm_record::Do::Part(crm_record::Part::Links);
+        record(s, a_person, [part, crm_record::Do::Seek(seek)]);
         s.crm.record.find = TextEdit::new("haus");
     }),
     ("crm-record-stage", |s| {

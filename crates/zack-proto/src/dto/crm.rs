@@ -305,6 +305,9 @@ record! {
         pub creator: Id,
         pub created: Time,
         pub archived: bool,
+        /// Only in the answer of a save: what its new stage would have set, and a person wrote by
+        /// hand. It stayed.
+        pub kept: Option<Vec<String>>,
     }
     pub struct DealListInput {
         pub id: Option<Id>,
