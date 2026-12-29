@@ -27,6 +27,9 @@ pub struct Profile {
     pub workspace_id: Id,
     pub actor_id: Id,
     pub connection_id: Id,
+    /// Absent in profiles written before keyring support.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_store: Option<zack_credentials::Storage>,
     pub access_token: String,
     pub refresh_token: String,
     pub token_expires_at: Time,
@@ -150,26 +153,40 @@ const PROFILE: &str = "profile.json";
 fn unknown(id: &str) -> Error {
     Error::invalid(format!("Unknown profile {id:?}."))
 }
+/// The uninstaller checks the shape without needing to unlock the keyring again.
+pub(crate) fn is_profile(bytes: &[u8]) -> bool {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return false;
+    };
+    if value["credential_store"]["keyring"].is_string() {
+        for k in ["access_token", "refresh_token", "proof_private_key_b64"] {
+            value[k] = "".into();
+        }
+    }
+    serde_json::from_value::<Profile>(value).is_ok()
+}
 fn load(dir: &Dir, id: &str) -> Result<Profile> {
     let bytes = match dir.read_private(PROFILE) {
         Err(e) if e.is_not_found() => return Err(unknown(id)),
         bytes => bytes?,
     };
     let path = dir.path().join(PROFILE);
-    let profile = serde_json::from_slice::<Profile>(&bytes)
-        .map_err(|_| Error::invalid(format!("{} is not a valid profile.", path.display())))?;
-    if profile.profile_id != id {
+    let invalid = || Error::invalid(format!("{} is not a valid profile.", path.display()));
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if value["profile_id"] != id {
         return Err(Error::invalid(format!(
             "{} belongs to another profile.",
             path.display()
         )));
     }
-    Ok(profile)
+    zack_credentials::open(&mut value).map_err(Error::invalid)?;
+    serde_json::from_value(value).map_err(|_| invalid())
 }
 fn save(dir: &Dir, profile: &Profile) -> Result<()> {
+    let profile = zack_credentials::seal(serde_json::json!(profile), false).map_err(Error::invalid)?;
     // Sized up front, so growth leaves no stray copy of a token behind.
     let mut bytes = Zeroizing::new(Vec::with_capacity(16 * 1024));
-    serde_json::to_writer(&mut *bytes, profile).map_err(|_| Error::invalid("profile encoding"))?;
+    serde_json::to_writer(&mut *bytes, &profile).map_err(|_| Error::invalid("profile encoding"))?;
     own::write(dir, PROFILE, &bytes)
 }
 

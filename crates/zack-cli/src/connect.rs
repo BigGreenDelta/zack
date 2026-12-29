@@ -591,7 +591,7 @@ impl Holds {
         };
         match self {
             Self::Nothing => bytes.is_empty(),
-            Self::Profile => serde_json::from_slice::<Profile>(bytes).is_ok(),
+            Self::Profile => crate::profile::is_profile(bytes),
             Self::ProfileId => std::str::from_utf8(bytes).is_ok_and(|id| {
                 let profiles = home.child("profiles").and_then(|all| all.child(id));
                 valid_profile_id(id) && profiles.is_ok()
@@ -1093,6 +1093,7 @@ fn profile(
         replica_seq: Seq::ZERO,
         briefing_seq: Seq::ZERO,
         signal_seq: Seq::ZERO,
+        credential_store: None,
         refresh_unknown_since: None,
     })
 }

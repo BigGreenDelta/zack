@@ -23,6 +23,7 @@ unicode-normalization = "0.1"
 uuid.workspace = true
 yaml-rust2.workspace = true
 zack-proto.workspace = true
+zack-credentials.workspace = true
 zeroize.workspace = true
 zack-core = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }

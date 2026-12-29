@@ -124,6 +124,7 @@ fn sign_in(store: &Store, origin: &str) {
         replica_seq: Seq::ZERO,
         briefing_seq: Seq::ZERO,
         signal_seq: Seq::ZERO,
+        credential_store: Some(zack_credentials::Storage::File),
         refresh_unknown_since: None,
     };
     store.save(&profile).unwrap();
