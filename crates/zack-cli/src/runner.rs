@@ -466,7 +466,11 @@ impl Runner {
         // Its files are here, so this computer still gives them away if a person wants that.
         let asks = &self.waker.asks;
         asks.begin(run.issue, Role::Stand, false, run.seat.clone())?;
-        asks.change(run.issue, |ask| (ask.known, ask.bare) = (true, !run.open))?;
+        asks.change(run.issue, |ask| {
+            (ask.known, ask.bare) = (true, !run.open);
+            // When it began Codex had not named it yet.
+            ask.seat.session.clone_from(&run.seat.session);
+        })?;
         let question = format!("Z-{}: {why} Move it to Todo to start again.", run.number);
         self.card(&format!("ended:{}", run.mark()), run.issue, &question)
             .await
@@ -498,10 +502,12 @@ impl Runner {
                     end(self.client.store(), run).await?;
                 }
                 if new {
-                    asks.begin(left.id, Role::Stand, false, run.seat.clone())?;
+                    // Codex names its sessions late. Now that it ended the name is there.
+                    let named = self.at_work()?.unwrap_or_else(|| run.clone());
+                    asks.begin(left.id, Role::Stand, false, named.seat.clone())?;
                     asks.change(left.id, |ask| {
-                        // It was in the middle of something. Codex names its sessions late.
-                        (ask.stand, ask.seat) = (false, run.seat.clone());
+                        // It was in the middle of something.
+                        (ask.stand, ask.seat) = (false, named.seat);
                         ask.bare = !run.open;
                     })?;
                 }
