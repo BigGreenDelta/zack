@@ -428,11 +428,16 @@ mod tests {
 
     #[test]
     fn the_sign_in_store_has_a_name_in_both_languages() {
-        for (lang, expected) in [
-            (0, "app sign-in: system keyring"),
-            (1, "Anmeldung für app: Schlüsselbund des Systems"),
+        for (lang, expected, label) in [
+            (0, "app sign-in: system keyring", "Zack sign-in"),
+            (
+                1,
+                "Anmeldung für app: Schlüsselbund des Systems",
+                "Zack-Anmeldung",
+            ),
         ] {
             speak(lang);
+            assert_eq!(t!("credentials.label"), label);
             let place = t!("credentials.keyring");
             assert_eq!(
                 t!("credentials.store", name = "app", place = place),

@@ -482,6 +482,7 @@
   "credentials.invalid_app": "Invalid desktop sign-in.",
   "credentials.invalid_profile": "Invalid sign-in profile.",
   "credentials.keyring": "system keyring",
+  "credentials.label": "Zack sign-in",
   "credentials.legacy": "file (legacy)",
   "credentials.missing": "This sign-in is missing from the system keyring. Run zack connect to sign in again.",
   "credentials.setup": "The system keyring is locked or unavailable. Unlock it, or explicitly allow a plaintext profile with zack connect --store file or ZACK_CREDENTIAL_STORE=file.",

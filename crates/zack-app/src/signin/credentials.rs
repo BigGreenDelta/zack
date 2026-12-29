@@ -81,6 +81,10 @@ fn keyring_keeps_person_and_agent_separate() {
     persist(&app, &mut person).unwrap();
     assert_eq!(Login::from_profile(&app).unwrap().token, "renewed");
     assert_eq!(Login::from_profile(&path).unwrap().token, "agent");
+    let own = std::fs::read(&app).unwrap();
+    std::fs::copy(&path, &app).unwrap();
+    assert!(Login::from_profile(&app).is_err());
+    std::fs::write(&app, own).unwrap();
     zack_credentials::retire(&person, &Value::Null).unwrap();
     assert!(Login::from_profile(&app).is_err());
     person.as_object_mut().unwrap().remove("credential_store");

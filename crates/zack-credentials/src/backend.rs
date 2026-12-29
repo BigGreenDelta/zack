@@ -41,7 +41,13 @@ async fn request(
         Action::Check => {}
         Action::Write(bytes) => {
             collection
-                .create_item("Zack sign-in", attrs, bytes, true, "application/json")
+                .create_item(
+                    zack_i18n::t!("credentials.label"),
+                    attrs,
+                    bytes,
+                    true,
+                    "application/json",
+                )
                 .await?;
         }
         Action::Read | Action::Delete => {

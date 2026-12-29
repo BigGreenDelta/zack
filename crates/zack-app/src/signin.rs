@@ -838,6 +838,20 @@ mod tests {
     /// their own. The app passes on what the person ticked.
     #[tokio::test]
     async fn the_command_hears_who_signed_in_and_what_was_ticked() {
+        approval(true).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "scripts/test-keyring.sh"]
+    async fn keyring_desktop_approval() {
+        assert_eq!(
+            std::env::var("ZACK_TEST_PRIVATE_KEYRING").as_deref(),
+            Ok("1")
+        );
+        approval(false).await;
+    }
+
+    async fn approval(file_store: bool) {
         use std::io::{Read, Write};
         let dir = std::env::temp_dir().join(format!("zack-signin-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
@@ -887,10 +901,37 @@ mod tests {
             root: dir.join("zack"),
             cli: Some(cli),
             browser: false,
-            file_store: true,
+            file_store,
             second: Wait::from_millis(100),
         };
         sign_in(&options, &|_| {}).await.unwrap();
+        let path = file(&options.root);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        if file_store {
+            assert_eq!(saved["credential_store"], "file");
+        } else {
+            assert!(saved["credential_store"]["keyring"].is_string());
+            for key in ["access_token", "refresh_token", "proof_private_key_b64"] {
+                assert!(saved.get(key).is_none());
+            }
+            assert_eq!(Login::from_profile(&path).unwrap().token, "a");
+
+            // Older commands wrote a generated profile id for the app, too.
+            let mut legacy = credentials::read(&path).unwrap();
+            zack_credentials::retire(&legacy, &Value::Null).unwrap();
+            legacy.as_object_mut().unwrap().remove("credential_store");
+            legacy["profile_id"] = "test-01234567".into();
+            legacy["access_token"] = "stale".into();
+            save(&path, &legacy).unwrap();
+            renew(&http_client(&options.origin).unwrap(), &path, Some("stale")).await;
+            let moved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(moved["profile_id"], "app");
+            assert_eq!(moved["credential_store"], saved["credential_store"]);
+            for key in ["access_token", "refresh_token", "proof_private_key_b64"] {
+                assert!(moved.get(key).is_none());
+            }
+            assert_eq!(Login::from_profile(&path).unwrap().token, "a");
+        }
         let said = std::fs::read(&said).unwrap();
         let said: Value = serde_json::from_slice(&said).unwrap();
         assert_eq!(said, json!({"person":person,"chosen":chosen}));

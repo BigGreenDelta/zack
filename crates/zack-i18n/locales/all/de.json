@@ -482,6 +482,7 @@
   "credentials.invalid_app": "Ungültige Anmeldung der Desktop-App.",
   "credentials.invalid_profile": "Ungültiges Anmeldeprofil.",
   "credentials.keyring": "Schlüsselbund des Systems",
+  "credentials.label": "Zack-Anmeldung",
   "credentials.legacy": "Datei (älteres Format)",
   "credentials.missing": "Diese Anmeldung fehlt im Schlüsselbund des Systems. Melde dich mit zack connect erneut an.",
   "credentials.setup": "Der Schlüsselbund des Systems ist gesperrt oder nicht verfügbar. Entsperre ihn oder erlaube mit zack connect --store file oder ZACK_CREDENTIAL_STORE=file ausdrücklich ein Profil im Klartext.",
