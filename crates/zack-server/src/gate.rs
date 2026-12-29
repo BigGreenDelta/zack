@@ -88,7 +88,11 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/access", ENDS),
     ("POST", "/computers", ENDS),
     ("POST", "/approve/{id}", Yes),
-    ("POST", "/connect", Yes),
+    (
+        "POST",
+        "/connect",
+        Free("It only finds the question that a code belongs to."),
+    ),
     ("POST", "/connect/{code}", Yes),
     ("POST", "/agents", Yes),
     ("POST", "/runner", Yes),

@@ -85,7 +85,10 @@ impl Lab {
         let api = path.starts_with("/api/") || path == "/mcp";
         let (kind, body) = match api {
             true => ("application/json", body.to_string()),
-            false => ("application/x-www-form-urlencoded", String::new()),
+            false => (
+                "application/x-www-form-urlencoded",
+                body.as_str().unwrap_or_default().to_owned(),
+            ),
         };
         let request = Request::builder()
             .method(Method::from_bytes(method.as_bytes()).unwrap())
@@ -200,7 +203,7 @@ async fn every_door_says_what_it_is() {
         "{any:?}"
     );
     // One that finishes what was allowed elsewhere writes with GET. Whoever adds a page that only shows something
-    // counts it here.
+    // names it in READS.
     let reads: BTreeSet<&str> = all
         .iter()
         .filter(|(method, path)| {
@@ -223,7 +226,7 @@ const READS: &str = "
     /join/{token} /keys /keys/collections /keys/use /marks.css /marks/{file} /notifications /now /outside
     /outside/issue/{id} /outside/project/{id} /outside/{id} /people /people/{id} /requests/{id} /runner /setup.md
     /slack /ssh-key /start/{token} /sw.js /tools/another /tools/{slug} /wiki/{*slug} /oauth/client.json
-    /attachments/{file} /originals/{page} /mcp /ping /relay
+    /attachments/{file} /originals/{page} /mcp /tools
     /icon.svg /favicon.ico /apple-touch-icon.png /icon-192.png /icon-512.png /manifest.webmanifest
     /api/health /api/v1/access /api/v1/computers /api/v1/folders/asked /api/v1/folders/shared /api/v1/help/show
     /api/v1/help/{id}/watch /api/v1/now /api/v1/ops /api/v1/runner /api/v1/runner/places /api/v1/settings
@@ -234,11 +237,36 @@ const READS: &str = "
 #[tokio::test]
 async fn no_door_takes_a_yes_from_a_computer_that_an_agent_uses() {
     let l = lab().await;
+    // Two pages want to know what it is about before they ask who it is.
+    let secret = crate::keys::b64(&[7; 32]);
+    let asked = format!(
+        "client_id=zack-cli&device_label=desk&code_challenge={secret}&code_challenge_method=S256&proof_public_key={secret}"
+    );
+    let nobody = Browser {
+        cookie: String::new(),
+        says: LINUX,
+    };
+    let (_, code) = l
+        .ask_of(&nobody, "POST", "/oauth/device/code", json!(asked))
+        .await;
+    let code: Value = serde_json::from_str(&code).unwrap();
+    let code = code["user_code"]
+        .as_str()
+        .expect("a code to sign in with")
+        .to_owned();
+    let form = |template: &str| match template {
+        "/ssh-key" => json!(format!(
+            "csrf=x&action=save&id={}&rev=1&key=k",
+            Id::new_v4()
+        )),
+        _ => json!({}),
+    };
     let path = |template: &str| {
         let id = Id::new_v4().to_string();
         let parts = template.split('/').map(|part| match part {
             "{name}" => "issue.list",
-            "{purpose}" => "drive",
+            "{purpose}" => "mail",
+            "{code}" => code.as_str(),
             "{slug}" => "notion",
             part if part.starts_with('{') => id.as_str(),
             part => part,
@@ -250,9 +278,13 @@ async fn no_door_takes_a_yes_from_a_computer_that_an_agent_uses() {
     for (method, template, door) in DOORS {
         // Some of them end the sign-in.
         let (here, phone) = (l.old_linux().await, l.old_phone().await);
-        let (status, told) = l.ask_of(&here, method, &path(template), json!({})).await;
+        let (status, told) = l
+            .ask_of(&here, method, &path(template), form(template))
+            .await;
         let refused = told.contains(TOLD);
-        let (_, there) = l.ask_of(&phone, method, &path(template), json!({})).await;
+        let (_, there) = l
+            .ask_of(&phone, method, &path(template), form(template))
+            .await;
         let wanted = *door == Door::Yes && !ELSEWHERE.contains(template);
         if refused != wanted || there.contains(TOLD) {
             wrong.push(format!(
@@ -265,7 +297,9 @@ async fn no_door_takes_a_yes_from_a_computer_that_an_agent_uses() {
     l.rests().await;
     for (method, template, _) in DOORS {
         let here = l.old_linux().await;
-        let (_, told) = l.ask_of(&here, method, &path(template), json!({})).await;
+        let (_, told) = l
+            .ask_of(&here, method, &path(template), form(template))
+            .await;
         assert!(!told.contains(TOLD), "{method} {template} without an agent");
     }
 }
@@ -342,7 +376,7 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
             "key.ssh",
             json!({"id":id,"expected":"1","actor":agent,"public_key":"ssh-ed25519 AAAA","verified":true}),
         ),
-        ("page.save", page("house-rules")),
+        ("page.save", page(zack_proto::house::HOUSE)),
         ("milestone.save", milestone(Some(true))),
         ("issue.transition", to(handed_in, "done")),
         ("issue.transition", to(of_agent, "todo")),
@@ -380,7 +414,10 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
             "issue.comment",
             json!({"id":Id::new_v4(),"issue":of_person,"body":"Looks good"}),
         ),
-        ("request.stop", json!({"id":id,"expected":"1"})),
+        (
+            "request.stop",
+            json!({"id":id,"expected":"1","reason":"Too late"}),
+        ),
         ("issue.get", json!({"ref":format!("issue:{of_person}")})),
     ];
     // One that nobody understands would never reach the gate.
@@ -395,7 +432,7 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
     for (op, input) in [
         (
             "key.set",
-            json!({"ref":"key://shop/token","expected":"0","value":"x"}),
+            json!({"ref":"shop/TOKEN","expected":"0","value":"x"}),
         ),
         (
             "request.deliver",
@@ -418,35 +455,40 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
         );
     }
 
+    let mut wrong = vec![];
+    let mut check = |place: &str, op: &str, input: &Value, refused: [bool; 2], wanted: bool| {
+        if refused != [wanted; 2] {
+            wrong.push(format!("{place}: {op} {input}: {refused:?}, not {wanted}"));
+        }
+    };
     l.drives(5).await;
     for (op, input) in &yes {
-        assert_eq!(l.sends(&here, op, input).await, [true; 2], "{op} {input}");
+        check("here", op, input, l.sends(&here, op, input).await, true);
     }
     // No operation of the registry, and only this address takes it. The other one is a door.
-    let call = json!({"key":"key://shop/token","method":"GET","url":"https://shop.example.com"});
+    let call = json!({"ref":"shop/TOKEN","method":"GET","url":"/orders"});
     assert_eq!(l.sends(&here, "key.call", &call).await, [false, true]);
     assert_eq!(l.state(question).await, "pending");
     for (op, input) in &no {
-        assert_eq!(l.sends(&here, op, input).await, [false; 2], "{op} {input}");
+        check("here", op, input, l.sends(&here, op, input).await, false);
     }
     // A phone goes on, and without an agent so does everybody.
     for (op, input) in yes.iter().skip(1) {
-        assert_eq!(
-            l.sends(&phone, op, input).await,
-            [false; 2],
-            "phone: {op} {input}"
-        );
+        check("phone", op, input, l.sends(&phone, op, input).await, false);
     }
     assert_eq!(l.sends(&phone, "request.answer", &asked).await, [false; 2]);
     assert_eq!(l.state(question).await, "answered");
     l.rests().await;
     for (op, input) in &yes {
-        assert_eq!(
+        check(
+            "nobody acts",
+            op,
+            input,
             l.sends(&here, op, input).await,
-            [false; 2],
-            "nobody acts: {op} {input}"
+            false,
         );
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 /// What a person writes with these is no yes.
 const ORDINARY: [&str; 14] = [

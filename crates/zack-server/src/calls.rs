@@ -293,6 +293,9 @@ async fn send(
     idempotency_key: &str,
     longest: Duration,
 ) -> Result<Answer, ApiError> {
+    // A person who calls needs no yes first, so the call itself is one.
+    let asked = crate::gate::person(app, caller).await;
+    asked.map_err(|code| crate::problem(code, None))?;
     // Whoever may not receive a key may not use one either.
     let receiving = operation("key.redeem").expect("registered operation");
     if !caller.permits(receiving) {
@@ -302,9 +305,6 @@ async fn send(
             "Run it from the connected zack CLI on this device.",
         ));
     }
-    // A person who calls needs no yes first, so the call itself is one.
-    let asked = crate::gate::person(app, caller).await;
-    asked.map_err(|code| crate::problem(code, None))?;
     let draft = draft(input)?;
     let p = caller.principal;
     let seat = app.calls.seats.seat(p.workspace, p.actor)?;

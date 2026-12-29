@@ -50,7 +50,7 @@ says so.
 Whoever moves the mouse of a computer could press Approve there. So while an agent acts on a computer, the server
 refuses every yes and every decision of its person from it. One place decides that, `zack-server/src/gate.rs`, and every
 door goes through it: the app, the command, the pages, the addresses for programs, originals of files, and Slack. A new
-address or operation that nobody named there is refused, and a test fails until it is named.
+address that nobody named there is refused and a test fails, and a new operation does not compile until it is named.
 
 | What | While an agent acts |
 |---|---|
@@ -64,9 +64,9 @@ address or operation that nobody named there is refused, and a test fails until 
 The computer itself refuses to let another one in, to open again and to answer the card of another screen. It waits with
 the first act until the server has heard about it. Without the server nobody acts.
 
-**Which place counts as somewhere else.** The app and the command on another computer do. A browser has no name that the
-server could trust. It counts as somewhere else only if it was on another system, like a phone, when it signed in
-**and** calls itself that now, **and** signed in before the agent began. Every other browser of that person is refused as
+**Which place counts as somewhere else.** Only what signed in before the agent began, since the agent could sign in too. The
+app and the command on another computer do. A browser has no name that the server could trust. It counts as somewhere
+else only if it was on another system, like a phone, when it signed in **and** calls itself that now. Every other browser of that person is refused as
 long as one of their computers is used. **Slack does not say where somebody pressed, so there it is always refused**, also
 on a phone. It says why, and the same button works again once the agent is done. Answer on the page of Zack on
 a phone instead.
