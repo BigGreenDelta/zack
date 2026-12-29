@@ -1,5 +1,5 @@
 //! Everything that floats: palette, peek, menus, theme, dialogs, team, toast.
-use super::inspector::{prop_chip, stand};
+use super::inspector::{empty_chip, prop_chip, stand};
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
@@ -118,7 +118,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(ic(&icons::SEARCH, 16.0, t.ink3))
         .child(input.grow(1.0).min_w(0.0))
-        .children(caps(t, "Esc"));
+        .children(caps(t, "Esc", false));
     let results = s.results();
     // The list ends after a whole row, never inside one.
     let room = (size.1 * 0.6).min(430.0);
@@ -153,13 +153,13 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
                     "Open"
                 };
                 e = e
-                    .children(caps(t, "ret"))
-                    .child(low(txt(verb, META, t.ink2)).ml(-4.0));
+                    .child(low(txt(verb, META, t.ink2)))
+                    .children(caps(t, "ret", false));
             }
             if s.shell.anywhere && matches!(&i.act, Act::New(title) if title.is_empty()) {
-                e = e.children(caps(t, "anywhere"));
+                e = e.children(caps(t, "anywhere", false));
             }
-            e.children(caps(t, i.keys))
+            e.children(caps(t, i.keys, false))
                 .key(format!("pal-{id}"))
                 .role("option")
                 .checked(on_)
@@ -218,7 +218,8 @@ fn discard(s: &State) -> Vec<El> {
         return vec![];
     }
     let throw = button(&s.t, Kind::Quiet, None, "Discard draft", "", Act::DropDraft);
-    vec![throw, gap()]
+    // Its word starts on the edge of the title.
+    vec![throw.ml(-10.0), gap()]
 }
 
 fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
@@ -262,11 +263,10 @@ fn peek(s: &State, size: (f32, f32), i: &Issue) -> El {
     }
     let bar = foot(s)
         .py(8.0)
-        .children(caps(t, "J"))
-        .child(low(txt("Next", META, t.ink3)).ml(2.0))
-        .child(el().w(8.0))
-        .children(caps(t, "K"))
-        .child(low(txt("Previous", META, t.ink3)).ml(2.0))
+        .child(low(txt("Next", META, t.ink3)).mr(2.0))
+        .children(caps(t, "J", false))
+        .child(low(txt("Previous", META, t.ink3)).ml(8.0).mr(2.0))
+        .children(caps(t, "K", false))
         .child(gap())
         .child(button(
             t,
@@ -422,7 +422,7 @@ fn looks(s: &State) -> El {
         choice(t, x, on_, name, Act::Look(e.id.clone()))
     };
     let rows = t.shelf.looks.chunks(3);
-    let button = |l: &str, a| stop(t, ghost(t, l, t.ink2, a));
+    let line = |i, l: &str, a| stop(t, button(t, Kind::Quiet, Some(i), l, "", a).px(6.0));
     col()
         .gap(5.0)
         .child(
@@ -432,11 +432,12 @@ fn looks(s: &State) -> El {
                 .children(t.shelf.broken.iter().map(|b| para(b, META, t.ink3).px(6.0))),
         )
         .child(
-            row()
-                .gap(5.0)
-                .child(button("Paste", Act::PasteLook))
-                .child(button("Folder", Act::LookFolder))
-                .children(t.file.as_ref().map(|_| button("Copy", Act::CopyLook))),
+            col()
+                .child(line(&icons::PLUS, "Paste a look", Act::PasteLook))
+                .children(
+                    (t.file.as_ref()).map(|_| line(&icons::COPY, "Copy this look", Act::CopyLook)),
+                )
+                .child(line(&icons::FOLDER, "Open folder", Act::LookFolder)),
         )
 }
 
@@ -454,7 +455,7 @@ fn theme(s: &State, height: f32) -> El {
             .radius(8.0)
             .child(preview(t, &Tokens::new(th, t.family)))
             .child(cut(th.name(), META_M, if on_ { t.ink } else { t.ink2 }).grow(1.0))
-            .child(cap(t, Cap::T(&(n + 1).to_string()), false));
+            .child(cap(t, [Cap::T(&(n + 1).to_string())], false));
         choice(t, e, on_, th.name(), Act::Theme(th))
     };
     let swatch = |a: Accent| {
@@ -525,7 +526,7 @@ fn theme(s: &State, height: f32) -> El {
                 .label("Accent")
                 .children(Accent::ALL.map(swatch)),
         )
-        .children(s.shell.glass.can().then(|| glass(t, t.glass)))
+        .children(s.can_glass().then(|| glass(t, t.glass)))
         .child(hair(t.line).my(7.0))
         .child(stop(
             t,
@@ -541,7 +542,7 @@ fn theme(s: &State, height: f32) -> El {
                 .child(checkbox(t, s.sounds))
                 .child(txt("Sounds", META_M, t.ink2))
                 .child(gap())
-                .child(cap(t, Cap::T("S"), false))
+                .child(cap(t, [Cap::T("S")], false))
                 .role("checkbox")
                 .checked(s.sounds)
                 .label("Sounds")
@@ -629,7 +630,7 @@ fn details(s: &State, name: &'static str, hint: &'static str, high: f32) -> El {
     let input = typed_in(t, text_input(&s.draft.desc, CONTEXT))
         .key("new-details")
         .label(name)
-        .placeholder(clear(hint), t.ink3)
+        .placeholder(hint, t.ink3)
         .color(t.ink)
         .min_h(22.0 * high)
         .on_edit(|s: &mut State| &mut s.draft.desc);
@@ -654,20 +655,26 @@ fn enter(d: &Draft) -> &'static str {
 fn new_issue(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let d = &s.draft;
-    let project = s.db.project(&d.project);
-    let props = row()
-        .mt(8.0)
-        .gap(6.0)
-        .child(prop(
+    let project = match s.db.project(&d.project) {
+        None if d.project.is_empty() => empty_chip(
+            s,
+            "new-Project".into(),
+            "Project: none".into(),
+            ic(&icons::PROJECT, 14.0, t.ink3),
+            "Project",
+            Act::DraftMenu(Prop::Project),
+        ),
+        found => prop(
             s,
             Prop::Project,
             project_bead(s, &d.project),
-            match project {
-                Some(p) => &p.name,
-                None if d.project.is_empty() => "No project",
-                None => "Choose a project",
-            },
-        ))
+            found.map_or("Choose a project", |p| &p.name),
+        ),
+    };
+    let props = row()
+        .mt(8.0)
+        .gap(6.0)
+        .child(project)
         .child(prop(
             s,
             Prop::Priority,
@@ -1380,7 +1387,7 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
     let (mut go, mut every): (Vec<_>, Vec<_>) =
         all(&app).into_iter().partition(|r| r.1.starts_with("G "));
     go.iter_mut().for_each(|r| r.1 = &r.1[2..]);
-    every.insert(0, ("Search or run".into(), "cmd"));
+    every.insert(0, ("Search or run".into(), "cmd K"));
     if s.shell.anywhere {
         every.insert(1, ("New issue from any program".into(), "anywhere"));
     }
@@ -1399,7 +1406,7 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
                     .gap(4.0)
                     .items_center()
                     .child(txt(l, BODY, t.ink2).grow(1.0))
-                    .children(caps(t, k))
+                    .children(caps(t, k, false))
             }))
     };
     let both = |a, b| row().gap(40.0).child(a).child(b);

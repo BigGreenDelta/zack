@@ -222,7 +222,7 @@ A collection belongs to a person: `key.collection` from an agent makes one for i
 
 ## Calls with a key
 
-A key version can carry the one host it is for and its place in a request. Both are part of the encryption binding. A new version without `use` keeps them. A release of such a key is a call release: `key.redeem` refuses it, and Zack sends the requests itself. A request with `show` asks to see the keys. `says` has one sentence for each of `refs`: the agent never sees this key, or it receives this value. A person gives a key its host on `/keys`.
+A key version can carry the one host it is for and its place in a request. Both are part of the encryption binding. A new version without `use` keeps them. A release of such a key is a call release: `key.redeem` refuses it, and Zack sends the requests itself. A request with `show` asks to see the keys. `says` has one sentence for each of `refs`: the agent can call the host without seeing the key, or it receives the key. A person gives a key its host on `/keys`.
 
 `POST /api/v1/key/call` takes `{ref:KeyName,method:str,url:str,headers?:map<str,str>,body?:str,body_base64?:str}` and an `Idempotency-Key`. It is not an operation. Over MCP it is `key.call` in `zack_write`, and `ops` tells about it like about an operation. In a shell it is `zack keys call`.
 

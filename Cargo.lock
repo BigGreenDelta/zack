@@ -4269,6 +4269,7 @@ dependencies = [
  "chrono",
  "hex",
  "hmac",
+ "rune-markdown",
  "serde",
  "serde_json",
  "sha2",

@@ -93,10 +93,12 @@ pub async fn migrate_v1_hours(
         .map_err(|e| fail("reading the archive", &e))?;
     // An entry that came from Clockify keeps its name, so an import from there does not double it.
     let write = format!(
-        "WITH made AS (INSERT INTO time_entries(workspace_id,id,created_at,person_id,author_id,project_id,issue_id,note,
-             started_at,ended_at,zone,day,billable,rate_cents,external_ref,print)
+        "WITH s AS (SELECT data->>'currency' AS currency FROM legacy_records WHERE workspace_id=$1 AND source_table='time_settings' LIMIT 1),
+         made AS (INSERT INTO time_entries(workspace_id,id,created_at,person_id,author_id,project_id,issue_id,note,
+             started_at,ended_at,zone,day,billable,rate_cents,currency,external_ref,print)
            SELECT $1,id,started,person,author,project,issue,note,started,ended,$2,(started AT TIME ZONE $2)::date,billable,
-             CASE WHEN rate>=0 THEN rate END,ref,print
+             CASE WHEN rate>=0 THEN rate END,
+             CASE WHEN rate>=0 THEN coalesce((SELECT currency FROM s WHERE currency ~ '^[A-Z]{{3}}$'),'EUR') END,ref,print
            FROM ({ENTRIES}) e WHERE person IS NOT NULL AND ended>=started
            ON CONFLICT DO NOTHING RETURNING started_at,ended_at)
          SELECT count(*),coalesce(sum(floor(extract(epoch FROM ended_at)/60)-floor(extract(epoch FROM started_at)/60)),0)::bigint FROM made"

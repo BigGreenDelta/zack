@@ -417,7 +417,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             match k {
                 K::Right => go(s, Act::Accent(Accent::ALL[(at + 1) % 5])),
                 K::Left => go(s, Act::Accent(Accent::ALL[(at + 4) % 5])),
-                K::Up | K::Down if s.shell.glass.can() => {
+                K::Up | K::Down if s.can_glass() => {
                     let by = if matches!(k, K::Up) { 10 } else { -10 };
                     go(s, Act::Glass(s.t.glass.saturating_add_signed(by)))
                 }

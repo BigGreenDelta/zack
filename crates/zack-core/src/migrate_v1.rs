@@ -9,6 +9,7 @@
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
+mod document;
 pub mod hours;
 pub mod rest;
 
@@ -778,6 +779,9 @@ impl Mapper<'_> {
                 "planned_on":t["planned_on"],"expires_at":if status == "backlog" { Some(expires) } else { None },"position":0,
             });
             self.push("task", t, id, "issues", object("issue", id), row);
+            if status == "backlog" {
+                self.backlog(t, id);
+            }
             for label in tags {
                 let row = json!({"issue_id":id,"label_id":label});
                 let target = object("issue", id);
@@ -832,6 +836,7 @@ impl Mapper<'_> {
                 self.resolved(c, id, issue);
             }
         }
+        self.split_labels();
         self.imported.extend(&issues);
         self.links(&issues)
     }

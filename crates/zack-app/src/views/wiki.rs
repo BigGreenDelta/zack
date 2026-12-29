@@ -9,44 +9,33 @@ use crate::state::{Act, State};
 use crate::sync::{Kept, Text};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Side, col, el, row, text_input};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 #[path = "wiki_block.rs"]
 mod block;
 
 /// What the shortcut list says about writing.
-#[cfg(target_os = "macos")]
-macro_rules! cmd {
-    ($k:literal) => {
-        concat!("Cmd ", $k)
-    };
-}
-#[cfg(not(target_os = "macos"))]
-macro_rules! cmd {
-    ($k:literal) => {
-        concat!("Ctrl ", $k)
-    };
-}
 pub const KEYS: [(&str, &[(&str, &str)]); 2] = [
     (
         "Writing",
         &[
             ("Insert a block", "/"),
             ("Link a page or issue", "[["),
-            ("Bold", cmd!("B")),
-            ("Italic", cmd!("I")),
-            ("Code", cmd!("E")),
-            ("Undo", cmd!("Z")),
+            ("Bold", "cmd B"),
+            ("Italic", "cmd I"),
+            ("Code", "cmd E"),
+            ("Undo", "cmd Z"),
         ],
     ),
     (
         "Blocks",
         &[
             ("Nest, unnest", "Tab"),
-            ("Tick a to-do", cmd!("Enter")),
+            ("Tick a to-do", "cmd ret"),
             ("Select the block", "Esc"),
             ("Select more blocks", "Shift ↑ ↓"),
             ("Move up or down", "Alt ↑ ↓"),
-            ("Duplicate", cmd!("D")),
+            ("Duplicate", "cmd D"),
         ],
     ),
 ];
@@ -144,11 +133,20 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         .child(gap())
         .child(cut(words, BODY, t.ink3).role("status").mr(6.0));
     if let Some((label, a)) = more {
-        top = top.child(ghost(t, label, t.ink, act(a)));
+        top = top.child(button(t, Kind::Quiet, None, label, "", act(a)));
     }
-    let open = s.wiki.history.is_some();
-    let ink = if open { t.ink } else { t.ink2 };
-    top = top.child(ghost(t, "History", ink, act(Do::History)));
+    let e = button(
+        t,
+        Kind::Quiet,
+        Some(&icons::CLOCK),
+        "History",
+        "",
+        act(Do::History),
+    );
+    top = top.child(match s.wiki.history {
+        Some(_) => e.fill(t.selected),
+        None => e,
+    });
     let n = p.back.len();
     if n > 0 && fit.wide {
         let l = if n == 1 {
@@ -156,7 +154,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         } else {
             format!("{n} backlinks")
         };
-        top = top.child(ghost(t, &l, t.ink2, Act::Jump("back")));
+        top = top.child(button(
+            t,
+            Kind::Quiet,
+            Some(&icons::LINK),
+            &l,
+            "",
+            Act::Jump("back"),
+        ));
     }
     let version = s.wiki.history.as_ref().and_then(|h| h.shown.as_ref());
     let beside = s.wiki.history.is_some() && !fit.one;
@@ -339,24 +344,37 @@ fn status(s: &State, p: &Page) -> (String, Option<(&'static str, Do)>) {
 #[derive(Clone)]
 struct Moved(String);
 
+/// The rows of the tree: a page, how deep it stands, and whether the pages below it are shown, `None`
+/// without any. They are for the open page and for those it stands below. To open a page unfolds it.
+fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
+    let pages = &s.db.pages;
+    let above: HashMap<&str, Option<&str>> = pages
+        .iter()
+        .map(|p| (&*p.id, p.parent.as_deref()))
+        .collect();
+    let parents: HashSet<&str> = above.values().flatten().copied().collect();
+    let (mut way, mut next) = (HashSet::new(), Some(&*s.page));
+    while let Some(id) = next.filter(|id| way.insert(*id)) {
+        next = above.get(id).copied().flatten();
+    }
+    let mut depths: HashMap<&str, usize> = HashMap::new();
+    let mut out = vec![];
+    for p in pages.iter() {
+        let parent = p.parent.as_deref().filter(|q| above.contains_key(q));
+        if parent.is_some_and(|q| !way.contains(q)) {
+            continue;
+        }
+        let depth = parent.map_or(0, |q| depths.get(q).map_or(0, |d| d + 1));
+        depths.insert(&p.id, depth);
+        let open = parents.contains(&*p.id).then(|| way.contains(&*p.id));
+        out.push((&**p, depth, open));
+    }
+    out
+}
+
 fn tree(s: &State, width: f32) -> El {
     let t = &s.t;
-    fn below<'a>(
-        s: &'a State,
-        parent: Option<&str>,
-        depth: usize,
-        out: &mut Vec<(&'a Page, usize)>,
-    ) {
-        for p in s.db.pages.iter().filter(|p| p.parent.as_deref() == parent) {
-            out.push((p, depth));
-            if depth < 32 {
-                below(s, Some(&p.id), depth + 1, out);
-            }
-        }
-    }
-    let mut pages = vec![];
-    below(s, None, 0, &mut pages);
-    let list = pages.into_iter().map(|(p, depth)| {
+    let list = shown(s).into_iter().map(|(p, depth, open)| {
         let cur = p.id == s.page && s.lost().is_none();
         let over = s.wiki.nest.as_ref() == Some(&p.id);
         let mut e = row()
@@ -377,9 +395,18 @@ fn tree(s: &State, width: f32) -> El {
             e = e.outline(1.0, 0.0, t.accent.mark);
         }
         let c = if cur { t.ink } else { t.ink2 };
+        let icon = match open {
+            None => &icons::PAGE,
+            Some(false) => &icons::CHEV,
+            Some(true) => &icons::DOWN,
+        };
         let e = e
-            .child(ic(&icons::PAGE, 14.0, if cur { t.ink } else { t.ink3 }))
-            .child(cut(name(s, p), BODY, c).grow(1.0))
+            .child(ic(icon, 14.0, if cur { t.ink } else { t.ink3 }))
+            .child(
+                cut(name(s, p), BODY, c)
+                    .grow(1.0)
+                    .help_when_truncated(name(s, p)),
+            )
             .children(lock(t, p.private));
         let e = if s.wiki.kept.contains_key(p.key()) {
             e.child(dot(6.0, t.needs.glyph).role("image").label("Not saved"))
@@ -401,6 +428,10 @@ fn tree(s: &State, width: f32) -> El {
             .role("treeitem")
             .label(name(s, p))
             .checked(cur);
+        let e = match open {
+            Some(open) => e.expanded(open),
+            None => e,
+        };
         let (to, id) = (p.id.clone(), p.id.clone());
         let e = actions::menu(e, On::Page(p.id.clone()))
             .on_press(on(Act::OpenPage(p.id.clone())))
@@ -583,20 +614,8 @@ fn title(s: &State) -> El {
             false,
         ));
     }
-    let facts = s.db.page(&s.page).map_or(&[][..], |p| &p.facts);
-    let valid = facts.iter().filter(|f| f.superseded.is_none()).count();
-    let one = if valid == 1 { "fact" } else { "facts" };
-    let note = if facts.is_empty() {
-        txt("No facts recorded yet", META, t.ink3)
-    } else {
-        let words = format!("Based on {valid} current {one} · Linked to timeline");
-        txt(words, META, t.ink3)
-            .cursor(rune::Cursor::Pointer)
-            .on_press(on(Act::Jump("facts")))
-    };
     let hidden = s.db.page(&s.page).is_some_and(|p| p.private);
-    let note = row().mt(4.0).gap(8.0).items_center().child(note);
-    column(e.child(note.children(lock(t, hidden))))
+    column(e.children(lock(t, hidden).map(|l| row().mt(4.0).child(l))))
 }
 
 /// Below the last block: room to go on writing, then facts and backlinks.
