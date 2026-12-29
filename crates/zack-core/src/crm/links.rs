@@ -5,9 +5,8 @@ use crate::access::{
 };
 use crate::contacts::some;
 use crate::sync::{Audience, Frame};
-use crate::{Tx, human_of, issue_live, issue_visible, rights};
+use crate::{Tx, human_of, rights};
 use sqlx::Row;
-use std::collections::HashMap;
 use zack_proto::{ErrorCode::*, *};
 
 /// The kinds that have an audience of their own, with their tables.
@@ -315,46 +314,4 @@ pub(crate) async fn labelled(
     } else {
         Err(wrong("labels"))
     }
-}
-
-/// The open issue about each of these records that is due first, among those that the viewer sees.
-/// One without a day comes last.
-pub(crate) async fn next_tasks(
-    tx: &mut Tx<'_>,
-    viewer: &Viewer,
-    kind: &str,
-    ids: &[Id],
-) -> Result<HashMap<Id, NextTask>, ErrorCode> {
-    let Some((_, table)) = KINDS.into_iter().find(|(k, _)| *k == kind) else {
-        return Err(Unavailable);
-    };
-    let rows = sqlx::query(&format!(
-        "SELECT DISTINCT ON (o.id) o.id AS about,i.id,i.title,i.task,i.due_on,i.due_time,i.assignee_id
-         FROM issues i CROSS JOIN LATERAL unnest(i.about_{table}) o(id)
-         WHERE i.workspace_id=$1 AND i.about_{table}<>'{{}}' AND i.about_{table} && $5 AND o.id=ANY($5)
-           AND i.status NOT IN ('done','canceled') AND {} AND {}
-         ORDER BY o.id,i.due_on NULLS LAST,i.due_time NULLS LAST,i.number",
-        issue_live!(),
-        issue_visible!()
-    ))
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(ids)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let task = |row: &sqlx::postgres::PgRow| {
-        let task = NextTask {
-            id: row.get("id"),
-            title: row.get("title"),
-            task: row.maybe("task")?,
-            due_on: row.get("due_on"),
-            due_time: row.get("due_time"),
-            assignee: row.get("assignee_id"),
-        };
-        Ok((row.get("about"), task))
-    };
-    rows.iter().map(task).collect()
 }

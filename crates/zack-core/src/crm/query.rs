@@ -11,6 +11,7 @@
 //! The aliases are `k` for contacts, `c` for companies and `d` for deals. What the
 //! viewer may not see is already left out, archived records are not. `$1` to `$4` are the workspace,
 //! the actor, the owning human and whether private records are readable, as in `access`.
+use super::kin;
 use crate::access::{Viewer, db, scope_tx, total, unjson, unwire, wrong};
 use crate::{Tx, human_of};
 use serde::{Deserialize, Serialize};
@@ -150,7 +151,7 @@ pub struct Query<'a> {
     setup: &'a Setup,
 }
 /// Row filter for a table of customers and for issues, as `contact_visible` and `issue_visible` have it.
-fn visible(alias: &str) -> String {
+pub(super) fn visible(alias: &str) -> String {
     let human = human_of!("o.workspace_id", "o.creator_id").replace("o.", &format!("{alias}."));
     format!("({alias}.scope='workspace' OR ($4 AND ({alias}.creator_id=$2 OR $3={human})))")
 }
@@ -241,10 +242,10 @@ impl<'a> Query<'a> {
     }
     /// They have not heard from us for so many days, or never.
     pub fn quiet(&mut self, days: u32) {
-        let (a, now, hours) = (self.alias, self.setup.now, days as i32 * 24);
+        let (at, now, hours) = (self.happened("contacted"), self.setup.now, days as i32 * 24);
         let (now, hours) = (self.bind(now), self.bind(hours));
         self.and(format!(
-            "coalesce({a}.contacted_at<={now}::timestamptz-make_interval(hours=>{hours}::int),true)"
+            "coalesce({at}<={now}::timestamptz-make_interval(hours=>{hours}::int),true)"
         ));
     }
     fn from(&self) -> String {
@@ -356,7 +357,8 @@ impl<'a> Query<'a> {
             "owner" | "project" | "creator" | "pipeline" | "stage" => {
                 format!("{a}.{name}_id")
             }
-            "last" | "contacted" | "created" | "closed" => format!("{a}.{name}_at"),
+            "last" | "contacted" => self.happened(name),
+            "created" | "closed" => format!("{a}.{name}_at"),
             "stage_days" => {
                 let now = self.bind(self.setup.now);
                 format!(
@@ -396,6 +398,15 @@ impl<'a> Query<'a> {
         }
         format!("{name}.value")
     }
+    /// When it was last, or when they heard from us, with all that belongs to a customer.
+    fn happened(&mut self, name: &str) -> String {
+        let a = self.alias;
+        if self.kind == CrmKind::Deal {
+            return format!("{a}.{name}_at");
+        }
+        self.join("kin", kin::dates(self.kind));
+        format!("greatest({a}.{name}_at,kin.{name})")
+    }
     /// The names of the firms or of the people of a deal.
     fn customer(&mut self, name: &'static str, table: &str) -> String {
         let sql = format!(
@@ -406,18 +417,7 @@ impl<'a> Query<'a> {
         self.join(name, sql)
     }
     fn next_task(&mut self) -> String {
-        let about = match self.kind {
-            CrmKind::Contact => "about_contacts",
-            CrmKind::Company => "about_companies",
-            _ => "about_deals",
-        };
-        let sql = format!(
-            "SELECT whose,min(i.due_on) AS value FROM issues i,unnest(i.{about}) whose WHERE i.workspace_id=$1 AND i.{about}<>'{{}}'
-               AND i.status NOT IN ('done','canceled') AND {} AND {} GROUP BY whose",
-            crate::issue_live!(),
-            visible("i")
-        );
-        self.join("next_task_of", sql)
+        self.join("next_task_of", kin::due(self.kind))
     }
     /// A value that does not fit the type is none, as in `rules`.
     fn own(&mut self, field: &Field) -> String {

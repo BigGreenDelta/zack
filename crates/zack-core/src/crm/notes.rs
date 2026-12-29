@@ -1,11 +1,12 @@
 //! What was said and done with customers: page by page, whom it is about, and when it last happened.
+use super::kin::Kin;
 use super::links::KINDS;
 use crate::access::{
     Cursor, Get, Viewer, accountable, db, object, page_size, total, visible, wire,
 };
 use crate::contacts::{note, some};
 use crate::sync::{Audience, Frame, Origin};
-use crate::{Call, Tx, contact_visible, deal_visible, human_of, note_visible};
+use crate::{Call, Tx, deal_visible, human_of, note_visible};
 use sqlx::Row;
 use zack_proto::{ErrorCode::*, *};
 
@@ -39,32 +40,35 @@ pub async fn note_list(
     let more = (&kinds, &input.text, input.from, input.to);
     let cursors = Cursor::new(call.auth, &("note.list", asked, more))?;
     let after: Option<(bool, Time, Id)> = cursors.read(input.cursor.as_deref())?;
-    // The people of a company first, so that the index finds their notes.
-    let people: Vec<Id> = sqlx::query_scalar(concat!(
-        "SELECT k.id FROM contacts k WHERE k.workspace_id=$1 AND k.companies<>'{}' AND k.companies @> ARRAY[$5::uuid] AND ",
-        contact_visible!()
-    ))
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(input.company)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
+    // What belongs to the customer first, so that the index finds the notes about it.
+    let customer = match (input.id, input.contact, input.company) {
+        (Some(_), ..) => None,
+        (_, Some(id), _) => Some((CrmKind::Contact, id)),
+        (.., id) => id.map(|id| (CrmKind::Company, id)),
+    };
+    let (people, deals) = match customer {
+        Some((kind, id)) => {
+            let kin = Kin::of(tx, &viewer, kind, &[id]).await?;
+            let ids = |table| -> Vec<Id> { kin.at(table).map(|(_, id)| id).collect() };
+            (ids("contacts"), ids("deals"))
+        }
+        None => (vec![], vec![]),
+    };
     // Only what the caller asked by is in the statement, so that each question has its index.
     let place = match (input.id, input.contact, input.company) {
         (Some(_), ..) => "n.id=$5",
-        (_, Some(_), _) => "n.contacts @> ARRAY[$5::uuid]",
+        (_, Some(_), _) => {
+            "(n.contacts @> ARRAY[$5::uuid] OR n.deals<>'{}' AND n.deals && $15::uuid[])"
+        }
         (.., Some(_)) => {
-            "(n.companies<>'{}' AND n.companies @> ARRAY[$5::uuid] OR n.contacts && $6)"
+            "(n.companies<>'{}' AND n.companies @> ARRAY[$5::uuid] OR n.contacts && $6 OR n.deals<>'{}' AND n.deals && $15::uuid[])"
         }
         _ => "n.deals<>'{}' AND n.deals @> ARRAY[$5::uuid]",
     };
     let named = input.id.or(input.contact).or(input.company).or(input.deal);
     let rows = sqlx::query(&format!(
         "WITH found AS (SELECT n.id,n.pinned,n.at,count(*) OVER () AS total FROM contact_notes n
-           WHERE n.workspace_id=$1 AND {place} AND ($6::uuid[] IS NOT NULL) AND n.archived_at IS NULL AND {}
+           WHERE n.workspace_id=$1 AND {place} AND ($6::uuid[],$15::uuid[]) IS NOT NULL AND n.archived_at IS NULL AND {}
              AND ($7::text[]='{{}}' OR n.kind=ANY($7))
              AND ($8::date IS NULL OR n.at>=$8::date::timestamp AT TIME ZONE 'UTC')
              AND ($9::date IS NULL OR n.at<($9::date+1)::timestamp AT TIME ZONE 'UTC')
@@ -89,6 +93,7 @@ pub async fn note_list(
     .bind(after.map(|a| a.1))
     .bind(after.map(|a| a.2))
     .bind(limit + 1)
+    .bind(deals)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

@@ -200,7 +200,8 @@ record! {
         #[schemars(with = "Option<Somebody>")]
         pub owner: Option<Id>,
         /// Firms that have not heard from us for so many days, or never. People without a firm are in
-        /// contact.list. It counts a call that reached somebody, a meeting and a mail we sent.
+        /// contact.list. It counts a call that reached somebody, a meeting and a mail we sent, also
+        /// with its people and about its deals.
         #[schemars(range(min = 1, max = 3650))]
         pub quiet_days: Option<u32>,
         pub archived: Option<bool>,
@@ -483,7 +484,7 @@ record! {
         /// Exactly one of the four.
         pub id: Option<Id>,
         pub contact: Option<Id>,
-        /// Also what happened with its people.
+        /// Also what happened with its people and its deals.
         pub company: Option<Id>,
         pub deal: Option<Id>,
         pub kinds: Option<Vec<NoteKind>>,
