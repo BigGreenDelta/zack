@@ -2383,6 +2383,7 @@ impl State {
         let news = self.drain();
         let heard = self.receive(news, now);
         changed |= self.poll_files(now, tx);
+        changed |= self.poll_upload(tx);
         if heard {
             // Nobody asked for it, so it is simply there. A workspace that closes is gone with it.
             tx.instant();
@@ -3488,6 +3489,9 @@ impl State {
                 self.toast = None;
             }
             Act::Comment => {
+                if self.uploading(crate::files::Field::Comment).is_some() {
+                    return self.warn("Wait for the file or cancel the upload.", ToastAct::None);
+                }
                 let (Some(id), text) = (self.open.clone(), self.comment.text.trim().to_string())
                 else {
                     return;
@@ -3879,6 +3883,9 @@ impl State {
                 _ => self.draft.target = v,
             },
             Act::Create => {
+                if self.uploading(crate::files::Field::NewIssue).is_some() {
+                    return self.warn("Wait for the file or cancel the upload.", ToastAct::None);
+                }
                 let d = self.draft.clone();
                 let title = d.title.text.trim().to_string();
                 if title.is_empty() {

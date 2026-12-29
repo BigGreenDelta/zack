@@ -1348,6 +1348,14 @@ impl State {
         };
         let mut items = vec![];
         if b.is_prose() {
+            if b.text.contains("/api/v1/files/") {
+                items.push(MenuItem {
+                    glyph: Glyph::None,
+                    text: "Edit text".into(),
+                    on: false,
+                    act: Act::Wiki(Do::Write(id)),
+                });
+            }
             for (kind, name) in [
                 (Kind::Text, "Text"),
                 (Kind::Heading(1), "Heading 1"),
@@ -1625,6 +1633,9 @@ impl State {
     // ── Clipboard ──────────────────────────────────────────────────────────
 
     pub fn wiki_paste(&mut self, c: &ClipboardContent, tx: &mut Tx) -> bool {
+        if self.paste_picture(crate::files::Field::Page(self.wiki.ed.focus), c) {
+            return true;
+        }
         let focused = self.wiki.ed.focus;
         if focused.is_none() && self.wiki.ed.picked.is_none() {
             return false;

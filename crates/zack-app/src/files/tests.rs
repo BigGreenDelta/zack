@@ -148,3 +148,214 @@ async fn saving_rechecks_access_and_never_overwrites() {
     std::fs::remove_file(path).unwrap();
     assert_eq!(requests.await.unwrap().len(), 3);
 }
+
+use crate::state::Act;
+use rune::{ClipboardContent, ClipboardImage, Runtime, TextEdit};
+
+fn issue(connection: Connection) -> State {
+    let mut s = State::mock();
+    let id = s.db.issues[0].id.clone();
+    s.apply(Act::Open(id));
+    let mut live = crate::sync::Handle::ended();
+    live.files = Some(connection);
+    s.live = Some(live);
+    s.current = true;
+    s
+}
+
+fn clipboard() -> ClipboardContent {
+    ClipboardContent::new("").with_image(ClipboardImage::from_png(png()).unwrap())
+}
+
+async fn finish(s: &mut State) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while s.files.upload.is_some() {
+            tokio::task::yield_now().await;
+            s.poll_upload(&mut Tx::default());
+        }
+    })
+    .await
+    .unwrap();
+}
+
+fn window(s: State) -> Runtime<State> {
+    let mut rt = Runtime::new(
+        s,
+        crate::views::view,
+        (1100., 800.),
+        rune::Env::new(true, 1.),
+    );
+    rt.hooks.on_key_capture = Some(crate::keys::capture);
+    for time in [0., 0.1, 0.5] {
+        rt.frame(time);
+    }
+    rt
+}
+
+#[tokio::test]
+async fn image_paste_replaces_the_selection_and_plain_paste_still_types() {
+    let id = Id::new_v4();
+    let link = format!("![Map](/api/v1/files/{id})");
+    let (connection, _login, requests) = server(
+        "file.add",
+        vec![(200, json!({"id":id,"offset":png().len(),"markdown":link}))],
+    )
+    .await;
+    let mut rt = window(issue(connection));
+    rt.update(|s, tx| {
+        tx.focus("comment", false);
+        s.comment = TextEdit::new("A map here");
+        s.comment.set_selection(2, 5);
+    });
+    rt.frame(0.6);
+    rt.paste_content(clipboard());
+    rt.frame(0.7);
+    assert_eq!(rt.state.uploading(Field::Comment), Some(0));
+    finish(&mut rt.state).await;
+    assert_eq!(rt.state.comment.text, format!("A {link} here"));
+    let sent = requests.await.unwrap();
+    assert_eq!(sent[0]["data"], STANDARD.encode(png()));
+    assert_eq!(sent[0]["name"], "Clipboard.png");
+    assert_eq!(rt.state.queued, 0);
+    rt.paste("!");
+    rt.frame(0.8);
+    assert_eq!(rt.state.comment.text, format!("A {link}! here"));
+}
+
+#[tokio::test]
+async fn drop_sends_parts_and_inserts_only_the_final_link() {
+    let id = Id::new_v4();
+    let link = format!("[Notes](/api/v1/files/{id})");
+    let n = zack_proto::FILE_PART;
+    let (connection, _login, requests) = server(
+        "file.add",
+        vec![
+            (200, json!({"id":id,"offset":n})),
+            (200, json!({"id":id,"offset":n+1,"markdown":link})),
+        ],
+    )
+    .await;
+    let mut rt = window(issue(connection));
+    let path = std::env::temp_dir().join(format!("{id}.txt"));
+    std::fs::write(&path, vec![b'x'; n as usize + 1]).unwrap();
+    let point = rt.find("comment").unwrap();
+    rt.drop_files(vec![path.clone()], Some(point));
+    rt.frame(0.6);
+    assert!(rt.state.files.upload.is_some());
+    assert!(rt.state.comment.text.is_empty());
+    finish(&mut rt.state).await;
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(rt.state.comment.text, link);
+    let sent = requests.await.unwrap();
+    assert_eq!(sent[0]["last"], false);
+    assert_eq!(sent[1]["last"], true);
+    assert_eq!(sent[1]["offset"], n);
+    assert_eq!(sent[1]["id"], id.to_string());
+}
+
+#[tokio::test]
+async fn offline_and_cancel_keep_the_original_text_and_queue_nothing() {
+    let (connection, _login, _) = server("file.add", vec![]).await;
+    let mut s = issue(connection);
+    let before = s.desc_edit.text.clone();
+    s.offline = true;
+    assert!(s.paste_picture(Field::Details, &clipboard()));
+    assert!(s.toast.as_ref().unwrap().text.contains("offline"));
+    assert!(s.files.upload.is_none());
+    s.offline = false;
+    assert!(s.paste_picture(Field::Details, &clipboard()));
+    assert!(s.files.upload.is_some());
+    s.cancel_upload();
+    tokio::task::yield_now().await;
+    assert!(!s.poll_upload(&mut Tx::default()));
+    assert_eq!(s.desc_edit.text, before);
+    assert_eq!(s.queued, 0);
+}
+
+#[tokio::test]
+async fn leaving_the_editor_does_not_send_a_link_to_another_issue() {
+    let id = Id::new_v4();
+    let link = format!("![Map](/api/v1/files/{id})");
+    let (connection, _login, _) = server(
+        "file.add",
+        vec![(200, json!({"id":id,"offset":png().len(),"markdown":link}))],
+    )
+    .await;
+    let mut s = issue(connection);
+    s.paste_picture(Field::Comment, &clipboard());
+    s.open = Some(s.db.issues[1].id.clone());
+    finish(&mut s).await;
+    assert!(s.comment.text.is_empty());
+}
+
+#[tokio::test]
+async fn wiki_paste_is_an_edit_at_the_original_caret() {
+    let id = Id::new_v4();
+    let link = format!("![Map](/api/v1/files/{id})");
+    let (connection, _login, _) = server(
+        "file.add",
+        vec![(200, json!({"id":id,"offset":png().len(),"markdown":link}))],
+    )
+    .await;
+    let mut s = State::mock();
+    s.db.page_mut("payments").unwrap().md = "See here".into();
+    s.apply(Act::OpenPage("payments".into()));
+    let mut live = crate::sync::Handle::ended();
+    live.files = Some(connection);
+    s.live = Some(live);
+    s.current = true;
+    let block = s.wiki.ed.doc.blocks[0].id;
+    s.wiki.ed.place(crate::document::edit::Caret::at(block, 4));
+    assert!(s.wiki_paste(&clipboard(), &mut Tx::default()));
+    finish(&mut s).await;
+    assert_eq!(s.wiki.ed.doc.blocks[0].text, format!("See {link}here"));
+    assert!(s.wiki_unsaved());
+}
+
+#[tokio::test]
+async fn visible_picture_opens_closes_and_disappears_when_access_ends() {
+    let bytes = png();
+    let (connection, _login, requests) = server(
+        "file.get",
+        vec![
+            (200, part(&bytes, 1)),
+            (200, part(&bytes, bytes.len())),
+            (403, Value::Null),
+        ],
+    )
+    .await;
+    let id = Id::new_v4();
+    let mut s = issue(connection);
+    s.desc_edit = TextEdit::new(format!("![Photo](/api/v1/files/{id})"));
+    let mut rt = window(s);
+    assert!(rt.state.files.shown.values().any(|key| *key == id));
+    for now in [1., 22.] {
+        rt.state.poll_files(now, &mut Tx::default());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while rt.state.files.loading.is_some() {
+                tokio::task::yield_now().await;
+                rt.state.poll_files(now, &mut Tx::default());
+            }
+        })
+        .await
+        .unwrap();
+        rt.update(|_, tx| tx.instant());
+        rt.frame(now);
+        if now == 1. {
+            assert!(rt.state.files.previews.contains_key(&id));
+            rt.click_by_role("button", "Enlarge map.png");
+            rt.frame(1.2);
+            assert_eq!(rt.state.files.large, Some(id));
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Escape,
+                mods: Default::default(),
+            });
+            rt.frame(1.3);
+            assert!(rt.state.files.large.is_none());
+            assert!(rt.state.open.is_some());
+        }
+    }
+    assert!(rt.state.files.previews.is_empty());
+    assert!(rt.state.files.cache.is_empty());
+    assert_eq!(requests.await.unwrap().len(), 3);
+}

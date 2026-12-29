@@ -630,6 +630,11 @@ fn details(s: &State, name: &'static str, hint: &'static str, high: f32) -> El {
         .color(t.ink)
         .min_h(22.0 * high)
         .on_edit(|s: &mut State| &mut s.draft.desc);
+    let input = if matches!(s.ov, Some(Overlay::NewIssue)) {
+        super::files::editor(input, crate::files::Field::NewIssue)
+    } else {
+        input
+    };
     // The ring around it needs the room.
     lines(input, 240.0).padding(5.0).mx(-5.0).mt(3.0)
 }
@@ -685,6 +690,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             Act::Create,
         ))
         .child(details(s, "Details", "Details", 3.0))
+        .child(row().child(super::files::attach(s, crate::files::Field::NewIssue)))
         .child(props);
     let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
         t,

@@ -1,7 +1,16 @@
 //! Attachments are separate from both Markdown and the offline replica.
-use rune::Pixels;
+mod read;
+#[cfg(test)]
+mod tests;
+mod upload;
+
+use crate::state::{State, ToastAct};
+use crate::sync::files::Connection;
+use rune::{Pixels, Tx};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use tokio::sync::oneshot::{Receiver, error::TryRecvError};
+pub(crate) use upload::Field;
 use zack_proto::Id;
 
 pub(crate) struct Preview {
@@ -20,15 +29,8 @@ pub(crate) struct Files {
     checked: HashMap<Id, f64>,
     loading: Option<(Id, Receiver<Loaded>)>,
     saving: Option<(Id, Receiver<Saved>)>,
+    upload: Option<upload::Upload>,
 }
-
-mod read;
-#[cfg(test)]
-mod tests;
-use crate::state::{State, ToastAct};
-use crate::sync::files::Connection;
-use rune::Tx;
-use tokio::sync::oneshot::{Receiver, error::TryRecvError};
 
 type Loaded = Option<(Preview, Option<read::Cached>)>;
 type Saved = Result<(), &'static str>;

@@ -3,7 +3,7 @@
 use super::widgets::*;
 use crate::icons;
 use crate::state::{State, ToastAct};
-use rune::{El, FileDialogOptions, TextStyle, Tx, col, el, row};
+use rune::{El, FileDialogOptions, TextStyle, Tx, col, el, row, text_input};
 use rune_markdown::{Event, Options, Parser, Tag};
 use std::ops::Range;
 use zack_proto::Id;
@@ -223,6 +223,75 @@ pub(super) fn large(s: &State, (w, h): (f32, f32)) -> Option<El> {
             .fill(s.t.scrim)
             .child(card),
     )
+}
+
+pub(super) use crate::files::Field;
+
+pub(super) fn description(s: &State) -> El {
+    let mut actions = row().gap(4.0).mt(4.0);
+    let text = if !s.desc_edit.focused
+        && let Some(preview) = body(s, &s.desc_edit.text, CONTEXT, "details")
+    {
+        actions = actions.child(button_press(
+            &s.t,
+            Kind::Quiet,
+            None,
+            "Edit details",
+            "",
+            |s, tx| {
+                s.desc_edit.focused = true;
+                tx.focus_when_shown("issue-desc", false);
+            },
+        ));
+        preview.on_drop_files(|s: &mut State, paths, _| s.drop_file(Field::Details, paths))
+    } else {
+        let input = text_input(&s.desc_edit, CONTEXT)
+            .key("issue-desc")
+            .label("Description")
+            .placeholder("Add details", s.t.ink3)
+            .color(s.t.ink)
+            .wrap()
+            .return_inserts_newline(true)
+            .on_edit(|s: &mut State| &mut s.desc_edit);
+        editor(input, Field::Details)
+    };
+    col()
+        .child(text)
+        .child(actions.child(attach(s, Field::Details)))
+}
+
+pub(super) fn editor(input: El, field: Field) -> El {
+    input
+        .on_drop_files(move |s: &mut State, paths, _| s.drop_file(field, paths))
+        .on_input_paste(move |s: &mut State, content, _| s.paste_picture(field, content))
+}
+
+pub(super) fn attach(s: &State, field: Field) -> El {
+    let t = &s.t;
+    if let Some(n) = s.uploading(field) {
+        return row()
+            .items_center()
+            .gap(4.0)
+            .child(txt(format!("Uploading {n}%"), META, t.ink2).role("status"))
+            .child(icon_press(t, &icons::X, "Cancel upload", |s, tx| {
+                tx.instant();
+                s.cancel_upload();
+            }));
+    }
+    let pick = move |s: &mut State, tx: &mut Tx| s.pick_file(field, tx);
+    let e = if field == Field::Comment {
+        icon_press(t, &icons::PLUS, "Attach a file", pick)
+    } else {
+        button_press(
+            t,
+            Kind::Quiet,
+            Some(&icons::PLUS),
+            "Attach a file",
+            "",
+            pick,
+        )
+    };
+    e.preserve_focus_on_press(true)
 }
 
 #[cfg(test)]

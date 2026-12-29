@@ -183,6 +183,9 @@ fn input(s: &State, spot: Spot, text: String, style: TextStyle, label: &str) -> 
         .on_input_change(move |s: &mut State, tx| s.wiki_typed(spot, tx))
         .on_input_selection(move |s: &mut State, _| s.wiki_moved(spot))
         .on_input_press(move |s: &mut State, p, tx| s.wiki_press(spot, p, tx))
+        .on_drop_files(move |s: &mut State, paths, _| {
+            s.drop_file(crate::files::Field::Page(Some(spot)), paths)
+        })
         .on_input_paste(|s: &mut State, c, tx| s.wiki_paste(c, tx))
         .on_focus_change(move |s: &mut State, on, tx| s.wiki_focused(spot, on, tx));
     match b.map(|b| &b.kind) {
@@ -379,7 +382,9 @@ pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
             && let Some(preview) =
                 super::super::files::body(s, &b.text, READ, &format!("wiki-{id}")) =>
         {
-            preview.child(line().child(ghost(t, "Edit text", t.ink3, act(Do::Write(id)))))
+            preview.on_drop_files(move |s: &mut State, paths, _| {
+                s.drop_file(crate::files::Field::Page(Some(spot)), paths)
+            })
         }
         _ => match inline::image(&b.text).filter(|_| !here) {
             Some((url, alt)) => image(s, b, &url, &alt),

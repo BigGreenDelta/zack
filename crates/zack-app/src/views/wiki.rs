@@ -148,6 +148,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     }
     let open = s.wiki.history.is_some();
     let ink = if open { t.ink } else { t.ink2 };
+    if !open && s.changed_page().is_none() {
+        top = top.child(super::files::attach(s, crate::files::Field::Page(None)));
+    }
     top = top.child(ghost(t, "History", ink, act(Do::History)));
     let n = p.back.len();
     if n > 0 && fit.wide {
