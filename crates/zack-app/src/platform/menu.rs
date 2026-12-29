@@ -89,6 +89,9 @@ static COMMANDS: &[Command] = &[
     item("Go", "Wiki & Memory", "6", |s, tx| {
         act(s, tx, Act::Go(Screen::Wiki))
     }),
+    item("Go", "Access", "8", |s, tx| {
+        act(s, tx, Act::Go(Screen::Access))
+    }),
     item("Go", "Agents & Vault", "7", |s, tx| {
         act(s, tx, Act::Go(Screen::Agents))
     }),

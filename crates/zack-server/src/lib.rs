@@ -1,5 +1,6 @@
 //! One Axum process for HTTP, auth, MCP, live hints and the tiny HTML companion.
 //! Domain writes go through `Core::dispatch` only.
+mod access;
 pub mod api;
 pub mod auth;
 pub mod calls;
@@ -438,6 +439,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(help::routes())
         .merge(html::routes())
         .merge(mcp::routes())
+        .merge(access::routes())
         .merge(road::routes())
         .nest_service("/road", road::relay::router(relay))
         .merge(runner::routes())

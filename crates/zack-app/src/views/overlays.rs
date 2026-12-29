@@ -1532,7 +1532,12 @@ fn message(s: &State, x: &Toast, words: El) -> El {
             e.pr(6.0).child(quiet("Continue", "", act))
         }
         ToastAct::Vault => {
-            let open = micro(t, "Open Vault", "Open Vault".into(), Act::OpenVault);
+            let open = micro(
+                t,
+                "Open Access",
+                "Open Access".into(),
+                Act::AccessTab(AccessTab::List),
+            );
             e.pr(11.0).gap(12.0).child(open)
         }
         ToastAct::Comment(id) => e

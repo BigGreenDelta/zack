@@ -90,10 +90,10 @@ async fn the_page_of_the_customer_says_who_asks_and_uses_nothing_up() {
     // A guessed code, an ended link and one of nobody read the same.
     let guessed = desk.guest("/BCDF-0000", "de").await.is(404);
     check_page("help, no link", &guessed);
-    let csrf = desk.lab.get("/help", &desk.cookie).await.hidden("csrf");
-    let end = format!("end:{}", ours.strip_prefix("/help/").unwrap());
+    let csrf = desk.lab.get("/access", &desk.cookie).await.hidden("csrf");
+    let end = end_of(&ours);
     let end = [("csrf", csrf.as_str()), ("action", &end)];
-    desk.lab.submit("/help", &desk.cookie, &end).await.is(303);
+    desk.lab.submit("/access", &desk.cookie, &end).await.is(303);
     let ended = desk.guest(&link, "de").await.is(404);
     assert_eq!(ended.body, guessed.body);
     assert_eq!(
@@ -117,7 +117,10 @@ async fn only_a_person_in_their_browser_makes_a_link_and_only_they_use_it() {
     let (ours, _) = desk.link(&[]).await;
     let page = lab.get("/help", &desk.cookie).await.is(200);
     check_page("help", &page);
-    assert!(page.body.contains(COMPANY) && page.body.contains("Waits for the customer"));
+    assert!(page.body.contains(COMPANY));
+    let page = lab.get("/access", &desk.cookie).await.is(200);
+    check_page("access, a visitor", &page);
+    assert!(page.body.contains("Waits for the customer"));
 
     // An agent opens none of the pages, with its token it is nobody there.
     for path in ["/help", &ours] {
@@ -137,12 +140,13 @@ async fn only_a_person_in_their_browser_makes_a_link_and_only_they_use_it() {
     let noor = lab.sign_in(&email).await;
     lab.get(&ours, &noor).await.is(404);
     lab.get(&watch, &noor).await.is(404);
-    let page = lab.get("/help", &noor).await.is(200);
+    let page = lab.get("/access", &noor).await.is(200);
     assert!(!page.body.contains("Waits for the customer"));
-    let csrf = page.hidden("csrf");
-    let end = format!("end:{}", ours.strip_prefix("/help/").unwrap());
+    // With nothing to end there is no form, and the one of another page does not count.
+    let csrf = lab.get("/help", &noor).await.hidden("csrf");
+    let end = end_of(&ours);
     let end = [("csrf", csrf.as_str()), ("action", &end)];
-    lab.submit("/help", &noor, &end).await.is(303);
+    lab.submit("/access", &noor, &end).await.is(403);
     lab.get(&ours, &desk.cookie).await.is(200);
     // Nor with the form of somebody else.
     let forged = [
@@ -252,4 +256,10 @@ async fn no_page_of_others_opens_a_socket() {
             assert_eq!(reply.status, 403, "{path} from {origin}: {}", reply.body);
         }
     }
+}
+
+/// What the button of Access says about a visit, from the address of its page.
+fn end_of(ours: &str) -> String {
+    let id = ours.strip_prefix("/help/").unwrap();
+    format!("end:visit:{id}:{id}")
 }

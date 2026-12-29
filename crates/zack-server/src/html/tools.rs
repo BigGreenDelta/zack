@@ -16,7 +16,6 @@ const INTRO: &str = "<h1>Sign in to see the tools</h1><p>Services like Railway a
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route(PATH, routing::get(list).post(list_post))
         .route(CALLBACK, routing::get(back))
         .route("/tools/{slug}", routing::get(one).post(one_post))
         .route(
@@ -43,77 +42,6 @@ fn wide(status: u16, title: &str, back: (&str, &str), main: &str) -> Response {
         back.0, back.1
     );
     layout(status, title, " class=\"wide\"", &main)
-}
-
-// The list
-
-async fn list_page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
-    let p = caller.principal;
-    let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let mine = passes(&mut tx, p.workspace, p.actor, PassKind::Service).await?;
-    let servers = hub::servers(&mut tx, p.workspace).await?;
-    drop(tx);
-    let mut rows = String::new();
-    for known in &KNOWN {
-        let server = servers.iter().find(|server| server.slug == known.slug);
-        let connected = server.is_some_and(|server| server.listed_at.is_some());
-        let level = mine
-            .iter()
-            .filter(|pass| server.is_some_and(|server| server.id == pass.object))
-            .map(|pass| pass.level)
-            .max();
-        // Whoever cannot connect it learns only of what they may use or ask for.
-        if !caller.admin && (!connected || level.is_none()) {
-            continue;
-        }
-        let chip = match (connected, level) {
-            (false, _) => "Connect",
-            (true, None) => "Not open to you",
-            (true, Some(Level::Ask)) => "You may ask",
-            (true, Some(_)) => "Open to you",
-        };
-        let _ = write!(
-            rows,
-            "<li><a href=\"{}\"><span><b>{}</b><small>{}</small></span><span class=\"chip\">{chip}</span></a></li>",
-            path(known),
-            known.name,
-            known.about
-        );
-    }
-    let what = match (rows.is_empty(), caller.admin) {
-        (true, _) => "Nothing is open to you yet. Ask an owner or admin to connect a service.",
-        (_, true) => "Sign in once, and agents can use a service without ever seeing the sign-in.",
-        (_, false) => "Your agents can use these services without ever seeing a sign-in.",
-    };
-    let main = format!(
-        "<section class=\"card\"><h1>Tools</h1><p>{what}</p><ul class=\"rows\">{rows}</ul><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">{}</form></section>",
-        csrf(app, &holder(caller), PATH),
-        signed_in_as(caller)
-    );
-    Ok(wide(200, "Tools", ("/", "home"), &main))
-}
-async fn list(State(app): AppRef, request: Request) -> Response {
-    let (parts, _) = request.into_parts();
-    let run = async {
-        match person(&app, &parts).await? {
-            None => Ok(sign_in(PATH).show(&app, &parts, 200, None)),
-            Some(caller) => list_page(&app, &caller).await,
-        }
-    };
-    run.await.unwrap_or_else(failed)
-}
-async fn list_post(State(app): AppRef, request: Request) -> Response {
-    let run = async {
-        let (parts, form) = submitted(&app, request).await?;
-        let Some(caller) = person(&app, &parts).await? else {
-            return Ok(sign_in(PATH).post(&app, &parts, &form).await);
-        };
-        if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) || form.action != "signout" {
-            return Err(ErrorCode::Forbidden);
-        }
-        Ok(sign_out(&app, &caller, PATH).await)
-    };
-    run.await.unwrap_or_else(failed)
 }
 
 // One service
@@ -171,7 +99,7 @@ fn connect_page(app: &App, caller: &Caller, known: &Known, message: Option<&str>
         "<article class=\"card\">{}<h1>{name}</h1><p>{about}</p>{body}</article>",
         note(message)
     );
-    wide(200, name, (PATH, "tools"), &main)
+    wide(200, name, (access::PATH, "access"), &main)
 }
 fn service_page(
     app: &App,
@@ -295,7 +223,7 @@ fn service_page(
             ))
         );
     }
-    wide(200, name, (PATH, "tools"), &main)
+    wide(200, name, (access::PATH, "access"), &main)
 }
 fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> String {
     let mut out = String::from("<section class=\"card\"><h2>Tools</h2>");
@@ -490,7 +418,7 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
             }
             (_, "disconnect") => {
                 change.disconnect(&app, server).await?;
-                return Ok(redirect(PATH));
+                return Ok(redirect(access::PATH));
             }
             _ => return Err(ErrorCode::InvalidInput),
         }
@@ -510,7 +438,7 @@ async fn back(State(app): AppRef, Query(back): Query<Back>, request: Request) ->
     let (parts, _) = request.into_parts();
     let run = async {
         let Some(caller) = person(&app, &parts).await? else {
-            return Ok(redirect(PATH));
+            return Ok(redirect(access::PATH));
         };
         let state = back.state.as_deref().unwrap_or_default();
         let (code, issuer) = (back.code.as_deref(), back.iss.as_deref());
@@ -525,7 +453,7 @@ async fn back(State(app): AppRef, Query(back): Query<Back>, request: Request) ->
             Err(ErrorCode::Expired) => Ok(notice(
                 410,
                 "This sign-in is over",
-                "It works once, for 10 minutes, in the browser that began it. Start again at Tools.",
+                "It works once, for 10 minutes, in the browser that began it. Start again at Access.",
             )),
             Err(code) => Err(code),
         }

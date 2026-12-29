@@ -22,9 +22,9 @@ pub use pages::{Kept, PageCmd, Text};
 pub use zack_proto::origin::canonical as canonical_origin;
 use zack_proto::{
     ErrorCode, Id, Seq,
+    access::{Access, End},
     origin::is_loopback,
     proof,
-    road::{Computer, Computers},
 };
 
 mod suggestion;
@@ -46,8 +46,10 @@ pub enum News {
     Unreadable(Legacy),
     Db(Box<Db>),
     VaultUnavailable(bool),
-    /// The computers that reach each other. None if they could not be asked for.
-    Computers(Option<Vec<Computer>>),
+    /// Who may use what. None if it could not be asked for.
+    Access(Option<Access>),
+    /// What was pressed there is done, or it did not work.
+    Ended(End, bool),
     Link {
         offline: bool,
         queued: usize,
@@ -94,20 +96,14 @@ pub enum News {
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
 }
-/// What this app can do to a computer. Both only take away.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Take {
-    Close,
-    Remove,
-}
 enum Cmd {
     /// Whether the time a key has left is on screen.
     Vault(bool),
     /// Which sessions still give signs. The replica hears of a sign only when it brings news.
     Signs,
-    /// Whether the list of the computers is on screen.
-    Computers(bool),
-    Take(Take, Id),
+    /// Whether somebody looks at who may use what.
+    Access(bool),
+    End(End),
     Write(Pending, Option<String>, Seen),
     Retry(String, String, Option<Value>),
     Keep(String, bool),
@@ -393,11 +389,12 @@ impl Handle {
     pub fn signs(&mut self) {
         self.submit(Cmd::Signs);
     }
-    pub fn computers(&mut self, open: bool) {
-        self.submit(Cmd::Computers(open));
+    pub fn access(&mut self, open: bool) {
+        self.submit(Cmd::Access(open));
     }
-    pub fn take(&mut self, what: Take, computer: Id) {
-        self.submit(Cmd::Take(what, computer));
+    /// Answered by [`News::Ended`].
+    pub fn end(&mut self, what: End) {
+        self.submit(Cmd::End(what));
     }
     /// Answered by [`News::Proof`].
     pub fn look(&mut self, issue: String) {
@@ -643,17 +640,20 @@ impl Login {
         }
         response(r.body(body), Some(op), &mut None).await
     }
-    /// These are routes of the server and no operations. `id` for the one that something happens to.
-    async fn computers(&self, http: &reqwest::Client, route: &str, id: Option<Id>) -> Res<Value> {
-        let target = format!("/api/v1/computers{route}");
-        let url = self.url(&target).map_err(Fail::Later)?;
-        let body = id.map(|id| json!({ "id": id }).to_string().into_bytes());
-        let (method, r) = match body {
+    /// Who may use what, or the end of one of them. These are routes of the server and no operations.
+    async fn access(&self, http: &reqwest::Client, end: Option<End>) -> Res<Value> {
+        let target = match end {
+            Some(_) => "/api/v1/access/end",
+            None => "/api/v1/access",
+        };
+        let url = self.url(target).map_err(Fail::Later)?;
+        let (method, r) = match end {
             Some(_) => ("POST", http.post(url)),
             None => ("GET", http.get(url)),
         };
+        let body = end.map(|end| json!(end).to_string().into_bytes());
         let body = body.unwrap_or_default();
-        let r = self.sign(r, method, &target, &body);
+        let r = self.sign(r, method, target, &body);
         let r = r.header("Content-Type", "application/json");
         reply(r.timeout(std::time::Duration::from_secs(30)).body(body)).await
     }
@@ -774,8 +774,8 @@ struct Worker {
     hurry: Arc<Notify>,
     /// Issues whose proof the window waits for. A round asks for them at its end.
     looks: Vec<String>,
-    computers_open: bool,
-    takes: Vec<(Take, Id)>,
+    access_open: bool,
+    ends: Vec<End>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -897,8 +897,8 @@ impl Worker {
             seen: 0,
             cmds,
             looks: Vec::new(),
-            computers_open: false,
-            takes: Vec::new(),
+            access_open: false,
+            ends: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1311,7 +1311,7 @@ impl Worker {
                 let found = if ok { self.proof(&issue).await } else { None };
                 self.tell(News::Proof(issue, found));
             }
-            self.computers(ok).await;
+            self.access(ok).await;
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1597,8 +1597,8 @@ impl Worker {
             // What was read before may be over by now.
             Cmd::Vault(open) => (self.vault_open, self.leases_read) = (open, false),
             Cmd::Signs => self.signs_dirty = true,
-            Cmd::Computers(open) => self.computers_open = open,
-            Cmd::Take(what, computer) => self.takes.push((what, computer)),
+            Cmd::Access(open) => self.access_open = open,
+            Cmd::End(what) => self.ends.push(what),
             Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
             Cmd::Page(ask) => self.asked(ask),
             Cmd::Undo(keys) => self.undo(keys),
@@ -1925,35 +1925,23 @@ impl Worker {
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
     }
 
-    /// Closes or removes what the person pressed, and shows what is true then.
-    async fn computers(&mut self, ok: bool) {
-        let http = self.http.clone();
-        for (what, id) in std::mem::take(&mut self.takes) {
-            let route = match what {
-                Take::Close => "/close",
-                Take::Remove => "/remove",
-            };
-            let login = self.login.clone();
-            let done = self
-                .receiving(login.computers(&http, route, Some(id)))
-                .await;
-            if done.is_err() {
-                self.tell(News::Warn(
-                    "That did not work, so nothing changed. Try it again.".into(),
-                ));
-            }
+    /// Ends what the person pressed, and shows what is true then.
+    async fn access(&mut self, ok: bool) {
+        let (http, login) = (self.http.clone(), self.login.clone());
+        for end in std::mem::take(&mut self.ends) {
+            let done = self.receiving(login.access(&http, Some(end))).await;
+            self.tell(News::Ended(end, done.is_ok()));
         }
-        if !self.computers_open {
+        if !self.access_open {
             return;
         }
-        let login = self.login.clone();
         let found = match ok {
-            true => self.receiving(login.computers(&http, "", None)).await.ok(),
+            true => self.receiving(login.access(&http, None)).await.ok(),
             false => None,
         };
-        let found = found.and_then(|list| serde_json::from_value::<Computers>(list).ok());
+        let found = found.and_then(|all| serde_json::from_value(all).ok());
         if self.shown {
-            self.tell(News::Computers(found.map(|list| list.computers)));
+            self.tell(News::Access(found));
         }
     }
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {

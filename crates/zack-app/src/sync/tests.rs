@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
+mod access;
 mod archive;
 mod pages;
 
@@ -984,6 +985,8 @@ struct Fake {
     quiet_reads: Vec<(&'static str, Value)>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
+    /// Who may use what, and nothing for a server that does not know the page.
+    access: Option<zack_proto::access::Access>,
     /// How the hits of a search were found.
     found_by: &'static str,
     /// Issues somebody deletes with the next commit.
@@ -1233,6 +1236,15 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             200,
             json!({"workspace": workspace, "actor": actor, "connection": connection, "via": via}),
         )
+    } else if let Some(all) = f
+        .access
+        .as_mut()
+        .filter(|_| line.contains("/api/v1/access"))
+    {
+        if line.starts_with("POST") {
+            all.take(&serde_json::from_slice(&body).unwrap());
+        }
+        (200, json!(all))
     } else if line.contains(SYNC) && !f.pages.is_empty() {
         let at = line.split_once("&cursor=").map_or("0", |(_, at)| at);
         f.pages[at.parse::<usize>().unwrap()].clone()
@@ -5298,7 +5310,7 @@ fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
     );
     assert!(same(h.at, -4));
 
-    let w = crate::map::World::of(&db);
+    let w = crate::map::World::of(&db, &[]);
     let ids: Vec<&str> = w.roads.iter().map(|r| r.id.as_str()).collect();
     assert_eq!(
         ids,

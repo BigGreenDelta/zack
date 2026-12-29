@@ -1,6 +1,9 @@
 //! The demo workspace of `design/approved.html`. Every name, number and key reference is invented.
 use crate::model::*;
 use crate::theme::Bead;
+use chrono::{TimeDelta, Utc};
+use zack_proto::access::{Access, Receiver, Stands, Thing, Way};
+use zack_proto::{Id, Level, PassKind};
 
 fn s(x: &str) -> String {
     x.into()
@@ -123,6 +126,127 @@ fn issue(
 /// The highest number given out so far. Approving the first draft makes Z-63.
 pub const LAST_NUMBER: u32 = 62;
 
+/// Who may use what in the sample workspace. Every name is invented.
+pub fn access() -> Access {
+    let now = Utc::now();
+    let id = |n: u128| Id::from_u128(n);
+    let ago = |minutes| now - TimeDelta::minutes(minutes);
+    // Half a minute more, so that the number stays the same for a while.
+    let end = |minutes| Some(now + TimeDelta::seconds(minutes * 60 + 30));
+    let me = || Receiver::Person {
+        id: id(1),
+        name: s("Leo"),
+        agents: true,
+        me: true,
+    };
+    let person = |n, name: &str| Receiver::Person {
+        id: id(n),
+        name: s(name),
+        agents: false,
+        me: false,
+    };
+    let agent = |n, name: &str| Receiver::Agent {
+        id: id(n),
+        name: s(name),
+        of: s("Leo"),
+    };
+    let way = |n, to, level, until| Way {
+        id: id(n),
+        to,
+        level,
+        part: None,
+        since: ago(20),
+        until,
+        issue: None,
+        used: None,
+        ends: true,
+    };
+    let thing = |kind, n, name: &str, about: &str, state, ways| Thing {
+        kind,
+        id: id(n),
+        name: s(name),
+        about: s(about),
+        at: None,
+        state,
+        page: None,
+        removable: kind == PassKind::Machine,
+        ways,
+    };
+    let own = |n| way(n, me(), Level::Work, None);
+    let computer = |n, name: &str, about: &str, state, ways| Thing {
+        at: Some(s(name)),
+        ..thing(PassKind::Machine, n, name, about, state, ways)
+    };
+    use Level::{Look, Work};
+    Access {
+        things: vec![
+            computer(
+                100,
+                "MacBook Pro",
+                "macOS",
+                Stands::On,
+                vec![own(100), way(120, person(3, "Jonas"), Look, end(95))],
+            ),
+            computer(101, "Mac Studio", "macOS", Stands::On, vec![own(101)]),
+            computer(
+                102,
+                "hetzner-01",
+                "Linux, as administrator",
+                Stands::Off,
+                vec![own(102)],
+            ),
+            Thing {
+                page: Some(s("/tools/railway")),
+                ..thing(
+                    PassKind::Service,
+                    200,
+                    "Railway",
+                    "Runs the shop",
+                    Stands::On,
+                    vec![
+                        way(220, Receiver::Admins, Look, None),
+                        Way {
+                            part: Some(s("staging")),
+                            issue: Some(42),
+                            used: Some(ago(3)),
+                            ..way(221, agent(5, "codex-hetzner"), Work, end(47))
+                        },
+                    ],
+                )
+            },
+            Thing {
+                page: Some(s("/tools/github")),
+                ..thing(
+                    PassKind::Service,
+                    201,
+                    "GitHub",
+                    "Code and pull requests",
+                    Stands::On,
+                    vec![way(222, Receiver::Everyone, Work, None)],
+                )
+            },
+            thing(
+                PassKind::Shelf,
+                300,
+                "Contracts",
+                "On the Mac Studio",
+                Stands::On,
+                vec![way(320, person(2, "Mara"), Look, end(3 * 24 * 60))],
+            ),
+            Thing {
+                page: Some(s("/help/400")),
+                ..thing(
+                    PassKind::Visit,
+                    400,
+                    "Bakery Winkler",
+                    "",
+                    Stands::On,
+                    vec![way(400, me(), Look, end(25))],
+                )
+            },
+        ],
+    }
+}
 pub fn db() -> Db {
     let mut db = Db {
         archived: vec![].into(),

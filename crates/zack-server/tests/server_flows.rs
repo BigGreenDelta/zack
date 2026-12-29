@@ -528,6 +528,7 @@ fn check_page(name: &str, page: &Res) {
             "<h1>Add key</h1>",
             "<h1>Get Zack",
             "id=\"road\"",
+            "id=\"access\"",
             "<section data-view="
         ]
         .iter()

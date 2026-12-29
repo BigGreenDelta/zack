@@ -11,6 +11,7 @@ use crate::{actions, demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use zack_proto::access::{Access, End};
 use zack_proto::card::Card;
 
 pub(crate) mod caret;
@@ -36,13 +37,19 @@ pub enum Screen {
     Projects,
     Views,
     Wiki,
+    Access,
     Agents,
 }
-/// The three pages of Agents & Vault.
+/// The same thing twice: who may use what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessTab {
+    List,
+    Map,
+}
+/// The two pages of Agents & Vault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentTab {
     Agents,
-    Map,
     Vault,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -333,16 +340,21 @@ pub enum Act {
     Jump(&'static str),
     Wiki(wiki::Do),
     AgentTab(AgentTab),
+    /// Goes to Access as well.
+    AccessTab(AccessTab),
     Map(MapAct),
     Collection(String),
     CopyPrompt,
     Sure(Option<String>),
     RevokeAgent(String),
-    Take(sync::Take, String),
+    /// Takes a way or a whole thing away from whoever has it.
+    End(End),
     CopyComputerAdd,
     Revoke(String),
     AddKey,
     Services,
+    /// What the server shows about a thing on the page Access, by its path there.
+    Thing(String),
     /// Help somebody outside who shows us their screen: this contact, or nobody we know.
     Help(String),
     OpenVault,
@@ -470,6 +482,8 @@ enum Timer {
     Map,
     /// A light on the map has arrived.
     Light(u64),
+    /// The next press may end something again.
+    Ended,
     SavePage,
     /// What was typed since the last action goes to the disk.
     Drafts,
@@ -575,10 +589,15 @@ pub struct State {
     pub facts: bool,
     pub wiki: wiki::Wiki,
     pub agent_tab: AgentTab,
+    pub access_tab: AccessTab,
     pub map: Map,
     pub vault_unavailable: bool,
-    /// None before the first answer and without one.
-    pub computers: Option<Vec<zack_proto::road::Computer>>,
+    /// Who may use what. None before the first answer and without one.
+    pub access: Option<Access>,
+    /// What somebody ended and the server has not answered. No list from before brings it back.
+    ending: Vec<End>,
+    /// Something was ended just now, and the line below it may have moved up under the pointer.
+    ended: bool,
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
     pub team: bool,
@@ -787,9 +806,12 @@ impl State {
             facts: true,
             wiki: wiki::Wiki::default(),
             agent_tab: AgentTab::Agents,
+            access_tab: AccessTab::List,
             map: Map::default(),
             vault_unavailable: false,
-            computers: None,
+            access: None,
+            ending: vec![],
+            ended: false,
             ov: None,
             team: false,
             mini: false,
@@ -877,6 +899,7 @@ impl State {
     pub fn mock() -> Self {
         let mut s = Self::new(demo::db(), Theme::Dark, Accent::Steel);
         s.page = "payments".into();
+        s.access = Some(demo::access());
         s.wiki_sync();
         s.pending.push((60.0, Timer::Lease));
         s
@@ -2312,7 +2335,11 @@ impl State {
             }
             Act::Services if !self.offline => {
                 let live = self.live.as_ref();
-                live.map(|l| format!("{}/tools", l.origin))
+                live.map(|l| format!("{}/access", l.origin))
+            }
+            Act::Thing(path) if !self.offline => {
+                let live = self.live.as_ref();
+                live.map(|l| format!("{}{path}", l.origin))
             }
             Act::Help(contact) => self.help_page(contact),
             _ => None,
@@ -2457,7 +2484,15 @@ impl State {
     }
     /// Whether the time a key has left is on screen.
     fn shows_keys(&self) -> bool {
-        self.screen == Screen::Agents && self.agent_tab != AgentTab::Agents && !self.unseen()
+        self.screen == Screen::Access && !self.unseen()
+    }
+    /// Whether the second half of a double click would end the next line as well.
+    fn ended_just_now(&mut self) -> bool {
+        let just = std::mem::replace(&mut self.ended, true);
+        if !just {
+            self.after(0.4, Timer::Ended);
+        }
+        just
     }
     /// The worker asks for them only while that is so.
     fn tell_keys(&mut self) {
@@ -2466,6 +2501,7 @@ impl State {
             && let Some(live) = &mut self.live
         {
             live.vault(shows);
+            live.access(shows);
             self.map.keys_told = shows;
         }
     }
@@ -2600,13 +2636,13 @@ impl State {
         let mut closed = false;
         // Every round tells these, and mostly nothing new.
         let quiet = |n: &_| {
-            use sync::News::{Computers, Link, VaultUnavailable};
-            matches!(n, Link { .. } | VaultUnavailable(_) | Computers(_))
+            use sync::News::{Link, VaultUnavailable};
+            matches!(n, Link { .. } | VaultUnavailable(_) | sync::News::Access(_))
         };
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, s.computers.clone(), failed)
+            (link, s.vault_unavailable, s.access.clone(), failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
         let asked = self.asked_from_map();
@@ -2618,7 +2654,22 @@ impl State {
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Computers(found) => self.computers = found,
+                sync::News::Access(mut found) => {
+                    if let Some(all) = &mut found {
+                        self.ending.iter().for_each(|end| all.take(end));
+                    }
+                    if self.access != found {
+                        self.access = found;
+                        self.map.forget();
+                    }
+                }
+                sync::News::Ended(end, done) => {
+                    self.ending.retain(|e| *e != end);
+                    if !done {
+                        let said = "That did not work, so it is still open. Try it again.";
+                        self.warn(said, ToastAct::None);
+                    }
+                }
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Link {
@@ -2869,6 +2920,7 @@ impl State {
             Timer::Quiet => self.shows_quiet(),
             Timer::Map => self.on_map(),
             Timer::Light(id) => self.light_out(id),
+            Timer::Ended => std::mem::take(&mut self.ended),
             Timer::Lease => {
                 self.finally(|db| {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
@@ -3136,7 +3188,7 @@ impl State {
         if self.sure.is_some()
             && !matches!(
                 act,
-                Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_) | Act::Take(..)
+                Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_) | Act::End(_)
             )
         {
             self.sure = None;
@@ -3822,6 +3874,10 @@ impl State {
             }
             Act::Wiki(a) => self.wiki_do(a),
             Act::AgentTab(v) => self.agent_tab = v,
+            Act::AccessTab(v) => {
+                self.apply(Act::Go(Screen::Access));
+                self.access_tab = v;
+            }
             Act::Map(a) => self.map_do(a),
             Act::Collection(c) => {
                 if !self.cols.remove(&c) {
@@ -3858,14 +3914,25 @@ impl State {
                 });
                 self.say(format!("{id} no longer has access"), ToastAct::None);
             }
-            Act::Take(what, id) => {
+            Act::End(end) => {
                 self.sure = None;
-                if let (Some(live), Ok(id)) = (&mut self.live, id.parse()) {
-                    live.take(what, id);
+                if self.ended_just_now() {
+                    return;
+                }
+                if let Some(all) = &mut self.access {
+                    all.take(&end);
+                    self.map.forget();
+                }
+                if let Some(live) = &mut self.live {
+                    self.ending.push(end);
+                    live.end(end);
                 }
             }
             Act::CopyComputerAdd => self.say("Copied. Paste it into a terminal.", ToastAct::None),
             Act::Revoke(id) => {
+                if self.ended_just_now() {
+                    return;
+                }
                 let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {
                     return;
                 };
@@ -3881,11 +3948,11 @@ impl State {
                 },
                 ToastAct::None,
             ),
-            Act::Services => self.say(
+            Act::Services | Act::Thing(_) => self.say(
                 if self.offline {
-                    "Needs a connection. Services are connected in your browser."
+                    "Needs a connection. That is done in your browser."
                 } else {
-                    "Connect them in your browser"
+                    "Goes on in your browser"
                 },
                 ToastAct::None,
             ),

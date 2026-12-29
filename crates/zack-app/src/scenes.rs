@@ -6,6 +6,7 @@ use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::TextEdit;
 use serde_json::json;
+use zack_proto::PassKind;
 use zack_proto::card::{Base, suggestion};
 
 pub mod map;
@@ -53,29 +54,34 @@ fn interrupted(s: &mut State, t: Theme) {
     s.replace_db(db);
     s.after_news(before, false);
 }
-/// Every state that the list of computers knows, one after the other.
-fn computers(s: &mut State) {
+fn access(s: &mut State, tab: AccessTab, t: Theme) {
+    at(s, [Act::Theme(t), Act::AccessTab(tab)]);
+}
+/// Every state that a computer can have, one after the other, and a service that lost its sign-in.
+fn access_states(s: &mut State) {
+    use zack_proto::access::Stands;
+    let all = s.access.as_mut().expect("the sample");
+    let one = all.things[1].clone();
+    let service = all.things.iter_mut().find(|t| t.kind == PassKind::Service);
+    service.expect("a service").state = Stands::SignIn;
     let some = [
-        ("studio", "macOS", true, false, false, "no"),
-        ("web-2", "Linux", true, false, false, "done"),
-        ("laptop", "Windows", false, false, false, "no"),
-        ("build", "Linux", true, true, false, "done"),
-        ("old-server", "Linux", false, false, false, "asked"),
-        ("lost-laptop", "macOS", false, false, true, "asked"),
+        ("web-2", Stands::Closing),
+        ("build", Stands::Closed),
+        ("lost-laptop", Stands::Leaving),
     ];
-    let all = some.iter().zip(1..).map(|(c, n)| {
-        let (name, system, online, closed, removed, stop) = c;
-        let (id, key) = (format!("{n:032x}"), format!("{n:064x}"));
-        let signed = json!({"by": key, "at": 0, "reaches": n == 1, "signature": ""});
-        json!({
-            "id": id, "key": key, "name": name, "system": system, "root": *name == "web-2",
-            "closed": closed, "online": online, "removed": removed, "stop": stop, "asked": 0,
-            "signed": signed,
-        })
-    });
-    let all = serde_json::from_value(all.collect()).expect("computers");
-    s.computers = Some(all);
-    at(s, [Act::Go(Screen::Agents)]);
+    for (n, (name, state)) in some.into_iter().enumerate() {
+        let mut thing = one.clone();
+        thing.id = zack_proto::Id::from_u128(150 + n as u128);
+        (thing.name, thing.at, thing.state) = (name.into(), Some(name.into()), state);
+        thing.removable = state != Stands::Leaving;
+        thing.ways[0].id = thing.id;
+        thing.ways[0].ends = false;
+        if state != Stands::Closing {
+            thing.ways.clear();
+        }
+        all.things.insert(3 + n, thing);
+    }
+    access(s, AccessTab::List, Theme::Dark);
 }
 /// One question alone in the Inbox.
 fn card(s: &mut State, id: &str, f: impl FnOnce(&mut Db, &mut Ask)) {
@@ -269,10 +275,19 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Go(Screen::Agents), Act::CopyPrompt]);
         s.connect_studio();
     }),
-    ("agents-computers", computers),
-    ("agents-computers-light", |s| {
-        at(s, [Act::Theme(Theme::Light)]);
-        computers(s);
+    ("access-dark", |s| access(s, AccessTab::List, Theme::Dark)),
+    ("access-light", |s| access(s, AccessTab::List, Theme::Light)),
+    ("access-states", access_states),
+    ("access-new", |s| {
+        s.access = Some(Default::default());
+        s.db.leases = vec![].into();
+        access(s, AccessTab::List, Theme::Dark);
+    }),
+    ("access-map-dark", |s| {
+        access(s, AccessTab::Map, Theme::Dark)
+    }),
+    ("access-map-light", |s| {
+        access(s, AccessTab::Map, Theme::Light);
     }),
     ("projects-overview", |s| projects(s, PTab::Overview)),
     ("projects-roadmap", |s| projects(s, PTab::Roadmap)),

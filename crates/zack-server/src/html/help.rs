@@ -17,8 +17,6 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route(PATH, routing::get(start).post(make))
         .route("/help/show.js", routing::get(script))
         .route("/help/{id}", routing::get(ours))
-        // `<zack>/<code>`, short enough to say on the phone. What a code is for is decided here.
-        .route("/{code}", routing::any(open))
 }
 /// It runs beside the page and has a policy of its own: it speaks with this server and nobody else.
 async fn script(State(app): AppRef) -> Response {
@@ -111,7 +109,7 @@ fn gone(t: Tongue) -> String {
 }
 /// Only shows. Mail scanners and chat previews open every link they see, and a second press on it
 /// changes nothing either: the code is used up when somebody shares a screen.
-async fn open(State(app): AppRef, Path(code): Path<String>, request: Request) -> Response {
+pub(super) async fn open(app: Arc<App>, code: String, request: Request) -> Response {
     let get = matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
@@ -378,34 +376,9 @@ async fn first_page(
         format!("<p>For <b>{}</b></p>", cut(&name, 180))
     });
     let mut main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div><section class=\"card\">{}<h1>Help a customer</h1>{whom}<p>They open a link and show you their screen in the browser. You only look, and nothing is installed.</p>{form}<label class=\"c\"><input type=\"checkbox\" name=\"told\" value=\"agents\"><span>My AI agents may look too, if the customer allows it</span></label><button class=\"p\" name=\"action\" value=\"make\">Create link</button></form></section>",
+        "<div class=\"bar\"><p><a href=\"/access\">← Back to access</a></p></div><section class=\"card\">{}<h1>Help a customer</h1>{whom}<p>They open a link and show you their screen in the browser. You only look, and nothing is installed.</p>{form}<label class=\"c\"><input type=\"checkbox\" name=\"told\" value=\"agents\"><span>My AI agents may look too, if the customer allows it</span></label><button class=\"p\" name=\"action\" value=\"make\">Create link</button></form></section>",
         note(message),
     );
-    let mut open = String::new();
-    for visit in app.help.of(p) {
-        let what = match visit.state().stage {
-            Stage::Invited => "Waits for the customer",
-            Stage::Live => "Shows the screen now",
-            Stage::Ended(_) => continue,
-        };
-        let name = visit
-            .contact
-            .as_ref()
-            .map_or(&*visit.code, |(_, name)| name);
-        let _ = write!(
-            open,
-            "<li><div><a href=\"{PATH}/{}\"><span><b>{}</b><small>{what}</small></span></a><button name=\"action\" value=\"end:{0}\">End</button></div></li>",
-            visit.id,
-            cut(name, 120)
-        );
-    }
-    if !open.is_empty() {
-        let _ = write!(
-            main,
-            "<section class=\"card\"><h2>Open now</h2><form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><ul class=\"rows ends\">{open}</ul></form></section>",
-            csrf(app, &holder(caller), PATH)
-        );
-    }
     let viewer = Viewer::load(&mut tx, p).await?;
     let rows = sqlx::query(&format!(
         "SELECT v.created_at,v.ended_by,v.agents,(extract(epoch FROM v.ended_at-v.created_at)/60)::int AS minutes,
@@ -465,14 +438,6 @@ async fn make(State(app): AppRef, request: Request) -> Response {
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
             return Err(ErrorCode::Forbidden);
         }
-        if let Some(id) = form.action.strip_prefix("end:") {
-            let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
-            // Twice is as good as once.
-            if let Some(visit) = app.help.one(caller.principal, id) {
-                visit.end(By::Helper);
-            }
-            return Ok(redirect(PATH));
-        }
         let contact = form.key.parse().ok();
         let company = form.name.trim();
         if company.is_empty() || company.chars().count() > 80 || crate::deceives(company) {
@@ -483,7 +448,7 @@ async fn make(State(app): AppRef, request: Request) -> Response {
         match desk::invite(&app, &caller, company, contact, asks).await {
             Ok(visit) => Ok(redirect(&format!("{PATH}/{}", visit.id))),
             Err(ErrorCode::RateLimited) => {
-                let text = "Ten links are open. End one of them first.";
+                let text = "Ten links are open. End one of them at Access first.";
                 first_page(&app, &caller, contact, 429, Some(text)).await
             }
             Err(code) => Err(code),

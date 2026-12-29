@@ -74,7 +74,10 @@ impl Asker {
     }
 }
 /// A copied token is not enough, and neither is a sign-in that nobody signed for yet.
-async fn signed(app: &App, request: Request) -> Result<(auth::Caller, axum::body::Bytes), Problem> {
+pub(crate) async fn signed(
+    app: &App,
+    request: Request,
+) -> Result<(auth::Caller, axum::body::Bytes), Problem> {
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(app, &parts, &body).await?;
     if caller.via != auth::Via::Bearer || !caller.principal.private || !caller.reads() {
@@ -110,6 +113,10 @@ impl App {
     /// The list changed, or somebody lost the right to be at the relay.
     pub(crate) fn computers_changed(&self) {
         self.relay.check();
+        self.access_changed();
+    }
+    /// Something on the page Access is different now, of which no operation tells.
+    pub(crate) fn access_changed(&self) {
         self.computers.send_modify(|n| *n += 1);
     }
 }
@@ -267,7 +274,7 @@ async fn first(State(app): AppRef, request: Request) -> Result<Response, Problem
     // Two that both begin would never know each other.
     if !names.is_empty() {
         let why = format!(
-            "This computer is not one of yours yet. Run zack computer add on {}. If you no longer have them, remove them in the app or at {}/computers. Then this one can be the first, and every other one needs a new line.",
+            "This computer is not one of yours yet. Run zack computer add on {}. If you no longer have them, remove them in the app or at {}/access. Then this one can be the first, and every other one needs a new line.",
             names.join(" or "),
             app.core.public_origin
         );

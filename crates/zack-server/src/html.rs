@@ -1,7 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
+mod access;
 mod agents;
-mod computers;
 mod help;
 mod home;
 mod keys;
@@ -25,7 +25,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{Path, Request, State},
-    http::{HeaderValue, StatusCode, header, request::Parts},
+    http::{HeaderValue, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing,
 };
@@ -102,12 +102,9 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(home::wiki).post(home::wiki_post),
         )
         .route("/agents", routing::get(agents::show).post(agents::save))
-        .route(
-            "/computers",
-            routing::get(computers::show).post(computers::save),
-        )
-        // The line that adds a computer. Every other path of one part is unknown.
-        .route("/{code}", routing::get(line).fallback(unknown))
+        .merge(access::routes())
+        // One form of line: the server knows what a code is for.
+        .route("/{code}", routing::any(line))
         .route("/runner", routing::get(runner::show).post(runner::save))
         // The address of v1.
         .route(
@@ -399,7 +396,6 @@ struct Form {
     role: String,
     value: Option<zack_proto::Secret>,
     connection: Option<Id>,
-    computer: Option<Id>,
     folder: String,
     /// Where Zack may use the key itself, how it is sent, and the user or header for that.
     host: String,
@@ -2658,9 +2654,13 @@ async fn install_windows(State(app): AppRef) -> Response {
     let script = script(&app, include_str!("install.ps1"), "");
     plain("text/plain; charset=utf-8", script)
 }
-/// What a pasted line loads: the installer, which knows the code. Nothing is used up by this.
+/// What a pasted line loads: the installer, which knows the code. Nothing is used up by this. A shorter
+/// code is one that a customer types.
 async fn line(State(app): AppRef, Path(code): Path<String>, request: Request) -> Response {
     if !zack_proto::road::is_code(&code) {
+        return help::open(app, code, request).await;
+    }
+    if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return unknown(request).await;
     }
     let (windows, browser) = {

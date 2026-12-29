@@ -89,7 +89,7 @@ zack keys run mail/MAIL_API_KEY -- ./send
 
 The command gets the real value in its environment, and Zack removes the value from what the command prints. The command itself can still misuse it or send it somewhere. Store keys that can do only what the agent needs.
 
-To end access early, choose **Revoke** under Agents & Vault. That stops Zack from handing out the key. If a command may have kept the value, replace the key where it came from.
+To end access early, press **End** beside it under Access. That stops Zack from handing out the key. If a command may have kept the value, replace the key where it came from.
 
 ## Let an issue start its agent
 
@@ -125,7 +125,12 @@ ssh web-2.zack
 
 Your agents use the same way with `zack on web-2 -- <command>`. Nothing has to be opened in a router or firewall: everything goes through your Zack server, which cannot read it.
 
-The new computer does not reach your others, unless you press `b` instead of Enter or run `zack computer allow <name>` on the one that it should reach. `zack computer list` shows all of them and who is on this one now. `zack computer close` lets nobody in any more, and only somebody at that computer can open it again. If one is lost, remove it with `zack computer remove <name>` or on the page `/computers` of your server.
+The new computer does not reach your others, unless you press `b` instead of Enter or run `zack computer allow <name>` on the one that it should reach. `zack computer list` shows all of them and who is on this one now. `zack computer close` lets nobody in any more, and only somebody at that computer can open it again. If one is lost, remove it with `zack computer remove <name>` or under **Access**.
+
+## See who may use what
+
+**Access** in the app, and the page `/access` of your server, list your computers, the services your agents use, open keys and whoever shows you their screen: who may use it, how far, and until when. **End** takes one of them away at the first press. The tab **Map** shows the same as a picture.
+
 ## Help a customer
 
 Choose **Help a customer** on a contact, or anywhere with Cmd K. Your browser opens and the link is in the clipboard. The customer opens it on their computer, presses **Show my screen** and shares it. They install nothing. You see it in your browser and can only look. Either side ends it at any time, no picture is stored, and the contact gets a short note.

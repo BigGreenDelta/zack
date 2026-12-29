@@ -380,7 +380,7 @@ async fn a_line_opens_a_computer_for_ssh() {
     let list = a.says(&["computer", "list"]).await;
     let row = list.lines().find(|row| row.starts_with("b "));
     assert!(row.is_some_and(|row| row.ends_with(" on, Linux")), "{list}");
-    let page = stack.get("/computers").await.is(200).body;
+    let page = stack.get("/access").await.is(200).body;
     assert!(
         page.contains("<b>b</b>") && page.contains("zack computer add"),
         "{page}"
@@ -557,17 +557,18 @@ async fn a_removed_computer_is_out_at_once() {
     assert!(list.contains("b is on this computer now"), "{list}");
 
     // On the phone.
-    let page = stack.get("/computers").await.is(200);
+    let page = stack.get("/access").await.is(200);
     let id: Id = sqlx::query_scalar("SELECT id FROM machines WHERE workspace_id=$1 AND name='b'")
         .bind(stack.ws)
         .fetch_one(&stack.pool)
         .await
         .unwrap();
     let (csrf, id) = (page.hidden("csrf"), id.to_string());
-    let press = [("csrf", &*csrf), ("computer", &id), ("action", "remove")];
+    let remove = format!("remove:machine:{id}:");
+    let press = [("csrf", &*csrf), ("action", &remove)];
     let before = b.own();
     let began = Instant::now();
-    stack.submit("/computers", &press).await.is(303);
+    stack.submit("/access", &press).await.is(303);
     let ended = tokio::time::timeout(Duration::from_secs(5), open.wait()).await;
     assert!(
         !ended

@@ -264,7 +264,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let main = format!(
         "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
 <section class=\"card\" id=\"road\"><h2>Current activity</h2><p class=\"fine\">As of {now}.</p>{road}</section>
-<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
+<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/access\">Access</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
 {GET_ZACK}<script>{FRESH}</script>",
         cut(&caller.name, 80),
@@ -279,10 +279,10 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
 }
 /// What this page says is true for a moment. Whoever comes back to it gets it anew, and every time
 /// stands there as the phone's own clock shows it.
-const FRESH: &str = r#"for(const t of document.querySelectorAll("time")){const d=new Date(t.dateTime),o={hour:"2-digit",minute:"2-digit"};if(d.toDateString()!=new Date().toDateString())o.month="short",o.day="numeric";t.textContent=d.toLocaleString([],o)}addEventListener("pageshow",e=>{if(e.persisted)location.reload()});document.addEventListener("visibilitychange",()=>{if(!document.hidden)location.reload()})"#;
-static WITH_FRESH: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(FRESH));
+pub(super) const FRESH: &str = r#"for(const t of document.querySelectorAll("time")){const d=new Date(t.dateTime),o={hour:"2-digit",minute:"2-digit"};if(d.toDateString()!=new Date().toDateString())o.month="short",o.day="numeric";t.textContent=d.toLocaleString([],o)}addEventListener("pageshow",e=>{if(e.persisted)location.reload()});document.addEventListener("visibilitychange",()=>{if(!document.hidden)location.reload()})"#;
+pub(super) static WITH_FRESH: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(FRESH));
 /// A time that stays true while the page lies open. Escaped.
-fn clock(at: Time) -> String {
+pub(super) fn clock(at: Time) -> String {
     let form = if at.date_naive() == Utc::now().date_naive() {
         "%H:%M UTC"
     } else {

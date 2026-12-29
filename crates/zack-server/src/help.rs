@@ -323,6 +323,7 @@ async fn ended(
     since: Time,
     agents: bool,
 ) -> Result<(), ErrorCode> {
+    app.access_changed();
     let p = visit.by();
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     sqlx::query(
@@ -543,6 +544,7 @@ async fn enter(app: &Arc<App>, hello: Hello) -> Option<(Arc<Visit>, u64, String)
         visit.end(By::Server);
         return None;
     }
+    app.access_changed();
     tokio::spawn(keep(app.clone(), visit.clone()));
     Some((visit, 1, token))
 }

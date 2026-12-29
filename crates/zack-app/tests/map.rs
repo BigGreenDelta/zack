@@ -6,9 +6,11 @@ use zack_app::map::{End, Gate, Kind, Plan, Row, World};
 use zack_app::model::*;
 use zack_app::scenes::map::{company, long};
 use zack_app::state::map::{MapAct, Runs};
-use zack_app::state::{Act, AgentTab, Overlay, Screen, State};
+use zack_app::state::{AccessTab, Act, AgentTab, Overlay, Screen, State};
 use zack_app::sync::News;
 use zack_app::{keys, views};
+use zack_proto::access::{self, Access, Receiver, Stands, Thing};
+use zack_proto::{Id, Level, PassKind};
 
 const DT: f64 = 1.0 / 60.0;
 const SIZES: [usize; 5] = [0, 3, 12, 60, 200];
@@ -22,6 +24,8 @@ impl Ui {
         let mut s = State::mock();
         s.freeze();
         s.replace_db(db);
+        // What the server says about computers and services has its own tests below.
+        s.access = Some(Default::default());
         let mut rt = Runtime::new(s, views::view, (w, h), Env::new(true, 1.0));
         rt.hooks.on_key_capture = Some(keys::capture);
         rt.poll = Some(State::poll);
@@ -29,8 +33,7 @@ impl Ui {
         // As in a window: what no input asked for shows at once, unless it says otherwise.
         rt.core_mut().enable_motion_needs_cause();
         let mut ui = Self(rt);
-        ui.act(Act::Go(Screen::Agents));
-        ui.act(Act::AgentTab(AgentTab::Map));
+        ui.act(Act::AccessTab(AccessTab::Map));
         ui.settle();
         ui
     }
@@ -81,7 +84,7 @@ impl Ui {
         all.iter().find(|e| e.focused)?.key.clone()
     }
     fn world(&self) -> World {
-        World::of(&self.0.state.db)
+        World::of(&self.0.state.db, &[])
     }
     /// The server's clock goes on, and nothing comes in.
     fn pass(&mut self, seconds: i64) {
@@ -185,9 +188,9 @@ fn one_event_is_one_light_and_then_nothing_moves() {
 fn what_happened_while_nobody_looked_is_no_news() {
     let mut ui = Ui::new(company(12));
     let who = ui.0.state.db.agents[1].id.clone();
-    ui.act(Act::AgentTab(AgentTab::Agents));
+    ui.act(Act::AccessTab(AccessTab::List));
     ui.news(|db| speak(db, &who));
-    ui.act(Act::AgentTab(AgentTab::Map));
+    ui.act(Act::AccessTab(AccessTab::Map));
     assert_eq!(ui.lights(), 0);
     // The connection was gone, and now everything comes at once.
     ui.0.state.offline = true;
@@ -316,7 +319,8 @@ fn a_way_opens_its_issue_and_a_ring_its_key() {
     assert!(ui.0.state.on_map());
     let key = w.roads.iter().find(|r| r.id.starts_with("keys:")).unwrap();
     ui.click(&format!("gate-{}", key.id));
-    assert_eq!(ui.0.state.agent_tab, AgentTab::Vault);
+    assert_eq!(ui.0.state.access_tab, AccessTab::List);
+    assert_eq!(ui.0.state.screen, Screen::Access);
 }
 
 #[test]
@@ -352,7 +356,7 @@ fn the_arrows_walk_and_enter_presses() {
 /// Every point is on the map: in its own line, or in the one that stands for the quiet ones.
 #[test]
 fn only_quiet_points_fold() {
-    let w = World::of(&company(200));
+    let w = World::of(&company(200), &[]);
     let plan = Plan::new(&w, [1210.0, 836.0], false);
     let lines: Vec<&Row> = plan.lines.iter().flatten().map(|l| &l.what).collect();
     let mut folded = 0;
@@ -454,16 +458,16 @@ fn an_empty_company_gets_a_sentence_and_the_press_that_changes_it() {
 fn a_road_without_an_issue_you_may_see_is_not_drawn() {
     let mut db = company(12);
     let who = db.agents[0].id.clone();
-    let roads = World::of(&db).roads.len();
+    let roads = World::of(&db, &[]).roads.len();
     db.agent_mut(&who).unwrap().on = "Z-9999".into();
-    let w = World::of(&db);
+    let w = World::of(&db, &[]);
     assert_eq!(w.roads.len(), roads - 1);
     let hidden = |r: &zack_app::map::Road| r.id.starts_with("work:") && r.id.contains(&who);
     assert!(!w.roads.iter().any(hidden));
     // Neither is a way to somebody this person does not see.
     db.handed[0].to = "nobody-here".into();
     let back = |r: &zack_app::map::Road| matches!(r.end, End::Back(_));
-    assert!(!World::of(&db).roads.iter().any(back));
+    assert!(!World::of(&db, &[]).roads.iter().any(back));
 }
 
 #[test]
@@ -479,7 +483,7 @@ fn the_time_on_the_map_goes_on_by_itself() {
 fn a_key_that_is_open_twice_is_one_key() {
     let mut db = company(12);
     let title = |db: &Db| {
-        let w = World::of(db);
+        let w = World::of(db, &[]);
         let road = w.roads.iter().find(|r| r.id.starts_with("keys:"));
         road.unwrap().title.clone()
     };
@@ -515,8 +519,8 @@ fn what_a_thousand_points_cost() {
         );
     };
     let db = company(1000);
-    took("world", 5, &mut || drop(World::of(&db)));
-    let world = World::of(&db);
+    took("world", 5, &mut || drop(World::of(&db, &[])));
+    let world = World::of(&db, &[]);
     println!("{} quiet pairs", world.quiet.len());
     for open in [false, true] {
         println!("open: {open}");
@@ -648,7 +652,7 @@ fn a_key_belongs_to_the_work_it_was_given_for() {
     let lease = db.leases[0].clone();
     let on = db.agent(&lease.who).unwrap().on.clone();
     let id = format!("keys:{}:{}", lease.who, lease.from);
-    let road = |db: &Db| World::of(db).road(&id).unwrap().clone();
+    let road = |db: &Db| World::of(db, &[]).road(&id).unwrap().clone();
     let none = road(&db);
     assert_eq!((none.issue.as_str(), none.bead), ("", None));
     let other = db
@@ -662,11 +666,12 @@ fn a_key_belongs_to_the_work_it_was_given_for() {
     (second.id, second.issue) = ("second".into(), on);
     db.leases.push(second);
     assert_eq!(road(&db).issue, "", "two issues, so none");
-    // Without one it opens the Vault.
+    // Without one it opens the list.
     db.leases = vec![lease].into();
     let mut ui = Ui::new(db);
     ui.click(&id);
-    assert_eq!(ui.0.state.agent_tab, AgentTab::Vault);
+    assert_eq!(ui.0.state.access_tab, AccessTab::List);
+    assert_eq!(ui.0.state.screen, Screen::Access);
 }
 
 #[test]
@@ -693,7 +698,7 @@ fn a_question_for_a_key_leads_to_its_collections() {
     let mut key = db.inbox[0].keys[0].clone();
     key.name = format!("{}/OTHER", db.vault[2].name.to_lowercase());
     db.inbox[0].keys.push(key);
-    let w = World::of(&db);
+    let w = World::of(&db, &[]);
     let r = w.road("ask:map-ask").unwrap();
     assert_eq!(r.places().count(), 2);
     assert_eq!(lane(&Plan::new(&w, [1210.0, 836.0], false)).beyond.len(), 2);
@@ -701,7 +706,10 @@ fn a_question_for_a_key_leads_to_its_collections() {
     // A collection that nobody here sees stays unknown.
     db.inbox[0].keys.truncate(1);
     db.inbox[0].keys[0].name = "elsewhere/TOKEN".into();
-    assert_eq!(World::of(&db).road("ask:map-ask").unwrap().end, End::Open);
+    assert_eq!(
+        World::of(&db, &[]).road("ask:map-ask").unwrap().end,
+        End::Open
+    );
 }
 
 /// Two collections can have a key of the same name, and one grant can hold both.
@@ -719,7 +727,7 @@ fn one_grant_for_two_collections_stands_at_both() {
             lease.from = names[1].clone();
         }
         db.leases = vec![lease.clone()].into();
-        let w = World::of(&db);
+        let w = World::of(&db, &[]);
         for name in &names {
             let road = w.road(&format!("keys:{who}:{name}")).unwrap();
             assert_eq!(road.title, "TOKEN", "{name}");
@@ -729,7 +737,7 @@ fn one_grant_for_two_collections_stands_at_both() {
     let mut again = lease.clone();
     (again.id, again.refs) = ("again".into(), vec![refs[0].clone()]);
     db.leases.push(again);
-    let w = World::of(&db);
+    let w = World::of(&db, &[]);
     assert_eq!(
         w.road(&format!("keys:{who}:{}", names[0])).unwrap().title,
         "TOKEN"
@@ -916,4 +924,98 @@ fn the_columns_have_plain_names() {
     for old in ["Gate", "gate", "On the road", "Next:"] {
         assert!(!ui.tells(old), "{old}");
     }
+}
+
+fn thing(kind: PassKind, n: u128, name: &str, ways: Vec<access::Way>) -> Thing {
+    Thing {
+        kind,
+        id: Id::from_u128(n),
+        name: name.into(),
+        about: String::new(),
+        at: None,
+        state: Stands::On,
+        page: None,
+        removable: false,
+        ways,
+    }
+}
+fn way(n: u128, to: Receiver, until: Option<i64>) -> access::Way {
+    let now = Utc::now();
+    access::Way {
+        id: Id::from_u128(n),
+        to,
+        level: Level::Look,
+        part: None,
+        since: now - TimeDelta::minutes(30),
+        until: until.map(|m| now + TimeDelta::seconds(m * 60 + 30)),
+        issue: None,
+        used: None,
+        ends: true,
+    }
+}
+fn me() -> Receiver {
+    Receiver::Person {
+        id: Id::from_u128(1),
+        name: "Leo".into(),
+        agents: true,
+        me: true,
+    }
+}
+#[test]
+fn whoever_may_use_a_thing_has_a_line_to_it() {
+    let db = company(12);
+    let service = |ways| [thing(PassKind::Service, 7, "Railway", ways)];
+    let place = Kind::Services.of(&Id::from_u128(7).to_string());
+    let person = Kind::People.of(&db.me);
+
+    // Without an end nothing moves, but whoever may go there has a line.
+    let w = World::of(&db, &service(vec![way(1, me(), None)]));
+    assert_eq!(w.spot(&place).unwrap().name, "Railway");
+    assert!(w.beside(&place).any(|p| p.id == person));
+    assert!(!w.busy(&place));
+    // Everyone is every person here.
+    let w = World::of(&db, &service(vec![way(1, Receiver::Everyone, None)]));
+    let people = db.who.iter().filter(|p| p.human).count();
+    assert_eq!(w.beside(&place).count(), people);
+    // Who the admins are is not known here, so words say it and no line does.
+    let w = World::of(&db, &service(vec![way(1, Receiver::Admins, None)]));
+    assert_eq!(w.beside(&place).count(), 0);
+    assert_eq!(w.spot(&place).unwrap().also, "admins");
+
+    // One that ends has a ring with the time that is left.
+    let w = World::of(&db, &service(vec![way(1, me(), Some(20))]));
+    let road = w.roads.iter().find(|r| r.given()).unwrap();
+    assert_eq!((&road.from, road.end.spot()), (&person, Some(&*place)));
+    assert_eq!(road.gate, Gate::Open { left: 20, of: 50 });
+    assert!(w.until.unwrap() <= Utc::now() + TimeDelta::seconds(31));
+    // It is over, whatever the last list said.
+    let w = World::of(&db, &service(vec![way(1, me(), Some(-5))]));
+    assert!(!w.roads.iter().any(Road::given) && w.beside(&place).count() == 0);
+}
+#[test]
+fn a_computer_stands_on_the_map_once() {
+    let db = company(12);
+    let machine = db.agents[0].machine.clone();
+    let mut computer = thing(PassKind::Machine, 7, "studio", vec![way(7, me(), None)]);
+    let w = World::of(&db, &[]);
+    let before = w.spots.len();
+    computer.at = Some(machine);
+    assert_eq!(World::of(&db, &[computer.clone()]).spots.len(), before);
+    // Without agents it has a place as well.
+    computer.at = None;
+    assert_eq!(World::of(&db, &[computer]).spots.len(), before + 1);
+}
+#[test]
+fn a_visitor_is_on_the_map_while_they_show_their_screen() {
+    let mut ui = Ui::new(company(12));
+    let visit = thing(PassKind::Visit, 9, "Winkler", vec![way(9, me(), Some(25))]);
+    let show = |ui: &mut Ui, things: Vec<Thing>| {
+        let news = vec![News::Access(Some(Access { things }))];
+        ui.0.update(|s, tx| drop(s.receive(news.clone(), tx.clock())));
+        ui.0.frame(DT);
+    };
+    show(&mut ui, vec![visit]);
+    assert!(ui.says("Winkler") && ui.says("Visitors"));
+    show(&mut ui, vec![]);
+    assert!(!ui.says("Winkler") && !ui.says("Visitors"));
 }

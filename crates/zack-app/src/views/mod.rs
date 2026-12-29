@@ -1,4 +1,6 @@
 //! Frame: sidebar, main panel, and the layers above it.
+pub mod access;
+pub mod access;
 pub mod agents;
 pub mod contacts;
 pub mod inbox;
@@ -184,7 +186,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Projects => projects::view(s, cx, room),
         Screen::Views => projects::saved_views(s),
         Screen::Wiki => wiki::view(s, cx, room.width),
-        Screen::Agents => agents::view(s, cx, room),
+        Screen::Access => access::view(s, cx, room),
+        Screen::Agents => agents::view(s),
     };
     let mut panel = col()
         .key("panel")
@@ -535,6 +538,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         .child(go(&icons::VIEWS, "Views", "G V", Screen::Views))
         .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki));
     // Dock. In a low window only what cannot wait stays there, the rest follows the places.
+    let access = go(&icons::SHIELD, "Access", "G E", Screen::Access);
     let agents = go(&icons::KEY, "Agents & Vault", "G K", Screen::Agents);
     let mut theme = nav(
         s,
@@ -548,7 +552,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
     if !mini {
         theme = theme.children(caps(t, "Shift V", false));
     }
-    let more = [agents, theme, presence(s, mini)];
+    let more = [access, agents, theme, presence(s, mini)];
     let low = height < 520.0;
     let mut dock = vec![];
     if low {

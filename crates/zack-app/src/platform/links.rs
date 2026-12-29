@@ -45,6 +45,7 @@ impl Link {
             ("projects", false) => Self::Go(Screen::Projects),
             ("views", false) => Self::Go(Screen::Views),
             ("wiki", false) => Self::Go(Screen::Wiki),
+            ("access", false) => Self::Go(Screen::Access),
             ("agents", false) => Self::Go(Screen::Agents),
             _ => Self::Front,
         })

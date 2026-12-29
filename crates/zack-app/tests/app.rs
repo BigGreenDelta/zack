@@ -640,29 +640,28 @@ fn a_new_issue_is_typed_and_created() {
 }
 
 #[test]
-fn revoking_asks_once_and_a_key_is_added_elsewhere() {
+fn one_press_ends_a_key_and_one_is_added_elsewhere() {
     let mut ui = Ui::new();
-    ui.keys("gk");
-    ui.0.update(|s, tx| s.run(Act::AgentTab(AgentTab::Vault), tx));
-    ui.0.frame(0.0);
+    ui.keys("ge");
     let (id, n) = (ui.s().db.leases[0].id.clone(), ui.s().db.leases.len());
-    ui.click(&format!("revoke-l:{id}"));
-    assert_eq!(ui.s().db.leases.len(), n, "the first click only asks");
-    ui.click("revoke-now");
+    ui.click(&format!("end-l:{id}"));
     assert_eq!(ui.s().db.leases.len(), n - 1);
 
+    ui.click("services");
+    assert!(ui.s().ov.is_none());
+    assert_eq!(
+        ui.s().toast.as_ref().unwrap().text,
+        "Goes on in your browser"
+    );
+
     // The app takes no key value. It says where the page is.
+    ui.0.update(|s, tx| s.run(Act::OpenVault, tx));
+    ui.0.frame(0.0);
     ui.click("add-key");
     assert!(ui.s().ov.is_none());
     assert_eq!(
         ui.s().toast.as_ref().unwrap().text,
         "Add it in your browser"
-    );
-    ui.click("services");
-    assert!(ui.s().ov.is_none());
-    assert_eq!(
-        ui.s().toast.as_ref().unwrap().text,
-        "Connect them in your browser"
     );
 }
 
@@ -721,14 +720,36 @@ impl Ui {
 
 #[test]
 fn a_computer_is_removed_with_the_second_press_only() {
-    let mut ui = scene("agents-computers");
-    ui.words("Asked to close, has not looked since");
-    ui.words("Removed, has not looked since");
-    let id = ui.s().computers.as_ref().unwrap()[1].id;
+    let mut ui = scene("access-states");
+    ui.words("Asked to close. It has not looked since");
+    ui.words("Removed. It has not looked since");
+    let id = ui.s().things()[1].id;
     ui.click(&format!("remove-{id}"));
     assert_eq!(ui.s().sure, Some(format!("c:{id}")));
     ui.click("keep");
     assert_eq!(ui.s().sure, None);
+}
+
+#[test]
+fn one_press_ends_a_way_and_not_the_one_below_it() {
+    let mut ui = Ui::new();
+    ui.keys("ge");
+    let ways = |ui: &Ui| ui.s().things().iter().map(|t| t.ways.len()).sum::<usize>();
+    let service = ui.s().things().iter();
+    let service = service.filter(|t| t.name == "Railway" || t.name == "GitHub");
+    let ends: Vec<String> = service
+        .flat_map(|t| t.ways.iter().map(|w| format!("end-{}", w.id)))
+        .collect();
+    let n = ways(&ui);
+    ui.click(&ends[0]);
+    assert_eq!(ways(&ui), n - 1);
+    // The second half of a double click hits what moved up.
+    ui.click(&ends[1]);
+    assert_eq!(ways(&ui), n - 1);
+    ui.0.frame(0.5);
+    ui.0.frame(0.0);
+    ui.click(&ends[1]);
+    assert_eq!(ways(&ui), n - 2);
 }
 
 #[test]
@@ -958,12 +979,10 @@ fn the_facts_scene_shows_superseded_facts() {
 }
 
 #[test]
-fn what_a_key_may_do_starts_under_its_machine() {
+fn what_a_key_may_do_starts_under_the_last_use() {
     let ui = scene("vault-dark");
-    let x = ui.words("Machine")[0];
-    for words in ["Mac Studio", "Test mode", "Never used"] {
-        assert!((ui.words(words)[0] - x).abs() <= 0.5, "{words}");
-    }
+    let x = ui.words("Never used")[0];
+    assert!((ui.words("Test mode")[0] - x).abs() <= 0.5);
 }
 
 #[test]

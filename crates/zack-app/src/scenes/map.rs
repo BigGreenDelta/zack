@@ -1,7 +1,7 @@
 //! Sample companies for the map, from nobody to two hundred points. Every name is invented.
 use crate::demo;
 use crate::model::*;
-use crate::state::{Act, AgentTab, Screen, State};
+use crate::state::{AccessTab, Act, State};
 use crate::theme::Theme;
 use chrono::{TimeDelta, Utc};
 
@@ -227,6 +227,8 @@ pub fn long(points: usize) -> Db {
 }
 pub(super) fn show(s: &mut State, db: Db, theme: Theme) {
     s.replace_db(db);
-    let map = Act::AgentTab(AgentTab::Map);
-    super::at(s, [Act::Theme(theme), Act::Go(Screen::Agents), map]);
+    // The companies have no services or visitors of their own.
+    s.access = Some(Default::default());
+    let map = Act::AccessTab(AccessTab::Map);
+    super::at(s, [Act::Theme(theme), map]);
 }

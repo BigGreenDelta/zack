@@ -6,7 +6,7 @@ use crate::icons;
 use crate::map::{self, End, Gate, LEGEND, Lane, NARROW, Plan, Road, Row, Spot, World, age};
 use crate::model::*;
 use crate::state::map::{MapAct, Runs};
-use crate::state::{Act, AgentTab, State, left};
+use crate::state::{AccessTab, Act, AgentTab, Screen, State, left};
 use crate::theme::Tokens;
 use crate::views::motion;
 use chrono::TimeDelta;
@@ -99,12 +99,13 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
 }
 /// Nobody works here yet, and nothing waits for anybody.
 fn deserted(s: &State, w: &World) -> bool {
-    s.db.agents.is_empty() && w.roads.is_empty()
+    s.db.agents.is_empty() && w.roads.is_empty() && s.things().is_empty()
 }
 
 /// One sentence, and the one press that changes it.
 fn nobody(t: &Tokens) -> El {
     let press = |s: &mut State, tx: &mut rune::Tx| {
+        on(Act::Go(Screen::Agents))(s, tx);
         on(Act::AgentTab(AgentTab::Agents))(s, tx);
         on(Act::CopyPrompt)(s, tx);
     };
@@ -168,12 +169,9 @@ fn meta(s: &State, r: &Road) -> (String, bool) {
 }
 /// Everything it leads to, by name.
 fn end_name(s: &State, r: &Road) -> String {
-    let bare = |id: &str| id.split_once(':').map_or(id, |x| x.1).to_string();
-    let names = r.places().map(bare).map(|name| match &r.end {
-        End::Back(_) => s.db.name(&name).into(),
-        _ => name,
-    });
-    names.collect::<Vec<String>>().join(", ")
+    let world = s.world();
+    let names = r.places().filter_map(|id| world.spot(id));
+    names.map(|p| &*p.name).collect::<Vec<_>>().join(", ")
 }
 fn from_name(s: &State, r: &Road) -> String {
     let name = r.from.split_once(':').map_or(&*r.from, |x| x.1);
@@ -209,7 +207,7 @@ fn leads(r: &Road) -> Act {
     match &r.gate {
         Gate::Ask { id, .. } => Act::Map(MapAct::Decide(id.clone())),
         _ if !r.issue.is_empty() => Act::Peek(r.issue.clone()),
-        _ => Act::AgentTab(AgentTab::Vault),
+        _ => Act::AccessTab(AccessTab::List),
     }
 }
 /// Number, title and what is to say about it.
@@ -523,6 +521,7 @@ impl Draw<'_> {
         };
         let ink = if busy { t.ink } else { t.ink3 };
         let aside = match p.kind {
+            map::Kind::Machines if p.agents == 0 => String::new(),
             map::Kind::Machines if p.agents == 1 => "1 agent".into(),
             map::Kind::Machines => format!("{} agents", p.agents),
             _ if dense => String::new(),
@@ -574,7 +573,10 @@ impl Draw<'_> {
         let kind = match p.kind {
             map::Kind::People => "person",
             map::Kind::Agents => "agent",
-            map::Kind::Machines => "machine",
+            map::Kind::Machines => "computer",
+            map::Kind::Services => "service",
+            map::Kind::Folders => "folder",
+            map::Kind::Visitors => "visitor",
             map::Kind::Keys => "keys",
         };
         said += &format!(", {kind}");
@@ -608,7 +610,12 @@ impl Draw<'_> {
             name += &format!(" · {}", p.at);
         }
         let names = connected(self.world, &p.id);
-        let names = names.unwrap_or_else(|| "Connected with nothing yet".into());
+        let names = match (names, &*p.also) {
+            (Some(names), "") => names,
+            (Some(names), also) => format!("{names}. Open to {also}"),
+            (None, "") => "Connected with nothing yet".into(),
+            (None, also) => format!("Open to {also}"),
+        };
         Some(
             col()
                 .key("map-details")
@@ -631,9 +638,12 @@ impl Draw<'_> {
                 crate::marks::one(&[client, &p.name, &p.what], size, ink)
             }
             map::Kind::Machines => icon(&icons::MONITOR),
-            map::Kind::Keys => match zack_proto::mark::of(&p.name) {
+            map::Kind::Folders => icon(&icons::FOLDER),
+            map::Kind::Visitors => icon(&icons::SCREEN),
+            map::Kind::Services | map::Kind::Keys => match zack_proto::mark::of(&p.name) {
                 Some(_) => crate::marks::one(&[&p.name], size, ink),
-                None => icon(&icons::KEY),
+                None if p.kind == map::Kind::Keys => icon(&icons::KEY),
+                None => icon(&icons::PLUG),
             },
         };
         let mut face = el()
@@ -694,8 +704,8 @@ impl Draw<'_> {
             };
             let (label, act) = match &r.gate {
                 Gate::Open { left: min, .. } => (
-                    format!("{}, open for {}. Open the Vault", r.title, left(*min)),
-                    Act::AgentTab(AgentTab::Vault),
+                    format!("{}, open for {}. Open the list", r.title, left(*min)),
+                    Act::AccessTab(AccessTab::List),
                 ),
                 _ => (
                     format!("{}. Open the question", meta(self.s, r).0),

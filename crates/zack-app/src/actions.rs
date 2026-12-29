@@ -206,8 +206,9 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::PROJECT, "Projects", "G P", Projects),
         go(&icons::VIEWS, "Views", "G V", Views),
         go(&icons::WIKI, "Wiki & Memory", "G W", Wiki),
+        go(&icons::SHIELD, "Access", "G E", Access),
         go(&icons::KEY, "Agents & Vault", "G K", Agents),
-        c(&icons::MAP, "Open map", "G E", Act::Map(MapAct::Back)),
+        c(&icons::MAP, "Open map", "", Act::Map(MapAct::Back)),
         c(&icons::CAL2, "Open roadmap", "", roadmap),
         c(&icons::PROJECT, "New project", "", Act::NewProject),
     ];

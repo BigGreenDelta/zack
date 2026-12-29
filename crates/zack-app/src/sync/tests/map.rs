@@ -1,7 +1,7 @@
 //! What the map gets out of the rows of the server, and what it asks for besides them.
 use super::*;
 use crate::map::{End, Gate, World};
-use crate::state::AgentTab;
+use crate::state::AccessTab;
 
 const A2: &str = "00000000-0000-4000-8000-0000000000a2";
 const S2: &str = "00000000-0000-4000-8000-0000000000b2";
@@ -51,10 +51,10 @@ fn a_comment_moves_the_work_it_is_about() {
     let now = Utc::now();
     let mut rows = working(now);
     rows.push(session(S3, I2, now, 5));
-    let quiet = World::of(&mine(rows.clone()));
+    let quiet = World::of(&mine(rows.clone()), &[]);
     rows.push(wrote(T1, I1, before(now, 3)));
     let db = mine(rows);
-    let w = World::of(&db);
+    let w = World::of(&db, &[]);
     let last = |w: &World, issue: &str| w.roads.iter().find(|r| r.issue == issue).unwrap().last;
     let ago = |at: Option<DateTime<Utc>>| (now - at.unwrap()).num_seconds();
     assert_eq!(ago(last(&w, "Z-42")), 3);
@@ -78,7 +78,7 @@ fn a_wrong_clock_drops_nobody() {
     let project = |now| {
         let mut db = project_rows(&rows, today(), None, &mut Built::default(), now);
         db.clock = Clock(Some((now, Instant::now())));
-        World::of(&db)
+        World::of(&db, &[])
     };
     let w = project(now);
     assert_eq!(w.count().0, 2);
@@ -109,7 +109,7 @@ fn a_key_has_the_issue_of_its_request() {
             json!([lease(&["payments/STRIPE"])]),
         ));
         rows.push(request);
-        let w = World::of(&mine(rows));
+        let w = World::of(&mine(rows), &[]);
         w.road("keys:codex-hetzner:Payments").unwrap().clone()
     };
     assert_eq!(road(request(json!(I1))).issue, "Z-42");
@@ -133,7 +133,7 @@ fn a_key_request_names_its_collection() {
                 "changes":[{"field":"access","after":{"refs":[{"ref":"payments/TOKEN","version":"1"}],"minutes":60}}],
                 "target":{"actor":A1,"connection":S1},"url":"/request","recipient":U1}}),
     ));
-    let w = World::of(&mine(rows));
+    let w = World::of(&mine(rows), &[]);
     let road = w.road(&format!("ask:{K1}")).unwrap();
     assert_eq!(road.end, End::To("keys:Payments".into()));
     assert!(matches!(&road.gate, Gate::Ask { mine: true, .. }));
@@ -148,7 +148,7 @@ fn a_lease_in_two_collections_is_one_lease() {
         rows.push(collection(S2, "mail", json!([lease(&refs)])));
         let db = mine(rows);
         assert_eq!(db.leases.len(), 1, "one to revoke");
-        let w = World::of(&db);
+        let w = World::of(&db, &[]);
         for name in ["Store", "Mail"] {
             let road = w.road(&format!("keys:codex-hetzner:{name}")).unwrap();
             assert_eq!(road.title, "TOKEN", "{name}");
@@ -178,7 +178,7 @@ fn a_handover_goes_to_whoever_read_the_answer() {
         let s = rows.iter_mut().find(|r| r.kind == "agent_session").unwrap();
         s.data["receipts"] = json!([receipt]);
         s.data["issue"] = json!(on);
-        World::of(&mine(rows))
+        World::of(&mine(rows), &[])
     };
     let read =
         json!({"request":Q1,"state":"working","at":before(now, 9),"working_at":before(now, 8)});
@@ -223,7 +223,7 @@ fn a_claimed_handover_shows_who_took_it() {
             "card":{"id":Q1,"rev":"2","kind":"handoff","requester":A1,"subject":format!("request:{Q1}"),"summary":"Review",
                 "changes":[{"field":"claimant","after":A2}],"url":"/request","recipient":U1}}),
     ));
-    let w = World::of(&mine(rows));
+    let w = World::of(&mine(rows), &[]);
     let road = w.road(&format!("ask:{Q1}")).unwrap();
     assert_eq!(road.end, End::Back("who:claude-macbook".into()));
 }
@@ -244,8 +244,8 @@ fn an_open_map_asks_who_is_still_there() {
             "old-token".into(),
             [1, U1.parse::<Id>().unwrap().as_u128(), 3],
         );
-        f.more = working(now);
-        f.more.retain(|r| r.kind == "agent_session");
+        // On the first issue its question is where the work is.
+        f.more = vec![session(S1, I2, now, 5)];
         f.more.push(collection(G1, "payments", json!([])));
         f.quiet_reads = vec![
             (
@@ -261,22 +261,22 @@ fn an_open_map_asks_who_is_still_there() {
     }
     let device = Device::new(&origin);
     let mut ui = window(&device);
-    wait(&mut ui, "the work", |s| World::of(&s.db).count().0 == 1);
+    let works = |w: &World| w.roads.iter().any(|r| r.id.starts_with("work:"));
+    wait(&mut ui, "the work", |s| works(&World::of(&s.db, &[])));
     assert_eq!(asked("/op/directory"), 0, "nobody looks at the map");
     let run = |ui: &mut Window, act: Act| ui.update(|s, tx| s.run(act, tx));
-    run(&mut ui, Act::Go(Screen::Agents));
-    run(&mut ui, Act::AgentTab(AgentTab::Map));
+    run(&mut ui, Act::AccessTab(AccessTab::Map));
     let key = "keys:codex-hetzner:Payments";
     wait(&mut ui, "the last sign, and the key", |s| {
         let w = s.world();
-        s.db.leases_read && w.road(key).is_some() && w.roads.len() == 1
+        s.db.leases_read && w.road(key).is_some() && !works(&w)
     });
     assert_eq!(asked("/op/directory"), 1);
 
     let denied = ("old-token".into(), "/op/key.list", 403, "forbidden");
     fake.lock().unwrap().denied.push(denied);
-    run(&mut ui, Act::AgentTab(AgentTab::Agents));
-    run(&mut ui, Act::AgentTab(AgentTab::Map));
+    run(&mut ui, Act::Go(Screen::Agents));
+    run(&mut ui, Act::AccessTab(AccessTab::Map));
     wait(&mut ui, "a failed read", |s| s.vault_unavailable);
     assert!(!ui.state.db.leases_read);
     assert!(
@@ -285,8 +285,8 @@ fn an_open_map_asks_who_is_still_there() {
             .any(|w| w.starts_with("Key access is unavailable"))
     );
     fake.lock().unwrap().denied.clear();
-    run(&mut ui, Act::AgentTab(AgentTab::Agents));
-    run(&mut ui, Act::AgentTab(AgentTab::Map));
+    run(&mut ui, Act::Go(Screen::Agents));
+    run(&mut ui, Act::AccessTab(AccessTab::Map));
     wait(&mut ui, "the key again", |s| {
         s.db.leases_read && s.world().road(key).is_some()
     });

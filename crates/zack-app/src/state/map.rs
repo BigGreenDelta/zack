@@ -1,6 +1,6 @@
 //! What the map remembers between two frames: what somebody points at, what it has already shown,
 //! and the lights that are on their way.
-use super::{Act, AgentTab, Screen, State, Timer};
+use super::{AccessTab, Act, Screen, State, Timer};
 use crate::map::{Gate, Plan, World};
 use chrono::{DateTime, TimeDelta, Utc};
 use rune::{Tween, Tx};
@@ -35,6 +35,8 @@ pub struct Map {
     seen: Option<HashMap<String, Option<DateTime<Utc>>>>,
     /// The keys among them are what the server said, and not what is left from before.
     keys_seen: bool,
+    /// The same for the ways of [`State::things`].
+    access_seen: bool,
     /// The worker was told that somebody looks at the keys.
     pub(super) keys_told: bool,
     /// When the worker was asked last who still gives signs.
@@ -77,11 +79,15 @@ pub enum MapAct {
 
 impl State {
     pub fn on_map(&self) -> bool {
-        self.screen == Screen::Agents && self.agent_tab == AgentTab::Map
+        self.screen == Screen::Access && self.access_tab == AccessTab::Map
     }
     /// The map is open, and somebody can see it.
     fn sees_map(&self) -> bool {
         self.on_map() && !self.unseen()
+    }
+    /// What the server says about who may use what.
+    pub fn things(&self) -> &[zack_proto::access::Thing] {
+        self.access.as_ref().map_or(&[], |all| &all.things)
     }
     pub fn world(&self) -> Rc<World> {
         let now = self.db.now();
@@ -90,7 +96,8 @@ impl State {
             return w.clone();
         }
         self.map.plan.take();
-        kept.insert(Rc::new(World::of(&self.db))).clone()
+        kept.insert(Rc::new(World::of(&self.db, self.things())))
+            .clone()
     }
     pub fn plan(&self) -> Rc<Plan> {
         let (world, fit) = (self.world(), (self.map.size.get(), self.map.open));
@@ -122,8 +129,7 @@ impl State {
             MapAct::Decide(_) => {}
             MapAct::Back => {
                 self.map.back = None;
-                self.apply(Act::Go(Screen::Agents));
-                self.apply(Act::AgentTab(AgentTab::Map));
+                self.apply(Act::AccessTab(AccessTab::Map));
             }
         }
     }
@@ -158,6 +164,7 @@ impl State {
         if !self.sees_map() || self.offline {
             self.map.seen = None;
             self.map.keys_seen = false;
+            self.map.access_seen = false;
             self.map.asked = None;
             self.map.lights.clear();
             if !self.on_map() {
@@ -174,6 +181,7 @@ impl State {
         self.map.over.take_if(|id| !there(id));
         // The keys of the first answer were open before, and so were those after a failed one.
         let keys_before = std::mem::replace(&mut self.map.keys_seen, self.db.leases_read);
+        let access_before = std::mem::replace(&mut self.map.access_seen, self.access.is_some());
         let times = world.roads.iter().map(|r| (r.id.clone(), r.last));
         let Some(seen) = self.map.seen.replace(times.collect()) else {
             return false;
@@ -184,7 +192,11 @@ impl State {
             .iter()
             .filter_map(|r| {
                 let opens = matches!(r.gate, Gate::Open { .. });
-                if opens && !(keys_before && self.map.keys_seen) {
+                let known = match r.given() {
+                    true => access_before && self.map.access_seen,
+                    false => !opens || keys_before && self.map.keys_seen,
+                };
+                if !known {
                     return None;
                 }
                 let new = match seen.get(&r.id) {

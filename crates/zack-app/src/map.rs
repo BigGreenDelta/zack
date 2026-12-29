@@ -4,6 +4,8 @@ use crate::model::*;
 use crate::theme::Bead;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use zack_proto::access::{self, Receiver, Thing};
+use zack_proto::{Id, PassKind};
 
 /// Narrower than this the ways are a list and nothing is drawn.
 pub const NARROW: f32 = 730.0;
@@ -22,15 +24,29 @@ pub enum Kind {
     People,
     Agents,
     Machines,
+    Services,
+    Folders,
+    Visitors,
     Keys,
 }
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::People, Kind::Agents, Kind::Machines, Kind::Keys];
+    pub const ALL: [Kind; 7] = [
+        Kind::People,
+        Kind::Agents,
+        Kind::Machines,
+        Kind::Services,
+        Kind::Folders,
+        Kind::Visitors,
+        Kind::Keys,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Kind::People => "People",
             Kind::Agents => "Agents",
-            Kind::Machines => "Machines",
+            Kind::Machines => "Computers",
+            Kind::Services => "Services",
+            Kind::Folders => "Folders",
+            Kind::Visitors => "Visitors",
             Kind::Keys => "Keys",
         }
     }
@@ -43,6 +59,9 @@ impl Kind {
         let kind = match self {
             Kind::People | Kind::Agents => "who",
             Kind::Machines => "machine",
+            Kind::Services => "service",
+            Kind::Folders => "folder",
+            Kind::Visitors => "visitor",
             Kind::Keys => "keys",
         };
         format!("{kind}:{id}")
@@ -63,6 +82,8 @@ pub struct Spot {
     pub agents: usize,
     /// What it does as far as anybody knows. Whoever gave no sign for long does nothing here.
     pub state: AgentState,
+    /// Who may use it where no line can say so, because nobody here knows who they are.
+    pub also: String,
 }
 /// Where a way goes behind the gate.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +132,10 @@ pub struct Road {
     pub silent: Option<DateTime<Utc>>,
 }
 impl Road {
+    /// Somebody may use a thing here. The page Access has it as a line of its own.
+    pub fn given(&self) -> bool {
+        self.id.starts_with("way:")
+    }
     pub fn waits(&self) -> bool {
         matches!(self.gate, Gate::Ask { .. })
     }
@@ -135,6 +160,8 @@ pub struct Look<'a> {
     people: HashMap<&'a str, &'a Who>,
     agents: HashMap<&'a str, Vec<&'a Agent>>,
     machines: HashMap<&'a str, HashSet<&'a str>>,
+    /// Everybody by the name the server has for them.
+    remote: HashMap<&'a str, &'a str>,
 }
 impl<'a> Look<'a> {
     fn new(db: &'a Db) -> Self {
@@ -150,6 +177,32 @@ impl<'a> Look<'a> {
             people: db.who.iter().map(|w| (&*w.id, w)).collect(),
             agents,
             machines,
+            remote: db
+                .who
+                .iter()
+                .filter_map(|w| Some((&*w.remote.as_ref()?.id, &*w.id)))
+                .collect(),
+        }
+    }
+    /// Whoever a way is for, as far as they have a place here.
+    fn receivers(&self, to: &Receiver) -> Vec<&'a str> {
+        let one = |id: &Id, name: &str| {
+            let known = self.remote.get(&*id.to_string()).copied();
+            // The sample workspace has no server that could have named anybody.
+            let named = || {
+                let mut all = self.db.who.iter().filter(|_| self.remote.is_empty());
+                all.find(|w| w.name == name).map(|w| &*w.id)
+            };
+            known.or_else(named).into_iter().collect()
+        };
+        match to {
+            Receiver::Everyone | Receiver::Members => {
+                let all = self.db.who.iter().filter(|w| w.human && !w.gone);
+                all.map(|w| &*w.id).collect()
+            }
+            Receiver::Owners | Receiver::Admins => vec![],
+            Receiver::Person { me: true, .. } => vec![&*self.db.me],
+            Receiver::Person { id, name, .. } | Receiver::Agent { id, name, .. } => one(id, name),
         }
     }
     /// The last sign of a session, where it is too old to go by.
@@ -198,6 +251,7 @@ impl Point for Who {
                     .unwrap_or_default(),
                 agents: 0,
                 state: agent.map_or(AgentState::Idle, |a| state(a)),
+                also: String::new(),
             }
         })
     }
@@ -217,6 +271,7 @@ impl Point for Machine<'_> {
             at: String::new(),
             agents: l.machines.get(self.0).map_or(0, HashSet::len),
             state: AgentState::Idle,
+            also: String::new(),
         })
     }
 }
@@ -230,6 +285,97 @@ impl Point for Collection {
             at: String::new(),
             agents: 0,
             state: AgentState::Idle,
+            also: String::new(),
+        })
+    }
+}
+
+/// The place of a thing on the map. A computer stands there under the name its agents have for it.
+fn place(t: &Thing) -> (Kind, String) {
+    let machine = || t.at.clone().filter(|m| known(m));
+    match t.kind {
+        PassKind::Machine | PassKind::Screen => {
+            let name = machine().unwrap_or_else(|| t.name.clone());
+            (Kind::Machines, name)
+        }
+        PassKind::Service => (Kind::Services, t.id.to_string()),
+        PassKind::Shelf => (Kind::Folders, t.id.to_string()),
+        PassKind::Visit => (Kind::Visitors, t.id.to_string()),
+    }
+}
+impl Point for Thing {
+    fn spot(&self, _: &Look) -> Option<Spot> {
+        let (kind, what) = place(self);
+        let groups = self.ways.iter().filter_map(|w| match w.to {
+            Receiver::Owners | Receiver::Admins => Some(w.to.words().to_lowercase()),
+            _ => None,
+        });
+        let groups: BTreeSet<String> = groups.collect();
+        Some(Spot {
+            id: kind.of(&what),
+            name: match kind {
+                Kind::Machines => what.clone(),
+                _ => self.title().into(),
+            },
+            what,
+            kind,
+            at: String::new(),
+            agents: 0,
+            state: AgentState::Idle,
+            also: groups.into_iter().collect::<Vec<_>>().join(", "),
+        })
+    }
+}
+/// That somebody may use a thing. On its way is only what ends by itself or was used lately: the rest
+/// is a quiet line.
+struct Given<'a>(&'a Thing, &'a access::Way, &'a str);
+impl Given<'_> {
+    /// Used this long ago it is quiet again.
+    const LATELY: TimeDelta = TimeDelta::hours(1);
+    fn left(way: &access::Way, now: DateTime<Utc>) -> Option<i64> {
+        way.until.map(|t| (t - now).num_minutes().max(0))
+    }
+    /// What the map shows of it changes then at the latest.
+    fn next(way: &access::Way, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let used = way.used.map(|at| at + Self::LATELY).filter(|t| *t > now);
+        let until = way.until.filter(|t| *t > now);
+        let minute = until.map(|t| t - TimeDelta::minutes((t - now).num_minutes()));
+        used.into_iter().chain(minute).min()
+    }
+}
+impl Way for Given<'_> {
+    fn road(&self, l: &Look) -> Option<Road> {
+        let Self(thing, way, from) = self;
+        let used = way.used.filter(|at| l.now - *at < Self::LATELY);
+        let gate = match way.until {
+            Some(until) => Gate::Open {
+                left: Self::left(way, l.now)?,
+                of: (until - way.since).num_minutes().max(1),
+            },
+            None => Gate::Free,
+        };
+        if way.until.is_none() && used.is_none() {
+            return None;
+        }
+        let on = way.issue.map(|n| format!("Z-{n}")).unwrap_or_default();
+        let (issue, _, bead) = work(l.db, &on);
+        let person = l.people.get(from).is_some_and(|w| w.human);
+        let (kind, what) = place(thing);
+        Some(Road {
+            id: format!("way:{}:{from}", way.id),
+            from: if person { Kind::People } else { Kind::Agents }.of(from),
+            end: End::To(kind.of(&what)),
+            also: vec![],
+            gate,
+            issue,
+            title: match (&way.part, thing.kind) {
+                (Some(part), _) => part.clone(),
+                (_, PassKind::Visit) => thing.says().into(),
+                _ => thing.may(way.level).into(),
+            },
+            bead,
+            last: way.used,
+            silent: None,
         })
     }
 }
@@ -389,7 +535,7 @@ pub struct World {
     beside: Vec<Vec<usize>>,
 }
 impl World {
-    pub fn of(db: &Db) -> Self {
+    pub fn of(db: &Db, things: &[Thing]) -> Self {
         let l = Look::new(db);
         let mut w = Self::default();
         w.points(&l, db.who.iter().filter(|p| !p.gone));
@@ -397,6 +543,7 @@ impl World {
         machines.sort_by_key(|m| (m.to_lowercase(), *m));
         let machines: Vec<_> = machines.into_iter().map(Machine).collect();
         w.points(&l, machines.iter());
+        w.points(&l, things.iter());
         w.points(&l, db.vault.iter());
         w.spots.sort_by_key(|s| s.kind);
         let ids = w.spots.iter().enumerate();
@@ -419,26 +566,48 @@ impl World {
         }
         w.ways(&l, keys.values());
 
-        w.lay(&l);
+        let open = |x: &&access::Way| x.until.is_none_or(|t| t > l.now);
+        let given = things.iter().flat_map(|t| {
+            let ways = t.ways.iter().filter(open);
+            ways.flat_map(|way| {
+                let to = l.receivers(&way.to).into_iter();
+                to.map(move |who| Given(t, way, who))
+            })
+        });
+        let given: Vec<Given> = given.collect();
+        // What everybody may do is no news of one of them.
+        let own = |g: &&Given| matches!(g.1.to, Receiver::Person { .. } | Receiver::Agent { .. });
+        w.ways(&l, given.iter().filter(own));
+
+        w.lay(&l, &given);
         let ends = db.leases.iter().filter_map(|x| x.next(l.now));
         let fresh = |at: DateTime<Utc>| Some(at + SIGN).filter(|t| *t > l.now);
         let active = db.agents.iter().filter(|a| a.state != AgentState::Idle);
         let signs = active.filter_map(|a| a.seen);
         let signs = signs.chain(db.handed.iter().filter_map(|h| h.seen));
         let words = w.roads.iter().filter_map(|r| r.until(l.now));
-        w.until = ends.chain(signs.filter_map(fresh)).chain(words).min();
+        let turns = ends
+            .chain(signs.filter_map(fresh))
+            .chain(words)
+            .chain(given.iter().filter_map(|g| Given::next(g.1, l.now)));
+        w.until = turns.min();
         w
     }
     /// The quiet lines, and who has a line to whom.
-    fn lay(&mut self, l: &Look) {
+    fn lay(&mut self, l: &Look, given: &[Given]) {
         let mut who: HashMap<&str, usize> = HashMap::new();
         let mut machines: HashMap<&str, usize> = HashMap::new();
         let mut keys: HashMap<&str, usize> = HashMap::new();
+        let mut places: HashMap<(Kind, &str), usize> = HashMap::new();
         for (n, s) in self.spots.iter().enumerate() {
             let kind = match s.kind {
                 Kind::People | Kind::Agents => &mut who,
                 Kind::Machines => &mut machines,
                 Kind::Keys => &mut keys,
+                Kind::Services | Kind::Folders | Kind::Visitors => {
+                    places.insert((s.kind, &s.what), n);
+                    continue;
+                }
             };
             kind.insert(&s.what, n);
         }
@@ -452,6 +621,14 @@ impl World {
         for c in l.db.vault.iter() {
             let to = keys.get(&*c.name);
             quiet.extend(c.open_to.iter().map(|p| (who.get(&**p), to)));
+        }
+        for Given(thing, _, from) in given {
+            let (kind, what) = place(thing);
+            let to = match kind {
+                Kind::Machines => machines.get(&*what),
+                _ => places.get(&(kind, &*what)),
+            };
+            quiet.push((who.get(from), to));
         }
         let quiet = quiet.into_iter().filter_map(|(a, b)| Some([*a?, *b?]));
         let quiet: Vec<[usize; 2]> = quiet.collect();
