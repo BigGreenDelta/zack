@@ -88,6 +88,16 @@ fn the_palette_reads_either_spelling_without_a_server() {
         assert!(found("Отчёт за март"));
         assert!(found("Отчет за апрель"));
     }
+    let first = s.db.contacts[0].id.clone();
+    let second = s.db.contacts[1].id.clone();
+    s.db.contact_mut(&first).unwrap().company = "Фёдор".into();
+    let contact = s.db.contact_mut(&second).unwrap();
+    contact.name = "Фёдор".into();
+    contact.company.clear();
+    for query in ["Фёдор", "Федор"] {
+        s.query = rune::TextEdit::new(query);
+        assert_eq!(s.results().iter().flatten().next().unwrap().text, "Фёдор");
+    }
 }
 
 #[test]
