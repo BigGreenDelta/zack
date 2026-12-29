@@ -531,22 +531,17 @@ impl Draw<'_> {
             (false, false) => BODY,
         };
         let ink = if busy { t.ink } else { t.ink3 };
-        let aside = match p.kind {
-            map::Kind::Machines if p.agents == 0 => String::new(),
-            map::Kind::Machines => tn!("map.agents", p.agents),
-            _ if dense => String::new(),
-            // Its road leads to the machine too, so the name goes first.
-            _ => {
-                let wide = |l: &str, style| rune::text::measure(l, &[], style, None).0;
-                let words = wide(&p.name, style) + wide(&p.at, META);
-                let room = self.plan.x.lp - self.plan.x.l0 - size_of_face(dense) - 32.0;
-                if words <= room {
-                    p.at.clone()
-                } else {
-                    String::new()
-                }
-            }
+        let (aside, room) = match p.kind {
+            map::Kind::Machines if p.agents == 0 => (String::new(), 0.0),
+            map::Kind::Machines => (tn!("map.agents", p.agents), self.plan.x.r1 - self.plan.x.r0),
+            _ if dense => (String::new(), 0.0),
+            // Its road leads to the machine too.
+            _ => (p.at.clone(), self.plan.x.lp - self.plan.x.l0 - 16.0),
         };
+        // The name goes first.
+        let wide = |l: &str, style| rune::text::measure(l, &[], style, None).0;
+        let words = wide(&p.name, style) + wide(&aside, META) + size_of_face(dense) + 16.0;
+        let aside = Some(aside).filter(|_| words <= room).unwrap_or_default();
         let mut e = e
             .key(p.id.clone())
             .radius(6.0)
