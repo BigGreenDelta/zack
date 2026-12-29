@@ -1,3 +1,6 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '1min';
+
 -- The workspace number stays put. A project keeps every prefix it has used,
 -- and every issue keeps its place in every numbered project it has visited.
 ALTER TABLE projects ADD COLUMN prefix text;
