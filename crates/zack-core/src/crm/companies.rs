@@ -1,4 +1,5 @@
 //! The companies behind the people.
+use super::deals::keeper;
 use super::hand::{by_hand, line, list};
 use super::links::{Whose, circle, fits, labelled, next_tasks, settle, unnamed};
 use super::notes;
@@ -114,7 +115,7 @@ pub async fn company_list(
         q.and(format!("c.id={id}"));
     }
     if let Some(owner) = input.owner {
-        let owner = q.bind(owner);
+        let owner = q.bind(keeper(tx, viewer.workspace, owner).await?);
         q.and(format!("c.owner_id={owner}"));
     }
     if let Some(days) = input.quiet_days {
@@ -308,7 +309,13 @@ pub async fn company_save(
         return Err(wrong("size"));
     }
     c.parent = input.parent.unwrap_or(c.parent);
-    c.owner = input.owner.unwrap_or(c.owner);
+    if let Some(owner) = input.owner {
+        // What an agent looks after belongs to its person.
+        c.owner = match owner {
+            Some(owner) => Some(keeper(tx, workspace, owner).await?),
+            None => None,
+        };
+    }
     c.lifecycle = input.lifecycle.unwrap_or(c.lifecycle);
     c.lead = input.lead.unwrap_or(c.lead);
     list(&mut c.labels, input.labels);

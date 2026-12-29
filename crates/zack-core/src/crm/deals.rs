@@ -287,7 +287,7 @@ fn place<'a>(
 }
 
 /// The person behind this member. Whoever nobody knows stays as they are and is refused later.
-async fn keeper(tx: &mut Tx<'_>, workspace: Id, member: Id) -> Result<Id, ErrorCode> {
+pub(crate) async fn keeper(tx: &mut Tx<'_>, workspace: Id, member: Id) -> Result<Id, ErrorCode> {
     match accountable(tx, workspace, member).await {
         Err(NotFound) => Ok(member),
         found => found,
