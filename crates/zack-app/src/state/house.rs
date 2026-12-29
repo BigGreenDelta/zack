@@ -17,6 +17,9 @@ pub const EXAMPLES: [&str; 3] = [
     "Only plan, let subagents build.",
 ];
 
+/// Why an edit waits when somebody else saved the same place.
+const CHANGED: &str = "Somebody else changed it meanwhile";
+
 /// One text and what the server had of it when the box was filled.
 #[derive(Default)]
 pub struct Rules {
@@ -163,8 +166,9 @@ impl State {
         match &kept.why {
             Some(why) => Some(why),
             // Once their version is in the box, or a choice was made, that is told.
-            None => (self.house.behind || self.house_box(own).filled == kept.base.md)
-                .then_some("Somebody else changed it meanwhile"),
+            None => {
+                (self.house.behind || self.house_box(own).filled == kept.base.md).then_some(CHANGED)
+            }
         }
     }
     /// What is saved, and its revision, when it changed the same place as what is written here.
