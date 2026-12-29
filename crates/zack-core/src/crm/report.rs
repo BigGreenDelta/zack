@@ -13,7 +13,7 @@ use zack_proto::{ErrorCode::*, *};
 /// A report over more than this answers nobody's question.
 const YEARS: i32 = 10;
 
-/// The deals of the report, each with the person behind its owner and the day it was made on. Binds
+/// The deals of the report, each with its owner and the day it was made on. Binds
 /// $5 pipeline, $6 person, $7 and $8 the first and the last day, $9 zone.
 ///
 /// A closed deal counts on its closing day, which never lies ahead.
@@ -21,10 +21,8 @@ macro_rules! mine {
     () => {
         concat!(
             "WITH mine AS (SELECT d.id,d.stage_id,d.state,d.currency,COALESCE(d.cents,0) AS cents,COALESCE(",
-            deal_weighted!(),
-            ",0) AS weighted,d.close_on,d.reason,(d.created_at AT TIME ZONE $9)::date AS made,",
-            human_of!("d.workspace_id", "d.owner_id"),
-            " AS person FROM deals d ",
+            deal_weighted!("COALESCE(d.probability,s.probability)"),
+            ",0) AS weighted,d.close_on,d.reason,(d.created_at AT TIME ZONE $9)::date AS made,d.owner_id AS person FROM deals d ",
             deal_stage!(),
             " WHERE d.workspace_id=$1 AND d.archived_at IS NULL AND ($5::uuid IS NULL OR d.pipeline_id=$5) AND ",
             deal_visible!(),
@@ -217,21 +215,21 @@ pub async fn crm_report(
 
     // Ported from `stageConversion` in `src/features/stats/stageConversion.ts` of warpdrive (MIT,
     // 0040c18f), and changed: it counts who came to a stage in this time, not who was made in it, and
-    // the mean of the stays instead of the median. A deal that went back later still went on.
+    // the mean of the stays instead of the median. A deal that went back later still went on. The moves
+    // are read once, from the last one back, so that each knows what came after it.
     let rows = ask!(concat!(
         "WITH ranks AS (SELECT p.id AS pipeline_id,(x.stage->>'id')::uuid AS stage_id,x.n FROM crm_pipelines p
            CROSS JOIN LATERAL jsonb_array_elements(p.stages) WITH ORDINALITY x(stage,n) WHERE p.workspace_id=$1),
-         moves AS (SELECT m.deal_id,m.pipeline_id,m.stage_id,m.state,m.at,r.n,
-             lead(m.at) OVER (PARTITION BY m.deal_id ORDER BY m.at,m.id) AS until
+         moves AS (SELECT m.deal_id,m.pipeline_id,m.stage_id,m.state,m.at,r.n,lag(m.at) OVER later AS until,
+             bool_or(m.state='won') OVER (later ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS won,
+             max(r.n) FILTER (WHERE m.state='open') OVER (PARTITION BY m.deal_id,m.pipeline_id ORDER BY m.at DESC,m.id DESC
+               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS furthest
            FROM deal_moves m JOIN deals d ON d.workspace_id=$1 AND d.id=m.deal_id
            LEFT JOIN ranks r ON r.pipeline_id=m.pipeline_id AND r.stage_id=m.stage_id
-           WHERE m.workspace_id=$1 AND d.archived_at IS NULL AND ($6::uuid IS NULL OR $6=",
-        human_of!("d.workspace_id", "d.owner_id"),
-        ") AND ",
+           WHERE m.workspace_id=$1 AND d.archived_at IS NULL AND ($6::uuid IS NULL OR $6=d.owner_id) AND ",
         deal_visible!(),
-        ") SELECT m.stage_id,count(DISTINCT m.deal_id) AS came,
-             count(DISTINCT m.deal_id) FILTER (WHERE m.state='won' OR EXISTS(SELECT FROM moves o WHERE o.deal_id=m.deal_id AND o.at>m.at
-               AND (o.state='won' OR o.state='open' AND o.pipeline_id=m.pipeline_id AND o.n>m.n))) AS went_on,
+        " WINDOW later AS (PARTITION BY m.deal_id ORDER BY m.at DESC,m.id DESC)) SELECT m.stage_id,count(DISTINCT m.deal_id) AS came,
+             count(DISTINCT m.deal_id) FILTER (WHERE m.state='won' OR m.won OR m.furthest>m.n) AS went_on,
              (avg(extract(epoch FROM COALESCE(m.until,now())-m.at)) FILTER (WHERE m.state='open')/86400)::float8 AS days
            FROM moves m WHERE ($5::uuid IS NULL OR m.pipeline_id=$5) AND (m.at AT TIME ZONE $9)::date BETWEEN $7 AND $8 GROUP BY 1"
     ));

@@ -126,7 +126,7 @@ fn what_is_done_offline_reaches_the_server_whole_and_in_order() {
     fake.lock().unwrap().down = false;
     round_now(&mut ui);
     wait(&mut ui, "an empty queue", |s| s.queued == 0);
-    assert!(ui.state.conflicts.is_empty() && ui.state.ov.is_none());
+    assert!(ui.state.ov.is_none(), "nothing was refused");
     let deals: Vec<zack_proto::DealSaveInput> = sent(&fake, "deal.save");
     let last = &deals[deals.len() - 2..];
     assert_eq!(
@@ -175,7 +175,7 @@ fn own_fields_meet_one_by_one() {
         panic!("no question")
     };
     let left = p.remaining(&ui.state).unwrap();
-    assert_eq!(left, [("fields.till".to_string(), json!("tablet"))].into());
+    assert_eq!(json!(left), json!({"fields.till": "tablet"}));
     let now = ui.state.db.company(FIRM).unwrap();
     assert_eq!(json!(now.fields), json!({"till": "none", "shops": 2.0}));
 }
@@ -236,4 +236,33 @@ fn what_a_screen_asks_comes_back_to_it() {
     fake.lock().unwrap().down = true;
     let key = ask(&mut ui, input);
     assert_eq!(heard(&mut ui, &key).unwrap_err().code, "");
+}
+
+/// What an import brought is in no replica, so the page asks for it, one part after the other.
+#[test]
+fn the_past_of_an_import_comes_in_pages() {
+    use crate::state::crm_record::Do;
+    let (fake, _device, mut ui) = open();
+    let r = on(CrmKind::Contact, C1);
+    let texts = |s: &State| -> Vec<String> {
+        let all = s.timeline(&on(CrmKind::Contact, C1)).into_iter();
+        let all = all.filter(|n| n.source == "import");
+        all.map(|n| n.text.clone()).collect()
+    };
+    ui.update(|s, tx| s.run(Act::Crm(CrmAct::Open(r.clone())), tx));
+    wait(&mut ui, "the first page", |s| texts(s) == ["Came first"]);
+    assert!(ui.state.past_shown(1).1, "there is more");
+    ui.update(|s, tx| s.run(Do::Older.into(), tx));
+    wait(&mut ui, "the second page", |s| texts(s).len() == 2);
+    assert!(!ui.state.past_shown(2).1);
+    let asked = bodies(&fake, "note.list");
+    assert_eq!(
+        (&asked[0]["contact"], &asked[1]["cursor"]),
+        (&json!(C1), &json!("next"))
+    );
+    // Without a server the page is there, says so, and asks again on a press.
+    fake.lock().unwrap().down = true;
+    let firm = on(CrmKind::Company, FIRM);
+    ui.update(|s, tx| s.run(Act::Crm(CrmAct::Open(firm)), tx));
+    wait(&mut ui, "no answer", |s| s.crm.record.failed());
 }

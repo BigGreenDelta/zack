@@ -1417,3 +1417,24 @@ async fn a_deal_moves_its_people_forward() {
     w.save(w.ada, "deal.save", Some(&deal), open).await;
     assert_eq!(stage("contact", &ben).await, "customer");
 }
+
+#[tokio::test]
+async fn what_an_agent_looks_after_belongs_to_its_person() {
+    let w = World::new().await;
+    for kind in ["contact", "company"] {
+        let (op, list) = (format!("{kind}.save"), format!("{kind}.list"));
+        let new = json!({"name":"Kim","owner":w.agent.actor});
+        let kim = w.save(w.agent, &op, None, new).await;
+        assert_eq!(kim["owner"], json!(w.ada.actor), "{kind}");
+        w.save(w.bob, &op, None, json!({"name":"Lou","owner":w.bob.actor}))
+            .await;
+        // For an agent "me" is its person, and so is its own id.
+        let mine = json!({"rules":{"any":[{"all":[{"field":"owner","is":"is","value":"me"}]}]}});
+        for who in [w.ada, w.agent] {
+            let page = w.ok(who, &list, mine.clone()).await;
+            assert_eq!(names(&page, kind), ["Kim"]);
+        }
+        let page = w.ok(w.ada, &list, json!({"owner":w.agent.actor})).await;
+        assert_eq!(names(&page, kind), ["Kim"]);
+    }
+}

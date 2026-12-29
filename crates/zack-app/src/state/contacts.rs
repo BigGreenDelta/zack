@@ -244,7 +244,7 @@ pub struct Line {
     pub rest: Vec<String>,
 }
 
-fn is_email(w: &str) -> bool {
+pub(super) fn is_email(w: &str) -> bool {
     w.split_once('@').is_some_and(|(a, b)| {
         !a.is_empty() && !b.contains('@') && b.contains('.') && !b.starts_with('.')
     })

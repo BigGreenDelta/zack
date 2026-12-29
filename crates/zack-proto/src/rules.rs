@@ -10,7 +10,7 @@
 //! - Empty comes last, whichever way a list is sorted, and equal ones stand by their id.
 use crate::crm_fields::{self, Holds, Known, Points};
 use crate::*;
-use chrono::{Datelike, Days, Months, TimeZone};
+use chrono::{Datelike, Days, Months, TimeDelta, TimeZone};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use unicode_normalization::UnicodeNormalization;
@@ -144,6 +144,13 @@ pub fn stage<'a>(deal: &Deal, pipelines: &'a [Pipeline]) -> Option<&'a DealStage
 pub fn probability(deal: &Deal, pipelines: &[Pipeline]) -> Option<u8> {
     let own = deal.probability;
     own.or_else(|| Some(stage(deal, pipelines)?.probability))
+}
+/// Whole cents of what it is worth, times how likely it is. Rounded once for each deal and exact, as
+/// `deal_weighted` does it in SQL.
+pub fn weighted(deal: &Deal, pipelines: &[Pipeline]) -> Option<i64> {
+    let all = i128::from(deal.cents?) * i128::from(probability(deal, pipelines)?);
+    let whole = (all.abs() + 50) / 100 * all.signum();
+    i64::try_from(whole).ok()
 }
 /// Whole days since it came to its stage.
 pub fn stage_days(deal: &Deal, now: Time) -> i64 {
@@ -331,10 +338,7 @@ fn deal<'a>(
         "priority" => key(urgency(r.priority)),
         "kind" => key(r.kind.map(|k| k as usize)),
         "probability" => number(probability(r, seen.pipelines).map(f64::from)),
-        "weighted" => {
-            let likely = probability(r, seen.pipelines).map(f64::from);
-            number(cents.zip(likely).map(|(c, p)| c * p / 100.0))
-        }
+        "weighted" => number(weighted(r, seen.pipelines).map(|c| c as f64)),
         "stage_since" => Value::Moment(r.stage_since),
         "stage_days" => Value::Number(stage_days(r, seen.now) as f64),
         "stale" => Value::Yesno(stale(r, seen.pipelines, seen.now)),
@@ -609,6 +613,26 @@ fn test<'a>(of: CrmKind, rule: &Rule, seen: &Seen<'a>) -> Result<Test<'a>, Wrong
         asks: asks.ok_or(wrong(What::Value))?,
     })
 }
+/// A rule with this question says everything without a value.
+pub fn takes_nothing(is: Is) -> bool {
+    use crate::Is::*;
+    matches!(
+        is,
+        Empty
+            | Filled
+            | Today
+            | ThisWeek
+            | LastWeek
+            | NextWeek
+            | ThisMonth
+            | LastMonth
+            | NextMonth
+            | ThisQuarter
+            | LastQuarter
+            | NextQuarter
+            | ThisYear
+    )
+}
 /// `None` if the value is not one for this field.
 fn asks(field: Known<'_>, is: Is, value: Option<&RuleValue>, seen: &Seen<'_>) -> Option<Asks> {
     let given = value.map(listed).unwrap_or_default();
@@ -617,7 +641,7 @@ fn asks(field: Known<'_>, is: Is, value: Option<&RuleValue>, seen: &Seen<'_>) ->
         Is::AnyOf | Is::NoneOf | Is::Contains | Is::NotContains | Is::Starts
     );
     let count = match is {
-        Is::Today | Is::ThisWeek | Is::ThisMonth | Is::ThisQuarter | Is::ThisYear => 0,
+        is if takes_nothing(is) => 0,
         Is::Between => 2,
         _ => 1,
     };
@@ -691,15 +715,28 @@ fn days(is: Is, given: &[RuleValue], seen: &Seen<'_>) -> Option<Range> {
         _ => None,
     };
     let next = |d: Date| d.checked_add_days(Days::new(1));
-    let month = |month: u32, long: u32| {
-        let first = Date::from_ymd_opt(today.year(), month, 1)?;
-        Some((
-            Some(first),
-            Some(first.checked_add_months(Months::new(long))?),
-        ))
+    // So many months from the first of this one, and `long` of them.
+    let months = |first: u32, by: i32, long: u32| {
+        let first = Date::from_ymd_opt(today.year(), first, 1)?;
+        let first = match by {
+            by if by < 0 => first.checked_sub_months(Months::new(by.unsigned_abs()))?,
+            by => first.checked_add_months(Months::new(by.unsigned_abs()))?,
+        };
+        let end = first.checked_add_months(Months::new(long))?;
+        Some((Some(first), Some(end)))
     };
+    let week = |by: i64| {
+        let monday = today - TimeDelta::days(today.weekday().num_days_from_monday().into());
+        let monday = monday.checked_add_signed(TimeDelta::days(7 * by))?;
+        Some((Some(monday), Some(monday.checked_add_days(Days::new(7))?)))
+    };
+    let quarter = today.month0() / 3 * 3 + 1;
+    let number = matches!(given.first(), Some(RuleValue::Number(_)));
     let (from, to) = match is {
         Is::Is | Is::IsNot => (Some(day(0)?), Some(next(day(0)?)?)),
+        // A number counts from today: more than so many days ago, or ahead.
+        Is::Before if number => (None, Some(today.checked_sub_days(count()?)?)),
+        Is::After if number => (Some(next(today.checked_add_days(count()?)?)?), None),
         Is::Before => (None, Some(day(0)?)),
         Is::After => (Some(next(day(0)?)?), None),
         Is::Between => {
@@ -710,14 +747,16 @@ fn days(is: Is, given: &[RuleValue], seen: &Seen<'_>) -> Option<Range> {
         Is::LastDays => (Some(today.checked_sub_days(count()?)?), Some(next(today)?)),
         Is::NextDays => (Some(today), Some(next(today.checked_add_days(count()?)?)?)),
         Is::Today => (Some(today), Some(next(today)?)),
-        Is::ThisWeek => {
-            let past = Days::new(today.weekday().num_days_from_monday().into());
-            let monday = today.checked_sub_days(past)?;
-            (Some(monday), Some(monday.checked_add_days(Days::new(7))?))
-        }
-        Is::ThisMonth => month(today.month(), 1)?,
-        Is::ThisQuarter => month(today.month0() / 3 * 3 + 1, 3)?,
-        Is::ThisYear => month(1, 12)?,
+        Is::ThisWeek => week(0)?,
+        Is::LastWeek => week(-1)?,
+        Is::NextWeek => week(1)?,
+        Is::ThisMonth => months(today.month(), 0, 1)?,
+        Is::LastMonth => months(today.month(), -1, 1)?,
+        Is::NextMonth => months(today.month(), 1, 1)?,
+        Is::ThisQuarter => months(quarter, 0, 3)?,
+        Is::LastQuarter => months(quarter, -3, 3)?,
+        Is::NextQuarter => months(quarter, 3, 3)?,
+        Is::ThisYear => months(1, 0, 12)?,
         _ => return None,
     };
     let start = |d: Option<Date>| d.map(|d| seen.zone.start(d));
@@ -934,6 +973,14 @@ mod tests {
             (Is::ThisMonth, json!(null), "2026-12-01", "2027-01-01"),
             (Is::ThisQuarter, json!(null), "2026-10-01", "2027-01-01"),
             (Is::ThisYear, json!(null), "2026-01-01", "2027-01-01"),
+            (Is::LastWeek, json!(null), "2026-12-21", "2026-12-28"),
+            (Is::NextWeek, json!(null), "2027-01-04", "2027-01-11"),
+            (Is::LastMonth, json!(null), "2026-11-01", "2026-12-01"),
+            (Is::NextMonth, json!(null), "2027-01-01", "2027-02-01"),
+            (Is::LastQuarter, json!(null), "2026-07-01", "2026-10-01"),
+            (Is::NextQuarter, json!(null), "2027-01-01", "2027-04-01"),
+            (Is::Before, json!(30), "-", "2026-11-30"),
+            (Is::After, json!(30), "2027-01-30", "-"),
             (Is::LastDays, json!(7), "2026-12-23", "2026-12-31"),
             (Is::NextDays, json!(7), "2026-12-30", "2027-01-07"),
             (Is::Before, json!("today"), "-", "2026-12-30"),
@@ -1033,6 +1080,15 @@ mod tests {
         let open = || deal(json!({"cents":1050}));
         assert_eq!(is(open(), "probability"), "Number(20.0)");
         assert_eq!(is(open(), "weighted"), "Number(210.0)");
+        // Halves go away from zero, and no product is too large to be exact.
+        for (cents, percent, weighed) in [
+            (1001_i64, 50, 501_i64),
+            (-1001, 50, -501),
+            (99_999_999_999_951, 99, 98_999_999_999_951),
+        ] {
+            let one = deal(json!({"cents":cents,"probability":percent}));
+            assert_eq!(weighted(&one, &[]), Some(weighed));
+        }
         assert_eq!(is(open(), "state"), "Key(\"open\")");
         assert_eq!(is(open(), "stage_days"), "Number(10.0)");
         assert_eq!(is(open(), "stale"), "Yesno(true)");
