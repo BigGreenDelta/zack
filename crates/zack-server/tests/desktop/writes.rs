@@ -818,6 +818,14 @@ async fn lists_are_arranged() {
     assert_eq!(stack.count(kept).await, 1);
 
     // An agent asks for more than the window has a menu for, and for a table.
+    let all = vec![id(1), id(2), id(3)];
+    write(
+        &stack,
+        &mut ui,
+        &file,
+        Act::Status(all, zack_app::model::St::Todo),
+    )
+    .await;
     let first = stack.op("issue.get", json!({"ref": id(1)})).await;
     let second = stack.op("issue.get", json!({"ref": id(2)})).await;
     let input = json!({"id": first["id"], "expected": first["rev"], "to": second["id"],
