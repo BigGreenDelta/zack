@@ -49,7 +49,7 @@ pub const KNOWN: &[Known] = &[
     k(Contact, "no_mail", "hs_email_optout", &["unsubscribed from all email", "von allen e-mails abgemeldet", "opted out of email", "alle e-mails abbestellt"]),
     k(Contact, "created", "createdate", &["create date", "erstellungsdatum", "erstelldatum", "created", "erstellt am"]),
     k(Contact, "merged", "hs_merged_object_ids", &["merged contact ids", "merged record ids", "ids der zusammengeführten kontakte"]),
-    k(Contact, "companies", "associations.companies", &["associated company ids", "associated company id"]),
+    k(Contact, "companies", "associations.companies", &["associated company ids", "associated company id", "zugeordnete unternehmens-ids", "zugeordnete unternehmens-id"]),
     k(Contact, "main_company", "associatedcompanyid", &["primary associated company id", "primary company id"]),
 
     k(Company, "id", "hs_object_id", &["record id", "datensatz-id", "company id", "unternehmens-id", "firmen-id"]),
@@ -83,10 +83,10 @@ pub const KNOWN: &[Known] = &[
     k(Deal, "created", "createdate", &["create date", "erstellungsdatum", "erstelldatum", "created", "erstellt am"]),
     k(Deal, "stage_since", "hs_v2_date_entered_current_stage", &["date entered current stage"]),
     k(Deal, "merged", "hs_merged_object_ids", &["merged deal ids", "merged record ids", "ids der zusammengeführten deals"]),
-    k(Deal, "companies", "associations.companies", &["associated company ids", "associated company id"]),
+    k(Deal, "companies", "associations.companies", &["associated company ids", "associated company id", "zugeordnete unternehmens-ids", "zugeordnete unternehmens-id"]),
     k(Deal, "main_company", "", &["primary associated company id", "primary company id"]),
     k(Deal, "company", "", &["associated company", "company", "company name", "firma", "unternehmen", "unternehmensname"]),
-    k(Deal, "contacts", "associations.contacts", &["associated contact ids", "associated contact id"]),
+    k(Deal, "contacts", "associations.contacts", &["associated contact ids", "associated contact id", "zugeordnete kontakt-ids", "zugeordnete kontakt-id"]),
 
     k(Note, "id", "hs_object_id", &["record id", "datensatz-id"]),
     k(Note, "kind", "kind", &["kind", "type", "typ", "activity type", "aktivitätstyp"]),
@@ -101,9 +101,9 @@ pub const KNOWN: &[Known] = &[
     k(Note, "from", "from", &["from", "von", "sender", "absender"]),
     k(Note, "to", "to", &["to", "an", "receiver", "empfänger"]),
     k(Note, "attendees", "attendees", &["attendees", "teilnehmer"]),
-    k(Note, "contacts", "associations.contacts", &["associated contact ids", "associated contact id"]),
-    k(Note, "companies", "associations.companies", &["associated company ids", "associated company id"]),
-    k(Note, "deals", "associations.deals", &["associated deal ids", "associated deal id"]),
+    k(Note, "contacts", "associations.contacts", &["associated contact ids", "associated contact id", "zugeordnete kontakt-ids", "zugeordnete kontakt-id"]),
+    k(Note, "companies", "associations.companies", &["associated company ids", "associated company id", "zugeordnete unternehmens-ids", "zugeordnete unternehmens-id"]),
+    k(Note, "deals", "associations.deals", &["associated deal ids", "associated deal id", "zugeordnete deal-ids", "zugeordnete deal-id"]),
 
     k(Task, "id", "hs_object_id", &["record id", "datensatz-id"]),
     k(Task, "title", "hs_task_subject", &["task title", "titel der aufgabe", "title", "titel", "aufgabe", "task", "subject", "betreff"]),
@@ -114,9 +114,9 @@ pub const KNOWN: &[Known] = &[
     k(Task, "task", "hs_task_type", &["task type", "aufgabentyp", "type", "typ"]),
     k(Task, "owner", "hubspot_owner_id", &["assigned to", "zugewiesen zu", "owner", "zuständig"]),
     k(Task, "created", "hs_createdate", &["create date", "erstellungsdatum", "created at"]),
-    k(Task, "contacts", "associations.contacts", &["associated contact ids", "associated contact id"]),
-    k(Task, "companies", "associations.companies", &["associated company ids", "associated company id"]),
-    k(Task, "deals", "associations.deals", &["associated deal ids", "associated deal id"]),
+    k(Task, "contacts", "associations.contacts", &["associated contact ids", "associated contact id", "zugeordnete kontakt-ids", "zugeordnete kontakt-id"]),
+    k(Task, "companies", "associations.companies", &["associated company ids", "associated company id", "zugeordnete unternehmens-ids", "zugeordnete unternehmens-id"]),
+    k(Task, "deals", "associations.deals", &["associated deal ids", "associated deal id", "zugeordnete deal-ids", "zugeordnete deal-id"]),
 ];
 
 /// What HubSpot counts and derives by itself. Nobody typed it, so it is no field of a customer. Whoever

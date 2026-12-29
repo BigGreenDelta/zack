@@ -845,6 +845,7 @@
   "crm_why.several_fit": "Hier passen mehrere, darum hat Zack einen neuen Eintrag gemacht.",
   "crm_why.signed_out": "Melde dich wieder an, dann geht es weiter.",
   "crm_why.too_many": "Es gibt schon zu viele, darum bleibt {{what}} dort.",
+  "crm_why.twice": "Die ID {{what}} gibt es zweimal. Zack nimmt die erste Zeile.",
   "crm_why.used_since": "Etwas anderes braucht es seitdem, darum bleibt es.",
   "customer.a_customer": "Ein Kunde",
   "customer.also": "client company customer firma",

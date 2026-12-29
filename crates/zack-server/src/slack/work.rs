@@ -286,7 +286,7 @@ async fn make(
     let digest = sha256(json!(key).to_string().as_bytes());
     let id = uuid::Builder::from_random_bytes(digest[..16].try_into().map_err(|_| Unavailable)?)
         .into_uuid();
-    let (project, assignee) = (fields.project, fields.assignee);
+    let (project, assignee) = (fields.project.flatten(), fields.assignee);
     let mut tx = app.scoped(person.ws, person.actor).await?;
     lock(&mut tx, person.ws).await?;
     let connection = hand(&mut tx, person.ws, person.actor).await?;
@@ -504,7 +504,7 @@ fn fields(
     Fields {
         title,
         body,
-        project,
+        project: project.map(Some),
         assignee,
         side: None,
         priority: None,

@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use zack_proto::{ErrorCode::*, *};
 
 mod blend;
+mod deals;
 mod links;
 mod settle;
 mod setup;
@@ -516,6 +517,24 @@ async fn rows(tx: &mut Tx<'_>, viewer: &Viewer, input: ImportRows) -> Result<Run
         .iter()
         .find(|c| c.of == input.of && c.field == "id");
     let of_id = of_id.and_then(|c| names.iter().position(|n| *n == c.column));
+    let id_of = |cells: &[String]| {
+        let id = values::cut(values::clean(cells.get(of_id?)?), 200).0;
+        Some(id).filter(|id| !id.is_empty())
+    };
+    let ids: Vec<String> = input.rows.iter().filter_map(|cells| id_of(cells)).collect();
+    // The first line with an id says who it is. Another one is somebody else, and stays out.
+    let held: Vec<(String, sqlx::types::Json<Map<String, Value>>)> = sqlx::query_as(
+        "SELECT outside_id,data FROM import_rows WHERE workspace_id=$1 AND run_id=$2 AND of=$3 AND outside_id=ANY($4)",
+    )
+    .bind(run.auth.workspace)
+    .bind(run.id)
+    .bind(wire(&input.of))
+    .bind(ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut held: BTreeMap<String, Map<String, Value>> =
+        held.into_iter().map(|(id, data)| (id, data.0)).collect();
     let all = input.rows.into_iter().filter_map(|cells| {
         let mut data = Map::new();
         for (name, cell) in names.iter().zip(&cells) {
@@ -527,12 +546,19 @@ async fn rows(tx: &mut Tx<'_>, viewer: &Viewer, input: ImportRows) -> Result<Run
         if data.is_empty() {
             return None;
         }
-        let id = of_id
-            .and_then(|n| cells.get(n))
-            .map(|c| values::clean(c).to_owned());
-        let id = id
-            .filter(|id| !id.is_empty())
-            .unwrap_or_else(|| settle::print(&data));
+        let own = settle::print(&data);
+        let id = match id_of(&cells) {
+            Some(id) => {
+                let first = held.entry(id.clone()).or_insert_with(|| data.clone());
+                if *first == data {
+                    id
+                } else {
+                    data.insert("=twice".into(), id.into());
+                    own
+                }
+            }
+            None => own,
+        };
         Some(Outside {
             of: input.of,
             id,

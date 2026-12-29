@@ -8,7 +8,7 @@ A customer is a firm with its people, or a person without a firm. Zack shows for
 
 **Write down what was said.** Open a customer and write in the box at the bottom. In front of it, choose whether it was a note, a call, a call that nobody took, or a meeting.
 
-**Say what comes next.** Type it into the line that appears below, such as `Send the offer on Friday`. That makes an ordinary [issue](issues.md) with its day, which you also find with your other issues. The tab **Without a next step** shows whom you would forget.
+**Say what comes next.** Type it into the line that appears below, such as `Send the offer on Friday`. That makes an ordinary [issue](issues.md) with its day and the project of the deal, which you also find with your other issues. The tab **Without a next step** shows whom you would forget.
 
 **Private:** a customer is for the whole team or only for you. What everybody sees never points at something private.
 
@@ -28,7 +28,9 @@ A computer that still runs 1.0 goes on showing its contacts with their stages, a
 
 On the page **Customers**, choose **⋯ › Import**. Zack reads your HubSpot account with a key that you [keep in Zack](keys.md), or tables from any program as CSV or zip. You say which column is what.
 
-You see first what is new, what changes and what stays out. Nothing that a person wrote in Zack is replaced, what somebody emptied stays empty, the same file twice adds nothing, and an import can be taken back as a whole. A line that fits two of your records changes neither, and the list says so. On the command line it is [`zack crm import`](use.md#bring-your-customers-over).
+You see first what is new, what changes and what stays out. Nothing that a person wrote in Zack is replaced, what somebody emptied stays empty, the same file twice adds nothing, and an import can be taken back as a whole. What a file does not say changes nothing. A line that fits two of your records changes neither, and of two lines with the same id the first one counts. The list says so. On the command line it is [`zack crm import`](use.md#bring-your-customers-over).
+
+A team that comes from 1.0 has a deal for each customer already. The first deal that comes over for a customer takes its place, unless somebody worked with it.
 
 A table that `zack export` wrote knows its records by their **Record ID**. Change it and bring it back, and exactly those records change. An import for the team touches nothing private, and a private one touches nothing of the team.
 

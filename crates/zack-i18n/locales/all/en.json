@@ -845,6 +845,7 @@
   "crm_why.several_fit": "Several here fit, so Zack made a new one.",
   "crm_why.signed_out": "Sign in again, then go on.",
   "crm_why.too_many": "There are too many already, so {{what}} stays there.",
+  "crm_why.twice": "The id {{what}} is there twice. Zack takes the first line.",
   "crm_why.used_since": "Something else needs it since, so it stays.",
   "customer.a_customer": "A customer",
   "customer.also": "client company kunde firma",

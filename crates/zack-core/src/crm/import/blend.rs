@@ -47,6 +47,7 @@ pub(super) const fn columns(of: ImportKind) -> &'static [&'static str] {
             "state",
             "closed_at",
             "stage_since",
+            "by_hand",
         ],
         ImportKind::Note => &[
             "kind",
@@ -205,7 +206,10 @@ pub(super) fn blend(
             }
             if of == ImportKind::Deal {
                 money(here, there, &mut there_all, &mut out);
-                stage(here, &there.stage, &mut there_all, &mut out);
+                let weak = there.weak.contains(&"stage_id");
+                if !weak || blank(here.now.get("stage_id")) {
+                    stage(here, &there.stage, &mut there_all, &mut out);
+                }
             }
             for (column, value) in there_all {
                 let weak = there.weak.iter().any(|w| *w == column);
@@ -335,7 +339,7 @@ fn money(here: &Here, there: &Shaped, all: &mut Map<String, Value>, out: &mut Bl
         Take::Same => {}
     }
     out.seen.insert("cents".into(), cents);
-    if !guess || !out.seen.contains_key("currency") {
+    if !guess || blank(here.now.get("currency")) {
         out.seen.insert("currency".into(), currency);
     }
 }
@@ -405,40 +409,26 @@ fn text(of: ImportKind, here: &Here, there: &Map<String, Value>, weak: &[&str], 
     if word("there") == Some(&new) {
         return;
     }
-    let held = print(here.now);
+    let is_here = here.now.contains_key("id");
     let mut said = there.clone();
-    said.retain(|c, _| !weak.contains(&&**c));
-    if here.now.contains_key("id") && (held == new || held == print(&said)) {
+    said.retain(|c, _| !LISTS.contains(&&**c) && !(is_here && weak.contains(&&**c)));
+    let mut after = here.now.clone();
+    after.extend(said.clone());
+    let held = print(here.now);
+    if is_here && held == print(&after) {
         // It says the same without ever having come from there.
         out.seen.insert("here".into(), held.into());
-    } else if !here.now.contains_key("id") || word("here") == Some(&held) {
-        let mut after = here.now.clone();
-        for column in columns(of)
-            .iter()
-            .filter(|c| **c != "author_id" && !LISTS.contains(c))
-        {
-            let value = there.get(*column).cloned().unwrap_or(Value::Null);
-            let held = here.now.get(*column).unwrap_or(&Value::Null);
-            if !same(held, &value) && !(value.is_null() && NEEDED.contains(column)) {
-                out.change.insert((*column).into(), value.clone());
-                after.insert((*column).into(), value);
-            }
-        }
-        if let Some(author) = there.get("author_id")
-            && here.now.get("author_id") != Some(author)
-        {
-            out.change.insert("author_id".into(), author.clone());
-        }
+    } else if !is_here || word("here") == Some(&held) {
+        said.retain(|c, v| !here.now.get(c).is_some_and(|held| same(held, v)));
+        out.change.extend(said);
         out.seen.insert("here".into(), print(&after).into());
     } else {
-        out.kept.push(
-            if of == ImportKind::Note {
-                "text"
-            } else {
-                "title"
-            }
-            .into(),
-        );
+        let what = if of == ImportKind::Note {
+            "text"
+        } else {
+            "title"
+        };
+        out.kept.push(what.into());
     }
     out.seen.insert("there".into(), new.into());
 }
@@ -461,8 +451,6 @@ const LISTS: [&str; 6] = [
     "about_companies",
     "about_deals",
 ];
-/// The database wants something in them.
-const NEEDED: [&str; 6] = ["kind", "at", "text", "title", "status", "priority"];
 
 #[cfg(test)]
 mod tests {

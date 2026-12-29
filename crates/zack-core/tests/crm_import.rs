@@ -1211,6 +1211,62 @@ async fn what_only_names_a_deal_is_about_its_company_too() {
     assert_eq!(now[4], is("e", json!([]), json!(["Ida"])));
 }
 
+/// A task that comes over is in the project of its customer, like one that somebody writes here. One
+/// that is here already stays where it is.
+#[tokio::test]
+async fn a_task_that_comes_over_is_in_the_project_of_its_customer() {
+    let w = World::new().await;
+    let deals = "Record ID|Deal name|Associated Company IDs\n901|Halle 4|501\n902|Halle 5|502";
+    let firms = "Record ID|Company name\n501|Nord\n502|Lund";
+    let first = [("company", firms), ("deal", deals)];
+    let look = w.files(w.ada, json!({}), &first).await;
+    w.write(w.ada, &look).await;
+    w.sql("WITH p AS (INSERT INTO projects(workspace_id,name,slug,tier) VALUES($1,'Halls','halls','firma') RETURNING id)
+        UPDATE deals SET project_id=p.id FROM p WHERE workspace_id=$1 AND name='Halle 4'").await;
+    let before = w.all().await;
+    let tasks = |title: &str| {
+        format!(
+            "Record ID|Task title|Associated Deal IDs|Associated Company IDs\n1|Call|901|\n2|Write||501\n3|{title}|902|"
+        )
+    };
+    let where_to = "SELECT i.title,p.name FROM issues i LEFT JOIN projects p ON p.workspace_id=$1 AND p.id=i.project_id
+        WHERE i.workspace_id=$1 AND i.archived_at IS NULL ORDER BY i.title";
+    let is = |title: &str, name: Value| json!({"title": title, "name": name});
+    let look = w
+        .files(w.ada, json!({}), &[("task", &tasks("Visit"))])
+        .await;
+    let run = w.write(w.ada, &look).await;
+    let there = [
+        is("Call", json!("Halls")),
+        is("Visit", Value::Null),
+        is("Write", json!("Halls")),
+    ];
+    assert_eq!(w.rows(where_to).await, there);
+
+    // Somebody took one out of its project, and a deal got one. The tasks follow neither.
+    w.sql("UPDATE issues SET project_id=NULL WHERE workspace_id=$1 AND title='Call'")
+        .await;
+    w.sql("UPDATE deals SET project_id=(SELECT id FROM projects WHERE workspace_id=$1) WHERE workspace_id=$1")
+        .await;
+    let look = w
+        .files(w.ada, json!({}), &[("task", &tasks("Visit them"))])
+        .await;
+    assert_eq!(count(&look, "task"), [3, 0, 1, 2, 0]);
+    let later = w.write(w.ada, &look).await;
+    let there = [
+        is("Call", Value::Null),
+        is("Visit them", Value::Null),
+        is("Write", json!("Halls")),
+    ];
+    assert_eq!(w.rows(where_to).await, there);
+    w.sql("UPDATE deals SET project_id=NULL WHERE workspace_id=$1 AND name='Halle 5'")
+        .await;
+    w.undo(w.ada, &later).await;
+    let undone = w.undo(w.ada, &run).await;
+    assert_eq!(whys(&undone), []);
+    alike(&w.all().await, &before);
+}
+
 /// Every account counts its records from one. Which account a file is from only its lines can say.
 #[tokio::test]
 async fn the_same_id_in_two_accounts_is_two_records() {
@@ -1711,6 +1767,350 @@ async fn a_table_with_our_ids_goes_onto_the_customers_of_1_0() {
     w.write(w.bob, &look).await;
     let secret = "SELECT phone FROM contacts WHERE workspace_id=$1 AND name='Secret'";
     assert_eq!(w.one(secret).await, json!({"phone": null}));
+}
+
+/// Taking a run back says what stays, but not how somebody calls what only they see now.
+#[tokio::test]
+async fn a_name_that_somebody_hid_is_told_to_nobody() {
+    let w = World::new().await;
+    for name in ["Kai", "Mia"] {
+        let mail = json!({"email": format!("{}@example.test", name.to_lowercase())});
+        w.save(w.bob, name, mail).await.unwrap();
+    }
+    let text = "Record ID|First name|Email|Phone Number\n901|Kai|kai@example.test|5\n902|Mia|mia@example.test|6";
+    let look = w.files(w.ada, json!({}), &[("contact", text)]).await;
+    let run = w.write(w.ada, &look).await;
+    let hide = json!({"scope": "private", "name": "Hidden Kai"});
+    w.save(w.bob, "Kai", hide).await.unwrap();
+    w.save(w.bob, "Mia", json!({"phone": "7"})).await.unwrap();
+    let undone = w.undo(w.ada, &run).await;
+    let names: Vec<&Value> = undone["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["name"])
+        .collect();
+    assert_eq!(names.len(), 2, "{undone}");
+    assert!(names.contains(&&json!("Mia")), "{undone}");
+    assert!(!undone.to_string().contains("Hidden"), "{undone}");
+}
+
+/// Only what a line says can change something. What Zack writes where a new record needs a value says
+/// nothing about one that is here.
+#[tokio::test]
+async fn what_a_file_does_not_say_changes_nothing() {
+    let w = World::new().await;
+    let files = [
+        ("company", "Record ID|Company name\n501|Nordlicht"),
+        (
+            "deal",
+            "Record ID|Deal name|Amount|Currency|Pipeline|Deal stage|Close date|Deal owner|Associated Company IDs
+701|New hall|100|USD|Neukunden|Abgeschlossen und gewonnen|2022-05-01|Bob Berg|501
+702|Old hall|100|USD|Neukunden|Angebot raus|2030-05-01|Bob Berg|501",
+        ),
+        (
+            "note",
+            "Record ID|Activity type|Activity date|Note body|Call outcome|Associated Company IDs\n801|Call|2022-02-01 08:00|Hello|Reached|501",
+        ),
+        (
+            "task",
+            "Record ID|Task title|Notes|Due date|Task status|Priority|Task type|Assigned to|Associated Company IDs
+601|Call them|In blue|2030-01-02 14:30|Completed|High|Call|Bob Berg|501",
+        ),
+    ];
+    let look = w.files(w.ada, json!({}), &files).await;
+    w.write(w.ada, &look).await;
+    let all = "SELECT to_jsonb(d)-'rev'-'updated_at'-'cents'-'name' AS r FROM deals d WHERE workspace_id=$1
+        UNION ALL SELECT to_jsonb(n)-'rev'-'updated_at'-'text' FROM contact_notes n WHERE workspace_id=$1
+        UNION ALL SELECT to_jsonb(i)-'rev'-'updated_at'-'title' FROM issues i WHERE workspace_id=$1 ORDER BY 1";
+    let before = w.rows(all).await;
+    assert_eq!(before.len(), 4);
+
+    let less = [
+        (
+            "deal",
+            "Record ID|Deal name|Amount\n701|New hall|120\n702|Old hall|130",
+        ),
+        ("note", "Record ID|Note body\n801|Hello again"),
+        ("task", "Record ID|Task title\n601|Call them again"),
+    ];
+    let look = w.files(w.ada, json!({}), &less).await;
+    for (of, n) in [("deal", 2), ("note", 1), ("task", 1)] {
+        assert_eq!(count(&look, of), [n, 0, n, 0, 0], "{look}");
+    }
+    let run = w.write(w.ada, &look).await;
+    assert_eq!(whys(&run), []);
+    alike(&w.rows(all).await, &before);
+    let said = "SELECT (SELECT string_agg(name||' '||cents,',' ORDER BY name) FROM deals WHERE workspace_id=$1) AS deals,
+        (SELECT text FROM contact_notes WHERE workspace_id=$1) AS note,(SELECT title FROM issues WHERE workspace_id=$1) AS task";
+    assert_eq!(
+        w.one(said).await,
+        json!({"deals": "New hall 12000,Old hall 13000", "note": "Hello again", "task": "Call them again"})
+    );
+    // The same with our own ids, from a table that somebody made smaller.
+    let own = w
+        .one("SELECT id FROM deals WHERE workspace_id=$1 AND state='won'")
+        .await;
+    let own = format!(
+        "Record ID|Deal name|Amount\n{}|New hall 3|140",
+        own["id"].as_str().unwrap()
+    );
+    let look = w.files(w.ada, json!({}), &[("deal", &own)]).await;
+    assert_eq!(count(&look, "deal"), [1, 0, 1, 0, 0], "{look}");
+    w.write(w.ada, &look).await;
+    alike(&w.rows(all).await, &before);
+}
+
+/// An address is on one contact, also when the line says by our own id who it is about.
+#[tokio::test]
+async fn our_own_id_brings_no_address_of_somebody_else() {
+    let w = World::new().await;
+    let ida = json!({"email": "ida@example.test"});
+    let ida = w.save(w.ada, "Ida", ida).await.unwrap();
+    let ben = json!({"email": "ben@example.test"});
+    w.save(w.ada, "Ben", ben).await.unwrap();
+    let before = w.all().await;
+    for more in ["Email", "Additional emails"] {
+        let text = format!(
+            "Record ID|First name|{more}\n{}|Ida|ben@example.test",
+            ida["id"].as_str().unwrap()
+        );
+        let look = w.files(w.ada, json!({}), &[("contact", &text)]).await;
+        assert!(has(&look, "fits_two", ""), "{look}");
+        w.write(w.ada, &look).await;
+        alike(&w.all().await, &before);
+    }
+}
+
+/// What a person wrote into a record of a run stays when the run is taken back, also after a merge. And
+/// what went with the run does not come back with the merge.
+#[tokio::test]
+async fn a_merged_record_of_a_run_that_is_taken_back() {
+    for typed in [true, false] {
+        let w = World::new().await;
+        w.save(w.ada, "Ida", json!({"email": "ida@example.test"}))
+            .await
+            .unwrap();
+        let text = "Record ID|First name|Email|City\n902|I. Holm|holm@example.test|Kiel";
+        let look = w.files(w.ada, json!({}), &[("contact", text)]).await;
+        let run = w.write(w.ada, &look).await;
+        if typed {
+            let phone = json!({"phone": "+49 999"});
+            w.save(w.bob, "I. Holm", phone).await.unwrap();
+        }
+        let of = async |name: &str| {
+            w.one(&format!(
+                "SELECT id,rev FROM contacts WHERE workspace_id=$1 AND name='{name}'"
+            ))
+            .await
+        };
+        let (keep, gone) = (of("Ida").await, of("I. Holm").await);
+        let merge = json!({"of": "contact", "keep": keep["id"], "expected": keep["rev"].to_string(),
+            "gone": gone["id"], "gone_expected": gone["rev"].to_string()});
+        w.call(w.ada, "crm.merge", merge).await.unwrap();
+        let undone = w.undo(w.ada, &run).await;
+        assert_eq!(has(&undone, "changed_since", ""), typed, "{undone}");
+        let ida = "SELECT emails,phone,city FROM contacts WHERE workspace_id=$1 AND name='Ida'";
+        let stays = match typed {
+            true => json!({"emails": ["holm@example.test"], "phone": "+49 999", "city": "Kiel"}),
+            false => json!({"emails": [], "phone": null, "city": null}),
+        };
+        assert_eq!(w.one(ida).await, stays);
+
+        let event = w
+            .one("SELECT id FROM audit_events WHERE workspace_id=$1 AND op='crm.merge'")
+            .await;
+        let back = w
+            .call(w.ada, "event.undo", json!({"event_id": event["id"]}))
+            .await;
+        assert_eq!(back.is_ok(), typed, "{back:?}");
+        let there = "SELECT name,phone FROM contacts WHERE workspace_id=$1 AND archived_at IS NULL ORDER BY name";
+        let mut left = vec![json!({"name": "Ida", "phone": null})];
+        if typed {
+            left.push(json!({"name": "I. Holm", "phone": "+49 999"}));
+        }
+        assert_eq!(w.rows(there).await, left);
+    }
+}
+
+/// One id is one person. The first line of a file says who, wherever the second one stands.
+#[tokio::test]
+async fn the_same_id_twice_in_a_file_mixes_nobody() {
+    let w = World::new().await;
+    let mut text = "Record ID|First name|Email|Phone Number|Company
+901|Ida|ida@example.test||Nordlicht
+901|Kai||5|Holm
+902|Jon|jon@example.test||
+902|Jon|jon@example.test||"
+        .to_owned();
+    for n in 0..500 {
+        text += &format!("\n{}|Person {n}|p{n}@example.test||", 1000 + n);
+    }
+    text += "\n901|Mia|mia@example.test|6|";
+    let look = w.files(w.ada, json!({}), &[("contact", &text)]).await;
+    assert_eq!(count(&look, "contact"), [504, 502, 0, 0, 2], "{look}");
+    assert_eq!(count(&look, "company"), [1, 1, 0, 0, 0], "{look}");
+    let twice = ("twice".to_owned(), "901".to_owned());
+    assert_eq!(whys(&look), [twice.clone(), twice]);
+    w.write(w.ada, &look).await;
+    let ida = "SELECT name,email,phone,company FROM contacts WHERE workspace_id=$1 AND (name='Ida' OR phone IS NOT NULL OR email='mia@example.test')";
+    assert_eq!(
+        w.one(ida).await,
+        json!({"name": "Ida", "email": "ida@example.test", "phone": null, "company": "Nordlicht"})
+    );
+}
+
+/// Two accounts have the same id for two people who look alike. Then the id says nothing, and only an
+/// address can.
+#[tokio::test]
+async fn an_id_that_two_accounts_have_says_nothing() {
+    let w = World::new().await;
+    for (account, mail, phone) in [("4711", "ida.a", "1"), ("4712", "ida.b", "9")] {
+        let row =
+            json!({"=name": "Ida", "=email": format!("{mail}@example.test"), "=phone": phone});
+        let look = w
+            .account(account, &[(ImportKind::Contact, "901", row)], vec![])
+            .await;
+        w.write(w.ada, &look).await;
+    }
+    let all = "SELECT email,phone FROM contacts WHERE workspace_id=$1 AND archived_at IS NULL ORDER BY email";
+    let is =
+        |mail: &str, phone: &str| json!({"email": format!("{mail}@example.test"), "phone": phone});
+    let text = "Record ID|First name|Phone Number\n901|Ida|5";
+    let look = w.files(w.ada, json!({}), &[("contact", text)]).await;
+    assert_eq!(count(&look, "contact"), [1, 0, 0, 0, 1], "{look}");
+    assert!(has(&look, "fits_two", ""), "{look}");
+    w.write(w.ada, &look).await;
+    assert_eq!(w.rows(all).await, [is("ida.a", "1"), is("ida.b", "9")]);
+    // What points at it points at nobody.
+    let calls =
+        "Record ID|Activity date|Note body|Associated Contact IDs\n801|2022-02-01 08:00|Hello|901";
+    let files = [("contact", text), ("note", calls)];
+    let look = w.files(w.ada, json!({}), &files).await;
+    assert!(has(&look, "missing", "contact 901"), "{look}");
+    for (mail, phone) in [("ida.b", "6"), ("ida.a", "7"), ("ida.b", "8")] {
+        let text =
+            format!("Record ID|First name|Email|Phone Number\n901|Ida|{mail}@example.test|{phone}");
+        let look = w.files(w.ada, json!({}), &[("contact", &text)]).await;
+        assert_eq!(count(&look, "contact"), [1, 0, 1, 0, 0], "{look}");
+        w.write(w.ada, &look).await;
+    }
+    assert_eq!(w.rows(all).await, [is("ida.a", "7"), is("ida.b", "8")]);
+}
+
+/// A team of 1.0 has one deal for each customer that only the conversion made. The first deal that
+/// comes over for the customer takes its place.
+#[tokio::test]
+async fn a_deal_that_comes_over_takes_the_place_of_the_one_of_1_0() {
+    let w = World::new().await;
+    w.sql(
+        "INSERT INTO contacts(workspace_id,creator_id,name,company,email,stage,scope)
+        SELECT $1,a.id,'Person '||n,CASE WHEN n<4 THEN 'Werk '||n END,'p'||n||'@werk'||n||'.example','talking','workspace'
+        FROM actors a,generate_series(0,4) n WHERE a.workspace_id=$1 AND handle='ada'",
+    )
+    .await;
+    w.call(w.ada, "crm.setup", json!({})).await.unwrap();
+    let old = w
+        .one("SELECT id,rev FROM deals WHERE workspace_id=$1 AND name='Werk 1'")
+        .await;
+    let edit = json!({"id": old["id"], "expected": old["rev"].to_string(), "cents": 700});
+    w.call(w.bob, "deal.save", edit).await.unwrap();
+    // Somebody said in 1.0 where this customer stands. The other program knows the deal itself.
+    w.sql("UPDATE deals SET by_hand='{owner,stage}' WHERE workspace_id=$1 AND name='Werk 0'")
+        .await;
+    let before = w.all().await;
+
+    let people = "Record ID|Full name|Email\n14|Person 4|p4@werk4.example";
+    let deals = |amount: &str| {
+        format!(
+            "Deal name|Amount|Pipeline|Deal stage|Company|Associated Contact IDs
+Roof|{amount}|Neukunden|Angebot raus|Werk 0|
+Floor|20|Neukunden|Angebot raus|Werk 0|
+Wall|30|Neukunden|Abgeschlossen und gewonnen|Werk 1|
+Door|40||||14
+Gate|50|Neukunden|Angebot raus|Werk 9|"
+        )
+    };
+    let first = deals("10");
+    let files = [("contact", people), ("deal", &*first)];
+    let look = w.files(w.ada, json!({}), &files).await;
+    assert_eq!(count(&look, "deal"), [5, 3, 2, 0, 0], "{look}");
+    let run = w.write(w.ada, &look).await;
+    assert_eq!(whys(&run), []);
+    let all = "SELECT string_agg(name||' '||COALESCE(cents::text,'-')||' '||state,',' ORDER BY name) AS all FROM deals WHERE workspace_id=$1 AND archived_at IS NULL";
+    let is = |roof: &str| json!({"all": format!("Door 4000 open,Floor 2000 open,Gate 5000 open,Roof {roof} open,Wall 3000 won,Werk 1 700 open,Werk 2 - open,Werk 3 - open")});
+    assert_eq!(w.one(all).await, is("1000"));
+
+    // Without an id it is the same one by its customer and its name, as often as it changes.
+    for (amount, roof) in [("15", "1500"), ("16", "1600")] {
+        let next = deals(amount);
+        let files = [("contact", people), ("deal", &*next)];
+        let look = w.files(w.ada, json!({}), &files).await;
+        assert_eq!(count(&look, "deal"), [5, 0, 1, 4, 0], "{look}");
+        let next = w.write(w.ada, &look).await;
+        assert_eq!(w.one(all).await, is(roof));
+        if amount == "15" {
+            w.undo(w.ada, &next).await;
+            assert_eq!(w.one(all).await, is("1000"));
+            let look = w.files(w.ada, json!({}), &files).await;
+            w.write(w.ada, &look).await;
+        }
+    }
+    let hand = "SELECT by_hand,(SELECT count(*) FROM deals WHERE workspace_id=$1) AS n FROM deals WHERE workspace_id=$1 AND name='Roof'";
+    assert_eq!(w.one(hand).await, json!({"by_hand": ["owner"], "n": 8}));
+    // Ids of another program change nothing about it: the next customer has one deal as well.
+    let theirs = "Record ID|Deal name|Amount|Company\n701|Loft|60|Werk 2\n702|Yard|70|Werk 2";
+    let look = w.files(w.ada, json!({}), &[("deal", theirs)]).await;
+    assert_eq!(count(&look, "deal"), [2, 1, 1, 0, 0], "{look}");
+    w.write(w.ada, &look).await;
+    // Two of the same name in one file are two.
+    let two = "Deal name|Amount|Company\nService|1|Werk 9\nService|2|Werk 9";
+    let look = w.files(w.ada, json!({}), &[("deal", two)]).await;
+    assert_eq!(count(&look, "deal"), [2, 2, 0, 0, 0], "{look}");
+
+    // And everything of 1.0 is there again.
+    let runs = "SELECT id FROM crm_imports WHERE workspace_id=$1 AND state='done' ORDER BY created_at DESC";
+    for run in w.rows(runs).await {
+        let undone = w.undo(w.ada, &run).await;
+        assert_eq!(whys(&undone), []);
+    }
+    alike(&w.all().await, &before);
+}
+
+/// HubSpot in German calls the ids of what belongs to a record like this.
+#[tokio::test]
+async fn heads_in_german_link_as_the_ones_in_english() {
+    let w = World::new().await;
+    let files = [
+        ("company", "Datensatz-ID|Unternehmensname\n501|Nordlicht"),
+        (
+            "contact",
+            "Datensatz-ID|Vorname|Zugeordnete Unternehmens-IDs\n901|Ida|501",
+        ),
+        (
+            "deal",
+            "Datensatz-ID|Dealname|Zugeordnete Unternehmens-ID|Zugeordnete Kontakt-IDs\n701|New hall|501|901",
+        ),
+        (
+            "note",
+            "Datensatz-ID|Aktivitätsdatum|Notiz|Zugeordnete Kontakt-ID|Zugeordnete Deal-IDs\n801|2022-02-01 08:00|Hello|901|701",
+        ),
+        (
+            "task",
+            "Datensatz-ID|Titel der Aufgabe|Zugeordnete Kontakt-IDs|Zugeordnete Unternehmens-IDs|Zugeordnete Deal-ID\n601|Call|901|501|701",
+        ),
+    ];
+    let look = w.files(w.ada, json!({}), &files).await;
+    w.write(w.ada, &look).await;
+    let all = "SELECT (SELECT count(*) FROM contacts k WHERE workspace_id=$1 AND k.companies=ARRAY[c.id]) AS contact,
+        (SELECT count(*) FROM deals d WHERE workspace_id=$1 AND d.companies=ARRAY[c.id] AND d.contacts=ARRAY[p.id]) AS deal,
+        (SELECT count(*) FROM contact_notes n WHERE workspace_id=$1 AND n.contacts=ARRAY[p.id] AND n.deals=ARRAY[d.id]) AS note,
+        (SELECT count(*) FROM issues i WHERE workspace_id=$1 AND i.about_contacts=ARRAY[p.id] AND i.about_companies=ARRAY[c.id] AND i.about_deals=ARRAY[d.id]) AS task
+        FROM companies c JOIN contacts p ON p.workspace_id=$1 JOIN deals d ON d.workspace_id=$1 WHERE c.workspace_id=$1";
+    assert_eq!(
+        w.one(all).await,
+        json!({"contact": 1, "deal": 1, "note": 1, "task": 1})
+    );
 }
 
 /// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.

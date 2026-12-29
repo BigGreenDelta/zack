@@ -1461,6 +1461,120 @@ async fn a_hidden_next_step_stays() {
     }
 }
 
+/// An issue about a customer has its home where the customer has it, whoever makes it.
+#[tokio::test]
+async fn work_with_a_customer_is_in_the_project_of_its_deal() {
+    let w = World::new().await;
+    let agent = w.agent;
+    let firm = w.company(w.ada, json!({"name":"Nordwind"})).await;
+    let none = w.company(w.ada, json!({"name":"Suedwind"})).await;
+    let anna = w
+        .contact(w.ada, json!({"name":"Anna","companies":[firm["id"]]}))
+        .await;
+    let ben = w.contact(w.ada, json!({"name":"Ben"})).await;
+    let (nobody, of_firm) = (json!([]), json!([firm["id"]]));
+    let deals = [
+        w.deal("workspace", "open", 1, (&nobody, &of_firm)).await,
+        w.deal("workspace", "won", 1, (&nobody, &of_firm)).await,
+        w.deal("workspace", "open", 1, (&json!([ben["id"]]), &nobody))
+            .await,
+        w.deal("private", "open", 1, (&nobody, &json!([none["id"]])))
+            .await,
+        // It has no project, and it is the newest.
+        w.deal("workspace", "open", 1, (&nobody, &of_firm)).await,
+    ];
+    let mut projects = vec![];
+    for (n, deal) in deals[..4].iter().enumerate() {
+        let project: Id = sqlx::query_scalar(
+            "WITH p AS (INSERT INTO projects(workspace_id,name,slug,tier) VALUES($1,$2,$2,'firma') RETURNING id)
+             UPDATE deals SET project_id=p.id FROM p WHERE workspace_id=$1 AND deals.id=$3::uuid RETURNING p.id",
+        )
+        .bind(w.ws)
+        .bind(format!("p{n}"))
+        .bind(deal)
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+        projects.push(json!(project));
+    }
+    let project = async |who: Principal, fields: Value| {
+        let mut all = json!({"title":"Call on Friday"});
+        let more = fields.as_object().unwrap().clone();
+        all.as_object_mut().unwrap().extend(more);
+        w.issue(who, all).await.unwrap()["project"].clone()
+    };
+    let about = |kind: &str, of: &Value| json!({"about":{kind:[of]}});
+    for (what, about, is) in [
+        ("the deal", about("deals", &json!(deals[0])), &projects[0]),
+        (
+            "a closed deal that is named",
+            about("deals", &json!(deals[1])),
+            &projects[1],
+        ),
+        (
+            "the open deal of the company",
+            about("companies", &firm["id"]),
+            &projects[0],
+        ),
+        (
+            "the open deal of a person",
+            about("contacts", &ben["id"]),
+            &projects[2],
+        ),
+        (
+            "the one of the company of a person",
+            about("contacts", &anna["id"]),
+            &projects[0],
+        ),
+        (
+            "a deal without a project says so",
+            about("deals", &json!(deals[4])),
+            &Value::Null,
+        ),
+        (
+            "everybody would see that there is a private deal",
+            about("companies", &none["id"]),
+            &Value::Null,
+        ),
+        ("nobody", json!({}), &Value::Null),
+    ] {
+        assert_eq!(project(agent, about).await, *is, "{what}");
+    }
+    let mut own = about("companies", &none["id"]);
+    own["scope"] = "private".into();
+    assert_eq!(project(w.ada, own).await, projects[3], "her own");
+    // Whoever names one, or none, is right.
+    let mut told = about("companies", &firm["id"]);
+    told["project"] = projects[2].clone();
+    assert_eq!(project(agent, told.clone()).await, projects[2]);
+    told["project"] = Value::Null;
+    assert_eq!(project(agent, told).await, Value::Null);
+    // A step under another one stays in the project of that one.
+    let above = w.issue(w.ada, json!({"title":"Plan"})).await.unwrap();
+    let mut below = about("companies", &firm["id"]);
+    below["parent"] = above["id"].clone();
+    assert_eq!(project(agent, below).await, Value::Null);
+    // A suggestion follows the same way, and only when somebody said yes to it.
+    let draft = json!({"id":id(),"mode":"draft","evidence":{"source_ref":format!("contact:{}", s(&ben["id"])),"note":"They said so"},
+        "fields":{"title":"Send it","about":{"contacts":[ben["id"]]}}});
+    let draft = w.ok(agent, "issue.create", draft).await["value"].clone();
+    let yes = json!({"id":draft["id"],"expected":"1","decision":"approve"});
+    w.ok(w.ada, "proposal.resolve", yes).await;
+    let sent = w
+        .ok(
+            w.ada,
+            "issue.list",
+            json!({"filter":{"project":projects[2]}}),
+        )
+        .await;
+    assert!(sent.to_string().contains("Send it"), "{sent}");
+    // Nobody works in an archived project.
+    w.sql("UPDATE projects SET archived_at=now() WHERE workspace_id=$1 AND name='p2'")
+        .await;
+    let gone = project(agent, about("contacts", &ben["id"])).await;
+    assert_eq!(gone, Value::Null);
+}
+
 /// Two firms can have one name. A mail address tells which of them it is, and without one nobody guesses.
 #[tokio::test]
 async fn of_two_firms_with_one_name_the_domain_decides() {
