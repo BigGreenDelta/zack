@@ -1009,3 +1009,48 @@ impl Cursor {
             .map_err(|_| Unavailable)
     }
 }
+
+/// Records whose visibility must be checked again before returning a stored result.
+/// Quoted rows guard the result. Incidental links can also name missing records.
+pub async fn result_sources(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    rows: &BTreeSet<Ref>,
+    others: &BTreeSet<Ref>,
+) -> Result<Option<Vec<(String, Id, Standing)>>, ErrorCode> {
+    let references = rows.union(others).cloned().collect();
+    let resolved = resolve_many(tx, viewer, &references).await?;
+    // A history names what was taken away. That can still become private.
+    let gone: Vec<(String, Id)> = references
+        .iter()
+        .filter(|r| !resolved.contains_key(r))
+        .filter_map(|r| match r {
+            Ref::Object { kind, id } => Some((kind.clone(), *id)),
+            _ => None,
+        })
+        .collect();
+    let standings = standings(tx, viewer, &gone).await?;
+    // An archived row can still be checked on later reads. A hidden one cannot
+    // guard a result which quotes it, even if the operation itself just succeeded.
+    if gone.iter().zip(&standings).any(|((kind, id), standing)| {
+        *standing == Standing::Hidden
+            && matches!(
+                kind.as_str(),
+                "issue" | "page" | "contact" | "company" | "deal" | "contact_note" | "crm_view"
+            )
+            && rows.contains(&object(kind, *id))
+    }) {
+        return Ok(None);
+    }
+    let gone = gone.into_iter().zip(standings);
+    let found: HashSet<_> = gone
+        .filter(|(_, standing)| *standing == Standing::Archived)
+        .map(|((kind, id), standing)| (kind, id, standing))
+        .chain(
+            resolved
+                .into_values()
+                .map(|(kind, id)| (kind, id, Standing::Open)),
+        )
+        .collect();
+    Ok(Some(found.into_iter().collect()))
+}

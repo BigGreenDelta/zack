@@ -51,6 +51,7 @@ CREATE INDEX companies_by_parent ON companies(workspace_id,parent_id) WHERE pare
 -- A contact does not need a project any more, and can belong to several companies. `companies[1]` is
 -- the main one. `company` keeps its name for programs that know nothing else.
 ALTER TABLE contacts
+    -- squawk-ignore ban-drop-not-null -- an older program gets only the contacts of a project
     ALTER COLUMN project_id DROP NOT NULL,
     ADD COLUMN emails text[] NOT NULL DEFAULT '{}' CHECK (cardinality(emails) <= 20),
     ADD COLUMN mobile text CHECK (length(mobile) <= 60),
@@ -112,6 +113,7 @@ CREATE TABLE deals (
     contacts uuid[] NOT NULL DEFAULT '{}' CHECK (cardinality(contacts) <= 50),
     priority text CHECK (priority IN ('urgent','high','medium','low','none')),
     kind text CHECK (kind IN ('new','existing')),
+    -- squawk-ignore prefer-bigint-over-smallint -- a percentage
     probability smallint CHECK (probability BETWEEN 0 AND 100),
     next text CHECK (length(next) <= 1000),
     about text CHECK (length(about) <= 4000),
@@ -160,6 +162,7 @@ CREATE INDEX deal_moves_by_time ON deal_moves(workspace_id,at);
 -- What was said grows into everything that happens with a customer. `contact_id` stays the first
 -- contact, for programs that know nothing else, and is in `contacts` as well.
 ALTER TABLE contact_notes
+    -- squawk-ignore ban-drop-not-null -- an older program gets only the notes of a contact
     ALTER COLUMN contact_id DROP NOT NULL,
     -- squawk-ignore ban-drop-constraint
     DROP CONSTRAINT contact_notes_kind_check,
@@ -182,7 +185,11 @@ ALTER TABLE contact_notes
         CHECK (length(text) <= 20000 AND (btrim(text) <> '' OR title IS NOT NULL)) NOT VALID;
 -- The tables are owned by a role that row security also binds, so it is lifted for the backfill.
 ALTER TABLE contact_notes NO FORCE ROW LEVEL SECURITY;
+-- The old mention trigger would write across tenants without a workspace context.
+-- 0103 rebuilds mentions from the individual notes.
+ALTER TABLE contact_notes DISABLE TRIGGER index_contact;
 UPDATE contact_notes SET contacts=ARRAY[contact_id] WHERE contacts='{}' AND contact_id IS NOT NULL;
+ALTER TABLE contact_notes ENABLE TRIGGER index_contact;
 ALTER TABLE contact_notes FORCE ROW LEVEL SECURITY;
 ALTER TABLE contact_notes ADD CONSTRAINT contact_notes_about_check
     CHECK (contacts<>'{}' OR companies<>'{}' OR deals<>'{}') NOT VALID;

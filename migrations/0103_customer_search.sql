@@ -103,3 +103,25 @@ DO $$ DECLARE tenant uuid; BEGIN
     END LOOP;
 END $$;
 ALTER TABLE contacts FORCE ROW LEVEL SECURITY;
+
+-- Whole titles can match at 30% overlap. A passage needs 35%. Keeping title
+-- grams separately means a frequent mail suffix alone need not fetch the
+-- full document at the lower threshold.
+CREATE OR REPLACE FUNCTION zack_search_terms(d search_documents) RETURNS SETOF text
+LANGUAGE sql STABLE AS $$
+    SELECT 'w' || word FROM unnest(tsvector_to_array(d.ts_multi)) word
+    UNION SELECT 'w' || word FROM unnest(tsvector_to_array(d.search)) word
+    UNION SELECT 't' || gram FROM unnest(show_trgm(lower(d.title)||' '||d.normalized_text)) gram
+    UNION SELECT 'h' || gram FROM unnest(show_trgm(lower(d.title))) gram
+$$;
+
+ALTER TABLE search_sources NO FORCE ROW LEVEL SECURITY;
+DO $$ DECLARE tenant uuid; BEGIN
+    FOR tenant IN SELECT DISTINCT workspace_id FROM search_sources LOOP
+        PERFORM set_config('zack.workspace_id',tenant::text,true);
+        INSERT INTO search_postings
+            SELECT tenant,d.id,'h'||unnest(show_trgm(lower(d.title)))
+            FROM search_documents d WHERE d.workspace_id=tenant AND d.title<>'';
+    END LOOP;
+END $$;
+ALTER TABLE search_sources FORCE ROW LEVEL SECURITY;
