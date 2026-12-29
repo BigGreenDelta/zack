@@ -166,26 +166,39 @@ fn span(text: &str) -> Option<(String, usize)> {
     // Only the local file route may load a picture. An external image
     // would tell a third party who opened this page.
     let image = text.starts_with("![");
-    if let Some((label, _)) = between(if image { "![" } else { "[" }, "](")
+    if let Some((label, rest)) = text
+        .strip_prefix(if image { "![" } else { "[" })?
+        .split_once("](")
+        && (image || !label.is_empty())
         && !label.contains(['[', ']'])
+        && let Some((target, tail)) = rest.split_once(')')
+        && target.starts_with("/api/v1/files/")
     {
-        let at = label.len() + 3 + usize::from(image);
-        if let Some((url, _)) = text[at..].split_once(')')
-            && let Some(raw) = url.strip_prefix("/api/v1/files/")
-            && let Ok(id) = raw.parse::<Id>()
-            && raw == id.to_string()
-        {
-            let label = prose(label);
-            let inside = if image {
-                format!(r#"<img loading="lazy" src="{url}" alt="{label}">"#)
-            } else {
-                label
-            };
-            return Some((
-                format!(r#"<a href="{url}">{inside}</a>"#),
-                at + url.len() + 1,
-            ));
+        // v1 stores a picture width in the Markdown title, for example "=480".
+        let (url, width) = match target.split_once(" \"=") {
+            Some((url, size)) if image => {
+                let size = size.strip_suffix('"')?;
+                if !(2..=4).contains(&size.len()) || !size.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                (url, format!(r#" width="{size}""#))
+            }
+            _ => (target, String::new()),
+        };
+        let raw = url.strip_prefix("/api/v1/files/")?;
+        if raw != raw.parse::<Id>().ok()?.to_string() {
+            return None;
         }
+        let label = prose(label);
+        let inside = if image {
+            format!(r#"<img loading="lazy" src="{url}" alt="{label}"{width}>"#)
+        } else {
+            label
+        };
+        return Some((
+            format!(r#"<a href="{url}">{inside}</a>"#),
+            text.len() - tail.len(),
+        ));
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;
@@ -969,6 +982,24 @@ mod tests {
              <pre>| a | b |</pre><p><a href=\"/wiki/ops/deploy\">Deploy</a> \
              <a href=\"https://x.test/?a=1&amp;b=2\">site</a></p>"
         );
+    }
+    #[test]
+    fn markdown_shows_v1_picture_width_and_allows_empty_captions() {
+        let url = "/api/v1/files/00000000-0000-4000-8000-000000000001";
+        let html = inline(&format!(r#"![a]({url} "=480") ![]({url}) end"#));
+        assert_eq!(
+            html,
+            format!(
+                r#"<a href="{url}"><img loading="lazy" src="{url}" alt="a" width="480"></a> <a href="{url}"><img loading="lazy" src="{url}" alt=""></a> end"#
+            )
+        );
+        for bad in [
+            format!(r#"![]({url} "=480" onerror="bad")"#),
+            format!(r#"![]({url} "=-1")"#),
+            format!(r#"![](https://example.test{url} "=480")"#),
+        ] {
+            assert!(!inline(&bad).contains("<img"), "{bad}");
+        }
     }
     #[test]
     fn markdown_injects_nothing() {
