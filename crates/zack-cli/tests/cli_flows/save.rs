@@ -525,3 +525,17 @@ async fn finds_chat_in_a_linked_project_directory() {
     assert!(save(&bench).output().await.unwrap().status.success());
     assert_eq!(mock.op("saved.add")[0].json()["title"], "Linked");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn two_project_names_for_one_log_are_unambiguous() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    bench.home.write(CLAUDE, &log(&[speech(1, "Same log")]));
+    let projects = bench.home.0.join(".claude/projects");
+    std::os::unix::fs::symlink("demo", projects.join("renamed")).unwrap();
+    let result = save(&bench).output().await.unwrap();
+    assert!(result.status.success(), "{}", err(&result));
+    assert_eq!(mock.op("saved.add").len(), 1);
+}

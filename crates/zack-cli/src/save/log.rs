@@ -61,7 +61,7 @@ pub(super) fn find(explicit: Option<&str>) -> Result<Log> {
     if rx!(r"^[\w-]{1,180}$").find(id).is_none() {
         return Err(Error::invalid("Invalid session id."));
     }
-    let mut found = None;
+    let mut found: Option<Log> = None;
     for (app, root, depth) in [
         ("Codex", homes.codex.join("sessions"), 3),
         ("Claude Code", homes.claude.join("projects"), 1),
@@ -86,7 +86,12 @@ pub(super) fn find(explicit: Option<&str>) -> Result<Log> {
                 } else {
                     return Ok(());
                 };
-            if found.is_some() {
+            if let Some(previous) = &found {
+                if previous.path.canonicalize().at("Cannot resolve chat log")?
+                    == path.canonicalize().at("Cannot resolve chat log")?
+                {
+                    return Ok(());
+                }
                 return Err(Error::invalid(
                     "Multiple matching chat logs. Use a unique --session <id>.",
                 ));
