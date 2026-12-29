@@ -688,7 +688,10 @@ async fn a_long_file_comes_in_pieces_and_none_is_kept() {
         ("role", ben.as_str()),
         ("minutes", "60"),
     ];
+    s.press(&page, &[("action", "me")]).await.is(303);
     s.press(&page, &give).await.is(303);
+    let list = s.lab.get("/folders", &s.cookie).await.is(200);
+    assert!(list.body.contains("You and 1 more") && !list.body.contains("Only you"));
     let file = format!("{shelf}/long-file");
     let read = async |from: u64| {
         let input = json!({ "op": "file.read", "input": { "ref": file, "from": from } });
@@ -942,9 +945,6 @@ async fn a_folder_on_a_computer_is_answered_by_that_computer() {
     let file = format!("{shelf}/2026/Offer.txt");
     let off = s.refused(&s.agent, &file).await;
     assert_eq!(off["code"], "unavailable");
-
-    // An agent of the same person on another computer.
-    let far = s.lab.connect(&s.cookie, "Codex", "zack-cli").await;
 
     // What the listener does, by hand. Its own rules are tested in zack-cli.
     let asked = "/api/v1/folders/asked";

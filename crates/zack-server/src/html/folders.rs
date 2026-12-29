@@ -132,14 +132,18 @@ async fn everything(app: &App, caller: &Caller) -> Result<Everything, ErrorCode>
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Openness {
     Me,
+    /// And so many passes for others.
+    Few(usize),
     Ask,
     Everyone,
 }
-fn openness(given: &[Given], shelf: Id) -> Openness {
-    let all = given
-        .iter()
-        .filter(|pass| pass.object.id == shelf && pass.to == PassTo::Everyone);
+fn openness(given: &[Given], shelf: &Shelf) -> Openness {
+    let here = || given.iter().filter(|pass| pass.object.id == shelf.id);
+    let all = here().filter(|pass| pass.to == PassTo::Everyone);
+    let own = [PassTo::Everyone, PassTo::Person(shelf.owner)];
+    let few = here().filter(|pass| !own.contains(&pass.to)).count();
     match all.map(|pass| pass.level).max() {
+        None if few > 0 => Openness::Few(few),
         None => Openness::Me,
         Some(Level::Ask) => Openness::Ask,
         Some(_) => Openness::Everyone,
@@ -161,12 +165,14 @@ async fn list_page(
     );
     let mut rows = Bounded::new(LIST);
     for shelf in &all.mine {
-        let chip = match openness(&all.given, shelf.id) {
-            Openness::Me => "Only you",
-            Openness::Ask => "Others may ask",
-            Openness::Everyone => "Everyone here",
+        let chip = match openness(&all.given, shelf) {
+            Openness::Me => "Only you".into(),
+            Openness::Few(1) => "You and 1 more".into(),
+            Openness::Few(more) => format!("You and {more} more"),
+            Openness::Ask => "Others may ask".into(),
+            Openness::Everyone => "Everyone here".into(),
         };
-        rows.push(&row(shelf, place(&shelf.place), chip));
+        rows.push(&row(shelf, place(&shelf.place), &chip));
     }
     if !rows.html.is_empty() {
         let _ = write!(main, "<ul class=\"rows\">{}</ul>", rows.html);
@@ -574,7 +580,7 @@ fn owner_page(app: &App, caller: &Caller, shown: &Shown, message: Option<&str>) 
         esc(&shelf.name),
         place(&shelf.place)
     );
-    let now = openness(&shown.given, shelf.id);
+    let now = openness(&shown.given, shelf);
     let choice = |state, action: &str, title: &str, about: &str| {
         let button = match now == state {
             true => "<span class=\"chip\">Now</span>".into(),
