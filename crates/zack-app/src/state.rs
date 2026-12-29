@@ -3624,7 +3624,12 @@ impl State {
                 self.cur = self.first();
             }
             Act::IssuePrefix | Act::WorkspaceNumbers => {
-                let Some(p) = self.proj.as_ref().and_then(|id| self.db.project(id)).cloned() else {
+                let Some(p) = self
+                    .proj
+                    .as_ref()
+                    .and_then(|id| self.db.project(id))
+                    .cloned()
+                else {
                     return;
                 };
                 let prefix = if matches!(act, Act::WorkspaceNumbers) {
@@ -3637,9 +3642,12 @@ impl State {
                             ToastAct::None,
                         );
                     }
-                    if self.db.projects.iter().any(|other| {
-                        other.id != p.id && other.prefix.as_ref() == Some(&key)
-                    }) {
+                    if self
+                        .db
+                        .projects
+                        .iter()
+                        .any(|other| other.id != p.id && other.prefix.as_ref() == Some(&key))
+                    {
                         return self.warn("This issue prefix is taken.", ToastAct::None);
                     }
                     Some(key)

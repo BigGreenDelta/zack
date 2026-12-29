@@ -582,10 +582,7 @@ pub(super) async fn issues(
     Ok(paged(&rows, show, from, |row| Item {
         href: format!("/issues/{}", row.get::<Id, _>("id")),
         title: row.get("title"),
-        detail: joined(&[
-            Some(row.get("key")),
-            row.get("project"),
-        ]),
+        detail: joined(&[Some(row.get("key")), row.get("project")]),
         from_agent: None,
         chip: words(row.get("status")),
     }))
@@ -885,13 +882,7 @@ pub(super) async fn issue_page(
     }
     main.push_str("</section>");
     let extra = 6 * typed.len() + if full { 4 * WHOLE } else { 0 };
-    Ok(phone::shell(
-        status,
-        &key,
-        "",
-        extra,
-        &main,
-    ))
+    Ok(phone::shell(status, &key, "", extra, &main))
 }
 
 /// Core reads the page and its facts. A fact also needs access to all it was taken from.

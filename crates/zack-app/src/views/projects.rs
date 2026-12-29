@@ -650,9 +650,11 @@ fn issue_prefix(s: &State, p: &Project) -> El {
         .child(txt(format!("Issue prefix: {key}"), BODY, t.ink2))
         .child(input)
         .child(ghost(t, "Set prefix", t.accent.ink, Act::IssuePrefix))
-        .children(p.prefix.as_ref().map(|_| {
-            ghost(t, "Use Z numbers", t.ink2, Act::WorkspaceNumbers)
-        }))
+        .children(
+            p.prefix
+                .as_ref()
+                .map(|_| ghost(t, "Use Z numbers", t.ink2, Act::WorkspaceNumbers)),
+        )
 }
 
 fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {

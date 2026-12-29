@@ -1842,15 +1842,10 @@ impl State {
                 })
                 .collect();
             issues.sort_by_key(|x| x.0);
-            out.extend(
-                issues
-                    .into_iter()
-                    .take(5)
-                    .map(|(_, i)| {
-                        let key = i.number().to_owned();
-                        (i.title.clone(), key.clone(), Choice::Issue(key))
-                    }),
-            );
+            out.extend(issues.into_iter().take(5).map(|(_, i)| {
+                let key = i.number().to_owned();
+                (i.title.clone(), key.clone(), Choice::Issue(key))
+            }));
             let exact = |x: &(String, String, Choice)| x.0.to_lowercase() == query;
             if !out.iter().any(exact) {
                 let name = q.trim().to_string();

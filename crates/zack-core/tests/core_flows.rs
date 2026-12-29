@@ -5330,7 +5330,9 @@ async fn project_keys_follow_the_issue_and_its_audience() {
     w.ok(w.ada, "project.save", project(&a, "0", "alpha")).await;
     w.ok(w.ada, "project.save", project(&b, "0", "B2")).await;
     w.issue(w.ada, "Outside").await;
-    let first = w.issue_with(w.ada, json!({"title":"One","project":a})).await;
+    let first = w
+        .issue_with(w.ada, json!({"title":"One","project":a}))
+        .await;
     assert_eq!(first["key"], "ALPHA-1");
     assert_eq!(first["number"], 2);
     let hidden = w

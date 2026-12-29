@@ -256,7 +256,12 @@ mod tests {
             opened(&mut s, &format!("zack://issue/{key}"), &mut Tx::default());
             assert_eq!(s.open.as_deref(), Some("Z-42"));
             s.query.text = key.into();
-            assert!(s.results().into_iter().flatten().any(|i| i.number == "BETA-1"));
+            assert!(
+                s.results()
+                    .into_iter()
+                    .flatten()
+                    .any(|i| i.number == "BETA-1")
+            );
         }
     }
     #[test]

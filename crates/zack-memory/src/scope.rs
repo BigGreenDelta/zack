@@ -353,22 +353,18 @@ async fn page_by_slug(
 }
 
 /// Only an identifier. The caller checks standing before using or returning the issue.
-pub async fn issue_id(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    key: &Ref,
-) -> Result<Option<Id>, ErrorCode> {
+pub async fn issue_id(tx: &mut Tx<'_>, workspace: Id, key: &Ref) -> Result<Option<Id>, ErrorCode> {
     let query = match key {
         Ref::Issue(n) => {
             sqlx::query_scalar("SELECT id FROM issues WHERE workspace_id=$1 AND number=$2")
                 .bind(workspace)
                 .bind(i64::from(*n))
         }
-        Ref::IssueKey(name) => {
-            sqlx::query_scalar("SELECT issue_id FROM issue_aliases WHERE workspace_id=$1 AND key=$2")
-                .bind(workspace)
-                .bind(name)
-        }
+        Ref::IssueKey(name) => sqlx::query_scalar(
+            "SELECT issue_id FROM issue_aliases WHERE workspace_id=$1 AND key=$2",
+        )
+        .bind(workspace)
+        .bind(name),
         _ => return Err(ErrorCode::InvalidInput),
     };
     query.fetch_optional(&mut **tx).await.map_err(db)

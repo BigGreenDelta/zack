@@ -167,7 +167,9 @@ pub fn valid_issue_prefix(prefix: &str) -> bool {
     (2..=10).contains(&prefix.len())
         && prefix != "ZCK"
         && prefix.as_bytes()[0].is_ascii_uppercase()
-        && prefix.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Ord, PartialOrd)]

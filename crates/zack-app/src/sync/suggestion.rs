@@ -115,7 +115,11 @@ fn names(by: &Rows) -> Vec<Named> {
                 "project" => (text(&d["name"]), text(&d["slug"])),
                 "milestone" | "cycle" => (text(&d["name"]), slug(&d["project"])),
                 "issue" => (
-                    format!("{} {}", card::issue_key(d).unwrap_or_default(), text(&d["title"])),
+                    format!(
+                        "{} {}",
+                        card::issue_key(d).unwrap_or_default(),
+                        text(&d["title"])
+                    ),
                     String::new(),
                 ),
                 _ => (text(&d["name"]), String::new()),
@@ -178,7 +182,11 @@ pub(super) fn proof(rows: &[Arc<Row>], v: &Value) -> Option<Proof> {
             let n = key.strip_prefix("Z-").and_then(|n| n.parse::<u64>().ok());
             r.id == key
                 || (n.is_some() && r.data["number"].as_u64() == n)
-                || r.data["aliases"].as_array().into_iter().flatten().any(|k| k == key)
+                || r.data["aliases"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|k| k == key)
         })
         .and_then(|r| named(&by, &r.id)),
         _ => named(&by, key),

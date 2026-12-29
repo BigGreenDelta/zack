@@ -33,7 +33,10 @@ pub async fn import_issue_keys(
         .rows_affected();
     }
     // Choose the current prefix last, so automatic numbering starts above the import.
-    for prefix in current.into_iter().chain(previous.iter().map(String::as_str)) {
+    for prefix in current
+        .into_iter()
+        .chain(previous.iter().map(String::as_str))
+    {
         let added = sqlx::query(
             "INSERT INTO project_prefixes(workspace_id,project_id,prefix)
              SELECT $1,$2,$3 WHERE NOT EXISTS(SELECT FROM project_prefixes
