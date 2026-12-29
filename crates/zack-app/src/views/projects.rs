@@ -811,13 +811,13 @@ fn documents(s: &State, p: &Project) -> Option<El> {
     let add = icon_button(
         t,
         &icons::PLUS,
-        "Add documents",
+        t!("voice.add_documents"),
         Act::Adding(Add::Open(Some(p.id.clone()))),
     );
     let head = row()
         .h(28.0)
         .items_center()
-        .child(txt("Pages", BOLD, t.ink).role("heading"))
+        .child(txt(t!("state.pages"), BOLD, t.ink).role("heading"))
         .child(gap())
         .child(add);
     let rows = rows.into_iter().map(|q| {

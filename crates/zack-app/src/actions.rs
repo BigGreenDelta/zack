@@ -47,7 +47,6 @@ pub struct Row {
     pub act: Act,
 }
 const AWAY: u8 = 9;
-const FILES: &str = "import upload file pdf word docx markdown html transcript meeting";
 
 fn row(icon: &'static Icon, name: &str, keys: &'static str, group: u8, act: Act) -> Row {
     Row {
@@ -80,7 +79,7 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
                 Act::OpenProject(id.clone()),
             ),
             Row {
-                also: FILES,
+                also: t!("voice.words_for_documents"),
                 ..row(
                     &icons::PAGE,
                     t!("voice.add_documents"),
@@ -277,7 +276,7 @@ fn app(s: &State) -> Vec<Row> {
             Act::NewProject,
         ),
         Row {
-            also: FILES,
+            also: t!("voice.words_for_documents"),
             ..c(
                 &icons::PAGE,
                 t!("voice.add_documents_to_the_wiki"),
@@ -365,7 +364,7 @@ fn app(s: &State) -> Vec<Row> {
     if s.speech.space > 0 {
         let name = t!("voice.remove_the_speech_model", size = mb(s.speech.space));
         v.push(Row {
-            also: "microphone dictation voice",
+            also: t!("voice.words_for_speech"),
             ..c(&icons::MIC, &name, "", Act::Voice(Voice::Remove))
         });
     }

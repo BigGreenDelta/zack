@@ -240,7 +240,10 @@ pub fn size(bytes: u64) -> String {
     let kb = bytes.div_ceil(1024);
     match kb {
         0..1024 => format!("{kb} KB"),
-        _ => format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)),
+        _ => {
+            let mb = format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0));
+            mb.replace('.', t!("voice.decimal_point"))
+        }
     }
 }
 /// "1, 3–5"
