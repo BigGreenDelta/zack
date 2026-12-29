@@ -5349,3 +5349,34 @@ fn the_choice_says_where_an_agent_is() {
     hears(&mut s, &about, Readiness::Ready);
     assert!(s.ov.is_none());
 }
+#[test]
+fn github_follows_the_link_even_when_the_issue_revision_stays_the_same() {
+    let mut snapshot: Vec<Arc<Row>> = rows().into_iter().map(Arc::new).collect();
+    let mut built = Built::default();
+    let mut link = row(
+        "pr_link",
+        I9,
+        "1",
+        json!({
+            "issue":I1,"repo_id":"123","number":45,"state":"open","head_sha":"abc",
+            "url":"https://github.com/acme/site/pull/45","checks":"pending","draft":true
+        }),
+    );
+    snapshot.push(Arc::new(link.clone()));
+    let db = project_rows(&snapshot, today(), None, &mut built);
+    assert_eq!(db.issue("Z-42").unwrap().pr, Some((45, PrState::Draft)));
+    assert_eq!(db.issue("Z-44").unwrap().pr, None);
+    link.rev = "2".into();
+    link.data["draft"] = json!(false);
+    link.data["checks"] = json!("passed");
+    link.data["review"] = json!("approved");
+    *snapshot.last_mut().unwrap() = Arc::new(link);
+    let db = project_rows(&snapshot, today(), None, &mut built);
+    assert_eq!(
+        db.issue("Z-42").unwrap().pulls[0].summary(zack_i18n::github::label),
+        "#45 · Open · Checks passed · Approved"
+    );
+    snapshot.pop();
+    let db = project_rows(&snapshot, today(), None, &mut built);
+    assert_eq!(db.issue("Z-42").unwrap().pr, None);
+}

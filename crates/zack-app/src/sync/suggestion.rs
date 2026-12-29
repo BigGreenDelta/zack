@@ -173,6 +173,9 @@ pub(super) fn proof(rows: &[Arc<Row>], v: &Value) -> Option<Proof> {
     };
     let (kind, key) = cited.split_once(':').unwrap_or(("issue", cited));
     let source = match kind {
+        "pr_link" => {
+            find(kind, &|r| r.id == key).map(|r| t!("github.pull", number = r.data["number"]))
+        }
         "comment" => find(kind, &|r| r.id == key).map(|r| {
             let d = &r.data;
             let on = d["issue"].as_str().and_then(|i| named(&by, i));
@@ -189,8 +192,13 @@ pub(super) fn proof(rows: &[Arc<Row>], v: &Value) -> Option<Proof> {
         .and_then(|r| named(&by, &r.id)),
         _ => named(&by, key),
     };
+    let note = v["note"].as_str().unwrap_or_default();
     Some(Proof {
-        note: v["note"].as_str().unwrap_or_default().into(),
+        note: if matches!(kind, "pr_link" | "connector") {
+            zack_i18n::github::proof(note).into_owned()
+        } else {
+            note.into()
+        },
         quote: v["quote"].as_str().unwrap_or_default().into(),
         by: {
             let who = v["who"].as_str().and_then(|id| named(&by, id));

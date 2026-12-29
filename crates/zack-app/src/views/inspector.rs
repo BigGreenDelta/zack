@@ -100,6 +100,16 @@ pub fn view(s: &State) -> El {
         let words = t!("first-morning.leaves_the_backlog", day = worded(&end));
         body = body.child(para(words, BODY, t.ink3).mt(10.0));
     }
+    for pr in &i.pulls {
+        body = body.child(
+            row()
+                .gap(8.0)
+                .mt(8.0)
+                .items_center()
+                .child(crate::marks::one(&["github"], 15.0, t.ink2))
+                .child(cut(pr.summary(zack_i18n::github::label), BODY, t.ink2).grow(1.0)),
+        );
+    }
     if let Some(x) = &i.stand {
         // What was open when the work ended is no question to anybody any more.
         let mut x = x.clone();

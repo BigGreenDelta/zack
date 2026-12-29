@@ -215,15 +215,17 @@ impl Core {
         Ok(done.output)
     }
 
-    /// Run one write in the transaction of the caller, who holds the workspace lock and commits. The
-    /// hint is for afterwards.
+    /// One write inside a transaction of the caller, who holds the workspace lock, commits and then
+    /// publishes the hint. For what has to be stored together with an operation or not at all.
     pub async fn within(
         &self,
         tx: &mut Tx<'_>,
         p: Principal,
         envelope: Envelope,
     ) -> Result<(Output, Option<Hint>), ErrorCode> {
-        permitted(p, &envelope.input)?;
+        if permitted(p, &envelope.input)? == Kind::Read {
+            return Err(ErrorCode::InvalidInput);
+        }
         let key = envelope.idempotency_key.ok_or(ErrorCode::InvalidInput)?;
         well_formed(&key)?;
         let done = self.execute(tx, p, envelope.input, key, false).await?;

@@ -519,6 +519,32 @@ fn heard(s: &mut State, all: bool) {
     at(s, [Act::AllHeard(all)]);
 }
 
+fn github(s: &mut State, theme: Theme) {
+    let mut db = s.db.clone();
+    if let Some(issue) = db.issue_mut("Z-42") {
+        issue.pulls.push(zack_proto::PrLink {
+            issue: None,
+            repo_id: "1".into(),
+            number: 318,
+            draft: true,
+            state: zack_proto::PrLinkState::Open,
+            head_sha: "abc".into(),
+            url: "https://github.com/acme/shop/pull/318".into(),
+            checks: Some("passed".into()),
+            review: Some("changes_requested".into()),
+        });
+    }
+    s.replace_db(db);
+    at(
+        s,
+        [
+            Act::Theme(theme),
+            Act::Go(Screen::Issues),
+            Act::Open("Z-42".into()),
+        ],
+    );
+}
+
 type Scene = (&'static str, fn(&mut State));
 
 pub static SCENES: &[Scene] = &[
@@ -546,6 +572,8 @@ pub static SCENES: &[Scene] = &[
     ("card-answers", |s| card(s, "i4", long_answers)),
     ("card-finished", |s| card(s, "i1", finished)),
     ("issues-dark", issues),
+    ("github-light", |s| github(s, Theme::Light)),
+    ("github-dark", |s| github(s, Theme::Dark)),
     ("issues-cursor-dark", |s| {
         issues(s);
         s.cur = "Z-45".into();

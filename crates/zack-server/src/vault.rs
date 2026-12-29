@@ -37,7 +37,11 @@ const LIVE: &str = "
     UNION ALL
     SELECT created_at,actor_id,id,'google account',1::bigint,epoch,envelope[1],envelope[2],envelope[3],
            envelope[4],envelope[5],NULL,NULL
-    FROM google_accounts WHERE workspace_id=$1";
+    FROM google_accounts WHERE workspace_id=$1
+    UNION ALL
+    SELECT created_at,id,id,app_id::text,1::bigint,key_epoch,envelope[1],envelope[2],envelope[3],
+           envelope[4],envelope[5],NULL,NULL
+    FROM github_apps WHERE workspace_id=$1 AND envelope IS NOT NULL";
 
 fn lost(error: sqlx::Error) -> String {
     tracing::error!(%error, "database");
@@ -190,6 +194,9 @@ pub async fn rewrap(pool: &PgPool, root: &VaultRoot, workspace: Option<Id>) -> R
             .await
             .map_err(failed)?
         + crate::google::rewrap(&mut tx, id, &old, &new)
+            .await
+            .map_err(failed)?
+        + crate::github::rewrap(&mut tx, id, &old, &new)
             .await
             .map_err(failed)?;
     covered(&mut tx, &new, id).await?;

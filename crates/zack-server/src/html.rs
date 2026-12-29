@@ -2,6 +2,7 @@
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod agents;
 pub mod digest;
+pub(crate) mod github;
 mod google;
 mod home;
 mod keys;

@@ -156,6 +156,7 @@ pub struct Activity {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrState {
+    Closed,
     Draft,
     Open,
     Merged,
@@ -163,6 +164,7 @@ pub enum PrState {
 impl PrState {
     pub fn name(self) -> &'static str {
         match self {
+            PrState::Closed => t!("github.closed_lower"),
             PrState::Draft => t!("model.draft_2"),
             PrState::Open => t!("model.open"),
             PrState::Merged => t!("model.merged"),
@@ -202,6 +204,7 @@ pub struct Issue {
     /// It has a side of its own. A project cannot stop being a product as long as one has.
     pub sided: bool,
     pub pr: Option<(u32, PrState)>,
+    pub pulls: Vec<zack_proto::PrLink>,
     pub subs: Vec<String>,
     pub blocks: Vec<String>,
     /// The issue this one says again. Empty means none.
@@ -274,6 +277,7 @@ impl Issue {
             side: Side::Product,
             sided: false,
             pr: None,
+            pulls: vec![],
             subs: vec![],
             blocks: vec![],
             duplicate: String::new(),

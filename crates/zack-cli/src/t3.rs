@@ -206,7 +206,7 @@ impl Thread {
     /// Which T3 Code this is, for whoever sees the session elsewhere. It says so without a sign-in.
     pub async fn place(&self) -> Option<T3> {
         let origin = running(&self.home)?;
-        let http = reqwest::Client::builder().no_proxy();
+        let http = zack_proto::http::builder().no_proxy();
         let http = http.redirect(reqwest::redirect::Policy::none());
         let http = http.timeout(Duration::from_secs(3)).build().ok()?;
         let url = origin.join("/.well-known/t3/environment").ok()?;

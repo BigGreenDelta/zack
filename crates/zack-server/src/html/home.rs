@@ -278,11 +278,16 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
-<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
+<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a>{}<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
         mark::one("slack"),
+        if viewer.admin {
+            format!("<a href=\"/github\">{}{}</a>",mark::one("github"), t!("github.connect"))
+        } else {
+            String::new()
+        },
         csrf(app, &holder(caller), "/logout"),
         w0 = t!("model.needs_you"),
         w1 = t!("home.signed_in_as"),
@@ -834,7 +839,7 @@ pub(super) async fn issue_page(
     .ok_or(ErrorCode::NotFound)?;
     // The issue was just found visible, and its comments share its audience.
     let comments = sqlx::query(
-        "SELECT c.body,c.created_at,a.name,count(*) OVER () AS total FROM comments c
+        "SELECT c.id,c.body,c.created_at,c.author_id,c.github_origin,a.name,count(*) OVER () AS total FROM comments c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id
          WHERE c.workspace_id=$1 AND c.issue_id=$2 AND c.archived_at IS NULL
          ORDER BY c.created_at DESC,c.id DESC LIMIT $3",
@@ -854,6 +859,8 @@ pub(super) async fn issue_page(
             who = Some(super::actor(&mut tx, viewer.workspace, actor).await?.0);
         }
     }
+    let links = zack_core::issues::pr_links(&mut tx, &viewer, "p.issue_id", &[id]).await?;
+    let targets = crate::github::exchange_data::targets(&mut tx, p.workspace, id).await?;
     let within = (&mut tx, &viewer);
     let [moves, write] = phone::forms(app, caller, within, id, &issue, typed).await?;
     drop(tx);
@@ -895,10 +902,24 @@ pub(super) async fn issue_page(
             } else {
                 t!("inspector.proof")
             },
-            &proof.note,
+            &match &proof.source_ref {
+                Ref::Object { kind, .. } if kind == "pr_link" || kind == "connector" => {
+                    zack_i18n::github::proof(&proof.note)
+                }
+                _ => proof.note.as_str().into(),
+            },
         );
         fact(t!("home.whose_word"), &whose(&proof, who.as_deref()));
         fact(t!("wiki.quote"), proof.quote.as_deref().unwrap_or_default());
+    }
+    for (_, _, pr) in links {
+        let summary = pr.summary(zack_i18n::github::label);
+        let value = if pr.url.starts_with("https://github.com/") {
+            format!(r#"<a href="{}">{summary}</a>"#, esc(&pr.url))
+        } else {
+            summary
+        };
+        facts.push(&format!("<dt>GitHub</dt><dd>{value}</dd>"));
     }
     if let Some(source) = cited {
         let text = cut(&source.text, 200);
@@ -943,6 +964,15 @@ pub(super) async fn issue_page(
             let at: Time = comment.get("created_at");
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
             markdown(comment.get("body"), &mut piece);
+            if comment.get::<Id, _>("author_id") == p.actor
+                && comment.get::<Option<String>, _>("github_origin").is_none()
+            {
+                for target in &targets {
+                    if !piece.push(&github::share_form(app, caller, comment.get("id"), target)) {
+                        break;
+                    }
+                }
+            }
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
                 cut(comment.get("name"), 80),

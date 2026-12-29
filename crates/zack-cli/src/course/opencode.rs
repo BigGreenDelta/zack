@@ -62,7 +62,7 @@ impl Server {
     }
     fn at(url: &str, user: String, password: Option<String>) -> Option<Self> {
         let url = Url::parse(url).ok().filter(origin::is_loopback)?;
-        let http = reqwest::Client::builder()
+        let http = zack_proto::http::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(WAIT);

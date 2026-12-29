@@ -3524,6 +3524,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         ("issue", "parent"),
         ("issue_relation", "from"),
         ("comment", "issue"),
+        ("pr_link", "issue"),
     ] {
         for r in all(kind) {
             let of = r.data[of].as_str().unwrap_or_default();
@@ -3623,10 +3624,12 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let parent = number(&d["parent"]);
         let (mut subs, mut blocks, mut said) = (vec![], vec![], vec![]);
         let (mut duplicate, mut relates) = (String::new(), vec![]);
+        let mut pulls = vec![];
         for p in parts.remove(r.id.as_str()).unwrap_or_default() {
             match p.kind.as_str() {
                 "issue" => subs.push(numbered(p)),
                 "comment" => said.push(p),
+                "pr_link" => pulls.push(p),
                 _ if p.data["removed"] == true => {}
                 _ => match p.data["relation"].as_str() {
                     Some("blocks") => blocks.push(number(&p.data["to"])),
@@ -3643,7 +3646,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         zack_i18n::now().hash(&mut of);
         (std::ptr::from_ref(r), &subs, &blocks).hash(&mut of);
         (&parent, &duplicate, &relates).hash(&mut of);
-        said.iter().for_each(|c| std::ptr::hash(*c, &mut of));
+        let parts = said.iter().chain(&pulls);
+        parts.for_each(|c| std::ptr::hash(*c, &mut of));
         let of = of.finish();
         made.insert(&r.id, of);
         if let Some(same) = built.issues.get(&of) {
@@ -3675,6 +3679,24 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             ..Activity::default()
         });
         i.act = said.collect();
+        i.pulls = pulls
+            .into_iter()
+            .filter_map(|row| serde_json::from_value(row.data.clone()).ok())
+            .collect();
+        i.pulls
+            .sort_by_key(|pr| (pr.state, std::cmp::Reverse(pr.number)));
+        i.pr = i.pulls.first().map(|pr| {
+            use zack_proto::PrLinkState::*;
+            (
+                pr.number,
+                match pr.state {
+                    Open if pr.draft => PrState::Draft,
+                    Open => PrState::Open,
+                    Closed => PrState::Closed,
+                    Merged => PrState::Merged,
+                },
+            )
+        });
         db.issues.push(i.into());
     }
     for r in
@@ -4361,7 +4383,11 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
     }
     for pr in changes().filter(|c| c["field"] == "pr") {
         let pr = &pr["after"];
-        let label = format!("#{}, {}", pr["number"], worded(&text(&pr["state"])));
+        // Earlier review cards carry just a number, state and URL.
+        let label = match serde_json::from_value::<zack_proto::PrLink>(pr.clone()) {
+            Ok(link) => link.summary(zack_i18n::github::label),
+            Err(_) => format!("#{}, {}", pr["number"], worded(&text(&pr["state"]))),
+        };
         facts.push((t!("sync.pull_request"), label, text(&pr["url"])));
     }
     Ask {
