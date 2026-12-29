@@ -85,8 +85,9 @@ async fn setup_page(
         }
     };
     let main = format!(
-        "<article class=\"card\">{}<h1>Google</h1>{state}{how}</article>",
-        note(message)
+        "<article class=\"card\">{}<h1>{name}</h1>{state}{how}</article>",
+        note(message),
+        name = "Google"
     );
     Ok(wide(
         200,

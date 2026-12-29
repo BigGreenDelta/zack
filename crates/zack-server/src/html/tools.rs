@@ -452,7 +452,7 @@ fn service_page(
     if !rows.html.is_empty() {
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>{access}</h2><ul class=\"rows\">{}</ul>",
+            "<section class=\"card\"><h2>{access}</h2><ul class=\"rows ends\">{}</ul>",
             rows.html,
             access = t!("hub.access")
         );
@@ -551,7 +551,7 @@ fn tools_card(caller: &Caller, shown: &Shown, form: &dyn Fn(&str) -> String) -> 
         }
         let fold = if state == "waits" { " open" } else { "" };
         let mut rows =
-            format!("<details{fold}><summary>{title}: {count}</summary><ul class=\"rows\">");
+            format!("<details{fold}><summary>{title}: {count}</summary><ul class=\"rows ends\">");
         for tool in of(state) {
             let press = match caller.admin {
                 true => form(&format!(

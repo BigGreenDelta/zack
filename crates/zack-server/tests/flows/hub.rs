@@ -1355,6 +1355,10 @@ async fn the_switch_for_approval_counts_for_services() {
             .op(lab, "request.ask", ask, "asks-switch-00001")
             .await,
     );
+    let path = format!("/approve/{}", sent["id"].as_str().unwrap());
+    let card = lab.get(&path, &hub.cookie).await.is(200).body;
+    assert!(card.contains("This changes something there."), "{card}");
+    assert!(!card.contains("delete something for good"));
     let yes = json!({ "id": sent["id"], "expected": sent["rev"], "reply": { "type": "allow" } });
     data(lab.browser_op(&hub.cookie, "request.answer", &yes).await);
     for (key, failed) in [("deploys-00000001", false), ("deploys-00000002", true)] {

@@ -737,6 +737,7 @@
   "hub.bad_name": "Der Name beginnt mit einem Buchstaben und hat nur Buchstaben von a bis z, Zahlen und Leerzeichen.",
   "hub.card_allow": "Diesen Aufruf erlauben",
   "hub.card_calls": "Ruft auf",
+  "hub.card_changes": "Das ändert dort etwas. Ein Ja gilt nur für diesen einen Aufruf.",
   "hub.card_deletes": "Das kann etwas endgültig löschen. Ein Ja gilt nur für diesen einen Aufruf.",
   "hub.card_give": "Zugriff geben",
   "hub.card_gone": "Das gibt es nicht mehr, oder nur ein Inhaber oder Admin kann es öffnen. Nichts wurde geändert.",

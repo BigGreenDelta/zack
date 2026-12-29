@@ -737,6 +737,7 @@
   "hub.bad_name": "The name starts with a letter and has only letters from a to z, numbers and spaces.",
   "hub.card_allow": "Allow this call",
   "hub.card_calls": "Calls",
+  "hub.card_changes": "This changes something there. A yes counts for this one call.",
   "hub.card_deletes": "This can delete something for good. A yes counts for this one call.",
   "hub.card_give": "Give access",
   "hub.card_gone": "This is not there any more, or only an owner or admin can open it. Nothing was changed.",

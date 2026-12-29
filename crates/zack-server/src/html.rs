@@ -1155,6 +1155,8 @@ struct Decision {
     opens: Vec<String>,
     /// A yes allows the call that the card shows.
     calls: bool,
+    /// That call may delete something.
+    deletes: bool,
     /// Where the record itself is shown on the web, and what it is called there.
     record: Option<(String, &'static str)>,
     /// What changes, and whether this card may approve it.
@@ -1550,6 +1552,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         several: body["several"] == true,
         opens: vec![],
         calls: false,
+        deletes: false,
         record: None,
         card: Card::new(Base::Same),
         said: row.get("said"),
@@ -1688,6 +1691,17 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         let whole = serde_json::to_string_pretty(&call.arguments);
         let whole = whole.map_err(|_| ErrorCode::Unavailable)?;
         found.calls = true;
+        // Nobody knows about a tool that is gone, so it counts as one that may.
+        found.deletes = sqlx::query_scalar(
+            "SELECT t.destructive FROM hub_tools t JOIN hub_servers s ON s.workspace_id=t.workspace_id
+               AND s.id=t.server_id WHERE t.workspace_id=$1 AND s.slug||'/'||t.name=$2 AND NOT t.gone",
+        )
+        .bind(workspace)
+        .bind(&call.name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .unwrap_or(true);
         let says = t!("hub.card_says", name = call.service);
         found.card.note(t!("hub.card_calls"), &call.name);
         found.card.note(t!("hub.card_with"), &whole);
@@ -1960,6 +1974,7 @@ async fn proposal(
         several: false,
         opens: vec![],
         calls: false,
+        deletes: false,
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
             "page.save" if exists => Some((format!("/wiki/{target_id}"), "page")),
@@ -2230,7 +2245,11 @@ fn card(
                 );
             }
             if d.calls {
-                let _ = write!(out, "<p>{}</p>", t!("hub.card_deletes"));
+                let says = match d.deletes {
+                    true => t!("hub.card_deletes"),
+                    false => t!("hub.card_changes"),
+                };
+                let _ = write!(out, "<p>{says}</p>");
             }
             if d.calls || !d.opens.is_empty() {
                 let yes = if d.calls {
@@ -2358,9 +2377,9 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             Some(answer(Reply::Answer { text: text.into() }))
         }
         (Kind::Ask, "allow") if d.calls || !d.opens.is_empty() => Some(answer(Reply::Allow {})),
-        (Kind::Ask, "no") if d.calls || !d.opens.is_empty() => {
-            Some(answer(Reply::Answer { text: "No".into() }))
-        }
+        (Kind::Ask, "no") if d.calls || !d.opens.is_empty() => Some(answer(Reply::Answer {
+            text: t!("hub.card_no").into(),
+        })),
         (Kind::Ask, "several") if d.several => {
             let on = |(n, _): &(usize, &String)| form.ticks.contains_key(&format!("on{n}"));
             let picked = d.options.iter().enumerate().filter(on);
@@ -2938,6 +2957,7 @@ mod tests {
             several: false,
             opens: vec![],
             calls: false,
+            deletes: false,
             record: None,
             card: Card::new(Base::Same),
             said: None,
