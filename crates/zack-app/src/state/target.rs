@@ -69,7 +69,7 @@ impl State {
             (self.screen, self.proj.clone(), self.side),
             (self.view.clone(), self.filter.clone(), self.fold.clone()),
             (self.shape().clone(), self.lists.shut.clone()),
-            (self.contacts.on, self.crm.lists.tab),
+            (self.contacts.on, self.crm.lists.tab, self.crm.lists.turn),
             self.cursor_row(),
         )
     }

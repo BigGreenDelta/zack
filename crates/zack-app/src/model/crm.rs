@@ -178,6 +178,42 @@ fn without_nulls(v: &mut Value) {
     }
 }
 
+/// The same without what says nothing.
+pub fn without_empty(mut v: Value) -> Value {
+    without_nulls(&mut v);
+    v
+}
+
+/// A record that was archived, as its row has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Away {
+    pub at: RecordId,
+    pub rev: String,
+    pub name: String,
+    /// The firms it belongs to, or the people of a deal without one.
+    pub with: Vec<String>,
+    pub data: Value,
+}
+impl Away {
+    pub fn new(kind: CrmKind, id: &str, rev: &str, data: &Value) -> Self {
+        let ids = |k: &str| -> Vec<String> {
+            let all = data[k].as_array().into_iter().flatten();
+            all.filter_map(|v| Some(v.as_str()?.to_owned())).collect()
+        };
+        let mut with = ids("companies");
+        if with.is_empty() && kind == CrmKind::Deal {
+            with = ids("contacts");
+        }
+        Self {
+            at: RecordId::new(kind, id),
+            rev: rev.into(),
+            name: data["name"].as_str().unwrap_or_default().into(),
+            with,
+            data: data.clone(),
+        }
+    }
+}
+
 /// What a row of this kind has as long as nobody said anything else.
 fn blank(kind: &str, me: Option<Id>, now: DateTime<Utc>) -> Value {
     let mut all = json!({"name": "", "archived": false, "position": 0.0, "creator": me.unwrap_or_default(),
@@ -939,9 +975,8 @@ mod tests {
         assert_eq!(c.created, now());
         // A newer server says more, and one thing in a way that nobody here knows.
         for _ in 0..2 {
-            let c = company(
-                json!({"name": "Acme", "mood": "fine", "size": "many", "city": "Bonn"}),
-            );
+            let c =
+                company(json!({"name": "Acme", "mood": "fine", "size": "many", "city": "Bonn"}));
             assert_eq!(
                 (&*c.name, c.size, c.city.as_deref()),
                 ("Acme", None, Some("Bonn"))

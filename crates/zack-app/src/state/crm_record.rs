@@ -44,7 +44,7 @@ impl Write {
 pub enum Adding {
     Step,
     Person,
-    /// Only shown whole or in part: a field is added with the "+" of the facts.
+    /// A new field of the team's own.
     Fact,
 }
 
@@ -73,6 +73,8 @@ pub enum Do {
     All(Adding),
     /// The fields that say nothing yet, and what else a customer can get.
     Plus(RecordId),
+    /// A field of the team with this name for records like this one.
+    Field(RecordId, String, zack_proto::FieldType),
     /// Another deal with the same customer.
     Deal,
     /// Everything that can be done with the customer.
@@ -146,7 +148,9 @@ impl Local {
     fn typed_half(&self) -> Option<Value> {
         let fix = self.fix.as_ref().map(|id| json!([id, self.words.text]));
         let write = Write::ALL.iter().position(|w| *w == self.write);
-        let line = self.adding.filter(|_| typed(&self.line));
+        let line = self
+            .adding
+            .filter(|x| *x != Adding::Fact && typed(&self.line));
         let line = line.map(|what| json!([what == Adding::Person, self.line.text]));
         let any = typed(&self.then) || fix.is_some() || line.is_some() || write != Some(0);
         any.then(|| json!({"write": write, "then": self.then.text, "fix": fix, "line": line}))
@@ -352,8 +356,20 @@ pub(super) fn act(s: &mut State, act: Do) {
                 on: false,
                 act: Do::Deal.into(),
             });
+            items.extend(s.db.is_admin().then(|| MenuItem {
+                glyph: Glyph::Icon(&icons::PLUS),
+                text: t!("crm_field.new").into(),
+                on: false,
+                act: Do::New(Adding::Fact).into(),
+            }));
             s.menu(About::Nothing, "", "prop-more", items);
         }
+        Do::Field(_, name, zack_proto::FieldType::Choice) => {
+            let x = &mut s.crm.record;
+            (x.adding, x.line) = (Some(Adding::Fact), TextEdit::new(format!("{name}: ")));
+            s.crm.focus = Some("record-line".into());
+        }
+        Do::Field(on, name, of) => s.make_field(&on, &name, of, &[]),
         Do::Deal => {
             let Some(c) = s.db.customer_at(&r.id) else {
                 return;
@@ -411,7 +427,11 @@ fn add_typed(s: &mut State) {
     match what {
         Adding::Step => s.plan_step(&r.id, &typed),
         Adding::Person => s.add_person(&r.id, &typed),
-        Adding::Fact => {}
+        Adding::Fact => {
+            s.crm.record.adding = None;
+            let on = s.db.customer_at(&r.id).and_then(|c| c.named());
+            return s.new_field(&on.unwrap_or(r), &typed);
+        }
     }
     // The next one can be typed at once.
     s.crm.focus = Some("record-line".into());

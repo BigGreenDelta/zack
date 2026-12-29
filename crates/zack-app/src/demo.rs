@@ -347,6 +347,7 @@ pub fn db() -> Db {
         pipelines: vec![].into(),
         fields: vec![].into(),
         crm_settings: vec![].into(),
+        customers_away: vec![].into(),
         looked: Looked::default(),
         work: vec![].into(),
         worth: vec![].into(),

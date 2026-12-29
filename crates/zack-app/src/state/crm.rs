@@ -154,7 +154,10 @@ impl State {
                 let Some(row) = self.db.row_of(&r) else {
                     return self.warn(t!("crm_app.it_is_gone"), ToastAct::None);
                 };
-                self.apply(Act::Open(row.id));
+                self.apply(Act::Open(row.id.clone()));
+                if self.on_customers() {
+                    self.bring_into_view(row.id);
+                }
                 if r.kind == CrmKind::Contact {
                     self.crm.record.who = Some(r.id);
                 }
@@ -431,10 +434,16 @@ impl State {
             .unwrap_or(known)
         };
         let known: Vec<Remote> = all.iter().map(known).collect();
+        let away = all.iter().zip(&known).filter(|x| x.0.1["archived"] == true);
+        let away = away.filter_map(|((r, ..), known)| {
+            Some(Away::new(r.kind, &r.id, &known.rev, &self.record_data(r)?))
+        });
+        let away: Vec<_> = away.filter(|x| x.at.kind != CrmKind::Task).collect();
         self.change(msg, |db| {
             for (r, patch, _) in &all {
                 patch_record(db, r, patch, now);
             }
+            db.customers_away.extend(away);
         });
         for ((r, patch, seen), known) in all.into_iter().zip(known) {
             let known = Some(known).filter(|k| !k.id.is_empty());
@@ -443,6 +452,44 @@ impl State {
                 _ => patch,
             };
             self.send_seen(save_op(r.kind), known, patch, seen);
+        }
+    }
+    /// Archived records are in use again.
+    pub(super) fn bring_records_back(&mut self, msg: String, all: Vec<Away>) {
+        let now = self.now();
+        self.change(msg, |db| {
+            for x in &all {
+                db.customers_away.retain(|y| y.at != x.at);
+                add_record(db, &x.at, &x.data, now);
+                let known = Some(Remote {
+                    id: x.at.id.clone(),
+                    rev: x.rev.clone(),
+                });
+                match x.at.kind {
+                    CrmKind::Contact => {
+                        if let Some(c) = db.contact_mut(&x.at.id) {
+                            c.remote = known;
+                        }
+                    }
+                    CrmKind::Company => {
+                        if let Some(c) = db.companies.row(|c| c.id == x.at.id) {
+                            Arc::make_mut(c).rev.clone_from(&x.rev);
+                        }
+                    }
+                    _ => {
+                        if let Some(d) = db.deals.row(|d| d.id == x.at.id) {
+                            Arc::make_mut(d).rev.clone_from(&x.rev);
+                        }
+                    }
+                }
+            }
+        });
+        for x in all {
+            let known = Remote {
+                id: x.at.id,
+                rev: x.rev,
+            };
+            self.send(save_op(x.at.kind), Some(known), json!({"archived": false}));
         }
     }
     /// Makes records from the fields of the protocol, as one step to undo. A new contact and a new
@@ -457,7 +504,7 @@ impl State {
         let mut made = vec![];
         for (kind, mut data) in all.into_iter().filter(|n| n.0 != CrmKind::Task) {
             if kind == CrmKind::Deal {
-                let first = self.db.open_pipelines().next();
+                let first = self.crm_line();
                 if data["pipeline"].is_null() {
                     data["pipeline"] = json!(first.map(|p| p.is.id));
                 }
@@ -604,12 +651,21 @@ impl State {
             "0".into()
         }
         let mut rev = String::new();
+        // The server moves the deals of a stage that goes.
+        let mut said = patch.clone();
+        let moved = said.as_object_mut().and_then(|p| p.remove("moved"));
+        let moved: std::collections::BTreeMap<Id, Id> = moved
+            .and_then(|m| serde_json::from_value(m).ok())
+            .unwrap_or_default();
         self.change(msg, |db| {
+            for d in db.deals.iter_mut().filter(|d| moved.contains_key(&d.stage)) {
+                Arc::make_mut(d).is.stage = moved[&d.stage];
+            }
             let on = (kind, id);
             rev = match what {
-                SetUp::Field => put(&mut db.fields, on, &patch, me, now),
-                SetUp::Pipeline => put(&mut db.pipelines, on, &patch, me, now),
-                SetUp::Settings => put(&mut db.crm_settings, on, &patch, me, now),
+                SetUp::Field => put(&mut db.fields, on, &said, me, now),
+                SetUp::Pipeline => put(&mut db.pipelines, on, &said, me, now),
+                SetUp::Settings => put(&mut db.crm_settings, on, &said, me, now),
             };
         });
         let id = id.into();

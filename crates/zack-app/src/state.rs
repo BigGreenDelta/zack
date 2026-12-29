@@ -31,6 +31,7 @@ pub mod crm_import;
 pub mod crm_lists;
 pub mod crm_merge;
 pub mod crm_record;
+pub mod crm_views;
 mod customer;
 mod drafts;
 pub mod files;
@@ -4674,6 +4675,10 @@ impl State {
             Act::FilterBy(n) => self.filter_by(n),
             Act::SetFilter(f) => self.set_filter(f),
             // A saved view without its filter is another list.
+            Act::ClearFilter if self.on_customers() => {
+                let tab = self.crm.lists.tab;
+                self.show_customers(tab, None);
+            }
             Act::ClearFilter if self.saved().is_some() => self.open_view("All".into()),
             Act::ClearFilter => self.set_filter(Filter::default()),
             Act::SaveView => {

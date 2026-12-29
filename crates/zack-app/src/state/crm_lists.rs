@@ -6,7 +6,7 @@ use super::crm_field::{is_empty, name as field_name, patch, stage_glyph, value a
 use super::crm_merge::plain_company;
 use super::lists::Group;
 use super::*;
-use crate::model::{Customer, Db, Label};
+use crate::model::{Customer, Db, Filter, Label};
 use crate::table::Memo;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use zack_proto::crm_fields::{self, Holds, Known};
@@ -20,6 +20,8 @@ pub enum Tab {
     Mine,
     /// Nobody has planned anything for them.
     Unplanned,
+    /// Whoever was archived. It stands among the tabs only while it is on.
+    Archive,
 }
 impl Tab {
     pub const ALL: [Tab; 3] = [Tab::All, Tab::Mine, Tab::Unplanned];
@@ -28,6 +30,7 @@ impl Tab {
             Tab::All => t!("crm_table.all"),
             Tab::Mine => t!("crm_table.mine"),
             Tab::Unplanned => t!("crm_table.unplanned"),
+            Tab::Archive => t!("projects.archive"),
         }
     }
 }
@@ -40,6 +43,20 @@ pub enum Do {
     Add,
     /// Although somebody with this name is there.
     AddAnyway,
+    /// What stands behind the three dots of the page.
+    More,
+    /// The address that puts a mail into the history goes to the clipboard.
+    Mail,
+    /// Another pipeline, or the menu with all of them.
+    Line(Option<Id>),
+    /// A stage gets another name where it stands.
+    Name(Id),
+    Named,
+    /// A new stage before this one, or so many places behind it.
+    Stage(Id, usize),
+    /// A stage goes, and its customers go to that one.
+    Drop(Id, Option<Id>),
+    Back(String),
 }
 impl From<Do> for Act {
     fn from(act: Do) -> Self {
@@ -50,6 +67,13 @@ impl From<Do> for Act {
 #[derive(Default)]
 pub struct Local {
     pub tab: Tab,
+    /// The saved view that is on, and what narrows the list. Another one has another turn.
+    pub view: String,
+    pub filter: Filter,
+    pub turn: u64,
+    pub line: Option<Id>,
+    /// The stage that gets another name.
+    pub naming: Option<(Id, TextEdit)>,
     list: Memo<Deck>,
     pub add: TextEdit,
     /// Somebody types in it, so the board has a card for it.
@@ -63,7 +87,7 @@ pub struct Local {
 #[derive(Default)]
 pub struct Deck {
     pub groups: Vec<(Group, Vec<usize>)>,
-    rows: Vec<(CrmKind, usize)>,
+    pub(super) rows: Vec<(CrmKind, usize)>,
 }
 impl Deck {
     pub fn id<'a>(&self, db: &'a Db, n: usize) -> Option<&'a str> {
@@ -89,6 +113,8 @@ impl State {
         let db = &self.db;
         let mut asked = DefaultHasher::new();
         (self.crm_project(), self.crm_tab(), &db.me).hash(&mut asked);
+        let here = &self.crm.lists;
+        (here.turn, here.line, db.timeline.today).hash(&mut asked);
         let turns = [
             db.contacts.turn(),
             db.companies.turn(),
@@ -97,7 +123,13 @@ impl State {
             db.issues.turn(),
             asked.finish(),
         ];
-        self.crm.lists.list.get(turns, || self.work_out())
+        let (project, tab) = (self.crm_project(), self.crm_tab());
+        let none = Filter::default();
+        let filter = match project {
+            Some(_) => &none,
+            None => &here.filter,
+        };
+        here.list.get(turns, || self.work_out(project, tab, filter))
     }
     /// A project shows all of its customers.
     pub fn crm_tab(&self) -> Tab {
@@ -106,10 +138,13 @@ impl State {
             None => self.crm.lists.tab,
         }
     }
-    fn work_out(&self) -> Deck {
+    pub(super) fn work_out(&self, project: Option<&str>, tab: Tab, filter: &Filter) -> Deck {
         let db = &self.db;
-        let (project, tab) = (self.crm_project(), self.crm_tab());
-        let stages = db.open_pipelines().flat_map(|p| &p.is.stages);
+        // A project has no place to choose a pipeline, so it shows the stages of all.
+        let line = self.crm_line().filter(|_| project.is_none());
+        let lines = db.open_pipelines();
+        let lines = lines.filter(|p| line.is_none_or(|x| x.is.id == p.is.id));
+        let stages = lines.flat_map(|p| &p.is.stages);
         let stages = stages.map(|x| (x.id.to_string(), vec![]));
         let mut stages: Vec<(String, Vec<_>)> = stages.collect();
         stages.push((String::new(), vec![]));
@@ -117,16 +152,10 @@ impl State {
         let mut add = |kind, at: usize, id: &str| {
             let Some(c) = db.customer_at(id) else { return };
             let steps = c.steps(db);
-            let over = c.stage.is_some_and(|x| x.kind != StageKind::Open);
-            let shown = match tab {
-                Tab::All => true,
-                Tab::Mine => db.is_mine(&c.owner(db)),
-                Tab::Unplanned => steps.is_empty() && !over,
-            };
             let here = project.is_none_or(|p| {
                 c.project(db) == p || c.deal.is_none() && c.people.iter().any(|c| c.project == p)
             });
-            if !shown || !here {
+            if !here || !self.has_place(&c, tab, filter) {
                 return;
             }
             // What is due first stands first, and what nobody has planned anything for stands last.
@@ -246,11 +275,7 @@ pub(super) fn field_of(p: Prop) -> Option<&'static str> {
 pub(super) fn act(s: &mut State, act: Do) {
     match act {
         Do::Tab(tab) => {
-            s.crm.lists.tab = tab;
-            s.sel.clear();
-            if !s.order().contains(&s.cur) {
-                s.cur = s.first();
-            }
+            s.show_customers(tab, None);
         }
         Do::Ask(field, ids) => {
             let items = value_items(s, field, &ids);
@@ -280,9 +305,13 @@ pub(super) fn act(s: &mut State, act: Do) {
         Do::Set(field, ids, value) => set(s, field, &ids, value),
         Do::Add => add_typed(s, false),
         Do::AddAnyway => add_typed(s, true),
+        Do::More => s.customers_menu(),
+        Do::Mail => {}
+        Do::Back(id) => s.bring_customer_back(&id),
+        act => s.stage_act(act),
     }
 }
-fn word_of(field: &str) -> &'static str {
+pub(super) fn word_of(field: &str) -> &'static str {
     let known = crm_fields::find(CrmKind::Deal, field, &[]);
     match known {
         Some(Known::Builtin(b)) => crm_field::word(b.word),
@@ -397,6 +426,23 @@ fn set(s: &mut State, field: &str, ids: &[String], value: Value) {
     follow(s);
 }
 impl State {
+    /// Whoever was looked for or added is seen: behind another tab or filter, in another pipeline, and
+    /// in a group that was folded.
+    pub(super) fn bring_into_view(&mut self, row: String) {
+        let listed = |s: &State| {
+            let deck = s.crm_deck();
+            let mut all = (0..deck.rows.len()).filter_map(|n| deck.id(&s.db, n));
+            all.any(|id| id == row)
+        };
+        if !listed(self) && self.crm_project().is_none() {
+            self.crm.lists.line = self.db.deal(&row).map(|d| d.pipeline);
+            self.show_customers(Tab::All, None);
+        }
+        if let Some(g) = self.group_at(&row).filter(|g| self.folded(g)) {
+            self.apply(Act::Fold(g));
+        }
+        self.go_to(row);
+    }
     pub(crate) fn customer_named(&self, id: &str) -> String {
         let c = self.db.customer_at(id);
         c.map_or(String::new(), |c| c.name().to_owned())
@@ -737,20 +783,7 @@ fn add_typed(s: &mut State, anyway: bool) {
     let new = s.new_records(msg, all);
     // Somebody new is seen, also in a group that was folded and behind another tab.
     let row = new.last().and_then(|r| s.db.row_of(r)).map(|r| r.id);
-    let row = row.unwrap_or_default();
-    if !s
-        .crm_deck()
-        .rows
-        .iter()
-        .enumerate()
-        .any(|(n, _)| s.row_at(n) == Some(&*row))
-    {
-        s.crm.lists.tab = Tab::All;
-    }
-    if let Some(g) = s.group_at(&row).filter(|g| s.folded(g)) {
-        s.apply(Act::Fold(g));
-    }
-    s.cur = row;
+    s.bring_into_view(row.unwrap_or_default());
 }
 
 // ── What the frame asks ────────────────────────────────────────────────────
@@ -802,7 +835,10 @@ pub(super) fn follow(s: &mut State) {
 }
 /// The text fields on screen: a name, the ID of what each belongs to, and whether the caret is there.
 pub(super) fn fields(s: &State) -> Vec<Field<'_>> {
-    vec![("crm-line", "", s.crm.lists.add.focused)]
+    let naming = s.crm.lists.naming.as_ref();
+    let line = ("crm-line", "", s.crm.lists.add.focused);
+    let naming = naming.map(|(_, edit)| ("crm-stage", "", edit.focused));
+    std::iter::once(line).chain(naming).collect()
 }
 /// Text that is typed and not saved. Null for none.
 pub(super) fn draft(s: &State) -> Value {
@@ -821,6 +857,11 @@ pub(super) fn bring_back(s: &mut State, v: Value) {
 pub(super) fn key(s: &mut State, e: &rune::KeyEvent, typing: bool, tx: &mut Tx) -> bool {
     let down = matches!(e.key, rune::Key::Down) && !e.mods.shift;
     if typing {
+        if matches!(e.key, rune::Key::Escape) && s.crm.lists.naming.take().is_some() {
+            tx.instant();
+            tx.blur();
+            return true;
+        }
         if down && s.crm.lists.add.focused {
             tx.instant();
             tx.blur();

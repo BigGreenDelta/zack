@@ -1,17 +1,18 @@
 //! The customers: the head of their page, the line that adds one, and what a row and a card say. The
 //! list, the board and all they do are the ones of the issues.
 use super::issues::{ROOMY, TIGHT, age, blank_card, blank_row, clamp, end_card, end_row, grip};
-use super::issues::{layouts, rows_or_cards};
+use super::issues::{WORDS, chips, filter_button, layouts, rows_or_cards};
 use super::widgets::*;
 use super::{Room, crm_import, crm_merge};
 use crate::icons;
 use crate::model::{Customer, Deal, DealStage, Issue, StageKind};
-use crate::state::crm::{CrmAct, Sheet};
+use crate::state::crm::Sheet;
 use crate::state::crm_field::{cash, stage_glyph};
 use crate::state::crm_lists::{Do, Tab};
 use crate::state::{Act, Screen, State, ToastAct};
 use crate::theme::Tokens;
 use rune::{Cx, El, Tx, col, row, text_input};
+use zack_i18n::worded;
 
 /// How high the line is that adds one. A row of the list is as high.
 pub(super) const ROW: f32 = 36.0;
@@ -28,22 +29,71 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
         Screen::CrmMerge => return crm_merge::view(s, room),
         _ => {}
     }
+    let t = &s.t;
+    let away = s.crm.lists.tab == Tab::Archive;
     let tab = |tab: Tab| {
-        let act = Act::Crm(CrmAct::Lists(Do::Tab(tab)));
-        (tab.name().to_string(), s.crm_tab() == tab, act)
+        let on = s.crm_tab() == tab && s.crm.lists.view.is_empty();
+        (tab.name().to_string(), on, Do::Tab(tab).into())
     };
     let mut tabs: Vec<_> = Tab::ALL.map(tab).into();
+    let views = s.db.views.iter().filter(|v| v.filter.list.is_some());
+    tabs.extend(views.map(|v| {
+        let on = s.crm.lists.view == v.id;
+        (v.name.clone(), on, Act::View(v.id.clone()))
+    }));
+    tabs.extend(away.then(|| tab(Tab::Archive)));
     // Beside an open customer there is room for the one that is on.
     if room.covered > 0.0 && room.list() < ROOMY {
         tabs.retain(|x| x.1);
     }
-    let tools = tools(s, room.list() >= WIDE).into_iter().collect();
-    let beside = if room.covered > 0.0 { 190.0 } else { 280.0 };
-    let left = room.list() - beside;
-    let head = header_in(&s.t, t!("crm_app.customers"), tabs, tools, left);
-    let page = col().grow(1.0).min_h(0.0);
-    let page = page.child(head.pr(10.0 + room.covered));
+    // The tools give up their words before a tab leaves the strip.
+    let words = room.list() >= ROOMY && tabs_fit(&tabs, room.list() - WORDS);
+    let mut end = vec![];
+    if !away {
+        end.push(filter_button(s, words));
+        end.extend(tools(s, words));
+    }
+    let more = icon_button(t, &icons::MORE, t!("contacts.more"), Do::More.into());
+    end.push(more.key("crm-more"));
+    let beside = match (words, room.covered > 0.0) {
+        (true, _) => WORDS,
+        (_, true) => 250.0,
+        _ => 300.0,
+    };
+    let several = s.db.open_pipelines().count() > 1 && !away;
+    let line = s.crm_line().filter(|_| several).map(|line| {
+        let act = Do::Line(None).into();
+        ghost(t, &line.name, t.ink2, act).key("crm-pipeline")
+    });
+    let left = room.list() - beside - if several { 120.0 } else { 0.0 };
+    let title = txt(t!("crm_app.customers"), BOLD, t.ink).role("heading");
+    let head = head(t).child(title).children(line);
+    let head = head.children(tab_strip(t, tabs, left)).child(gap());
+    let head = head.children(end).pr(10.0 + room.covered);
+    let page = col().grow(1.0).min_h(0.0).child(head);
+    if away {
+        return page.child(archive(s).mr(room.covered));
+    }
+    let page = page.children(chips(s, room.covered));
     page.children(list(s, cx, room))
+}
+/// Whoever was archived, each with the way back.
+fn archive(s: &State) -> El {
+    let t = &s.t;
+    let all = s.customers_away();
+    if all.is_empty() {
+        return empty(t, t!("crm_table.nobody_away"), "", None);
+    }
+    let rows = all.into_iter().map(|(r, name)| {
+        let back = Do::Back(r.id.clone()).into();
+        let back = button(t, Kind::Quiet, None, t!("projects.bring_back"), "", back);
+        table_row(t)
+            .gap(8.0)
+            .child(cut(&name, MEDIUM, t.ink).grow(1.0))
+            .child(back.key(format!("back-{}", r.id)))
+    });
+    let (outer, inner) = tables("archive");
+    outer.child(inner.children(rows))
 }
 pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
     match sheet {
@@ -132,7 +182,9 @@ fn adding(s: &State, e: El) -> El {
 /// The page without a row: nobody is there yet, or nobody of this tab.
 pub(super) fn nothing(s: &State) -> El {
     if s.has_customers() {
-        return empty(&s.t, t!("crm_table.none_here"), "", None);
+        let clear = || link(&s.t, t!("issues.clear_filters"), s.t.ink2, Act::ClearFilter);
+        let clear = (!s.asked().is_empty()).then(clear);
+        return empty(&s.t, t!("crm_table.none_here"), "", clear);
     }
     let bring = crm_import::offer(s).key("crm-empty-bring");
     let why = t!("crm_table.no_customers_why");
@@ -145,6 +197,27 @@ pub(super) fn nothing(s: &State) -> El {
 pub(super) fn stage_ring(s: &State, stage: Option<&DealStage>) -> El {
     let ring = stage.and_then(|x| glyph(s, &stage_glyph(&s.db, x)));
     ring.unwrap_or_else(|| ic(&icons::RING_BACKLOG, 14.0, s.t.ink3))
+}
+/// The name of a stage while somebody writes another one, where it stands.
+pub(super) fn stage_name(s: &State, stage: &str) -> Option<El> {
+    let t = &s.t;
+    let (id, edit) = s.crm.lists.naming.as_ref()?;
+    let input = text_input(edit, MEDIUM)
+        .key("crm-stage")
+        .label(t!("crm_rules.stage"))
+        .placeholder(t!("crm_stage.new"), t.ink3)
+        .color(t.ink)
+        .on_edit(|s: &mut State| match &mut s.crm.lists.naming {
+            Some((_, edit)) => edit,
+            None => &mut s.crm.lists.add,
+        })
+        .on_submit(on(Do::Named.into()))
+        .on_focus_change(|s: &mut State, there, tx| {
+            if !there {
+                s.run(Do::Named.into(), tx);
+            }
+        });
+    (id.to_string() == stage).then(|| field(t, input, edit.focused).h(26.0).min_w(90.0))
 }
 /// The grey words behind the name: which deal it is, if there is another one, and the person.
 fn more(s: &State, c: &Customer) -> Vec<String> {
@@ -244,12 +317,20 @@ pub(super) fn card(s: &State, c: &Customer, room: f32) -> El {
     let ring = |e| row().h(20.0).items_center().child(e);
     let step = match steps.first() {
         Some(i) => {
-            let due = i.due.as_ref().map(|d| due_text(s, d, META));
-            let words = para(&i.title, BODY, t.ink2).max_lines(2);
+            // The day stands in front, so the words have the whole width.
+            let day = i
+                .due
+                .as_ref()
+                .map(|d| (worded(&d.label), d.day < s.db.timeline.today));
+            let day = day.map(|(day, late)| (format!("{day} · "), late));
+            let (day, late) = day.unwrap_or_default();
+            let ink = if late { t.needs.ink } else { t.ink3 };
+            let span = rune::Span::new(0, day.len()).color(ink);
+            let words = rune::rich(format!("{day}{}", i.title), vec![span]);
+            let words = words.font(BODY).color(t.ink2).wrap().max_lines(2);
             step.child(ring(issue_ring(t, i)))
                 .child(words.grow(1.0).w(0.0).min_w(0.0))
                 .children(further(s, &steps).map(ring))
-                .children(due.map(ring))
         }
         None => step.child(cut(t!("crm_table.no_next_step"), BODY, t.ink3)),
     };

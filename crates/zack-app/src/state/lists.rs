@@ -1,5 +1,6 @@
 //! How the issue lists and boards are divided and sorted, what they show, saved views, the order set
 //! by hand and where a dragged issue lands. The due date of an issue is here too.
+use super::crm_lists::Tab;
 use super::*;
 use chrono::{Datelike, Days, NaiveDate};
 use zack_i18n::worded;
@@ -282,8 +283,10 @@ pub struct Lists {
     pub project: Shape,
     pub cycle: Shape,
     pub view: Shape,
-    /// The customers, all of them and those of a project. Their groups are the stages.
+    /// The customers, all of them and those of a project, and the saved view of them that is open.
+    /// Their groups are the stages.
     pub customers: Shape,
+    pub customers_view: Shape,
     /// Lanes somebody shut.
     pub shut: HashSet<Group>,
     pub aim: Option<Aim>,
@@ -319,7 +322,7 @@ pub struct Part {
     /// The filter without it.
     pub rest: Filter,
 }
-fn flip<T: PartialEq>(all: &mut Vec<T>, x: T) {
+pub(super) fn flip<T: PartialEq>(all: &mut Vec<T>, x: T) {
     match all.iter().position(|y| *y == x) {
         Some(n) => drop(all.remove(n)),
         None => all.push(x),
@@ -338,11 +341,19 @@ impl State {
     /// The saved view that is on screen.
     pub fn saved(&self) -> Option<&SavedView> {
         let mut all = self.db.views.iter();
-        all.find(|v| self.screen == Screen::Issues && v.id == self.view)
+        let here = match self.screen {
+            Screen::Customers => &self.crm.lists.view,
+            Screen::Issues => &self.view,
+            _ => return None,
+        };
+        all.find(|v| v.id == *here)
     }
     pub fn shape(&self) -> &Shape {
         match (self.screen, &self.proj) {
-            _ if self.on_customers() => &self.lists.customers,
+            _ if self.on_customers() => match self.saved() {
+                Some(_) => &self.lists.customers_view,
+                None => &self.lists.customers,
+            },
             (Screen::Projects, Some(_)) => &self.lists.project,
             (Screen::Projects, None) => &self.lists.cycle,
             _ if self.saved().is_some() => &self.lists.view,
@@ -352,6 +363,7 @@ impl State {
     fn reshape(&mut self, f: impl FnOnce(&mut Shape)) {
         let (saved, customers) = (self.saved().is_some(), self.on_customers());
         f(match (self.screen, &self.proj) {
+            _ if customers && saved => &mut self.lists.customers_view,
             _ if customers => &mut self.lists.customers,
             (Screen::Projects, Some(_)) => &mut self.lists.project,
             (Screen::Projects, None) => &mut self.lists.cycle,
@@ -362,7 +374,7 @@ impl State {
     }
     /// The open view does not look any more as it was saved.
     pub fn strayed(&self) -> bool {
-        let same = |v: &SavedView| v.filter == self.filter && v.shape == *self.shape();
+        let same = |v: &SavedView| v.filter == *self.asked() && v.shape == *self.shape();
         self.saved().is_some_and(|v| !same(v))
     }
     /// How lists look, for the file of this device.
@@ -1248,15 +1260,20 @@ impl State {
             on: false,
             act: Act::FilterBy(n),
         });
-        self.menu(
-            About::Nothing,
-            t!("state.filter_by"),
-            "filter",
-            items.collect(),
-        );
+        let items = match self.on_customers() {
+            true => self.customer_filters(),
+            false => items.collect(),
+        };
+        self.menu(About::Nothing, t!("state.filter_by"), "filter", items);
     }
     /// The values of one part of the filter. Each goes on or off, and the parts combine.
     pub(super) fn filter_by(&mut self, n: u8) {
+        if self.on_customers() {
+            if let Some((title, items)) = self.customer_filter(n) {
+                self.filter_values(&title, items);
+            }
+            return;
+        }
         let f = self.filter.clone();
         let d = &self.db;
         let item = |glyph, text: &str, on, set: &dyn Fn(&mut Filter)| {
@@ -1395,7 +1412,9 @@ impl State {
         {
             return self.apply(only.act.clone());
         }
-        let title = filters()[usize::from(n).min(11)];
+        self.filter_values(filters()[usize::from(n).min(11)], items);
+    }
+    fn filter_values(&mut self, title: &str, items: Vec<MenuItem>) {
         if items.is_empty() {
             let text = t!(
                 "linear-lists.there_is_none_yet",
@@ -1410,6 +1429,7 @@ impl State {
         let d = &self.db;
         let known = |r: &Option<Remote>| r.is_some();
         self.live.is_none()
+            || self.on_customers()
             || f.lasts()
                 && f.label.iter().all(|l| d.label_ids.contains_key(l))
                 && (f.project.iter()).all(|p| d.project(p).is_some_and(|p| known(&p.remote)))
@@ -1421,9 +1441,12 @@ impl State {
     }
     /// The chips above the list.
     pub fn filter_parts(&self) -> Vec<Part> {
-        self.parts_of(&self.filter)
+        self.parts_of(self.asked())
     }
     fn parts_of(&self, f: &Filter) -> Vec<Part> {
+        if f.list.is_some() {
+            return self.customer_parts(f);
+        }
         let mut out = vec![];
         let mut add = |menu, name: String, clear: &dyn Fn(&mut Filter)| {
             let mut rest = f.clone();
@@ -1559,7 +1582,10 @@ impl State {
     pub fn view_caption(&self, v: &SavedView) -> String {
         let mut all = self.filter_names(&v.filter);
         if all.is_empty() {
-            all.push(t!("linear-lists.all_issues").into());
+            all.push(match v.filter.list {
+                Some(_) => t!("crm_table.everybody").into(),
+                None => t!("linear-lists.all_issues").into(),
+            });
         }
         if v.shape.group != By::Status {
             all.push(t!(
@@ -1572,6 +1598,14 @@ impl State {
     pub(super) fn open_view(&mut self, id: String) {
         self.commit_inspector();
         let view = self.db.views.iter().find(|v| v.id == id);
+        if let Some(v) = view.filter(|v| v.filter.list.is_some()) {
+            let v = v.clone();
+            self.apply(Act::Go(Screen::Customers));
+            if self.on_customers() {
+                self.show_customers(Tab::All, Some(v));
+            }
+            return;
+        }
         if let Some(v) = view {
             self.lists.view = v.shape.clone();
         }
@@ -1586,8 +1620,12 @@ impl State {
     }
     /// What the list on screen would be as a view. "Active" is a filter there, not a tab.
     pub(super) fn as_view(&self) -> SavedView {
-        let mut filter = self.filter.clone();
-        if self.view == "Active" {
+        let customers = self.on_customers();
+        let mut filter = match customers {
+            true => self.with_tab(),
+            false => self.filter.clone(),
+        };
+        if self.view == "Active" && !customers {
             let mut st: Vec<St> = Filter::ACTIVE.into();
             if !filter.st.is_empty() {
                 st.retain(|s| filter.st.contains(s));
@@ -1597,7 +1635,10 @@ impl State {
         let names = self.filter_names(&filter);
         let short = names.iter().map(|p| p.rsplit(": ").next().unwrap_or(p));
         let name = match (&self.view[..], names.is_empty()) {
-            ("Active", _) if self.filter.is_empty() => t!("linear-lists.active_issues").into(),
+            (_, true) if customers => t!("crm_app.customers").into(),
+            ("Active", _) if !customers && self.filter.is_empty() => {
+                t!("linear-lists.active_issues").into()
+            }
             (_, true) => t!(
                 "linear-lists.by_name",
                 what = zack_i18n::lower(self.shape().group.name())
@@ -1630,15 +1671,18 @@ impl State {
     /// Saves the list on screen as a new view.
     pub(super) fn save_view(&mut self, view: SavedView) {
         let input = sync::view_input(&view, &self.db);
-        let (id, shape) = (view.id.clone(), view.shape.clone());
-        self.filter = view.filter.clone();
+        let new = view.clone();
         self.change(t!("linear-lists.view_saved", name = view.name), |db| {
             db.views.retain(|v| v.id != view.id);
             db.views.insert(0, view);
         });
         self.send("view.save", None, input);
-        self.lists.view = shape;
-        self.view = id;
+        if new.filter.list.is_some() {
+            return self.show_customers(Tab::All, Some(new));
+        }
+        self.lists.view = new.shape;
+        self.filter = new.filter;
+        self.view = new.id;
     }
     fn change_view(
         &mut self,
@@ -1851,10 +1895,10 @@ impl State {
                 self.change_view(id, |n| t!("linear-lists.view_changed", name = n), edit);
             }
             Do::Update(id) => {
-                if self.view != id || !self.check_view() {
+                if self.saved().is_none_or(|v| v.id != id) || !self.check_view() {
                     return;
                 }
-                let (filter, shape) = (self.filter.clone(), self.shape().clone());
+                let (filter, shape) = (self.asked().clone(), self.shape().clone());
                 self.change_view(
                     &id,
                     |n| t!("linear-lists.view_updated", name = n),
@@ -1875,6 +1919,9 @@ impl State {
                     db.views.retain(|v| v.id != id);
                 });
                 self.send("view.save", v.remote, input);
+                if self.crm.lists.view == id {
+                    self.show_customers(Tab::All, None);
+                }
                 if self.view == id {
                     self.view = "All".into();
                     self.filter = Filter::default();
@@ -1895,6 +1942,9 @@ impl State {
         }
     }
     pub(super) fn set_filter(&mut self, f: Filter) {
+        if f.list.is_some() || self.on_customers() {
+            return self.narrow_customers(f);
+        }
         self.filter = f;
         self.cur = self.first();
     }

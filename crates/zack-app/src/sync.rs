@@ -3625,6 +3625,9 @@ pub fn view_input(v: &SavedView, db: &Db) -> Value {
         "layout": if v.shape.board { "board" } else { "list" },
         "visibility": if v.private { "private" } else { "workspace" },
         "display": v.shape.wire()});
+    if let Some(list) = &f.list {
+        input["customers"] = crate::model::without_empty(json!(list));
+    }
     // Null takes it away. Left out the server keeps it.
     input["icon"] = json!(Some(&v.icon).filter(|i| !i.is_empty()));
     if let Some(k) = &v.kept {
@@ -3706,6 +3709,9 @@ fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView 
         }),
         customer: f["customer"].as_bool(),
         customers: list("customers"),
+        list: serde_json::from_value(r.data["customers"].clone())
+            .ok()
+            .flatten(),
     };
     let text = |k: &str| r.data[k].as_str().unwrap_or_default().to_string();
     let display = serde_json::from_value(r.data["display"].clone()).unwrap_or_default();
@@ -3790,8 +3796,8 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending], days: DaysOf) -> Ve
             "milestone.save" | "cycle.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
-            "contact.save" | "note.save" | "company.save" | "deal.save"
-            | "crm.field" | "crm.pipeline" | "project.save" | "milestone.save" | "cycle.save"
+            "contact.save" | "note.save" | "company.save" | "deal.save" | "crm.field"
+            | "crm.pipeline" | "project.save" | "milestone.save" | "cycle.save"
                 if at.is_none() =>
             {
                 let mut data = p.input.clone();
@@ -3807,8 +3813,8 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending], days: DaysOf) -> Ve
             }
             // Only one of them exists, and the server makes it.
             "crm.settings" if at.is_none() => {}
-            "contact.save" | "company.save" | "deal.save" | "crm.field"
-            | "crm.pipeline" | "crm.settings" => {
+            "contact.save" | "company.save" | "deal.save" | "crm.field" | "crm.pipeline"
+            | "crm.settings" => {
                 if let Some(n) = at {
                     let stage = &rows[n].data["stage"];
                     let to = &p.input["stage"];
@@ -4694,6 +4700,12 @@ fn project_rows(
     db.deals = built.deals.all(all("deal").filter(here), of_row, |r| {
         crate::model::read(["deal", &r.id, &r.rev], &r.data, actor, now)
     });
+    for (kind, name) in
+        [CrmKind::Contact, CrmKind::Company, CrmKind::Deal].map(|k| (k, row_kind(k)))
+    {
+        let away = archived(name).map(|r| Away::new(kind, &r.id, &r.rev, &r.data));
+        db.customers_away.extend(away);
+    }
     db.pipelines = set_up(all("crm_pipeline"), actor, now);
     db.fields = set_up(all("crm_field"), actor, now);
     db.crm_settings = set_up(all("crm_settings"), actor, now);

@@ -432,8 +432,8 @@ impl Pending {
             "issue.comment" => vec![&v["body"]],
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
-            "milestone.save" | "cycle.save" | "label.save" | "view.save"
-            | "crm.field" | "crm.pipeline" => vec![&v["name"]],
+            "milestone.save" | "cycle.save" | "label.save" | "view.save" | "crm.field"
+            | "crm.pipeline" => vec![&v["name"]],
             "company.save" => vec![&v["name"], &v["about"]],
             "deal.save" => vec![&v["name"], &v["next"], &v["about"], &v["reason"]],
             "contact.save" => CONTACT_FIELDS

@@ -344,41 +344,35 @@ fn said(db: &mut Db) {
 }
 
 fn tasks(db: &mut Db) {
-    // The day from today, the time, what kind, and its title before the name.
+    // What comes next, as people write it. Mails, calls and things to do take turns.
     let all = [
-        (-3, "", TaskKind::Call, t!("crm_app.sample_task_call")),
-        (
-            -1,
-            "10:00",
-            TaskKind::Email,
-            t!("crm_app.sample_task_offer"),
-        ),
-        (0, "16:30", TaskKind::Call, t!("crm_app.sample_task_call")),
-        (0, "", TaskKind::Todo, t!("crm_app.sample_task_terminal")),
-        (0, "", TaskKind::Email, t!("crm_app.sample_task_answer")),
-        (1, "09:00", TaskKind::Call, t!("crm_app.sample_task_call")),
-        (1, "", TaskKind::Todo, t!("crm_app.sample_task_contract")),
-        (2, "14:00", TaskKind::Call, t!("crm_app.sample_task_call")),
-        (3, "", TaskKind::Email, t!("crm_app.sample_task_offer")),
-        (5, "", TaskKind::Todo, t!("crm_app.sample_task_terminal")),
-        (9, "", TaskKind::Email, t!("crm_app.sample_task_answer")),
-        (14, "11:15", TaskKind::Call, t!("crm_app.sample_task_call")),
+        (TaskKind::Call, t!("crm_app.sample_step_back")),
+        (TaskKind::Email, t!("crm_app.sample_step_offer")),
+        (TaskKind::Email, t!("crm_app.sample_step_term")),
+        (TaskKind::Todo, t!("crm_app.sample_step_order")),
+        (TaskKind::Call, t!("crm_app.sample_step_demo")),
+        (TaskKind::Todo, t!("crm_app.sample_step_contract")),
+        (TaskKind::Call, t!("crm_app.sample_step_refit")),
+        (TaskKind::Email, t!("crm_app.sample_step_prices")),
+        (TaskKind::Todo, t!("crm_app.sample_step_device")),
+        (TaskKind::Call, t!("crm_app.sample_step_fits")),
     ];
+    // The day from today and the time. Nobody has planned anything for a few.
+    let days = [
+        (-3, ""), (-1, "10:00"), (0, "16:30"), (0, ""), (1, "09:00"), (1, ""), (2, "14:00"), (3, ""),
+        (3, "11:15"), (5, ""), (6, ""), (8, "15:00"), (9, ""), (14, ""), (21, "10:30"),
+    ];
+    let open = db.deals.iter().take(33).enumerate();
+    let open: Vec<_> = open.filter(|(n, _)| n % 8 != 5).map(|(_, d)| d.clone()).collect();
     let mut made = vec![];
-    for (n, (days, time, task, title)) in all.into_iter().enumerate() {
-        // The open deals come first.
-        let Some(d) = db.deals.get(n * 5 % 33) else {
-            continue;
-        };
+    for (n, d) in open.iter().enumerate() {
+        let (days, time) = days[n * 4 % days.len()];
+        let (task, title) = all[n * 3 % all.len()];
         let person = d.contacts.iter().flatten().next();
         let person = person.and_then(|id| db.contact(&id.to_string()));
         let mut about = vec![RecordId::new(CrmKind::Deal, &*d.id)];
         about.extend(person.map(|c| RecordId::new(CrmKind::Contact, &*c.id)));
         about.sort();
-        let title = match person {
-            Some(c) => format!("{title}: {}", c.name),
-            None => format!("{title}: {}", d.name),
-        };
         let day = today() + TimeDelta::days(days);
         let who = ["leo", "mara", "leo", "jonas"][n % 4];
         made.push(Arc::new(Issue {
@@ -391,8 +385,8 @@ fn tasks(db: &mut Db) {
             due_time: s(time),
             creator: s("leo"),
             ..issue(
-                &format!("Z-{}", n + 1),
-                &title,
+                &format!("Z-{}", if n < 12 { n + 1 } else { n + 500 }),
+                title,
                 Stored::Todo,
                 "",
                 0,
@@ -438,7 +432,7 @@ impl Db {
         }
         let about = RecordId::new(CrmKind::Deal, &*deal);
         for n in 0..12 {
-            let title = format!("{}: {firm}", t!("crm_app.sample_task_offer"));
+            let title = format!("{}: {firm}", t!("crm_app.sample_step_offer"));
             let day = today() + TimeDelta::days(n - 4);
             let key = format!("Z-{}", 90_000 + n);
             self.issues.push(Arc::new(Issue {
