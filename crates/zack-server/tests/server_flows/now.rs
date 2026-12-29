@@ -66,6 +66,87 @@ impl Desk {
         let now = who.read(&self.lab, NOW).await.is(200).json();
         now["sessions"].as_array().unwrap().clone()
     }
+    /// What it hears of the agents of others.
+    async fn others(&self, who: &Device) -> Value {
+        who.read(&self.lab, NOW).await.is(200).json()["others"].clone()
+    }
+    async fn ends(&self, who: &Device, connection: &str) -> Res {
+        const END: &str = "/api/v1/connections/end";
+        let (bearer, token) = (who.bearer(), who.text("access_token"));
+        let extra = [("authorization", bearer.as_str())];
+        let (kind, body) = ("application/json", json!({"id":connection}).to_string());
+        let lab = &self.lab;
+        lab.proven(&who.key, "POST", END, kind, body, token, &extra)
+            .await
+    }
+}
+
+/// Whoever may not see what an agent does hears that it is at work, and no longer than its person.
+#[tokio::test]
+async fn everybody_counts_the_agents_at_work_by_one_clock() {
+    let desk = Desk::new().await;
+    let lab = &desk.lab;
+    let (_, email) = lab.human("noor", "member").await;
+    let cookie = lab.sign_in(&email).await;
+    let noor = lab.connect(&cookie, "Another Mac", "zack-app").await;
+    assert_eq!(desk.others(&noor).await, json!([]));
+    desk.beat(json!({})).await;
+    let mine = desk.seen_by(&desk.app).await;
+    assert_eq!(
+        desk.others(&desk.app).await,
+        json!([]),
+        "its own are no others"
+    );
+    assert_eq!(desk.others(&desk.agent).await, Value::Null);
+    let one = json!([{"session":mine[0]["session"],"state":"working"}]);
+    assert_eq!(desk.others(&noor).await, one);
+    let page = lab.get("/now", &cookie).await.is(200);
+    assert!(page.body.contains("1 agent of others works"));
+    assert!(!page.body.contains("No agent is at work"));
+    // Its computer is gone, and says no goodbye.
+    lab.exec(
+        "UPDATE agent_sessions SET last_seen=now()-interval '100 seconds' WHERE workspace_id=$1",
+    )
+    .await;
+    assert_eq!(desk.seen_by(&desk.app).await, Vec::<Value>::new());
+    assert_eq!(desk.others(&noor).await, json!([]));
+    let page = lab.get("/now", &cookie).await.is(200);
+    assert!(page.body.contains("No agent is at work"));
+}
+
+/// The person of an agent ends it, and so does whoever runs the workspace. Nobody else does.
+#[tokio::test]
+async fn an_agent_is_disconnected_by_its_person_or_an_admin() {
+    let desk = Desk::new().await;
+    let lab = &desk.lab;
+    let (_, email) = lab.human("noor", "member").await;
+    let cookie = lab.sign_in(&email).await;
+    let noor = lab.connect(&cookie, "Another Mac", "zack-app").await;
+    let hers = lab.connect(&cookie, "Hermes", "zack-cli").await;
+    desk.beat(json!({})).await;
+
+    let codex = desk.agent.text("connection_id");
+    desk.ends(&noor, codex).await.is(404);
+    desk.ends(&desk.agent, codex).await.is(403);
+    assert_eq!(desk.seen_by(&desk.app).await.len(), 1, "nothing happened");
+    // An admin ends agents, and not the computers of other people.
+    desk.ends(&desk.app, noor.text("connection_id"))
+        .await
+        .is(404);
+    noor.read(lab, NOW).await.is(200);
+
+    desk.ends(&desk.app, codex).await.is(200);
+    desk.agent.read(lab, NOW).await.is(401);
+    assert_eq!(desk.seen_by(&desk.app).await, Vec::<Value>::new());
+    desk.ends(&desk.app, codex).await.is(404);
+    desk.ends(&desk.app, hers.text("connection_id"))
+        .await
+        .is(200);
+    hers.read(lab, NOW).await.is(401);
+
+    let again = lab.connect(&cookie, "Hermes", "zack-cli").await;
+    desk.ends(&noor, again.text("connection_id")).await.is(200);
+    again.read(lab, NOW).await.is(401);
 }
 
 /// The text of every statement of this thread. A test and the server it calls share one.

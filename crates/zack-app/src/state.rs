@@ -416,7 +416,9 @@ pub enum Act {
     Collection(String),
     CopyPrompt,
     Sure(Option<String>),
-    RevokeAgent(String),
+    /// Ends the sign-in of an agent, with its keys and what it has open: its ID here, and the
+    /// connection if there is a server.
+    Disconnect(String, Option<String>),
     Screen(crate::screens::ScreenAct),
     /// Takes a way or a whole thing away from whoever has it.
     End(End),
@@ -760,6 +762,8 @@ pub struct State {
     pub still_open: Vec<End>,
     /// Whether these are over nobody knows, until the next list comes.
     pub unconfirmed_ends: Vec<End>,
+    /// The connections of agents that somebody ended and the server has not answered.
+    pub leaving: Vec<String>,
     /// Something was ended just now, and the line below it may have moved up under the pointer.
     ended: bool,
     pub cols: HashSet<String>,
@@ -1024,6 +1028,7 @@ impl State {
             access_old: false,
             ending: vec![],
             still_open: vec![],
+            leaving: vec![],
             unconfirmed_ends: vec![],
             ended: false,
             ov: None,
@@ -3053,6 +3058,26 @@ impl State {
         }
         just
     }
+    /// Whether this person may end that agent: it is theirs, or they run the workspace.
+    pub fn may_disconnect(&self, a: &Agent) -> bool {
+        let there = self.live.is_none() || a.connection().is_some();
+        there && (self.db.is_mine(&a.id) || self.db.is_admin())
+    }
+    /// It is over. The workspace says the same with its next change.
+    fn disconnected(&mut self, id: &str, connection: Option<&str>) {
+        let gone = |a: &Agent| match connection {
+            Some(_) => a.connection() == connection,
+            None => a.id == id,
+        };
+        self.secure(|db| {
+            db.agents.retain(|a| !gone(a));
+            // On another computer it goes on, with the keys it has there.
+            if !db.agents.iter().any(|a| a.id == id) {
+                db.leases.retain(|l| l.who != id);
+            }
+        });
+        self.say(t!("agents.disconnected", id = id), ToastAct::None);
+    }
     /// The worker asks for them only while that is so.
     fn tell_keys(&mut self) {
         let shows = self.shows_keys();
@@ -3273,6 +3298,18 @@ impl State {
                         sync::Ended::Done => self.take_away(&end),
                         sync::Ended::Refused => self.still_open.push(end),
                         sync::Ended::Unknown => self.unconfirmed_ends.push(end),
+                    }
+                }
+                sync::News::Left(id, connection, done) => {
+                    self.leaving.retain(|c| *c != connection);
+                    match done {
+                        sync::Ended::Done => self.disconnected(&id, Some(&connection)),
+                        sync::Ended::Refused => {
+                            self.warn(t!("agents.still_connected", id = id), ToastAct::None);
+                        }
+                        sync::Ended::Unknown => {
+                            self.warn(t!("agents.perhaps_connected", id = id), ToastAct::None);
+                        }
                     }
                 }
                 sync::News::Locked(text) => closed |= self.close(text),
@@ -3860,7 +3897,7 @@ impl State {
             return;
         }
         let place = self.place();
-        if self.sure.is_some() && !matches!(act, Act::Sure(_) | Act::RevokeAgent(_) | Act::End(_)) {
+        if self.sure.is_some() && !matches!(act, Act::Sure(_) | Act::Disconnect(..) | Act::End(_)) {
             self.sure = None;
         }
         // Letters of the open page never wait for longer than the next action.
@@ -4590,28 +4627,17 @@ impl State {
                 }
             }
             Act::Sure(v) => self.sure = v,
-            Act::RevokeAgent(id) => {
-                if self.live.is_some() {
-                    // The API has no operation that removes an agent. Taking its keys away is what we can do.
-                    let leases: Vec<_> = self
-                        .db
-                        .leases
-                        .iter()
-                        .filter(|l| l.who == id)
-                        .cloned()
-                        .collect();
-                    self.secure(|db| db.leases.retain(|l| l.who != id));
-                    self.say(t!("state.can_no_longer_read_any", id = id), ToastAct::Vault);
-                    for l in leases {
-                        self.send("key.revoke", l.remote, json!({}));
-                    }
-                    return;
+            Act::Disconnect(id, connection) => {
+                self.sure = None;
+                let Some(live) = &mut self.live else {
+                    return self.disconnected(&id, None);
+                };
+                if let Some(connection) = connection
+                    && !self.leaving.contains(&connection)
+                {
+                    self.leaving.push(connection.clone());
+                    live.disconnect(id, connection);
                 }
-                self.secure(|db| {
-                    db.agents.retain(|a| a.id != id);
-                    db.leases.retain(|l| l.who != id);
-                });
-                self.say(t!("state.no_longer_has_access", id = id), ToastAct::None);
             }
             Act::End(end) => {
                 self.sure = None;

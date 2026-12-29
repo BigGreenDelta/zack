@@ -141,11 +141,13 @@ fn outside(t: &Tokens) -> El {
         "",
         Act::Outside(On::App),
     );
-    let title = table_title(t, t!("rooms.people_outside"));
-    col()
+    let about = para(t!("rooms.app_about"), BODY, t.ink2);
+    table_title(t, t!("rooms.people_outside"))
+        .min_h(44.0)
+        .py(6.0)
         .mt(28.0)
-        .child(title.child(gap()).child(open.key("outside")))
-        .child(el().py(8.0).child(cut(t!("rooms.app_about"), BODY, t.ink3)))
+        .child(about.grow(1.0).w(0.0).min_w(0.0))
+        .child(open.key("outside"))
 }
 /// What is there may not be true any more, or there is nothing yet.
 pub fn old(s: &State) -> &'static str {

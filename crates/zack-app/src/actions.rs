@@ -124,10 +124,16 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
         On::View(id) => view(s, id),
         On::Agent(id) => {
             let mut out = work(s, id);
-            // The row on the page asks once more, as its own button does.
-            let ask = Act::Sure(Some(format!("a:{id}")));
-            if s.screen == Screen::Agents && s.agent_tab == AgentTab::Agents {
-                out.push(away(t!("linear-lists.revoke_access"), ask));
+            // The row on the page asks once more, as its own button does. One on several computers has
+            // a row for each, and only the buttons there say which one ends.
+            let rows: Vec<_> = s.db.agents.iter().filter(|a| a.id == *id).collect();
+            if s.screen == Screen::Agents
+                && s.agent_tab == AgentTab::Agents
+                && let Some(a) = rows.first().filter(|a| s.may_disconnect(a))
+                && rows.iter().all(|other| other.ends() == a.ends())
+            {
+                let ask = Act::Sure(Some(a.ends()));
+                out.push(away(t!("agents.disconnect_menu"), ask));
             }
             out
         }

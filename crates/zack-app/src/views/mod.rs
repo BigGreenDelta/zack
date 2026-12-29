@@ -820,10 +820,13 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
 fn presence(s: &State, mini: bool) -> El {
     let t = &s.t;
     let d = &s.db;
-    let (wait, work) = (d.waiting().count(), d.working().count());
+    let at = s.at_work();
     let shown = if mini { 1 } else { 3 };
-    let lead: Vec<_> = d.waiting().chain(d.working()).take(shown).collect();
-    let words = tally(wait, work);
+    let mut lead: Vec<_> = d.waiting().chain(d.working()).collect();
+    // The own ones first, as the words say it.
+    lead.sort_by_key(|a| a.state != AgentState::Waiting && !d.is_mine(&a.id));
+    lead.truncate(shown);
+    let words = tally(at);
     // Each badge and its dot take 21. Two long numbers move them together, down to where the dots stand
     // on the edges of their neighbors.
     let need = rune::text::measure(&words, &[], num(META), None).0.ceil();
@@ -868,9 +871,13 @@ fn presence(s: &State, mini: bool) -> El {
     } else {
         e = e.child(cut(words, num(META), t.ink2).grow(1.0));
     }
-    let working = tn!("mod.working", work);
-    let waiting = tn!("mod.waiting_for_you", wait);
-    let label = format!("{working}, {waiting}. {}", t!("mod.open_team"));
+    let working = tn!("mod.working", at.working);
+    let waiting = tn!("mod.waiting_for_you", at.waiting);
+    let others = match at.others {
+        0 => String::new(),
+        n => format!(", {}", tn!("mod.of_others", n)),
+    };
+    let label = format!("{working}{others}, {waiting}. {}", t!("mod.open_team"));
     focusable(
         e.role("button")
             .label(label)

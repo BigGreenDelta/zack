@@ -35,6 +35,7 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/access", routing::get(list))
         .route("/api/v1/access/end", routing::post(stop))
+        .route("/api/v1/connections/end", routing::post(disconnect))
 }
 /// The app of a person, never an agent.
 async fn person(app: &App, request: Request) -> Result<(Caller, axum::body::Bytes), Problem> {
@@ -54,6 +55,20 @@ async fn stop(State(app): AppRef, request: Request) -> Result<Response, Problem>
     let (caller, body) = person(&app, request).await?;
     let what: End = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     end(&app, &caller, what).await?;
+    Ok(crate::json(200, b"{}".to_vec()))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connection {
+    id: Id,
+}
+/// Ends an agent as its person does in the browser: its sign-in, its keys and what it has open.
+/// Whoever runs the workspace may do that to every agent.
+async fn disconnect(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (caller, body) = person(&app, request).await?;
+    let Connection { id } = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
+    oauth::end_own(&app, &caller, id, caller.admin).await?;
     Ok(crate::json(200, b"{}".to_vec()))
 }
 

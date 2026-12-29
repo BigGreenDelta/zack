@@ -508,6 +508,14 @@ pub struct Agent {
 /// So long the last sign of a session counts. The server goes by the same time.
 pub const SIGN: chrono::TimeDelta = chrono::TimeDelta::seconds(90);
 impl Agent {
+    /// Its sign-in on that computer. None in the sample.
+    pub fn connection(&self) -> Option<&str> {
+        self.target.as_ref()?["connection"].as_str()
+    }
+    /// What the question before the end of this one goes by.
+    pub fn ends(&self) -> String {
+        format!("a:{}", self.connection().unwrap_or(&self.id))
+    }
     /// "Limited until 14:20" or "Signed out", as long as that is so.
     pub fn account(&self, db: &Db) -> Option<String> {
         let halted = self.halted.filter(|h| h.holds(db.now()))?;

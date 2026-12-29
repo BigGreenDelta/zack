@@ -2728,10 +2728,10 @@ fn connected_agents_are_ticks_and_names_in_the_middle() {
 
 /// Taking access away is a button like "Approve", with an edge and in the grey of a quiet word.
 #[test]
-fn revoke_is_a_quiet_button_with_an_edge() {
+fn ending_is_a_quiet_button_with_an_edge() {
     let all = [
         ("access-dark", "end-", "End"),
-        ("agents-connect", "revoke-", "Revoke"),
+        ("agents-connect", "disconnect-", "Disconnect"),
     ];
     for (name, keys, says) in all {
         let ui = scene(name);
@@ -2754,6 +2754,44 @@ fn revoke_is_a_quiet_button_with_an_edge() {
             assert_eq!(word.unwrap().text_color, Some(t.ink2), "{name}");
         }
     }
+}
+
+/// Only who may end an agent has a button for it, and an agent of somebody else says whose it is.
+#[test]
+fn an_agent_is_disconnected_by_its_person_or_an_admin() {
+    let mut ui = Ui::new();
+    ui.run(Act::Go(Screen::Agents));
+    let has = |ui: &Ui, key: &str| {
+        let all = ui.0.elements();
+        all.iter().any(|e| e.key.as_deref() == Some(key))
+    };
+    // Leo runs this workspace.
+    for id in ["codex-mini", "claude-mara"] {
+        assert!(has(&ui, &format!("disconnect-a:{id}")), "{id}");
+    }
+    assert!(has(&ui, "of-claude-mara") && !has(&ui, "of-codex-mini"));
+    ui.words("of Mara");
+    ui.0.update(|s, _| {
+        for w in s.db.who.iter_mut() {
+            w.admin = false;
+        }
+    });
+    ui.rest();
+    assert!(has(&ui, "disconnect-a:codex-mini"));
+    assert!(!has(&ui, "disconnect-a:claude-mara"));
+    let menu = |ui: &Ui, id: &str| {
+        let rows = zack_app::actions::rows(ui.s(), &zack_app::actions::On::Agent(id.into()));
+        rows.iter().any(|r| r.name == "Disconnect…")
+    };
+    assert!(menu(&ui, "codex-mini") && !menu(&ui, "claude-mara"));
+
+    ui.click("disconnect-a:codex-mini");
+    assert!(ui.s().db.agent("codex-mini").is_some(), "it asks once");
+    ui.click("disconnect-now");
+    assert!(ui.s().db.agent("codex-mini").is_none());
+    assert!(ui.s().db.leases.iter().all(|l| l.who != "codex-mini"));
+    let said = "codex-mini is disconnected: signed out, its keys ended, what it had open closed";
+    assert_eq!(ui.said(), said);
 }
 
 /// How many facts there are stands once, above them.

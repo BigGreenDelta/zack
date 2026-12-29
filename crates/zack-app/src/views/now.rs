@@ -2,10 +2,9 @@
 //! only shows: nothing in it can be pressed but the way back.
 use super::widgets::*;
 use crate::icons;
-use crate::now::{self, Life, Line};
+use crate::now::{self, AtWork, Life, Line};
 use crate::state::{Act, State};
 use rune::{El, TextStyle, col, row};
-use zack_proto::now::Standing;
 
 const EDGE: f32 = 32.0;
 const HEAD: f32 = 64.0;
@@ -29,11 +28,10 @@ fn fit(n: usize, width: f32, height: f32) -> (usize, f32) {
 pub fn view(s: &State, (width, height): (f32, f32)) -> El {
     let t = &s.t;
     let all = s.lives.sorted();
-    let count = |of: fn(&Standing) -> bool| all.iter().filter(|(_, l)| of(&l.standing)).count();
-    let wait = count(|s| *s == Standing::Needs);
-    let work = count(|s| matches!(s, Standing::Working | Standing::Quiet));
+    let at = s.at_work();
     // The view can be longer than the screen, so the numbers stand at its top.
-    let tally = (!all.is_empty()).then(|| txt(tally(wait, work), num(SECTION), t.ink2));
+    let numbers = !all.is_empty() && !at.quiet();
+    let numbers = numbers.then(|| txt(tally(at), num(SECTION), t.ink2));
     let head = row()
         .h(HEAD)
         .px(EDGE)
@@ -41,7 +39,7 @@ pub fn view(s: &State, (width, height): (f32, f32)) -> El {
         .items_center()
         .window_drag()
         .child(txt(t!("now.now"), PAGE, t.ink))
-        .children(tally)
+        .children(numbers)
         .child(gap())
         .child(icon_button(
             t,
@@ -58,9 +56,12 @@ pub fn view(s: &State, (width, height): (f32, f32)) -> El {
         .child(head);
     if all.is_empty() {
         let size = TextStyle::new(36.0, 600.0).lh(44.0).tracking(-0.7);
-        let (words, note) = match s.lives.lost {
-            true => (t!("now.no_answer"), t!("now.shows_up_again")),
-            false => (t!("now.nobody"), t!("now.shows_up")),
+        let (words, note) = match at {
+            _ if s.lives.lost => (t!("now.no_answer").into(), t!("now.shows_up_again")),
+            // The workspace has just heard of it. The next answer brings its line.
+            AtWork { working: 1.., .. } => (tally(at), t!("now.shows_up")),
+            AtWork { others: 1.., .. } => (tn!("now.others", at.others), t!("now.shows_up")),
+            _ => (t!("now.nobody").into(), t!("now.shows_up")),
         };
         return page.child(
             col()

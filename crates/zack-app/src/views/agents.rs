@@ -37,24 +37,36 @@ fn state_dot(s: &State, a: AgentState) -> El {
     row().w(12.0).justify_center().items_center().child(g)
 }
 
-/// "Keep" takes the spot of "Revoke", so a double click never revokes.
-fn revoke(s: &State, id: String, what: &str, act: Act) -> Vec<El> {
+/// "Keep" takes the spot of "Disconnect", so a double click never disconnects. Whoever may not end an
+/// agent has no button there.
+fn disconnect(s: &State, a: &Agent) -> Vec<El> {
     let t = &s.t;
+    let id = a.ends();
+    if !s.may_disconnect(a) {
+        return vec![];
+    }
+    if a.connection()
+        .is_some_and(|c| s.leaving.iter().any(|l| l == c))
+    {
+        return vec![txt(t!("access.ending"), META_M, t.ink3).key(format!("leaving-{id}"))];
+    }
     if s.sure.as_ref() == Some(&id) {
+        let act = Act::Disconnect(a.id.clone(), a.connection().map(str::to_owned));
         vec![
-            edged(t, t!("agents.revoke_now"), t.needs.ink, act).key("revoke-now"),
+            edged(t, t!("agents.disconnect_now"), t.needs.ink, act).key("disconnect-now"),
             edged(t, t!("sync.keep"), t.ink2, Act::Sure(None)).key("keep"),
         ]
     } else {
         vec![
             edged(
                 t,
-                t!("agents.revoke_2"),
+                t!("agents.disconnect"),
                 t.ink2,
                 Act::Sure(Some(id.clone())),
             )
-            .label(t!("agents.revoke", what = what))
-            .key(format!("revoke-{id}")),
+            .label(t!("agents.disconnect_it", id = a.id, machine = a.machine))
+            .help(t!("agents.disconnect_does"))
+            .key(format!("disconnect-{id}")),
         ]
     }
 }
@@ -74,6 +86,9 @@ fn logo(t: &Tokens, name: &str, plain: &'static Icon) -> El {
 fn acts(width: f32) -> El {
     row().w(width).gap(8.0).items_center().justify_end()
 }
+
+/// Room for the question at the end of a row, in every language.
+const ACTS: f32 = 168.0;
 
 fn agents(s: &State, width: f32) -> El {
     // What an agent does is a sentence. Where room is short it gets some from the words beside it.
@@ -119,7 +134,7 @@ fn agents(s: &State, width: f32) -> El {
         (t!("agents.machine"), machine_w),
         (t!("agents.wake"), wake),
         (t!("agents.access"), access),
-        ("", 126.0),
+        ("", ACTS),
     ];
     let rows = s.agents().into_iter().map(|a| {
         let line = s.agent_line(a);
@@ -151,29 +166,29 @@ fn agents(s: &State, width: f32) -> El {
                 .child(logo(t, &a.machine, &icons::MONITOR))
                 .child(cut(&a.machine, BODY, t.ink2)),
         };
-        let what = if live {
-            t!("agents.all_key_access_of", id = a.id)
-        } else {
-            a.id.clone()
-        };
+        // Whose it is stands there when it is not yours.
+        let owner = s.db.person(&a.id).map_or("", |w| &*w.boss);
+        let whose = (!s.db.is_mine(&a.id)).then(|| {
+            let words = match owner {
+                "" => t!("agents.of_nobody").into(),
+                _ => t!("agents.of", who = s.db.name(owner)),
+            };
+            cut(&words, BODY, t.ink3).key(format!("of-{}", a.id))
+        });
         let e = table_row(t)
             .key(format!("agent-{}", a.id))
             .child(cell(
                 name,
                 row()
                     .child(badge(s, &a.id))
-                    .child(cut(&a.id, MEDIUM, t.ink)),
+                    .child(cut(&a.id, MEDIUM, t.ink))
+                    .children(whose),
             ))
             .child(cell(state_w, state))
             .child(cell(machine_w, machine))
             .child(cell(wake, row().child(cut(&a.wake, BODY, t.ink2))))
             .child(cell(access, row().child(cut(&a.access, BODY, t.ink3))))
-            .child(acts(126.0).children(revoke(
-                s,
-                format!("a:{}", a.id),
-                &what,
-                Act::RevokeAgent(a.id.clone()),
-            )));
+            .child(acts(ACTS).children(disconnect(s, a)));
         let e = actions::menu(e, On::Agent(a.id.clone()));
         motion::fade(s.newcomer.as_ref() == Some(&a.id), e)
     });
