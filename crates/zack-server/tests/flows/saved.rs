@@ -228,7 +228,7 @@ async fn the_wiki_opens_the_original_as_text_and_keeps_other_wiki_paths() {
     let page = lab
         .put_page(owner, "plans", "Plans <here>", "private", "On paper")
         .await;
-    let mut input = part("<script>hello()</script>\n**Snow** [[plans]]");
+    let mut input = part("<script>hello()</script>\n**Snow** [[plans]]\u{202e}");
     input["title"] = json!("A <winter> plan");
     input["note"] = json!("Keep <this> & that");
     let saved = lab
@@ -295,6 +295,7 @@ async fn the_wiki_opens_the_original_as_text_and_keeps_other_wiki_paths() {
     for shown in [
         "&lt;script&gt;hello()&lt;/script&gt;\n**Snow** [[plans]]",
         "Keep &lt;this&gt; &amp; that",
+        r"[[plans]]\u{202e}",
         "Plans &lt;here&gt;",
         "Stored &lt;safely&gt;",
     ] {

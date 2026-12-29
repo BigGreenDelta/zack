@@ -153,7 +153,7 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
             let _ = write!(
                 main,
                 r#"<h2>{heading}</h2><p class="exact">{}</p>"#,
-                tagless(&note)
+                esc(&note)
             );
         }
     }
@@ -171,7 +171,7 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
     }
     main.push_str(r#"</article><article class="card"><h2>Conversation</h2>"#);
     let full = look.all == "1";
-    let mut text = tagless(&saved.text);
+    let mut text = esc(&saved.text);
     if !full && main.len() + text.len() > CARD - 800 {
         let cursor = look
             .cursor
