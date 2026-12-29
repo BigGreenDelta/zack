@@ -738,7 +738,7 @@ pub(super) async fn restore_keys(
 ) -> Result<u64, String> {
     let mut changed = 0;
     for (project, keys) in project_keys(source)? {
-        changed += super::import_issue_keys(
+        changed += super::issue_keys::restore(
             tx,
             workspace,
             project,
@@ -747,7 +747,10 @@ pub(super) async fn restore_keys(
             &keys.numbers,
         )
         .await
-        .map_err(super::code("restoring v1 project keys"))?;
+        .map_err(|(code, number)| match number {
+            Some(n) => format!("restoring v1 project {project} number {n}: {code:?}"),
+            None => format!("restoring v1 project {project} keys: {code:?}"),
+        })?;
     }
     Ok(changed)
 }

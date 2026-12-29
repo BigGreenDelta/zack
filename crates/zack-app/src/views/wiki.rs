@@ -647,7 +647,11 @@ fn title(s: &State) -> El {
             status.push_str(" · Due for review");
         }
         if fixed {
-            status.push_str(" · Fixed · Agents can only suggest edits");
+            status.push_str(if hidden {
+                " · Fixed · Only people can edit this private page"
+            } else {
+                " · Fixed · Agents can only suggest edits"
+            });
         }
         e = e.child(flow(status, META, t.ink2).mt(6.0));
         if !s.needs_proof()

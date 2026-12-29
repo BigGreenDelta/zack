@@ -117,6 +117,7 @@ or `task#key` with the complete key. Scope both lookups to the imported workspac
 and source instance. A target is an issue or, for an unaccepted draft, its proposal.
 Keep all prefix claims for each numbering project, including renamed prefixes
 and reservations from before a move. A deleted task has only its reservation.
+Changing a project's current prefix in v1 after the first import blocks repeat imports.
 Always check the reader's current access to the target before showing a match.
 
 The sample in `crates/zack-core/tests/fixtures/v1_extensions.sql` runs after

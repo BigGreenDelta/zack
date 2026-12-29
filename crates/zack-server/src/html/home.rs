@@ -1118,7 +1118,12 @@ async fn wiki_page(
         .map(|at| format!("Last checked {}", at.format("%b %-d, %Y")))
         .unwrap_or_else(|| "Not checked".into());
     let (fixed, toggle, label) = if review.is_some_and(|r| r.fixed) {
-        (" · Fixed · Agents can only suggest edits", "unfix", "Unfix")
+        let status = if page.scope == zack_proto::Scope::Private {
+            " · Fixed · Only people can edit this private page"
+        } else {
+            " · Fixed · Agents can only suggest edits"
+        };
+        (status, "unfix", "Unfix")
     } else {
         ("", "fix", "Fix page")
     };

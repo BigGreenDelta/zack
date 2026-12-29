@@ -161,6 +161,17 @@ async fn old_numbers_moves_and_renames_keep_the_same_target() {
             AND source_id='BETA-4' AND target_ref LIKE 'proposal:%'").await,1);
         assert_eq!(count(&v2,"SELECT count(*) FROM migration_map WHERE source_id='BETA-5'").await,0);
         assert_eq!(count(&v2,"SELECT count(*) FROM legacy_records WHERE source_table='ours_task_number'").await,4);
+
+        // Both installations have since given out the next number.
+        sqlx::query("UPDATE issues SET project_id='20000000-0000-4000-8000-000000000002' WHERE number=4")
+            .execute(&v2).await.unwrap();
+        sqlx::query("INSERT INTO ours_task_number VALUES
+            ('20000000-0000-4000-8000-000000000002','30000000-0000-4000-8000-000000000021',13)")
+            .execute(&v1).await.unwrap();
+        let error = migrate_v1(&source,Some(&v2),false,Some(KEK),None).await.unwrap_err();
+        assert!(error.contains("project 20000000-0000-4000-8000-000000000002 number 13"), "{error}");
+        assert_eq!(count(&v2,"SELECT count(*) FROM issue_aliases a JOIN issues i ON i.id=a.issue_id
+            WHERE i.number=4 AND a.key='ALPHA-13'").await,1);
     }).await;
 }
 
