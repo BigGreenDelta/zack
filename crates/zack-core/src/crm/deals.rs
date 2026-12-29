@@ -562,9 +562,27 @@ async fn save(
     let changes = diff(&subject, start.as_ref(), Some(&json(&saved)?));
     frame.event("deal.save", vec![subject], changes, true, audience);
     frame.upsert("deal", saved.id, saved.rev);
-    let linked = old.is_none_or(|d| d.companies != saved.companies || d.contacts != saved.contacts);
-    if past.is_none() && !saved.archived && (moved || linked) {
-        lift(tx, workspace, &saved, state, &mut frame).await?;
+    if let Some(to) = match state {
+        StageKind::Open => Some(Lifecycle::Opportunity),
+        StageKind::Won => Some(Lifecycle::Customer),
+        StageKind::Lost => None,
+    }
+    .filter(|_| past.is_none())
+    {
+        // Who was in the deal already hears of it only when it becomes open or won.
+        let new = |ids: &Option<Vec<Id>>, held: Option<&Option<Vec<Id>>>| -> Vec<Id> {
+            let held = held.filter(|_| same).and_then(Option::as_ref);
+            let ids = ids.iter().flatten().copied();
+            ids.filter(|id| held.is_none_or(|held| !held.contains(id)))
+                .collect()
+        };
+        let contacts = new(&saved.contacts, old.map(|d| &d.contacts));
+        let companies = new(&saved.companies, old.map(|d| &d.companies));
+        let whom = (contacts.as_slice(), companies.as_slice());
+        links::forward(tx, workspace, &mut frame, whom, to, saved.scope).await?;
+    }
+    if old.is_some() && turned {
+        super::notes::turned(tx, workspace, &mut frame, "deal", saved.id).await?;
     }
     frame.stage(tx, call.auth).await?;
     if enters {
@@ -850,42 +868,6 @@ pub(crate) async fn renumber(
     .map_err(db)?;
     rows.retain(|row| Some(row.0) != saved);
     follow(tx, workspace, "deal", rows, frame).await
-}
-
-/// Whoever has a deal is an opportunity, and a customer once one is won. It only goes forward, and
-/// `other` is somebody's decision. A private deal changes nothing that others see.
-async fn lift(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    deal: &Deal,
-    state: StageKind,
-    frame: &mut Frame,
-) -> Result<(), ErrorCode> {
-    let to = match state {
-        StageKind::Won => Lifecycle::Customer,
-        _ => Lifecycle::Opportunity,
-    };
-    for (kind, table, ids) in [
-        ("contact", "contacts", &deal.contacts),
-        ("company", "companies", &deal.companies),
-    ] {
-        let Some(ids) = ids else { continue };
-        let rows: Vec<Follows> = sqlx::query_as(&format!(
-            "WITH way AS (SELECT '{{subscriber,lead,marketing_lead,sales_lead,opportunity,customer,evangelist,other}}'::text[] AS steps)
-             UPDATE {table} t SET lifecycle=$3,rev=rev+1,updated_at=now() FROM way WHERE t.workspace_id=$1 AND t.id=ANY($2)
-               AND COALESCE(array_position(steps,t.lifecycle),0)<array_position(steps,$3) AND ($4 OR t.scope='private')
-             RETURNING t.id,t.rev,t.scope='private',t.creator_id"
-        ))
-        .bind(workspace)
-        .bind(ids)
-        .bind(wire(&to))
-        .bind(deal.scope == Scope::Workspace)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
-        follow(tx, workspace, kind, rows, frame).await?;
-    }
-    Ok(())
 }
 
 // ---- What a stage does by itself ----
