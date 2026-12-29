@@ -205,6 +205,17 @@ fn either_citation_client_can_read_the_same_fact_fields() {
     assert_eq!(page, json!({}));
 }
 
+#[test]
+fn an_installation_without_project_numbers_keeps_workspace_numbers() {
+    let old = "key-call,2026-12";
+    let mut issue = json!({"key":"WEB-1", "aliases":["WEB-1"], "number":7, "position":2});
+    leave_out("issue.get", old, &mut issue);
+    assert_eq!(issue, json!({"number":7, "position":2}));
+    let mut project = json!({"prefix":"WEB", "color":"blue"});
+    leave_out("row.project", old, &mut project);
+    assert_eq!(project, json!({"color":"blue"}));
+}
+
 /// Every record of a sync page is stripped by its kind.
 #[test]
 fn a_sync_page_is_cut_for_an_older_client() {

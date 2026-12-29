@@ -2262,7 +2262,7 @@ impl Worker {
                 Err(Fail::No(e)) if too_new(p.wire().0, &e) => {
                     let (op, mut input) = p.wire();
                     let less = for_older(op, &mut input);
-                    if self.older.replace(true) != Some(true) && less {
+                    if e["older"] == true && self.older.replace(true) != Some(true) && less {
                         continue;
                     }
                     blocked.insert(p.subject().to_owned());
@@ -3025,7 +3025,9 @@ struct Stamp {
 /// for it.
 fn too_new(op: &str, refusal: &Value) -> bool {
     let said = refusal["message"].as_str().unwrap_or_default();
-    refusal["older"] == true
+    (refusal["older"] == true
+        || refusal["no_issue_keys"] == true
+            && said.starts_with("project.save has no field prefix."))
         && refusal["code"] == "invalid_input"
         && (said == format!("{op} is not an operation.")
             || said.starts_with(&format!("A field of {op} has the wrong type"))
@@ -3147,6 +3149,10 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     let mut why = refused(status, body.ok());
     if heard.older && op.is_some() {
         why["older"] = json!(true);
+    } else if op == Some("project.save")
+        && !zack_proto::names(&heard.additions, zack_proto::ISSUE_KEYS)
+    {
+        why["no_issue_keys"] = json!(true);
     }
     Err(Fail::No(why))
 }
@@ -4250,6 +4256,7 @@ fn project_rows(
             })
             .partition(|m: &Milestone| !m.date.is_empty());
         db.projects.push(Project {
+            prefix: d["prefix"].as_str().map(str::to_owned),
             id,
             name: s(&d["name"]),
             bead: Bead::ALL
@@ -4450,6 +4457,13 @@ fn project_rows(
                 .unwrap_or(Stored::Triage),
         );
         i.up = s(&d["updated_at"]);
+        i.key = d["key"].as_str().map(str::to_owned);
+        i.aliases = d["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(s)
+            .collect();
         i.held = d["blocked"] == true;
         fill(d, &mut i);
         i.remote = remote(r);
@@ -5303,11 +5317,19 @@ fn project_rows(
                         all("page").find(|r| r.id == page)?.data["title"].as_str()
                     })
                     .or_else(|| db.person(&author).map(|p| p.name.as_str()));
+                let link = fact_link(&reference);
+                let label = source.unwrap_or(t!("inspector.source"));
+                let source = match &link {
+                    Some(FactLink::Issue(id)) if let Some(issue) = db.issue(id) => {
+                        format!("{} · {label}", issue.number())
+                    }
+                    _ => label.into(),
+                };
                 let fact = Fact {
                     date: day(&f.data["valid_from"]).unwrap_or_default(),
                     text: s(&f.data["text"]),
-                    source: source.unwrap_or(t!("inspector.source")).into(),
-                    link: fact_link(&reference),
+                    source,
+                    link,
                     quote: f.data["quote"].as_str().map(String::from),
                     byline: format!(
                         "{} · {} · {}",

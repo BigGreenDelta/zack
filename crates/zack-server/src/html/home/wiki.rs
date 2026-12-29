@@ -1,25 +1,25 @@
 use super::*;
 
+type Parents = std::collections::HashMap<String, (Id, Option<String>)>;
+
 /// Only server paths are links. A supplied label or quote is always plain text.
-fn citation(
-    fact: &Fact,
-    parents: &std::collections::HashMap<String, Id>,
-    fallback: &str,
-    full: bool,
-) -> String {
+fn citation(fact: &Fact, parents: &Parents, fallback: &str, full: bool) -> String {
     let reference = fact.source_ref.to_string();
     let label = cut(fact.source.as_deref().unwrap_or(fallback), 400);
+    let parent = parents.get(&reference);
+    let label = match parent {
+        Some((_, Some(key))) => format!("{} · {label}", esc(key)),
+        _ => label,
+    };
     let path = match &fact.source_ref {
         Ref::Object { kind, id } if kind == "saved" => Some(format!("/wiki/saved/{id}")),
         Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
         Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
         Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
-        Ref::Object { kind, .. } if kind == "comment" => parents
-            .get(&reference)
-            .map(|id| format!("/issues/{id}#comments")),
-        Ref::Object { kind, .. } if kind == "fact" => {
-            parents.get(&reference).map(|id| format!("/wiki/{id}"))
+        Ref::Object { kind, .. } if kind == "comment" => {
+            parent.map(|(id, _)| format!("/issues/{id}#comments"))
         }
+        Ref::Object { kind, .. } if kind == "fact" => parent.map(|(id, _)| format!("/wiki/{id}")),
         _ => None,
     };
     let source = match path {
@@ -35,15 +35,11 @@ fn citation(
 
 /// Comments open on their issue and facts on their page. Check each source again
 /// in this transaction before exposing the id of its parent.
-async fn parents(
-    app: &App,
-    caller: &Caller,
-    facts: &[Fact],
-) -> Result<std::collections::HashMap<String, Id>, ErrorCode> {
+async fn parents(app: &App, caller: &Caller, facts: &[Fact]) -> Result<Parents, ErrorCode> {
     let refs: Vec<_> = facts
         .iter()
         .filter_map(|f| match &f.source_ref {
-            Ref::Object { kind, .. } if matches!(kind.as_str(), "comment" | "fact") => {
+            Ref::Object { kind, .. } if matches!(kind.as_str(), "issue" | "comment" | "fact") => {
                 Some(f.source_ref.to_string())
             }
             _ => None,
@@ -55,15 +51,19 @@ async fn parents(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
-    let rows: Vec<(String, Id)> = sqlx::query_as(&format!(
-        "SELECT r.ref,coalesce(c.issue_id,f.page_id) FROM
+    let rows: Vec<(String, Id, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT r.ref,coalesce(i.id,f.page_id),zack_issue_key(i) FROM
          (SELECT ref,split_part(ref,':',1) AS kind,split_part(ref,':',2)::uuid AS id FROM unnest($5::text[]) ref) r
          LEFT JOIN comments c ON r.kind='comment' AND c.workspace_id=$1 AND c.id=r.id
+         LEFT JOIN issues i ON i.workspace_id=$1 AND i.id=CASE WHEN r.kind='issue' THEN r.id ELSE c.issue_id END
          LEFT JOIN memory_facts f ON r.kind='fact' AND f.workspace_id=$1 AND f.id=r.id
          WHERE {}", open_sql("r.kind", "r.id")))
         .bind(viewer.workspace).bind(viewer.actor).bind(viewer.owner).bind(viewer.delegated)
         .bind(refs).fetch_all(&mut *tx).await.map_err(db)?;
-    Ok(rows.into_iter().collect())
+    Ok(rows
+        .into_iter()
+        .map(|(reference, id, key)| (reference, (id, key)))
+        .collect())
 }
 
 /// Core reads the page and its facts. A fact also needs access to all it was taken from.

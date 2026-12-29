@@ -37,7 +37,7 @@ pub(super) async fn edit(
             let mut tx = app.scoped(p.workspace, p.actor).await?;
             let viewer = Viewer::load(&mut tx, p).await?;
             let issue = sqlx::query(&format!(
-                "SELECT i.rev,i.number,i.title,i.stand FROM issues i
+                "SELECT i.rev,zack_issue_key(i) AS key,i.title,i.stand FROM issues i
                  WHERE i.workspace_id=$1 AND i.id=$5 AND {}",
                 open_sql("'issue'", "i.id")
             ))
@@ -50,11 +50,11 @@ pub(super) async fn edit(
             .await
             .map_err(db)?
             .ok_or(ErrorCode::NotFound)?;
-            let number: i64 = issue.get("number");
+            let number: &str = issue.get("key");
             let rev: i64 = issue.get("rev");
             let stand: Option<Value> = issue.get("stand");
             let mut main = format!(
-                r#"<article class="card">{}<a href="/issues/{id}">Z-{number} {}</a><h1>{}</h1>{}<input type="hidden" name="rev" value="{rev}">"#,
+                r#"<article class="card">{}<a href="/issues/{id}">{number} {}</a><h1>{}</h1>{}<input type="hidden" name="rev" value="{rev}">"#,
                 note((!message.is_empty()).then_some(message)),
                 cut(issue.get("title"), 180),
                 t!("edit.handover"),
@@ -95,7 +95,7 @@ pub(super) async fn edit(
             let open = opening(&app, caller, &path);
             let _ = write!(
                 main,
-                r#"<section class="card" id="links"><h2>{}</h2>{open}<input type="hidden" name="rev" value="{rev}"><label class="f">Z-{number}<select class="t" name="relation"><option value="blocks">{}</option><option value="relates">{}</option><option value="duplicate">{}</option></select></label><label class="f">{}<input class="t" name="target" required placeholder="Z-12"></label><button name="action" value="link">{}</button></form>"#,
+                r#"<section class="card" id="links"><h2>{}</h2>{open}<input type="hidden" name="rev" value="{rev}"><label class="f">{number}<select class="t" name="relation"><option value="blocks">{}</option><option value="relates">{}</option><option value="duplicate">{}</option></select></label><label class="f">{}<input class="t" name="target" required placeholder="Z-12"></label><button name="action" value="link">{}</button></form>"#,
                 t!("edit.links"),
                 t!("inspector.blocks"),
                 t!("linear-edit.relates_to_2"),
@@ -105,7 +105,7 @@ pub(super) async fn edit(
             );
             for link in links.iter().take(PAGE) {
                 let target: Id = link.get("id");
-                let other: i64 = link.get("number");
+                let other: &str = link.get("key");
                 let incoming: bool = link.get("incoming");
                 let relation: &str = link.get("relation");
                 let label = match (relation, incoming) {
@@ -118,7 +118,7 @@ pub(super) async fn edit(
                 let source_rev = if incoming { link.get("rev") } else { rev };
                 let _ = write!(
                     main,
-                    r#"{}<input type="hidden" name="rev" value="{source_rev}"><input type="hidden" name="incoming" value="{incoming}"><input type="hidden" name="relation" value="{relation}"><input type="hidden" name="target" value="{other}">{label} <a href="/issues/{target}">Z-{other} {}</a> <button name="action" value="unlink">{}</button></form>"#,
+                    r#"{}<input type="hidden" name="rev" value="{source_rev}"><input type="hidden" name="incoming" value="{incoming}"><input type="hidden" name="relation" value="{relation}"><input type="hidden" name="target" value="{other}">{label} <a href="/issues/{target}">{other} {}</a> <button name="action" value="unlink">{}</button></form>"#,
                     opening(&app, caller, &path),
                     cut(link.get("title"), 60),
                     t!("access.remove")
@@ -234,7 +234,7 @@ async fn links(
     from: i64,
 ) -> Result<Vec<sqlx::postgres::PgRow>, ErrorCode> {
     sqlx::query(&format!(
-        "SELECT i.id,i.number,i.title,i.rev,r.relation,r.to_id=$5 AS incoming
+        "SELECT i.id,zack_issue_key(i) AS key,i.title,i.rev,r.relation,r.to_id=$5 AS incoming
          FROM issue_relations r JOIN issues i ON i.workspace_id=r.workspace_id
            AND i.id=CASE WHEN r.from_id=$5 THEN r.to_id ELSE r.from_id END
          WHERE r.workspace_id=$1 AND $5 IN (r.from_id,r.to_id) AND {} AND {} AND {}

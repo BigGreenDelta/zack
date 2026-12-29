@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **93 application tables**, and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **95 application tables** and two more derived tables with pgvector. The table below describes 82 of them. The migration tests check the full count and forced row security. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `localhost:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -106,6 +106,10 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 78 | saved_chats | Owner, saving actor, session and part, original content digest, transcript, note, filing state and page IDs |
 | 79 | deleted_saved_sessions | Owner and session digest to prevent a retry after deletion |
 | 80 | saved_citations | Fact ID, chat ID and optional position, length and digest of a quotation |
+| 81 | project_prefixes | Each current or former prefix belongs to one project in the workspace |
+| 82 | issue_keys | One number per issue and project. Moving an issue or removing a project never frees a number |
+
+An issue keeps its workspace number (`Z-12`). Its project may also give it a name like `MAR-1`. The `issue_aliases` view pairs every prefix a project has used with every number it has assigned. Resolve names to IDs before checking visibility. Search, wiki links, bookmarks and GitHub use the same names. The runner uses the current name for new branches and keeps existing folders.
 
 Saved chats outlive issue handovers. They never enter shared search, replication or a room. Row policies check the current connection and its live private grant. Receipts and events contain no transcript. A fact stores its page as the public source. The private citation is resolved at read time, after checking access to the fact. A redaction invalidates older downloadable answers that mention saved chats.
 

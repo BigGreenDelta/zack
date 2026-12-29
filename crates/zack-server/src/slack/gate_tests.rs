@@ -226,7 +226,7 @@ const READS: &str = "
     /today /issues/{id}/details /issues/{id}/edit /issues/{id}/comments/{comment}
     /join/{token} /keys /keys/collections /keys/use /marks.css /marks/{file} /notifications /now /outside
     /outside/issue/{id} /outside/project/{id} /outside/{id} /people /people/{id} /requests/{id} /runner /setup.md
-    /slack /ssh-key /start/{token} /sw.js /tools/another /tools/{slug} /wiki/{*slug} /oauth/client.json
+    /slack /ssh-key /start/{token} /sw.js /t/{id} /tasks/{id} /tools/another /tools/{slug} /wiki/{*slug} /oauth/client.json
     /attachments/{file} /originals/{page} /mcp /tools
     /icon.svg /favicon.ico /apple-touch-icon.png /icon-192.png /icon-512.png /manifest.webmanifest
     /api/health /api/v1/access /api/v1/computers /api/v1/folders/asked /api/v1/folders/shared /api/v1/help/show

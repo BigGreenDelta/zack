@@ -1134,6 +1134,8 @@ GET /issues/{id} hers: 404 200 404 200 200
 GET /issues/{id}/details hers: 404 200 404 200 200
 GET /issues/{id}/edit hers: 404 200 404 200 200
 GET /issues/{id}/comments/{comment} hers: 404 200 404 200 200
+GET /tasks/{id} hers: 404 200 404 200 200
+GET /t/{id} hers: 404 200 404 200 200
 GET /approve/{id} hers: 404 200 404 200 200
 GET /requests/{id} hers: 303 303 303 303 303
 GET /agents/browser/{id} hers: 404 404 404 404 404
@@ -1649,6 +1651,8 @@ fn ways(w: &World) -> Vec<Way> {
             "/issues/{id}/comments/{comment}",
             format!("/issues/{}/comments/{}", id("issue"), id("comment")),
         ),
+        ("/tasks/{id}", format!("/tasks/{}", id("issue"))),
+        ("/t/{id}", format!("/t/{}", id("issue"))),
         ("/approve/{id}", format!("/approve/{}", id("asked"))),
         ("/requests/{id}", format!("/requests/{}", id("asked"))),
         (

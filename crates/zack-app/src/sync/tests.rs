@@ -1607,6 +1607,17 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     } else if f.released && line.ends_with("/op/page.review") {
         let error = json!({"code":"invalid_input","message":"page.review is not an operation.","next_step":"Read ops."});
         (400, json!({"error":error}))
+    } else if f.released
+        && line.ends_with("/op/project.save")
+        && serde_json::from_slice::<Value>(&body)
+            .unwrap()
+            .get("prefix")
+            .is_some()
+    {
+        (
+            400,
+            json!({"error":{"code":"invalid_input","message":"project.save has no field prefix.","next_step":"Read ops."}}),
+        )
     } else if let Some(why) = f.older.then(|| too_new_for(&line, &body)).flatten() {
         let error = json!({"code": "invalid_input", "message": why, "next_step": "Read ops."});
         (400, json!({ "error": error }))
@@ -6481,4 +6492,128 @@ fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
     assert_eq!(fact.quote.as_deref(), Some("Open in April"));
     assert!(fact.byline.contains("Decision"));
     assert!(fact.byline.contains("2026-03-01"));
+}
+
+#[test]
+fn a_queued_prefix_waits_without_hiding_released_features() {
+    let (fake, device, mut ui) = released_window();
+    let change = json!({"id": P1, "expected": "1", "prefix": "MAR"});
+    ui.update(|s, _| {
+        s.live
+            .as_mut()
+            .unwrap()
+            .send("project.save", "1".into(), change.clone());
+    });
+    wait(&mut ui, "the queued prefix", |s| {
+        toasted(s, t!("sync.server_older"))
+    });
+    assert_eq!(kept(&device), (1, 0));
+    assert!(!ui.state.db.older);
+    fake.lock().unwrap().released = false;
+    round_now(&mut ui);
+    wait(&mut ui, "the prefix sent after the update", |_| {
+        kept(&device) == (0, 0)
+    });
+}
+
+#[test]
+fn without_issue_keys_the_released_app_features_still_work() {
+    use zack_proto::parts::Part;
+    let (fake, _device, mut ui) = released_window();
+    assert!(ui.state.db.project(P1).unwrap().prefix.is_none());
+    for part in [Part::Time, Part::Services] {
+        assert!(!ui.state.off(part));
+    }
+    ui.update(|s, _| s.apply(Act::Go(Screen::Access)));
+    assert!(ui.state.screen == Screen::Access);
+    ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
+    ui.frame(0.0);
+    assert!(ui.find("plan-name-text").is_some());
+    assert!(ui.find("plan-prefix-text").is_none());
+    let view = json!({"id": Id::new_v4(), "expected": "0", "name": "Plain", "filter": {},
+        "layout": "list", "visibility": "private", "icon": null, "display": Shape::default().wire()});
+    ui.update(|s, _| {
+        s.live
+            .as_mut()
+            .unwrap()
+            .send("view.save", "0".into(), view.clone());
+    });
+    wait(&mut ui, "the full view reset", |_| {
+        fake.lock().unwrap().seen.iter().any(|s| s.body == view)
+    });
+}
+
+#[test]
+fn an_updated_app_reads_project_keys_again_without_an_edit() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let path = device.0.join("replica.sqlite3");
+    let login = device.login();
+    let mut all = rows();
+    // A 1.0.1 app saved the same kinds, without any project numbers.
+    let mut store = Store::open(Some(&path)).unwrap();
+    assert!(store.bind(&login.identity()).unwrap());
+    store.replace(store::MAIN, &all, "7", "1").unwrap();
+    store.prove(&login.installation()).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(path).unwrap();
+    let update = "UPDATE checkpoint SET kinds=?1";
+    assert_eq!(db.execute(update, [zack_proto::REPLICA_KINDS]).unwrap(), 1);
+    all.iter_mut().find(|r| r.id == P1).unwrap().data["prefix"] = json!("MAR");
+    let issue = all.iter_mut().find(|r| r.id == I1).unwrap();
+    issue.data["key"] = json!("MAR-1");
+    issue.data["aliases"] = json!(["JAN-3", "MAR-1"]);
+    fake.lock().unwrap().pages = vec![(200, part(&all, None))];
+    let mut ui = window(&device);
+    wait(&mut ui, "the project number", |s| {
+        s.db.issue("MAR-1").is_some()
+    });
+    let pull = asked(&fake, "old-token")
+        .into_iter()
+        .find(|l| l.contains(SYNC))
+        .unwrap();
+    assert!(pull.contains("since=0&"), "{pull}");
+    assert_eq!(
+        ui.state.db.project(P1).unwrap().prefix.as_deref(),
+        Some("MAR")
+    );
+    assert_eq!(ui.state.db.issue("JAN-3").unwrap().id, "Z-42");
+    ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
+    ui.frame(0.0);
+    assert!(ui.find("plan-prefix-text").is_some());
+}
+
+#[test]
+fn project_keys_keep_links_and_the_workspace_id_in_the_replica() {
+    let mut rows = rows();
+    let project_row = rows.iter_mut().find(|r| r.id == P1).unwrap();
+    project_row.data["prefix"] = json!("MAR");
+    let mut save = Pending {
+        key: "change".into(),
+        op: "project.save".into(),
+        input: json!({"id":P1,"expected":project_row.rev,"prefix":null}),
+        base_rev: project_row.rev.clone(),
+    };
+    complete(&mut save, Some(project_row));
+    assert_eq!(save.request().get("prefix"), Some(&Value::Null));
+    let issue = rows.iter_mut().find(|r| r.id == I1).unwrap();
+    issue.data["key"] = json!("MAR-1");
+    issue.data["aliases"] = json!(["JAN-3", "MAR-1"]);
+    rows.push(row(
+        "fact",
+        "notice",
+        "1",
+        json!({
+            "page":G1,"source_ref":format!("issue:{I1}"),"source":"Report","valid_from":AT
+        }),
+    ));
+    let db = project(rows, today(), Some(U1.parse().unwrap()));
+    let fact = &db.page("payments").unwrap().facts[0];
+    assert_eq!(fact.source, "MAR-1 · Report");
+    assert_eq!(fact.link, Some(FactLink::Issue("Z-42".into())));
+    for key in [I1, "Z-42", "ZCK-42", "JAN-3", "MAR-1"] {
+        let i = db.issue(key).unwrap();
+        assert_eq!(i.number(), "MAR-1");
+        assert_eq!(i.id, "Z-42");
+    }
 }

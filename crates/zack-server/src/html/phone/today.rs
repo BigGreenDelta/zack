@@ -50,7 +50,7 @@ pub(super) async fn show(
             } else {
                 t!("today.carried")
             };
-            let mut detail = format!("Z-{}", i.number);
+            let mut detail = i.display_key();
             if let Some(d) = i.planned_on {
                 let _ = write!(detail, " · {} {d}", t!("overlays.start_date"));
             }

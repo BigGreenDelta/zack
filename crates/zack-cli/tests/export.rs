@@ -712,7 +712,7 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         "## [Deploy](../wiki/ops/deploy.md)",
         "- **Decision** · ",
         "Deploys happen on Tuesdays",
-        "  Source: [Printer report](../projects/website/Z-2%20fix-the-printer.md)",
+        "  Source: [Z-2 · Printer report](../projects/website/Z-2%20fix-the-printer.md)",
         r#"  Quote: "Toner is in \[\[ops/deploy|the runbook\]\]""#,
     ] {
         assert!(facts.contains(line), "{line}\n{facts}");

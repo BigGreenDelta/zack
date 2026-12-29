@@ -369,8 +369,10 @@ pub const COMMENT_EDIT: &str = "comment-edit";
 pub const PAGE_REVIEW: &str = "page-review";
 /// Saved chats and the same citation fields as page checks.
 pub const SAVED_CHATS: &str = "saved-chats";
+/// Project prefixes and the issue keys derived from them.
+pub const ISSUE_KEYS: &str = "issue-keys";
 /// The newest addition, for the CLI's update hint.
-pub const NEWEST: &str = SAVED_CHATS;
+pub const NEWEST: &str = ISSUE_KEYS;
 /// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
 /// of record. A field is its name, or `parent.name` where the name alone means something else too. The
 /// parent of what a suggestion holds in `input` is its operation, as in `project.save.color`.
@@ -483,6 +485,14 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
     (
         SAVED_CHATS,
         &[(&["fact.", "row.fact"], &["source", "quote"])],
+    ),
+    (
+        ISSUE_KEYS,
+        &[
+            (&["issue.", "row.issue"], &["key", "aliases"]),
+            (&["project.", "row.project"], &["prefix"]),
+            (&["proposal.", "row.proposal"], &["project.save.prefix"]),
+        ],
     ),
 ];
 /// What this version knows, for that header.

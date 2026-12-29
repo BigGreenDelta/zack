@@ -34,6 +34,8 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         stand: row.document("stand")?,
         due_on: row.get("due_on"),
         planned_on: row.get("planned_on"),
+        key: row.get("issue_key"),
+        aliases: row.get("aliases"),
         number: u32::try_from(row.get::<i64, _>("number")).map_err(|_| Unavailable)?,
         status: row.code("status")?,
         creator: row.get("creator_id"),
@@ -50,6 +52,9 @@ macro_rules! issue_columns {
         concat!("i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
          i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
          i.position::float8 AS place,
+         nullif(zack_issue_key(i),'Z-'||i.number) AS issue_key,
+         (SELECT array_agg(a.key ORDER BY a.key) FROM issue_aliases a
+          WHERE a.workspace_id=i.workspace_id AND a.issue_id=i.id) AS aliases,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels,",
          issue_blocked!()," AS blocked,",issue_ready!()," AS ready")
     };
@@ -72,7 +77,9 @@ impl Loaded {
         let mut value = json(&self.issue)?;
         // These follow from other records. Nobody changed them here, and an undo cannot set them.
         if let Some(fields) = value.as_object_mut() {
-            fields.retain(|name, _| !matches!(name.as_str(), "blocked" | "ready"));
+            fields.retain(|name, _| {
+                !matches!(name.as_str(), "blocked" | "ready" | "key" | "aliases")
+            });
         }
         if let Some(proof) = &self.evidence {
             value["evidence"] = proof.clone();
@@ -509,12 +516,12 @@ pub(crate) async fn review_card(
         subject,
         requester: by.or(i.assignee).unwrap_or(i.creator),
         recipient: viewer.actor,
+        url: format!("/issues/{}", i.display_key()),
         summary: i.title,
         changes,
         target: None,
         expires_at: None,
         waiting: None,
-        url: format!("/issues/{}", Ref::Issue(i.number)),
     }))
 }
 
@@ -568,7 +575,7 @@ const LIST: &str = concat!(
        -- A pending draft has fields but no number and no revision yet.
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
-         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,0::float8,
+         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,0::float8,NULL,NULL,
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x),false,false
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
@@ -1040,6 +1047,8 @@ async fn from_fields(
         due_on: f.due_on,
         planned_on: f.planned_on,
         number: 0,
+        key: None,
+        aliases: None,
         status: Status::Triage,
         creator,
         expires_at: None,
