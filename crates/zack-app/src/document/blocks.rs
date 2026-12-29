@@ -608,7 +608,7 @@ impl Doc {
         doc.number();
         doc
     }
-    fn push(&mut self, kind: Kind, lead: &str, text: &str, tail: &str) {
+    pub(super) fn push(&mut self, kind: Kind, lead: &str, text: &str, tail: &str) {
         self.blocks.push(Block {
             id: self.next,
             kind,
@@ -623,7 +623,7 @@ impl Doc {
         self.next += 1;
     }
     /// Count the numbered items. Only the first number of a list counts, as in every renderer.
-    fn number(&mut self) {
+    pub(super) fn number(&mut self) {
         let mut at: Vec<Option<u64>> = vec![];
         for b in &mut self.blocks {
             if !b.kind.is_item() {
