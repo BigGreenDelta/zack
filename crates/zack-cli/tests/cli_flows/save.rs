@@ -452,3 +452,31 @@ async fn changed_retry_starts_at_the_last_confirmed_speech() {
         assert_eq!(mock.op("saved.add").len(), 3);
     }
 }
+
+#[tokio::test]
+async fn codex_context_is_never_user_speech() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    let rows = [
+        "<user_shell_command><command>cat notes</command><result>hidden</result></user_shell_command>",
+        "<subagent_notification>hidden</subagent_notification>",
+        "<agent_message_board_notification>hidden</agent_message_board_notification>",
+        "<internal_model_context>hidden</internal_model_context>",
+        "<user_goal>hidden</user_goal>",
+        "<recommended_plugins_instructions>hidden</recommended_plugins_instructions>",
+        "<hook_prompt>hidden</hook_prompt>",
+        "Actual question",
+    ].map(|text| json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}));
+    bench.home.write(CODEX, &log(&rows));
+    let result = save(&bench)
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env("CODEX_THREAD_ID", SESSION)
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success(), "{}", err(&result));
+    let input = mock.op("saved.add")[0].json();
+    assert_eq!(input["title"], "Actual question");
+    assert!(!input.to_string().contains("hidden"));
+}

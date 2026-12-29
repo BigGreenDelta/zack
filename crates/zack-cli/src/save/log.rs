@@ -273,6 +273,13 @@ impl Chat {
             {
                 text = &text[m.end()..];
             }
+            // A shell result can itself contain command markup.
+            if rx!(r"^<(?:user_shell_command|subagent_notification|agent_message_board_notification|internal_model_context|user_goal|recommended_plugins_instructions|hook_prompt)(?:\s|>)")
+                .find(text)
+                .is_some()
+            {
+                continue;
+            }
             if let Some(command) = rx!(r"<command-name>/?([^<\s]+)</command-name>").find(text) {
                 let args = rx!(r"<command-args>([\s\S]*?)</command-args>")
                     .find(text)
