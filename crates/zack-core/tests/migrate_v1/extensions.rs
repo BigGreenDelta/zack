@@ -231,3 +231,24 @@ async fn first_vault_use_does_not_start_another_workspace() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn omitted_drafts_name_their_targets_without_the_text() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        shared(&v1).await;
+        sqlx::raw_sql("CREATE TABLE ours_text_draft(id uuid DEFAULT gen_random_uuid(),kind text,doc_id uuid,task_id uuid,body text);
+            INSERT INTO ours_text_draft(kind,doc_id,task_id,body) VALUES
+                ('page','40000000-0000-4000-8000-000000000001',NULL,'unpublished words'),
+                ('task',NULL,'30000000-0000-4000-8000-000000000002','unpublished words')")
+            .execute(&v1).await.unwrap();
+        for dry in [true,false] {
+            let report = migrate_v1(&source, Some(&v2), dry, Some(KEK), None).await.unwrap();
+            assert_eq!(report.excluded["ours_text_draft"],2);
+            for target in ["page 40000000-0000-4000-8000-000000000001","task 30000000-0000-4000-8000-000000000002"] {
+                assert!(report.notes.keys().any(|s| s.contains("unpublished draft") && s.contains(target)));
+            }
+            assert!(!format!("{report:?}").contains("unpublished words"));
+        }
+    }).await;
+}

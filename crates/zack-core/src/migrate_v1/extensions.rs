@@ -87,6 +87,24 @@ pub(super) async fn read(
             report.excluded.insert(table.into(), n.unsigned_abs());
         }
     }
+    if report
+        .excluded
+        .get("ours_text_draft")
+        .is_some_and(|&n| n > 0)
+    {
+        // Only the target leaves the source database. Older schemas have
+        // fewer kinds, so select the matching column by name.
+        let drafts: Vec<(String, Id)> = sqlx::query_as(
+            "SELECT kind, (to_jsonb(d)->>(CASE WHEN kind='page' THEN 'doc_id' ELSE kind||'_id' END))::uuid
+             FROM ours_text_draft d",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|e| fail("ours_text_draft", &e))?;
+        for (kind, id) in drafts {
+            report.note(&format!("unpublished draft for {kind} {id} stays in v1"));
+        }
+    }
     if tables.iter().any(|t| t == "ours_token_limit") {
         let ids = sqlx::query_scalar("SELECT to_jsonb(token_id) FROM ours_token_limit")
             .fetch_all(connection)
