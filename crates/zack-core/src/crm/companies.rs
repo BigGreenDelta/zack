@@ -9,7 +9,7 @@ use crate::access::{
     Cursor, Get, Viewer, cited, db, json, object, page_size, refuse, rows_by_id, visible, wire,
     wrong,
 };
-use crate::contacts::{maybe, some, values};
+use crate::contacts::{some, values};
 use crate::projects::guard;
 use crate::sync::{Audience, Frame, bump_epoch, diff};
 use crate::{Call, Tx, company_visible, contact_visible, deal_visible};
@@ -36,8 +36,6 @@ fn company(row: &PgRow) -> Result<Company, ErrorCode> {
         about: row.get("about"),
         parent: row.get("parent_id"),
         owner: row.get("owner_id"),
-        lifecycle: maybe(row, "lifecycle")?,
-        lead: maybe(row, "lead")?,
         labels: some(row.get("labels")),
         fields: values(row)?,
         source: row.get("source"),
@@ -107,7 +105,7 @@ pub async fn company_list(
     let cursors = Cursor::new(call.auth, &("company.list", asked, view))?;
     let after = cursors.read(input.cursor.as_deref())?;
     let setup = Setup::load(tx, &viewer).await?;
-    let (rules, sort) = (input.rules.as_ref(), input.sort.as_deref());
+    let (rules, sort) = (input.rules.as_deref(), input.sort.as_deref());
     let text = input.text.as_deref();
     let mut q = Query::new(CrmKind::Company, rules, sort, text, &viewer, &setup)?;
     if let Some(id) = input.id {
@@ -231,8 +229,6 @@ fn blank(id: Id, creator: Id) -> Company {
         about: None,
         parent: None,
         owner: None,
-        lifecycle: None,
-        lead: None,
         labels: None,
         fields: None,
         source: None,
@@ -316,12 +312,9 @@ pub async fn company_save(
             None => None,
         };
     }
-    c.lifecycle = input.lifecycle.unwrap_or(c.lifecycle);
-    c.lead = input.lead.unwrap_or(c.lead);
     list(&mut c.labels, input.labels);
-    let new = old.is_none() && viewer.human;
     let (patch, of) = (input.fields.as_ref(), CrmKind::Company);
-    let fields = own_fields(tx, workspace, of, patch, c.fields.as_ref(), new).await?;
+    let fields = own_fields(tx, workspace, of, patch, c.fields.as_ref()).await?;
     c.fields = (!fields.is_empty()).then_some(fields);
     c.scope = input.scope.unwrap_or(c.scope);
     c.archived = input.archived.unwrap_or(c.archived);
@@ -525,14 +518,14 @@ pub(crate) async fn write(
     let workspace = viewer.workspace;
     let row = sqlx::query(
         "INSERT INTO companies(workspace_id,id,creator_id,owner_id,parent_id,scope,name,domain,domains,phone,website,linkedin,industry,size,
-           address,zip,city,country,about,lifecycle,lead,labels,fields,by_hand,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,CASE WHEN $25 THEN now() END)
+           address,zip,city,country,about,labels,fields,by_hand,archived_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,CASE WHEN $23 THEN now() END)
          ON CONFLICT(workspace_id,id) DO UPDATE SET owner_id=excluded.owner_id,parent_id=excluded.parent_id,scope=excluded.scope,
            name=excluded.name,domain=excluded.domain,domains=excluded.domains,phone=excluded.phone,website=excluded.website,
            linkedin=excluded.linkedin,industry=excluded.industry,size=excluded.size,address=excluded.address,zip=excluded.zip,
-           city=excluded.city,country=excluded.country,about=excluded.about,lifecycle=excluded.lifecycle,lead=excluded.lead,
+           city=excluded.city,country=excluded.country,about=excluded.about,
            labels=excluded.labels,fields=excluded.fields,by_hand=excluded.by_hand,
-           archived_at=CASE WHEN $25 THEN COALESCE(companies.archived_at,now()) END,
+           archived_at=CASE WHEN $23 THEN COALESCE(companies.archived_at,now()) END,
            rev=companies.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
@@ -554,8 +547,6 @@ pub(crate) async fn write(
     .bind(&c.city)
     .bind(&c.country)
     .bind(&c.about)
-    .bind(c.lifecycle.as_ref().map(wire))
-    .bind(c.lead.as_ref().map(wire))
     .bind(c.labels.unwrap_or_default())
     .bind(json(&c.fields.unwrap_or_default())?)
     .bind(by_hand)

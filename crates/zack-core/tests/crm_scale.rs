@@ -54,9 +54,9 @@ async fn cold_snapshot_omits_imported_activities() {
     let pipeline = Id::new_v4();
     let stage = Id::new_v4();
     let stages = serde_json::json!([
-        {"id":stage,"name":"Open","kind":"open","probability":40},
-        {"id":Id::new_v4(),"name":"Won","kind":"won","probability":100},
-        {"id":Id::new_v4(),"name":"Lost","kind":"lost","probability":0}
+        {"id":stage,"name":"Open","kind":"open"},
+        {"id":Id::new_v4(),"name":"Won","kind":"won"},
+        {"id":Id::new_v4(),"name":"Lost","kind":"lost"}
     ]);
     sqlx::query("INSERT INTO crm_pipelines(workspace_id,id,name,stages) VALUES ($1,$2,'Sales',$3)")
         .bind(who.workspace)

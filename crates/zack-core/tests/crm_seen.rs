@@ -270,37 +270,28 @@ async fn a_private_view_is_undoable_and_its_receipt_loses_access() {
     let l = Lab::new().await;
     l.ok("crm.setup", json!({})).await;
     let id = Id::new_v4();
-    let input =
-        json!({"view":{"id":id,"expected":"0","name":"Hidden","visibility":"private","of":"deal"}});
+    let input = json!({"id":id,"expected":"0","name":"Hidden","visibility":"private","layout":"list","filter":{},"customers":{"step":"late"}});
     let key = Id::new_v4();
-    l.call(l.owner, "crm.save", input.clone(), key, true)
+    l.call(l.owner, "view.save", input.clone(), key, true)
         .await
         .unwrap();
     let history = l
-        .ok("event.list", json!({"subject":format!("crm_view:{id}")}))
+        .ok("event.list", json!({"subject":format!("saved_view:{id}")}))
         .await;
     let event = &history["items"][0]["id"];
     assert!(event.is_string(), "{history}");
-    assert!(
-        !l.ok("crm.setup", json!({})).await["views"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    let other = l
-        .call(l.other, "crm.setup", json!({}), Id::new_v4(), true)
-        .await
-        .unwrap();
-    assert!(!other.to_string().contains("Hidden"));
+    let seen = async |who| l.page(who, Seq::ZERO, true).await.to_string();
+    assert!(seen(l.owner).await.contains("Hidden"));
+    assert!(!seen(l.other).await.contains("Hidden"));
     l.ok("event.undo", json!({"event_id":event})).await;
+    let page = l.page(l.owner, Seq::ZERO, true).await;
+    let gone = page["snapshot"].to_string();
     assert!(
-        !l.ok("crm.setup", json!({}))
-            .await
-            .to_string()
-            .contains("Hidden")
+        gone.contains("Hidden") == gone.contains("\"archived\":true"),
+        "{gone}"
     );
     assert_eq!(
-        l.call(l.owner, "crm.save", input, key, true)
+        l.call(l.owner, "view.save", input, key, true)
             .await
             .unwrap_err(),
         ErrorCode::NotFound
@@ -326,12 +317,12 @@ async fn a_deal_is_found_by_its_own_field_until_undo() {
     l.ok("crm.save",json!({"field":{"id":field,"expected":"0","of":"deal","key":"region","name":"Region","type":"text"}})).await;
     l.ok(
         "crm.save",
-        json!({"field":{"id":field,"expected":"1","required":true}}),
+        json!({"field":{"id":field,"expected":"1","name":"Area"}}),
     )
     .await;
     l.undo_last("crm_field", field).await;
     let setup = l.ok("crm.setup", json!({})).await;
-    assert_ne!(setup["fields"][0]["required"], true, "{setup}");
+    assert_eq!(setup["fields"][0]["name"], "Region", "{setup}");
     l.ok(
         "deal.save",
         json!({"id":deal,"expected":"0","name":"Window repair","fields":{"region":"Seabrook"}}),
@@ -850,38 +841,6 @@ async fn stored_results_guard_archived_notes_but_reject_hidden_ones() {
             );
         }
     }
-}
-
-#[tokio::test]
-async fn renumber_keeps_the_same_search_document() {
-    let l = Lab::new().await;
-    let [deal, other] = std::array::from_fn(|_| Id::new_v4());
-    l.ok("crm.setup", json!({})).await;
-    let doc = "SELECT d.id,d.source_rev,k.rev FROM deals k JOIN memory_entities e ON e.workspace_id=k.workspace_id AND e.kind='deal' AND e.object_id=k.id JOIN search_documents d ON d.workspace_id=e.workspace_id AND d.entity_id=e.id WHERE k.workspace_id=$1 AND k.id=$2";
-    l.ok(
-        "deal.save",
-        json!({"id":deal,"expected":"0","name":"First","position":1.0}),
-    )
-    .await;
-    let (id, _, before): (Id, i64, i64) = sqlx::query_as(doc)
-        .bind(l.owner.workspace)
-        .bind(deal)
-        .fetch_one(&l.db)
-        .await
-        .unwrap();
-    l.ok(
-        "deal.save",
-        json!({"id":other,"expected":"0","name":"Second","position":1.0}),
-    )
-    .await;
-    let (new, source, rev): (Id, i64, i64) = sqlx::query_as(doc)
-        .bind(l.owner.workspace)
-        .bind(deal)
-        .fetch_one(&l.db)
-        .await
-        .unwrap();
-    assert!(rev > before);
-    assert_eq!((new, source), (id, rev));
 }
 
 #[tokio::test]

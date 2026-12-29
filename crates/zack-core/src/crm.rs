@@ -12,5 +12,4 @@ pub mod mail;
 pub mod merge;
 pub(crate) mod notes;
 pub mod query;
-pub(crate) mod report;
 pub(crate) mod setup;

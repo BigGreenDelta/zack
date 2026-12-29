@@ -63,12 +63,6 @@ pub const POINTERS: &[Pointer] = &[
     p("visits", "contact_id", Some(Person), Moves::One),
     p("import_links", "id", None, Moves::Own),
     p(
-        "deal_moves",
-        "deal_id",
-        Some(Sale),
-        Moves::Stays("the way that the other deal took is not the way of this one"),
-    ),
-    p(
         "import_before",
         "id",
         None,
@@ -140,8 +134,6 @@ fn gaps(of: CrmKind) -> &'static [&'static [&'static str]] {
             &["website"],
             &["linkedin"],
             &["address", "zip", "city", "country"],
-            &["lifecycle"],
-            &["lead"],
             &["source"],
         ],
         Firm => &[
@@ -154,8 +146,6 @@ fn gaps(of: CrmKind) -> &'static [&'static [&'static str]] {
             &["size"],
             &["address", "zip", "city", "country"],
             &["about"],
-            &["lifecycle"],
-            &["lead"],
             &["source"],
         ],
         _ => &[
@@ -163,9 +153,6 @@ fn gaps(of: CrmKind) -> &'static [&'static [&'static str]] {
             &["project_id"],
             &["cents", "currency"],
             &["close_on"],
-            &["priority"],
-            &["kind"],
-            &["probability"],
             &["next"],
             &["about"],
             &["reason"],
@@ -343,8 +330,6 @@ struct Before {
     names: (String, String),
     /// The ids of other programs, as `[source, account, outside]`.
     links: Vec<Value>,
-    /// Views that ask for this record.
-    views: Vec<Value>,
 }
 
 struct Pair {
@@ -529,7 +514,6 @@ pub async fn crm_merge(
             text(&pair.keep, "name").into(),
         ),
         links: vec![],
-        views: vec![],
     };
     let mut frame = Frame::default();
     write(tx, workspace, pair.table, input.keep, &before.now).await?;
@@ -570,18 +554,6 @@ pub async fn crm_merge(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let views: Vec<(Id, i64, Value, bool, Id)> = sqlx::query_as(
-        "UPDATE crm_views v SET rules=replace(v.rules::text,$2,$3)::jsonb,rev=v.rev+1,updated_at=now()
-         FROM (SELECT id,rules FROM crm_views WHERE workspace_id=$1 AND strpos(rules::text,$2)>0) o WHERE v.workspace_id=$1 AND v.id=o.id
-         RETURNING v.id,v.rev,jsonb_build_object('id',v.id,'was',o.rules,'now',v.rules),v.visibility='private',v.owner_id",
-    )
-    .bind(workspace)
-    .bind(input.gone.to_string())
-    .bind(input.keep.to_string())
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    before.views = follow_views(tx, workspace, views, &mut frame).await?;
 
     let event = tell(tx, &call, &pair, old, frame).await?;
     sqlx::query("INSERT INTO crm_merges(workspace_id,of,keep_id,gone_id,before,actor_id,event_id) VALUES($1,$2,$3,$4,$5,$6,$7)")
@@ -625,27 +597,6 @@ async fn rename(
         .bind(from)
         .bind(to);
     rows.fetch_all(&mut **tx).await.map_err(db)
-}
-/// Whoever sees a view hears that it changed.
-async fn follow_views(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    views: Vec<(Id, i64, Value, bool, Id)>,
-    frame: &mut Frame,
-) -> Result<Vec<Value>, ErrorCode> {
-    let mut all = vec![];
-    for (id, rev, row, private, owner) in views {
-        deals::follow(
-            tx,
-            workspace,
-            "crm_view",
-            vec![(id, rev, private, owner)],
-            frame,
-        )
-        .await?;
-        all.push(row);
-    }
-    Ok(all)
 }
 /// One line in the history about both, and everything that a commit about them needs.
 async fn tell(
@@ -870,16 +821,6 @@ pub(crate) async fn undo(tx: &mut Tx<'_>, call: Call<'_>, event: &Event) -> Resu
     .execute(&mut **tx)
     .await
     .map_err(db)?;
-    let views: Vec<(Id, i64, Value, bool, Id)> = sqlx::query_as(
-        "UPDATE crm_views v SET rules=x->'was',rev=v.rev+1,updated_at=now() FROM jsonb_array_elements($2) x
-         WHERE v.workspace_id=$1 AND v.id=(x->>'id')::uuid AND v.rules=x->'now' RETURNING v.id,v.rev,'null'::jsonb,v.visibility='private',v.owner_id",
-    )
-    .bind(workspace)
-    .bind(Value::Array(before.views))
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    follow_views(tx, workspace, views, &mut frame).await?;
     sqlx::query("UPDATE crm_merges SET undone_at=now() WHERE workspace_id=$1 AND id=$2")
         .bind(workspace)
         .bind(merge)

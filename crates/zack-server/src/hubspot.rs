@@ -577,8 +577,7 @@ impl Reader<'_> {
                     true => StageKind::Lost,
                     false => StageKind::Open,
                 };
-                let percent = (likely.clamp(0.0, 1.0) * 100.0).round() as u8;
-                Some(json!({"outside": stage.get("id").and_then(number)?, "name": text(stage, "label")?, "kind": kind, "probability": percent}))
+                Some(json!({"outside": stage.get("id").and_then(number)?, "name": text(stage, "label")?, "kind": kind}))
             });
             let stages: Vec<Value> = stages.collect();
             let data = Map::from_iter([

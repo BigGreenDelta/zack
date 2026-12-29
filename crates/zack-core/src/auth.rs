@@ -590,7 +590,7 @@ macro_rules! canonical {
 fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave NoteList CompanyList CompanySave DealList DealSave
-        CrmSetup CrmSave CrmMerge CrmReport CrmImport TimeList TimeSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
+        CrmSetup CrmSave CrmMerge CrmImport TimeList TimeSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment TalkRead ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
@@ -878,7 +878,7 @@ async fn replayed(
         }
         Input::CrmSave(_) | Input::CrmMerge(_) => {
             let mut result=result;
-            for (field,kind) in [("contact","contact"),("company","company"),("deal","deal"),("view","crm_view")] {
+            for (field,kind) in [("contact","contact"),("company","company"),("deal","deal")] {
                 if result[field].is_object(){check_customer(tx,viewer,kind,&result[field]).await?;}
             }
             if let Some(next)=result.pointer("/contact/next").and_then(|v|v.as_str())
@@ -915,7 +915,6 @@ async fn replayed(
         | Input::CompanyList(_)
         | Input::DealList(_)
         | Input::CrmSetup(_)
-        | Input::CrmReport(_)
         | Input::TimeList(_)
         | Input::IssueList(_)
         | Input::IssueGet(_)

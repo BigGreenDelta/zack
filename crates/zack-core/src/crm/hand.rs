@@ -18,9 +18,8 @@ const SAID: [&str; 10] = [
     "stage_since",
     "closed",
 ];
-/// Whom a record is for and whether it is there have rules of their own, and so does the place on a
-/// board. Nobody writes them by hand.
-const APART: [&str; 3] = ["scope", "archived", "position"];
+/// Whom a record is for and whether it is there have rules of their own.
+const APART: [&str; 2] = ["scope", "archived"];
 
 /// The names of the fields that differ, own ones as `fields.key`, and whether there was a value.
 fn changed(before: &Value, after: &Value) -> Vec<(String, bool)> {

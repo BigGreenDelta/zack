@@ -180,12 +180,6 @@ const OWN: &str = concat!(
     WHEN 'deal' THEN (SELECT ",
     made_level!("_k"),
     " FROM deals _k WHERE _k.workspace_id=$1 AND _k.id={id})
-    WHEN 'crm_view' THEN (SELECT ",
-    level!(
-        "_v.visibility='private' AND _v.owner_id<>{actor} AND _v.owner_id IS DISTINCT FROM {reader}",
-        "_v.archived_at IS NOT NULL"
-    ),
-    " FROM crm_views _v WHERE _v.workspace_id=$1 AND _v.id={id})
     WHEN 'crm_pipeline' THEN (SELECT (archived_at IS NOT NULL)::int FROM crm_pipelines WHERE workspace_id=$1 AND id={id})
     WHEN 'crm_field' THEN (SELECT (archived_at IS NOT NULL)::int FROM crm_fields WHERE workspace_id=$1 AND id={id})
     WHEN 'crm_settings' THEN (SELECT 0 FROM crm_settings WHERE workspace_id=$1 AND id={id})

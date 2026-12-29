@@ -1036,7 +1036,7 @@ pub async fn result_sources(
         *standing == Standing::Hidden
             && matches!(
                 kind.as_str(),
-                "issue" | "page" | "contact" | "company" | "deal" | "contact_note" | "crm_view"
+                "issue" | "page" | "contact" | "company" | "deal" | "contact_note"
             )
             && rows.contains(&object(kind, *id))
     }) {

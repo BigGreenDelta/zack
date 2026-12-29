@@ -1,15 +1,14 @@
-//! The rules of a view as SQL. `zack_proto::rules` reads them once into a plan, for records in memory
-//! and for this, so both mean the same. `tests/crm_rules.rs` compares the two.
+//! The rules of a list as SQL. `zack_proto::rules` reads them once into a plan.
 //!
 //! ```ignore
 //! let setup = Setup::load(tx, &viewer).await?;
-//! let mut q = Query::new(CrmKind::Deal, input.rules.as_ref(), input.sort.as_deref(), input.text.as_deref(), &viewer, &setup)?;
+//! let mut q = Query::new(CrmKind::Deal, input.rules.as_deref(), input.sort.as_deref(), input.text.as_deref(), &viewer, &setup)?;
 //! let owner = q.bind(input.owner);
 //! q.and(format!("({owner}::uuid IS NULL OR d.owner_id={owner})"));
 //! let page = q.page(tx, "d.*", limit, cursors.read(input.cursor.as_deref())?).await?;
 //! ```
 //!
-//! The aliases are `k` for contacts, `c` for companies, `d` for deals and `i` for issues. What the
+//! The aliases are `k` for contacts, `c` for companies and `d` for deals. What the
 //! viewer may not see is already left out, archived records are not. `$1` to `$4` are the workspace,
 //! the actor, the owning human and whether private records are readable, as in `access`.
 use crate::access::{Viewer, db, scope_tx, total, unjson, unwire, wrong};
@@ -17,7 +16,7 @@ use crate::{Tx, human_of};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::{Arguments, Encode, Postgres, Row, Type};
-use zack_proto::crm_fields::{Holds, Known, Points, find};
+use zack_proto::crm_fields::{Holds, Known, Points};
 use zack_proto::rules::{Asks, LETTERS, Order, Plan, Range, Seen, Test, stages};
 use zack_proto::{ErrorCode::*, *};
 
@@ -100,21 +99,17 @@ pub(crate) fn field(row: &PgRow) -> Result<Field, ErrorCode> {
         name: row.get("name"),
         r#type: unwire(row.get("type"))?,
         options: (!options.is_empty()).then_some(options),
-        group: row.get("group"),
-        required: row.get::<bool, _>("required").then_some(true),
         position: row.get("position"),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
     })
 }
 pub(crate) fn pipeline(row: &PgRow) -> Result<Pipeline, ErrorCode> {
-    let goals: Vec<Goal> = unjson(row.get("goals"))?;
     Ok(Pipeline {
         id: row.get("id"),
         rev: Rev::new(row.get("rev"))?,
         name: row.get("name"),
         position: row.get("position"),
         stages: unjson(row.get("stages"))?,
-        goals: (!goals.is_empty()).then_some(goals),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
     })
 }
@@ -154,15 +149,7 @@ pub struct Query<'a> {
     kind: CrmKind,
     setup: &'a Setup,
 }
-fn table(of: CrmKind) -> (&'static str, &'static str) {
-    match of {
-        CrmKind::Contact => ("contacts", "k"),
-        CrmKind::Company => ("companies", "c"),
-        CrmKind::Deal => ("deals", "d"),
-        CrmKind::Task => ("issues", "i"),
-    }
-}
-/// Row filter for any of the four tables, as `contact_visible` and `issue_visible` have it.
+/// Row filter for a table of customers and for issues, as `contact_visible` and `issue_visible` have it.
 fn visible(alias: &str) -> String {
     let human = human_of!("o.workspace_id", "o.creator_id").replace("o.", &format!("{alias}."));
     format!("({alias}.scope='workspace' OR ($4 AND ({alias}.creator_id=$2 OR $3={human})))")
@@ -187,7 +174,7 @@ impl<'a> Query<'a> {
     /// Refuses what cannot be read and names `rules` or `sort`.
     pub fn new(
         kind: CrmKind,
-        rules: Option<&Rules>,
+        rules: Option<&[Rule]>,
         sort: Option<&[Sort]>,
         text: Option<&str>,
         viewer: &Viewer,
@@ -195,20 +182,22 @@ impl<'a> Query<'a> {
     ) -> Result<Self, ErrorCode> {
         let seen = Seen {
             // The owner of a customer or a deal is a person, so for an agent it is the one behind it.
-            me: match kind {
-                CrmKind::Task => viewer.actor,
-                _ => viewer.owner,
-            },
+            me: viewer.owner,
             now: setup.now,
             // Right for today. Where other days begin is a question for Postgres.
             zone: &setup.offset,
             fields: &setup.fields,
-            pipelines: &setup.pipelines,
-            others: &(),
         };
-        let plan = Plan::new(kind, rules, text, &seen).map_err(|_| wrong("rules"))?;
+        let plan =
+            Plan::new(kind, rules.unwrap_or_default(), text, &seen).map_err(|_| wrong("rules"))?;
         let order = Order::new(kind, sort, &setup.fields).map_err(|_| wrong("sort"))?;
-        let (table, alias) = table(kind);
+        let (table, alias) = match kind {
+            CrmKind::Contact => ("contacts", "k"),
+            CrmKind::Company => ("companies", "c"),
+            CrmKind::Deal => ("deals", "d"),
+            // A task is an issue, and those have their own list.
+            CrmKind::Task => return Err(wrong("of")),
+        };
         let mut q = Self {
             table,
             alias,
@@ -226,16 +215,9 @@ impl<'a> Query<'a> {
         // Postgres has to know the type of each, also where a statement does not use it.
         q.and("($2::uuid,$3::uuid,$4::boolean) IS NOT NULL");
         q.words(&plan);
-        let any: Vec<String> = plan
-            .any
-            .iter()
-            .map(|group| {
-                let all: Vec<String> = group.iter().map(|t| q.test(t)).collect();
-                format!("({})", all.join(" AND "))
-            })
-            .collect();
-        if !any.is_empty() {
-            q.and(format!("({})", any.join(" OR ")));
+        for test in &plan.all {
+            let test = q.test(test);
+            q.and(test);
         }
         for (field, down) in order.by {
             let (sql, cast) = q.sorted(field);
@@ -257,26 +239,13 @@ impl<'a> Query<'a> {
     pub fn and(&mut self, condition: impl Into<String>) {
         self.wheres.push(condition.into());
     }
-    /// Another order than the one of a field, like the places on a board. `cast` is its type.
-    pub fn by(&mut self, sql: &str, cast: &'static str) {
-        self.order = vec![Sorted {
-            sql: sql.into(),
-            down: false,
-            cast,
-        }];
-    }
-    /// Nothing happened with it for so many days. One where nothing ever did counts from its first.
+    /// They have not heard from us for so many days, or never.
     pub fn quiet(&mut self, days: u32) {
-        let (a, now, days) = (self.alias, self.setup.now, i64::from(days) * 24);
-        let (now, hours) = (self.bind(now), self.bind(days as i32));
+        let (a, now, hours) = (self.alias, self.setup.now, days as i32 * 24);
+        let (now, hours) = (self.bind(now), self.bind(hours));
         self.and(format!(
-            "greatest({a}.last_at,{a}.created_at)<={now}::timestamptz-make_interval(hours=>{hours}::int)"
+            "coalesce({a}.contacted_at<={now}::timestamptz-make_interval(hours=>{hours}::int),true)"
         ));
-    }
-    /// A field as SQL, empty as null, for `and` and `all`: the sum of `weighted`, for example.
-    pub fn field(&mut self, name: &str) -> Result<String, ErrorCode> {
-        let field = find(self.kind, name, &self.setup.fields).ok_or(Unavailable)?;
-        Ok(self.value(field))
     }
     fn from(&self) -> String {
         let (table, a) = (self.table, self.alias);
@@ -384,33 +353,15 @@ impl<'a> Query<'a> {
         };
         let name = builtin.name;
         match name {
-            "owner" | "project" | "parent" | "creator" | "pipeline" | "stage" | "assignee" => {
+            "owner" | "project" | "parent" | "creator" | "pipeline" | "stage" => {
                 format!("{a}.{name}_id")
             }
             "last" | "contacted" | "created" | "closed" => format!("{a}.{name}_at"),
-            "about.contacts" | "about.companies" | "about.deals" => {
-                format!("{a}.{}", name.replace('.', "_"))
-            }
-            "labels" if self.kind == CrmKind::Task => {
-                "ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id)".into()
-            }
-            "priority" => format!("nullif({a}.priority,'none')"),
-            "probability" => self.probability(),
-            "weighted" => {
-                let percent = self.probability();
-                format!(concat!(crate::deal_weighted!("{}::int"), "::float8"), percent)
-            }
             "stage_days" => {
                 let now = self.bind(self.setup.now);
-                format!("greatest(floor(extract(epoch FROM {now}::timestamptz-{a}.stage_since)/86400),0)::float8")
-            }
-            "stale" => {
-                let still = stages(&self.setup.pipelines).map(|s| {
-                    s.stale_days.filter(|_| s.kind == StageKind::Open).map(f64::from)
-                });
-                let days = self.of_stage(still.collect());
-                let now = self.bind(self.setup.now);
-                format!("coalesce(greatest({a}.stage_since,{a}.last_at)<={now}::timestamptz-{days}*interval '24 hours',false)")
+                format!(
+                    "greatest(floor(extract(epoch FROM {now}::timestamptz-{a}.stage_since)/86400),0)::float8"
+                )
             }
             "next_task" => self.next_task(),
             "contacts" if self.kind == CrmKind::Company => {
@@ -438,17 +389,6 @@ impl<'a> Query<'a> {
             },
         }
     }
-    /// What the stage of a deal says, one number for each in the order of `stages`.
-    fn of_stage(&mut self, each: Vec<Option<f64>>) -> String {
-        let ids: Vec<Id> = stages(&self.setup.pipelines).map(|s| s.id).collect();
-        let (ids, each) = (self.bind(ids), self.bind(each));
-        format!("({each}::float8[])[array_position({ids}::uuid[],d.stage_id)]")
-    }
-    fn probability(&mut self) -> String {
-        let each = stages(&self.setup.pipelines).map(|s| Some(s.probability.into()));
-        let of_stage = self.of_stage(each.collect());
-        format!("coalesce(d.probability::float8,{of_stage})")
-    }
     /// `sql` names a record in `whose` and has something for it in `value`.
     fn join(&mut self, name: &'static str, sql: String) -> String {
         if !self.joins.iter().any(|(known, _)| *known == name) {
@@ -460,7 +400,7 @@ impl<'a> Query<'a> {
         let about = match self.kind {
             CrmKind::Contact => "about_contacts",
             CrmKind::Company => "about_companies",
-            CrmKind::Deal | CrmKind::Task => "about_deals",
+            _ => "about_deals",
         };
         let sql = format!(
             "SELECT whose,min(i.due_on) AS value FROM issues i,unnest(i.{about}) whose WHERE i.workspace_id=$1 AND i.{about}<>'{{}}'

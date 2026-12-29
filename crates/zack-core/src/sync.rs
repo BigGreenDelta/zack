@@ -1371,8 +1371,7 @@ pub(crate) async fn edge_audience(
              OR k.id IN (SELECT unnest(companies) FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))
          UNION SELECT ", human_of!("k.workspace_id","k.creator_id"),
         " FROM deals k WHERE k.workspace_id=$1 AND k.scope='private' AND (k.id=ANY($10)
-             OR k.id IN (SELECT unnest(deals) FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))
-         UNION SELECT owner_id FROM crm_views WHERE workspace_id=$1 AND id=ANY($11) AND visibility='private'"
+             OR k.id IN (SELECT unnest(deals) FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))"
     ))
     .bind(workspace)
     .bind(edge)
@@ -1384,7 +1383,6 @@ pub(crate) async fn edge_audience(
     .bind(of("contact_note"))
     .bind(of("company"))
     .bind(of("deal"))
-    .bind(of("crm_view"))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -1404,7 +1402,6 @@ pub(crate) fn customer_links(kind: &str, value: &serde_json::Value) -> Vec<(Stri
             ids.push((kind.to_owned(), id));
         }
     };
-    let about;
     let about = match kind {
         "contact_note" => {
             add("contact", &value["contact"]);
@@ -1416,15 +1413,6 @@ pub(crate) fn customer_links(kind: &str, value: &serde_json::Value) -> Vec<(Stri
             return ids;
         }
         "contact" | "deal" => value,
-        // Whose private view it is wrote the rules, and keeps it like any record of their own.
-        "crm_view" if value["visibility"] != "private" => {
-            let rules = unjson::<Option<Rules>>(value["rules"].clone());
-            about = json(&rules.ok().flatten().map(|r| crate::crm::links::ruled(&r)));
-            match &about {
-                Ok(about) => about,
-                Err(_) => return ids,
-            }
-        }
         _ => return ids,
     };
     for (field, kind) in [
@@ -1451,6 +1439,8 @@ pub(crate) async fn legacy(
         return Ok(());
     };
     let contact = match op {
+        // It shows customers, and this program knows only views of issues.
+        "view.save" if !value["customers"].is_null() => return Err(NotFound),
         "contact.save" if value["project"].is_string() => &value["id"],
         "note.save"
             if matches!(value["kind"].as_str(), Some("note" | "meeting"))
@@ -1489,7 +1479,6 @@ const KINDS: &[(&str, &str)] = &[
     ("crm_settings", "crm_settings"),
     ("crm_field", "crm_fields"),
     ("crm_pipeline", "crm_pipelines"),
-    ("crm_view", "crm_views"),
     ("company", "companies"),
     ("contact", "contacts"),
     ("deal", "deals"),
@@ -1575,10 +1564,6 @@ pub(crate) async fn rows(
             Company
         ),
         "deal" => each!(crate::crm::deals::deals(tx, viewer, ids).await?, Deal),
-        "crm_view" => each!(
-            crate::crm::setup::views(tx, viewer, Some(ids), None).await?,
-            CrmView
-        ),
         "crm_field" => each!(
             crate::crm::setup::stored_fields(tx, viewer.workspace, ids).await?,
             Field
@@ -2059,11 +2044,6 @@ async fn versions(
             crate::crm::deals::stored(tx, workspace, ids).await?,
             Deal,
             |v: &Deal| own(v.id)
-        ),
-        "crm_view" => each!(
-            crate::crm::setup::stored_views(tx, workspace, ids).await?,
-            CrmView,
-            |v: &CrmView| own(v.id)
         ),
         "crm_field" => each!(
             crate::crm::setup::stored_fields(tx, workspace, ids).await?,

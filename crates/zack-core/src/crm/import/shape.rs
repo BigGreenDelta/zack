@@ -180,13 +180,6 @@ fn places(cells: &mut Cells, cols: &mut Map<String, Value>) {
     }
     put(cols, "phone", cells.text("phone", 60));
     put(cols, "website", cells.text("website", 500));
-    put(
-        cols,
-        "lifecycle",
-        cells.has("lifecycle").and_then(values::lifecycle),
-    );
-    // Teams make up words of their own there, so one that is not known is no mistake.
-    put(cols, "lead", cells.has("lead").and_then(values::lead));
 }
 
 fn contact(sense: &Sense, cells: &mut Cells) -> Shaped {
@@ -346,19 +339,6 @@ fn deal(sense: &Sense, cells: &mut Cells) -> Shaped {
         &mut out.cols,
         "close_on",
         cells.read("close_on", values::date),
-    );
-    let kind = cells
-        .has("kind")
-        .and_then(|k| match values::squeezed(k).as_str() {
-            "newbusiness" | "neugeschäft" | "neukunde" => Some(DealKind::New),
-            "existingbusiness" | "bestandsgeschäft" | "bestandskunde" => Some(DealKind::Existing),
-            _ => None,
-        });
-    put(&mut out.cols, "kind", kind);
-    put(
-        &mut out.cols,
-        "priority",
-        cells.has("priority").and_then(priority),
     );
     put(&mut out.cols, "next", cells.text("next", 1000));
     put(&mut out.cols, "about", cells.text("about", 4000));

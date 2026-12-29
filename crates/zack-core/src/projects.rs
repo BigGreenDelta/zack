@@ -77,6 +77,7 @@ fn view(row: &PgRow) -> Result<View, ErrorCode> {
             .get::<Option<Time>, _>("archived_at")
             .is_some()
             .then_some(true),
+        customers: row.document("customers")?,
     })
 }
 
@@ -772,11 +773,23 @@ pub async fn view_save(
         .display
         .unwrap_or_else(|| kept.and_then(|v| v.display.clone()));
     let archived = input.archived.or(kept.and_then(|v| v.archived));
+    let shown = kept.and_then(|v| v.customers.as_ref());
+    let customers = match input.customers {
+        Some(Some(new)) if Some(&new) != shown => {
+            Some(crate::crm::setup::shows(tx, viewer.workspace, shown, new).await?)
+        }
+        Some(new) => new,
+        None => shown.cloned(),
+    };
+    if customers.is_some() && !input.filter.is_empty() {
+        return Err(wrong("filter"));
+    }
     let row = sqlx::query(
-        "INSERT INTO saved_views(workspace_id,id,owner_id,name,filter,layout,visibility,icon,display,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $10 THEN now() END)
+        "INSERT INTO saved_views(workspace_id,id,owner_id,name,filter,layout,visibility,icon,display,archived_at,customers)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $10 THEN now() END,$11)
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,filter=excluded.filter,layout=excluded.layout,
-           visibility=excluded.visibility,icon=excluded.icon,display=excluded.display,archived_at=excluded.archived_at,rev=saved_views.rev+1,updated_at=now() RETURNING *",
+           visibility=excluded.visibility,icon=excluded.icon,display=excluded.display,archived_at=excluded.archived_at,
+           customers=excluded.customers,rev=saved_views.rev+1,updated_at=now() RETURNING *",
     )
     .bind(viewer.workspace)
     .bind(input.id)
@@ -788,6 +801,7 @@ pub async fn view_save(
     .bind(icon)
     .bind(display.as_ref().map(json).transpose()?)
     .bind(archived == Some(true))
+    .bind(customers.as_ref().map(json).transpose()?)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

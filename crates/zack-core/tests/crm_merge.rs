@@ -137,7 +137,6 @@ impl World {
             "issues",
             "visits",
             "import_links",
-            "crm_views",
         ] {
             parts.push(format!("SELECT '{table}'||(to_jsonb(k)-'rev'-'updated_at')::text AS r FROM {table} k WHERE workspace_id=$1"));
         }
@@ -212,11 +211,6 @@ impl World {
         )
         .await
         .unwrap();
-        sqlx::query("DELETE FROM deal_moves WHERE deal_id=$1")
-            .bind(id)
-            .execute(&self.admin)
-            .await
-            .unwrap();
         sqlx::query("DELETE FROM deals WHERE id=$1")
             .bind(id)
             .execute(&self.admin)
@@ -244,13 +238,8 @@ async fn every_column_that_points_at_a_customer_is_named() {
         "companies.labels",
         "deals.labels",
         "deals.stage_id",
-        "crm_views.pipeline_id",
         "crm_merges.event_id",
         "crm_merges.actor_id",
-        "deal_moves.from_pipeline",
-        "deal_moves.from_stage",
-        "deal_moves.pipeline_id",
-        "deal_moves.stage_id",
         "import_seen.was_run",
     ]
     .into();
@@ -339,7 +328,7 @@ async fn two_contacts_become_one_and_two_again() {
         .await;
     let two = w.add("contact_notes", with(json!({"kind": "call", "text": "both", "contacts": [gone, keep], "contact_id": gone, "source": "hubspot"}))).await;
     let deal = w.add("deals", json!({"name": "Halle 4", "pipeline_id": pipeline, "stage_id": stage, "currency": "EUR", "contacts": [gone], "companies": [],
-        "labels": [], "fields": {}, "by_hand": [], "state": "open", "scope": "workspace", "position": 1, "stage_since": "2026-01-01T00:00:00Z"})).await;
+        "labels": [], "fields": {}, "by_hand": [], "state": "open", "scope": "workspace", "stage_since": "2026-01-01T00:00:00Z"})).await;
     let issue = w.call(w.ada, "issue.create", json!({"id": Id::new_v4(), "mode": "commit", "fields": {"title": "Call back", "about": {"contacts": [gone]}}})).await;
     issue.unwrap();
     w.add(
@@ -347,15 +336,6 @@ async fn two_contacts_become_one_and_two_again() {
         json!({"actor_id": w.ada.actor, "contact_id": gone, "agents": false}),
     )
     .await;
-    let view = Id::new_v4();
-    sqlx::query("INSERT INTO crm_views(workspace_id,id,owner_id,of,name,rules) VALUES($1,$2,$3,'deal','Hers',$4)")
-        .bind(w.ada.workspace)
-        .bind(view)
-        .bind(w.ada.actor)
-        .bind(json!({"any": [{"all": [{"field": "contacts", "is": "is", "value": gone}]}]}))
-        .execute(&w.admin)
-        .await
-        .unwrap();
     let run = Id::new_v4();
     w.call(
         w.ada,
@@ -530,7 +510,7 @@ async fn deals_merge_and_not_everybody_may() {
     let (pipeline, stage) = w.pipeline().await;
     let deal = |name: &str, more: Value| {
         let mut all = json!({"name": name, "pipeline_id": pipeline, "stage_id": stage, "currency": "EUR", "contacts": [], "companies": [], "labels": [],
-            "fields": {}, "by_hand": [], "state": "open", "scope": "workspace", "position": 1, "stage_since": "2026-01-01T00:00:00Z"});
+            "fields": {}, "by_hand": [], "state": "open", "scope": "workspace", "stage_since": "2026-01-01T00:00:00Z"});
         all.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());

@@ -24,7 +24,6 @@ fn event(row: &PgRow) -> Result<Event, ErrorCode> {
         changes: row.document("safe_changes")?.unwrap_or_default(),
         undoable: row.get("open"),
         inverse_of: row.get("inverse_of"),
-        left: None,
     })
 }
 
@@ -54,7 +53,7 @@ async fn shown(tx: &mut Tx<'_>, viewer: &Viewer, row: &PgRow) -> Result<Event, E
         if let Ref::Object { kind, .. } = &change.subject
             && matches!(
                 change.field.as_str(),
-                "contact" | "about" | "contacts" | "companies" | "parent" | "rules"
+                "contact" | "about" | "contacts" | "companies" | "parent"
             )
         {
             for value in [&change.before, &change.after].into_iter().flatten() {
@@ -359,11 +358,10 @@ pub async fn event_undo(
         .execute(&mut **tx)
         .await
         .map_err(db)?;
-    let mut left = vec![];
     if original.op == "crm.merge" {
         Box::pin(crate::crm::merge::undo(tx, call, &original)).await?;
     } else {
-        undo_one(tx, call, &viewer, &original, &mut left).await?;
+        undo_one(tx, call, &viewer, &original).await?;
     }
     let row = sqlx::query(
         "SELECT *,false AS open FROM audit_events WHERE workspace_id=$1 AND inverse_of=$2",
@@ -373,90 +371,7 @@ pub async fn event_undo(
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    let mut undone = shown(tx, &viewer, &row).await?;
-    undone.left = (!left.is_empty()).then_some(left);
-    Ok(undone)
-}
-/// Takes back the tasks and the news with these ids that came in the commit `seq`. One that somebody
-/// touched, or that was sent out, stays as it is and is in the answer.
-pub(crate) async fn take_back(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    viewer: &Viewer,
-    ids: &[Id],
-    seq: Seq,
-) -> Result<Vec<Ref>, ErrorCode> {
-    let subjects: Vec<String> = ids
-        .iter()
-        .flat_map(|id| ["issue", "request"].map(|kind| object(kind, *id).to_string()))
-        .collect();
-    let made: Vec<(Id, String)> = sqlx::query_as(
-        "SELECT id,subjects[1] FROM audit_events WHERE workspace_id=$1 AND subjects[1]=ANY($2) AND sync_seq=$3
-           AND op IN ('issue.create','request.ask') ORDER BY created_at,id",
-    )
-    .bind(viewer.workspace)
-    .bind(subjects)
-    .bind(seq.get())
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let mut left = vec![];
-    for (event, subject) in made {
-        let subject: Ref = subject.parse()?;
-        sqlx::query("SAVEPOINT made")
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
-        match take_one(tx, call, viewer, event, &subject).await {
-            Ok(true) => {}
-            Ok(false) | Err(Forbidden | InvalidTransition | StaleRevision) => {
-                sqlx::query("ROLLBACK TO SAVEPOINT made")
-                    .execute(&mut **tx)
-                    .await
-                    .map_err(db)?;
-                left.push(subject);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    // Whatever comes next takes back none of these.
-    sqlx::query("SELECT set_config('zack.undo','',true)")
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-    Ok(left)
-}
-async fn take_one(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    viewer: &Viewer,
-    event: Id,
-    subject: &Ref,
-) -> Result<bool, ErrorCode> {
-    let Ref::Object { kind, id } = subject else {
-        return Err(Unavailable);
-    };
-    recall(tx, viewer.workspace, event).await?;
-    sqlx::query("SELECT set_config('zack.undo',$1,true)")
-        .bind(event.to_string())
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-    if kind == "request" {
-        return crate::requests::untell(tx, viewer.workspace, *id).await;
-    }
-    let gone: bool = sqlx::query_scalar(
-        "SELECT archived_at IS NOT NULL FROM issues WHERE workspace_id=$1 AND id=$2",
-    )
-    .bind(viewer.workspace)
-    .bind(id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    if !gone {
-        crate::issues::withdraw(tx, call, viewer, *id).await?;
-    }
-    Ok(true)
+    shown(tx, &viewer, &row).await
 }
 
 async fn undo_one(
@@ -464,7 +379,6 @@ async fn undo_one(
     call: Call<'_>,
     viewer: &Viewer,
     original: &Event,
-    left: &mut Vec<Ref>,
 ) -> Result<(), ErrorCode> {
     let (kind, id, changes) = match original.changes.first() {
         Some(Change {
@@ -518,9 +432,8 @@ async fn undo_one(
             crate::requests::unmention(tx, call, id).await?;
         }
         "page" => undo_page(tx, call, viewer, id, changes, created("version")).await?,
-        "deal" => *left = crate::crm::deals::undo(tx, call, viewer, id, original).await?,
-        "contact_note" | "contact" | "company" | "crm_view" | "crm_field" | "crm_pipeline"
-        | "crm_settings" => {
+        "deal" => crate::crm::deals::undo(tx, call, viewer, id, changes).await?,
+        "contact_note" | "contact" | "company" | "crm_field" | "crm_pipeline" | "crm_settings" => {
             undo_customer(tx, call, viewer, kind, id, changes).await?;
         }
         "time_entry" => crate::time::undo(tx, call, viewer, original).await?,
@@ -699,12 +612,6 @@ async fn undo_customer(
                 }
                 save.as_object_mut().ok_or(Unavailable)?.remove("id");
             }
-            if part == "field" && save.get("required").is_some_and(serde_json::Value::is_null) {
-                save["required"] = false.into();
-            }
-            if part == "pipeline" && save.get("goals").is_some_and(serde_json::Value::is_null) {
-                save["goals"] = serde_json::json!([]);
-            }
             crm::setup::crm_save(tx, call, unjson(serde_json::json!({(part):save}))?).await?;
         }
     }
@@ -836,7 +743,7 @@ async fn undo_save(
         fields.entry("color").or_insert(serde_json::Value::Null);
     }
     if kind == "saved_view" {
-        for field in ["icon", "display"] {
+        for field in ["icon", "display", "customers"] {
             fields.entry(field).or_insert(serde_json::Value::Null);
         }
         fields.entry("archived").or_insert(false.into());

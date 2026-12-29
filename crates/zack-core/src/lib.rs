@@ -474,9 +474,6 @@ impl Core {
             Input::CrmMerge(v) => {
                 serde_json::to_value(Box::pin(crm::merge::crm_merge(tx, call, *v)).await?)
             }
-            Input::CrmReport(v) => {
-                serde_json::to_value(crm::report::crm_report(tx, call, *v).await?)
-            }
             Input::CrmImport(v) => {
                 serde_json::to_value(Box::pin(crm::import::crm_import(tx, call, *v)).await?)
             }

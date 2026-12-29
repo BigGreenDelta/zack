@@ -6,7 +6,7 @@ use super::{Next, ORDER, Run, finish};
 use crate::Tx;
 use crate::access::{Viewer, db, refuse, unjson, wire};
 use crate::sync::Frame;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use zack_proto::{ErrorCode::*, *};
 
 /// So many records in one step.
@@ -130,9 +130,6 @@ pub(super) async fn advance(
             _ => &[],
         };
         let moved: Vec<Id> = back.iter().map(|(id, _)| *id).collect();
-        if of == ImportKind::Deal {
-            moves(tx, run, &back).await?;
-        }
         for (id, rev) in update(tx, run.auth.workspace, of, extra, back).await? {
             touch(tx, run.auth.workspace, frame, of, id, rev).await?;
         }
@@ -225,7 +222,6 @@ async fn used(tx: &mut Tx<'_>, run: &Run, of: ImportKind, row: &Row) -> Result<b
             OR EXISTS(SELECT FROM time_entries WHERE workspace_id=$1 AND issue_id=$2)
             OR EXISTS(SELECT FROM attachments WHERE workspace_id=$1 AND issue_id=$2)",
         ImportKind::Pipeline => "SELECT EXISTS(SELECT FROM deals WHERE workspace_id=$1 AND pipeline_id=$2 AND archived_at IS NULL)
-            OR EXISTS(SELECT FROM crm_views WHERE workspace_id=$1 AND pipeline_id=$2 AND archived_at IS NULL)
             OR NOT EXISTS(SELECT FROM crm_pipelines WHERE workspace_id=$1 AND id<>$2 AND archived_at IS NULL)",
         ImportKind::Field => {
             let (of, key) = (row.now.get("of").and_then(Value::as_str), row.now.get("key").and_then(Value::as_str));
@@ -346,28 +342,6 @@ async fn setup(
     Ok(None)
 }
 
-/// A deal that goes back to its stage has a line for that way too. The deals still stand where the run
-/// put them.
-async fn moves(
-    tx: &mut Tx<'_>,
-    run: &Run,
-    back: &[(Id, Map<String, Value>)],
-) -> Result<(), ErrorCode> {
-    let all = back.iter().map(|(id, flat)| json!({"id": id, "pipeline_id": flat.get("pipeline_id"), "stage_id": flat.get("stage_id"), "state": flat.get("state")}));
-    sqlx::query(
-        "INSERT INTO deal_moves(workspace_id,deal_id,from_pipeline,from_stage,pipeline_id,stage_id,state,actor_id)
-         SELECT $1,d.id,d.pipeline_id,d.stage_id,n.pipeline_id,n.stage_id,n.state,$3
-         FROM jsonb_populate_recordset(NULL::deals,$2) n JOIN deals d ON d.workspace_id=$1 AND d.id=n.id
-         WHERE (d.pipeline_id,d.stage_id) IS DISTINCT FROM (n.pipeline_id,n.stage_id)",
-    )
-    .bind(run.auth.workspace)
-    .bind(Value::Array(all.collect()))
-    .bind(run.auth.actor)
-    .execute(&mut **tx)
-    .await
-    .map_err(db)?;
-    Ok(())
-}
 /// Contacts are found by what was said with them.
 async fn search(tx: &mut Tx<'_>, run: &Run, undone: &[Id], moved: &[Id]) -> Result<(), ErrorCode> {
     let notes: Vec<Id> = undone.iter().chain(moved).copied().collect();
