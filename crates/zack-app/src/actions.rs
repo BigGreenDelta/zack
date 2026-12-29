@@ -308,6 +308,10 @@ fn app(s: &State) -> Vec<Row> {
     let roadmap = Act::ProjectTab(PTab::Roadmap);
     let mut v = vec![
         c(&icons::PLUS, "New issue", "C", Act::New(String::new())),
+        Row {
+            also: "todo note notiz private",
+            ..c(&icons::BOLT, "Quick capture", "Q", Act::Capture)
+        },
         go(&icons::INBOX, "Inbox", "G I", Inbox),
         go(&icons::USER, "My Issues", "G M", My),
         go(&icons::ISSUES, "All Issues", "G A", Issues),

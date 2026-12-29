@@ -953,6 +953,9 @@ impl State {
     pub(super) fn props_tidy(&mut self) {
         let db = &self.db;
         let here = |id: &String| db.issue(id).is_some_and(|i| !i.draft);
+        if self.props.adding.as_ref().is_some_and(|id| !here(id)) {
+            self.props.adding = None;
+        }
         if let Some(Overlay::Props(x)) = &mut self.ov {
             x.ids.retain(here);
             if x.ids.is_empty() {
@@ -960,9 +963,6 @@ impl State {
                 self.menu_lost = true;
                 self.warn(target::LOST, ToastAct::None);
             }
-        }
-        if self.props.adding.as_ref().is_some_and(|id| !here(id)) {
-            self.props.adding = None;
         }
     }
     fn open_sheet(&mut self, kind: Kind, ids: Vec<String>) {

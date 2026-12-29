@@ -1,4 +1,4 @@
-//! One key from any program: Zack comes forward with the form for a new issue.
+//! One key from any program: Zack comes forward with one line for a new issue.
 //!
 //! macOS, Windows and X11 give the key to the first program that asks, without a permission. Zack takes
 //! none where that would cost the person something, see [`key`]. `Shell::anywhere` says if it has one.
@@ -106,7 +106,7 @@ pub fn pressed(s: &mut State, tx: &mut Tx) {
     links::front(s, tx.activation_token());
     if s.free() {
         tx.resolve_popup_menu(None);
-        menu::act(s, tx, Act::New(String::new()));
+        menu::act(s, tx, Act::Capture);
     }
 }
 

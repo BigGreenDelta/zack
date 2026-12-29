@@ -927,7 +927,7 @@ impl State {
     }
 
     /// What was dragged on the timeline. Days that stay the same are not sent.
-    fn put(&mut self, d: Drag) {
+    fn dropped(&mut self, d: Drag) {
         let date = |day: i32| self.db.timeline.date(day);
         let (from, to) = (d.from.map(date), d.to.map(date));
         match d.of {
@@ -1002,7 +1002,7 @@ impl State {
             self.contact(contacts::ContactAct::Tab(false));
         }
     }
-    fn sheet(&mut self, sheet: Sheet, text: String) {
+    fn plan_sheet(&mut self, sheet: Sheet, text: String) {
         // The whole text is selected, so typing replaces it and Enter keeps it.
         self.plan.text = TextEdit::new(text);
         let remote = match &sheet {
@@ -1104,7 +1104,7 @@ impl State {
                 let (start, target) = self.ends(p);
                 let now = if end == End::Start { start } else { target };
                 let text = now.map(|d| self.write_day(d)).unwrap_or_default();
-                self.sheet(Sheet::Day { project, end }, text);
+                self.plan_sheet(Sheet::Day { project, end }, text);
             }
             Do::Kind(id, to) => self.set_kind(&id, to, false),
             Do::Color(id, bead) => {
@@ -1117,7 +1117,7 @@ impl State {
             }
             Do::NewMilestone(project) => {
                 self.visit(&project);
-                self.sheet(Sheet::NewMilestone { project }, String::new());
+                self.plan_sheet(Sheet::NewMilestone { project }, String::new());
             }
             Do::MilestoneMenu(id) => {
                 let items = self.action_items(&On::Milestone(id.clone()), 1);
@@ -1134,7 +1134,7 @@ impl State {
                     Part::Day if m.date.is_empty() => String::new(),
                     Part::Day => self.write_day(self.db.timeline.date(m.day)),
                 };
-                self.sheet(Sheet::Milestone { id, part }, text);
+                self.plan_sheet(Sheet::Milestone { id, part }, text);
             }
             Do::ArchiveMilestone(id) => {
                 let Some((_, m)) = self.milestone(&id) else {
@@ -1161,7 +1161,7 @@ impl State {
                 self.propose_cycle(&project);
                 let name = self.plan.text.text.clone();
                 let own = !project.is_empty();
-                self.sheet(Sheet::NewCycle { project, own }, name);
+                self.plan_sheet(Sheet::NewCycle { project, own }, name);
             }
             Do::Own(own) => {
                 if let Some(Overlay::Plan(Sheet::NewCycle { project, own: now })) = &mut self.ov
@@ -1187,7 +1187,7 @@ impl State {
                     Part::Name => c.name.clone(),
                     Part::Day => self.write_days(date(c.from), date(c.to)),
                 };
-                self.sheet(Sheet::Cycle { id, part }, text);
+                self.plan_sheet(Sheet::Cycle { id, part }, text);
             }
             Do::ArchiveCycle(id) => {
                 let Some(c) = self.cycle(&id).cloned() else {
@@ -1225,7 +1225,7 @@ impl State {
                 let from = self.db.timeline.today as f32 - self.span.days / 4.0;
                 self.show_span(Span { from, ..self.span });
             }
-            Do::Put(d) => self.put(d),
+            Do::Put(d) => self.dropped(d),
         }
     }
 }

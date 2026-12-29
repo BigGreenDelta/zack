@@ -101,6 +101,10 @@ pub(super) fn name(d: &Value) -> String {
     }
 }
 
+fn texts(v: &Value) -> Vec<String> {
+    serde_json::from_value(v.clone()).unwrap_or_default()
+}
+
 /// What a save of a page does besides its text: another address, its end, where its words are from.
 fn besides(input: &Value) -> [&Value; 3] {
     let moved = input["slug"] != input["base"]["slug"];
@@ -115,7 +119,8 @@ impl State {
         json!({"key": d.replaces, "kind": kind, "title": d.title.text, "body": d.desc.text,
             "project": self.db.lasting_project(&d.project), "prio": d.prio,
             "who": self.db.lasting_person(&d.who), "lead": self.db.lasting_person(&d.lead),
-            "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof})
+            "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof,
+            "line": d.line, "due": d.due, "took": d.took, "labels": d.labels})
     }
     fn draft_of(&self, d: &Value) -> Draft {
         let s = |k: &str| d[k].as_str().unwrap_or_default();
@@ -131,6 +136,14 @@ impl State {
             target: s("target").into(),
             kind: d["tier"].as_str().unwrap_or("firma").into(),
             private: d["private"] == true,
+            line: d["line"] == true,
+            // Null is a form that says nothing about a day. That somebody wants none is only lost.
+            due: serde_json::from_value(d["due"].clone())
+                .ok()
+                .flatten()
+                .map(Some),
+            took: s("took").into(),
+            labels: texts(&d["labels"]),
             replaces: d["key"].as_str().map(String::from),
             proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
         }
@@ -471,6 +484,8 @@ impl State {
             title: text(f, "title"),
             desc: text(f, "body"),
             private: s("scope") == "private",
+            due: s("due_on").parse().ok().map(Some),
+            labels: texts(&f["labels"]),
             prio: prio.unwrap_or(0) as u8,
             who: self
                 .db

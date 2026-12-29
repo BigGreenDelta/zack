@@ -159,7 +159,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
                     .child(low(txt(verb, META, t.ink2)))
                     .children(caps(t, "ret", false));
             }
-            if s.shell.anywhere && matches!(&i.act, Act::New(title) if title.is_empty()) {
+            if s.shell.anywhere && matches!(&i.act, Act::Capture) {
                 e = e.children(caps(t, "anywhere", false));
             }
             e.children(caps(t, i.keys, false))
@@ -655,6 +655,41 @@ fn enter(d: &Draft) -> &'static str {
         false => "ret",
     }
 }
+/// The day the new issue is due. One that is only offered says so with a question mark.
+fn due_chip(s: &State) -> El {
+    let t = &s.t;
+    let chip = |ink, l: &str, name: &str, act| {
+        let g = ic(&icons::CALENDAR, 14.0, t.ink3);
+        let (key, name) = ("new-Due".to_string(), format!("Due date: {name}"));
+        match ink {
+            true => prop_chip(s, key, name, g, l, act),
+            false => empty_chip(s, key, name, g, l, act),
+        }
+    };
+    let words = |d: chrono::NaiveDate| format!("{}, {}", d.format("%a"), s.say_day(d));
+    if let Some(day) = s.draft_day().1 {
+        let l = words(day);
+        return chip(true, &l, &l, Act::DraftMenu(Prop::Due));
+    }
+    match s.day_said() {
+        Some(f) => {
+            let l = format!("{}?", words(f.day));
+            chip(false, &l, &l, Act::DraftTake)
+        }
+        None => chip(false, "Due date", "none", Act::DraftMenu(Prop::Due)),
+    }
+}
+fn label_chip(s: &State) -> El {
+    let g = ic(&icons::TAG, 14.0, s.t.ink3);
+    let on = |l: &&Label| s.draft.labels.contains(&l.id);
+    let names: Vec<&str> = s.db.labels.iter().filter(on).map(|l| &*l.name).collect();
+    let (key, all) = ("new-Labels".to_string(), names.join(", "));
+    let name = format!("Labels: {}", if all.is_empty() { "none" } else { &all });
+    match all.is_empty() {
+        true => empty_chip(s, key, name, g, "Labels", Act::DraftLabels),
+        false => prop_chip(s, key, name, g, &all, Act::DraftLabels),
+    }
+}
 fn new_issue(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
     let d = &s.draft;
@@ -674,7 +709,30 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             found.map_or("Choose a project", |p| &p.name),
         ),
     };
+    let day = due_chip(s);
+    let labels = (!s.db.labels.is_empty()).then(|| label_chip(s));
+    let hidden = private(t, d.private, Act::DraftMenu(Prop::Private));
+    if d.line {
+        let more = button(t, Kind::Quiet, None, "More", "", Act::Spread).key("new-more");
+        let props = row()
+            .flex_wrap()
+            .mt(8.0)
+            .gap(6.0)
+            .items_center()
+            .child(hidden)
+            .child(day)
+            .child(project)
+            .children(labels)
+            .child(gap())
+            .child(more)
+            .child(button(t, Kind::Primary, None, "Save", "ret", Act::Create));
+        let hint = "What is on your mind? Call Anna friday";
+        let line = title_input(s, "new-title", "Quick capture", hint, Act::Create);
+        let body = col().px(20.0).pt(16.0).pb(12.0).child(line).child(props);
+        return dialog(s, size, "Quick capture", 560.0, body);
+    }
     let props = row()
+        .flex_wrap()
         .mt(8.0)
         .gap(6.0)
         .child(project)
@@ -685,7 +743,9 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             PRIORITY[d.prio as usize],
         ))
         .child(prop(s, Prop::Who, badge(s, &d.who), person(s, &d.who)))
-        .child(private(t, d.private, Act::DraftMenu(Prop::Private)));
+        .child(day)
+        .children(labels)
+        .child(hidden);
     let body = col()
         .px(20.0)
         .pt(18.0)
@@ -699,14 +759,20 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         ))
         .child(details(s, "Details", "Details", 3.0))
         .child(props);
-    let bar = foot(s).children(discard(s)).child(leave(t)).child(button(
-        t,
-        Kind::Primary,
-        None,
-        "Create issue",
-        enter(d),
-        Act::Create,
-    ));
+    let more = button(t, Kind::Quiet, None, "Create another", "", Act::CreateMore);
+    let more = tip(more.key("new-another"), "Create it and keep this form open");
+    let bar = foot(s)
+        .children(discard(s))
+        .child(leave(t))
+        .child(more)
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            "Create issue",
+            enter(d),
+            Act::Create,
+        ));
     dialog(s, size, "New issue", 560.0, col().child(body).child(bar))
 }
 fn new_project(s: &State, size: (f32, f32)) -> El {
@@ -1362,7 +1428,7 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
     go.iter_mut().for_each(|r| r.1 = &r.1[2..]);
     every.insert(0, ("Search or run".into(), "cmd K"));
     if s.shell.anywhere {
-        every.insert(1, ("New issue from any program".into(), "anywhere"));
+        every.insert(1, ("Quick capture from any program".into(), "anywhere"));
     }
     every.insert(1, ("New issue, also while you type".into(), "cmd T"));
     every.push(("Close".into(), "Esc"));
