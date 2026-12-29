@@ -109,6 +109,8 @@ The agent runs as you, with your own settings of that agent. It may edit files i
 
 To hand work over, change who works on the issue. The list shows where each agent is and whether it is ready. The agent that has the issue writes down where it stands and stops. Its files go through your git remote to the other computer, and the other agent goes on there. That computer needs `zack runner on` for the same project. If the files cannot go along, a card says why and where they are. Files that look like keys always stay.
 
+At a usage limit the work waits until the limit ends, and then the same session goes on by itself. If another agent of yours should go on instead, allow that on `/runner`. A session that you opened yourself asks you once in the Inbox what should happen.
+
 To stop one issue, move it out of **In progress** or take the assignment away. To stop everything on a computer, run `zack runner stop` there. To allow or stop a project or a computer, open `/runner` on your server. A computer without a network stops when it is online again.
 
 ## The wiki
