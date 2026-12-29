@@ -739,7 +739,7 @@ pub async fn advance(core: &Core, workspace: Id, id: Id) -> Result<Next, ErrorCo
     let mut tx = core.pool.begin().await.map_err(db)?;
     // A connection keeps the plan it once made. One from when the tables were empty reads them whole for
     // every record, and a first import fills them faster than Postgres counts anew.
-    sqlx::raw_sql("DISCARD PLANS")
+    sqlx::query("DISCARD PLANS")
         .execute(&mut *tx)
         .await
         .map_err(db)?;
