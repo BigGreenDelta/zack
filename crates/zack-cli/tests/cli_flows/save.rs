@@ -462,9 +462,10 @@ async fn codex_context_is_never_user_speech() {
         "<user_shell_command><command>cat notes</command><result>hidden</result></user_shell_command>",
         "<subagent_notification>hidden</subagent_notification>",
         "<agent_message_board_notification>hidden</agent_message_board_notification>",
-        "<internal_model_context>hidden</internal_model_context>",
-        "<user_goal>hidden</user_goal>",
-        "<recommended_plugins_instructions>hidden</recommended_plugins_instructions>",
+        r#"<codex_internal_context source="goal">hidden</codex_internal_context>"#,
+        "<goal_context>hidden</goal_context>",
+        "<recommended_plugins>hidden</recommended_plugins>",
+        "<external_client>hidden</external_client>",
         "<hook_prompt>hidden</hook_prompt>",
         "Actual question",
     ].map(|text| json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}}));

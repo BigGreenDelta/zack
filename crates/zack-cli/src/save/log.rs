@@ -273,7 +273,7 @@ impl Chat {
                 text = &text[m.end()..];
             }
             // A shell result can itself contain command markup.
-            if rx!(r"^<(?:user_shell_command|subagent_notification|agent_message_board_notification|internal_model_context|user_goal|recommended_plugins_instructions|hook_prompt)(?:\s|>)")
+            if rx!(r"^<(?:user_shell_command|subagent_notification|agent_message_board_notification|codex_internal_context|goal_context|recommended_plugins|external_[^>\s]+|hook_prompt)(?:\s|>)")
                 .find(text)
                 .is_some()
             {
