@@ -120,7 +120,8 @@ impl State {
             "project": self.db.lasting_project(&d.project), "prio": d.prio,
             "who": self.db.lasting_person(&d.who), "lead": self.db.lasting_person(&d.lead),
             "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof,
-            "line": d.line, "due": d.due, "took": d.took, "labels": d.labels})
+            "line": d.line, "due": d.due, "took": d.took, "labels": d.labels,
+            "more": d.more.value()})
     }
     fn draft_of(&self, d: &Value) -> Draft {
         let s = |k: &str| d[k].as_str().unwrap_or_default();
@@ -144,6 +145,7 @@ impl State {
                 .map(Some),
             took: s("took").into(),
             labels: texts(&d["labels"]),
+            more: templates::More::read(&d["more"]),
             replaces: d["key"].as_str().map(String::from),
             proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
         }
@@ -486,6 +488,7 @@ impl State {
             private: s("scope") == "private",
             due: s("due_on").parse().ok().map(Some),
             labels: texts(&f["labels"]),
+            more: templates::More::default(),
             prio: prio.unwrap_or(0) as u8,
             who: self
                 .db

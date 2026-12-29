@@ -6,7 +6,7 @@ use crate::state::contacts::ContactAct;
 use crate::state::lists::By;
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
-use crate::state::{plan, props};
+use crate::state::{plan, props, templates};
 use rune::{El, Icon};
 
 /// What an action is about.
@@ -75,6 +75,8 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
             let open = Act::OpenProject(id.clone());
             let mut out = vec![row(&icons::PROJECT, "Open", "", 0, open)];
             out.extend(plan::rows(s, on));
+            let keep = Act::Template(templates::Do::SaveProject(id.clone()));
+            out.push(row(&icons::PAGE, "Save as template", "", 2, keep));
             out.push(away("Archive project", Act::ArchiveProject(id.clone())));
             out
         }
@@ -126,6 +128,9 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     if let [i] = found[..]
         && !i.draft
     {
+        let keep = templates::Do::SaveIssue(i.lasting().into());
+        let keep = Act::Template(keep);
+        out.push(row(&icons::PAGE, "Save as template", "", 2, keep));
         out.push(away("Archive issue", Act::Archive(i.id.clone())));
     }
     let running = |i: &&&Issue| s.db.takes(i, Stored::Canceled);

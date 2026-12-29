@@ -23,6 +23,7 @@ pub mod plan;
 pub mod props;
 mod shown;
 mod target;
+pub mod templates;
 pub mod wiki;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
@@ -293,6 +294,7 @@ pub enum Act {
     Props(props::Do),
     Plan(plan::Do),
     Files(files::Do),
+    Template(templates::Do),
     /// Choose files for the open issue.
     PickFiles,
     SaveFile(zack_proto::Id),
@@ -513,6 +515,8 @@ pub struct Draft {
     took: String,
     /// By their ID.
     pub labels: Vec<String>,
+    /// What a template adds once it is created.
+    pub more: templates::More,
 }
 
 /// What Undo brings back into its dialog.
@@ -766,6 +770,7 @@ fn draft() -> Draft {
         due: None,
         took: String::new(),
         labels: vec![],
+        more: templates::More::default(),
     }
 }
 
@@ -3115,6 +3120,15 @@ impl State {
                 | Act::MenuRun(_)
                 | Act::DraftMenu(_)
                 | Act::DraftSet(..)
+                | Act::DraftDay(_)
+                | Act::DraftTake
+                | Act::DraftLabels
+                | Act::DraftLabel(_)
+                | Act::Spread
+                | Act::CreateMore
+                | Act::Template(
+                    templates::Do::Choose(_) | templates::Do::Use(..) | templates::Do::Only
+                )
                 | Act::Create
                 | Act::CreateProject
                 | Act::SubmitEvidence
@@ -3414,6 +3428,7 @@ impl State {
             Act::Props(act) => self.props(act),
             Act::Plan(act) => self.plan(act),
             Act::Files(act) => self.file_do(act),
+            Act::Template(act) => self.template(act),
             Act::Due(ids, to) => self.set_due(ids, to),
             Act::OtherDay(ids) => {
                 // Cmd K acts on what is open, selected or under the cursor.
@@ -4115,6 +4130,7 @@ impl State {
                         desc: TextEdit::default(),
                         due: None,
                         proof: Default::default(),
+                        more: templates::More::default(),
                         ..last
                     };
                     self.draft = next;
@@ -4444,7 +4460,7 @@ impl State {
         self.create(&issue.new_name("Issue"), |db| {
             db.issues.insert(0, issue.into())
         });
-        self.go_to(id);
+        self.go_to(id.clone());
         let mut fields = json!({
             "title": title, "body": desc, "project": project,
             "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
@@ -4463,6 +4479,9 @@ impl State {
         let input =
             json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
         self.send("issue.create", None, input);
+        for title in &d.more.subs {
+            self.sub_issue(&id, title);
+        }
     }
 
     fn create_project(&mut self) {
@@ -4525,6 +4544,13 @@ impl State {
         self.send("project.save", None, input);
         // Behind the evidence form it does not exist yet.
         let made = self.db.project(&id).is_some();
+        if made {
+            let today = chrono::Local::now().date_naive();
+            for (name, after) in d.more.stones {
+                let day = after.map(|n| today + chrono::Duration::days(n));
+                self.add_milestone(&id, name, day);
+            }
+        }
         if made && (self.ptab != PTab::Roadmap || self.proj.is_some()) {
             self.apply(Act::OpenProject(id));
         }

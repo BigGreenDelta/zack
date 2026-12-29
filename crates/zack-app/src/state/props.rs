@@ -1345,12 +1345,17 @@ impl State {
 
     fn add_sub(&mut self, id: &str) {
         let title = self.props.sub.text.trim().to_string();
-        let Some(above) = self.db.issue(id).cloned() else {
-            return;
-        };
-        if !self.fits(&title, "A title") {
-            return;
+        if self.fits(&title, "A title") && self.sub_issue(id, &title) {
+            // It is in the list and on its way, so the field is for the next one.
+            self.props.sub.clear();
+            self.keep_begun();
         }
+    }
+    /// One more issue inside this one. False if that is gone.
+    pub(super) fn sub_issue(&mut self, id: &str, title: &str) -> bool {
+        let Some(above) = self.db.issue(id).cloned() else {
+            return false;
+        };
         self.seq += 1;
         let (new, remote) = self.new_issue_id();
         let key = new.clone();
@@ -1363,7 +1368,7 @@ impl State {
             creator: self.db.me.clone(),
             up: "now".into(),
             remote,
-            ..Issue::new(&new, &title, Stored::Triage)
+            ..Issue::new(&new, title, Stored::Triage)
         };
         let me = self.db.me.clone();
         let told = format!("Sub-issue added to {}", above.called());
@@ -1385,8 +1390,6 @@ impl State {
         }
         let input = json!({"id": key, "mode": zack_proto::Mode::Commit, "fields": fields});
         self.send("issue.create", None, input);
-        // It is in the list and on its way, so the field is for the next one.
-        self.props.sub.clear();
-        self.keep_begun();
+        true
     }
 }
