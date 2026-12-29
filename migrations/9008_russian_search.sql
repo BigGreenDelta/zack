@@ -7,9 +7,12 @@ CREATE FUNCTION zack_russian(body text) RETURNS tsvector
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
     SELECT CASE WHEN body ~ '[А-Яа-яЁё]' THEN to_tsvector('russian',body) ELSE ''::tsvector END
 $$;
-ALTER TABLE search_documents ADD COLUMN ts_ru tsvector GENERATED ALWAYS AS (
-    zack_russian(title||' '||normalized_text)
-) STORED;
+ALTER TABLE search_documents ADD COLUMN ts_ru tsvector NOT NULL DEFAULT ''::tsvector;
+CREATE FUNCTION zack_index_russian() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.ts_ru := zack_russian(NEW.title||' '||NEW.normalized_text);
+    RETURN NEW;
+END $$;
 
 CREATE OR REPLACE FUNCTION zack_search_terms(d search_documents) RETURNS SETOF text
 LANGUAGE sql STABLE AS $$
@@ -22,6 +25,8 @@ $$;
 -- Existing documents need only the new words. Leave passages and revisions alone.
 ALTER TABLE search_documents NO FORCE ROW LEVEL SECURITY;
 ALTER TABLE search_postings NO FORCE ROW LEVEL SECURITY;
+UPDATE search_documents SET ts_ru=to_tsvector('russian',title||' '||normalized_text)
+    WHERE title ~ '[А-Яа-яЁё]' OR normalized_text ~ '[А-Яа-яЁё]';
 INSERT INTO search_postings
     SELECT d.workspace_id,d.id,'w'||word FROM search_documents d
     CROSS JOIN LATERAL (
@@ -31,3 +36,6 @@ INSERT INTO search_postings
     ) added(word) WHERE d.ts_ru <> ''::tsvector;
 ALTER TABLE search_postings FORCE ROW LEVEL SECURITY;
 ALTER TABLE search_documents FORCE ROW LEVEL SECURITY;
+
+CREATE TRIGGER index_russian BEFORE INSERT OR UPDATE OF title,normalized_text,ts_ru
+    ON search_documents FOR EACH ROW EXECUTE FUNCTION zack_index_russian();
