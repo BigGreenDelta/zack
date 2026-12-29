@@ -996,7 +996,7 @@ pub async fn after(
                 }
             }
         }
-        "key.request" | "key.grant" => {
+        "key.request" => {
             let batch: Batch = unjson(value)?;
             batch_changed(tx, auth.workspace, &mut frame, op, &batch).await?;
         }
@@ -1505,9 +1505,10 @@ async fn collections(
             writers: row.get("writers"),
             approvers: row.get("approvers"),
             two_yeses: row.get("two_yeses"),
-            ending: row.get("end_asked_by"),
             keys: row.document("keys")?.unwrap_or_default(),
-            // Leases are live access state. They come from key.list, never from a replica.
+            // The question whether two yeses end is over by itself after an hour, and leases are live
+            // access state. Both come from key.list, never from a replica.
+            ending: None,
             leases: vec![],
         })
     })

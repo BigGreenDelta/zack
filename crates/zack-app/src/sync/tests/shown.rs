@@ -252,6 +252,47 @@ fn whatever_the_card_says_belongs_to_the_question() {
     }
 }
 
+/// The button for keys only opens the browser, so who agreed already stands on the card.
+#[test]
+fn a_first_yes_is_named_on_the_card() {
+    const ADA: &str = "00000000-0000-4000-8000-0000000000ad";
+    for (kind, state, body) in [
+        ("key", "pending", json!({"kind":"key","batch_id":I9})),
+        (
+            "handoff",
+            "pending_release",
+            json!({"kind":"handoff","target":A1,"domain":"deploy","need":"Ship it","reason":"Ready","success":"It is out","form":"text"}),
+        ),
+    ] {
+        let mut all = rows();
+        all.push(row(
+            "actor",
+            ADA,
+            "1",
+            json!({"id":ADA,"rev":"1","enabled":true,"capabilities":[],"targets":[],"sessions":[],"keys":[],"kind":"human","name":"Ada Berg","handle":"ada"}),
+        ));
+        let access = json!({"refs":[{"ref":"pay/TOKEN","version":"1"}],"minutes":60,"says":["It receives the key."],"two_yeses":true,"yeses":[ADA]});
+        all.push(row(
+            "request",
+            I9,
+            "2",
+            json!({"id":I9,"rev":"2","kind":kind,"state":state,"from":A1,"to":U1,"body":body,
+                "card":{"summary":"To deploy","recipient":U1,"target":null,"changes":[{"field":"access","after":access}]}}),
+        ));
+        let mut db = project(all, today(), Some(U1.parse().unwrap()));
+        db.inbox.retain(|a| a.id == I9);
+        let mut d = Desk::new("i1");
+        d.sync(|d| *d = db);
+        d.wait(0.0);
+        d.wait(0.5);
+        assert!(d.ui.state.in_browser(d.ui.state.ask(I9).unwrap()));
+        let shown = d.ui.elements();
+        let shown: Vec<_> = shown.iter().filter_map(|e| e.text.as_ref()).collect();
+        let named = "Ada Berg said yes, one more is needed.";
+        assert!(shown.iter().any(|t| t.contains(named)), "{kind}: {shown:?}");
+    }
+}
+
 #[test]
 fn news_that_change_nothing_on_the_card_cost_no_wait() {
     let mut d = Desk::new("i3");

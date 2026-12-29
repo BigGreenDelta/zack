@@ -164,6 +164,20 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             };
             (key.actor, key.public_key)
         } else {
+            // Saving what is there already must not take its confirmation away. The name behind a key
+            // is not part of it.
+            let same = |key: &Key| {
+                key.id == sent.id
+                    && key
+                        .public_key
+                        .split(' ')
+                        .take(2)
+                        .eq(sent.key.split_whitespace().take(2))
+            };
+            let keys = stored(&app, &caller).await?;
+            if keys.iter().any(|key| key.by.is_some() && same(key)) {
+                return Ok(redirect(PATH));
+            }
             (caller.principal.actor, sent.key.trim().to_owned())
         };
         let input = Input::KeySsh(Box::new(KeySshInput {
