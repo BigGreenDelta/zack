@@ -73,6 +73,12 @@ struct Hello {
     /// How much of it the visitor has already. A new visit has nothing.
     got: u64,
     again: bool,
+    /// No person is in front of it. Whoever does not say counts as an agent.
+    #[serde(default = "yes")]
+    agent: bool,
+}
+fn yes() -> bool {
+    true
 }
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,6 +93,8 @@ enum No {
     Closed,
     /// Its person let this one be visited, and nothing more.
     OneWay,
+    /// Nobody there allowed agents.
+    Agents,
     Unknown,
     /// It has no news of the server and does not know who may still come in.
     Later,
@@ -98,12 +106,13 @@ enum No {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum For {
     Work,
-    /// To ask for the screen. The card there decides, so this is open to every known computer.
+    /// The screen. The switch and the card there decide on top.
     Screen,
 }
 struct Visit {
     what: For,
     who: Key,
+    agent: bool,
     name: String,
     since: Time,
     end: Arc<Notify>,
@@ -236,15 +245,18 @@ impl Road {
         let (Some(own), Some(list)) = (self.own(), self.list()) else {
             return Ok(());
         };
-        let Some(me) = list.computers.iter().find(|c| Some(c.id) == list.me) else {
+        let Some(me) = own.place(&list) else {
             return Ok(());
         };
-        if me.closed == own.closed && me.stop != Stop::Asked {
+        let same = me.closed == own.closed && me.agents_allowed == own.agents_allowed;
+        if same && me.stop != Stop::Asked && me.agents_asked == 0 {
             return Ok(());
         }
         let said = Said {
             closed: own.closed,
             asked: me.asked,
+            agents_allowed: own.agents_allowed,
+            agents_asked: me.agents_asked,
         };
         self.client.post("/api/v1/computers/said", &said).await?;
         // It tells every computer to look again, this one as well.
@@ -271,21 +283,17 @@ impl Road {
         Ok(())
     }
     /// Whether somebody may be here now. `patient`: they are here already.
-    fn admits(&self, what: For, who: &Key, patient: bool) -> Result<Level, No> {
+    fn admits(&self, who: &Key, agent: bool, patient: bool) -> Result<Level, No> {
         // Without a place in the list this computer was removed itself.
-        let mine = held(&self.list)
-            .as_ref()
-            .is_some_and(|(_, list)| list.me.is_some());
-        let own = self.own().filter(|_| mine);
-        match verdict(own.as_ref(), self.age(), who, patient) {
-            Err(No::OneWay) if what == For::Screen => Ok(Level::Ask),
-            verdict => verdict,
-        }
+        let list = self.list();
+        let own = self.own();
+        let own = own.filter(|own| list.is_some_and(|list| own.place(&list).is_some()));
+        verdict(own.as_ref(), self.age(), who, agent, patient)
     }
     /// Ends whatever is no longer allowed.
     fn enforce(&self) {
         for visit in held(&self.visits).values() {
-            if self.admits(visit.what, &visit.who, true).is_err() {
+            if self.admits(&visit.who, visit.agent, true).is_err() {
                 visit.end.notify_one();
             }
         }
@@ -336,9 +344,10 @@ impl Road {
     /// Is at the relay as long as this computer is one of them.
     async fn stand(self: &Arc<Self>, tasks: &mut JoinSet<()>) -> Result<()> {
         let own = self.own();
-        let out = self.list().is_some_and(|list| list.me.is_none());
+        let list = self.list();
+        let own = own.filter(|own| list.is_none_or(|list| own.place(&list).is_some()));
         let there = self.endpoint.borrow().clone();
-        match (own.filter(|_| !out), there) {
+        match (own, there) {
             (Some(own), there) => {
                 let me = own.me();
                 if there
@@ -418,23 +427,21 @@ impl Road {
         if self.age() > FRESH {
             let _ = self.refresh(FRESH).await;
         }
-        if self.admits(what, &who, false).is_err() {
+        if self.admits(&who, hello.agent, false).is_err() {
             // It may have been added, or let in, a moment ago.
             let _ = self.refresh(Duration::from_secs(1)).await;
         }
         let known = held(&self.again).get(&hello.visit).cloned();
-        let admitted = self.admits(what, &who, false);
-        // A screen decides about the rest itself.
-        let enough = admitted == Ok(Level::Work) || what == For::Screen;
-        let no = match (admitted, known) {
+        let no = match (self.admits(&who, hello.agent, false), known) {
             (Err(no), _) => no,
-            (Ok(_), Some((whose, again))) if enough && whose == who && hello.again => {
+            (Ok(_), Some((whose, again))) if whose == who && hello.again => {
                 let _ = again.send((hello.got, to, from, connection)).await;
                 return;
             }
-            (Ok(_), None) if enough && !hello.again && hello.visit.len() == 64 => {
+            (Ok(Level::Work), None) if !hello.again && hello.visit.len() == 64 => {
                 let first = (hello.got, to, from, connection);
-                self.visit(what, who, hello.visit, first).await;
+                self.visit(what, (who, hello.agent), hello.visit, first)
+                    .await;
                 return;
             }
             _ => No::Gone,
@@ -443,7 +450,7 @@ impl Road {
         let _ = to.finish();
         let _ = timeout(ANSWER, to.stopped()).await;
     }
-    async fn visit(&self, what: For, who: Key, visit: String, first: Arrival) {
+    async fn visit(&self, what: For, (who, agent): (Key, bool), visit: String, first: Arrival) {
         let id = self.count.fetch_add(1, Ordering::Relaxed);
         let name = self.name(&who);
         let end = Arc::new(Notify::new());
@@ -452,6 +459,7 @@ impl Road {
         let entry = Visit {
             what,
             who,
+            agent,
             name: name.clone(),
             since: crate::now(),
             end: end.clone(),
@@ -471,14 +479,15 @@ impl Road {
             // Its own notes say more.
             For::Screen => {}
         };
-        note("came");
+        note(if agent { "agent came" } else { "came" });
         let (local, there) = tokio::io::duplex(256 * 1024);
         let (read, write) = tokio::io::split(there);
         let served = async {
             if what == For::Screen {
                 let from = desk::From {
                     name: name.clone(),
-                    decides: self.admits(For::Work, &who, false) == Ok(Level::Work),
+                    decides: !agent,
+                    asks: agent,
                 };
                 let (read, write) = tokio::io::split(local);
                 return Some(self.desk.serve(from, read, write, end.notified()).await);
@@ -521,25 +530,35 @@ impl Road {
     pub async fn go(
         &self,
         name: &str,
+        agent: bool,
         read: impl AsyncRead + Send + Unpin,
         write: impl AsyncWrite + Send + Unpin,
     ) {
-        self.reach(For::Work, name, read, write).await
+        self.reach(For::Work, name, agent, read, write).await
     }
     /// The same to a screen, `None`: to the one of this computer, which needs no road.
     pub async fn go_to_screen(
         &self,
         name: Option<&str>,
+        agent: bool,
         word: Word,
         read: impl AsyncRead + Send + Unpin,
         mut write: impl AsyncWrite + Send + Unpin,
     ) {
-        if matches!(word, Word::Answer { yes: Some(_), .. }) && self.desk.is_driven() {
+        let yes = matches!(word, Word::Answer { yes: Some(_), .. });
+        let no = match yes {
+            true if agent => Some(crate::daemon::ONLY_A_PERSON),
+            true if self.desk.is_driven() => Some(desk::NOT_HERE),
+            _ => None,
+        };
+        if let Some(no) = no {
             let _ = write
-                .write_all(format!("{}\n", json!({"error":desk::NOT_HERE})).as_bytes())
+                .write_all(format!("{}\n", json!({"error":no})).as_bytes())
                 .await;
             return;
         }
+        // Whoever does not answer a question is one that asks for the screen.
+        let agent = matches!(word, Word::Use { .. });
         let Ok(mut first) = serde_json::to_vec(&word) else {
             return;
         };
@@ -548,7 +567,7 @@ impl Road {
         let me = self.own().map(|own| self.name(&own.me()));
         let is_me = |name: &str| me.as_deref() == Some(name);
         match name {
-            Some(name) if !is_me(name) => self.reach(For::Screen, name, read, write).await,
+            Some(name) if !is_me(name) => self.reach(For::Screen, name, agent, read, write).await,
             _ => {
                 if write.write_all(b"{\"ok\":true}\n").await.is_err() {
                     return;
@@ -557,6 +576,7 @@ impl Road {
                 let from = desk::From {
                     name: name.unwrap_or_else(|| "this computer".into()),
                     decides: true,
+                    asks: true,
                 };
                 self.desk
                     .serve(from, read, write, std::future::pending())
@@ -568,6 +588,7 @@ impl Road {
         &self,
         what: For,
         name: &str,
+        agent: bool,
         read: impl AsyncRead + Send + Unpin,
         mut write: impl AsyncWrite + Send + Unpin,
     ) {
@@ -588,6 +609,7 @@ impl Road {
                 road: self,
                 what,
                 key,
+                agent,
                 name: name.into(),
                 relay: own.relay.clone(),
                 visit: random_hex::<32>(),
@@ -749,6 +771,7 @@ impl Road {
         let own = self.own().ok_or_else(not_yet)?;
         let done = guest.welcome(&own, &name, signed).await;
         let lasts = done.as_ref().is_ok_and(|done| done.lasts);
+        let agents = done.as_ref().is_ok_and(|done| done.agents);
         let _ = say.send(json!({"added":{"name":name,"both":both}}));
         // It still puts its listener in place.
         let until = Instant::now() + Duration::from_secs(90);
@@ -762,7 +785,7 @@ impl Road {
             let list = self.list().map(|list| list.computers).unwrap_or_default();
             here = list.iter().any(|c| c.id == id && c.online);
         }
-        let _ = say.send(json!({"done":{"name":name,"online":here,"lasts":lasts}}));
+        let _ = say.send(json!({"done":{"name":name,"online":here,"lasts":lasts,"agents":agents}}));
         Ok(())
     }
     fn is_free(&self, name: &str) -> Result<()> {
@@ -849,14 +872,15 @@ impl Road {
                 "online":c.online,"closed":if c.key == me { own.closed } else { c.closed },
                 "removed":c.removed,"stop":c.stop,
                 "screen":if c.key == me { self.desk.screen() } else { c.screen.clone() },
+                "agents":if c.key == me { own.agents_allowed } else { c.agents_allowed },
                 // Whether it may come to this computer.
-                "comes":own.may_go(&c.key).is_some(),"known":own.known.contains_key(&c.key)})
+                "comes":own.may_go(&c.key, false).is_some(),"known":own.known.contains_key(&c.key)})
         });
         let computers: Vec<Value> = computers.collect();
         let visits: Vec<Value> = held(&self.visits)
             .values()
             .filter(|v| v.what == For::Work)
-            .map(|v| json!({"name":v.name,"since":v.since}))
+            .map(|v| json!({"name":v.name,"since":v.since,"agent":v.agent}))
             .collect();
         Ok(
             json!({"computers":computers,"visits":visits,"closed":own.closed,
@@ -883,15 +907,28 @@ impl Road {
     }
     /// Closes this computer, or opens it again. Only a person at a terminal of it gets to the second.
     pub async fn close(&self, closed: bool) -> Result<()> {
-        self.change(|own| own.closed = closed)?;
+        let set = |own: &mut Own| (own.closed, own.opened) = (closed, !closed);
+        self.change(set)?;
         self.enforce();
         // Without the server it counts here all the same. It hears of it later.
         let _ = self.refresh(Duration::ZERO).await;
         let own = self.own().ok_or_else(not_yet)?;
         if own.closed != closed {
             // A word to stop that came just now.
-            self.change(|own| own.closed = closed)?;
+            self.change(set)?;
         }
+        let _ = self.report().await;
+        self.look();
+        Ok(())
+    }
+    /// Whether agents may work here. Those that are here have to go with a no.
+    pub async fn agents(&self, allowed: bool) -> Result<()> {
+        self.change(|own| own.agents_allowed = allowed)?;
+        self.enforce();
+        let _ = self.refresh(Duration::ZERO).await;
+        // A word against them that came just now.
+        self.change(|own| own.agents_allowed = allowed)?;
+        self.enforce();
         let _ = self.report().await;
         self.look();
         Ok(())
@@ -951,14 +988,21 @@ impl Road {
     }
 }
 /// `age`: for how long there was no news of the server.
-fn verdict(own: Option<&Own>, age: Duration, who: &Key, patient: bool) -> Result<Level, No> {
+fn verdict(
+    own: Option<&Own>,
+    age: Duration,
+    who: &Key,
+    agent: bool,
+    patient: bool,
+) -> Result<Level, No> {
     if age > if patient { STALE } else { FRESH } {
         return Err(No::Later);
     }
     let own = own.ok_or(No::Unknown)?;
     let known = own.known.contains_key(who) && !own.removed.contains(who);
-    own.may_go(who).ok_or(match known {
+    own.may_go(who, agent).ok_or(match known {
         true if own.closed => No::Closed,
+        true if agent && own.may_go(who, false).is_some() => No::Agents,
         true => No::OneWay,
         false => No::Unknown,
     })
@@ -1050,6 +1094,7 @@ struct Dial<'a> {
     road: &'a Road,
     what: For,
     key: Key,
+    agent: bool,
     name: String,
     relay: String,
     visit: String,
@@ -1082,6 +1127,7 @@ impl Dial<'_> {
             visit: self.visit.clone(),
             got,
             again: self.began,
+            agent: self.agent,
         };
         say(&mut to, &hello).await.map_err(|_| away())?;
         let mut from = BufReader::new(from);
@@ -1107,6 +1153,9 @@ impl No {
             ),
             Self::OneWay => format!(
                 "{there} does not let {me} in. Somebody at {there} can change that with: zack computer allow {me}"
+            ),
+            Self::Agents => format!(
+                "{there} lets no agents in. A person has to allow it, in a terminal on {there}: zack computer agents on"
             ),
             Self::Unknown => format!(
                 "{there} does not know this computer. If it was removed, add it again with zack computer add."
@@ -1181,10 +1230,15 @@ mod tests {
             (None, 0, two_way, true, Err(No::Unknown)),
         ] {
             assert_eq!(
-                verdict(own, seconds(age), &who, patient),
+                verdict(own, seconds(age), &who, false, patient),
                 may,
                 "{age} {who}"
             );
         }
+        let agent = |own: &Own, who| verdict(Some(own), seconds(0), who, true, false);
+        assert_eq!(agent(&own, &two_way), Err(No::Agents));
+        assert_eq!(agent(&own, &one_way), Err(No::OneWay));
+        own.agents_allowed = true;
+        assert_eq!(agent(&own, &two_way), Ok(Level::Work));
     }
 }

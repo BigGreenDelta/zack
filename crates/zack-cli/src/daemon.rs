@@ -8,6 +8,7 @@ use crate::{
     os::{self, Listener as Door, service},
     profile::Store,
     road::{
+        self,
         gate::{Road, Yes},
         host::Shell,
     },
@@ -39,6 +40,8 @@ const BEAT: Duration = Duration::from_secs(30);
 /// Three missed keepalives.
 const SILENCE: Duration = Duration::from_secs(60);
 pub(crate) const MAX_IPC: u64 = 64 * 1024;
+pub(crate) const ONLY_A_PERSON: &str =
+    "Only a person can do this. Open a terminal on this computer and run it there yourself.";
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -57,6 +60,9 @@ enum Command {
     /// Goes to another computer. After the reply the line carries what `ssh` says, and nothing else.
     Road {
         to: String,
+        /// What the caller says about itself.
+        #[serde(default = "yes")]
+        agent: bool,
     },
     /// Adds a computer. It answers with every step until the last one, or until the line closes.
     ComputerAdd {
@@ -81,18 +87,6 @@ enum Command {
         act: ScreenAct,
     },
 }
-impl Command {
-    /// Lets somebody in who could not come before. While an agent acts here, nobody can tell whose hand it was.
-    fn opens(&self) -> bool {
-        match self {
-            Self::ComputerAdd { .. } => true,
-            Self::ComputerAnswer { yes, .. } => *yes,
-            Self::Computers { act } => matches!(act, Act::Allow(_) | Act::Close(false)),
-            Self::Screens { act } => matches!(act, ScreenAct::Switch(true)),
-            _ => false,
-        }
-    }
-}
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum ScreenAct {
@@ -100,9 +94,35 @@ enum ScreenAct {
     Switch(bool),
     Stop(Option<String>),
 }
+fn yes() -> bool {
+    true
+}
+impl Command {
+    /// It lets somebody in, so only a person may say it.
+    fn opens(&self) -> bool {
+        match self {
+            Self::ComputerAdd { .. } | Self::ComputerAnswer { .. } => true,
+            Self::Computers { act } => {
+                matches!(act, Act::Close(false) | Act::Allow(_) | Act::Agents(true))
+            }
+            _ => false,
+        }
+    }
+    /// The same for the screen. The app says it without a terminal.
+    fn opens_screen(&self) -> bool {
+        matches!(
+            self,
+            Self::Screens {
+                act: ScreenAct::Switch(true)
+            }
+        )
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Act {
+    /// Whether agents may work here.
+    Agents(bool),
     List,
     /// Another process wrote the key of this computer.
     Again,
@@ -283,16 +303,21 @@ impl Daemon {
         if !os::same_user(&stream) {
             return;
         }
+        let caller = os::caller(&stream);
         let (read, mut write) = stream.into_split();
         let mut read = BufReader::new(read);
         let Some(first) = line(&mut read).await else {
             return;
         };
         match serde_json::from_str(&first) {
-            Ok(Command::Road { to }) => return self.road.go(&to, read, write).await,
+            Ok(Command::Road { to, agent }) => {
+                let agent = agent || road::is_agent_at(caller);
+                return self.road.go(&to, agent, read, write).await;
+            }
             Ok(Command::Screen { to, word }) => {
                 let to = to.as_deref();
-                return self.road.go_to_screen(to, word, read, write).await;
+                let agent = road::in_agent_at(caller);
+                return self.road.go_to_screen(to, agent, word, read, write).await;
             }
             _ => {}
         }
@@ -312,13 +337,13 @@ impl Daemon {
         let id = self.peers.fetch_add(1, Ordering::Relaxed);
         tokio::select! {
             () = writer => {}
-            () = self.clone().hear(id, first, read, to) => {}
+            () = self.clone().hear((id, caller), first, read, to) => {}
         }
         self.waker.detach(id);
     }
     async fn hear(
         self: Arc<Self>,
-        id: u64,
+        (id, caller): (u64, Option<u32>),
         first: String,
         mut read: impl tokio::io::AsyncBufRead + Unpin,
         to: mpsc::UnboundedSender<Value>,
@@ -329,6 +354,19 @@ impl Daemon {
         let mut adding = JoinSet::new();
         while let Some(text) = next {
             let reply = match serde_json::from_str(&text) {
+                Ok(command) if Command::opens(&command) && road::is_agent_at(caller) => {
+                    json!({"error":ONLY_A_PERSON})
+                }
+                Ok(command) if command.opens_screen() && road::in_agent_at(caller) => {
+                    json!({"error":ONLY_A_PERSON})
+                }
+                // While an agent acts here, nobody can tell whose hand it was.
+                Ok(command)
+                    if (command.opens() || command.opens_screen())
+                        && self.road.desk.is_driven() =>
+                {
+                    json!({"error":NOT_HERE})
+                }
                 Ok(Command::Attach { open }) => {
                     self.waker.attach(id, &to, open);
                     Value::Null
@@ -336,9 +374,6 @@ impl Daemon {
                 Ok(Command::Posted { wake, result }) => {
                     self.waker.posted(wake, result);
                     Value::Null
-                }
-                Ok(command) if command.opens() && self.road.desk.is_driven() => {
-                    json!({"error":NOT_HERE})
                 }
                 Ok(Command::ComputerAdd { name }) => {
                     let (answer, heard) = mpsc::channel(1);
@@ -364,6 +399,7 @@ impl Daemon {
                         Act::Again => road.again().map(|()| json!({})),
                         Act::Close(closed) => road.close(closed).await.map(|()| json!({})),
                         Act::Stop(name) => road.stop(&name, false).await.map(|()| json!({})),
+                        Act::Agents(allowed) => road.agents(allowed).await.map(|()| json!({})),
                         Act::Allow(name) => road.allow(&name).await.map(|()| json!({})),
                         Act::Remove(name) => road.stop(&name, true).await.map(|()| json!({})),
                     };

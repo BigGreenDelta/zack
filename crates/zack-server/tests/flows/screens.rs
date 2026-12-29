@@ -185,6 +185,13 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     assert!(show(&no.stderr).contains("Only a person can"));
     b.turns_on(&env).await;
     agent.until("b", "free").await;
+    // The switch for every work of an agent there counts for the screen too, with the same words.
+    let no = agent.fails("b", "Look", "apps", json!({})).await;
+    assert!(
+        no.contains("b lets no agents in") && no.contains("zack computer agents on"),
+        "{no}"
+    );
+    b.person("computer agents on", "").await;
 
     // The person at the first computer lets it look, and nothing else.
     let job = "Read the open letter";
@@ -363,23 +370,18 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         ]
     );
 
-    // From one that may not come here an agent can ask. Only somebody here says yes.
+    // From one that may not come here an agent cannot even ask.
     a.turns_on(&env).await;
+    a.person("computer agents on", "").await;
     let mut other = Agent::of(&b).await;
     let name = a.name();
     other.until(&name, "free").await;
-    other
-        .send(
-            "tools/call",
-            Agent::call(&name, "Look around", "apps", &json!({})),
-        )
-        .await;
-    seen_in_list(&b, "asks for it").await;
-    let no = b.person(&format!("screen allow {name}"), "a\r").await;
-    assert!(no.contains("Say yes on that computer itself"), "{no}");
-    a.says(&["screen", "no"]).await;
-    let over = other.answer().await;
-    assert!(over.to_string().contains("said no"), "{over}");
+    let no = other.fails(&name, "Look around", "apps", json!({})).await;
+    assert!(no.contains("does not let b in"), "{no}");
+    // Without the switch for agents the next one stands before the same door again.
+    b.person("computer agents off", "").await;
+    let no = agent.fails("b", "Look again", "apps", json!({})).await;
+    assert!(no.contains("b lets no agents in"), "{no}");
     // Off means off.
     b.says(&["screen", "off"]).await;
     agent.until("b", "off").await;
@@ -470,6 +472,7 @@ async fn a_real_program_is_used_over_the_road() {
     let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, &**v)).collect();
     b.with_screen(&stack, &env).await;
     b.turns_on(&env).await;
+    b.person("computer agents on", "").await;
     let mut agent = Agent::of(&a).await;
     agent.until("b", "free").await;
 

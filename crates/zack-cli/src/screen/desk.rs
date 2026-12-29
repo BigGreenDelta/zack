@@ -70,8 +70,10 @@ struct Call {
 /// Who is at the other end of a line.
 pub struct From {
     pub name: String,
-    /// This very computer, or one that may work here. Only there a person can say yes.
+    /// This very computer, or a person at one that may work here. Only they can say yes.
     pub decides: bool,
+    /// An agent, let in as one.
+    pub asks: bool,
 }
 
 /// Why nobody has the screen any more.
@@ -344,12 +346,12 @@ impl Desk {
                 return;
             };
             let done = match serde_json::from_slice(&first) {
-                Ok(Word::Use { agent, job }) => {
+                Ok(Word::Use { agent, job }) if from.asks => {
                     self.agent(&from, &agent, &job, read, &mut write).await;
                     return;
                 }
                 Ok(Word::Answer { id, yes }) => self.answer(&from, id, yes).await,
-                Err(_) => Err(Error::invalid(
+                Ok(Word::Use { .. }) | Err(_) => Err(Error::invalid(
                     "That computer has another version of Zack. Update both.",
                 )),
             };
@@ -607,7 +609,11 @@ mod tests {
     }
     fn from(decides: bool) -> From {
         let name = "laptop".into();
-        From { name, decides }
+        From {
+            name,
+            decides,
+            asks: true,
+        }
     }
     fn why<T>(done: Result<T>) -> String {
         done.err().map(|e| e.to_string()).unwrap_or_default()

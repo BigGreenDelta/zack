@@ -58,6 +58,10 @@ pub fn bind(path: &Path) -> Result<Listener> {
     Ok(listener)
 }
 
+/// The process at the other side.
+pub fn caller(stream: &Line) -> Option<u32> {
+    u32::try_from(stream.peer_cred().ok()?.pid()?).ok()
+}
 /// Whether the other side is a process of this user.
 pub fn same_user(stream: &Line) -> bool {
     stream

@@ -13,11 +13,14 @@ All of these at the same moment:
 | Consent | Given by | Where it is kept |
 |---|---|---|
 | Agents may ask for the screen of this computer. **Off** from the start | a person at that computer: the switch in the app under Agents & Vault, or `zack screen on` | on that computer only |
+| Agents of the other computers may work on this one. **Off** from the start | a person in a terminal at that computer: `zack computer agents on`. The same switch as for `zack on` | on that computer only |
 | This agent may do this job, looking only or acting too, for 1 or 8 hours | a person at that computer, or at one that may work there, on a card that shows the agent, its computer and the job | in the memory of that computer. After a restart of the listener there is no yes |
 | The time is not over, nobody stopped it, the line of the agent is there | | that computer, by a clock that nobody can set |
 
 **The server can stop, never allow.** It hears who has a screen and for which job, shows it and passes a stop on. It never
 gets a picture or a typed word.
+
+An agent from a computer that may not work there cannot even ask, and reads the same refusal as with `zack on`.
 
 One agent has a screen at a time. A person can let agents use several computers at once, and every call names its
 computer.

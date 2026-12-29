@@ -96,6 +96,12 @@ pub struct Computer {
     pub stop: Stop,
     /// Names the moment in which it was last told to stop.
     pub asked: i64,
+    /// It said that agents may work there.
+    #[serde(default)]
+    pub agents_allowed: bool,
+    /// Names the moment in which it was told to let no agents in any more, or 0.
+    #[serde(default)]
+    pub agents_asked: i64,
     pub signed: Signed,
     /// What agents may do and do with its screen, as it says itself.
     #[serde(default)]
@@ -129,6 +135,11 @@ pub struct Said {
     pub closed: bool,
     /// The last word to stop that it has heard. A newer one still counts.
     pub asked: i64,
+    #[serde(default)]
+    pub agents_allowed: bool,
+    /// The same as `asked`, for the word that is about agents.
+    #[serde(default)]
+    pub agents_asked: i64,
 }
 
 /// Every part with its length before it, so that no two lists of parts give the same bytes.

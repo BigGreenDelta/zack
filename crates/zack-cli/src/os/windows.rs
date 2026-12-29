@@ -23,7 +23,8 @@ pub mod service;
 mod terminal;
 mod visit;
 pub use channel::{
-    Line, Listener, accept, answers, bind, connect, finish, line_in, listener_at, same_user, unbind,
+    Line, Listener, accept, answers, bind, caller, connect, finish, line_in, listener_at,
+    same_user, unbind,
 };
 pub use click::double_click;
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
@@ -32,8 +33,8 @@ pub use process::{
     GATE, Paused, Tied, born, end, end_all, group, is_bound, is_left, own_group, parent, parent_id,
     process, started, tie,
 };
-pub use terminal::{Terminal, person};
-pub use visit::{end_session, own_session, session_of, shell, shell_line};
+pub use terminal::{Terminal, has_terminal, person};
+pub use visit::{Held, end_session, hold, own_session, session_of, shell, shell_line};
 
 use super::Stop;
 
@@ -126,9 +127,9 @@ pub fn mode(_: &Metadata) -> u32 {
 pub fn is_mine(_: &Metadata) -> bool {
     true
 }
-/// Nobody looks at this on Windows yet.
+/// Whoever works here does it as the administrator.
 pub fn is_root() -> bool {
-    false
+    security::is_elevated()
 }
 /// A folder in the home of the user has its access list already.
 pub fn only_mine(_: &Path) -> Result<()> {

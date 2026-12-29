@@ -14,14 +14,19 @@ A connection from one computer to another needs all of these at the same moment.
 | This computer is mine | a person at a computer that already is and at the new one, after both screens show the same number | the signature of that computer over the new key, name and system. Every computer checks it, the server only passes it on |
 | It may come to the others | the same person, with the same Enter. **Off** unless they press `b` | in what is signed |
 | This one may come here | a person at the computer that is to be reached: `zack computer allow <name>` | on that computer only |
+| Agents may work here | a person at the computer that is to be reached, with the second yes or `zack computer agents on`. **Off** at first | on that computer only |
 | This computer is open | a person at that computer: `zack computer close`, `zack computer open` | on that computer only |
 | Neither is removed | the server | server, and every computer keeps the removed keys itself |
 
-**The server can remove, never add.** It can also ask a computer to close. It cannot open one, and no computer
-signs because a page says so. So the phone lists, closes and removes, and does not add.
+**The server can remove, never add.** It can also ask a computer to close, or to let no agents in. It cannot
+open one, and no computer signs because a page says so. So the phone lists, closes, removes and sends agents
+away, and does not add.
 
-An agent cannot say yes: `add`, `open` and `allow` need a person at a terminal. That is a fence and no wall. On
-one user account nobody can tell a person from a program that makes itself a terminal.
+**An agent cannot say yes.** `add`, `open`, `allow` and `agents on` need a terminal, also at the socket of the
+listener. Whoever goes to another computer without a terminal, or out of a session of an agent, counts as an
+agent. That is a fence and no wall: a program of the same user can make itself a terminal and look like a person,
+and Windows does not tell the listener who has one. What really helps: do not allow the computer at all, or give
+the agents a user of their own.
 
 ## Adding a computer
 
@@ -51,7 +56,8 @@ one user account nobody can tell a person from a program that makes itself a ter
 | The server reads along | Everything is encrypted from one computer to the other. | Who is connected to whom, when, and how much. |
 | Somebody fills the relay | Only signed-in computers get in. 1 MiB per message, 30 s for the handshake, four connections each. | A person's own computer can use up the bandwidth. |
 | `ssh` asks about a fingerprint, or accepts a false one | It is not checked, because the computer is proven before SSH says a word. The entry covers `*.zack` only. | None known. |
-| Another account on the computer goes along | The local socket answers the same user only. | An administrator. |
+| Somebody copies the files of a computer | They are that computer. The key alone does not come in where the sign-in is another one. | Until you remove it, whoever has the key also reaches the others. |
+| Another account on the computer goes along | The local socket answers the same user only. | An administrator. On Windows a listener with administrator rights answers only such programs. |
 | The makers of iroh or anybody else learn something | None of their relays, address books or name servers is used, and no UDP port is opened. | None known. |
 
 Both computers note in a file of their own who came or went, and when. Never what was typed.
@@ -65,7 +71,8 @@ Both computers note in a file of their own who came or went, and when. Never wha
   removal that arrives counts at once. All of this runs on clocks that nobody can set.
 - A break of the connection or a restart of the server does not end a shell. It goes on where it was, if the
   way is back within 120 s.
-- A program that left its session on purpose (`setsid`, `systemd-run`) goes on, as with every SSH.
+- A program that left its session on purpose (`setsid`, `systemd-run`) goes on, as with every SSH. On Windows
+  nothing does.
 
 ## If a computer is lost
 
@@ -74,28 +81,18 @@ the next. Its name is free again. **If all are lost, start again: remove them on
 add` on a new first one, and give each remaining one a new line.** A computer that was off for 30 days is signed
 out and needs a new line too.
 
-## What stays the same over versions
-
-The signed text, the MAC and both protocols carry a 1 in their name. A new version gets its own text and still
-reads the one before it.
-
 ## Limits of this version
 
 - All traffic goes through the server. `scp` and `sftp` need the program `sftp-server` over there. `ssh -L`
   reaches only that computer itself. There is no address for a page over there.
 - An update of Zack restarts the listener, and that ends open shells. `zack computer update web-2` goes on by
   itself over there. If the new listener is not back at the server within a minute, the old program returns.
+- The signed text, the MAC and both protocols carry a 1 in their name, so that a later version can read them.
 - After a restart Linux needs lingering, which the join switches on or says why not. Mac and Windows need
   somebody to sign in. On Windows a visit gets PowerShell.
 - A proxy is used if `HTTPS_PROXY` names it. The settings of the system are not read.
 
 ## Screens
 
-An agent can use the screen of a computer over the same road, with a switch and a yes of its own. See
-[SCREENS.md](SCREENS.md).
-
-## Next: adding from the phone
-
-A passkey on the phone that a computer has signed once could sign new ones, so that no other has to be on. What
-remains then: the page that asks for it comes from the server, so a stolen one could get a touch for something
-else than it shows. Every computer would have to show each new one until somebody has seen it.
+An agent can use the screen of a computer over the same road. It needs `zack computer agents on` there like every other
+work of an agent, and a switch and a yes of its own on top. See [SCREENS.md](SCREENS.md).

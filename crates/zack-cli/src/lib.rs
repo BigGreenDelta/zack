@@ -352,10 +352,17 @@ pub enum ComputerAction {
     Open,
     /// Let one in that cannot come here yet.
     Allow { name: String },
+    /// Whether your agents may work on this computer, from your other ones. They may not at first.
+    Agents { allowed: OnOff },
     /// Take one out and sign it out.
     Remove { name: String },
     /// Get the newest version, here or on the named one. If it finds no way back, the old one returns.
     Update { name: Option<String> },
+}
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum OnOff {
+    On,
+    Off,
 }
 #[derive(Subcommand)]
 pub enum ScreenAction {
@@ -696,6 +703,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 ComputerAction::Close { name } => road::Do::Close(name),
                 ComputerAction::Open => road::Do::Open,
                 ComputerAction::Allow { name } => road::Do::Allow(name),
+                ComputerAction::Agents { allowed } => road::Do::Agents(allowed == OnOff::On),
                 ComputerAction::Remove { name } => road::Do::Remove(name),
                 ComputerAction::Update { name } => road::Do::Update(name),
             };

@@ -129,11 +129,8 @@ async fn answer(
 
 /// An agent runs commands in the name of its person, too. This tells the two apart where it can.
 fn not_an_agent() -> Result<()> {
-    let agent = ["CLAUDECODE", "CODEX_THREAD_ID"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some());
-    match agent {
-        true => Err(Error::invalid("Only a person can say this.")),
+    match road::in_agent() {
+        true => Err(Error::invalid(daemon::ONLY_A_PERSON)),
         false => Ok(()),
     }
 }
@@ -182,7 +179,7 @@ async fn set_up(store: &Store) -> Result<Vec<String>> {
 async fn turn_on(store: &Store, id: &str, exe: &Path) -> Result<String> {
     let notes = set_up(store).await?;
     say(store, id, exe, json!({"switch":true})).await?;
-    let mut text = "Your agents may ask for the screen of this computer now. Each job needs your yes. Escape twice ends it, or zack screen stop.".to_owned();
+    let mut text = "Your agents may ask for the screen of this computer now. Each job needs your yes. Escape twice ends it, or zack screen stop.\nAgents on your other computers also need this, in a terminal here: zack computer agents on".to_owned();
     for note in notes {
         text += &format!("\n\n{note}");
     }
@@ -278,7 +275,11 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
                 "{} on {} wants to use the screen of {place}:\n\n    {}\n\nIt sees everything that is open there.\n\nEnter: it may look, for {hours} h.\na and Enter: it may look and act, for {hours} h.\nn and Enter: no.",
                 turn.agent, turn.from, turn.job
             ))?;
-            let yes = match road::answer(&["", "a", "n"]).await {
+            let said = match road::typed() {
+                Some(mut typed) => road::answer(&mut typed, &["", "a", "n"]).await,
+                None => None,
+            };
+            let yes = match said {
                 Some("") => Some(Yes { act: false, hours }),
                 Some("a") => Some(Yes { act: true, hours }),
                 _ => None,

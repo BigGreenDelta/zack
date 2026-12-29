@@ -30,6 +30,7 @@ pub async fn list(
 ) -> Result<Computers, ErrorCode> {
     let rows = sqlx::query(&format!(
         "SELECT m.*,coalesce((extract(epoch FROM m.asked_at)*1000000)::bigint,0) AS asked,
+            coalesce((extract(epoch FROM m.agents_asked_at)*1000000)::bigint,0) AS agents_asked,
             m.removed_at IS NULL AND EXISTS(SELECT FROM connections c
               WHERE c.workspace_id=m.workspace_id AND c.id=m.connection_id AND {}) AS live
          FROM machines m WHERE m.workspace_id=$1 AND m.person_id=$2 AND m.name IS NOT NULL
@@ -61,6 +62,8 @@ pub async fn list(
                 (_, Some(_)) => Stop::Done,
             },
             asked,
+            agents_allowed: row.get("agents_allowed"),
+            agents_asked: row.get("agents_asked"),
             signed: Signed {
                 by: self::key(row, "signed_by")?,
                 at: row.get("signed_ms"),

@@ -41,6 +41,15 @@ pub struct Own {
     pub closed: bool,
     /// The last word to stop that this computer carried out.
     pub heard: i64,
+    /// Somebody at this computer opened it, and the server does not know yet.
+    #[serde(default)]
+    pub opened: bool,
+    /// Agents may work here. Only a person at this computer switches it on.
+    #[serde(default)]
+    pub agents_allowed: bool,
+    /// The last word to let no agents in that this computer carried out.
+    #[serde(default)]
+    pub agents_heard: i64,
     /// Zack has the system start the listener without a sign-in. `zack disconnect` takes that back.
     #[serde(default)]
     pub lingers: bool,
@@ -85,6 +94,9 @@ impl Own {
             removed: BTreeSet::new(),
             closed: false,
             heard: 0,
+            opened: false,
+            agents_allowed: false,
+            agents_heard: 0,
             lingers: false,
         }
     }
@@ -116,12 +128,25 @@ impl Own {
     }
 
     /// The one question. Everything that lets somebody in or keeps them in asks it.
-    pub fn may_go(&self, who: &Key) -> Option<Level> {
+    ///
+    /// `agent`: no person is in front of it. The other computer says so, and it belongs to them.
+    pub fn may_go(&self, who: &Key, agent: bool) -> Option<Level> {
         let known = self.known.get(who)?;
-        if self.closed || self.removed.contains(who) {
+        let me = self.me();
+        // A copy of the files of this computer is no other one.
+        if self.closed || *who == me || self.removed.contains(who) || self.removed.contains(&me) {
+            return None;
+        }
+        if agent && !self.agents_allowed {
             return None;
         }
         (known.reaches || self.allowed.contains(who)).then_some(Level::Work)
+    }
+    /// What the server has about this computer. None if it was removed, and also if the sign-in
+    /// belongs to another computer than the key.
+    pub fn place<'a>(&self, list: &'a Computers) -> Option<&'a Computer> {
+        let me = list.computers.iter().find(|c| Some(c.id) == list.me)?;
+        (!me.removed && me.key == self.me()).then_some(me)
     }
     /// Takes over what the server says. Returns whether that changed anything.
     ///
@@ -148,14 +173,22 @@ impl Own {
             self.allowed.remove(&gone.key);
             changed |= self.removed.insert(gone.key);
         }
-        if let Some(me) = list.computers.iter().find(|c| Some(c.id) == list.me)
-            && me.asked != 0
-            && me.asked != self.heard
-        {
-            (self.closed, self.heard) = (true, me.asked);
-            changed = true;
+        let before = (self.closed, self.heard, self.opened);
+        let agents = (self.agents_allowed, self.agents_heard);
+        if let Some(me) = self.place(list) {
+            // An older copy of this file does not open it again.
+            self.closed |= me.closed && !self.opened;
+            self.opened &= me.closed;
+            if me.asked != 0 && me.asked != self.heard {
+                (self.closed, self.heard, self.opened) = (true, me.asked, false);
+            }
+            if me.agents_asked != 0 && me.agents_asked != self.agents_heard {
+                (self.agents_allowed, self.agents_heard) = (false, me.agents_asked);
+            }
         }
         changed
+            || before != (self.closed, self.heard, self.opened)
+            || agents != (self.agents_allowed, self.agents_heard)
     }
     fn believe(&self, new: &Computer) -> Option<(Key, Known)> {
         if self.known.contains_key(&new.key)
@@ -225,6 +258,8 @@ mod tests {
                 removed: false,
                 stop: Stop::No,
                 asked: 0,
+                agents_allowed: false,
+                agents_asked: 0,
                 signed,
                 screen: Default::default(),
             };
@@ -272,9 +307,9 @@ mod tests {
         all.0[stolen].1.key = Key([9; 32]);
         own.hear(&all.list(web));
         for n in [false_one, other, stolen] {
-            assert_eq!(own.may_go(all.key(n)), None, "{n}");
+            assert_eq!(own.may_go(all.key(n), false), None, "{n}");
         }
-        assert_eq!(own.may_go(all.key(first)), Some(Level::Work));
+        assert_eq!(own.may_go(all.key(first), false), Some(Level::Work));
     }
     #[test]
     fn the_server_cannot_give_another_name_or_more_rights() {
@@ -306,17 +341,17 @@ mod tests {
         let both = all.add("both", Some(first), true);
         let mut own = all.own(first, None);
         own.hear(&all.list(first));
-        assert_eq!(own.may_go(all.key(web)), None);
-        assert_eq!(own.may_go(all.key(further)), None);
-        assert_eq!(own.may_go(all.key(both)), Some(Level::Work));
+        assert_eq!(own.may_go(all.key(web), false), None);
+        assert_eq!(own.may_go(all.key(further), false), None);
+        assert_eq!(own.may_go(all.key(both), false), Some(Level::Work));
         // The switch on the computer that is to be reached.
         own.allowed.insert(*all.key(web));
-        assert_eq!(own.may_go(all.key(web)), Some(Level::Work));
+        assert_eq!(own.may_go(all.key(web), false), Some(Level::Work));
         // The other way was open from the start.
         let mut there = all.own(further, Some(web));
         there.hear(&all.list(further));
-        assert_eq!(there.may_go(all.key(web)), Some(Level::Work));
-        assert_eq!(there.may_go(all.key(both)), None);
+        assert_eq!(there.may_go(all.key(web), false), Some(Level::Work));
+        assert_eq!(there.may_go(all.key(both), false), None);
     }
     #[test]
     fn a_removed_one_never_comes_back_and_signs_nothing_more() {
@@ -329,15 +364,15 @@ mod tests {
         all.0[old].1.removed = true;
         // Signed while the old one was still theirs, and both arrive together.
         assert!(own.hear(&all.list(first)));
-        assert_eq!(own.may_go(all.key(old)), None);
-        assert_eq!(own.may_go(all.key(before)), Some(Level::Work));
+        assert_eq!(own.may_go(all.key(old), false), None);
+        assert_eq!(own.may_go(all.key(before), false), Some(Level::Work));
         // A thief has the old one and the server.
         let thief = all.add("thief", Some(old), true);
         all.0[old].1.removed = false;
         own.hear(&all.list(first));
         own.hear(&backup);
-        assert_eq!(own.may_go(all.key(old)), None);
-        assert_eq!(own.may_go(all.key(thief)), None);
+        assert_eq!(own.may_go(all.key(old), false), None);
+        assert_eq!(own.may_go(all.key(thief), false), None);
         assert_eq!(own.named("old"), None);
         // The name is free again.
         let new = all.add("old", Some(first), true);
@@ -352,15 +387,64 @@ mod tests {
         let mut own = all.own(web, Some(first));
         all.0[web].1.asked = 7;
         assert!(own.hear(&all.list(web)));
-        assert_eq!(own.may_go(all.key(first)), None);
+        assert_eq!(own.may_go(all.key(first), false), None);
         all.0[web].1.asked = 0;
         all.0[web].1.closed = false;
         own.hear(&all.list(web));
-        assert_eq!(own.may_go(all.key(first)), None);
+        assert_eq!(own.may_go(all.key(first), false), None);
         // Somebody there opened it. The same word does not count twice.
         own.closed = false;
         all.0[web].1.asked = 7;
         own.hear(&all.list(web));
-        assert_eq!(own.may_go(all.key(first)), Some(Level::Work));
+        assert_eq!(own.may_go(all.key(first), false), Some(Level::Work));
+    }
+    #[test]
+    fn agents_come_only_after_a_person_here_said_so() {
+        let mut all = All::new();
+        let first = all.add("laptop", None, true);
+        let web = all.add("web", Some(first), false);
+        let mut own = all.own(web, Some(first));
+        assert_eq!(own.may_go(all.key(first), true), None);
+        assert_eq!(own.may_go(all.key(first), false), Some(Level::Work));
+        // The server says that they may.
+        all.0[web].1.agents_allowed = true;
+        own.hear(&all.list(web));
+        assert_eq!(own.may_go(all.key(first), true), None);
+        own.agents_allowed = true;
+        assert_eq!(own.may_go(all.key(first), true), Some(Level::Work));
+        // It can only take that away, and the same word does not count twice.
+        all.0[web].1.agents_asked = 9;
+        assert!(own.hear(&all.list(web)));
+        assert_eq!(own.may_go(all.key(first), true), None);
+        own.agents_allowed = true;
+        own.hear(&all.list(web));
+        assert_eq!(own.may_go(all.key(first), true), Some(Level::Work));
+    }
+    #[test]
+    fn a_copied_file_neither_opens_nor_enters_anything() {
+        let mut all = All::new();
+        let first = all.add("laptop", None, true);
+        let web = all.add("web", Some(first), true);
+        // The file of `web` beside the sign-in of the first one.
+        let mut own = all.own(web, Some(first));
+        assert!(own.place(&all.list(first)).is_none());
+        assert!(own.place(&all.list(web)).is_some());
+        assert_eq!(own.may_go(all.key(web), false), None);
+        // An older file, from before somebody closed this computer.
+        all.0[web].1.closed = true;
+        assert!(own.hear(&all.list(web)));
+        assert_eq!(own.may_go(all.key(first), false), None);
+        // Somebody here opens it, and the server hears of that later.
+        (own.closed, own.opened) = (false, true);
+        own.hear(&all.list(web));
+        assert_eq!(own.may_go(all.key(first), false), Some(Level::Work));
+        all.0[web].1.closed = false;
+        own.hear(&all.list(web));
+        assert!(!own.opened && !own.closed);
+        // Its own removal counts here as well.
+        own.removed.insert(*all.key(web));
+        assert_eq!(own.may_go(all.key(first), false), None);
+        all.0[web].1.removed = true;
+        assert!(own.place(&all.list(web)).is_none());
     }
 }
