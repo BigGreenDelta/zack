@@ -542,6 +542,16 @@ pub struct Ask {
     pub target: Option<serde_json::Value>,
 }
 
+impl Ask {
+    /// Whether somebody stands still until this is answered.
+    pub fn blocks(&self) -> bool {
+        !matches!(
+            self.kind,
+            AskKind::Proposal | AskKind::Notice | AskKind::Backlog
+        )
+    }
+}
+
 /// What a past entry offers: nothing, because a decision is final, or the Vault for a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
@@ -1175,6 +1185,13 @@ impl Db {
         self.agents
             .iter()
             .filter(|a| a.state == AgentState::Waiting && self.waits_for_me(a))
+    }
+    /// What somebody waits for stands first, what can wait below it. The rest keeps its order.
+    pub fn arrange(&mut self, people: bool) {
+        let mut inbox = std::mem::take(&mut self.inbox);
+        let human = |id: &str| self.person(id).is_some_and(|w| w.human);
+        inbox.sort_by_cached_key(|a| (!a.blocks(), people && !human(&a.from)));
+        self.inbox = inbox;
     }
     /// Only what is in the Inbox can be answered. The rest waits for somebody else, or for later.
     pub fn waits_for_me(&self, a: &Agent) -> bool {

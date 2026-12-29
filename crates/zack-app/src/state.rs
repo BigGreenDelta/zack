@@ -17,6 +17,7 @@ use zack_proto::nudge::Nudge;
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
+mod flick;
 pub mod house;
 pub mod lists;
 mod shown;
@@ -362,6 +363,7 @@ pub enum Act {
     /// The folder with a person's looks.
     LookFolder,
     Sounds,
+    PeopleFirst,
     Team,
     Mini,
     Undo {
@@ -690,6 +692,10 @@ pub struct State {
     pub newcomer: Option<String>,
     /// The question that follows the one you just answered with the pointer. It steps in, once.
     pub stepping: Option<String>,
+    /// The fingers on the open card.
+    flick: flick::Flick,
+    /// In the Inbox, what a person asks stands before what an agent asks.
+    pub people: bool,
 }
 /// Agents may ask many times a minute. You hear it once in this many seconds, and not at all while
 /// the workspace is still catching up.
@@ -738,7 +744,8 @@ fn typed(t: &TextEdit) -> bool {
 }
 
 impl State {
-    pub fn new(db: Db, theme: Theme, accent: Accent) -> Self {
+    pub fn new(mut db: Db, theme: Theme, accent: Accent) -> Self {
+        db.arrange(false);
         let mut s = Self {
             item: db.inbox.first().map(|a| a.id.clone()),
             page: wiki::first_page(&db).unwrap_or_default(),
@@ -854,6 +861,8 @@ impl State {
             rang: None,
             newcomer: None,
             stepping: None,
+            flick: flick::Flick::default(),
+            people: false,
         };
         s.cur = s.first();
         s.wiki_sync();
@@ -911,6 +920,7 @@ impl State {
             for w in text.split_whitespace().skip(1) {
                 match w.split_once(':').unwrap_or((w, "")) {
                     ("silent", _) => self.sounds = false,
+                    ("people", _) => self.people = true,
                     ("board", _) => self.board = true,
                     ("group", name) => self.group = by(name).unwrap_or(self.group),
                     ("sort", name) => self.sort = by(name).unwrap_or(self.sort),
@@ -2127,6 +2137,7 @@ impl State {
     pub fn replace_db(&mut self, mut db: Db) {
         let place = self.place();
         keep_handled(&mut db, &self.db, &self.dismissed);
+        db.arrange(self.people);
         shown::keep_ticks(&self.db, &mut db);
         self.roster = self.agents().iter().map(|a| a.id.clone()).collect();
         // Sync already replaced any local-only changes. Z must never restore a
@@ -2174,6 +2185,7 @@ impl State {
         self.prefs = old.prefs.take();
         self.shell = std::mem::take(&mut old.shell);
         (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
+        self.people = old.people;
         (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
         // Nobody signs in there, so the address is for the copy in Applications.
         if self.shell.away.is_some() {
@@ -2215,6 +2227,7 @@ impl State {
             }
         };
         word(!self.sounds, "silent".into());
+        word(self.people, "people".into());
         word(self.board, "board".into());
         word(self.group != By::Status, format!("group:{:?}", self.group));
         word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
@@ -3925,6 +3938,11 @@ impl State {
                 self.save_prefs();
                 // Turning it on says what it sounds like.
                 self.sound(Sound::Answer);
+            }
+            Act::PeopleFirst => {
+                self.people = !self.people;
+                self.save_prefs();
+                self.db.arrange(self.people);
             }
             Act::Accent(a) => self.set_look(self.t.with_accent(a)),
             Act::Glass(to) => self.set_look(self.t.with_glass(to)),

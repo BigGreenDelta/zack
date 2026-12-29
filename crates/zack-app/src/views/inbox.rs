@@ -253,13 +253,22 @@ pub fn view(s: &State, room: Room) -> El {
     let d = &s.db;
     let title = head(t)
         .child(txt("Inbox", BOLD, t.ink).role("heading"))
-        .child(txt(d.inbox.len().to_string(), num(BODY), t.ink3));
+        .child(txt(d.inbox.len().to_string(), num(BODY), t.ink3))
+        .child(gap())
+        .children(people_first(s));
     let mut list = scroll("inbox-list")
         .pt(8.0)
         .pb(8.0)
         .role("listbox")
         .label("Inbox");
-    for a in &d.inbox {
+    let waiting = d.inbox.iter().filter(|a| a.blocks()).count();
+    let both = waiting > 0 && waiting < d.inbox.len();
+    for (n, a) in d.inbox.iter().enumerate() {
+        if both && (n == 0 || n == waiting) {
+            let words = if n == 0 { "Waits for you" } else { "No hurry" };
+            let part = txt(words, META_M, t.ink3).role("heading");
+            list = list.child(part.px(16.0).pt(if n == 0 { 2.0 } else { 14.0 }).pb(6.0));
+        }
         list = list.child(entry(s, &a.id, &a.from, &a.q, &a.issue, &a.at, false));
     }
     if d.inbox.is_empty() {
@@ -334,6 +343,7 @@ pub fn view(s: &State, room: Room) -> El {
     // Named, or the drawer of the next page would pass for it and slide in from here.
     let side = col()
         .key("beside-list")
+        .on_wheel(|s: &mut State, e, tx| s.flick(&e, tx))
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
@@ -345,6 +355,25 @@ pub fn view(s: &State, room: Room) -> El {
     }
     let list = list.w(LIST).border_sides([0.0, 1.0, 0.0, 0.0], t.line);
     page.child(list).child(side)
+}
+
+/// The order of the list. Only offered where it makes a difference, or where it is on.
+fn people_first(s: &State) -> Option<El> {
+    let t = &s.t;
+    let human = |a: &&Ask| s.db.person(&a.from).is_some_and(|w| w.human);
+    let n = s.db.inbox.iter().filter(human).count();
+    if !s.people && (n == 0 || n == s.db.inbox.len()) {
+        return None;
+    }
+    let e = row().key("people-first").h(26.0).px(8.0).items_center();
+    let e = match s.people {
+        true => e.fill(t.selected),
+        false => e.hover_fill(t.hover).held(t.pressed),
+    };
+    let ink = if s.people { t.ink } else { t.ink3 };
+    let e = e.radius(6.0).child(txt("People first", META_M, ink));
+    let e = e.role("checkbox").checked(s.people).label("People first");
+    Some(focusable(e.on_press(on(Act::PeopleFirst)), t))
 }
 
 /// Where only one pane fits: the way from the question to the others.

@@ -26,6 +26,7 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>R</kbd> | Answer in your own words |
 | <kbd>H</kbd> | Snooze |
 | <kbd>E</kbd> | Dismiss |
+| <kbd>←</kbd> <kbd>→</kbd> | The question before, the next one. Two fingers sideways on the card do the same |
 | <kbd>C</kbd> | New issue |
 | <kbd>⌃⌥Z</kbd> or <kbd>Ctrl Alt Z</kbd> | New issue, from any program. Not on Wayland, and not on Windows if that key writes a letter there, as in Polish |
 | <kbd>Z</kbd> | Undo your last action |
@@ -34,6 +35,8 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>?</kbd> | All shortcuts |
 
 An answer counts only when you have seen the whole question. On a long one, read on first.
+
+What somebody waits for stands first in the Inbox, suggestions and notices below it. If both people and agents ask you something, **People first** puts the people before the agents.
 
 While something waits for you, Zack has an icon in the menu bar of a Mac or in the tray. It shows the newest question, and one press answers it. A question that does not fit there opens in the app. On GNOME, the tray needs an extension.
 

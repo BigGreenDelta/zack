@@ -238,6 +238,10 @@ fn app(s: &State) -> Vec<Row> {
         v.extend(by(&icons::ARROWDOWN, "Sort", Act::SortBy));
     }
     let theme = Act::ThemePicker;
+    let people = match s.people {
+        true => "Inbox: in the order it came",
+        false => "Inbox: people first",
+    };
     let sounds = format!("Turn sounds {}", if s.sounds { "off" } else { "on" });
     if s.shell.away.is_none() {
         v.push(c(&icons::COPY, "Copy connect prompt", "", Act::CopyPrompt));
@@ -248,6 +252,10 @@ fn app(s: &State) -> Vec<Row> {
             ..c(&icons::PALETTE, "Theme and accent", "Shift V", theme)
         },
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
+        Row {
+            also: "sort order agents inbox",
+            ..c(&icons::INBOX, people, "", Act::PeopleFirst)
+        },
     ]);
     if s.demo {
         v.push(c(&icons::PLUG, "Sign in", "", Act::SignIn));
