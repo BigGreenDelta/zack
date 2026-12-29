@@ -310,7 +310,14 @@ impl Waker {
 
     // ---- Who is open ----
 
-    pub fn attach(&self, peer: u64, to: &mpsc::UnboundedSender<Value>, open: Vec<Open>) {
+    pub fn attach(&self, peer: u64, to: &mpsc::UnboundedSender<Value>, mut open: Vec<Open>) {
+        // All of them are in one client, and the first one says how that was started.
+        if let Some((first, more)) = open.split_first_mut() {
+            for open in more.iter_mut().filter(|o| o.seat.terms.is_none()) {
+                open.seat.path.clone_from(&first.seat.path);
+                open.seat.terms.clone_from(&first.seat.terms);
+            }
+        }
         let mut noted = held(&self.noted);
         // A window can show another session and then this one again.
         noted.retain(|(line, id)| *line != peer || open.iter().any(|o| o.seat.id() == *id));
