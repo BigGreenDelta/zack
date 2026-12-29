@@ -139,7 +139,7 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
                 _ => (FIND.into(), ""),
             };
             Item {
-                href: path,
+                href: Some(path),
                 title: hit.title.clone(),
                 detail: hit.excerpt.replace("**", ""),
                 from_agent: None,
@@ -147,6 +147,7 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
                     FoundBy::Words => chip.into(),
                     FoundBy::Similarity => format!("Related {}", chip.to_lowercase()),
                 },
+                until: None,
             }
         },
     ))

@@ -122,6 +122,8 @@ pub fn company(points: usize) -> Db {
         access: String::new(),
         target: None,
         heard,
+        moved: heard,
+        seen: None,
     };
     let mut on: Vec<Agent> = (0..agents)
         .map(|n| match n {
@@ -177,7 +179,8 @@ pub fn company(points: usize) -> Db {
         if let Some(mut ask) = ask.take() {
             (ask.id, ask.from) = ("map-ask".into(), ids[last].clone());
             (ask.asked, ask.issue) = (db.me.clone(), issue(last));
-            ask.collection = slug(1);
+            ask.keys.truncate(1);
+            ask.keys[0].name = format!("{}/KEY", slug(1).to_lowercase());
             on[last] = agent(last, AgentState::Waiting, ask.issue.clone(), ago(90));
             asks.push(ask);
         }
@@ -188,6 +191,7 @@ pub fn company(points: usize) -> Db {
             from: ids[from].clone(),
             to: ids[to].clone(),
             at: ago(12),
+            seen: None,
         }];
     }
     db.who = who.into();

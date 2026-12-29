@@ -9,6 +9,7 @@ use crate::state::map::{MapAct, Runs};
 use crate::state::{Act, AgentTab, State, left};
 use crate::theme::Tokens;
 use crate::views::motion;
+use chrono::TimeDelta;
 use rune::{Color, Cx, El, LineCap, Shape, StrokeStyle, col, el, row};
 use std::collections::HashSet;
 use std::f32::consts::TAU;
@@ -20,11 +21,15 @@ const HEAD: f32 = 34.0;
 const FOOT: f32 = 34.0;
 /// How much is left of what somebody does not point at.
 const DIM: f32 = 0.28;
+/// So many names stand in one sentence. The rest is a number.
+const NAMES: usize = 12;
 
 /// What the header says about all of it. The question that waits for you is a button.
 pub fn tools(s: &State, room: Room) -> Vec<El> {
-    let t = &s.t;
-    let w = World::of(&s.db);
+    let (t, w) = (&s.t, s.world());
+    if deserted(s, &w) {
+        return vec![];
+    }
     let (moving, mine) = w.count();
     let mut line = row().items_center();
     if room.list() >= NARROW {
@@ -63,23 +68,38 @@ fn points(n: usize) -> String {
 pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
     let size = [room.list(), room.height - HEADER];
     s.map.size.set(size);
-    if s.db.agents.is_empty() {
+    s.map.still.set(cx.is_reduced_motion());
+    let world = s.world();
+    if deserted(s, &world) {
         return nobody(&s.t);
     }
-    let world = World::of(&s.db);
-    let plan = Plan::new(&world, size, s.map.open);
-    if size[0] < NARROW {
-        return list(s, &world, &plan);
-    }
-    let draw = Draw {
-        s,
-        t: &s.t,
-        near: near(s.lit(), &world),
-        world: &world,
-        plan: &plan,
-        still: cx.is_reduced_motion(),
+    let map = if size[0] < NARROW {
+        list(s, &world)
+    } else {
+        let draw = Draw {
+            s,
+            t: &s.t,
+            near: near(s.lit(), &world),
+            world: &world,
+            plan: &s.plan(),
+            still: cx.is_reduced_motion(),
+        };
+        draw.all(size)
     };
-    draw.all(size)
+    let missing = s.vault_unavailable.then(|| {
+        let words = "Key access is unavailable. Open keys are missing here until it is back.";
+        row()
+            .key("map-keys-unavailable")
+            .min_h(FOOT)
+            .px(16.0)
+            .items_center()
+            .child(para(words, META, s.t.needs.ink))
+    });
+    col().grow(1.0).min_h(0.0).child(map).children(missing)
+}
+/// Nobody works here yet, and nothing waits for anybody.
+fn deserted(s: &State, w: &World) -> bool {
+    s.db.agents.is_empty() && w.roads.is_empty()
 }
 
 /// One sentence, and the one press that changes it.
@@ -109,22 +129,33 @@ fn near(lit: Option<&str>, w: &World) -> Option<HashSet<String>> {
     let lit = lit?;
     let mut near = HashSet::from([lit.to_string()]);
     for r in &w.roads {
-        let ends = [Some(&*r.from), r.end.spot()];
-        if r.id == lit || ends.contains(&Some(lit)) {
+        let mut ends = std::iter::once(&*r.from).chain(r.places());
+        if r.id == lit || ends.any(|e| e == lit) {
             near.insert(r.id.clone());
-            near.extend(ends.into_iter().flatten().map(String::from));
+            near.insert(r.from.clone());
+            near.extend(r.places().map(String::from));
         }
     }
-    for (a, b) in &w.quiet {
-        if a == lit || b == lit {
-            near.extend([a.clone(), b.clone()]);
-        }
-    }
+    near.extend(w.beside(lit).map(|p| p.id.clone()));
     Some(near)
+}
+/// Who has a line to this point, quiet or not.
+fn connected(w: &World, spot: &str) -> Option<String> {
+    let all: Vec<&str> = w.beside(spot).map(|p| &*p.name).collect();
+    let first = all.iter().take(NAMES).copied().collect::<Vec<_>>();
+    let first = first.join(", ");
+    match all.len() {
+        0 => None,
+        n if n > NAMES => Some(format!("Connected with {first} and {} more", n - NAMES)),
+        _ => Some(format!("Connected with {first}")),
+    }
 }
 
 /// What stands at the end of a way's words, and whether somebody has to act on it.
 fn meta(s: &State, r: &Road) -> (String, bool) {
+    if let Some(at) = r.silent {
+        return (format!("No sign for {}", age(s.db.now(), at)), false);
+    }
     match (&r.gate, &r.end) {
         (Gate::Ask { who, .. }, _) if who.is_empty() => ("Waits for an answer".into(), true),
         (Gate::Ask { who, .. }, _) => (format!("{who} decides"), true),
@@ -135,13 +166,14 @@ fn meta(s: &State, r: &Road) -> (String, bool) {
         ),
     }
 }
+/// Everything it leads to, by name.
 fn end_name(s: &State, r: &Road) -> String {
-    let id = r.end.spot().unwrap_or_default();
-    let name = id.split_once(':').map_or(id, |x| x.1);
-    match &r.end {
-        End::Back(_) => s.db.name(name).into(),
-        _ => name.into(),
-    }
+    let bare = |id: &str| id.split_once(':').map_or(id, |x| x.1).to_string();
+    let names = r.places().map(bare).map(|name| match &r.end {
+        End::Back(_) => s.db.name(&name).into(),
+        _ => name,
+    });
+    names.collect::<Vec<String>>().join(", ")
 }
 fn from_name(s: &State, r: &Road) -> String {
     let name = r.from.split_once(':').map_or(&*r.from, |x| x.1);
@@ -159,13 +191,18 @@ fn said(s: &State, r: &Road) -> String {
         Gate::Ask { .. } => said += &format!(". {}", meta(s, r).0),
         Gate::Free => {}
     }
-    if let Some(at) = r.last {
-        said += &match age(s.db.now(), at).as_str() {
-            "now" => ". Moved just now".into(),
-            age => format!(". Moved {age} ago"),
-        };
-    }
+    let now = s.db.now();
+    said += &match (r.silent, r.last) {
+        (Some(at), _) => format!(". No sign for {}", age(now, at)),
+        (_, Some(at)) if young(now - at) => ". Moved just now".into(),
+        (_, Some(at)) => format!(". Moved {} ago", age(now, at)),
+        _ => String::new(),
+    };
     said + "."
+}
+/// Whether something moved in this minute.
+fn young(ago: TimeDelta) -> bool {
+    ago < TimeDelta::minutes(1)
 }
 /// Where a press on a way leads: its question, its issue, or the key.
 fn leads(r: &Road) -> Act {
@@ -188,7 +225,12 @@ fn words(s: &State, r: &Road) -> El {
             let number = i.map_or(&*r.issue, |i| i.number());
             txt(if draft { "Draft" } else { number }, num(META), t.ink3)
         }))
-        .child(cut(&r.title, META_M, t.ink).grow(1.0).w(0.0))
+        .child(
+            cut(&r.title, META_M, t.ink)
+                .grow(1.0)
+                .w(0.0)
+                .help_when_truncated(&*r.title),
+        )
         .children((!meta.is_empty()).then(|| {
             let ink = if needs { t.needs.ink } else { t.ink3 };
             cut(meta, num(META), ink).ml(6.0).max_w_frac(0.5)
@@ -196,7 +238,7 @@ fn words(s: &State, r: &Road) -> El {
 }
 
 /// In a narrow window the ways are a list, and nothing is drawn.
-fn list(s: &State, w: &World, plan: &Plan) -> El {
+fn list(s: &State, w: &World) -> El {
     let t = &s.t;
     if w.roads.is_empty() {
         return empty(
@@ -206,8 +248,7 @@ fn list(s: &State, w: &World, plan: &Plan) -> El {
             None,
         );
     }
-    let roads = plan.lanes.iter().filter_map(|l| w.road(&l.road));
-    let rows = roads.map(|r| {
+    let rows = w.roads.iter().map(|r| {
         let mut under = from_name(s, r);
         if r.end.spot().is_some() {
             under += &format!(" → {}", end_name(s, r));
@@ -215,7 +256,7 @@ fn list(s: &State, w: &World, plan: &Plan) -> El {
         if let Gate::Open { left: min, .. } = r.gate {
             under += &format!(" · open for {}", left(min));
         }
-        let colour = r.bead.map_or(t.ink3, |b| t.bead(b));
+        let colour = ink(t, r);
         focusable(
             row()
                 .key(r.id.clone())
@@ -257,7 +298,7 @@ impl Draw<'_> {
     fn all(&self, size: [f32; 2]) -> El {
         let (t, x) = (self.t, self.plan.x);
         let title = |left: f32, words: &str| txt(words, META, t.ink3).absolute(left, 8.0).inert();
-        let gate = rune::text::measure("Gate", &[], META, None).0;
+        let half = rune::text::measure("Decision", &[], META, None).0 / 2.0;
         let head = el()
             .h(HEAD)
             .w_full()
@@ -267,21 +308,20 @@ impl Draw<'_> {
                     .fill(t.line),
             )
             .child(title(x.l0, "Who"))
-            .child(title(x.c0 + 2.0, "On the road"))
-            .child(title(x.gate - gate / 2.0, "Gate"))
+            .child(title(x.c0 + 2.0, "What"))
+            .child(title(x.gate - half, "Decision"))
             .child(title(x.r0, "Where"));
-        let height = self.plan.height.max(self.next_end()) - HEAD;
+        let height = self.plan.height - HEAD;
         let page = el()
             .size(size[0], height)
             .child(self.roads(size[0]))
             .children(self.moving(size[0]))
             .children(self.rows())
-            .children(self.lanes())
-            .children(self.next());
+            .children(self.lanes());
         let body = scroll("map").child(page);
         let mut all = col().grow(1.0).min_h(0.0).child(head).child(body);
-        if let Some(legend) = self.legend(size[0]) {
-            all = all.child(legend);
+        if let Some(foot) = self.details().or_else(|| self.legend(size[0])) {
+            all = all.child(foot);
         }
         all
     }
@@ -289,8 +329,7 @@ impl Draw<'_> {
         self.near.as_ref().is_some_and(|near| !near.contains(id))
     }
     fn colour(&self, r: &Road) -> Color {
-        let c = r.bead.map_or(self.t.ink3, |b| self.t.bead(b));
-        self.shade(c, &r.id)
+        self.shade(ink(self.t, r), &r.id)
     }
     fn shade(&self, c: Color, id: &str) -> Color {
         if self.dims(id) { c.alpha(c.a * DIM) } else { c }
@@ -313,11 +352,9 @@ impl Draw<'_> {
         let mut shape = Shape::new();
         let lit = self.s.lit();
         // The lit ones go last, or the others would cut through them.
-        let (over, under): (Vec<_>, Vec<_>) = self
-            .plan
-            .fibres
-            .iter()
-            .partition(|f| lit.is_some_and(|l| f.from == l || f.to == l));
+        let (over, under): (Vec<_>, Vec<_>) = self.plan.fibres.iter().partition(|f| {
+            lit.is_some_and(|l| f.ends.iter().any(|n| self.world.spots[*n].id == l))
+        });
         let all = under.iter().map(|f| (f, false));
         for (f, mine) in all.chain(over.iter().map(|f| (f, true))) {
             let ink = match (&self.near, mine) {
@@ -332,7 +369,7 @@ impl Draw<'_> {
         }
         for (lane, r) in self.pairs() {
             let c = self.colour(r);
-            if let Some(d) = &lane.beyond {
+            for (d, _) in &lane.beyond {
                 let dash = StrokeStyle::new()
                     .with_cap(LineCap::Round)
                     .with_dash_array([2.0, 5.0]);
@@ -348,21 +385,25 @@ impl Draw<'_> {
     /// A road that was quiet for a minute is thinner.
     fn width(&self, r: &Road) -> f32 {
         let now = self.s.db.now();
-        let old = |at| age(now, at) != "now";
-        if r.last.is_some_and(old) { 1.5 } else { 2.0 }
+        match r.last {
+            _ if r.silent.is_some() => 1.0,
+            Some(at) if !young(now - at) => 1.5,
+            _ => 2.0,
+        }
     }
     fn ends(&self, shape: Shape, lane: &Lane, r: &Road, c: Color) -> Shape {
         let [x, y] = lane.from;
         let mut shape = disc(shape, [x, y], 3.0, c);
-        let Some([x, y]) = lane.to else {
+        // Nothing arrived there yet.
+        for (_, [x, y]) in &lane.beyond {
+            let ring = circle([*x, *y], 2.5, 1.0);
+            shape = disc(shape, [*x, *y], 3.25, self.t.panel_solid);
+            shape = shape.stroke(ring, 1.25, self.shade(self.t.idle, &r.id));
+        }
+        let Some([x, y]) = lane.to.filter(|_| !r.waits()) else {
             return shape;
         };
-        if r.waits() {
-            // Nothing arrived there yet.
-            let ring = circle([x, y], 2.5, 1.0);
-            shape = disc(shape, [x, y], 3.25, self.t.panel_solid);
-            shape.stroke(ring, 1.25, self.shade(self.t.idle, &r.id))
-        } else if lane.back {
+        if lane.back {
             let head = [[x + 6.0, y - 4.0], [x, y], [x + 6.0, y + 4.0]];
             shape.stroke(head, 1.75, c)
         } else {
@@ -429,17 +470,32 @@ impl Draw<'_> {
                         .gap(6.0)
                         .child(txt(kind.name(), META, t.ink3))
                         .child(txt(n.to_string(), num(META), t.ink3)),
-                    Row::Folded(kind, n) => {
-                        let label = format!("{n} quiet");
+                    Row::Folded(kind, n) | Row::Unfolded(kind, n) => {
+                        let many = kind.name().to_lowercase();
+                        let (words, icon, said) = match line.what {
+                            Row::Folded(..) => (
+                                row().child(txt(format!("{n} quiet"), num(META), t.ink3)),
+                                &icons::CHEV,
+                                format!("Show {n} quiet {many}"),
+                            ),
+                            _ => (
+                                row()
+                                    .gap(6.0)
+                                    .child(txt(kind.name(), META, t.ink3))
+                                    .child(txt(n.to_string(), num(META), t.ink3)),
+                                &icons::DOWN,
+                                format!("Fold the quiet {many}"),
+                            ),
+                        };
                         focusable(
                             place(row())
                                 .key(map::folded(*kind))
                                 .radius(6.0)
                                 .hover_fill(t.hover)
-                                .child(txt(label, num(META), t.ink3))
-                                .child(ic(&icons::CHEV, 12.0, t.ink3))
+                                .child(words)
+                                .child(ic(icon, 12.0, t.ink3))
                                 .role("button")
-                                .label(format!("Show {n} quiet {}", kind.name().to_lowercase()))
+                                .label(said)
                                 .on_press(on(Act::Map(MapAct::Unfold)))
                                 .focusable(true)
                                 .press_on_return(),
@@ -458,8 +514,7 @@ impl Draw<'_> {
     fn spot(&self, p: &Spot, e: El) -> El {
         let t = self.t;
         let dense = self.plan.dense();
-        let mut roads = self.world.roads.iter();
-        let busy = roads.any(|r| r.from == p.id || r.end.spot() == Some(&p.id));
+        let busy = self.world.busy(&p.id);
         let style = match (dense, busy) {
             (true, true) => META_M,
             (true, false) => META,
@@ -487,9 +542,18 @@ impl Draw<'_> {
             .key(p.id.clone())
             .radius(6.0)
             .child(self.face(p, busy))
-            .child(cut(&p.name, style, ink).grow(1.0).w(0.0));
+            .child(
+                cut(&p.name, style, ink)
+                    .grow(1.0)
+                    .w(0.0)
+                    .help_when_truncated(&*p.name),
+            );
         if !aside.is_empty() {
-            e = e.child(cut(aside, num(META), t.ink3).max_w_frac(0.5));
+            e = e.child(
+                cut(&*aside, num(META), t.ink3)
+                    .max_w_frac(0.5)
+                    .help_when_truncated(&*aside),
+            );
         }
         if self.s.map.pin.as_ref() == Some(&p.id) {
             e = e.fill(t.selected);
@@ -517,15 +581,43 @@ impl Draw<'_> {
         if !p.at.is_empty() {
             said += &format!(" on {}", p.at);
         }
+        let silent = |r: &Road| r.silent.is_some() && r.from == p.id;
         if p.kind == map::Kind::Agents {
-            said += &format!(", {}", p.state.name().to_lowercase());
+            said += &match self.world.roads.iter().any(silent) {
+                true if p.state == AgentState::Idle => ", no sign for a while".into(),
+                _ => format!(", {}", p.state.name().to_lowercase()),
+            };
         }
-        let touch = |r: &&Road| r.from == p.id || r.end.spot() == Some(&p.id);
-        match self.world.roads.iter().filter(touch).count() {
-            0 => said + ", quiet",
-            1 => said + ", 1 way",
-            n => format!("{said}, {n} ways"),
+        let touch = |r: &&Road| r.from == p.id || r.places().any(|x| x == p.id);
+        said += &match self.world.roads.iter().filter(touch).count() {
+            0 => ", quiet".into(),
+            1 => ", 1 way".into(),
+            n => format!(", {n} ways"),
+        };
+        match connected(self.world, &p.id) {
+            Some(names) => format!("{said}. {names}."),
+            None => said,
         }
+    }
+    /// The whole name of the point somebody pressed, and where its lines lead. It stands where the
+    /// legend was.
+    fn details(&self) -> Option<El> {
+        let (t, p) = (self.t, self.world.spot(self.s.map.pin.as_ref()?)?);
+        let mut name = p.name.clone();
+        if !p.at.is_empty() {
+            name += &format!(" · {}", p.at);
+        }
+        let names = connected(self.world, &p.id);
+        let names = names.unwrap_or_else(|| "Connected with nothing yet".into());
+        Some(
+            col()
+                .key("map-details")
+                .px(16.0)
+                .py(8.0)
+                .gap(2.0)
+                .child(para(name, META_M, t.ink))
+                .child(para(names, META, t.ink3)),
+        )
     }
     fn face(&self, p: &Spot, busy: bool) -> El {
         let t = self.t;
@@ -567,7 +659,7 @@ impl Draw<'_> {
         face
     }
 
-    /// The words on every road, and what stands at the gate.
+    /// The words on every road, and what stands in the column for decisions.
     fn lanes(&self) -> Vec<El> {
         let (t, x) = (self.t, self.plan.x);
         let mut all = vec![];
@@ -627,7 +719,7 @@ impl Draw<'_> {
     fn dial(&self, r: &Road, part: f32) -> El {
         let t = self.t;
         let mid = [12.0, 12.0];
-        let c = r.bead.map_or(t.ink3, |b| t.bead(b));
+        let c = ink(t, r);
         let back = disc(Shape::new(), mid, 9.0, t.panel_solid);
         let back = back.stroke(circle(mid, 6.0, 1.0), 2.0, t.line2);
         let arc = Shape::new().stroke(circle(mid, 6.0, part.clamp(0.02, 1.0)), 2.0, c);
@@ -640,29 +732,6 @@ impl Draw<'_> {
         el().child(rune::canvas(back).size(24.0, 24.0)).child(arc)
     }
 
-    /// With this little on the map one sentence says what comes next.
-    fn next(&self) -> Option<El> {
-        let y = self.next_end();
-        (y > 0.0).then(|| {
-            let words = if self.s.db.vault.is_empty() {
-                "Next: put a key into the Vault. Whoever uses it shows up here."
-            } else {
-                "Next: connect another agent. It shows up here."
-            };
-            let x = self.plan.x;
-            para(words, META, self.t.ink3)
-                .absolute(x.r0, y - 48.0 - HEAD)
-                .w(x.r1 - x.r0)
-                .inert()
-        })
-    }
-    fn next_end(&self) -> f32 {
-        let last = self.plan.lines[1].last().or(self.plan.lines[0].last());
-        match last {
-            Some(l) if self.world.spots.len() <= 3 => l.y + self.plan.row / 2.0 + 60.0,
-            _ => 0.0,
-        }
-    }
     fn legend(&self, width: f32) -> Option<El> {
         let t = self.t;
         let picture = |shape: Shape| rune::canvas(shape).size(20.0, 16.0);
@@ -683,10 +752,7 @@ impl Draw<'_> {
                 open.stroke(circle(mid, 6.0, 0.7), 2.0, c),
                 "Open until the ring is empty",
             ),
-            (
-                disc(asks, mid, 2.75, t.needs.glyph),
-                "Waits at the gate for an answer",
-            ),
+            (disc(asks, mid, 2.75, t.needs.glyph), "Waits for an answer"),
         ];
         let words = |l: &str| rune::text::measure(l, &[], META, None).0 + 28.0 + 20.0;
         let fits = parts.iter().map(|p| words(p.1)).sum::<f32>() + 32.0 <= width;
@@ -704,6 +770,13 @@ impl Draw<'_> {
                         .child(txt(l, META, t.ink3))
                 }))
         })
+    }
+}
+/// The colour of its project, while somebody is known to be on it.
+fn ink(t: &Tokens, r: &Road) -> Color {
+    match r.silent {
+        Some(_) => t.idle,
+        None => r.bead.map_or(t.ink3, |b| t.bead(b)),
     }
 }
 fn size_of_face(dense: bool) -> f32 {

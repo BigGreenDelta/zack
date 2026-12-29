@@ -263,15 +263,36 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<section class=\"card\" id=\"road\"><h2>On the road</h2>{road}</section>
+<section class=\"card\" id=\"road\"><h2>Current activity</h2><p class=\"fine\">As of {now}.</p>{road}</section>
 <div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
-{GET_ZACK}",
+{GET_ZACK}<script>{FRESH}</script>",
         cut(&caller.name, 80),
         mark::one("slack"),
-        csrf(app, &holder(caller), "/logout")
+        csrf(app, &holder(caller), "/logout"),
+        now = clock(Utc::now())
     );
-    Ok(phone::shell(200, "Inbox", "/", 0, &main))
+    let mut page = phone::shell(200, "Inbox", "/", 0, &main);
+    page.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, WITH_FRESH.clone());
+    Ok(page)
+}
+/// What this page says is true for a moment. Whoever comes back to it gets it anew, and every time
+/// stands there as the phone's own clock shows it.
+const FRESH: &str = r#"for(const t of document.querySelectorAll("time")){const d=new Date(t.dateTime),o={hour:"2-digit",minute:"2-digit"};if(d.toDateString()!=new Date().toDateString())o.month="short",o.day="numeric";t.textContent=d.toLocaleString([],o)}addEventListener("pageshow",e=>{if(e.persisted)location.reload()});document.addEventListener("visibilitychange",()=>{if(!document.hidden)location.reload()})"#;
+static WITH_FRESH: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(FRESH));
+/// A time that stays true while the page lies open. Escaped.
+fn clock(at: Time) -> String {
+    let form = if at.date_naive() == Utc::now().date_naive() {
+        "%H:%M UTC"
+    } else {
+        "%b %-d, %H:%M UTC"
+    };
+    format!(
+        "<time datetime=\"{}\">{}</time>",
+        at.format("%Y-%m-%dT%H:%M:%SZ"),
+        at.format(form)
+    )
 }
 /// The query that shows every computer.
 const ALL: &str = "computers=all";
@@ -361,7 +382,7 @@ pub(super) fn ago(at: Time) -> String {
     };
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
-/// A list of links within `limit` bytes. `more` says what follows it, with `#` for the number of
+/// A list of rows, links where they lead somewhere, within `limit` bytes. `more` says what follows it, with `#` for the number of
 /// rows that are left.
 pub(super) fn list<T>(
     rows: &[T],
@@ -383,14 +404,20 @@ pub(super) fn list<T>(
             detail,
             from_agent,
             chip,
+            until,
         } = item(row);
+        // What no page has more of is here in full.
+        let (open, close, room) = match &href {
+            Some(href) => (format!("<a href=\"{}\">", esc(href)), "</a>", 180),
+            None => ("<div>".into(), "</div>", 1_000),
+        };
         let piece = format!(
-            "<li><a href=\"{}\"><span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}</span></a></li>",
-            esc(&href),
-            cut(&title, 180),
+            "<li>{open}<span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}{}</span>{close}</li>",
+            cut(&title, room),
             logo(from_agent.as_deref()),
             cut(&detail, 160),
-            esc(&chip)
+            esc(&chip),
+            until.map(clock).unwrap_or_default()
         );
         if !out.push(&piece) {
             break;
@@ -413,12 +440,14 @@ fn paged(rows: &[PgRow], show: &str, from: i64, item: impl Fn(&PgRow) -> Item) -
     list(rows, total, 30_000, "Nothing here.", &more, item)
 }
 pub(super) struct Item {
-    pub href: String,
+    pub href: Option<String>,
     pub title: String,
     pub detail: String,
     /// For an agent the detail names first: the word its logo, which leads the line, goes by.
     pub from_agent: Option<String>,
     pub chip: String,
+    /// A time that follows the chip's words.
+    pub until: Option<Time>,
 }
 fn joined(parts: &[Option<String>]) -> String {
     let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
@@ -537,7 +566,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
         };
         let number = row.get::<Option<i64>, _>("number");
         Item {
-            href: place(row),
+            href: Some(place(row)),
             title,
             detail: joined(&[
                 text("requester").map(|name| format!("From {name}")),
@@ -546,26 +575,31 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             ]),
             from_agent: row.get("tool"),
             chip: chip(kind).into(),
+            until: None,
         }
     }))
 }
 /// The middle of the app's map as a list: who works on what, and which keys are open. Work on an issue
-/// this person may not see is left out, and so is a key they neither asked for nor gave.
+/// this person may not see is left out, and so is a key they neither asked for nor gave. A computer is
+/// called what everybody calls it: how it calls itself only its owner may know.
 async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
     let rows = sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
-           SELECT DISTINCT ON (c.id,i.id) i.id,a.name AS who,coalesce(a.policy->>'client',a.name) AS tool,i.number,i.title,
-                  coalesce(c.host,c.device_label) AS place,s.state,NULL::timestamptz AS ends,s.last_seen AS at
+           SELECT * FROM (SELECT DISTINCT ON (c.id,i.id) i.id,a.name AS who,coalesce(a.policy->>'client',a.name) AS tool,i.number,i.title,
+                  c.device_label AS place,s.state,NULL::timestamptz AS ends,s.last_seen AS at,NULL::jsonb AS refs,false AS decides
            FROM agent_sessions s
            JOIN connections c ON c.workspace_id=s.workspace_id AND c.id=s.connection_id AND c.revoked_at IS NULL
            JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id AND a.kind='agent' AND a.enabled
            JOIN issues i ON i.workspace_id=s.workspace_id AND i.id=s.issue_id AND i.archived_at IS NULL AND {open}
            WHERE s.workspace_id=$1 AND s.archived_at IS NULL AND s.state<>'idle'
              AND s.last_seen>now()-interval '90 seconds'
+           ORDER BY c.id,i.id,s.state='waiting_for_human' DESC,s.last_seen DESC,s.id
+         ) work
            UNION ALL
-           SELECT l.id,a.name,coalesce(a.policy->>'client',a.name),NULL,l.refs->0->>'ref',NULL,'key',l.expires_at,l.created_at
+           SELECT r.id,a.name,coalesce(a.policy->>'client',a.name),NULL,NULL,NULL,'key',l.expires_at,l.created_at,l.refs,{DECIDES}
            FROM key_leases l
            JOIN requests r ON r.workspace_id=l.workspace_id AND r.id=l.batch_id
+           LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
            JOIN actors a ON a.workspace_id=l.workspace_id AND a.id=l.target_actor_id
            WHERE l.workspace_id=$1 AND l.state='active' AND l.revoked_at IS NULL AND l.expires_at>now()
              AND l.root_id=l.id AND $2 IN (l.target_actor_id,r.requester_id,r.target_id)
@@ -590,12 +624,15 @@ async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
         "And # more in the Zack app.",
         |row| {
             let who: String = row.get("who");
-            let title: String = row.get::<Option<String>, _>("title").unwrap_or_default();
             let ends = row.get::<Option<Time>, _>("ends");
+            let id: Id = row.get("id");
             Item {
                 href: match ends {
-                    Some(_) => "/keys".into(),
-                    None => format!("/issues/{}", row.get::<Id, _>("id")),
+                    // The decision that opened it says everything about it.
+                    Some(_) => row
+                        .get::<bool, _>("decides")
+                        .then(|| format!("/approve/{id}")),
+                    None => Some(format!("/issues/{id}")),
                 },
                 detail: joined(&[
                     Some(match row.get::<Option<String>, _>("place") {
@@ -605,22 +642,29 @@ async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
                     row.get::<Option<i64>, _>("number")
                         .map(|n| format!("Z-{n}")),
                 ]),
-                title,
+                title: match row.get::<Option<Value>, _>("refs") {
+                    Some(refs) => named_keys(&refs),
+                    None => row.get::<Option<String>, _>("title").unwrap_or_default(),
+                },
                 from_agent: row.get("tool"),
                 chip: match (ends, row.get("state")) {
-                    (Some(at), _) => time_left(at),
+                    (Some(_), _) => "until ".into(),
                     (_, "waiting_for_human") => "Waiting".into(),
                     (_, "handing_off") => "Handing off".into(),
                     _ => "Working".into(),
                 },
+                until: ends,
             }
         },
     ))
 }
-fn time_left(end: Time) -> String {
-    match (end - Utc::now()).num_minutes().max(0) {
-        min @ ..60 => format!("{min} min left"),
-        min => format!("{} h left", min / 60),
+/// Every key of one grant. With several the number goes first, so it is there where the names are cut.
+fn named_keys(refs: &Value) -> String {
+    let names = refs.as_array().into_iter().flatten();
+    let names: Vec<&str> = names.filter_map(|r| r["ref"].as_str()).collect();
+    match names[..] {
+        [one] => one.into(),
+        _ => format!("{} keys: {}", names.len(), names.join(", ")),
     }
 }
 pub(super) async fn issues(
@@ -653,7 +697,7 @@ pub(super) async fn issues(
     .await
     .map_err(db)?;
     Ok(paged(&rows, show, from, |row| Item {
-        href: format!("/issues/{}", row.get::<Id, _>("id")),
+        href: Some(format!("/issues/{}", row.get::<Id, _>("id"))),
         title: row.get("title"),
         detail: joined(&[
             Some(format!("Z-{}", row.get::<i64, _>("number"))),
@@ -661,6 +705,7 @@ pub(super) async fn issues(
         ]),
         from_agent: None,
         chip: words(row.get("status")),
+        until: None,
     }))
 }
 pub(super) async fn pages(
@@ -687,7 +732,7 @@ pub(super) async fn pages(
     .await
     .map_err(db)?;
     Ok(paged(&rows, "wiki", from, |row| Item {
-        href: format!("/wiki/{}", row.get::<&str, _>("name")),
+        href: Some(format!("/wiki/{}", row.get::<&str, _>("name"))),
         title: row.get("title"),
         detail: row.get("slug"),
         from_agent: None,
@@ -695,6 +740,7 @@ pub(super) async fn pages(
             "private" => "Private".into(),
             _ => "Shared".into(),
         },
+        until: None,
     }))
 }
 

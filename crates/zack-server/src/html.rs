@@ -1076,6 +1076,8 @@ struct Decision {
     /// Who decided about the keys: this person, or the name of another approver.
     by: Option<Decider>,
     expires: Option<Time>,
+    /// How long the keys it gave stay open. None once they are closed.
+    open_until: Option<Time>,
     /// An answer that was not taken.
     typed: String,
 }
@@ -1091,7 +1093,7 @@ struct Recipient {
     of: Option<String>,
     /// It is this person's own agent.
     own: bool,
-    /// What the computer called itself, or how it was named when it was connected.
+    /// How it was named when it was connected. Of your own agents, what it calls itself.
     computer: String,
     /// Somebody else in the workspace has the same name. True if one of them is a person.
     twin: Option<bool>,
@@ -1441,6 +1443,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         gone_on: false,
         by: None,
         expires: row.get("deadline"),
+        open_until: None,
         typed: String::new(),
     };
     if found.withheld {
@@ -1460,7 +1463,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             "SELECT b.rev,b.refs,b.minutes,b.show,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
                     b.target_actor_id,b.target_connection_id,
                     a.name,a.handle,o.name AS person,coalesce(a.owner_id=$2,false) AS own,
-                    coalesce(c.host,c.device_label) AS computer,
+                    CASE WHEN $2 IN (a.id,a.owner_id) THEN coalesce(c.host,c.device_label) ELSE c.device_label END AS computer,
+                    (SELECT l.expires_at FROM key_leases l WHERE l.workspace_id=b.workspace_id AND l.batch_id=b.id AND l.root_id=l.id
+                      AND l.state='active' AND l.revoked_at IS NULL AND l.expires_at>now()) AS open_until,
                     CASE WHEN a.kind='agent' THEN coalesce(a.policy->>'client',a.name) END AS tool,
                     (SELECT bool_or(t.kind='human') FROM actors t WHERE t.workspace_id=a.workspace_id AND t.id<>a.id
                       AND t.enabled AND t.archived_at IS NULL AND lower(t.name)=lower(a.name)) AS twin
@@ -1487,6 +1492,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             let names = refs.iter().map(|r| r.r#ref.to_string());
             found.keys = names.zip(says).collect();
             found.minutes = u16::try_from(batch.get::<i32, _>("minutes")).ok();
+            found.open_until = batch.get("open_until");
             found.target = Some(Target {
                 actor: batch.get("target_actor_id"),
                 connection: batch.get("target_connection_id"),
@@ -1836,6 +1842,7 @@ async fn proposal(
         gone_on: false,
         by: None,
         expires: row.get("expires_at"),
+        open_until: None,
         typed: String::new(),
     };
     Ok(Some((found, draft)))
@@ -1953,6 +1960,12 @@ fn card(
             "<dt>Until</dt><dd>{}</dd>",
             expires.format("%b %-d, %H:%M UTC")
         );
+    }
+    if d.agreed() && !d.keys.is_empty() {
+        let open = d.open_until.map_or("Closed".into(), |at| {
+            format!("Open until {}", at.format("%b %-d, %H:%M UTC"))
+        });
+        let _ = write!(rows, "<dt>Access</dt><dd>{open}</dd>");
     }
     if !rows.is_empty() {
         let _ = write!(out, "<dl>{rows}</dl>");
@@ -2662,6 +2675,7 @@ mod tests {
             gone_on: false,
             by: None,
             expires: None,
+            open_until: None,
             typed: String::new(),
         };
         let press = |d: &Decision, action: &str, minutes| {

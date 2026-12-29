@@ -2,7 +2,7 @@
 //! Nothing here draws, so a test can ask whether two names overlap.
 use crate::model::*;
 use crate::theme::Bead;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Narrower than this the ways are a list and nothing is drawn.
@@ -61,27 +61,28 @@ pub struct Spot {
     pub at: String,
     /// How many agents are on this machine.
     pub agents: usize,
+    /// What it does as far as anybody knows. Whoever gave no sign for long does nothing here.
     pub state: AgentState,
 }
 /// Where a way goes behind the gate.
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
-    /// Through the gate to a place.
+    /// To a place.
     To(String),
     /// Back to somebody on the left.
     Back(String),
     /// Nobody can say yet.
-    Gate,
+    Open,
 }
 impl End {
     pub fn spot(&self) -> Option<&str> {
         match self {
             End::To(id) | End::Back(id) => Some(id),
-            End::Gate => None,
+            End::Open => None,
         }
     }
 }
-/// What stands at the gate.
+/// What stands in the third column.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Gate {
     /// Nothing stops here.
@@ -97,6 +98,8 @@ pub struct Road {
     pub id: String,
     pub from: String,
     pub end: End,
+    /// The other places one question is about.
+    pub also: Vec<String>,
     pub gate: Gate,
     /// Empty where the work has none that you may see.
     pub issue: String,
@@ -104,36 +107,80 @@ pub struct Road {
     pub bead: Option<Bead>,
     /// The newest thing that happened on it.
     pub last: Option<DateTime<Utc>>,
+    /// Its session gave the last sign then, too long ago to say that it still works.
+    pub silent: Option<DateTime<Utc>>,
 }
 impl Road {
     pub fn waits(&self) -> bool {
         matches!(self.gate, Gate::Ask { .. })
     }
-    fn touches(&self, spot: &str) -> bool {
-        self.from == spot || self.end.spot() == Some(spot)
+    /// Everything it leads to.
+    pub fn places(&self) -> impl Iterator<Item = &str> {
+        self.end
+            .spot()
+            .into_iter()
+            .chain(self.also.iter().map(|x| &**x))
+    }
+    /// When the words on it will be others, or it ends.
+    fn until(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let said = [self.last, self.silent].into_iter().flatten();
+        said.map(|at| older(now, at)).min()
     }
 }
 
+/// The workspace, with what every point and way asks for looked up once.
+pub struct Look<'a> {
+    db: &'a Db,
+    now: DateTime<Utc>,
+    people: HashMap<&'a str, &'a Who>,
+    agents: HashMap<&'a str, Vec<&'a Agent>>,
+    machines: HashMap<&'a str, HashSet<&'a str>>,
+}
+impl<'a> Look<'a> {
+    fn new(db: &'a Db) -> Self {
+        let mut agents: HashMap<&str, Vec<&Agent>> = HashMap::new();
+        let mut machines: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for a in db.agents.iter() {
+            agents.entry(&a.id).or_default().push(a);
+            machines.entry(&a.machine).or_default().insert(&a.id);
+        }
+        Self {
+            db,
+            now: db.now(),
+            people: db.who.iter().map(|w| (&*w.id, w)).collect(),
+            agents,
+            machines,
+        }
+    }
+    /// The last sign of a session, where it is too old to go by.
+    fn silent(&self, seen: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+        seen.filter(|at| self.now - at >= SIGN)
+    }
+}
 /// Whatever has a place on the map says so here. A new kind of thing adds rows and no drawing.
 pub trait Point {
-    fn spot(&self, db: &Db) -> Option<Spot>;
+    fn spot(&self, l: &Look) -> Option<Spot>;
 }
 /// Whatever is on its way between two points. `None` where one end is not to be seen.
 pub trait Way {
-    fn road(&self, db: &Db) -> Option<Road>;
+    fn road(&self, l: &Look) -> Option<Road>;
 }
 
 impl Point for Who {
-    fn spot(&self, db: &Db) -> Option<Spot> {
-        let agent = db.agents.iter().filter(|a| a.id == self.id);
+    fn spot(&self, l: &Look) -> Option<Spot> {
         // One agent can have several sessions. The one that does the most speaks for it.
-        let rank = |a: &&Agent| match a.state {
+        let state = |a: &Agent| match l.silent(a.seen) {
+            Some(_) => AgentState::Idle,
+            None => a.state,
+        };
+        let rank = |a: &&&Agent| match state(a) {
             AgentState::Waiting => 3,
             AgentState::Working => 2,
             AgentState::HandingOff => 1,
             AgentState::Idle => 0,
         };
-        let agent = agent.max_by_key(rank);
+        let agent = l.agents.get(&*self.id);
+        let agent = agent.and_then(|all| all.iter().max_by_key(rank));
         (self.human || agent.is_some()).then(|| {
             let kind = if self.human {
                 Kind::People
@@ -150,7 +197,7 @@ impl Point for Who {
                     .filter(|m| known(m))
                     .unwrap_or_default(),
                 agents: 0,
-                state: agent.map_or(AgentState::Idle, |a| a.state),
+                state: agent.map_or(AgentState::Idle, |a| state(a)),
             }
         })
     }
@@ -161,22 +208,20 @@ fn known(machine: &str) -> bool {
 }
 struct Machine<'a>(&'a str);
 impl Point for Machine<'_> {
-    fn spot(&self, db: &Db) -> Option<Spot> {
-        let on = db.agents.iter().filter(|a| a.machine == self.0);
-        let on: HashSet<&str> = on.map(|a| &*a.id).collect();
+    fn spot(&self, l: &Look) -> Option<Spot> {
         known(self.0).then(|| Spot {
             id: Kind::Machines.of(self.0),
             what: self.0.into(),
             name: self.0.into(),
             kind: Kind::Machines,
             at: String::new(),
-            agents: on.len(),
+            agents: l.machines.get(self.0).map_or(0, HashSet::len),
             state: AgentState::Idle,
         })
     }
 }
 impl Point for Collection {
-    fn spot(&self, _: &Db) -> Option<Spot> {
+    fn spot(&self, _: &Look) -> Option<Spot> {
         Some(Spot {
             id: Kind::Keys.of(&self.name),
             what: self.name.clone(),
@@ -198,7 +243,8 @@ fn work(db: &Db, issue: &str) -> (String, String, Option<Bead>) {
     (i.id.clone(), i.title.clone(), bead)
 }
 impl Way for Agent {
-    fn road(&self, db: &Db) -> Option<Road> {
+    fn road(&self, l: &Look) -> Option<Road> {
+        let db = l.db;
         if self.state == AgentState::Idle || !known(&self.machine) {
             return None;
         }
@@ -207,51 +253,59 @@ impl Way for Agent {
             return None;
         }
         // While its question or its handover stands here, that is where the work is.
-        let mut asks = db.inbox.iter().chain(&*db.snoozed).filter(|a| gated(a));
+        let mut asks = db.inbox.iter().filter(|a| gated(a));
         let asked = asks.any(|a| a.issue == self.on && (a.from == self.id || a.to == self.id));
         let handed = |h: &Handed| h.issue == self.on && (h.from == self.id || h.to == self.id);
         (!asked && !db.handed.iter().any(handed)).then(|| Road {
             id: format!("work:{}:{}:{issue}", self.id, self.machine),
             from: Kind::Agents.of(&self.id),
             end: End::To(Kind::Machines.of(&self.machine)),
+            also: vec![],
             gate: Gate::Free,
             issue,
             title,
             bead,
-            last: self.heard,
+            last: self.moved,
+            silent: l.silent(self.seen),
         })
     }
 }
-/// A question of an agent stops at the gate. The other cards are work for you and no way.
+/// A question somebody has to answer before it goes on. The other cards are work for you and no way.
 fn gated(a: &Ask) -> bool {
     !matches!(a.kind, AskKind::Notice | AskKind::Backlog)
 }
 impl Way for Ask {
-    fn road(&self, db: &Db) -> Option<Road> {
+    fn road(&self, l: &Look) -> Option<Road> {
+        let db = l.db;
         if !gated(self) {
             return None;
         }
         let (issue, title, bead) = work(db, &self.issue);
-        let place = |name: &str| {
-            let mut all = db.vault.iter();
-            all.find(|c| c.name.eq_ignore_ascii_case(name))
-                .map(|c| Kind::Keys.of(&c.name))
-        };
+        let mut also = vec![];
         let end = match self.kind {
             AskKind::Handoff if !self.to.is_empty() => End::Back(Kind::Agents.of(&self.to)),
-            AskKind::Keys => place(&self.collection).map_or(End::Gate, End::To),
-            _ => End::Gate,
+            AskKind::Keys => {
+                // Each key says which collection it is from.
+                let asked = self.keys.iter().filter_map(|k| k.name.split_once('/'));
+                let from: BTreeSet<&str> = asked.map(|k| k.0).collect();
+                let place = |slug| db.vault.iter().find(|c| c.is(slug));
+                let mut all = from.into_iter().filter_map(place);
+                let first = all.next().map(|c| Kind::Keys.of(&c.name));
+                also.extend(all.map(|c| Kind::Keys.of(&c.name)));
+                first.map_or(End::Open, End::To)
+            }
+            _ => End::Open,
         };
-        let decides = db.name(&self.asked);
+        let decides = l.people.get(&*self.asked).map_or(&*self.asked, |w| &w.name);
         Some(Road {
             id: format!("ask:{}", self.id),
             from: Kind::Agents.of(&self.from),
             end,
+            also,
             gate: Gate::Ask {
                 id: self.id.clone(),
                 who: decides.into(),
-                // One that was put off waits for nobody right now.
-                mine: self.asked == db.me && db.inbox.iter().any(|a| a.id == self.id),
+                mine: self.asked == db.me,
             },
             title: if issue.is_empty() {
                 self.q.clone()
@@ -261,56 +315,60 @@ impl Way for Ask {
             issue,
             bead,
             last: None,
+            silent: None,
         })
     }
 }
 impl Way for Handed {
-    fn road(&self, db: &Db) -> Option<Road> {
-        let (issue, title, bead) = work(db, &self.issue);
+    fn road(&self, l: &Look) -> Option<Road> {
+        let (issue, title, bead) = work(l.db, &self.issue);
         (!issue.is_empty()).then(|| Road {
             id: format!("handed:{}", self.id),
             from: Kind::Agents.of(&self.from),
             end: End::Back(Kind::Agents.of(&self.to)),
+            also: vec![],
             gate: Gate::Free,
             issue,
             title,
             bead,
             last: self.at,
+            silent: l.silent(self.seen),
         })
     }
 }
-/// Every key one agent has from one collection right now.
-struct Keys<'a>(Vec<&'a Lease>);
+/// Every key one agent has from one collection right now, and the grants they came with.
+#[derive(Default)]
+struct Keys<'a> {
+    from: &'a str,
+    names: BTreeSet<&'a str>,
+    leases: Vec<&'a Lease>,
+}
 impl Way for Keys<'_> {
-    fn road(&self, db: &Db) -> Option<Road> {
-        let now = db.now();
+    fn road(&self, l: &Look) -> Option<Road> {
         // The ring tells how long the last of them stays open.
-        let longest = self.0.iter().max_by_key(|l| l.left(now))?;
-        let left = longest.left(now);
-        let on = db.agents.iter().filter(|a| a.id == longest.who);
-        let on = on.map(|a| work(db, &a.on)).find(|w| !w.0.is_empty());
-        let (issue, _, bead) = on.unwrap_or_default();
+        let longest = self.leases.iter().max_by_key(|x| x.left(l.now))?;
+        // Work of its own only where all of them were given for the same.
+        let mut others = self.leases.iter().filter(|x| x.issue != longest.issue);
+        let on = others.next().map_or(&*longest.issue, |_| "");
+        let (issue, _, bead) = work(l.db, on);
         Some(Road {
-            id: format!("keys:{}:{}", longest.who, longest.from),
+            id: format!("keys:{}:{}", longest.who, self.from),
             from: Kind::Agents.of(&longest.who),
-            end: End::To(Kind::Keys.of(&longest.from)),
+            end: End::To(Kind::Keys.of(self.from)),
+            also: vec![],
             gate: Gate::Open {
-                left,
+                left: longest.left(l.now),
                 // Without the answer that gave it the ring is the dial of an hour.
                 of: longest.given.unwrap_or(60).max(1),
             },
             issue,
-            title: {
-                // Two grants for the same key are one key.
-                let names = self.0.iter().flat_map(|l| l.key.split(", "));
-                let names: BTreeSet<&str> = names.collect();
-                match names.first() {
-                    Some(one) if names.len() == 1 => one.to_string(),
-                    _ => format!("{} keys", names.len()),
-                }
+            title: match self.names.first() {
+                Some(one) if self.names.len() == 1 => one.to_string(),
+                _ => format!("{} keys", self.names.len()),
             },
             bead,
-            last: self.0.iter().filter_map(|l| l.used).max(),
+            last: self.leases.iter().filter_map(|x| x.used).max(),
+            silent: None,
         })
     }
 }
@@ -320,83 +378,145 @@ impl Way for Keys<'_> {
 pub struct World {
     pub spots: Vec<Spot>,
     pub roads: Vec<Road>,
-    /// Who may go where, or belongs there, while nothing moves.
-    pub quiet: Vec<(String, String)>,
+    /// Who may go where, or belongs there, while nothing moves. Both ends by their place in `spots`.
+    pub quiet: Vec<[usize; 2]>,
+    /// Until then all of it stays as it is, if nothing comes in.
+    pub until: Option<DateTime<Utc>>,
+    /// Where each point stands in `spots`.
+    index: HashMap<String, usize>,
+    /// Of every point: whether something moves there, and all it has a line to.
+    busy: Vec<bool>,
+    beside: Vec<Vec<usize>>,
 }
 impl World {
     pub fn of(db: &Db) -> Self {
+        let l = Look::new(db);
         let mut w = Self::default();
-        w.points(db, db.who.iter().filter(|p| !p.gone));
-        let mut machines: Vec<&str> = db.agents.iter().map(|a| &*a.machine).collect();
-        machines.sort_by_key(|m| m.to_lowercase());
-        w.points(
-            db,
-            machines.into_iter().map(Machine).collect::<Vec<_>>().iter(),
-        );
-        w.points(db, db.vault.iter());
+        w.points(&l, db.who.iter().filter(|p| !p.gone));
+        let mut machines: Vec<&str> = l.machines.keys().copied().collect();
+        machines.sort_by_key(|m| (m.to_lowercase(), *m));
+        let machines: Vec<_> = machines.into_iter().map(Machine).collect();
+        w.points(&l, machines.iter());
+        w.points(&l, db.vault.iter());
         w.spots.sort_by_key(|s| s.kind);
+        let ids = w.spots.iter().enumerate();
+        w.index = ids.map(|(n, s)| (s.id.clone(), n)).collect();
 
-        w.ways(db, db.agents.iter());
-        w.ways(db, db.handed.iter());
-        w.ways(db, db.inbox.iter().chain(&*db.snoozed));
-        let mut keys: BTreeMap<(&str, &str), Vec<&Lease>> = BTreeMap::new();
-        for l in db.leases.iter() {
-            keys.entry((&l.who, &l.from)).or_default().push(l);
-        }
-        w.ways(db, keys.into_values().map(Keys).collect::<Vec<_>>().iter());
-
-        let mut quiet = vec![];
-        for a in db.agents.iter().filter(|a| known(&a.machine)) {
-            let machine = Kind::Machines.of(&a.machine);
-            quiet.push((Kind::Agents.of(&a.id), machine.clone()));
-            if let Some(p) = db.person(&a.id).and_then(|w| db.person(&w.boss)) {
-                quiet.push((Kind::People.of(&p.id), machine));
+        w.ways(&l, db.agents.iter());
+        w.ways(&l, db.handed.iter());
+        w.ways(&l, db.inbox.iter());
+        let mut keys: BTreeMap<(&str, &str), Keys> = BTreeMap::new();
+        let open = db.leases.iter().filter(|x| x.open(l.now));
+        // One grant can be for several collections. It stays one, and each has its own keys of it.
+        for (lease, (from, name)) in open.flat_map(|x| x.keys(db).into_iter().map(move |k| (x, k)))
+        {
+            let k = keys.entry((&lease.who, from)).or_default();
+            k.from = from;
+            k.names.insert(name);
+            if k.leases.last().is_none_or(|x| x.id != lease.id) {
+                k.leases.push(lease);
             }
         }
-        for c in db.vault.iter() {
-            let to = Kind::Keys.of(&c.name);
-            quiet.extend(c.open_to.iter().map(|p| (Kind::Agents.of(p), to.clone())));
-        }
-        let mut seen: HashSet<_> = w
-            .roads
-            .iter()
-            .filter_map(|r| Some((r.from.clone(), r.end.spot()?.to_string())))
-            .collect();
-        let there: HashSet<&str> = w.spots.iter().map(|s| &*s.id).collect();
-        quiet.retain(|(a, b)| {
-            there.contains(&**a) && there.contains(&**b) && seen.insert((a.clone(), b.clone()))
-        });
-        w.quiet = quiet;
+        w.ways(&l, keys.values());
+
+        w.lay(&l);
+        let ends = db.leases.iter().filter_map(|x| x.next(l.now));
+        let fresh = |at: DateTime<Utc>| Some(at + SIGN).filter(|t| *t > l.now);
+        let active = db.agents.iter().filter(|a| a.state != AgentState::Idle);
+        let signs = active.filter_map(|a| a.seen);
+        let signs = signs.chain(db.handed.iter().filter_map(|h| h.seen));
+        let words = w.roads.iter().filter_map(|r| r.until(l.now));
+        w.until = ends.chain(signs.filter_map(fresh)).chain(words).min();
         w
     }
-    fn points<'a, P: Point + 'a>(&mut self, db: &Db, all: impl Iterator<Item = &'a P>) {
-        for spot in all.filter_map(|p| p.spot(db)) {
-            if self.spots.iter().all(|s| s.id != spot.id) {
+    /// The quiet lines, and who has a line to whom.
+    fn lay(&mut self, l: &Look) {
+        let mut who: HashMap<&str, usize> = HashMap::new();
+        let mut machines: HashMap<&str, usize> = HashMap::new();
+        let mut keys: HashMap<&str, usize> = HashMap::new();
+        for (n, s) in self.spots.iter().enumerate() {
+            let kind = match s.kind {
+                Kind::People | Kind::Agents => &mut who,
+                Kind::Machines => &mut machines,
+                Kind::Keys => &mut keys,
+            };
+            kind.insert(&s.what, n);
+        }
+        let mut quiet = vec![];
+        for a in l.db.agents.iter() {
+            let to = machines.get(&*a.machine);
+            quiet.push((who.get(&*a.id), to));
+            let boss = l.people.get(&*a.id).and_then(|w| who.get(&*w.boss));
+            quiet.push((boss, to));
+        }
+        for c in l.db.vault.iter() {
+            let to = keys.get(&*c.name);
+            quiet.extend(c.open_to.iter().map(|p| (who.get(&**p), to)));
+        }
+        let quiet = quiet.into_iter().filter_map(|(a, b)| Some([*a?, *b?]));
+        let quiet: Vec<[usize; 2]> = quiet.collect();
+
+        self.busy = vec![false; self.spots.len()];
+        self.beside = vec![vec![]; self.spots.len()];
+        let mut seen = HashSet::new();
+        for r in &self.roads {
+            let from = self.index[&r.from];
+            self.busy[from] = true;
+            for to in r.places().map(|id| self.index[id]) {
+                self.busy[to] = true;
+                if seen.insert([from, to]) {
+                    self.beside[from].push(to);
+                    self.beside[to].push(from);
+                }
+            }
+        }
+        for [a, b] in quiet {
+            if seen.insert([a, b]) {
+                self.beside[a].push(b);
+                self.beside[b].push(a);
+                self.quiet.push([a, b]);
+            }
+        }
+        for all in &mut self.beside {
+            all.sort_unstable();
+            all.dedup();
+        }
+    }
+    fn points<'a, P: Point + 'a>(&mut self, l: &Look, all: impl Iterator<Item = &'a P>) {
+        for spot in all.filter_map(|p| p.spot(l)) {
+            if self.index.insert(spot.id.clone(), 0).is_none() {
                 self.spots.push(spot);
             }
         }
     }
-    fn ways<'a, W: Way + 'a>(&mut self, db: &Db, all: impl Iterator<Item = &'a W>) {
-        for road in all.filter_map(|w| w.road(db)) {
-            let there = |id: &str| self.spots.iter().any(|s| s.id == id);
+    fn ways<'a, W: Way + 'a>(&mut self, l: &Look, all: impl Iterator<Item = &'a W>) {
+        for mut road in all.filter_map(|w| w.road(l)) {
+            let there = |id: &str| self.index.contains_key(id);
             let ends = road.end.spot().is_none_or(there);
             let twice = self.roads.iter().any(|r| r.id == road.id);
+            road.also.retain(|id| there(id));
             if !twice && there(&road.from) && ends {
                 self.roads.push(road);
             }
         }
     }
     pub fn spot(&self, id: &str) -> Option<&Spot> {
-        self.spots.iter().find(|s| s.id == id)
+        self.index.get(id).map(|n| &self.spots[*n])
     }
     pub fn road(&self, id: &str) -> Option<&Road> {
         self.roads.iter().find(|r| r.id == id)
     }
+    /// Everything this point has a line to, quiet or not.
+    pub fn beside(&self, spot: &str) -> impl Iterator<Item = &Spot> {
+        let all = self.index.get(spot).map(|n| &self.beside[*n]);
+        all.into_iter().flatten().map(|n| &self.spots[*n])
+    }
     /// How many roads move, and how many wait for you.
     pub fn count(&self) -> (usize, usize) {
+        let moves = |r: &&Road| !r.waits() && r.silent.is_none();
         let mine = |r: &&Road| matches!(r.gate, Gate::Ask { mine: true, .. });
         (
-            self.roads.iter().filter(|r| !r.waits()).count(),
+            self.roads.iter().filter(moves).count(),
             self.roads.iter().filter(mine).count(),
         )
     }
@@ -407,8 +527,21 @@ impl World {
             _ => None,
         })
     }
-    fn busy(&self, spot: &str) -> bool {
-        self.roads.iter().any(|r| r.touches(spot))
+    pub fn busy(&self, spot: &str) -> bool {
+        self.index.get(spot).is_some_and(|n| self.busy[*n])
+    }
+    /// How many points of this kind nothing moves at.
+    fn calm(&self, kind: Kind) -> usize {
+        let all = self.spots.iter().zip(&self.busy);
+        all.filter(|(s, busy)| s.kind == kind && !**busy).count()
+    }
+    /// How many lines this kind takes, its title among them. A kind without anything has none.
+    fn lines(&self, kind: Kind, folded: bool) -> usize {
+        match self.spots.iter().filter(|s| s.kind == kind).count() {
+            0 => 0,
+            n if folded => 2 + n - self.calm(kind),
+            n => 1 + n,
+        }
     }
 }
 /// "now", then minutes, hours and days. Nothing on the map counts seconds: it would draw each second.
@@ -421,13 +554,24 @@ pub fn age(now: DateTime<Utc>, at: DateTime<Utc>) -> String {
     }
 }
 
+/// When [`age`] says something else.
+fn older(now: DateTime<Utc>, at: DateTime<Utc>) -> DateTime<Utc> {
+    let step = match (now - at).num_minutes() {
+        ..60 => TimeDelta::minutes(1),
+        60..1440 => TimeDelta::hours(1),
+        _ => TimeDelta::days(1),
+    };
+    let past = (now - at).num_seconds().max(0) / step.num_seconds();
+    at + step * (past as i32 + 1)
+}
+
 /// Where the columns stand in a panel of this width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cols {
     /// The left names begin, and their ways begin.
     pub l0: f32,
     pub lp: f32,
-    /// The straight part, with the gate in it.
+    /// The straight part, with the line for decisions in it.
     pub c0: f32,
     pub gate: f32,
     pub c1: f32,
@@ -468,6 +612,8 @@ pub enum Row {
     Spot(String),
     /// So many quiet points of one kind in one line.
     Folded(Kind, usize),
+    /// The title of a kind that would fold, had nobody unfolded it.
+    Unfolded(Kind, usize),
 }
 /// A drawn line and how long it is.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -544,14 +690,14 @@ pub struct Lane {
     pub to: Option<[f32; 2]>,
     /// What is travelled: all of it, or up to the gate.
     pub path: Path,
-    /// Behind a question nothing went yet.
-    pub beyond: Option<Path>,
+    /// Behind a question nothing went yet. One for each place it is about, and where it ends.
+    pub beyond: Vec<(Path, [f32; 2])>,
     pub back: bool,
 }
+/// A quiet line and its two ends, by their place in [`World::spots`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fibre {
-    pub from: String,
-    pub to: String,
+    pub ends: [usize; 2],
     pub d: String,
 }
 /// Everything with its place.
@@ -564,7 +710,7 @@ pub struct Plan {
     pub lines: [Vec<Line>; 2],
     pub lanes: Vec<Lane>,
     pub fibres: Vec<Fibre>,
-    /// The gate stands from here to here. Not where nothing is on its way or could be.
+    /// The line for decisions, from here to here. Not where nothing is on its way or could be.
     pub gate: Option<[f32; 2]>,
 }
 impl Plan {
@@ -575,49 +721,66 @@ impl Plan {
     pub fn new(w: &World, size: [f32; 2], open: bool) -> Self {
         let x = Cols::new(size[0]);
         let room = (size[1] - LEGEND - TOP).max(LEAST);
-        let folds = [true, false].map(|left| fold(w, left, room, open));
+        let would = [true, false].map(|left| fold(w, left, room));
+        let folds = if open {
+            Default::default()
+        } else {
+            would.clone()
+        };
         let count = |n: usize| {
             let kinds = Kind::ALL.into_iter().filter(|k| k.left() == (n == 0));
-            kinds.map(|k| lines(w, k, &folds[n]).len()).sum::<usize>()
+            kinds
+                .map(|k| w.lines(k, folds[n].contains(&k)))
+                .sum::<usize>()
         };
         let most = count(0).max(count(1)).max(1) as f32;
         let row = ((room / most * 2.0).floor() / 2.0).clamp(LEAST, TALL);
-        let mut at: HashMap<String, f32> = HashMap::new();
-        let mut group = |left: bool, folds: &HashSet<Kind>| {
-            let mut all = vec![];
+        // The line of every point, and how high it stands. Points that share a line share their ways.
+        let mut at = vec![(0, TOP); w.spots.len()];
+        let mut group = |left: bool| {
+            let mut all: Vec<Line> = vec![];
             for k in Kind::ALL.into_iter().filter(|k| k.left() == left) {
-                for what in lines(w, k, folds) {
-                    let y = TOP + row * (all.len() as f32 + 0.5);
-                    match &what {
-                        Row::Spot(id) => {
-                            at.insert(id.clone(), y);
-                        }
-                        // The ways of what is folded end at the line that stands for them.
-                        Row::Folded(..) => {
-                            let hidden = w.spots.iter().filter(|s| s.kind == k && !w.busy(&s.id));
-                            at.extend(hidden.map(|s| (s.id.clone(), y)));
-                        }
-                        Row::Title(..) => {}
-                    }
-                    all.push(Line { y, what });
+                let spots = || (0..w.spots.len()).filter(|n| w.spots[*n].kind == k);
+                let n = spots().count();
+                if n == 0 {
+                    continue;
+                }
+                let folded = folds[usize::from(!left)].contains(&k);
+                let mut line = |what: Row| {
+                    let here = (all.len(), TOP + row * (all.len() as f32 + 0.5));
+                    all.push(Line { y: here.1, what });
+                    here
+                };
+                line(match open && would[usize::from(!left)].contains(&k) {
+                    true => Row::Unfolded(k, n),
+                    false => Row::Title(k, n),
+                });
+                let (shown, hidden): (Vec<usize>, Vec<usize>) =
+                    spots().partition(|n| !folded || w.busy[*n]);
+                for n in shown {
+                    at[n] = line(Row::Spot(w.spots[n].id.clone()));
+                }
+                // The ways of what is folded end at the line that stands for them.
+                if !hidden.is_empty() {
+                    let here = line(Row::Folded(k, hidden.len()));
+                    hidden.into_iter().for_each(|n| at[n] = here);
                 }
             }
             all
         };
-        let lines = [group(true, &folds[0]), group(false, &folds[1])];
+        let lines = [group(true), group(false)];
         let end = TOP + row * lines[0].len().max(lines[1].len()) as f32;
 
-        let y = |id: &str| at.get(id).copied().unwrap_or(TOP);
+        let y = |id: &str| w.index.get(id).map_or(TOP, |n| at[*n].1);
         let many = w.spots.len() > 40;
         let mid = |r: &Road| (y(&r.from) + r.end.spot().map_or(y(&r.from), y)) / 2.0;
         let mut roads: Vec<&Road> = w.roads.iter().collect();
         roads.sort_by(|a, b| mid(a).total_cmp(&mid(b)));
-        // Points that share a line share their ways too.
-        let mut quiet: Vec<(f32, f32, &(String, String))> = vec![];
-        for q in &w.quiet {
-            let ends = (y(&q.0), y(&q.1));
-            if !quiet.iter().any(|o| (o.0, o.1) == ends) {
-                quiet.push((ends.0, ends.1, q));
+        let mut drawn = HashSet::new();
+        let mut quiet: Vec<(f32, f32, [usize; 2])> = vec![];
+        for [a, b] in w.quiet.iter().copied() {
+            if drawn.insert((at[a].0, at[b].0)) {
+                quiet.push((at[a].1, at[b].1, [a, b]));
             }
         }
         quiet.sort_by(|a, b| (a.0 + a.1).total_cmp(&(b.0 + b.1)));
@@ -640,14 +803,13 @@ impl Plan {
         let start = (middle - full / 2.0).max(TOP + 12.0);
         let mut at_y = start;
         let mut fibres = vec![];
-        let mut fibre = |q: &(f32, f32, &(String, String)), at_y: &mut f32| {
+        let mut fibre = |q: &(f32, f32, [usize; 2]), at_y: &mut f32| {
             let path = Path::from(x.lp, q.0)
                 .sway(x.c0, *at_y)
                 .line(x.c1, *at_y)
                 .sway(x.rp, q.1);
             fibres.push(Fibre {
-                from: q.2.0.clone(),
-                to: q.2.1.clone(),
+                ends: q.2,
                 d: path.d,
             });
             *at_y += thin;
@@ -681,7 +843,7 @@ impl Plan {
     pub fn next(&self, from: Option<&str>, [dx, dy]: [i32; 2]) -> Option<String> {
         let line = |l: &Line| match &l.what {
             Row::Spot(id) => Some((l.y, id.clone())),
-            Row::Folded(k, _) => Some((l.y, folded(*k))),
+            Row::Folded(k, _) | Row::Unfolded(k, _) => Some((l.y, folded(*k))),
             Row::Title(..) => None,
         };
         let columns = [
@@ -715,58 +877,33 @@ impl Plan {
         None
     }
 }
-/// What the line with the quiet points of one kind is called.
+/// What the line that folds or unfolds the quiet points of one kind is called.
 pub fn folded(k: Kind) -> String {
     format!("folded:{}", k.name())
 }
-/// The lines of one kind, its title first. A kind without anything has none.
-fn lines(w: &World, kind: Kind, folds: &HashSet<Kind>) -> Vec<Row> {
-    let all: Vec<&Spot> = w.spots.iter().filter(|s| s.kind == kind).collect();
-    if all.is_empty() {
-        return vec![];
-    }
-    let (shown, hidden): (Vec<&Spot>, Vec<&Spot>) = all
-        .iter()
-        .partition(|s| !folds.contains(&kind) || w.busy(&s.id));
-    let mut lines = vec![Row::Title(kind, all.len())];
-    lines.extend(shown.into_iter().map(|s| Row::Spot(s.id.clone())));
-    if !hidden.is_empty() {
-        lines.push(Row::Folded(kind, hidden.len()));
-    }
-    lines
-}
 /// Folds the kind with the most quiet points first, until the rest fits. What moves never folds.
-fn fold(w: &World, left: bool, room: f32, open: bool) -> HashSet<Kind> {
+fn fold(w: &World, left: bool, room: f32) -> HashSet<Kind> {
     let mut folds = HashSet::new();
-    if open {
-        return folds;
-    }
     let kinds: Vec<Kind> = Kind::ALL.into_iter().filter(|k| k.left() == left).collect();
-    let quiet = |k: Kind| {
-        let all = w.spots.iter().filter(|s| s.kind == k && !w.busy(&s.id));
-        all.count()
-    };
-    while kinds
-        .iter()
-        .map(|k| lines(w, *k, &folds).len())
-        .sum::<usize>() as f32
-        * LEAST
-        > room
-    {
-        let next = kinds
+    loop {
+        let all: usize = kinds.iter().map(|k| w.lines(*k, folds.contains(k))).sum();
+        if all as f32 * LEAST <= room {
+            return folds;
+        }
+        let rest = kinds
             .iter()
-            .filter(|k| !folds.contains(*k) && quiet(**k) > 1)
-            .max_by_key(|k| quiet(**k));
-        let Some(next) = next else { break };
+            .filter(|k| !folds.contains(*k) && w.calm(**k) > 1);
+        let Some(next) = rest.max_by_key(|k| w.calm(**k)) else {
+            return folds;
+        };
         folds.insert(*next);
     }
-    folds
 }
 fn lane(r: &Road, x: &Cols, at: f32, y: &impl Fn(&str) -> f32) -> Lane {
     let from = [x.lp, y(&r.from)];
     let start = Path::from(from[0], from[1]).sway(x.c0, at);
     let (path, beyond, to, back) = match &r.end {
-        // It turns at the gate and lies under itself.
+        // It turns at the decision and lies under itself.
         End::Back(id) => {
             let to = [x.lp, y(id)];
             let turn = |p: Path, at: f32| {
@@ -781,23 +918,32 @@ fn lane(r: &Road, x: &Cols, at: f32, y: &impl Fn(&str) -> f32) -> Lane {
                     .corner([x.gate - 5.0, at + 17.0], false)
                     .line(x.c0, at + 17.0)
                     .sway(to[0], to[1]);
-                (start.line(x.gate, at), Some(rest), Some(to), true)
+                (start.line(x.gate, at), vec![(rest, to)], Some(to), true)
             } else {
-                (turn(start.line(x.gate - 5.0, at), at), None, Some(to), true)
+                (
+                    turn(start.line(x.gate - 5.0, at), at),
+                    vec![],
+                    Some(to),
+                    true,
+                )
             }
         }
         End::To(id) => {
             let to = [x.rp, y(id)];
             if r.waits() {
-                let rest = Path::from(x.gate + 12.0, at).line(x.c1, at);
-                let rest = rest.sway(to[0], to[1]);
-                (start.line(x.gate, at), Some(rest), Some(to), false)
+                let rest = |id: &str| {
+                    let to = [x.rp, y(id)];
+                    let rest = Path::from(x.gate + 12.0, at).line(x.c1, at);
+                    (rest.sway(to[0], to[1]), to)
+                };
+                let rest = r.places().map(rest).collect();
+                (start.line(x.gate, at), rest, Some(to), false)
             } else {
                 let path = start.line(x.c1, at).sway(to[0], to[1]);
-                (path, None, Some(to), false)
+                (path, vec![], Some(to), false)
             }
         }
-        End::Gate => (start.line(x.gate, at), None, None, false),
+        End::Open => (start.line(x.gate, at), vec![], None, false),
     };
     Lane {
         road: r.id.clone(),

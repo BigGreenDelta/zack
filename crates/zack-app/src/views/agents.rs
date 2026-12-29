@@ -11,7 +11,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
     let t = &s.t;
     let tab = |l: &str, v| (l.to_string(), s.agent_tab == v, Act::AgentTab(v));
     let tools = match s.agent_tab {
-        AgentTab::Map if !s.db.agents.is_empty() => super::map::tools(s, room),
+        AgentTab::Map => super::map::tools(s, room),
         _ => vec![],
     };
     col()

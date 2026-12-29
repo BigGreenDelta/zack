@@ -4,16 +4,26 @@ use super::{Act, AgentTab, Screen, State, Timer};
 use crate::map::{Gate, Plan, World};
 use chrono::{DateTime, TimeDelta, Utc};
 use rune::{Tween, Tx};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// News that comes later than this is history. It sets the time on its road and sends no light.
 const NEWS: TimeDelta = TimeDelta::seconds(90);
+/// A session whose last sign is this old is asked for, so the answer is there before the sign is too
+/// old to go by. Then not again for a while.
+const ASK: TimeDelta = TimeDelta::seconds(60);
+const AGAIN: TimeDelta = TimeDelta::seconds(45);
 
 #[derive(Default)]
 pub struct Map {
     /// What the drawing had to lie in the last time. The keys and the lights go by the same plan.
     pub size: Cell<[f32; 2]>,
+    /// The system asks for less motion.
+    pub still: Cell<bool>,
+    /// What stands on the map, and where. Made once after each change, for all who ask.
+    world: RefCell<Option<Rc<World>>>,
+    plan: RefCell<Option<(Fit, Rc<Plan>)>>,
     /// The point or road under the pointer, and the one somebody pressed.
     pub over: Option<String>,
     pub pin: Option<String>,
@@ -23,8 +33,23 @@ pub struct Map {
     pub(super) back: Option<String>,
     /// The roads somebody has seen, and the time each one had. `None` before the first look.
     seen: Option<HashMap<String, Option<DateTime<Utc>>>>,
+    /// The keys among them are what the server said, and not what is left from before.
+    keys_seen: bool,
+    /// The worker was told that somebody looks at the keys.
+    pub(super) keys_told: bool,
+    /// When the worker was asked last who still gives signs.
+    asked: Option<DateTime<Utc>>,
     pub lights: Vec<Light>,
     count: u64,
+}
+/// What a plan was made for: the size, and whether quiet points are unfolded.
+type Fit = ([f32; 2], bool);
+impl Map {
+    /// Something changed, so what was made of it is old.
+    pub(super) fn forget(&self) {
+        self.world.take();
+        self.plan.take();
+    }
 }
 /// Something that happened on a road and is shown once.
 pub struct Light {
@@ -54,6 +79,32 @@ impl State {
     pub fn on_map(&self) -> bool {
         self.screen == Screen::Agents && self.agent_tab == AgentTab::Map
     }
+    /// The map is open, and somebody can see it.
+    fn sees_map(&self) -> bool {
+        self.on_map() && !self.unseen()
+    }
+    pub fn world(&self) -> Rc<World> {
+        let now = self.db.now();
+        let mut kept = self.map.world.borrow_mut();
+        if let Some(w) = kept.as_ref().filter(|w| w.until.is_none_or(|t| now < t)) {
+            return w.clone();
+        }
+        self.map.plan.take();
+        kept.insert(Rc::new(World::of(&self.db))).clone()
+    }
+    pub fn plan(&self) -> Rc<Plan> {
+        let (world, fit) = (self.world(), (self.map.size.get(), self.map.open));
+        let mut kept = self.map.plan.borrow_mut();
+        if let Some((_, plan)) = kept.as_ref().filter(|p| p.0 == fit) {
+            return plan.clone();
+        }
+        let plan = Rc::new(Plan::new(&world, fit.0, fit.1));
+        kept.insert((fit, plan)).1.clone()
+    }
+    /// In a narrow window the ways are a list.
+    fn narrow(&self) -> bool {
+        self.map.size.get()[0] < crate::map::NARROW
+    }
     /// What is lit: the thing under the pointer, or else the one that was pressed.
     pub fn lit(&self) -> Option<&str> {
         self.map.over.as_deref().or(self.map.pin.as_deref())
@@ -67,13 +118,8 @@ impl State {
                 self.apply(Act::Item(id.clone()));
                 self.map.back = Some(id);
             }
-            // Put off until later, so it lies in no list. Its issue has it.
-            MapAct::Decide(id) => {
-                let later = self.db.snoozed.iter().find(|a| a.id == id);
-                if let Some(issue) = later.map(|a| a.issue.clone()).filter(|i| !i.is_empty()) {
-                    self.apply(Act::Peek(issue));
-                }
-            }
+            // Answered or put off in this moment.
+            MapAct::Decide(_) => {}
             MapAct::Back => {
                 self.map.back = None;
                 self.apply(Act::Go(Screen::Agents));
@@ -86,10 +132,11 @@ impl State {
         let same = self.map.back.is_some() && self.map.back == self.item;
         same && self.screen == Screen::Inbox && self.open.is_none()
     }
-    /// Somebody answered the question the map opened: they go on where they were. Whoever went
-    /// somewhere else by then stays there.
+    /// Somebody answered the question the map opened, here or in the browser: they go on where they
+    /// were. Whoever went somewhere else by then stays there, and so does a reply that was broken off.
     pub(super) fn back_to_map(&mut self, open: Option<String>) {
-        if self.map.back.is_none() || self.ov.is_some() {
+        let busy = self.ov.is_some() || self.locked.is_some() || self.broken().is_some();
+        if self.map.back.is_none() || busy {
             return;
         }
         if self.screen == Screen::Inbox && open.is_some_and(|id| self.ask(&id).is_none()) {
@@ -108,19 +155,25 @@ impl State {
     pub(super) fn look_at_map(&mut self) -> bool {
         // What happened while nobody could look is no news on the next visit, and neither is what a
         // computer catches up on.
-        if !self.on_map() || self.offline {
+        if !self.sees_map() || self.offline {
             self.map.seen = None;
+            self.map.keys_seen = false;
+            self.map.asked = None;
             self.map.lights.clear();
             if !self.on_map() {
                 self.map.over = None;
+                self.map.forget();
             }
             return false;
         }
-        let world = World::of(&self.db);
+        self.ask_for_signs();
+        let world = self.world();
         let now = self.db.now();
         let there = |id: &String| world.spot(id).is_some() || world.road(id).is_some();
         self.map.pin.take_if(|id| !there(id));
         self.map.over.take_if(|id| !there(id));
+        // The keys of the first answer were open before, and so were those after a failed one.
+        let keys_before = std::mem::replace(&mut self.map.keys_seen, self.db.leases_read);
         let times = world.roads.iter().map(|r| (r.id.clone(), r.last));
         let Some(seen) = self.map.seen.replace(times.collect()) else {
             return false;
@@ -131,6 +184,9 @@ impl State {
             .iter()
             .filter_map(|r| {
                 let opens = matches!(r.gate, Gate::Open { .. });
+                if opens && !(keys_before && self.map.keys_seen) {
+                    return None;
+                }
                 let new = match seen.get(&r.id) {
                     None => opens || r.waits() || fresh(r.last),
                     Some(before) => r.last > *before && fresh(r.last),
@@ -141,10 +197,10 @@ impl State {
                 (new && free).then_some((&*r.id, first))
             })
             .collect();
-        if news.is_empty() || self.map.size.get()[0] < crate::map::NARROW {
+        if news.is_empty() || self.map.still.get() || self.narrow() {
             return false;
         }
-        let plan = Plan::new(&world, self.map.size.get(), self.map.open);
+        let plan = self.plan();
         let mut added = vec![];
         for (road, opens) in news {
             let Some(lane) = plan.lanes.iter().find(|l| l.road == road) else {
@@ -175,26 +231,48 @@ impl State {
         self.map.lights.retain(|l| l.id != id);
         before != self.map.lights.len()
     }
-    /// Whether a time stands on the map that will be another one in a minute.
-    pub(super) fn map_ages(&self) -> bool {
-        self.on_map()
-            && World::of(&self.db)
-                .roads
-                .iter()
-                .any(|r| r.last.is_some() || matches!(r.gate, Gate::Open { .. }))
+    /// The seconds until something on the map says something else, or somebody has to be asked for a
+    /// sign. Nothing while nobody looks.
+    pub(super) fn map_turns(&self) -> Option<f64> {
+        if !self.sees_map() {
+            return None;
+        }
+        let ask = self.signs_due().filter(|_| !self.offline);
+        let next = self.world().until.into_iter().chain(ask).min()?;
+        let wait = (next - self.db.now()).num_milliseconds().max(0);
+        // A little later, so that it has happened.
+        Some(wait as f64 / 1000.0 + 0.05)
+    }
+    /// When the worker should ask who still gives signs.
+    fn signs_due(&self) -> Option<DateTime<Utc>> {
+        self.live.as_ref()?;
+        let agents = self.db.agents.iter();
+        let agents = agents.filter(|a| a.state != crate::model::AgentState::Idle);
+        let signs = agents.filter_map(|a| a.seen);
+        let signs = signs.chain(self.db.handed.iter().filter_map(|h| h.seen));
+        let due = signs.min()? + ASK;
+        Some(self.map.asked.map_or(due, |at| due.max(at + AGAIN)))
+    }
+    /// Whoever opens the map wants to know at once. After that, whenever a sign gets old.
+    fn ask_for_signs(&mut self) {
+        let now = self.db.now();
+        let due = self.map.asked.is_none() || self.signs_due().is_some_and(|t| t <= now);
+        if let Some(live) = self.live.as_mut().filter(|_| due) {
+            live.signs();
+            self.map.asked = Some(now);
+        }
     }
     /// An arrow key on the map. The focus goes along, so Enter presses what it stands on.
     pub fn map_arrow(&mut self, by: [i32; 2], tx: &mut Tx) {
-        let world = World::of(&self.db);
-        let plan = Plan::new(&world, self.map.size.get(), self.map.open);
-        let next = if self.map.size.get()[0] < crate::map::NARROW {
-            let roads: Vec<&str> = plan.lanes.iter().map(|l| &*l.road).collect();
+        let world = self.world();
+        let next = if self.narrow() {
+            let roads: Vec<&str> = world.roads.iter().map(|r| &*r.id).collect();
             let at = roads.iter().position(|r| tx.focused() == Some(*r));
             let last = roads.len().saturating_sub(1) as i32;
             let to = at.map_or(0, |n| (n as i32 + by[1]).clamp(0, last));
             roads.get(to as usize).map(|r| r.to_string())
         } else {
-            plan.next(tx.focused(), by)
+            self.plan().next(tx.focused(), by)
         };
         if let Some(next) = next {
             tx.instant();

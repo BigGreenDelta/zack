@@ -630,7 +630,7 @@ async fn a_key_card_says_who_may_use_the_keys() {
         (
             &other,
             &two,
-            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on alice-laptop, may use these keys.",
+            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on deploy-bot, may use these keys.",
             Some("agent"),
         ),
         (
@@ -642,13 +642,13 @@ async fn a_key_card_says_who_may_use_the_keys() {
         (
             &lone,
             &one,
-            "<b>Codex</b> (@codex), bob's agent on alice-laptop, may use this key.",
+            "<b>Codex</b> (@codex), bob's agent on Codex, may use this key.",
             None,
         ),
         (
             &like,
             &one,
-            "bob's agent on alice-laptop, may use this key.",
+            "bob's agent on Claude, may use this key.",
             Some("person"),
         ),
     ] {
@@ -663,6 +663,8 @@ async fn a_key_card_says_who_may_use_the_keys() {
             assert_eq!(warns, twins == Some(kind), "{kind}: {}", page.body);
         }
         assert!(!page.body.contains("stays in the vault"));
+        // What somebody else's computer calls itself is theirs to know.
+        assert!(!page.body.contains("alice-laptop"), "{}", page.body);
     }
 }
 
@@ -1869,8 +1871,8 @@ async fn a_form_token_counts_in_one_spelling_only() {
     assert_eq!(lab.count(codes).await, before + 1);
 }
 
-/// On the start page an open key is there for the one who gave it, with the time it has left, and
-/// for nobody else.
+/// On the start page an open key is there for the one who gave it, with the time it ends and the way
+/// to the decision that opened it, and for nobody else.
 #[tokio::test]
 async fn an_open_key_is_on_the_start_page_of_who_gave_it() {
     let lab = Lab::new().await;
@@ -1881,12 +1883,15 @@ async fn an_open_key_is_on_the_start_page_of_who_gave_it() {
     lab.shared(&mara, "deploy", &[mara.id, me], &[mara.id])
         .await;
     lab.stored(&mara, "deploy/TOKEN").await;
+    lab.shared(&mara, "store", &[mara.id, me], &[mara.id]).await;
+    lab.stored(&mara, "store/TOKEN").await;
     let road = async |who: &Person| {
         let page = lab.get("/", &who.cookie).await.is(200).body;
         let (_, road) = page.split_once("id=\"road\"").expect("a section");
         road.split_once("</section>").unwrap().0.to_owned()
     };
-    let card = wants(&lab, &agent, &["deploy/TOKEN".into()]).await;
+    let both = ["deploy/TOKEN".to_owned(), "store/TOKEN".into()];
+    let card = wants(&lab, &agent, &both).await;
     assert!(
         !road(&mara).await.contains("deploy/TOKEN"),
         "only asked for"
@@ -1896,11 +1901,41 @@ async fn an_open_key_is_on_the_start_page_of_who_gave_it() {
         .await
         .is(303);
     let open = road(&mara).await;
-    assert!(
-        open.contains("deploy/TOKEN") && open.contains("min left"),
-        "{open}"
-    );
+    let ends: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT expires_at FROM key_leases WHERE workspace_id=$1")
+            .bind(lab.ws)
+            .fetch_one(&lab.pool)
+            .await
+            .unwrap();
+    let until = ends
+        .format("until <time datetime=\"%Y-%m-%dT%H:%M:%SZ\">")
+        .to_string();
+    for words in ["2 keys: deploy/TOKEN, store/TOKEN", &until] {
+        assert!(open.contains(words), "{words}: {open}");
+    }
+    assert!(!open.contains(" left"), "{open}");
     assert!(!road(&noor).await.contains("deploy/TOKEN"));
+
+    // The row leads to the decision: who has which keys until when, and no form for a new key.
+    assert!(open.contains(&format!("href=\"{card}\"")), "{open}");
+    let there = lab.get(&card, &mara.cookie).await.is(200);
+    check_page("approve, open", &there);
+    let until = ends.format("Open until %b %-d, %H:%M UTC").to_string();
+    for words in ["<b>Codex</b>", ">deploy<", ">store<", "TOKEN", &until] {
+        assert!(there.body.contains(words), "{words}: {}", there.body);
+    }
+    assert!(!there.body.contains("Add key") && !there.body.contains("type=\"password\""));
+    // Whoever may not read that decision gets the same on the row, and no link.
+    let sql = "UPDATE requests SET requester_id=$2 WHERE workspace_id=$1 AND kind='key'";
+    lab.exec_with(sql, noor.id).await;
+    let asked = road(&noor).await;
+    assert!(
+        asked.contains("2 keys: deploy/TOKEN, store/TOKEN"),
+        "{asked}"
+    );
+    assert!(asked.contains("Codex") && asked.contains("until <time"));
+    assert!(!asked.contains("href="), "{asked}");
+    lab.get(&card, &noor.cookie).await.is(404);
     let sql = "UPDATE key_leases SET expires_at=now()-interval '1 minute' WHERE workspace_id=$1";
     sqlx::query(sql)
         .bind(lab.ws)
@@ -1908,4 +1943,6 @@ async fn an_open_key_is_on_the_start_page_of_who_gave_it() {
         .await
         .unwrap();
     assert!(!road(&mara).await.contains("deploy/TOKEN"), "ended");
+    let there = lab.get(&card, &mara.cookie).await.is(200).body;
+    assert!(there.contains("Closed") && !there.contains("Open until"));
 }

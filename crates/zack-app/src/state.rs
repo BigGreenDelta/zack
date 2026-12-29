@@ -461,7 +461,7 @@ enum Timer {
     Lease,
     /// A minute more that an agent on screen is quiet.
     Quiet,
-    /// A minute more on the map.
+    /// Something on the map says something else by now.
     Map,
     /// A light on the map has arrived.
     Light(u64),
@@ -521,6 +521,7 @@ pub fn access_label(min: u16) -> String {
 /// "2 h 14 min", the countdown of a lease.
 pub fn left(min: i64) -> String {
     match (min / 60, min % 60) {
+        (0, 0) => "<1 min".into(),
         (0, m) => format!("{m} min"),
         (h, 0) => format!("{h} h"),
         (h, m) => format!("{h} h {m} min"),
@@ -2122,6 +2123,7 @@ impl State {
         }
         self.follow_page(&db);
         let old = std::mem::replace(&mut self.db, db);
+        self.map.forget();
         self.follow(&old);
         self.unfold();
         if self.cols.is_empty() {
@@ -2141,6 +2143,7 @@ impl State {
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
         s.live = self.live.take();
+        s.map.keys_told = self.map.keys_told;
         s.locked = Some(text);
         s.cut_off = self.cut_off.take();
         *self = s;
@@ -2310,6 +2313,7 @@ impl State {
         };
         let asked = self.asked_from_map();
         self.apply(act);
+        self.map.forget();
         self.back_to_map(asked);
         self.landed();
         let field = self.field();
@@ -2403,9 +2407,9 @@ impl State {
         if !ticks && self.shows_quiet() {
             self.after(60.0, Timer::Quiet);
         }
-        let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Map));
-        if !ticks && self.map_ages() {
-            self.after(60.0, Timer::Map);
+        self.timers.retain(|t| !matches!(t.1, Timer::Map));
+        if let Some(turns) = self.map_turns() {
+            self.after(turns, Timer::Map);
         }
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
@@ -2415,7 +2419,17 @@ impl State {
     }
     /// Whether the time a key has left is on screen.
     fn shows_keys(&self) -> bool {
-        self.screen == Screen::Agents && self.agent_tab != AgentTab::Agents
+        self.screen == Screen::Agents && self.agent_tab != AgentTab::Agents && !self.unseen()
+    }
+    /// The worker asks for them only while that is so.
+    fn tell_keys(&mut self) {
+        let shows = self.shows_keys();
+        if shows != self.map.keys_told
+            && let Some(live) = &mut self.live
+        {
+            live.vault(shows);
+            self.map.keys_told = shows;
+        }
     }
     /// Whether an agent is on screen that is quiet or may become it.
     fn shows_quiet(&self) -> bool {
@@ -2438,12 +2452,14 @@ impl State {
         self.timers = later;
         if !due.is_empty() {
             let before = self.known();
+            self.map.forget();
             for (_, t) in due {
                 changed |= self.fire(t);
             }
             self.arrived(&before, now);
         }
         changed |= self.window(tx.window_visible());
+        self.tell_keys();
         changed |= self.hear_sign_in(tx);
         let caret = self.before_caret();
         let news = self.drain();
@@ -2552,6 +2568,7 @@ impl State {
             (link, s.vault_unavailable, failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
+        let asked = self.asked_from_map();
         for n in news {
             match n {
                 sync::News::Db(db) => {
@@ -2714,6 +2731,8 @@ impl State {
             }
         }
         self.after_news(before, closed);
+        // Answered in the browser, the question is gone from here too.
+        self.back_to_map(asked);
         changed || was != told(self)
     }
     /// The questions and the agents there are.
@@ -2806,7 +2825,7 @@ impl State {
                 true
             }
             Timer::Quiet => self.shows_quiet(),
-            Timer::Map => self.map_ages(),
+            Timer::Map => self.on_map(),
             Timer::Light(id) => self.light_out(id),
             Timer::Lease => {
                 self.finally(|db| {
@@ -2845,6 +2864,8 @@ impl State {
                     access: "issues".into(),
                     target: None,
                     heard: None,
+                    moved: None,
+                    seen: None,
                 };
                 db.agents.push(a);
             }
@@ -3081,7 +3102,6 @@ impl State {
         self.tidy(place);
     }
     fn act(&mut self, act: Act) {
-        let was_vault = self.shows_keys();
         match act {
             Act::Go(v) => {
                 self.commit_inspector();
@@ -4096,12 +4116,7 @@ impl State {
             Act::OpenUrl(_) => {}
             Act::Contact(a) => self.contact(a),
         }
-        let vault = self.shows_keys();
-        if was_vault != vault
-            && let Some(live) = &mut self.live
-        {
-            live.vault(vault);
-        }
+        self.tell_keys();
         if !self.awaiting_proof.is_empty() {
             self.ov = Some(Overlay::Evidence);
         }

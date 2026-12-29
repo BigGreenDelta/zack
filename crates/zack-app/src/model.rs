@@ -365,7 +365,13 @@ pub struct Agent {
     pub target: Option<serde_json::Value>,
     /// The last word of it. The computer under it sends signs of its own.
     pub heard: Option<chrono::DateTime<chrono::Utc>>,
+    /// The newest thing it did or wrote on the issue it is on.
+    pub moved: Option<chrono::DateTime<chrono::Utc>>,
+    /// The last sign of its session. None where no session is known.
+    pub seen: Option<chrono::DateTime<chrono::Utc>>,
 }
+/// So long the last sign of a session counts. The server goes by the same time.
+pub const SIGN: chrono::TimeDelta = chrono::TimeDelta::seconds(90);
 impl Agent {
     /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
     pub fn quiet(&self, db: &Db) -> Option<String> {
@@ -558,6 +564,10 @@ pub struct Lease {
     pub all: bool,
     /// The collection its keys are from.
     pub from: String,
+    /// Its keys with their collections, "payments/TOKEN". Empty where `from` says it for all of them.
+    pub refs: Vec<String>,
+    /// The issue it was given for. Empty where nobody said, or where you may not know.
+    pub issue: String,
     /// When it ends. Without one `min` is all there is to go by.
     pub until: Option<chrono::DateTime<chrono::Utc>>,
     /// The last time a key of it was read or used.
@@ -572,6 +582,26 @@ impl Lease {
         self.until
             .map_or(self.min, |t| (t - now).num_minutes().max(0))
     }
+    pub fn open(&self, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.until.map_or(self.min > 0, |t| t > now)
+    }
+    /// When it has a minute less, or ends.
+    pub fn next(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        let until = self.until.filter(|t| *t > now)?;
+        Some(until - chrono::TimeDelta::minutes(self.left(now)))
+    }
+    /// Each key, after the name of the collection it is from. One that you do not see is left out.
+    pub fn keys<'a>(&'a self, db: &'a Db) -> Vec<(&'a str, &'a str)> {
+        if self.refs.is_empty() {
+            return self.key.split(", ").map(|k| (&*self.from, k)).collect();
+        }
+        let refs = self.refs.iter().filter_map(|r| r.split_once('/'));
+        refs.filter_map(|(slug, key)| Some((&*db.vault.iter().find(|c| c.is(slug))?.name, key)))
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -582,6 +612,12 @@ pub struct Collection {
     /// People and agents its rules name.
     pub open_to: Vec<String>,
 }
+impl Collection {
+    /// Whether an address with this in front means a key from here.
+    pub fn is(&self, slug: &str) -> bool {
+        self.name.eq_ignore_ascii_case(slug)
+    }
+}
 /// Work that went from one agent to another and is being done there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handed {
@@ -591,6 +627,8 @@ pub struct Handed {
     pub to: String,
     /// When the receiver took it up.
     pub at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The last sign of the session that has it.
+    pub seen: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -806,6 +844,8 @@ pub struct Db {
     pub vault: Table<Collection>,
     pub leases: Table<Lease>,
     pub handed: Vec<Handed>,
+    /// Whether `leases` is what the server says now. It is asked only while somebody looks.
+    pub leases_read: bool,
     pub views: Table<SavedView>,
     pub label_ids: HashMap<String, String>,
     pub pages: Table<Arc<Page>>,
@@ -822,6 +862,15 @@ pub struct Db {
 /// what the workspace says, so two workspaces never differ in it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Clock(pub Option<(chrono::DateTime<chrono::Utc>, std::time::Instant)>);
+impl Clock {
+    /// Until the server has said one, this computer's.
+    pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        let said = self.0.and_then(|(then, since)| {
+            Some(then + chrono::TimeDelta::from_std(since.elapsed()).ok()?)
+        });
+        said.unwrap_or_else(chrono::Utc::now)
+    }
+}
 impl PartialEq for Clock {
     fn eq(&self, _: &Self) -> bool {
         true
@@ -891,6 +940,7 @@ impl Db {
             vault: vec![].into(),
             leases: vec![].into(),
             handed: vec![],
+            leases_read: true,
             views: vec![].into(),
             label_ids: HashMap::new(),
             pages: vec![].into(),
@@ -1011,10 +1061,7 @@ impl Db {
     }
     /// The server's time. Until it has said one, this computer's.
     pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        let said = self.clock.0.and_then(|(then, since)| {
-            Some(then + chrono::TimeDelta::from_std(since.elapsed()).ok()?)
-        });
-        said.unwrap_or_else(chrono::Utc::now)
+        self.clock.now()
     }
     pub fn agent(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)

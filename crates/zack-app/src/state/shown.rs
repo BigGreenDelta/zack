@@ -633,6 +633,10 @@ impl State {
         self.kept = kept;
         self.arm(tx);
     }
+    /// Nobody can see the window right now.
+    pub(super) fn unseen(&self) -> bool {
+        self.sight.hidden
+    }
     /// The window went out of sight or came back. True: draw the question anew, from here on it counts.
     pub(super) fn window(&mut self, visible: bool) -> bool {
         if self.sight.hidden != visible {

@@ -9,6 +9,7 @@ mod archive;
 mod pages;
 
 mod kept;
+mod map;
 mod shown;
 mod steps;
 mod target;
@@ -972,6 +973,8 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// What `inbox.list` answers. It is a read, so `seen` does not list it.
     cards: Vec<Value>,
+    /// The items other reads answer, by their name.
+    quiet_reads: Vec<(&'static str, Value)>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
     /// How the hits of a search were found.
@@ -1264,6 +1267,9 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         )
     } else if line.ends_with("/op/inbox.list") {
         let data = json!({"items": f.cards, "total_count": f.cards.len()});
+        (200, json!({"data": data, "seq": f.rev.to_string()}))
+    } else if let Some((_, items)) = f.quiet_reads.iter().find(|(op, _)| line.ends_with(op)) {
+        let data = json!({"items": items, "total_count": 1});
         (200, json!({"data": data, "seq": f.rev.to_string()}))
     } else if line.ends_with("/search") {
         let by = f.found_by;

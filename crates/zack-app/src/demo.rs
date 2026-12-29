@@ -37,6 +37,8 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         access: s(access),
         target: None,
         heard: None,
+        moved: None,
+        seen: None,
     }
 }
 fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stand> {
@@ -223,6 +225,7 @@ pub fn db() -> Db {
         ]
         .into(),
         handed: vec![],
+        leases_read: true,
         label_ids: Default::default(),
         views: vec![
             SavedView {

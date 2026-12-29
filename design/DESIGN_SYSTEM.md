@@ -127,7 +127,7 @@ Reference values Steel `#6B84A8`, Ember `#E05A2B`, Cobalt `#3B6FF5`, Emerald `#2
 | `bead.slate` | `#7C8798` | `#7C8798` | `#7C8798` | `#8B96A7` | Project identity |
 | `bead.pine` | `#4C957C` | `#4C957C` | `#4C957C` | `#5EA28A` | Project identity |
 
-8 × 8, radius 2.5. A square bead is identity, a round dot is state. The server gives a new project the first unused bead. A bead never tints text, bars or backgrounds. One exception, granted for the Map tab only: there a project colour draws the line of what is on its way for that project. It never stands alone. The number, the title and the ring or dash at the gate say the same without colour.
+8 × 8, radius 2.5. A square bead is identity, a round dot is state. The server gives a new project the first unused bead. A bead never tints text, bars or backgrounds. One exception, granted for the Map tab only: there a project colour draws the line of what is on its way for that project. It never stands alone. The number, the title and the ring or dash under Decision say the same without colour.
 
 ## 2 Type
 
@@ -343,13 +343,14 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 
 **Agents & Vault.** Agents: one box with Copy connect prompt, then the table. After copying, the button turns secondary and the text says what happens next; the agent appears on its own. Code works once, for 10 minutes. State words: Working, Waiting, Handing off, Idle. Vault: active access with time left, Extend to machine, Revoke; below it the collections. Granting, extending, revoking a key, removing an agent and adding a key have no Undo, because the server cannot take them back (`docs/ARCHITECTURE.md`). Revoke and removing an agent ask once in place.
 
-**Map**, the tab between them. People and agents on the left, machines and keys on the right, the gate between them. Table head 34 high, columns at 16, 404, the gate, and 230 from the right edge at full width, closer together down to 730. Rows 52 to 22 high, faces 16, or 14 below 30. Names of points with something on its way are `ink` and 500, quiet ones `ink3`.
+**Map**, the tab between them. People and agents on the left, machines and keys on the right. The four columns are Who, What, Decision and Where. Table head 34 high, columns at 16, 404, the line for decisions, and 230 from the right edge at full width, closer together down to 730. Rows 52 to 22 high, faces 16, or 14 below 30. Names of points with something on its way are `ink` and 500, quiet ones `ink3`.
 - *Quiet road:* 1 pt, 13 % ink. Who may go there, or belongs there.
-- *On its way:* 2 pt in the project colour, 1.5 after a minute. Number, title and age stand on it. Ages count minutes, not seconds, so the map draws once a minute at most.
-- *Gate:* a ring that empties for an open key, with the time left behind it, `needs.ink` below 10 minutes. An ember ring and "Leo decides" for a question, and dashes for the way that is not open yet. A handover turns back at the gate.
-- *Pressing:* a person, agent, machine or collection keeps its roads lit and the rest at 28 %. A road opens its issue, a key ring the Vault, a question exactly that card, and after the answer the map is back. Arrow keys walk, Enter presses, Esc lets go.
-- *Many points:* below 22 per row the quiet ones of a kind fold into "14 quiet". What is on its way never folds. Then the map scrolls.
-- *Narrow:* below 730 the roads are a list and nothing is drawn. Nobody connected: one sentence and "Connect an agent".
+- *On its way:* 2 pt in the project colour, 1.5 after a minute. Number, title and age stand on it. Ages count minutes, not seconds, so the map draws only when one of them changes. A key goes in the second it ends.
+- *No sign:* 1 pt in `idle` and "No sign for 2m", once the last sign of a session is 90 seconds old. It does not count as moving. The app asks the server who is still there while the map is on screen.
+- *Decision:* a ring that empties for an open key, with the time left behind it, `needs.ink` below 10 minutes. An ember ring and "Leo decides" for a question, and dashes for the way that is not open yet, one to each collection it is about. What was put off is not on the map. A handover turns back there, and only once the receiver has read the answer.
+- *Pressing:* a person, agent, machine or collection keeps its roads lit and the rest at 28 %. In place of the legend stand its whole name and everything it is connected with. What is cut shows itself in full under the pointer. A road opens its issue, a key ring the Vault, a question exactly that card, and after the answer, here or in the browser, the map is back. Arrow keys walk, Enter presses, Esc lets go.
+- *Many points:* below 22 per row the quiet ones of a kind fold into "14 quiet", and the title of an unfolded kind folds them again. What is on its way never folds. Then the map scrolls.
+- *Narrow:* below 730 the roads are a list and nothing is drawn. No agents and nothing that waits: one sentence and "Connect an agent". Keys that could not be read: one line below the map says so, and nothing counts as closed.
 *Add key* opens a sheet: name, value, collection. The value goes from this device straight to the vault, signed with the device's Ed25519 installation proof, and is cleared when the sheet closes. It is never shown again. The same sheet shows `zack keys set payments/STRIPE_KEY` with Copy. If the app is not bound to a device, the sheet has only the command.
 
 **`⌘K`.** Empty: what waits for you, then commands. Typed: issues, commands, projects, pages, agents, and "New issue" last. If the text starts a command, commands come first.
