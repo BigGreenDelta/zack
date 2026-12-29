@@ -160,7 +160,9 @@ impl Core {
             }
             self.with_tx(principal, envelope, restores).await
         };
-        tokio::time::timeout_at(deadline, work)
+        // Keep the largest operation out of every caller's future. In debug builds,
+        // repeated dispatches in one async function can exhaust a 2 MiB stack.
+        tokio::time::timeout_at(deadline, Box::pin(work))
             .await
             .map_err(|_| ErrorCode::Unavailable)?
     }
