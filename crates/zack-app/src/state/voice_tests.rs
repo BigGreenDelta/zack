@@ -184,7 +184,10 @@ fn it_ends_when_the_stop_is_out_of_sight() {
             ui.update(|s, tx| s.run(Act::Go(Screen::Inbox), tx));
         }),
         ("a dialog", |ui| {
-            ui.update(|s, tx| s.run(Act::Palette, tx));
+            ui.update(|s, tx| {
+                s.run(Act::Palette, tx);
+                s.hear_voice(tx);
+            });
         }),
         ("a minimised window", |ui| {
             ui.update(|s, _| s.voice_hidden());
