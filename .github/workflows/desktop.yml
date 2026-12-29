@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    # Macs are scarce at GitHub. A draft leaves them out, `ready_for_review` runs everything.
+    # Machines are scarce at GitHub. A draft leaves this out, `ready_for_review` runs everything.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "crates/zack-app/**"
@@ -66,6 +66,7 @@ jobs:
 
   # An installed Zack replaces itself with a newer one from a signed feed.
   update:
+    if: ${{ !github.event.pull_request.draft }}
     name: update-${{ matrix.system }}
     strategy:
       fail-fast: false
@@ -130,6 +131,7 @@ jobs:
         run: tail -n 60 "$RUNNER_TEMP"/keys/app-*.log
 
   windows:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:
@@ -163,6 +165,7 @@ jobs:
 
   # Notifications, links to a running Zack, a scaled screen, a person with an umlaut in the name.
   windows-more:
+    if: ${{ !github.event.pull_request.draft }}
     needs: windows
     runs-on: windows-2025
     timeout-minutes: 15
@@ -184,6 +187,7 @@ jobs:
 
   # The same as `update`, and what only Windows has: the registry and the updater's folders.
   update-windows:
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-2025
     timeout-minutes: 60
     env:
