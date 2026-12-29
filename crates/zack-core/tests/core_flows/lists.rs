@@ -194,6 +194,9 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
         ("label.save", "evidence"),
         // `issue.update` and `page.save` change only what they name.
         ("issue.update", "patch.archived"),
+        ("issue.update", "patch.about"),
+        ("issue.update", "patch.task"),
+        ("issue.update", "patch.due_time"),
         ("page.save", "archived"),
         // `the_filter_of_an_older_client_keeps_what_it_cannot_say` in the server.
         ("view.save", "filter.projects"),

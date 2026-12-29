@@ -493,11 +493,19 @@ pub(crate) async fn failure(
         )),
         ("contact.save", ErrorCode::InvalidInput) => Some((
             "The name, the owner, the next step or the project does not fit this contact.",
-            "Give a new contact a name. If you choose a project, use an existing one. To list contacts of an archived project, pass its id as project to contact.list. The owner is a member. Use next_step with optional next_on (YYYY-MM-DD), or next for a visible issue in this project. Clear the other kind with null when switching.",
+            "Give a new contact a name or a mail address. If you choose a project, use an existing one. To list contacts of an archived project, pass its id as project to contact.list. The owner is a member. Use next_step with optional next_on (YYYY-MM-DD), or next for a visible issue in this project. Clear the other kind with null when switching.",
         )),
         ("note.save", ErrorCode::Forbidden) => Some((
-            "Only the author changes a note. The person who owns the contact can remove it.",
+            "Only the author changes a note. The person who looks after the contact, the company or the deal can remove it.",
             "Write a note of your own.",
+        )),
+        ("company.save", ErrorCode::Forbidden) if !caller.meets(Needs::Person) => Some((
+            "An agent changes only companies of its own person and ones without an owner, and only whoever added a company decides who sees it.",
+            "Leave a note about the company with note.save.",
+        )),
+        ("company.save", ErrorCode::Forbidden) => Some((
+            "Only whoever added a company decides who sees it.",
+            "Ask them to change it.",
         )),
         ("note.save", ErrorCode::InvalidTransition) => Some((
             "A removed note cannot be changed.",
@@ -525,6 +533,7 @@ pub(crate) async fn failure(
         error.message = message.into();
         error.next_step = next.into();
     }
+    // Where it depends on the records, the refusal has words of its own.
     let p = caller.principal;
     if let ("request.answer" | "request.stop", ErrorCode::InvalidTransition, Some(id)) =
         (op.name, code, id)

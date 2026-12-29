@@ -118,7 +118,8 @@ pub(crate) async fn wake(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode
            UNION ALL SELECT project_id FROM cycles JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='cycle'
            UNION ALL SELECT project_id FROM contacts JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='contact'
            UNION ALL SELECT k.project_id FROM contact_notes n JOIN t USING (id)
-             JOIN contacts k ON k.workspace_id=$1 AND k.id=n.contact_id WHERE n.workspace_id=$1 AND t.kind='contact_note'
+             JOIN contacts k ON k.workspace_id=$1 AND k.id=ANY(n.contacts) WHERE n.workspace_id=$1 AND t.kind='contact_note'
+           UNION ALL SELECT project_id FROM deals JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='deal'
            UNION ALL SELECT project_id FROM time_entries JOIN t USING (id) WHERE workspace_id=$1 AND t.kind='time_entry')
          RETURNING p.id,p.rev",
     )

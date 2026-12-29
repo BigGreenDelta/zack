@@ -562,6 +562,28 @@ async fn save(
     let changes = diff(&subject, start.as_ref(), Some(&json(&saved)?));
     frame.event("deal.save", vec![subject], changes, true, audience);
     frame.upsert("deal", saved.id, saved.rev);
+    if let Some(to) = match state {
+        StageKind::Open => Some(Lifecycle::Opportunity),
+        StageKind::Won => Some(Lifecycle::Customer),
+        StageKind::Lost => None,
+    }
+    .filter(|_| past.is_none())
+    {
+        // Who was in the deal already hears of it only when it becomes open or won.
+        let new = |ids: &Option<Vec<Id>>, held: Option<&Option<Vec<Id>>>| -> Vec<Id> {
+            let held = held.filter(|_| same).and_then(Option::as_ref);
+            let ids = ids.iter().flatten().copied();
+            ids.filter(|id| held.is_none_or(|held| !held.contains(id)))
+                .collect()
+        };
+        let contacts = new(&saved.contacts, old.map(|d| &d.contacts));
+        let companies = new(&saved.companies, old.map(|d| &d.companies));
+        let whom = (contacts.as_slice(), companies.as_slice());
+        links::forward(tx, workspace, &mut frame, whom, to, saved.scope).await?;
+    }
+    if old.is_some() && turned {
+        super::notes::turned(tx, workspace, &mut frame, "deal", saved.id).await?;
+    }
     frame.stage(tx, call.auth).await?;
     if enters {
         act(tx, call, &viewer, stage, &saved, today).await?;
