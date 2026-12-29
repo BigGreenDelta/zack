@@ -5,6 +5,7 @@ use super::*;
 use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Query};
 use std::time::Duration;
 use tokio::sync::Semaphore;
+use zack_core::Principal;
 use zack_core::rooms::{self, About, By, Grant, Message, New, Role, Room};
 use zack_proto::{Fields, IssueCommentInput, IssueCreateInput, Mode};
 
