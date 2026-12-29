@@ -3,8 +3,10 @@ use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, State, left};
+use crate::sync::Take;
 use crate::theme::Tokens;
 use rune::{El, col, el, row};
+use zack_proto::road::{Computer, Stop};
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -138,7 +140,105 @@ fn agents(s: &State) -> El {
     } else {
         inner = inner.child(window_note(t));
     }
-    outer.child(inner)
+    outer.child(inner.children(computers(s)))
+}
+
+/// What is true now, and what was only asked for.
+fn state_of(c: &Computer) -> &'static str {
+    match (c.stop, c.removed) {
+        (Stop::Asked, false) => "Asked to close, has not looked since",
+        (Stop::Asked, true) => "Removed, has not looked since",
+        _ if c.closed => "Closed",
+        _ if c.online => "On",
+        _ => "Off",
+    }
+}
+/// The computers that reach each other. One is added in a terminal of one of them, and opened there.
+fn computers(s: &State) -> Option<El> {
+    let t = &s.t;
+    let all = s.computers.as_ref()?;
+    let mut shown: Vec<&Computer> = all
+        .iter()
+        .filter(|c| !c.removed || c.stop == Stop::Asked)
+        .collect();
+    shown.sort_by_key(|c| c.removed);
+    let note = match shown.is_empty() {
+        true => {
+            "Your computers can reach each other with ssh. Run zack computer add in a terminal on this one."
+        }
+        false => {
+            "They reach each other through your Zack server, which cannot read it. To add one, paste this command into a terminal here."
+        }
+    };
+    let copy = button(
+        t,
+        Kind::Secondary,
+        Some(&icons::COPY),
+        "Copy command",
+        "",
+        Act::CopyComputerAdd,
+    );
+    let title = table_title(t, "Computers")
+        .min_h(44.0)
+        .py(6.0)
+        .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
+        .child(copy.key("copy-computer-add"));
+    let heads = [
+        ("Name", 0.25),
+        ("State", 0.42),
+        ("System", 0.33),
+        ("", ACTS_W),
+    ];
+    let rows = shown.iter().map(|c| {
+        let id = c.id.to_string();
+        let live = !c.removed && c.online && !c.closed && c.stop != Stop::Asked;
+        let light = match live {
+            true => dot(8.0, t.working.glyph),
+            false => el().size(8.0, 8.0).radius(4.0).border(1.5, t.idle),
+        };
+        let system = match c.root {
+            true => format!("{}, as administrator", c.system),
+            false => c.system.clone(),
+        };
+        let mut acts = vec![];
+        let sure = format!("c:{id}");
+        if s.sure.as_ref() == Some(&sure) {
+            let remove = Act::Take(Take::Remove, id.clone());
+            acts.push(ghost(t, "Remove now", t.needs.ink, remove).key("remove-now"));
+            acts.push(ghost(t, "Keep", t.ink2, Act::Sure(None)).key("keep"));
+        } else if !c.removed {
+            if !c.closed && c.stop != Stop::Asked {
+                let close = ghost(t, "Close", t.ink2, Act::Take(Take::Close, id.clone()));
+                acts.push(
+                    close
+                        .label(format!("Close {}", c.name))
+                        .key(format!("close-{id}")),
+                );
+            }
+            let remove = ghost(t, "Remove", t.ink2, Act::Sure(Some(sure)));
+            acts.push(
+                remove
+                    .label(format!("Remove {}", c.name))
+                    .key(format!("remove-{id}")),
+            );
+        }
+        table_row(t)
+            .key(format!("computer-{id}"))
+            .child(cell(0.25, row().child(cut(&c.name, MEDIUM, t.ink))))
+            .child(cell(
+                0.42,
+                row()
+                    .child(row().w(12.0).justify_center().items_center().child(light))
+                    .child(cut(state_of(c), BODY, t.ink)),
+            ))
+            .child(cell(0.33, row().child(cut(system, BODY, t.ink2))))
+            .child(hang(ACTS_W).children(acts))
+    });
+    let mut table = col().mt(28.0).key("computers").child(title);
+    if !shown.is_empty() {
+        table = table.child(table_head(t, &heads)).children(rows);
+    }
+    Some(table)
 }
 
 /// Only Claude Code tells that it waits in its own window. Silence about the others would look like

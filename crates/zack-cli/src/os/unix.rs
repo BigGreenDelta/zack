@@ -24,6 +24,7 @@ mod clients;
 mod process;
 pub mod service;
 mod terminal;
+mod visit;
 pub use channel::{
     Line, Listener, accept, answers, bind, bind_in, connect, finish, line_in, listener_at,
     same_user, unbind, unbind_in,
@@ -34,6 +35,7 @@ pub use process::{
     process, started, tie,
 };
 pub use terminal::Terminal;
+pub use visit::{end_session, own_session, session_of, shell, shell_line, usual_umask};
 
 use super::Stop;
 
@@ -86,6 +88,15 @@ pub fn stamp(path: &Path) -> io::Result<(bool, String)> {
     let times = (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
     let stamp = format!("{:?}", (m.dev(), m.ino(), m.size(), times));
     Ok((m.is_dir(), stamp))
+}
+/// Whoever works here does it as the administrator.
+pub fn is_root() -> bool {
+    crate::dir::effective_uid() == 0
+}
+/// Keeps everybody else out of a folder.
+pub fn only_mine(folder: &Path) -> Result<()> {
+    let mine = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(folder, mine).at(folder.display())
 }
 /// Where a path leads behind all links.
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {

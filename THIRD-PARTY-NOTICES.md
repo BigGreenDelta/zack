@@ -18,6 +18,10 @@ removed. Paths are as published.
 
 The other icons of the app (`crates/zack-app/src/icons.rs`) are Lucide too, under the same license.
 
+The way from the relay of [n0-computer/iroh](https://github.com/n0-computer/iroh) into axum
+(`crates/zack-server/src/road/relay.rs`) follows `iroh-relay/tests/relay_axum.rs` of version 1.7.0, changed as
+the file says. Copyright 2025 N0, INC., MIT or Apache-2.0, used here under MIT, whose text is below.
+
 ## lobe-icons
 
 ```

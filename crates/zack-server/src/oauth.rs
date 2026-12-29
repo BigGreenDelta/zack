@@ -5,7 +5,7 @@ use crate::{
     auth::{self, Caller, SCOPES, Via},
     db, fields, html, json,
     keys::{b64, random, same, sha256, unb64},
-    read,
+    read, road,
     sync::advance,
 };
 use axum::{
@@ -27,6 +27,9 @@ use zack_proto::{
 };
 
 const ACCESS_SECONDS: i64 = 900;
+/// How long a sign-in lasts. One of a connected computer starts again with every renewal: nobody
+/// sits at a server to sign it in once a month.
+const SIGNED_IN_DAYS: i64 = 30;
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 pub fn routes() -> Router<Arc<App>> {
@@ -74,6 +77,9 @@ const SPENT: Refusal = Refusal(
     "This grant is invalid, used or revoked. Run zack connect again.",
 );
 impl Refusal {
+    pub(crate) fn expired(why: &'static str) -> Self {
+        Self(400, "expired_token", why)
+    }
     fn reply(self) -> Response {
         let body = serde_json::json!({ "error": self.1, "error_description": self.2 });
         json(self.0, body.to_string())
@@ -362,8 +368,13 @@ struct TokenInput {
     #[serde(alias = "pkce_verifier")]
     code_verifier: Option<String>,
     refresh_token: Option<String>,
-    /// What the browser brought to the program on its own computer.
+    /// What the browser brought to the program on its own computer, or the code of a line that adds
+    /// a computer.
     code: Option<String>,
+    /// What a new computer says about itself. See `road.rs`.
+    proof_public_key: Option<String>,
+    computer: Option<String>,
+    host: Option<String>,
 }
 #[derive(Serialize)]
 struct Tokens {
@@ -381,6 +392,7 @@ async fn token(State(app): AppRef, request: Request) -> Response {
         let (parts, body) = read(request).await?;
         let input: TokenInput = fields(&parts.headers, &body).await?;
         match input.grant_type.as_str() {
+            road::GRANT => add_computer(&app, &parts, &body, input).await,
             DEVICE_GRANT => redeem_device(&app, &parts, &body, input).await,
             "refresh_token" => {
                 let token = input.refresh_token.ok_or(ErrorCode::InvalidInput)?;
@@ -402,7 +414,59 @@ struct Family {
     connection: Id,
     actor: Id,
 }
+/// The installation that gets a sign-in.
+struct New<'a> {
+    label: &'a str,
+    client: &'a str,
+    key: &'a [u8],
+    scopes: &'a [String],
+    host: Option<&'a str>,
+}
 impl Family {
+    /// A new sign-in, and its first tokens.
+    async fn create(
+        app: &App,
+        tx: &mut Tx<'_>,
+        (workspace, actor): (Id, Id),
+        new: New<'_>,
+        deadline: Time,
+    ) -> Result<(Self, Vec<u8>), ErrorCode> {
+        let family = Self {
+            workspace,
+            id: Id::new_v4(),
+            connection: Id::new_v4(),
+            actor,
+        };
+        sqlx::query(
+            "INSERT INTO connections(workspace_id,id,actor_id,device_label,client_id,proof_public_key,scopes,host)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(workspace)
+        .bind(family.connection)
+        .bind(actor)
+        .bind(new.label)
+        .bind(new.client)
+        .bind(new.key)
+        .bind(new.scopes)
+        .bind(new.host)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+        let (body, refresh) = family.issue(app, 0, deadline)?;
+        sqlx::query(
+            "INSERT INTO token_families(workspace_id,id,connection_id,generation,current_digest,expires_at)
+             VALUES($1,$2,$3,0,$4,$5)",
+        )
+        .bind(workspace)
+        .bind(family.id)
+        .bind(family.connection)
+        .bind(app.keys.mac("refresh", &[refresh.as_bytes()]).as_slice())
+        .bind(deadline)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+        Ok((family, body))
+    }
     /// One token pair, serialized once so a replay is byte-identical.
     fn issue(
         &self,
@@ -635,40 +699,14 @@ async fn redeem_device(
     for (family, connection) in &replaced {
         subjects.extend(end_connection(&mut tx, workspace, *family, *connection).await?);
     }
-    let family = Family {
-        workspace,
-        id: Id::new_v4(),
-        connection: Id::new_v4(),
-        actor,
+    let new = New {
+        label: &purpose.label,
+        client: row.get("client_id"),
+        key: &key,
+        scopes: &purpose.scopes,
+        host: purpose.host.as_deref(),
     };
-    sqlx::query(
-        "INSERT INTO connections(workspace_id,id,actor_id,device_label,client_id,proof_public_key,scopes,host)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
-    )
-    .bind(workspace)
-    .bind(family.connection)
-    .bind(actor)
-    .bind(&purpose.label)
-    .bind(row.get::<&str, _>("client_id"))
-    .bind(&key)
-    .bind(&purpose.scopes)
-    .bind(&purpose.host)
-    .execute(&mut *tx)
-    .await
-    .map_err(db)?;
-    let (body, refresh) = family.issue(app, 0, deadline)?;
-    sqlx::query(
-        "INSERT INTO token_families(workspace_id,id,connection_id,generation,current_digest,expires_at)
-         VALUES($1,$2,$3,0,$4,$5)",
-    )
-    .bind(workspace)
-    .bind(family.id)
-    .bind(family.connection)
-    .bind(app.keys.mac("refresh", &[refresh.as_bytes()]).as_slice())
-    .bind(deadline)
-    .execute(&mut *tx)
-    .await
-    .map_err(db)?;
+    let (family, body) = Family::create(app, &mut tx, (workspace, actor), new, deadline).await?;
     let hint = record(
         &mut tx,
         workspace,
@@ -685,6 +723,73 @@ async fn redeem_device(
     app.core.publish_hint(hint);
     tracing::info!(target: "security", %workspace, connection = %family.connection, "connected");
     Ok(json(200, body))
+}
+
+/// Signs a computer in with the code of a line that another one made. It can do nothing until that one
+/// signed for it: a code alone, without the key that this server never sees, is worth nothing.
+async fn add_computer(
+    app: &App,
+    parts: &Parts,
+    body: &[u8],
+    input: TokenInput,
+) -> Result<Response, Refusal> {
+    let field = |value: Option<String>| value.ok_or(Refusal::from(ErrorCode::InvalidInput));
+    let code = field(input.code)?;
+    let key = unb64(&field(input.proof_public_key)?).ok_or(ErrorCode::InvalidInput)?;
+    let host = field(input.host)?;
+    let computer: road::Itself =
+        serde_json::from_str(&field(input.computer)?).map_err(|_| ErrorCode::InvalidInput)?;
+    if !label(&host) {
+        return Err(ErrorCode::InvalidInput.into());
+    }
+    if !road::is_open(app, &code).await? {
+        return Err(road::spent());
+    }
+    let workspace = app.home().await?.ok_or_else(road::spent)?;
+    if !auth::proof(app, workspace, &key, parts, body, "").await? {
+        return Err(PROOF);
+    }
+    let mut tx = app.scoped(workspace, Id::nil()).await?;
+    lock_workspace(&mut tx, workspace).await?;
+    let used = road::use_line(&mut tx, workspace, &code).await;
+    let used = used.map_err(|error| match error {
+        ErrorCode::Expired => road::spent(),
+        error => error.into(),
+    })?;
+    let new = New {
+        label: &host,
+        client: "zack-cli",
+        key: &key,
+        scopes: &[],
+        host: Some(&host),
+    };
+    let deadline = clock(&mut tx).await? + TimeDelta::days(SIGNED_IN_DAYS);
+    let own = (workspace, used.actor);
+    let (family, tokens) = Family::create(app, &mut tx, own, new, deadline).await?;
+    let place = (workspace, used.person, family.connection);
+    let id = computer.insert(&mut tx, place).await?;
+    let subjects = [("actor", used.actor)];
+    let hint = record(
+        &mut tx,
+        workspace,
+        used.actor,
+        None,
+        "connection.create",
+        &subjects,
+    )
+    .await?;
+    tx.commit().await.map_err(db)?;
+    app.core.publish_hint(hint);
+    let entered = road::Entered {
+        id,
+        by: used.by,
+        person: used.person,
+        relay: road::address(app),
+    };
+    let mut reply: serde_json::Value =
+        serde_json::from_slice(&tokens).map_err(|_| ErrorCode::Unavailable)?;
+    reply["computer"] = serde_json::to_value(entered).map_err(|_| ErrorCode::Unavailable)?;
+    Ok(json(200, reply.to_string()))
 }
 
 /// The person's agent of this name, created on first use.
@@ -868,7 +973,11 @@ async fn refresh(app: &App, parts: &Parts, body: &[u8], token: &str) -> Result<R
         let (body, successor) = family.issue(app, next, deadline)?;
         sqlx::query(
             "UPDATE token_families SET generation=$3,previous_digest=current_digest,current_digest=$4,
-                grace_until=$5,sealed_successor=$6 WHERE workspace_id=$1 AND id=$2",
+                grace_until=$5,sealed_successor=$6,
+                expires_at=CASE WHEN EXISTS(SELECT FROM machines m WHERE m.workspace_id=$1
+                    AND m.connection_id=token_families.connection_id AND m.removed_at IS NULL AND m.name IS NOT NULL)
+                  THEN greatest(expires_at,clock_timestamp()+make_interval(days=>$7)) ELSE expires_at END
+             WHERE workspace_id=$1 AND id=$2",
         )
         .bind(family.workspace)
         .bind(family.id)
@@ -876,6 +985,7 @@ async fn refresh(app: &App, parts: &Parts, body: &[u8], token: &str) -> Result<R
         .bind(app.keys.mac("refresh", &[successor.as_bytes()]).as_slice())
         .bind(grace_until)
         .bind(app.keys.seal("successor", &family.aad(), &body))
+        .bind(SIGNED_IN_DAYS as i32)
         .execute(&mut *tx)
         .await
         .map_err(db)?;
@@ -918,6 +1028,9 @@ pub(crate) async fn end_connection(
             previous_digest=NULL,grace_until=NULL WHERE workspace_id=$1 AND id=$2 AND connection_id=$3",
         "UPDATE connections SET revoked_at=clock_timestamp(),rev=rev+1,updated_at=clock_timestamp(),
             access_epoch=access_epoch+1 WHERE workspace_id=$1 AND $2::uuid IS NOT NULL AND id=$3 AND revoked_at IS NULL",
+        // Its way to the other computers ends as well, and `App::forget` tells them.
+        "UPDATE machines SET removed_at=clock_timestamp(),asked_at=clock_timestamp(),looked_at=NULL
+            WHERE workspace_id=$1 AND $2::uuid IS NOT NULL AND connection_id=$3 AND removed_at IS NULL",
         "UPDATE one_use_secrets SET revoked_at=clock_timestamp(),wrapped_dek=NULL,ciphertext=NULL,rev=rev+1,
             updated_at=clock_timestamp() WHERE workspace_id=$1 AND $2::uuid IS NOT NULL
             AND recipient_connection_id=$3 AND consumed_at IS NULL AND revoked_at IS NULL",
@@ -999,6 +1112,7 @@ impl App {
     /// Drops private memory of a connection that lost access.
     pub(crate) fn forget(&self, connection: Id) {
         self.mcp.forget_connection(connection);
+        self.computers_changed();
     }
 }
 

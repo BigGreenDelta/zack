@@ -10,9 +10,13 @@ chrono.workspace = true
 clap.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
+iroh.workspace = true
+n0-error = "1"
 pulldown-cmark = { version = "0.13", default-features = false }
+portable-pty = "0.9"
 rand.workspace = true
 reqwest.workspace = true
+russh = { version = "0.67.1", default-features = false, features = ["ring"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -406,7 +406,7 @@ pub async fn end(pid: u32, hard: bool) {
         let _ = tokio::task::spawn_blocking(move || end_tree(pid)).await;
     }
 }
-fn end_tree(pid: u32) {
+pub(super) fn end_tree(pid: u32) {
     let mut open = vec![pid];
     let mut seen = HashSet::from([std::process::id()]);
     let all = all().unwrap_or_default();
