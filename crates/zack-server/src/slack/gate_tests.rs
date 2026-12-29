@@ -222,7 +222,7 @@ async fn every_door_says_what_it_is() {
 const READS: &str = "
     / /login /access /agents /agents/browser/{id} /approve/{id} /ask/{token} /ask/{token}/files/{file} /computers
     /connect /connect/{code} /desktop-app /download /find /folders /folders/drive /folders/new /folders/{id} /github
-    /google /google/{purpose} /help /help/show.js /help/{id} /install.ps1 /install.sh /issues/new /issues/{id}
+    /google /google/{purpose} /help /help/show.js /help/{id} /install /install.ps1 /install.sh /issues/new /issues/{id}
     /join/{token} /keys /keys/collections /keys/use /marks.css /marks/{file} /notifications /now /outside
     /outside/issue/{id} /outside/project/{id} /outside/{id} /people /people/{id} /requests/{id} /runner /setup.md
     /slack /ssh-key /start/{token} /sw.js /tools/another /tools/{slug} /wiki/{*slug} /oauth/client.json
