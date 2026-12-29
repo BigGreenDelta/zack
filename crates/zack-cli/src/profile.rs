@@ -149,10 +149,16 @@ impl ProfileLock {
         load(self.dir(), &self.id, zack_credentials::open_for_setup)
     }
     pub fn save(&self, profile: &Profile) -> Result<()> {
+        self.write(profile, true)
+    }
+    pub(crate) fn save_existing(&self, profile: &Profile) -> Result<()> {
+        self.write(profile, false)
+    }
+    fn write(&self, profile: &Profile, new: bool) -> Result<()> {
         if profile.profile_id != self.id {
             return Err(Error::invalid("This lock belongs to another profile."));
         }
-        save(self.dir(), profile, self.file_store)
+        save(self.dir(), profile, self.file_store, new)
     }
 }
 
@@ -193,10 +199,20 @@ fn load(
     open(&mut value).map_err(Error::invalid)?;
     serde_json::from_value(value).map_err(|_| invalid())
 }
-fn save(dir: &Dir, profile: &Profile, file: bool) -> Result<()> {
+fn save(dir: &Dir, profile: &Profile, file: bool, new: bool) -> Result<()> {
     let replacing = profile.credential_store.is_none();
-    let profile =
-        zack_credentials::seal(serde_json::json!(profile), file).map_err(Error::invalid)?;
+    let value = serde_json::json!(profile);
+    let profile = if new || !replacing {
+        zack_credentials::seal(value, file)
+    } else {
+        // A lingering listener must still start before anyone unlocks the keyring.
+        let lingers = crate::road::trust::Own::load(dir)
+            .ok()
+            .flatten()
+            .is_some_and(|o| o.lingers);
+        zack_credentials::seal_existing(&value, file || lingers)
+    }
+    .map_err(Error::invalid)?;
     // Sized up front, so growth leaves no stray copy of a token behind.
     let mut bytes = Zeroizing::new(Vec::with_capacity(16 * 1024));
     serde_json::to_writer(&mut *bytes, &profile).map_err(|_| Error::invalid("profile encoding"))?;
@@ -347,6 +363,7 @@ impl Store {
             &self.make_profile_dir(&profile.profile_id)?,
             profile,
             self.file_store,
+            true,
         )
     }
     pub async fn lock(&self, id: &str) -> Result<ProfileLock> {
@@ -391,7 +408,7 @@ impl Store {
         let lock = self.lock(id).await?;
         let mut profile = lock.load()?;
         change(&mut profile);
-        lock.save(&profile)?;
+        lock.save_existing(&profile)?;
         Ok(profile)
     }
     pub fn set_default(&self, id: &str) -> Result<()> {

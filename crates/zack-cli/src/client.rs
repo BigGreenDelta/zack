@@ -382,10 +382,9 @@ impl Rotation {
         if disk.access_token != *self.stale && !expires_within(&disk, REFRESH_AHEAD) {
             return Ok(disk);
         }
-        // Publish the keyring reference before the server can spend a legacy file token.
-        // A failed migration therefore leaves the original generation valid.
+        // Publish any move to the keyring before spending a legacy file token.
         if disk.credential_store.is_none() {
-            lock.save(&disk)?;
+            lock.save_existing(&disk)?;
             disk = pinned(lock.load()?, self.connection)?;
         }
         let mut reply = self.request(&lock, &mut disk).await?;
@@ -475,7 +474,7 @@ impl Rotation {
     /// Forgets a sign-in that cannot continue. Returns the error to report.
     fn end(&self, lock: &ProfileLock, disk: &mut Profile) -> Result<Error> {
         disk.clear_credentials();
-        lock.save(disk)?;
+        lock.save_existing(disk)?;
         crate::mcp_stdio::purge_offloads(lock.dir(), Duration::ZERO);
         Ok(Error::Reconnect(self.origin.clone()))
     }
@@ -562,7 +561,7 @@ impl Client {
         let lock = self.store.lock(&self.id).await?;
         let mut disk = pinned(lock.load()?, self.connection)?;
         change(&mut disk);
-        lock.save(&disk)?;
+        lock.save_existing(&disk)?;
         *self.current() = disk;
         Ok(())
     }

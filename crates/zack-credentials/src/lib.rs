@@ -142,15 +142,24 @@ pub fn seal(mut profile: Value, file: bool) -> Result<Value, Error> {
     Ok(profile)
 }
 
+/// Only a sign-in already read from a plain file may stay there when migration fails.
+/// Leave the store unspecified so the next write tries again.
+pub fn seal_existing(profile: &Value, file: bool) -> Result<Value, Error> {
+    match seal(profile.clone(), file) {
+        Err(Setup) if profile["credential_store"].is_null() => Ok(profile.clone()),
+        result => result,
+    }
+}
+
 /// After a rotation the old token is spent. Try again while the server still replays the reply.
 pub fn seal_rotated(profile: &Value) -> Result<Value, Error> {
     for delay in [200, 400] {
-        match seal(profile.clone(), false) {
+        match seal_existing(profile, false) {
             Err(Unavailable) => std::thread::sleep(std::time::Duration::from_millis(delay)),
             result => return result,
         }
     }
-    seal(profile.clone(), false)
+    seal_existing(profile, false)
 }
 
 /// Only retire the old connection after its replacement is visible.

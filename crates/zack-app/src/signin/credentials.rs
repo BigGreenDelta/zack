@@ -41,12 +41,17 @@ pub(super) fn install(path: &Path, profile: Value, file: bool) -> Result<(), Str
     Ok(())
 }
 
-/// Caller holds profile.lock. Upgrade a legacy file before spending its refresh token.
+/// Caller holds profile.lock. Try to upgrade a legacy file before spending its refresh token.
 pub(super) fn persist(path: &Path, profile: &mut Value) -> Result<(), String> {
+    let old_id = profile["profile_id"].clone();
     if profile["credential_store"].is_null() {
         profile["profile_id"] = "app".into();
     }
     let metadata = zack_credentials::seal_rotated(profile)?;
+    if metadata["credential_store"].is_null() {
+        profile["profile_id"] = old_id;
+        return save(path, profile).map_err(|e| e.to_string());
+    }
     save(path, &metadata).map_err(|e| e.to_string())?;
     profile["credential_store"] = metadata["credential_store"].clone();
     Ok(())

@@ -163,7 +163,7 @@ async fn set_up(store: &Store, mut options: Options) -> Result<()> {
         let lock = store.lock(id).await?;
         let profile = lock.load()?;
         match profile.credential_store {
-            None => lock.save(&profile)?,
+            None => lock.save_existing(&profile)?,
             Some(zack_credentials::Storage::Keyring(_)) if store.file_store => {
                 let text = zack_i18n::t!("credentials.stays");
                 say(json!({"event":"cleaned","text":text}), text.into())?;

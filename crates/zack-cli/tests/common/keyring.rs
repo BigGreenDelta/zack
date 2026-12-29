@@ -32,6 +32,75 @@ fn legacy(bench: &Bench, origin: &str) -> PathBuf {
     path
 }
 
+#[tokio::test]
+async fn legacy_prime_refreshes_without_a_bus_and_saves_the_cursor() {
+    let bench = Bench::new();
+    let mock = bench.mock(rotating()).await;
+    let path = legacy(&bench, &mock.origin);
+    let result = bench
+        .command(&["prime", "--since", "last"])
+        .env_remove("ZACK_CREDENTIAL_STORE")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/no-such-test-bus")
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success(), "{}", err(&result));
+    assert_eq!(mock.to("/oauth/token").len(), 1);
+    let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["refresh_token"], "rt-1");
+    assert_eq!(saved["briefing_seq"], "1");
+    assert!(saved.get("credential_store").is_none());
+}
+
+#[tokio::test]
+async fn legacy_listener_refreshes_without_a_bus() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|call| match &*call.target {
+            "/oauth/token" => tokens(1),
+            _ => silent_stream(call),
+        })
+        .await;
+    legacy(&bench, &mock.origin);
+    let _child = bench
+        .command(&["daemon", "--foreground"])
+        .env_remove("ZACK_CREDENTIAL_STORE")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/no-such-test-bus")
+        .spawn()
+        .unwrap();
+    let socket = bench.store.socket(PROFILE);
+    listening(&socket).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let status = json!({"type":"status"});
+        while daemon::ask(&socket, &status).await.unwrap()["online"] != true {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    daemon::stop(&bench.store, PROFILE).await.unwrap();
+    assert_eq!(mock.to("/oauth/token").len(), 1);
+    assert_eq!(mock.to("/api/v1/stream")[0].bearer(), "at-1");
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn legacy_lingering_listener_stays_on_file_even_with_a_bus() {
+    use zack_cli::road::trust::{Own, new_secret};
+    let bench = isolated();
+    let mock = bench.mock(rotating()).await;
+    legacy(&bench, &mock.origin);
+    let mut own = Own::new(&new_secret(), Id::from_u128(2), mock.origin.clone());
+    own.lingers = true;
+    own.save(&bench.store.profile_dir(PROFILE).unwrap())
+        .unwrap();
+    let result = bench.zack(&["prime"], "").await;
+    assert!(result.status.success(), "{}", err(&result));
+    let saved = bench.store.load(PROFILE).unwrap();
+    assert!(saved.credential_store == Some(zack_credentials::Storage::File));
+    assert_eq!(saved.refresh_token, "rt-1");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "scripts/test-keyring.sh"]
 async fn migrate_once_across_processes() {

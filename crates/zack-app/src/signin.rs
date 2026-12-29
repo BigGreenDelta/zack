@@ -851,15 +851,37 @@ mod tests {
         approval(false).await;
     }
 
-    async fn approval(file_store: bool) {
-        use std::io::{Read, Write};
-        let dir = std::env::temp_dir().join(format!("zack-signin-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
+    #[tokio::test]
+    #[ignore = "scripts/test-keyring.sh"]
+    async fn legacy_desktop_refreshes_without_a_bus() {
+        assert!(!zack_credentials::file_requested());
+        assert!(zack_credentials::check(false).is_err());
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = file(&root);
         let person = "00000000-0000-0000-0000-000000000002";
-        let chosen = json!({"t3":false,"accounts":[1]});
+        let origin = approval_server(person, Value::Null);
+        let legacy = json!({
+            "profile_id":"test-01234567", "origin":origin, "actor_id":person,
+            "connection_id":person, "workspace_id":person, "access_token":"old",
+            "refresh_token":"first", "token_expires_at":"2020-01-01T00:00:00Z",
+            "proof_private_key_b64":URL_SAFE_NO_PAD.encode([7;32]), "proof_public_key_b64":"public"
+        });
+        assert!(credentials::install(&path, legacy.clone(), false).is_err());
+        assert!(!path.exists());
+        save(&path, &legacy).unwrap();
+        renew(&http_client(&origin).unwrap(), &path, None).await;
+        let saved = credentials::read(&path).unwrap();
+        assert_eq!(saved["refresh_token"], "r");
+        assert_eq!(saved["profile_id"], legacy["profile_id"]);
+        assert!(saved.get("credential_store").is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn approval_server(person: &'static str, ticked: Value) -> String {
+        use std::io::{Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", server.local_addr().unwrap());
-        let (own, ticked) = (origin.clone(), chosen.clone());
+        let own = origin.clone();
         std::thread::spawn(move || {
             for stream in server.incoming() {
                 let mut stream = stream.unwrap();
@@ -888,6 +910,15 @@ mod tests {
                 .unwrap();
             }
         });
+        origin
+    }
+
+    async fn approval(file_store: bool) {
+        let dir = std::env::temp_dir().join(format!("zack-signin-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let person = "00000000-0000-0000-0000-000000000002";
+        let chosen = json!({"t3":false,"accounts":[1]});
+        let origin = approval_server(person, chosen.clone());
         let (cli, said) = (dir.join("command"), dir.join("said"));
         let waits = json!({"event":"waiting","device_code":"agents","person":person,"name":"Ada"});
         let script = format!(
