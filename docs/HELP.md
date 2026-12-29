@@ -7,6 +7,9 @@ what answers it.
 
 It only shows. There is no pointer, no keyboard and no mouse of ours on their computer.
 
+Both sides read German or English, whichever their browser asks for. The words are in
+`crates/zack-i18n`, under `visit.`. In German the customer is a stranger and reads "Sie", we read "du".
+
 ## Who has to agree
 
 | Consent | Given by | Where it is kept |

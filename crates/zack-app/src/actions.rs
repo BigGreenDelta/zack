@@ -242,8 +242,8 @@ fn help(s: &State, group: u8, contact: &str) -> Option<Row> {
     let act = Act::Help(contact.into());
     s.help_page(contact)?;
     Some(Row {
-        also: "show screen share remote support link",
-        ..row(&icons::SCREEN, "Help a customer", "", group, act)
+        also: t!("visit.show_screen_share_remote_support_link"),
+        ..row(&icons::SCREEN, t!("visit.help_a_customer"), "", group, act)
     })
 }
 
