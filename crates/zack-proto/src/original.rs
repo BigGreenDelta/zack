@@ -99,7 +99,7 @@ mod tests {
     }
     #[test]
     fn a_link_names_one_page() {
-        let id = Id::new_v4();
+        let id = Id::from_u128(7);
         assert_eq!(page(&path(id)), Some(id));
         for bad in [
             "/originals/",
