@@ -396,6 +396,9 @@ pub(super) struct References {
     pub(super) ids: HashSet<Id>,
     origins: HashMap<Id, Id>,
     labels: HashSet<String>,
+    tasks: HashSet<Id>,
+    intake: HashSet<i64>,
+    extractors: HashSet<Id>,
 }
 
 fn references(row: &Value) -> impl Iterator<Item = Id> + '_ {
@@ -422,6 +425,18 @@ impl References {
             if let Some(id) = uuid(&item.row, "id") {
                 refs.ids.insert(id);
                 refs.origins.insert(id, id);
+            }
+        }
+        if refs.ids.is_empty() {
+            return refs;
+        }
+        for actor in source.rows("actor") {
+            if actor["kind"] == "agent"
+                && actor["owner_id"].is_null()
+                && matches!(text(actor, "name"), Some("Zack AI" | "Zack KI"))
+                && let Some(id) = uuid(actor, "id")
+            {
+                refs.extractors.insert(id);
             }
         }
         let mut children: HashMap<Id, Vec<Id>> = HashMap::new();
@@ -454,7 +469,62 @@ impl References {
                 refs.labels.insert(label.to_owned());
             }
         }
+        for task in source.rows("task") {
+            if refs.citation(task).is_some()
+                && let Some(id) = uuid(task, "id")
+            {
+                refs.tasks.insert(id);
+            }
+            if refs.intake_title(task)
+                && let Some(n) = task["num"].as_i64()
+            {
+                refs.intake.insert(n);
+            }
+        }
         refs
+    }
+
+    // The older intake task only has the source id in its command. On
+    // extraction failure the handoff carries a source id as well.
+    pub(super) fn intake_title(&self, task: &Value) -> bool {
+        text(task, "body").is_some_and(|body| {
+            (body.contains("source.get ") || body.contains("zack source get "))
+                && body
+                    .split(|c: char| !c.is_ascii_hexdigit() && c != '-')
+                    .filter_map(|s| s.parse::<Id>().ok())
+                    .any(|id| self.ids.contains(&id))
+        })
+    }
+
+    // The extraction job puts a verbatim passage in a comment, even on a
+    // draft. Only its system author writes these comments.
+    pub(super) fn evidence(&self, comment: &Value) -> bool {
+        uuid(comment, "author_id")
+            .or_else(|| uuid(comment, "authorId"))
+            .is_some_and(|id| self.extractors.contains(&id))
+            && uuid(comment, "task_id")
+                .or_else(|| uuid(comment, "taskId"))
+                .is_some_and(|id| self.tasks.contains(&id))
+    }
+
+    pub(super) fn hidden(&self, kind: &str, row: &Value) -> &'static [&'static str] {
+        match kind {
+            "task" if self.intake_title(row) => &["title"],
+            "comment" if self.evidence(row) => &["body", "patch"],
+            "doc_entry" if self.citation(row).is_some() => {
+                if row["kind"] == "correction" {
+                    &["source", "source_ref", "sourceRef", "quote", "text"]
+                } else {
+                    &["source", "source_ref", "sourceRef", "quote"]
+                }
+            }
+            "doc_suggestion" if self.private_suggestion(row) => &["correction", "reason"],
+            "memory_import" if self.citation(row).is_some() => &["label", "sidecar"],
+            "idea" if self.citation(row).is_some() => &["source_quote", "sourceQuote"],
+            "win" | "portfolio_suggestion" if self.citation(row).is_some() => &["evidence"],
+            "timeline" | "timeline_entry" if self.citation(row).is_some() => &["title"],
+            _ => &[],
+        }
     }
 
     pub(super) fn citation(&self, row: &Value) -> Option<Id> {
@@ -546,9 +616,22 @@ pub(super) fn strip(kind: &str, row: &mut Value, chats: &References) -> bool {
                 .into_iter()
                 .flatten()
             {
-                if line["data"]["kind"] == "doc_correction" || !line["correction"].is_null() {
+                let private_pair = line["data"]["pairs"].as_array().is_some_and(|pairs| {
+                    pairs.iter().any(|pair| {
+                        ["a", "b"]
+                            .iter()
+                            .any(|k| pair[k].as_i64().is_some_and(|n| chats.intake.contains(&n)))
+                    })
+                });
+                if line["data"]["kind"] == "doc_correction"
+                    || !line["correction"].is_null()
+                    || private_pair
+                {
                     if let Some(data) = line["data"].as_object_mut() {
                         data.remove("source");
+                        if private_pair {
+                            data.remove("pairs");
+                        }
                     }
                     if let Some(fields) = line.as_object_mut() {
                         fields.remove("label");
@@ -562,16 +645,7 @@ pub(super) fn strip(kind: &str, row: &mut Value, chats: &References) -> bool {
             }
             &["summary_text", "summaryText"]
         }
-        "doc_entry" if chats.citation(row).is_some() => {
-            if row["kind"] == "correction" {
-                &["source", "source_ref", "sourceRef", "quote", "text"]
-            } else {
-                &["source", "source_ref", "sourceRef", "quote"]
-            }
-        }
-        "doc_suggestion" if chats.private_suggestion(row) => &["correction", "reason"],
-        "memory_import" if chats.citation(row).is_some() => &["label", "sidecar"],
-        "memory_import" => {
+        "memory_import" if chats.citation(row).is_none() => {
             if let Some(items) = row.get_mut("sidecar").and_then(Value::as_array_mut) {
                 let len = items.len();
                 items.retain(|item| chats.citation(item).is_none());
@@ -579,12 +653,12 @@ pub(super) fn strip(kind: &str, row: &mut Value, chats: &References) -> bool {
             }
             return false;
         }
-        _ => return false,
+        _ => chats.hidden(kind, row),
     };
     if let Some(fields) = row.as_object_mut() {
         for &field in remove {
             fields.remove(field);
         }
     }
-    true
+    !remove.is_empty()
 }

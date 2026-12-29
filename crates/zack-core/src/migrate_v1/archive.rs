@@ -734,14 +734,9 @@ impl<'a> Plan<'a> {
                     .get(&(*table, id.as_str()))
                     .map_or((None, &[][..]), |(main, all)| (*main, all.as_slice()));
                 let mut data = Map::new();
-                let chat = *table == "doc_entry" && self.chats.citation(row).is_some();
+                let hidden = self.chats.hidden(table, row);
                 for (column, value) in all {
-                    if chat
-                        && (matches!(
-                            column.as_str(),
-                            "quote" | "source" | "source_ref" | "sourceRef"
-                        ) || column == "text" && row["kind"] == "correction")
-                    {
+                    if hidden.contains(&column.as_str()) {
                         continue;
                     }
                     let how = columns

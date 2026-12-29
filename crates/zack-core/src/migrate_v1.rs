@@ -654,6 +654,11 @@ impl Mapper<'_> {
         let mut numbers = 0;
         let mut comments: BTreeMap<Id, Vec<&Value>> = BTreeMap::new();
         for c in self.source.rows("comment") {
+            if self.chats.evidence(c) {
+                self.report
+                    .skip("comment", "private extraction evidence left out");
+                continue;
+            }
             if let Some(task) = uuid(c, "task_id") {
                 comments.entry(task).or_default().push(c);
             }
@@ -673,7 +678,13 @@ impl Mapper<'_> {
             let creator = uuid(t, "creator_id").ok_or("a task has no creator")?;
             let assignee = uuid(t, "assignee_id").filter(|a| self.owners.contains_key(a));
             let project = uuid(t, "project_id");
-            let full = t["title"].as_str().unwrap_or_default();
+            let full = if self.chats.intake_title(t) {
+                self.report
+                    .note("private intake titles replaced with the issue number");
+                ""
+            } else {
+                t["title"].as_str().unwrap_or_default()
+            };
             let title = match cut(full.trim(), 180) {
                 s if s.is_empty() => format!("Z-{number}"),
                 s => s,
@@ -1800,9 +1811,11 @@ fn map<'a>(
     mapper.projects()?;
     // Pages reserve their names before a long draft may ask for one.
     let pages = mapper.docs()?;
-    mapper.tasks()?;
     if !contacts_only {
         chats::map(&mut mapper);
+    }
+    mapper.tasks()?;
+    if !contacts_only {
         mapper.suggestions(&pages)?;
     }
     mapper.facts(&pages)?;

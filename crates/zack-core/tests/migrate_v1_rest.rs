@@ -2619,3 +2619,32 @@ async fn private_chat_corrections_can_cite_another_entry() {
         assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_citations WHERE chat_id=md5('1')::uuid").await, 2);
     }).await;
 }
+
+#[tokio::test]
+async fn private_chat_evidence_stays_out_of_extraction_results() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        run(&w.v1, &format!("CREATE TABLE idea AS SELECT gen_random_uuid() id,md5('1')::uuid source_id,'Quokka' source_quote;
+            CREATE TABLE win AS SELECT gen_random_uuid() id,md5('1')::uuid source_id,'Quokka' evidence;
+            ALTER TABLE portfolio_suggestion ADD COLUMN source_id uuid, ADD COLUMN evidence text;
+            INSERT INTO portfolio_suggestion(author_id,recipient_id,op,input,title,source_id,evidence) VALUES('{ADA}','{ADA}','win.add','{{}}','Fact',md5('1')::uuid,'Quokka');
+            CREATE TABLE timeline_entry AS SELECT gen_random_uuid() id,md5('1')::uuid source_id,'Zebra diary' title;
+            UPDATE task SET title='File source: Zebra diary',tags=ARRAY['meeting-intake'],body='source.get '||md5('1')::uuid||' --text true' WHERE num=1;
+            UPDATE task SET source_id=md5('1')::uuid WHERE num=7;
+            INSERT INTO actor(id,kind,handle,name) VALUES(gen_random_uuid(),'agent','zack-ai','Zack AI');
+            INSERT INTO comment(task_id,author_id,body) SELECT t.id,a.id,'Quokka passage' FROM task t,actor a WHERE t.num=7 AND a.handle='zack-ai'")).await;
+        let chat: Id = sqlx::query_scalar("SELECT md5('1')::uuid").fetch_one(&w.v1).await.unwrap();
+        let idea = Id::new_v4();
+        told(&w.v1, "idea", &idea.to_string(), "An idea", json!([
+            {"entity":"idea","id":idea,"after":{"sourceId":chat,"sourceQuote":"Quokka","title":"New idea"}},
+            {"entity":"inbox_item","id":Id::new_v4(),"after":{"kind":"notice","title":"Zebra diary","meta":{"source":chat,"quote":"Quokka"}}}
+        ])).await;
+        run(&w.v1, &format!(r#"CREATE TABLE memory_digest AS SELECT gen_random_uuid() id,'{ADA}'::uuid actor_id,
+            '[{{"kind":"task_duplicates","label":"Zebra diary","data":{{"pairs":[{{"a":2,"b":1,"title":"Zebra diary"}}]}}}}]'::jsonb lines,
+            'Zebra diary' summary_text"#)).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM legacy_records WHERE source_table='event' AND data::text LIKE '%New idea%'").await, 1);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM pages WHERE markdown LIKE '%Quokka%'").await, 0);
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM pages WHERE markdown LIKE '%About the draft%'").await, 1);
+    }).await;
+}
