@@ -289,23 +289,32 @@ async fn send(client: &Client, log: &Log, urgent: bool) -> Result<String> {
     let len = log.path.metadata().at("Cannot read the chat log")?.len();
     let mut writable = lock.as_ref().map(|_| &dir);
     let mut saved = None;
+    let mut changed = false;
     loop {
         let bytes = state.pending.as_ref().map_or(len, |p| p.bytes);
         let flag = state.pending.as_ref().map_or(urgent, |p| p.urgent);
         let chat = log.read(bytes)?;
-        let input = build(log, &chat, state.cursor.as_ref(), flag)?;
-        let Some(input) = input else {
-            if state.pending.is_some() {
-                return Err(Error::invalid(CHANGED));
+        let input = build(log, &chat, state.cursor.as_ref(), flag).map(|input| {
+            input.map(|input| {
+                let digest = hex::encode(Sha256::digest(serde_json::to_vec(&input).unwrap()));
+                (input, digest)
+            })
+        });
+        if let Some(p) = &state.pending
+            && !matches!(&input, Ok(Some((_, digest))) if *digest == p.digest)
+        {
+            // Compaction or new filters can make the original request impossible to replay.
+            state.pending = None;
+            changed = true;
+            continue;
+        }
+        let Some((input, digest)) = input? else {
+            if changed && !write(writable, &name, &state) {
+                writable = None;
             }
             break;
         };
-        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&input).unwrap()));
-        if let Some(p) = &state.pending {
-            if p.digest != digest {
-                return Err(Error::invalid(CHANGED));
-            }
-        } else {
+        if state.pending.is_none() {
             state.pending = Some(Pending {
                 bytes,
                 urgent: flag,
@@ -334,7 +343,11 @@ async fn send(client: &Client, log: &Log, urgent: bool) -> Result<String> {
                 writable = None;
             }
         }
-        let (part, id) = receipt.ok_or_else(|| Error::invalid(CHANGED))?;
+        let Some((part, id)) = receipt else {
+            state.pending = None;
+            changed = true;
+            continue;
+        };
         let last = chat.messages.last().unwrap();
         state.cursor = Some(Cursor {
             last_id: last.id.clone(),
@@ -357,18 +370,18 @@ async fn send(client: &Client, log: &Log, urgent: bool) -> Result<String> {
         None => "Saved already, nothing new since",
     };
     let mut output = format!("{label}: {}/wiki/saved/{id}", profile.origin);
+    if changed {
+        output += "\nThe interrupted save changed. Some messages may appear twice.";
+    }
     if legacy {
         output.push('\n');
         output.push_str(legacy::NOTICE);
     }
-    if saved.is_some() && writable.is_none() {
+    if (saved.is_some() || changed) && writable.is_none() {
         output += "\nNot remembered: cannot write the save state. The next save may repeat these messages.";
     }
     Ok(output)
 }
-
-const CHANGED: &str =
-    "The log changed during an interrupted save. Cannot safely repeat the unconfirmed part.";
 
 pub async fn run(args: Args, open: impl FnOnce() -> Result<Client>) -> Result<()> {
     let result = tokio::time::timeout(Duration::from_secs(90), async {

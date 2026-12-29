@@ -412,3 +412,43 @@ async fn a_v1_cursor_never_silently_hides_or_repeats_speech() {
         assert_eq!(fs::read_to_string(file).unwrap(), old);
     }
 }
+
+#[tokio::test]
+async fn changed_retry_starts_at_the_last_confirmed_speech() {
+    for replacement in ["Edited", ""] {
+        let bench = Bench::new();
+        let count = AtomicUsize::new(0);
+        let mock = bench
+            .mock(move |call| match count.fetch_add(1, Ordering::SeqCst) {
+                1 => refused(403, "forbidden"),
+                _ => receipt(call),
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        let mut rows = vec![speech(1, "Title"), speech(2, "Already sent")];
+        bench.home.write(CLAUDE, &log(&rows));
+        assert!(save(&bench).output().await.unwrap().status.success());
+        rows.push(speech(3, "Original"));
+        bench.home.write(CLAUDE, &log(&rows));
+        assert!(err(&save(&bench).output().await.unwrap()).contains("private access"));
+        rows.pop();
+        if !replacement.is_empty() {
+            rows.push(speech(3, replacement));
+        }
+        rows.push(speech(4, "Later speech after an edit"));
+        bench.home.write(CLAUDE, &log(&rows));
+        let result = save(&bench).output().await.unwrap();
+        assert!(result.status.success(), "{}", err(&result));
+        let output = out(&result);
+        assert!(output.starts_with("Saved: ") && output.contains("may appear twice"));
+        assert_eq!(output.lines().count(), 2);
+        let input = mock.op("saved.add")[2].json();
+        assert_eq!(input["part"], 2);
+        let text = input["text"].as_str().unwrap();
+        assert!(text.contains("Later speech") && text.contains(replacement));
+        assert!(!text.contains("Already sent") && !text.contains("Original"));
+        assert!(checkpoint(&bench)["pending"].is_null());
+        assert!(out(&save(&bench).output().await.unwrap()).starts_with("Saved already"));
+        assert_eq!(mock.op("saved.add").len(), 3);
+    }
+}
