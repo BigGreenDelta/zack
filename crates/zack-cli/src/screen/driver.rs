@@ -168,10 +168,11 @@ impl Driver {
         let mut command = command(&program, home.path(), session);
         command.args(["mcp", "--image-format", "jpeg", "--image-quality", "75"]);
         // On a Mac the first one would run without the name that its person switched on.
-        match (act, cfg!(target_os = "macos")) {
-            (true, false) => drop(command.arg("--foreground")),
-            (true, true) => drop(command.arg("--allow-foreground")),
-            (false, _) => {}
+        if act {
+            command.arg(match cfg!(target_os = "macos") {
+                true => "--allow-foreground",
+                false => "--foreground",
+            });
         }
         #[cfg(target_os = "macos")]
         let _screen = {
