@@ -826,7 +826,9 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         }
     }
     foot = foot.child(gap());
-    if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
+    // What only tells something holds nothing up.
+    let waits = s.db.issue(&a.issue).filter(|_| !a.kind.tells());
+    if let Some(i) = waits.filter(|i| !i.blocks.is_empty()) {
         let what = t!("inbox.unblocks", join = i.blocks.join(", "));
         let what = para(what, META, t.ink3).wrap_anywhere().shrink();
         // On a line of its own where the buttons leave no room.

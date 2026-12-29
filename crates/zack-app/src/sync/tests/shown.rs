@@ -1089,9 +1089,15 @@ fn words_in_sight(height: f32, low: bool) {
     // What the jump to the answers left out is still missing.
     d.keys("1");
     d.ignored(REST);
-    // What the key itself brought into sight counts at once. What the wheel brings needs its moment.
-    d.wait(1.5);
     read(&mut d);
+    d.wait(0.5);
+    d.keys("1");
+    d.answered("i2");
+
+    // What the wheel brings into sight needs its moment.
+    let mut d = desk();
+    read(&mut d);
+    d.scroll(5000.0);
     d.keys("1");
     d.ignored(END);
     d.wait(0.5);
