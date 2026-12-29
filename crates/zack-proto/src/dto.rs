@@ -925,6 +925,25 @@ record! {
         pub fixed: bool,
         pub due: bool,
     }
+    /// Visible wiki pages in ID order, without their text.
+    pub struct PageListInput {
+        /// Return direct children of this visible page ID.
+        pub parent: Option<Id>,
+        /// Only pages updated after this instant.
+        pub changed_since: Option<Time>,
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    pub struct PageSummary {
+        pub id: Id,
+        pub rev: Rev,
+        pub slug: String,
+        pub title: String,
+        pub parent: Option<Id>,
+        pub scope: Scope,
+        pub updated_at: Time,
+    }
     pub struct PageDueInput {
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,

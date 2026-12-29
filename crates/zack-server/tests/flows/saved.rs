@@ -529,3 +529,35 @@ async fn saved_fact_details_follow_the_reader_in_the_browser_and_mcp() {
     assert!(html.contains("chat is gone"));
     assert!(!html.contains(id));
 }
+
+#[tokio::test]
+async fn mcp_lists_only_readable_page_summaries_without_a_write() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let trusted = private_agent(&lab, &cookie).await;
+    let limited = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let parent = lab
+        .put_page(owner, "guide", "Guide", "workspace", "Text")
+        .await;
+    lab.put_page(
+        owner,
+        "guide/day",
+        "Day",
+        "workspace",
+        "No body in the list",
+    )
+    .await;
+    lab.put_page(owner, "guide/night", "Night", "private", "Hidden")
+        .await;
+    let list = json!({"op":"page.list","input":{"parent":parent}});
+    let events = "SELECT count(*) FROM audit_events WHERE workspace_id=$1";
+    let before = lab.count(events).await;
+    for (device, count) in [(&trusted, 2), (&limited, 1)] {
+        let (answer, failed) = device.tool(&lab, "/mcp", "zack_read", list.clone()).await;
+        assert!(!failed, "{answer}");
+        assert_eq!(answer["data"]["total_count"], count);
+        assert!(!answer.to_string().contains("markdown"));
+        assert_eq!(answer.to_string().contains("Night"), count == 2);
+    }
+    assert_eq!(lab.count(events).await, before);
+}

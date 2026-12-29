@@ -16,7 +16,7 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 
 ## Registry
 
-64 operations. 25 reads, 34 writes, 5 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+65 operations. 26 reads, 34 writes, 5 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -84,6 +84,7 @@ A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting 
 | 62 | `saved.get` | read | `id:Id,cursor?:str` | `SavedGetOutput` | zack_read |
 | 63 | `saved.mark` | write | `V,state:SavedState,result?:str,pages?:str[]` | `SavedReceipt` | zack_write |
 | 64 | `saved.delete` | destructive | `V` | `{deleted:bool}` | zack_write, not listed |
+| 65 | `page.list` | read | `parent?:Id,changed_since?:Time,P` | `List<PageSummary>` | zack_read |
 
 `issue.next` picks one open assignment with no visible open prerequisite. It skips `in_review` assignments for agents while a person can still receive their own review work. Overdue work comes first, then work due today, in progress, carried over, planned for today, without a plan and planned for later. Priority, due date, planned day and issue number break ties. The reason names the group or explains an empty result. Neither read changes an assignment or starts work. Two sessions of the same agent can receive the same issue because there is no per-session claim.
 
@@ -149,6 +150,10 @@ WHERE f.complete AND f.deleted_at IS NULL AND NOT f.owner_only
   )
 ORDER BY f.created_at, f.workspace_id, f.id;
 ```
+
+### Listing wiki pages
+
+`zack page list` and `page.list` return visible, unarchived pages in ascending ID order. The optional `parent` is the ID of the visible page at the immediate parent slug. A shared page wins a slug collision. A missing or hidden parent is omitted. Filtering by parent returns only its direct children. `changed_since` selects text revisions with `updated_at` strictly after the supplied time. Review actions alone leave that time unchanged.
 
 ### Checking a wiki page
 
@@ -247,6 +252,7 @@ A contact is a person or a company that a project talks to. `next` names the iss
 
 ```text
 Purpose = knowledge | procedure
+PageSummary = Row + {slug:str,title:str,parent?:Id,scope:Scope,updated_at:Time}
 DuePage = Row + {slug:str,title:str,review:PageReview}
 PageReview = {checked_at?:Time,checked_by?:Id,fixed:bool,due:bool}
 Page = Row + {slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,
@@ -409,7 +415,7 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","file.get","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.due","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list","saved.list","saved.get"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","file.add","issue.create","issue.update","issue.transition","issue.relate","issue.comment","comment.edit","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","saved.add","saved.mark","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","file.get","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.list","page.due","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list","saved.list","saved.get"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","file.add","issue.create","issue.update","issue.transition","issue.relate","issue.comment","comment.edit","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","saved.add","saved.mark","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:

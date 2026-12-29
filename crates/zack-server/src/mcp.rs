@@ -493,7 +493,7 @@ impl Named {
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
             "proposal.list" | "proposal.resolve" => Some("proposal"),
-            "page.get" | "page.save" | "page.review" | "page.due" => Some("page"),
+            "page.get" | "page.save" | "page.review" | "page.list" | "page.due" => Some("page"),
             "fact.list" | "fact.record" => Some("fact"),
             "key.list" | "key.collection" => Some("key_collection"),
             name if name.starts_with("request.") => Some("request"),
@@ -513,6 +513,7 @@ impl Named {
                         ("page", _) => self.rows.insert(access::object("page", id)),
                         // A note quotes what was said to its contact.
                         ("contact", _) => self.rows.insert(access::object("contact", id)),
+                        ("parent", Some("page")) => self.others.insert(access::object("page", id)),
                         // Relations carry bare issue IDs, and so does the next step of a contact.
                         ("issue" | "next" | "children" | "parent" | "from" | "to", _) => {
                             self.others.insert(access::object("issue", id))
@@ -558,6 +559,7 @@ impl Named {
                     let row = match name.as_str() {
                         "items" | "id" | "current" | "outcome" => row,
                         "issue" if row == Some("issue") => row,
+                        "parent" if row == Some("page") => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
                         "value" | "proposal" | "contact" => row,

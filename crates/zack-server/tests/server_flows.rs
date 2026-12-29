@@ -739,6 +739,7 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "page.get",
     "page.save",
     "page.review",
+    "page.list",
     "page.due",
     "page.history",
     "fact.list",
