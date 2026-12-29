@@ -20,7 +20,7 @@ They are not part of Zack. Each one has a fixed version, and Zack checks what it
 | [cua-driver](https://github.com/trycua/cua) | You let agents use a screen | MIT |
 | [Cohere Transcribe 2.0 nano](https://huggingface.co/handy-computer) | You use the microphone for the first time | Apache-2.0 |
 | [NVIDIA Nemotron 3 Diarization](https://huggingface.co/handy-computer) | You add the recording of a meeting | OpenMDW-1.1 |
-| [LeStack](https://github.com/duozokker/lestack) | You say yes to it | MIT |
+| [LeStack](https://github.com/duozokker/lestack), a set of skills | You say yes to it | It has no license file yet. The skills in its `vendor` folder come from the repositories in its `upstream.json` |
 | [Sonde](https://github.com/duozokker/sonde) | `up.sh` turns on web access | MIT |
 | [SearXNG](https://github.com/searxng/searxng) | The same. It runs unchanged in a container of its own | AGPL-3.0 |
 
