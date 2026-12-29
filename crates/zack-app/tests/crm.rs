@@ -888,6 +888,47 @@ fn who_is_archived_comes_back_whole() {
 }
 
 #[test]
+fn the_address_for_mails_is_one_click_away_and_only_where_there_is_one() {
+    let mut ui = Ui::customers(false);
+    let clip = rune::clipboard::memory();
+    ui.0.use_clipboard(&clip);
+    let there = |ui: &Ui| {
+        let all = ui.0.elements();
+        all.iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some("Send mails along"))
+    };
+    let mail = ui.s().db.crm_settings[0].mail.clone();
+    ui.click("crm-more");
+    assert!(there(&ui));
+    ui.pick("Send mails along");
+    assert_eq!(clip.text().as_deref(), mail.as_ref());
+    assert_eq!(ui.s().toast.as_ref().unwrap().text, "Copied");
+    // Nothing opens for it.
+    assert!(ui.s().ov.is_none() && ui.s().screen == Screen::Customers);
+
+    ui.0.update(|s, _| s.db.crm_settings[0].is.mail = None);
+    ui.click("crm-more");
+    assert!(ui.s().ov.is_some() && !there(&ui));
+}
+
+/// Its next step is an issue, how far it is stands on its deal. Neither is a field of a person.
+#[test]
+fn a_person_and_a_deal_offer_no_field_of_version_1_0() {
+    let ui = Ui::customers(false);
+    let db = &ui.s().db;
+    let person = RecordId::new(CrmKind::Contact, &*db.contacts[0].id);
+    let deal = RecordId::new(CrmKind::Deal, &*db.deals[0].id);
+    for r in [person, deal] {
+        for filled in [true, false] {
+            let all = ui.s().facts(&r, &[], filled);
+            let names: Vec<_> = all.iter().map(|f| f.name().into_owned()).collect();
+            let old = |n: &String| ["stage", "next", "next_step", "next_on"].contains(&&**n);
+            assert!(!names.iter().any(old), "{names:?}");
+        }
+    }
+}
+
+#[test]
 fn a_new_field_can_be_filled_in_at_once() {
     use zack_app::state::crm_record::{Adding, Do as Record};
     let mut ui = Ui::customers(false);

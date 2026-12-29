@@ -314,12 +314,11 @@ fn many<T>(all: Vec<T>) -> Option<Vec<T>> {
 fn known<T: DeserializeOwned>(v: &Value) -> Option<T> {
     T::deserialize(v).ok()
 }
-/// How the window calls the person, the project and the issue with this ID of the server.
+/// How the window calls the person and the project with this ID of the server.
 #[derive(Clone, Copy)]
 pub struct Names<'a> {
     pub person: &'a dyn Fn(&Value) -> String,
     pub project: &'a dyn Fn(&Value) -> String,
-    pub issue: &'a dyn Fn(&Value) -> String,
 }
 
 /// Something that happened with a customer: a note, a call, a mail or a meeting. Its text is what
@@ -370,7 +369,6 @@ impl Note {
         let names = Names {
             person: &text,
             project: &text,
-            issue: &text,
         };
         Self::read(id, "0", &Value::Null, names, at)
     }
@@ -391,7 +389,7 @@ impl Note {
     }
 }
 
-/// Somebody a team talks to. The next step is a follow-up here or a linked issue.
+/// Somebody a team talks to. How far it is with them is on the deal, the next step is an issue.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Contact {
     pub id: String,
@@ -404,13 +402,9 @@ pub struct Contact {
     pub phone: String,
     pub role: String,
     pub website: String,
-    pub next_step: String,
-    pub next_on: Option<NaiveDate>,
-    pub stage: Stage,
     pub owner: String,
     /// Who added it.
     pub creator: String,
-    pub next: String,
     pub private: bool,
     /// Further addresses.
     pub emails: Vec<String>,
@@ -447,7 +441,6 @@ impl Contact {
         let names = Names {
             person: &text,
             project: &text,
-            issue: &text,
         };
         Self {
             remote: None,
@@ -465,15 +458,8 @@ impl Contact {
             phone: text(&d["phone"]),
             role: text(&d["role"]),
             website: text(&d["website"]),
-            next_step: text(&d["next_step"]),
-            next_on: known(&d["next_on"]),
-            stage: Stage::ALL
-                .into_iter()
-                .find(|x| d["stage"] == x.wire())
-                .unwrap_or(Stage::Lead),
             owner: (names.person)(&d["owner"]),
             creator: (names.person)(&d["creator"]),
-            next: (names.issue)(&d["next"]),
             private: d["scope"] == "private",
             emails: texts(&d["emails"]),
             mobile: text(&d["mobile"]),
@@ -516,11 +502,12 @@ impl Contact {
             phone: some(&self.phone),
             role: some(&self.role),
             website: some(&self.website),
-            next_step: some(&self.next_step),
-            next_on: self.next_on,
-            stage: known(&json!(self.stage.wire())).unwrap_or(zack_proto::Stage::Lead),
+            // Only programs of 1.0 look at these four.
+            next_step: None,
+            next_on: None,
+            stage: Default::default(),
+            next: None,
             owner: one(db.lasting_person(&self.owner)),
-            next: one(db.lasting_issue(&self.next)),
             scope: match self.private {
                 true => zack_proto::Scope::Private,
                 false => zack_proto::Scope::Workspace,
@@ -556,19 +543,9 @@ impl Contact {
         let names = Names {
             person: &|v| db.person_called(v),
             project: &|v| db.project_called(v),
-            issue: &|v| {
-                db.issue(v.as_str().unwrap_or("-"))
-                    .map_or(String::new(), |i| i.id.clone())
-            },
         };
         let remote = self.remote.clone();
-        // Another name for the same sample is no ID of it.
-        let next = match patch.get("next") {
-            None => self.next.clone(),
-            Some(next) => (names.issue)(next),
-        };
         Self {
-            next,
             remote,
             ..Self::read(&self.id, "0", &data, names)
         }
@@ -983,7 +960,7 @@ mod tests {
             (&*new.project, &*new.mobile, new.no_mail),
             ("", "+49 170 5550", true)
         );
-        assert_eq!((&new.owner, &new.next), (&lena.owner, &lena.next));
+        assert_eq!(new.owner, lena.owner);
         assert_eq!(db.contact(&wire_id("lena").to_string()).unwrap().id, "lena");
     }
 }

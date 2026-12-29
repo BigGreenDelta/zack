@@ -1020,43 +1020,6 @@ fn sorts_as(title: &str) -> String {
     out
 }
 
-/// How far a contact is. The words are also the columns of the board.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Stage {
-    Lead,
-    Talking,
-    Offer,
-    Won,
-    Lost,
-}
-impl Stage {
-    pub const ALL: [Stage; 5] = [
-        Stage::Lead,
-        Stage::Talking,
-        Stage::Offer,
-        Stage::Won,
-        Stage::Lost,
-    ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Stage::Lead => t!("model.lead"),
-            Stage::Talking => t!("model.talking"),
-            Stage::Offer => t!("model.offer"),
-            Stage::Won => t!("model.won"),
-            Stage::Lost => t!("model.lost"),
-        }
-    }
-    pub fn wire(self) -> &'static str {
-        match self {
-            Stage::Lead => "lead",
-            Stage::Talking => "talking",
-            Stage::Offer => "offer",
-            Stage::Won => "won",
-            Stage::Lost => "lost",
-        }
-    }
-}
-
 /// One thing somebody said about a project in another place. Its words are theirs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Heard {
@@ -1708,10 +1671,6 @@ impl Db {
     /// Whether everybody's time is here.
     pub fn is_admin(&self) -> bool {
         self.person(&self.me).is_some_and(|w| w.admin)
-    }
-    /// The step that is still ahead. A finished one is history.
-    pub fn next_step(&self, c: &Contact) -> Option<&Issue> {
-        self.issue(&c.next).filter(|i| i.st != St::Done)
     }
     /// Open issues that block this one.
     pub fn blockers(&self, id: &str) -> Vec<&Issue> {

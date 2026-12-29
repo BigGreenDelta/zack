@@ -474,3 +474,62 @@ fn a_stage_that_goes_offline_takes_its_deals_along() {
     let sent = bodies(&fake, "crm.save").pop().unwrap();
     assert_eq!(sent["pipeline"]["moved"], json!({ FIRST: SECOND }));
 }
+
+/// Version 1.0 kept a stage and a next step on the person. What it left in the queue arrives as it
+/// said it, and nothing that is written now names them.
+#[test]
+fn only_what_version_1_0_left_here_names_a_stage_of_a_person() {
+    let (fake, device, ui) = open();
+    drop(ui);
+    let mut store = Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
+    let old = json!({"id": C1, "expected": "3", "stage": "offer", "next_step": "Call them"});
+    let left = Pending {
+        key: "left".into(),
+        op: "contact.save".into(),
+        input: old,
+        base_rev: "3".into(),
+    };
+    store.push(&left).unwrap();
+    drop(store);
+    let arrived = |n: usize| {
+        let writes = bodies(&fake, "contact.save").len() + bodies(&fake, "deal.save").len();
+        writes == n
+    };
+    let mut ui = window(&device);
+    wait(&mut ui, "what waited", |s| s.queued == 0 && arrived(1));
+    ui.update(|s, _| {
+        s.save_record(
+            "Saved",
+            &on(CrmKind::Contact, C1),
+            json!({"name": "Lena Ott"}),
+            None,
+        );
+        s.save_record(
+            "Saved",
+            &on(CrmKind::Deal, DEAL),
+            json!({"cents": 90_000}),
+            None,
+        );
+    });
+    wait(&mut ui, "both", |s| s.queued == 0 && arrived(3));
+    let sent = bodies(&fake, "contact.save");
+    assert_eq!(
+        (&sent[0]["stage"], &sent[0]["next_step"]),
+        (&json!("offer"), &json!("Call them"))
+    );
+    assert_eq!(sent[1]["name"], "Lena Ott");
+    let fake = fake.lock().unwrap();
+    let writes = fake
+        .seen
+        .iter()
+        .filter(|s| s.line.ends_with("/contact.save") || s.line.ends_with("/deal.save"));
+    // Whether it said that it knows of deals, and whether it named an old field.
+    let said: Vec<_> = writes
+        .map(|s| {
+            let knows = zack_proto::names(&s.head[zack_proto::KNOWS], zack_proto::NEWEST);
+            let op = s.line.rsplit('/').next().unwrap();
+            (knows, from_before(op, s.body.to_string().as_bytes()))
+        })
+        .collect();
+    assert_eq!(said, [(false, true), (true, false), (true, false)]);
+}
