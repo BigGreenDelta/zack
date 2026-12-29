@@ -1,3 +1,6 @@
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '5min';
+
 -- Existing files keep their one bytea. New transfers put the first part there and
 -- append bounded rows, so even the database never assembles a large upload.
 ALTER TABLE files
