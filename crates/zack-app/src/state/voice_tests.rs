@@ -105,7 +105,7 @@ fn every_field_takes_words_and_z_takes_them_out() {
             vec![Act::Go(Screen::Inbox), Act::Item(ask.clone())],
         ),
         (
-            Place::Note,
+            Place::Comment,
             vec![Act::Crm(crm::CrmAct::Open(RecordId::new(
                 CrmKind::Contact,
                 person,
@@ -119,7 +119,6 @@ fn every_field_takes_words_and_z_takes_them_out() {
             Place::Draft => s.draft.desc.text.clone(),
             Place::Comment => s.comment.text.clone(),
             Place::Reply => s.reply.get(&ask).map_or(String::new(), |e| e.text.clone()),
-            Place::Note => s.crm.record.note.text.clone(),
             // The empty paragraph that was made for them may stay.
             Place::Page => s.wiki_text().md.trim_end().to_owned(),
         };

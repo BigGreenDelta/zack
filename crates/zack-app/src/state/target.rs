@@ -29,28 +29,21 @@ pub enum About {
 impl State {
     /// IDs of the rows of the list or board on screen, in the order they are drawn.
     fn rows(&self) -> Vec<&str> {
-        if self.is_list() {
-            self.ordered().into_iter().map(|i| i.id.as_str()).collect()
-        } else {
-            vec![]
-        }
+        if self.is_list() { self.ids() } else { vec![] }
     }
-    /// What a key acts on: the issue or contact that is open, else the row under the cursor. The
+    /// What a key acts on: the issue or the customer that is open, else the row under the cursor. The
     /// pointer moves the cursor, and what is open stays.
     pub fn meant(&self) -> String {
         self.open.as_ref().unwrap_or(&self.cur).clone()
     }
-    /// A key or a press puts the cursor on an issue.
+    /// A key or a press puts the cursor on a row.
     pub fn go_to(&mut self, id: String) {
         self.from = id.clone();
         self.cur = id;
     }
     /// Key of the row or card under the keyboard cursor.
     pub(crate) fn cursor_row(&self) -> Option<String> {
-        match self.is_list() {
-            true => Some(format!("row-{}", self.cur)),
-            false => self.crm_row(),
-        }
+        self.is_list().then(|| format!("row-{}", self.cur))
     }
     pub(super) fn place(&self) -> Option<usize> {
         self.rows().iter().position(|id| *id == self.cur.as_str())
@@ -70,17 +63,13 @@ impl State {
         }
         self.cur = cur;
     }
-    /// The panel of an issue or a record is open and takes room from the list.
-    pub(super) fn beside(&self) -> bool {
-        self.open.is_some() || self.record().is_some()
-    }
     /// What decides which rows are on screen. If it changes, the cursor has to be brought into view.
     pub(super) fn layout(&self) -> impl PartialEq + use<> {
         (
             (self.screen, self.proj.clone(), self.side),
             (self.view.clone(), self.filter.clone(), self.fold.clone()),
             (self.shape().clone(), self.lists.shut.clone()),
-            self.contacts.on,
+            (self.contacts.on, self.crm.lists.tab),
             self.cursor_row(),
         )
     }
@@ -99,10 +88,14 @@ impl State {
             About::Issues(p, ids) => {
                 let rows = self.rows();
                 for id in ids {
-                    let i = self.db.issue(id)?;
                     if self.open.as_ref() != Some(id) && !rows.contains(&id.as_str()) {
                         return None;
                     }
+                    if self.are_customers(ids) {
+                        self.crm_stand(*p, id)?.hash(&mut h);
+                        continue;
+                    }
+                    let i = self.db.issue(id)?;
                     i.draft.hash(&mut h);
                     match p {
                         Prop::Status => (i.st as u8, i.stored).hash(&mut h),
@@ -170,13 +163,11 @@ impl State {
     /// The scroll panes around the rows.
     fn panes(&self) -> Vec<String> {
         let list = |s: &str| vec![s.to_string()];
-        if self.on_crm() {
-            return self.crm_panes();
-        }
-        let group = self.db.issue(&self.cur).map(|i| self.group_of(i));
+        let group = self.group_at(&self.cur);
         match (&self.proj, group.filter(|_| self.is_board())) {
             (_, Some(_)) if self.shape().lanes != By::None => vec!["board".into(), "lanes".into()],
             (_, Some(g)) => vec!["board".into(), format!("cards-{}", g.key())],
+            _ if self.on_customers() => list("issues"),
             (Some(p), _) if self.screen == Screen::Projects => vec![format!("project-{p}")],
             _ if self.screen == Screen::Projects => list("cycles"),
             _ => list("issues"),

@@ -11,7 +11,8 @@ use zack_proto::phrase;
 pub(super) const TODAY: (i32, u32, u32) = (2026, 12, 27);
 
 /// Invented names, a line each: city, country and people of the five shops of the pilot, then the
-/// other firms with their names first, then the first and the last names of the people in them.
+/// other firms with their names first, then the first and the last names of the people in them. At the
+/// end the longest ones there may be: a firm, somebody in it, and what they do.
 const NAMES: &str = include_str!("customers.txt");
 fn names(part: usize) -> Vec<&'static str> {
     let part = NAMES.split("\n\n").nth(part);
@@ -412,6 +413,56 @@ fn tasks(db: &mut Db) {
         }));
     }
     db.issues.extend(made);
+}
+
+impl Db {
+    /// A firm with a name as long as a sentence, forty people and twelve open steps, for `--scene`.
+    pub fn worst_customer(&mut self) -> RecordId {
+        let long = names(4);
+        let (firm, longest, role) = (long[0], long[1], long[2]);
+        let company = id("company", 900);
+        let owner = key_id("mara");
+        let data = json!({"name": firm, "owner": owner, "created": ago(400, 9, 0)});
+        let made = row("company", &company, data).map(Arc::new);
+        self.companies.extend(made);
+        let deal = id("deal", 900);
+        let data = json!({"name": firm, "pipeline": id("pipeline", 0), "stage": id("stage", 2),
+            "cents": 12_345_678_900_i64, "currency": "EUR", "owner": owner, "companies": [company],
+            "position": 0.5, "stage_since": ago(200, 9, 0), "created": ago(300, 9, 0)});
+        self.deals.extend(row("deal", &deal, data).map(Arc::new));
+        let (first, last) = (names(2), names(3));
+        for n in 0..40 {
+            let (a, b) = (first[n % first.len()], last[(n * 5) % last.len()]);
+            let name = match n {
+                0 => s(longest),
+                _ => format!("{a} {b}"),
+            };
+            self.contacts.push(Arc::new(Contact {
+                email: format!("{}@donaudampfschifffahrt.example", plain(&name)),
+                phone: format!("+49 851 5550 {:04}", 1000 + n),
+                role: s(if n % 3 == 0 { role } else { "" }),
+                company: s(firm),
+                companies: vec![company.clone()],
+                ..Contact::new(&id("contact", 900 + n), &name)
+            }));
+        }
+        let about = RecordId::new(CrmKind::Deal, &*deal);
+        for n in 0..12 {
+            let title = format!("{}: {firm}", t!("crm_app.sample_task_offer"));
+            let day = today() + TimeDelta::days(n - 4);
+            let key = format!("Z-{}", 90_000 + n);
+            self.issues.push(Arc::new(Issue {
+                about: vec![about.clone()],
+                due: Some(Due {
+                    label: day.format("%b %-d").to_string(),
+                    day: (day - self.timeline.start).num_days() as i32,
+                }),
+                creator: s("leo"),
+                ..issue(&key, &title, Stored::Todo, "", 0, "mara", "2d", "")
+            }));
+        }
+        about
+    }
 }
 
 /// When something happened last, as the server works it out.

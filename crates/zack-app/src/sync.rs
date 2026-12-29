@@ -259,6 +259,9 @@ pub struct Seen {
 }
 
 impl Seen {
+    pub(crate) fn rev(&self) -> Option<String> {
+        self.row.as_ref().map(|r| r.rev.to_string())
+    }
     /// For a change that waits on the disk.
     pub(crate) fn written(&self) -> Value {
         json!({"row": self.row.as_deref(), "restores": self.restores})

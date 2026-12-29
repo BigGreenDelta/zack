@@ -125,9 +125,8 @@ impl Room {
         // The panel's margin on the right, and its border.
         let inner = width - side - 8.0 - 2.0;
         // With less left than this no list can be read beside the panel, so it stays whole below it.
-        let beside = s.open.is_some() || s.record().is_some();
         let drawer = inspector::DRAWER;
-        let beside = beside && inner - drawer >= 200.0;
+        let beside = s.open.is_some() && inner - drawer >= 200.0;
         Self {
             width: inner,
             height: height - f.down - f.top - 8.0 - 2.0 - notices_height(s, inner + 2.0),
@@ -213,7 +212,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Time => time::view(s, room),
         Screen::Agents => agents::view(s, room.list()),
         Screen::Settings => settings::view(s),
-        _ => crm::view(s, room),
+        _ => crm::view(s, cx, room),
     };
     let mut panel = col()
         .key("panel")
@@ -226,8 +225,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content);
     if s.open.is_some() {
         panel = panel.child(inspector::view(s));
-    } else if let Some(r) = s.record() {
-        panel = panel.children(crm_record::view(s, r, room));
     }
     let main = sheen(
         t,

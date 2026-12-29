@@ -1755,11 +1755,12 @@ fn the_empty_contact_list_keeps_both_layouts_in_a_narrow_window() {
     let mut ui = Ui::sized(390.0, 844.0);
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.rest();
-    let [x, y, w, h] = ui.words("Contacts");
+    // The sidebar is closed in a window this narrow.
+    let [x, y, w, h] = ui.words("Customers");
     ui.0.pointer_down(x + w * 0.5, y + h * 0.5);
     ui.0.pointer_up(x + w * 0.5, y + h * 0.5);
     ui.rest();
-    ui.words("No contacts yet");
+    ui.words("No customers yet");
     assert!(ui.words("Importer")[2] > 0.0);
     let elements = ui.0.elements();
     let board = elements
@@ -1771,7 +1772,7 @@ fn the_empty_contact_list_keeps_both_layouts_in_a_narrow_window() {
     ui.0.pointer_down(x + w * 0.5, y + h * 0.5);
     ui.0.pointer_up(x + w * 0.5, y + h * 0.5);
     ui.rest();
-    assert!(ui.s().crm_board());
+    assert!(ui.s().is_board());
     assert!(ui.has("crm-line"));
 }
 
@@ -1780,25 +1781,25 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     let mut ui = Ui::new();
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.0.frame(0.0);
+    // The sidebar has the same word further down.
     let tabs = |ui: &Ui| {
-        let all = ui.0.elements();
-        all.iter()
-            .filter(|e| e.text.as_deref() == Some("Contacts"))
-            .count()
+        let all = ui.0.elements().into_iter();
+        let head = all.filter(|e| e.rect[1] < 40.0 && e.text.as_deref() == Some("Customers"));
+        head.map(|e| e.rect).collect::<Vec<_>>()
     };
-    assert_eq!(tabs(&ui), 1, "nobody looks for them in a menu");
+    assert_eq!(tabs(&ui).len(), 1, "nobody looks for them in a menu");
     ui.0.update(|s, _| s.db.off = vec![zack_proto::parts::Part::Contacts]);
     ui.0.frame(0.0);
-    assert_eq!(tabs(&ui), 0, "the team turned them off");
+    assert!(tabs(&ui).is_empty(), "the team turned them off");
     ui.0.update(|s, _| s.db.off = vec![]);
     ui.0.frame(0.0);
-    let [x, y, w, h] = ui.words("Contacts");
+    let [x, y, w, h] = tabs(&ui)[0];
     ui.0.pointer_down(x + w * 0.5, y + h * 0.5);
     ui.0.pointer_up(x + w * 0.5, y + h * 0.5);
     ui.0.frame(1.0 / 60.0);
-    ui.words("No contacts yet");
+    ui.words("No customers yet");
     ui.click("crm-line");
-    ui.keys("Anna Berg, anna@example.com, Example GmbH");
+    ui.keys("Example GmbH, Anna Berg, anna@example.com");
     ui.key(Key::Enter);
     let anna = ui.contact("Anna Berg");
     assert_eq!(
@@ -1820,27 +1821,31 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     ui.keys("anna@example.com");
     ui.key(Key::Enter);
     assert_eq!(ui.s().db.contacts.len(), count);
-    let open = ui.s().record().and_then(|r| ui.s().db.record_name(r));
-    assert_eq!(open, Some("Anna Berg"), "it opens instead");
-    ui.run(Act::Crm(CrmAct::Close));
+    let open = ui.s().record().and_then(|r| ui.s().db.customer_at(&r.id));
+    assert_eq!(open.unwrap().name(), "Example GmbH", "it opens instead");
+    ui.run(Act::Close);
 
     // Somebody of the whole list without a project comes into this one.
-    let free = ui
-        .s()
-        .db
-        .contacts
-        .iter()
-        .find(|c| c.project.is_empty() && !c.email.is_empty());
+    let db = &ui.s().db;
+    let of = |id: &str| {
+        let row = db.row_of(&RecordId::new(CrmKind::Contact, id)).unwrap();
+        db.customer_at(&row.id).unwrap().project(db)
+    };
+    let mut free = db.contacts.iter();
+    let free = free.find(|c| of(&c.id).is_empty() && !c.email.is_empty());
     let (id, mail) = free.map(|c| (c.id.clone(), c.email.clone())).unwrap();
     ui.click("crm-line");
     ui.keys(&mail);
     ui.key(Key::Enter);
     assert_eq!(ui.s().db.contacts.len(), count);
-    assert_eq!(ui.s().db.contact(&id).unwrap().project, "importer");
+    let db = &ui.s().db;
+    let row = db.row_of(&RecordId::new(CrmKind::Contact, &*id)).unwrap();
+    let came = db.customer_at(&row.id).unwrap();
+    assert_eq!(came.project(db), "importer");
 
     ui.0.update(|s, tx| s.run(Act::Contact(ContactAct::Tab(false)), tx));
     ui.0.frame(0.0);
-    assert_eq!(tabs(&ui), 1);
+    assert_eq!(tabs(&ui).len(), 1);
     assert!(ui.has("project-menu"), "it can still be archived");
 }
 
@@ -1849,20 +1854,14 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
 fn a_contact_of_a_project_opens_the_same_record() {
     let mut ui = scene("contacts-list");
     let project = |s: &State| s.crm_project().map(String::from);
-    let all = |ui: &Ui| {
-        ui.s()
-            .crm_list()
-            .iter()
-            .map(|g| g.rows.len())
-            .sum::<usize>()
-    };
+    let all = |ui: &Ui| ui.s().groups().iter().map(|g| g.1.len()).sum::<usize>();
     let here = all(&ui);
     assert!(here > 0);
     ui.key(Key::Down);
     ui.key(Key::Enter);
     ui.rest();
-    let on = ui.s().record().cloned().unwrap();
-    assert!(ui.has("record-note"));
+    let on = ui.s().record().unwrap();
+    assert!(ui.has("comment"));
     ui.key(Key::Escape);
     assert!(ui.s().record().is_none());
     assert!(ui.s().db.record_name(&on).is_some());
@@ -1913,7 +1912,7 @@ fn several_pasted_lines_are_several_contacts_and_one_undo() {
     let mut ui = scene("contacts-list");
     let had = ui.s().db.contacts.len();
     ui.click("crm-line");
-    ui.0.paste("Anna, anna@example.com, met at a fair\nBen\n");
+    ui.0.paste("Example GmbH, Anna, anna@example.com, met at a fair\nBen Ltd, Ben\n");
     ui.0.frame(1.0 / 60.0);
     ui.key(Key::Enter);
     assert_eq!(ui.s().db.contacts.len(), had + 2);
@@ -1940,7 +1939,7 @@ fn c_creates_an_issue_and_n_a_customer() {
     ui.0.frame(1.0 / 60.0);
     ui.keys("Anna");
     ui.key(Key::Enter);
-    assert_eq!(ui.contact("Anna").stage, Stage::Lead);
+    assert!(ui.s().db.companies.iter().any(|c| c.name == "Anna"));
     // The shortcut sheet says so.
     ui.key(Key::Escape);
     ui.keys("?");
@@ -1966,8 +1965,7 @@ fn long_and_missing_contact_fields_stay_inside_the_window() {
             s.apply(Act::OpenProject("checkout".into()));
             s.apply(Act::Contact(ContactAct::Tab(true)));
             if board {
-                let board = crm_lists::Do::Board(true);
-                s.apply(Act::Crm(CrmAct::Lists(board)));
+                s.apply(Act::Board(true));
             }
             if open {
                 let lena = RecordId::new(CrmKind::Contact, "lena");
@@ -1977,7 +1975,10 @@ fn long_and_missing_contact_fields_stay_inside_the_window() {
             ui.0.frame(0.0);
             for e in ui.0.elements() {
                 let key = e.key.as_deref().unwrap_or_default();
-                if key == "crm-lena" || key == "record-note" || key.starts_with("go-") {
+                // The columns of a board go on to the side, and none is wider for a long name.
+                if board && key.starts_with("row-") {
+                    assert!(e.rect[2] <= 260.0, "{key} is wider than its column");
+                } else if key.starts_with("row-") || key == "comment" || key.starts_with("go-") {
                     assert!(e.rect[0] + e.rect[2] <= w, "{key} leaves a {w} window");
                 }
             }
@@ -2165,7 +2166,7 @@ fn search_finds_contacts_by_name() {
     ui.keys("sofia");
     assert!(ui.first_result().starts_with("Sofia Marin"));
     ui.key(Key::Enter);
-    assert!(ui.has("record"));
+    assert!(ui.has("inspector"));
 }
 
 /// The way on when no browser opened: the address, to read and to copy.

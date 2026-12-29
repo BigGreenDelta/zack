@@ -1021,7 +1021,8 @@ fn the_chip_opens_the_customer() {
     ui.act(Act::Props(Do::Customer(vec![ONE.into()], Some(to.clone()))));
     ui.rest();
     ui.click("prop-Customer");
-    assert_eq!(ui.s().record(), Some(&to));
+    let row = ui.s().db.row_of(&to);
+    assert_eq!(ui.s().record(), row);
     // What somebody writes down there is for them, until they say otherwise.
     ui.act(Act::New("Call back".into()));
     assert_eq!(ui.label("new-Customer"), "Customer: Vogt Flowers");

@@ -626,7 +626,7 @@ fn a_right_click_has_actions_on_everything() {
         On::Issues(vec!["Z-38".into(), "Z-42".into()]),
         On::Project("checkout".into()),
         On::Page("payments".into()),
-        On::Records(vec![RecordId::new(CrmKind::Contact, "lena")]),
+        On::Customers(vec!["lena".into()]),
         On::View("Agent drafts".into()),
         On::Agent("claude-macbook".into()),
         On::Person("mara".into()),

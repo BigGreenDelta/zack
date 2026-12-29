@@ -68,27 +68,22 @@ impl Desk {
     fn people(&mut self, project: &str, board: bool) {
         self.act(Act::OpenProject(project.into()));
         self.act(Act::Contact(ContactAct::Tab(true)));
-        self.act(Act::Crm(CrmAct::Lists(crm_lists::Do::Board(board))));
+        self.act(Act::Board(board));
     }
     /// The panel of a contact, beside the list.
     fn peek(&mut self, id: &str) {
         self.act(Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Contact, id))));
     }
-    fn peeked(&self) -> Option<&str> {
-        self.ui.state.record().map(|r| &*r.id)
+    fn peeked(&self) -> Option<String> {
+        self.ui.state.record().map(|r| r.id)
     }
     /// The cursor goes there, as with the arrow keys.
     fn at(&mut self, id: &str) {
         let id = id.to_string();
         self.ui.update(|s, tx| {
             tx.instant();
-            let kind = if s.on_contacts() { "crm" } else { "row" };
-            tx.scroll_into_view(format!("{kind}-{id}"));
-            if s.on_contacts() {
-                s.crm_go_to(&id);
-            } else {
-                s.go_to(id);
-            }
+            tx.scroll_into_view(format!("row-{id}"));
+            s.go_to(id);
         });
         self.wait(0.0);
     }
@@ -319,7 +314,7 @@ fn contacts_follow_the_same_rule() {
             }
         });
         d.wait(0.0);
-        assert!(d.ui.find("crm-c3").is_some(), "board {board}");
+        assert!(d.ui.find("row-c3").is_some(), "board {board}");
         d.keys("3");
         d.wrote("contact.save", &["c3"]);
 
@@ -335,13 +330,13 @@ fn contacts_follow_the_same_rule() {
         // Enter on a contact nobody can see only shows it. On the board this scroll stopped debug
         // builds of Rune fe9b5cf with "clean span own mismatch", see `widgets::several_lists`.
         let mut d = open();
-        d.pane(if board { "crm-cards-" } else { "crm-list" }, 5000.0);
+        d.pane(if board { "cards-Stage(\"\")" } else { "issues" }, 5000.0);
         d.enter();
         assert_eq!(d.peeked(), None);
         assert!(d.toast().contains(UNSEEN));
         d.wait(0.0);
         d.enter();
-        assert_eq!(d.peeked(), Some("c3"));
+        assert_eq!(d.peeked().as_deref(), Some("c3"));
     }
 }
 
@@ -525,19 +520,19 @@ fn a_contact_the_pointer_passed_is_shown_before_it_changes() {
         d.people("checkout", board);
         d.wait(0.5);
         d.sent();
-        let (x, y) = d.ui.find("crm-c3").unwrap();
+        let (x, y) = d.ui.find("row-c3").unwrap();
         d.ui.pointer_move(x, y);
         d.wait(0.0);
-        assert_eq!(d.ui.state.crm_cur(), "c3");
+        assert_eq!(d.ui.state.cur, "c3");
         d.ui.pointer_move(60.0, 700.0);
         d.key(Key::End);
         d.wait(0.5);
         d.keys("a");
         d.wait(0.0);
-        let cur = d.ui.state.crm_cur().to_owned();
+        let cur = d.ui.state.cur.clone();
         let name = d.ui.state.db.contact(&cur).unwrap().name.clone();
         assert_eq!(d.title(), format!("Owner, {name}"), "board {board}");
-        let at = d.ui.find(&format!("crm-{cur}")).expect("it is built");
+        let at = d.ui.find(&format!("row-{cur}")).expect("it is built");
         assert!(at.1 > 52.0 && at.1 < 900.0, "board {board}: {at:?}");
         d.keys("3");
         d.wrote("contact.save", &[&cur]);
@@ -621,7 +616,7 @@ fn dialog_closed(board: bool, note: bool) -> Desk {
         d.click("issue-title");
         d.key(Key::Command('a'));
     } else if note {
-        d.click("record-note");
+        d.click("comment");
         d.keys("be");
     }
     dialog_comes(&mut d);
@@ -643,7 +638,7 @@ fn a_dialog_that_closes_by_itself_takes_its_key_along() {
     ] {
         let mut d = dialog_closed(board, false);
         let what = format!("board {board}, {key:?}");
-        let open = |d: &Desk| (d.ui.state.open.clone(), d.peeked().map(String::from));
+        let open = |d: &Desk| (d.ui.state.open.clone(), d.peeked());
         let before = open(&d);
         d.key(key);
         assert_eq!(open(&d), before, "{what}");
@@ -666,11 +661,11 @@ fn a_dialog_that_closes_by_itself_loses_nothing_that_is_typed() {
     ] {
         let mut d = dialog_closed(false, writing);
         if !writing {
-            d.click("record-note");
+            d.click("comment");
         }
         d.keys(text);
         let all = format!("{}{text}", if writing { "be" } else { "" });
-        assert_eq!(d.ui.state.crm.record.note.text, all);
+        assert_eq!(d.ui.state.comment.text, all);
         d.enter();
         let sent = d.sent();
         assert_eq!(sent.len(), 1, "{all}: {sent:?}");
@@ -716,7 +711,8 @@ fn saved_texts() -> [Field; 8] {
     fn field(d: &mut Desk, name: &str) {
         d.people("checkout", false);
         d.peek("c3");
-        d.act(Act::Crm(CrmAct::Record(Rec::Edit(name.into()))));
+        let on = RecordId::new(CrmKind::Contact, "c3");
+        d.act(Rec::Edit(on, name.into()).into());
     }
     fn wiki(d: &mut Desk) {
         d.act(Act::OpenPage("payments".into()));
@@ -751,10 +747,13 @@ fn saved_texts() -> [Field; 8] {
             |s| &s.desc_edit.text,
         ),
         (
-            "record-field",
-            |d| field(d, "name"),
+            "issue-title",
+            |d| {
+                d.people("checkout", false);
+                d.peek("c3");
+            },
             |db| db.contact_mut("c3").unwrap().name = "Renamed".into(),
-            |s| &s.crm.record.text.text,
+            |s| &s.title_edit.text,
         ),
         (
             "record-field",
@@ -1118,16 +1117,16 @@ fn a_key_is_for_what_is_open_and_not_for_what_the_pointer_passes() {
         d.peek("c3");
         d.wait(0.5);
         d.sent();
-        passes_over(&mut d, "crm-c5");
-        assert_eq!(d.ui.state.crm_cur(), "c5");
+        passes_over(&mut d, "row-c5");
+        assert_eq!(d.ui.state.cur, "c5");
         d.keys("a");
         assert_eq!(d.title(), "Owner, Person 03", "board {board}");
         d.keys("3");
         d.wrote("contact.save", &["c3"]);
         d.peek("c6");
-        passes_over(&mut d, "crm-c9");
+        passes_over(&mut d, "row-c9");
         d.key(Key::Down);
-        assert_eq!(d.peeked(), Some("c7"));
+        assert_eq!(d.peeked().as_deref(), Some("c7"));
 
         let mut d = Desk::issues(board);
         d.at("Z-205");
@@ -1476,8 +1475,9 @@ fn changes_while_open(pane: &str, row: &str, steps: &[usize], open: fn(&mut Desk
 #[test]
 fn contacts_that_arrive_can_all_be_reached() {
     let steps = [13, 72, 5, 72];
-    changes_while_open("crm-list", "crm", &steps, |d| d.people("n00", false));
-    changes_while_open("crm-cards-", "crm", &steps, |d| d.people("n00", true));
+    changes_while_open("issues", "row", &steps, |d| d.people("n00", false));
+    let column = "cards-Stage(\"\")";
+    changes_while_open(column, "row", &steps, |d| d.people("n00", true));
 }
 #[test]
 fn every_other_list_ends_at_its_last_row() {

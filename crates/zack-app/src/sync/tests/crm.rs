@@ -90,10 +90,8 @@ fn a_person_without_a_project_is_there_with_their_company_and_deal() {
     assert_eq!(db.people_of(FIRM)[0].id, C1);
     assert_eq!(db.deals_of(FIRM)[0].id, DEAL);
     ui.update(|s, tx| s.run(Act::Crm(CrmAct::Open(on(CrmKind::Contact, C1))), tx));
-    assert_eq!(
-        (ui.state.screen, ui.state.record()),
-        (Screen::Customers, Some(&on(CrmKind::Contact, C1)))
-    );
+    // All three are one customer, and its row is the deal.
+    assert_eq!(ui.state.record(), Some(on(CrmKind::Deal, DEAL)));
 }
 
 /// Everything somebody does without a connection shows at once, and arrives in that order.
@@ -273,7 +271,8 @@ fn the_past_of_an_import_comes_in_pages() {
     let (fake, _device, mut ui) = open();
     let r = on(CrmKind::Contact, C1);
     let texts = |s: &State| -> Vec<String> {
-        let all = s.timeline(&on(CrmKind::Contact, C1)).into_iter();
+        let c = s.db.customer_at(C1).unwrap();
+        let all = s.timeline(&c).into_iter();
         let all = all.filter(|n| n.source == "import");
         all.map(|n| n.text.clone()).collect()
     };
@@ -285,13 +284,16 @@ fn the_past_of_an_import_comes_in_pages() {
     assert!(!ui.state.past_shown(2).1);
     let asked = bodies(&fake, "note.list");
     assert_eq!(
-        (&asked[0]["contact"], &asked[1]["cursor"]),
-        (&json!(C1), &json!("next"))
+        (&asked[0]["company"], &asked[1]["cursor"]),
+        (&json!(FIRM), &json!("next"))
     );
     // Without a server the page is there, says so, and asks again on a press.
     fake.lock().unwrap().down = true;
-    let firm = on(CrmKind::Company, FIRM);
-    ui.update(|s, tx| s.run(Act::Crm(CrmAct::Open(firm)), tx));
+    ui.update(|s, tx| s.run(Act::Close, tx));
+    ui.update(|s, tx| {
+        s.poll(0.0, tx);
+    });
+    ui.update(|s, tx| s.run(Act::Crm(CrmAct::Open(r)), tx));
     wait(&mut ui, "no answer", |s| s.crm.record.failed());
 }
 
@@ -301,8 +303,9 @@ fn words_typed_in_a_record_that_somebody_archives_come_back() {
     use crate::state::crm_record;
     let (fake, _device, mut ui) = open();
     ui.update(|s, tx| {
-        s.run(Act::Crm(CrmAct::Open(on(CrmKind::Company, FIRM))), tx);
-        s.run(crm_record::Do::Edit("phone".into()).into(), tx);
+        let firm = on(CrmKind::Company, FIRM);
+        s.run(Act::Crm(CrmAct::Open(firm.clone())), tx);
+        s.run(crm_record::Do::Edit(firm, "phone".into()).into(), tx);
         s.crm.record.text = TextEdit::new("+49 251 1234");
     });
     archived(&fake, "company", FIRM);
@@ -316,28 +319,32 @@ fn words_typed_in_a_record_that_somebody_archives_come_back() {
     assert_eq!(p.input["phone"], "+49 251 1234");
 }
 
-/// Two people say why a deal was lost. The dialog knows what the deal was when it opened, so the
-/// second one is asked and writes over nobody.
+/// A deal is lost without a question. Why is written in the box, and stands in its history.
 #[test]
-fn what_a_stage_needs_is_saved_on_what_was_seen() {
-    use crate::state::crm_record::Do;
+fn a_lost_deal_asks_nothing_and_takes_the_reason_from_the_box() {
     let (fake, _device, mut ui) = open();
-    ui.update(|s, _| {
-        s.to_stage(&on(CrmKind::Deal, DEAL), LOST.parse().unwrap());
-        s.crm.record.text = TextEdit::new("Too expensive");
+    ui.update(|s, tx| {
+        s.run(Act::Crm(CrmAct::Open(on(CrmKind::Deal, DEAL))), tx);
+        let set = json!(LOST);
+        let lost = crate::state::crm_lists::Do::Set("stage", vec![DEAL.into()], set);
+        s.run(lost.into(), tx);
     });
-    elsewhere(&fake, deal("5", json!({"reason": "Too late"})));
-    round_now(&mut ui);
-    let reason = |s: &State| s.db.deal(DEAL).unwrap().reason.clone();
-    wait(&mut ui, "their reason", |s| {
-        reason(s).as_deref() == Some("Too late")
+    assert!(ui.state.ov.is_none());
+    assert!(ui.state.asks_why());
+    wait(&mut ui, "saved", |_| !bodies(&fake, "deal.save").is_empty());
+    assert_eq!(bodies(&fake, "deal.save")[0]["stage"], LOST);
+    ui.update(|s, tx| {
+        s.comment = TextEdit::new("Too expensive");
+        s.run(Act::Comment, tx);
     });
-    fake.lock().unwrap().refuse = true;
-    ui.update(|s, tx| s.run(Do::Move.into(), tx));
-    wait(&mut ui, "the question", |s| s.deciding());
-    let sent = bodies(&fake, "deal.save");
-    assert_eq!((sent.len(), &sent[0]["expected"]), (1, &json!("4")));
-    assert_eq!(reason(&ui.state).as_deref(), Some("Too late"));
+    wait(&mut ui, "written down", |_| {
+        !bodies(&fake, "note.save").is_empty()
+    });
+    let note = &bodies(&fake, "note.save")[0];
+    assert_eq!(
+        (&note["text"], &note["about"]["deals"]),
+        (&json!("Too expensive"), &json!([DEAL]))
+    );
 }
 
 /// Offline a deal goes on by two stages, and somebody else gives it another name. The server gets
@@ -353,12 +360,14 @@ fn every_step_of_a_deal_arrives() {
         });
     }
     wait(&mut ui, "both queued", |s| s.queued == 2);
-    let before = bodies(&fake, "deal.save").len();
     elsewhere(&fake, deal("5", json!({"name": "Six terminals"})));
-    {
+    let before = {
+        // Counted as the server comes back: until then every try is another one.
         let mut f = fake.lock().unwrap();
         (f.down, f.refuse) = (false, true);
-    }
+        let tried = f.seen.iter().filter(|s| s.line.ends_with("/op/deal.save"));
+        tried.count()
+    };
     round_now(&mut ui);
     wait(&mut ui, "an empty queue", |s| s.queued == 0);
     assert!(!ui.state.deciding());

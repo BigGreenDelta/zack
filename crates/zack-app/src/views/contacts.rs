@@ -5,7 +5,7 @@ use super::{Room, crm};
 use crate::icons;
 use crate::state::contacts::ContactAct;
 use crate::state::{Act, State};
-use rune::{El, col, row};
+use rune::{Cx, El, col, row};
 use zack_proto::parts::Part;
 
 /// From here on List and Board have their words, as beside the views of All Issues.
@@ -30,9 +30,13 @@ pub fn header_end(s: &State, head: El, width: f32) -> El {
     let tab = |name: &str, x: bool| (name.to_string(), on == x, act(ContactAct::Tab(x)));
     let mut tabs = vec![
         tab(t!("state.issues"), false),
-        tab(t!("state.contacts"), true),
+        // A server before 1.1 has only the people.
+        match s.has_crm() {
+            true => tab(t!("crm_app.customers"), true),
+            false => tab(t!("state.contacts"), true),
+        },
     ];
-    if (s.open.is_some() || s.record().is_some()) && width < TIGHT {
+    if s.open.is_some() && width < TIGHT {
         tabs.retain(|x| x.1);
     }
     let head = head.children(tab_strip(t, tabs, f32::MAX)).child(gap());
@@ -40,9 +44,10 @@ pub fn header_end(s: &State, head: El, width: f32) -> El {
     head.children(tools.flatten()).child(menu)
 }
 
-pub fn view(s: &State, room: Room) -> El {
+pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
+    let e = col().grow(1.0).min_h(0.0);
     match s.has_crm() {
-        true => crm::list(s, room),
+        true => e.children(crm::list(s, cx, room)),
         false => before(s).mr(room.covered),
     }
 }

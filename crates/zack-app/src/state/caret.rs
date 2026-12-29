@@ -285,15 +285,31 @@ impl State {
         true
     }
 
+    /// The name and the text of what is open. A customer has no text.
+    fn inspected(&self) -> Option<(String, String, Option<Remote>)> {
+        let id = self.open.as_ref()?;
+        match self.db.issue(id) {
+            Some(i) => Some((i.title.clone(), i.desc.clone(), i.remote.clone())),
+            None => Some((self.record()?.id, String::new(), None))
+                .map(|(id, desc, none)| (self.customer_named(&id), desc, none)),
+        }
+    }
+    /// What the server has said about it until now.
+    fn inspector_now(&self, issue: Option<&Remote>) -> Option<sync::Seen> {
+        if let Some(r) = self.record() {
+            let named = self.db.customer_at(&r.id)?.named()?;
+            return self.record_seen(&named);
+        }
+        let live = self.live.as_ref();
+        issue.and_then(|r| live.map(|h| h.seen("issue.update", &r.id)))
+    }
     /// Both fields of the open issue show what it says.
     pub fn load_inspector(&mut self) {
         let same = self.inspector_of.is_some() && self.inspector_of == self.open;
         self.inspector_of.clone_from(&self.open);
-        let open = self.open.as_ref().and_then(|id| self.db.issue(id));
-        self.inspector_base = open.map(|i| (i.title.clone(), i.desc.clone(), i.remote.clone()));
+        self.inspector_base = self.inspected();
         let (title, desc, remote) = self.inspector_base.clone().unwrap_or_default();
-        self.inspector_seen =
-            remote.and_then(|r| self.live.as_ref().map(|h| h.seen("issue.update", &r.id)));
+        self.inspector_seen = self.inspector_now(remote.as_ref());
         if same {
             put(&mut self.title_edit, &title);
             put(&mut self.desc_edit, &desc);
@@ -307,14 +323,10 @@ impl State {
     /// The open issue changed underneath. What is being typed stays and keeps the version it was
     /// typed on, the other field shows the news.
     pub(super) fn follow_inspector(&mut self) {
-        let open = self
-            .open
-            .as_ref()
-            .filter(|_| self.inspector_of == self.open);
-        let (Some(i), Some(base)) = (
-            open.and_then(|id| self.db.issue(id)),
-            &mut self.inspector_base,
-        ) else {
+        let customer = self.record().is_some();
+        let open = self.inspected().filter(|_| self.inspector_of == self.open);
+        let latest = open.as_ref().and_then(|o| self.inspector_now(o.2.as_ref()));
+        let (Some((title, desc, remote)), Some(base)) = (open, &mut self.inspector_base) else {
             return self.load_inspector();
         };
         let typing = [
@@ -322,20 +334,19 @@ impl State {
             busy(&self.desc_edit, &base.1),
         ];
         if !typing[0] {
-            put(&mut self.title_edit, &i.title);
-            base.0.clone_from(&i.title);
+            put(&mut self.title_edit, &title);
+            base.0 = title;
         }
         if !typing[1] {
-            put(&mut self.desc_edit, &i.desc);
-            base.1.clone_from(&i.desc);
+            put(&mut self.desc_edit, &desc);
+            base.1 = desc;
         }
-        let latest = i.remote.as_ref();
-        let latest = latest.and_then(|r| self.live.as_ref().map(|h| h.seen("issue.update", &r.id)));
         if !typing.contains(&true) {
-            base.2.clone_from(&i.remote);
+            base.2 = remote;
             self.inspector_seen = latest;
         } else if let (Some(old), Some(latest)) = (&mut self.inspector_seen, &latest) {
-            old.follow(latest, ["title", "body"], typing);
+            let title = if customer { "name" } else { "title" };
+            old.follow(latest, [title, "body"], typing);
         }
         self.look();
         self.trace();

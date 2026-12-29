@@ -1862,7 +1862,7 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
     let app = actions::rows(s, &On::App);
     let any = s.db.issues.iter().find(|i| !i.draft);
     let issue = match actions::current(s) {
-        on @ (On::Issues(_) | On::Records(_)) => on,
+        on @ (On::Issues(_) | On::Customers(_)) => on,
         _ => On::Issues(any.map(|i| i.id.clone()).into_iter().collect()),
     };
     let here = actions::rows(s, &issue);
@@ -2168,7 +2168,6 @@ pub fn toast(s: &State) -> Option<El> {
     let bar = !s.sel.is_empty() && s.is_list() && !s.is_board();
     let up = match () {
         // The box below a customer has a line more.
-        () if s.record().is_some() => 116.0,
         () if s.open.is_some() || bar => 84.0,
         () => 20.0,
     };

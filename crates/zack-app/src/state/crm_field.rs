@@ -41,10 +41,21 @@ pub fn kind_icon(kind: CrmKind) -> &'static rune::Icon {
         CrmKind::Task => &icons::TASK,
     }
 }
-/// How far a deal is in a stage, as a ring that fills up, or how it ended.
-pub fn stage_glyph(kind: StageKind, probability: u8) -> Glyph {
-    match kind {
-        StageKind::Open => Glyph::Far(probability),
+/// How far a deal is in a stage, by its place among the open ones, as a ring that fills up. Or how it
+/// ended.
+pub fn stage_glyph(db: &Db, stage: &DealStage) -> Glyph {
+    match stage.kind {
+        StageKind::Open => {
+            let mut all = db.pipelines.iter().map(|p| &p.is.stages);
+            let all = all.find(|all| all.iter().any(|x| x.id == stage.id));
+            let open = all
+                .into_iter()
+                .flatten()
+                .filter(|x| x.kind == StageKind::Open);
+            let ids: Vec<_> = open.map(|x| x.id).collect();
+            let at = ids.iter().position(|id| *id == stage.id).unwrap_or(0) + 1;
+            Glyph::Far((at * 100 / (ids.len() + 1)) as u8)
+        }
         StageKind::Won => Glyph::Stage(Stage::Won),
         StageKind::Lost => Glyph::Stage(Stage::Lost),
     }
@@ -619,14 +630,8 @@ impl State {
                 let all = lines
                     .iter()
                     .flat_map(|p| p.is.stages.iter().map(move |x| (p, x)));
-                all.map(|(p, x)| {
-                    one(
-                        stage_glyph(x.kind, x.probability),
-                        named(&p.is, &x.name),
-                        json!(x.id),
-                    )
-                })
-                .collect()
+                all.map(|(p, x)| one(stage_glyph(&self.db, x), named(&p.is, &x.name), json!(x.id)))
+                    .collect()
             }
             Holds::One(Points::Label) | Holds::Many(Points::Label) => {
                 let icon = || Glyph::Icon(&icons::TAG);

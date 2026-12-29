@@ -45,8 +45,6 @@ pub enum Field {
     Comment(String),
     /// Own words for this question.
     Reply(String),
-    /// What somebody writes down about the record with this ID.
-    Note(String),
     /// The open wiki page, by its key.
     Page(String, Spot),
 }
@@ -67,7 +65,6 @@ pub enum Place {
     Draft,
     Comment,
     Reply,
-    Note,
     Page,
 }
 impl Place {
@@ -77,7 +74,6 @@ impl Place {
             Self::Draft => "speak-draft",
             Self::Comment => "speak-comment",
             Self::Reply => "speak-reply",
-            Self::Note => "speak-note",
             Self::Page => "speak-page",
         }
     }
@@ -88,7 +84,6 @@ impl Field {
             Self::Title | Self::Details => Place::Draft,
             Self::About(_) | Self::Comment(_) => Place::Comment,
             Self::Reply(_) => Place::Reply,
-            Self::Note(_) => Place::Note,
             Self::Page(..) => Place::Page,
         }
     }
@@ -308,7 +303,6 @@ impl State {
                 }
             }
             Place::Reply => Field::Reply(self.item.clone()?),
-            Place::Note => Field::Note(self.record()?.id.clone()),
             Place::Page => {
                 let spot = self.wiki.ed.focus?;
                 Field::Page(self.wiki.page.clone(), spot)
@@ -336,10 +330,6 @@ impl State {
         match self.screen {
             Screen::Inbox => reply(self),
             Screen::Wiki => self.wiki.ed.focus.map(|_| Place::Page),
-            _ if self.on_crm() => {
-                let on = self.record().is_some() && self.crm.record.note.focused;
-                on.then_some(Place::Note)
-            }
             _ => None,
         }
     }
@@ -352,10 +342,6 @@ impl State {
             Field::Reply(id) => {
                 let here = self.screen == Screen::Inbox && self.open.is_none();
                 clear && here && self.item.as_ref() == Some(id)
-            }
-            Field::Note(id) => {
-                let open = self.open.is_none() && self.on_crm();
-                clear && open && self.record().is_some_and(|r| r.id == *id)
             }
             Field::Page(page, spot) => {
                 let here = self.screen == Screen::Wiki && self.wiki.page == *page;
@@ -419,10 +405,6 @@ impl State {
             Field::Details => &mut self.draft.desc,
             Field::About(_) => &mut self.desc_edit,
             Field::Comment(_) => &mut self.comment,
-            Field::Note(_) => {
-                self.crm.record.writing = true;
-                &mut self.crm.record.note
-            }
             Field::Page(_, spot) => return self.wiki.ed.field(*spot),
             Field::Reply(id) => {
                 let card = self.card_of(id)?;

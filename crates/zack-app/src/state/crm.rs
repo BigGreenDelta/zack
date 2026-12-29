@@ -14,12 +14,10 @@ pub(crate) type Hit<'a> = &'a dyn Fn(&str) -> bool;
 pub enum CrmAct {
     /// The caret goes to the line that adds somebody.
     Add,
-    /// A record beside the list. A task opens as the issue it is.
+    /// The customer that a record belongs to. A task opens as the issue it is.
     Open(RecordId),
-    /// Closes what is beside the list.
-    Close,
-    /// Takes records away. They can come back with undo.
-    Archive(Vec<RecordId>),
+    /// Takes customers away. They can come back with undo.
+    Archive(Vec<String>),
     Record(crm_record::Do),
     Lists(crm_lists::Do),
     Import(crm_import::Do),
@@ -28,7 +26,6 @@ pub enum CrmAct {
 /// A dialog of one of the modules.
 #[derive(Clone, Debug)]
 pub enum Sheet {
-    Record(crm_record::Sheet),
     Import(crm_import::Sheet),
     Merge(crm_merge::Sheet),
 }
@@ -61,8 +58,6 @@ impl SetUp {
 /// What the screens about customers remember. Each module keeps its own part.
 #[derive(Default)]
 pub struct Crm {
-    /// The record beside the list.
-    on: Option<RecordId>,
     /// The field that gets the caret after this step, by its key.
     pub focus: Option<String>,
     asked: HashMap<String, Asker>,
@@ -114,16 +109,22 @@ impl State {
     pub fn on_crm(&self) -> bool {
         self.crm_screen().crm() && !self.team && !self.wall
     }
-    /// The record beside the list.
-    pub fn record(&self) -> Option<&RecordId> {
-        let on = self.crm.on.as_ref()?;
-        (self.on_crm() && self.crm_screen() == Screen::Customers).then_some(on)
+    /// The rows on screen are customers and not issues.
+    pub fn on_customers(&self) -> bool {
+        self.has_crm() && self.on_crm() && self.crm_screen() == Screen::Customers
+    }
+    /// The record of the open customer whose ID its row has.
+    pub fn record(&self) -> Option<RecordId> {
+        let id = self.open.as_ref().filter(|_| self.has_crm())?;
+        let customer = self.db.issue(id).is_none();
+        let customer = customer.then(|| self.db.customer_at(id)).flatten()?;
+        Some(customer.main())
     }
     /// A screen opened, by whatever way.
     pub(super) fn crm_went(&mut self) {
-        self.crm.on = None;
+        crm_record::opened(self);
         match self.crm_screen() {
-            Screen::Customers => crm_lists::opened(self),
+            Screen::Customers => crm_lists::follow(self),
             Screen::CrmImport => crm_import::opened(self),
             Screen::CrmMerge => crm_merge::opened(self),
             _ => {}
@@ -146,49 +147,60 @@ impl State {
                 }
                 // The part can be off, or the server does not know it.
                 if self.crm_screen() == Screen::Customers {
+                    self.crm.lists.adding = true;
                     self.crm.focus = Some("crm-line".into());
                 }
             }
             CrmAct::Open(r) if r.kind == CrmKind::Task => self.apply(Act::Open(r.id)),
             CrmAct::Open(r) => {
-                if self.db.record_name(&r).is_none() {
+                let Some(row) = self.db.row_of(&r) else {
                     return self.warn(t!("crm_app.it_is_gone"), ToastAct::None);
-                }
-                // What was typed belongs to the record that was here until now.
-                self.commit_inspector();
-                if self.crm_screen() != Screen::Customers || !self.on_crm() {
-                    self.apply(Act::Go(Screen::Customers));
-                }
-                if self.crm_screen() == Screen::Customers {
-                    self.open = None;
-                    self.crm_shows(&r);
-                    self.crm.on = Some(r);
-                    crm_record::opened(self);
-                }
-            }
-            CrmAct::Close => {
-                self.commit_inspector();
-                self.crm.on = None;
-                crm_record::shut(self);
-            }
-            CrmAct::Archive(all) => {
-                let msg = match &all[..] {
-                    [one] => {
-                        let name = self.db.record_name(one).unwrap_or_default();
-                        t!("contacts.removed", name = contacts::brief(name))
-                    }
-                    all => tn!("crm_app.records_removed", all.len()),
                 };
-                let away = json!({"archived": true});
-                let all = all.iter().map(|r| (r.clone(), away.clone())).collect();
-                self.save_records(msg, all);
-                self.crm_follow();
+                self.apply(Act::Open(row.id));
+                if r.kind == CrmKind::Contact {
+                    self.crm.record.who = Some(r.id);
+                }
             }
+            CrmAct::Archive(ids) => self.archive_customers(&ids),
             CrmAct::Record(act) => crm_record::act(self, act),
             CrmAct::Lists(act) => crm_lists::act(self, act),
             CrmAct::Import(act) => crm_import::act(self, act),
             CrmAct::Merge(act) => crm_merge::act(self, act),
         }
+    }
+
+    /// Takes customers away: the deals, the company, and the people who belong to nobody else. A
+    /// company with another deal stays, and only this deal goes.
+    fn archive_customers(&mut self, ids: &[String]) {
+        let mut away: Vec<RecordId> = vec![];
+        for c in ids.iter().filter_map(|id| self.db.customer_at(id)) {
+            let named = c.named().map_or(String::new(), |r| r.id);
+            let mut deals = self.db.deals_of(&named).into_iter();
+            if c.deal.is_some() && deals.any(|d| !ids.contains(&d.id)) {
+                away.push(c.main());
+                continue;
+            }
+            let here = |c: &Contact, id: &str| c.companies.iter().all(|f| f == id);
+            let mut all = c.records();
+            all.retain(|r| {
+                let person = self.db.contact(&r.id);
+                r.kind != CrmKind::Contact
+                    || person.is_some_and(|p| here(p, &named) || r.id == named)
+            });
+            away.extend(all);
+        }
+        away.sort();
+        away.dedup();
+        let msg = match ids {
+            [one] => t!(
+                "contacts.removed",
+                name = contacts::brief(&self.customer_named(one))
+            ),
+            all => tn!("crm_app.records_removed", all.len()),
+        };
+        let gone = |r| (r, json!({"archived": true}));
+        self.save_records(msg, away.into_iter().map(gone).collect());
+        self.repair();
     }
 
     // ── What the window asks the modules ───────────────────────────────────
@@ -210,20 +222,16 @@ impl State {
     /// A key in a dialog of a module.
     pub(crate) fn sheet_key(&mut self, sheet: &Sheet, e: &KeyEvent, tx: &mut Tx) -> bool {
         match sheet {
-            Sheet::Record(x) => crm_record::sheet_key(self, x, e, tx),
             Sheet::Import(x) => crm_import::sheet_key(self, x, e, tx),
             Sheet::Merge(x) => crm_merge::sheet_key(self, x, e, tx),
         }
     }
     /// The text fields on screen, for the caret: a name, what it belongs to, and whether it is there.
     pub(super) fn crm_fields(&self) -> Vec<Field<'_>> {
+        let mut all = crm_record::fields(self);
         if !self.on_crm() {
-            return vec![];
+            return all;
         }
-        let mut all = match self.record() {
-            Some(_) => crm_record::fields(self),
-            None => vec![],
-        };
         all.extend(match self.crm_screen() {
             Screen::Customers => crm_lists::fields(self),
             Screen::CrmImport => crm_import::fields(self),
@@ -235,7 +243,6 @@ impl State {
     /// The caret stands in a field of the open dialog of a module.
     pub(super) fn sheet_writes(&self, sheet: &Sheet) -> bool {
         match sheet {
-            Sheet::Record(x) => crm_record::writes(self, x),
             Sheet::Import(x) => crm_import::writes(self, x),
             Sheet::Merge(x) => crm_merge::writes(self, x),
         }
@@ -247,26 +254,6 @@ impl State {
             return crm_record::shut(self);
         }
         crm_record::commit(self);
-    }
-    /// The key of the row under the cursor.
-    pub(super) fn crm_row(&self) -> Option<String> {
-        let on = self.on_crm() && self.crm_screen() == Screen::Customers;
-        on.then(|| crm_lists::row(self)).flatten()
-    }
-    /// What a command is about: the record on screen, else the row under the cursor.
-    pub(crate) fn crm_meant(&self) -> Option<On> {
-        if let Some(r) = self.record() {
-            return Some(On::Records(vec![r.clone()]));
-        }
-        let on = self.crm_screen() == Screen::Customers;
-        on.then(|| crm_lists::meant(self)).flatten()
-    }
-    /// The scroll panes around that row, from the outside in.
-    pub(super) fn crm_panes(&self) -> Vec<String> {
-        match self.crm_screen() {
-            Screen::Customers => crm_lists::panes(self),
-            _ => vec![],
-        }
     }
     /// A record with the names of the protocol. `None`: it is gone.
     pub fn record_data(&self, r: &RecordId) -> Option<Value> {
@@ -295,11 +282,7 @@ impl State {
             // The words in a field wait with the drafts until the part is there again.
             return self.apply(Act::Go(Screen::Inbox));
         }
-        let here = |db: &Db, r: &RecordId| db.record_name(r).is_some();
-        let db = &self.db;
-        self.crm.on.take_if(|r| !here(db, r));
         crm_record::follow(self);
-        crm_lists::follow(self);
         crm_import::follow(self);
         crm_merge::follow(self);
     }
@@ -429,16 +412,27 @@ impl State {
         all: Vec<(RecordId, Value, Option<Seen>)>,
     ) {
         let mut all = all;
-        all.retain(|(r, patch, _)| {
+        all.retain(|(r, patch, seen)| {
             let some = patch.as_object().is_some_and(|p| !p.is_empty());
-            some && self.db.record_name(r).is_some()
+            // Somebody typed on one that is gone by now: the server refuses it, and that is a question.
+            some && (seen.is_some() || self.db.record_name(r).is_some())
         });
         if all.is_empty() {
             return;
         }
         let now = self.now();
         // What the server knows of them is asked first: one that is archived is gone after the change.
-        let known: Vec<Remote> = all.iter().map(|(r, ..)| self.record_known(r)).collect();
+        let known = |(r, _, seen): &(RecordId, Value, Option<Seen>)| {
+            let gone = self.db.record_name(r).is_none();
+            let rev = seen.as_ref().and_then(Seen::rev).filter(|_| gone);
+            let known = self.record_known(r);
+            rev.map(|rev| Remote {
+                id: r.id.clone(),
+                rev,
+            })
+            .unwrap_or(known)
+        };
+        let known: Vec<Remote> = all.iter().map(known).collect();
         self.change(msg, |db| {
             for (r, patch, _) in &all {
                 patch_record(db, r, patch, now);

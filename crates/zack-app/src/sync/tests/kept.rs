@@ -301,9 +301,9 @@ fn half_a_note_waits_on_the_page_of_its_customer() {
     wait(&mut ui, "the contact", |s| s.db.contact(C1).is_some());
     let on = crate::model::RecordId::new(crate::model::CrmKind::Contact, C1);
     let open = Act::Crm(CrmAct::Open(on));
-    let note = |s: &State| s.crm.record.note.text.clone();
+    let note = |s: &State| s.comment.text.clone();
     run(&mut ui, open.clone());
-    ui.state.crm.record.note = TextEdit::new("Half a thought");
+    ui.state.comment = TextEdit::new("Half a thought");
     run(&mut ui, Act::Go(Screen::Inbox));
     lands(&device, "the note", |d| d.contains("Half a thought"));
     let mut ui = died(&device, ui);
@@ -1324,7 +1324,7 @@ fn what_somebody_types_outlives_a_crash_without_another_action() {
     let (_fake, device, mut ui) = with_lena();
     ui.hooks.on_key_capture = Some(crate::keys::capture);
     open_person(&mut ui, C1);
-    types_and_pauses(&mut ui, "record-note", "TypedNote");
+    types_and_pauses(&mut ui, "comment", "TypedNote");
     lands(&device, "the note", |d| d.contains("TypedNote"));
     run(&mut ui, Act::Open("Z-42".into()));
     types_and_pauses(&mut ui, "comment", "TypedComment");
@@ -1338,7 +1338,7 @@ fn what_somebody_types_outlives_a_crash_without_another_action() {
     assert_eq!(ui.state.comment.text, "TypedComment");
     run(&mut ui, Act::OpenProject("checkout".into()));
     open_person(&mut ui, C1);
-    assert_eq!(ui.state.crm.record.note.text, "TypedNote");
+    assert_eq!(ui.state.comment.text, "TypedNote");
 }
 /// A title, a description and the details of a contact are saved once their field is left. A crash
 /// leaves it too: the next start saves the words, once, and says so.
@@ -1368,9 +1368,7 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
 
     run(&mut ui, Act::OpenProject("checkout".into()));
     open_person(&mut ui, C1);
-    on_page(&mut ui, Rec::Edit("name".into()));
-    // All of it is marked, so typing replaces it.
-    types_and_pauses(&mut ui, "record-field", "TypedName");
+    types_and_pauses(&mut ui, "issue-title", " TypedName");
     lands(&device, "the contact", |d| d.contains("TypedName"));
     assert!(sent::<Value>(&fake, "contact.save").is_empty(), "too early");
     let mut ui = died(&device, ui);
@@ -1380,7 +1378,7 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
     lands(&device, "nothing twice", str::is_empty);
     let all: Vec<Value> = sent(&fake, "contact.save");
     assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(all[0]["name"], "TypedName");
+    assert_eq!(all[0]["name"], "Lena Vogt TypedName");
     assert!(
         all[0].get("company").is_none(),
         "only what was typed: {all:?}"

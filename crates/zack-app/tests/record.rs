@@ -1,11 +1,12 @@
-//! A contact, a company and a deal beside their list: fields that change where they stand, what is
-//! written down, what belongs together, and the stages of a deal.
+//! An open customer: facts that change where they stand, its people, what comes next, and what is
+//! written down in the box.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
+use std::sync::Arc;
 use zack_app::model::*;
 use zack_app::state::crm::CrmAct;
-use zack_app::state::crm_record::{Do, Hit, Seek, Write};
-use zack_app::state::{Act, Overlay, Screen, State};
+use zack_app::state::crm_record::{Adding, Do, Write};
+use zack_app::state::{Act, Overlay, State};
 use zack_app::{keys, views};
 
 const DT: f64 = 1.0 / 60.0;
@@ -27,7 +28,7 @@ impl Ui {
     }
     fn open(&mut self, r: &RecordId) {
         self.run(Act::Crm(CrmAct::Open(r.clone())));
-        assert_eq!(self.s().record(), Some(r));
+        assert_eq!(self.s().record(), self.s().db.row_of(r));
     }
     /// Everything that moves is there after half a second. The caret blinks for ever.
     fn settle(&mut self) {
@@ -98,6 +99,7 @@ impl Ui {
         self.run(Act::Undo { sure: false });
     }
 }
+/// Somebody in a company, whose customer is a deal or that company.
 fn contact(s: &State, n: usize) -> RecordId {
     let c = s.db.contacts.iter().filter(|c| !c.companies.is_empty());
     let c = c.filter(|c| c.project.is_empty()).nth(n).unwrap();
@@ -110,13 +112,18 @@ fn deal(s: &State, open: bool) -> RecordId {
     });
     RecordId::new(CrmKind::Deal, &*d.unwrap().id)
 }
-
+/// A press on the name shows everything about a person, and each of it changes where it stands.
 #[test]
-fn a_field_changes_where_it_stands() {
+fn a_person_changes_where_they_stand() {
     let r = contact(&State::mock(), 0);
     let mut ui = Ui::on(&r);
     let role = |ui: &Ui| ui.s().db.contact(&r.id).unwrap().role.clone();
     let before = role(&ui);
+    // Whoever comes for a person finds them unfolded.
+    assert!(ui.has("field-role"));
+    ui.act(Do::Who(r.id.clone()));
+    assert!(!ui.has("field-role"));
+    ui.act(Do::Who(r.id.clone()));
     ui.click("field-role");
     assert!(ui.has("record-field"));
     // All of it is marked, so typing replaces it.
@@ -132,7 +139,7 @@ fn a_field_changes_where_it_stands() {
     ui.keys("Buyer 2");
     ui.key(Key::Tab);
     assert_eq!(role(&ui), "Buyer 2");
-    assert_eq!(ui.s().crm.record.typing(), Some("email"));
+    assert_eq!(ui.s().crm.record.typing(&r), Some("email"));
     ui.keys("new@example.com");
     ui.act(Do::Older);
     assert_eq!(ui.s().db.contact(&r.id).unwrap().email, "new@example.com");
@@ -143,7 +150,7 @@ fn a_field_changes_where_it_stands() {
     ui.click("field-phone");
     ui.key(Key::Escape);
     assert_eq!(phone(&ui), had);
-    assert_eq!(ui.s().record(), Some(&r));
+    assert!(ui.s().record().is_some());
 }
 
 #[test]
@@ -157,47 +164,80 @@ fn what_means_nothing_is_never_saved() {
     ui.key(Key::Enter);
     assert!(ui.s().toast.is_some() && ui.has("record-field"), "it stays");
     assert_eq!(cents(&ui), before);
-    ui.act(Do::Edit("cents".into()));
+    ui.act(Do::Edit(r.clone(), "cents".into()));
     ui.keys("12.500 usd");
     ui.key(Key::Enter);
     let d = ui.s().db.deal(&r.id).unwrap();
     assert_eq!((d.cents, &*d.currency), (Some(1_250_000), "USD"));
-    // Nobody loses the name of a record.
-    ui.click("field-name");
-    ui.0.update(|s, _| s.crm.record.text.clear());
-    ui.key(Key::Enter);
-    assert!(!ui.s().db.deal(&r.id).unwrap().name.is_empty());
 }
 
+/// The name on top is the one of the company, edited like the title of an issue.
 #[test]
-fn choices_and_switches_need_no_typing() {
-    let r = contact(&State::mock(), 0);
+fn the_name_on_top_is_the_one_of_the_company() {
+    let r = deal(&State::mock(), true);
     let mut ui = Ui::on(&r);
-    ui.act(Do::Rest);
-    ui.act(Do::Edit("owner".into()));
-    ui.choose("Jonas");
-    assert_eq!(ui.s().db.contact(&r.id).unwrap().owner, "jonas");
-    let news = |ui: &Ui| json!(ui.s().db.contact(&r.id).unwrap().fields)["newsletter"].clone();
-    let before = news(&ui) == true;
-    ui.act(Do::Edit("fields.newsletter".into()));
-    assert_eq!(news(&ui) == true, !before);
-    // An empty field says so, and the rest of them hide behind one line.
-    ui.act(Do::Rest);
-    assert!(ui.has("record-rest") && !ui.has("field-linkedin"));
-    ui.click("record-rest");
-    assert!(ui.has("field-linkedin"));
+    let firm = ui.s().db.customer_at(&r.id).unwrap().firm.unwrap().clone();
+    let name = |ui: &Ui| ui.s().db.company(&firm.id).unwrap().name.clone();
+    let deal = ui.s().db.deal(&r.id).unwrap().name.clone();
+    assert_eq!(ui.s().title_edit.text, firm.name);
+    ui.click("issue-title");
+    ui.0.update(|s, _| s.title_edit = rune::TextEdit::new("Lind GmbH"));
+    ui.key(Key::Enter);
+    ui.0.update(|s, _| s.commit_inspector());
+    assert_eq!(name(&ui), "Lind GmbH");
+    assert_eq!(ui.s().db.deal(&r.id).unwrap().name, deal);
+    ui.undo();
+    assert_eq!(name(&ui), firm.name);
+    // Nobody loses the name.
+    ui.0.update(|s, _| {
+        s.title_edit = rune::TextEdit::new("  ");
+        s.commit_inspector();
+    });
+    assert_eq!(name(&ui), firm.name);
+}
+
+/// What a customer has no word for hides behind one press.
+#[test]
+fn the_plus_offers_what_is_empty() {
+    let s = State::mock();
+    let none = s.db.deals.iter().find(|d| d.cents.is_none()).unwrap();
+    let r = RecordId::new(CrmKind::Deal, &*none.id);
+    let mut ui = Ui::on(&r);
+    assert!(!ui.has("field-cents"));
+    ui.click("prop-more");
+    let Some(Overlay::Menu(m)) = &ui.s().ov else {
+        panic!("no menu")
+    };
+    let amount = m.items[0].text.clone();
+    ui.choose(&amount);
+    ui.keys("1200");
+    ui.key(Key::Enter);
+    assert_eq!(ui.s().db.deal(&r.id).unwrap().cents, Some(120_000));
+    assert!(ui.has("field-cents"));
+    // A switch of the team's own turns with a press.
+    let who = contact(ui.s(), 0);
+    let news = |ui: &Ui| json!(ui.s().db.contact(&who.id).unwrap().fields)["newsletter"] == true;
+    let before = news(&ui);
+    ui.act(Do::Edit(who.clone(), "fields.newsletter".into()));
+    assert_eq!(news(&ui), !before);
 }
 
 #[test]
 fn a_call_and_what_comes_next_are_one_step() {
-    let r = contact(&State::mock(), 0);
+    let r = deal(&State::mock(), true);
     let mut ui = Ui::on(&r);
-    let (notes, tasks) = (ui.s().db.notes.len(), ui.s().db.tasks_of(&r.id).len());
+    let steps = |ui: &Ui| {
+        ui.s()
+            .db
+            .customer_at(&r.id)
+            .unwrap()
+            .steps(&ui.s().db)
+            .len()
+    };
+    let (notes, had) = (ui.s().db.notes.len(), steps(&ui));
+    assert!(!ui.has("record-then"), "only as soon as somebody writes");
     ui.act(Do::Write(Write::Call));
     ui.keys("Wants an offer");
-    ui.click("outcome-connected");
-    ui.click("record-when");
-    ui.keys("yesterday 14:00");
     ui.click("record-then");
     ui.keys("Send the offer tomorrow 9:30");
     ui.send();
@@ -205,83 +245,103 @@ fn a_call_and_what_comes_next_are_one_step() {
     let call = all.iter().find(|n| n.text == "Wants an offer").unwrap();
     assert_eq!((call.kind, &*call.outcome), (NoteKind::Call, "connected"));
     assert_eq!(call.direction, Some(Direction::Out));
-    let at = call.at.with_timezone(&chrono::Local);
-    assert_eq!(at.format("%m-%d %H:%M").to_string(), "12-26 14:00");
-    // The company of the person knows about it too.
-    let company = ui.s().db.contact(&r.id).unwrap().companies[0].clone();
-    assert!(
-        call.about
-            .contains(&RecordId::new(CrmKind::Company, company))
-    );
+    // The company and whom one talks to know about it too.
+    let kinds: Vec<CrmKind> = call.about.iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, [CrmKind::Contact, CrmKind::Company, CrmKind::Deal]);
     let all = ui.s().db.tasks_of(&r.id);
     let task = all.iter().find(|i| i.title == "Send the offer").unwrap();
-    assert_eq!(
-        (task.task, &*task.due_time),
-        (Some(TaskKind::Call), "09:30")
-    );
+    assert_eq!(task.due_time, "09:30");
     assert_eq!(task.due.as_ref().unwrap().label, "Dec 28");
     assert_eq!(task.who, ui.s().db.me);
+    assert_eq!(steps(&ui), had + 1);
     // Everything is empty for the next one.
-    assert!(!ui.s().crm.record.writing && ui.s().crm.record.then.text.is_empty());
+    let x = &ui.s().crm.record;
+    assert!(ui.s().comment.text.is_empty() && x.then.text.is_empty());
+    assert_eq!(x.write, Write::Note);
     ui.undo();
-    assert_eq!(ui.s().db.notes.len(), notes);
-    assert_eq!(ui.s().db.tasks_of(&r.id).len(), tasks);
+    assert_eq!((ui.s().db.notes.len(), steps(&ui)), (notes, had));
 }
 
 #[test]
-fn what_is_written_needs_words_or_an_outcome() {
-    let r = contact(&State::mock(), 0);
+fn what_is_written_needs_words_or_an_unanswered_call() {
+    let r = deal(&State::mock(), true);
     let mut ui = Ui::on(&r);
     let notes = ui.s().db.notes.len();
-    ui.act(Do::Write(Write::Note));
-    ui.send();
+    ui.run(Act::Comment);
+    ui.act(Do::Write(Write::Call));
+    ui.run(Act::Comment);
     assert_eq!(ui.s().db.notes.len(), notes);
-    // Nobody picked up: one press is enough.
-    ui.act(Do::Write(Write::Call));
-    ui.act(Do::Outcome("no_answer"));
-    ui.act(Do::Save);
-    let all = ui.s().db.notes_of(&r.id);
-    assert_eq!(all[0].outcome, "no_answer");
-    assert!(!all[0].title.is_empty(), "the server wants words");
-    // A call that is still to come is no call.
-    ui.act(Do::Write(Write::Call));
-    ui.keys("Later");
-    ui.0.update(|s, _| s.crm.record.when = rune::TextEdit::new("23:00"));
+    // Nobody picked up: that is all there is to say.
+    ui.act(Do::Write(Write::Unreached));
     ui.send();
-    assert_eq!(ui.s().db.notes.len(), notes + 1);
-    assert_eq!(ui.s().crm.record.note.text, "Later", "the words stay");
+    let all = ui.s().timeline(&ui.s().db.customer_at(&r.id).unwrap())[0].clone();
+    assert_eq!(all.outcome, "no_answer");
+    assert!(!all.title.is_empty(), "the server wants words");
+}
+
+/// The box asks why as long as nobody said it. No dialog stands in the way.
+#[test]
+fn a_lost_customer_is_asked_for_the_reason_in_the_box() {
+    let r = deal(&State::mock(), true);
+    let mut ui = Ui::on(&r);
+    let line = ui.s().db.pipelines[0].clone();
+    let before = ui.s().db.deal(&r.id).unwrap().stage;
+    assert!(!ui.s().asks_why());
+    ui.click("prop-Status");
+    ui.choose(&line.stages[6].name);
+    assert!(ui.s().ov.is_none());
+    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, line.stages[6].id);
+    assert!(ui.s().asks_why());
+    ui.0.update(|s, _| s.comment = rune::TextEdit::new("Too expensive"));
+    ui.run(Act::Comment);
+    assert!(!ui.s().asks_why());
+    ui.undo();
+    ui.undo();
+    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, before);
 }
 
 #[test]
-fn half_typed_words_wait_with_their_record() {
+fn half_typed_words_wait_with_their_customer() {
     let s = State::mock();
-    let (a, b) = (contact(&s, 0), contact(&s, 1));
+    let (a, b) = (deal(&s, true), deal(&s, false));
     let mut ui = Ui::on(&a);
     ui.keys("n");
     ui.keys("Half a thought");
+    ui.act(Do::Write(Write::Meeting));
+    ui.0.update(|s, _| s.crm.record.then = rune::TextEdit::new("Call"));
     ui.open(&b);
-    assert!(ui.s().crm.record.note.text.is_empty());
+    let x = &ui.s().crm.record;
+    assert!(ui.s().comment.text.is_empty() && x.then.text.is_empty());
+    assert_eq!(x.write, Write::Note);
     ui.open(&a);
-    assert_eq!(ui.s().crm.record.note.text, "Half a thought");
-    ui.act(Do::Save);
-    assert_eq!(ui.s().db.notes_of(&a.id)[0].text, "Half a thought");
-    assert!(
-        ui.s()
-            .db
-            .notes_of(&b.id)
-            .iter()
-            .all(|n| n.text != "Half a thought")
+    let x = &ui.s().crm.record;
+    assert_eq!(
+        (&*ui.s().comment.text, &*x.then.text),
+        ("Half a thought", "Call")
     );
+    assert_eq!(x.write, Write::Meeting);
+    ui.run(Act::Comment);
+    let has = |r: &RecordId| {
+        let all = ui.s().db.notes_of(&r.id);
+        all.iter().any(|n| n.text == "Half a thought")
+    };
+    assert!(has(&a) && !has(&b));
 }
 
 #[test]
-fn an_entry_can_be_corrected_pinned_and_removed() {
-    let r = contact(&State::mock(), 0);
+fn an_entry_can_be_corrected_and_removed() {
+    let r = deal(&State::mock(), true);
     let mut ui = Ui::on(&r);
-    ui.act(Do::Write(Write::Note));
+    ui.keys("n");
     ui.keys("Likes blue");
     ui.send();
-    let id = ui.s().db.notes_of(&r.id)[0].id.clone();
+    let all = ui.s().db.notes_of(&r.id);
+    let id = all
+        .iter()
+        .find(|n| n.text == "Likes blue")
+        .unwrap()
+        .id
+        .clone();
     let note = |ui: &Ui| ui.s().db.notes.by_id(&id).cloned();
     assert!(ui.has(&format!("entry-{id}")));
     ui.act(Do::More(id.clone()));
@@ -290,18 +350,14 @@ fn an_entry_can_be_corrected_pinned_and_removed() {
     ui.send();
     assert_eq!(note(&ui).unwrap().text, "Likes blue and green");
     ui.act(Do::More(id.clone()));
-    ui.choose("Pin to the top");
-    assert!(note(&ui).unwrap().pinned);
-    assert_eq!(ui.s().timeline(&r)[0].id, id);
-    ui.act(Do::More(id.clone()));
     ui.choose("Remove");
     assert!(note(&ui).is_none());
     ui.undo();
     assert!(note(&ui).is_some());
-    // Whoever only looks after the person removes the words of a colleague and never rewrites them.
+    // Whoever only looks after the customer removes the words of a colleague and never rewrites them.
     ui.0.update(|s, _| {
         s.db.me = "mara".into();
-        s.db.contact_mut(&r.id).unwrap().owner = "mara".into();
+        s.save_record("", &r, json!({"owner": wire_id("mara").to_string()}), None);
     });
     ui.act(Do::More(id.clone()));
     let Some(Overlay::Menu(m)) = &ui.s().ov else {
@@ -312,137 +368,103 @@ fn an_entry_can_be_corrected_pinned_and_removed() {
 }
 
 #[test]
-fn people_companies_and_deals_are_linked_by_typing() {
-    let r = contact(&State::mock(), 0);
-    let mut ui = Ui::on(&r);
-    let companies = |ui: &Ui| ui.s().db.contact(&r.id).unwrap().companies.clone();
-    let had = companies(&ui);
-    ui.click("link-add-company");
-    ui.keys("greenhill");
-    ui.key(Key::Enter);
-    let now = companies(&ui);
-    assert_eq!((now.len(), &now[0]), (had.len() + 1, &had[0]));
-    assert!(ui.s().crm.record.seek.is_none());
-    // The second one becomes the main one, and then it goes again.
-    let second = RecordId::new(CrmKind::Company, &*now[1]);
-    ui.act(Do::Main(second.clone()));
-    assert_eq!(companies(&ui)[0], second.id);
-    ui.act(Do::Unlink(second.clone()));
-    assert_eq!(companies(&ui), had);
-    // What nobody knows yet is made and linked in one step.
-    let count = ui.s().db.companies.len();
-    ui.act(Do::Seek(Seek::Of(CrmKind::Company)));
-    ui.keys("Quite New Ltd");
-    ui.key(Key::Enter);
-    assert_eq!(ui.s().db.companies.len(), count + 1);
-    assert_eq!(companies(&ui).len(), had.len() + 1);
-    ui.undo();
-    assert_eq!((ui.s().db.companies.len(), companies(&ui)), (count, had));
-    // A deal of this person belongs to them and to their company.
-    ui.act(Do::Seek(Seek::Of(CrmKind::Deal)));
-    ui.keys("Two terminals");
-    ui.key(Key::Enter);
-    let deals = ui.s().db.deals_of(&r.id);
-    let new = deals.iter().find(|d| d.name == "Two terminals").unwrap();
-    assert!(new.companies.iter().flatten().count() == 1 && new.owner.is_some());
-}
-
-/// A contact that somebody archived is still in the deal: a link more or less takes nobody else out.
-#[test]
-fn a_link_leaves_the_archived_ones_where_they_are() {
+fn a_person_and_a_step_are_added_with_one_line() {
     let r = deal(&State::mock(), true);
     let mut ui = Ui::on(&r);
-    let people = |ui: &Ui| -> Vec<String> {
-        let d = ui.s().db.deal(&r.id).unwrap();
-        d.contacts.iter().flatten().map(|c| c.to_string()).collect()
-    };
-    let wire = |ui: &Ui, n| wire_id(&contact(ui.s(), n).id).to_string();
-    let all = [wire(&ui, 0), wire(&ui, 1), wire(&ui, 2)];
-    ui.0.update(|s, _| s.save_record("Set", &r, json!({ "contacts": all }), None));
-    let away = contact(ui.s(), 1);
-    ui.0.update(|s, _| s.save_record("Gone", &away, json!({"archived": true}), None));
-    let new = contact(ui.s(), 5);
-    ui.act(Do::Seek(Seek::Of(CrmKind::Contact)));
-    let name = ui.s().db.contact(&new.id).unwrap().name.clone();
-    ui.keys(&name);
+    let firm = ui
+        .s()
+        .db
+        .customer_at(&r.id)
+        .unwrap()
+        .firm
+        .unwrap()
+        .id
+        .clone();
+    let had = ui.s().db.people_of(&firm).len();
+    ui.click("add-Person");
+    ui.keys("Anna Berg, anna.berg@example.com, 030 5550199");
     ui.key(Key::Enter);
-    let new = wire_id(&new.id).to_string();
-    let [a, b, c] = all;
-    assert_eq!(people(&ui), [&*a, &b, &c, &new]);
-    let third = contact(ui.s(), 1);
-    assert_eq!(wire_id(&third.id).to_string(), c);
-    ui.act(Do::Main(third.clone()));
-    assert_eq!(people(&ui), [&*c, &a, &b, &new]);
-    ui.act(Do::Unlink(third));
-    assert_eq!(people(&ui), [&*a, &b, &new]);
+    let all = ui.s().db.people_of(&firm);
+    assert_eq!(all.len(), had + 1);
+    let anna = all.iter().find(|c| c.name == "Anna Berg").unwrap();
+    assert_eq!(
+        (&*anna.email, &*anna.phone),
+        ("anna.berg@example.com", "030 5550199")
+    );
+    // The caret waits for the next one, and an empty line goes.
+    assert!(ui.s().crm.record.line.focused);
+    ui.key(Key::Enter);
+    assert!(!ui.has("record-line"));
+    // Whoever has that address already is the same person.
+    let known = ui
+        .s()
+        .db
+        .contacts
+        .iter()
+        .find(|c| !c.email.is_empty() && !c.companies.contains(&firm));
+    let (id, mail) = known.map(|c| (c.id.clone(), c.email.clone())).unwrap();
+    let count = ui.s().db.contacts.len();
+    ui.act(Do::New(Adding::Person));
+    ui.keys(&mail);
+    ui.key(Key::Enter);
+    assert_eq!(ui.s().db.contacts.len(), count);
+    assert!(ui.s().db.contact(&id).unwrap().companies.contains(&firm));
+
+    let had = ui.s().db.tasks_of(&r.id).len();
+    ui.click("add-Step");
+    ui.keys("Send the offer on Friday");
+    ui.key(Key::Enter);
+    let all = ui.s().db.tasks_of(&r.id);
+    assert_eq!(all.len(), had + 1);
+    let new = all.iter().find(|i| i.title == "Send the offer").unwrap();
+    assert_eq!(new.due.as_ref().unwrap().label, "Jan 1");
+    // It is an issue, and opens as one. The way back leads to the customer.
+    let id = new.id.clone();
+    ui.click(&format!("step-{id}"));
+    assert_eq!(ui.s().open.as_ref(), Some(&id));
+    assert!(ui.s().record().is_none());
 }
 
-/// The server refuses a shared record that points at a private one, and a company above itself. So
-/// neither is offered.
+/// One press calls and writes. The sample has no real numbers, so there they are only copied.
 #[test]
-fn only_what_can_be_linked_is_offered() {
-    let mut ui = Ui::on(&deal(&State::mock(), true));
-    let r = ui.s().record().unwrap().clone();
-    let scope = |ui: &mut Ui, r: &RecordId, scope: &str| {
-        let scope = json!({ "scope": scope });
-        ui.0.update(|s, _| s.save_record("Seen by", r, scope, None));
+fn a_number_is_one_press_away() {
+    let s = State::mock();
+    let has = |d: &&Arc<Rec<Deal>>| {
+        let c = s.db.customer_at(&d.id).unwrap();
+        c.people
+            .first()
+            .is_some_and(|p| !p.phone.is_empty() && !p.email.is_empty())
     };
-    let offers = |ui: &mut Ui, on: &RecordId, seek: Seek, name: &str| {
-        ui.open(on);
-        ui.act(Do::Seek(seek));
-        ui.keys(name);
-        let found = ui
-            .s()
-            .hits()
-            .contains(&Hit::Record(find(ui.s(), seek, name)));
-        ui.act(Do::Seek(seek));
-        found
-    };
-    fn find(s: &State, seek: Seek, name: &str) -> RecordId {
-        let kind = seek.kind();
-        let id = match kind {
-            CrmKind::Contact => s.db.contacts.iter().find(|c| c.name == name).map(|c| &c.id),
-            CrmKind::Company => {
-                s.db.companies
-                    .iter()
-                    .find(|c| c.name == name)
-                    .map(|c| &c.id)
-            }
-            _ => s.db.deals.iter().find(|d| d.name == name).map(|d| &d.id),
-        };
-        RecordId::new(kind, &**id.unwrap())
-    }
-    let linked = ui.s().linked(&r, CrmKind::Contact);
-    let person = (0..).map(|n| contact(ui.s(), n));
-    let person = person.into_iter().find(|c| !linked.contains(c)).unwrap();
-    let name = ui.s().db.contact(&person.id).unwrap().name.clone();
-    let title = ui.s().db.deal(&r.id).unwrap().name.clone();
-    let people = Seek::Of(CrmKind::Contact);
-    assert!(offers(&mut ui, &r, people, &name));
-    scope(&mut ui, &person, "private");
-    assert!(!offers(&mut ui, &r, people, &name));
-    // From the other side the deal is what would point at the person.
-    assert!(!offers(&mut ui, &person, Seek::Of(CrmKind::Deal), &title));
-    scope(&mut ui, &r, "private");
-    assert!(offers(&mut ui, &r, people, &name));
-    assert!(offers(&mut ui, &person, Seek::Of(CrmKind::Deal), &title));
+    let d = s.db.deals.iter().find(has).unwrap();
+    let p = s.db.customer_at(&d.id).unwrap().people[0].clone();
+    let mut ui = Ui::on(&RecordId::new(CrmKind::Deal, &*d.id));
+    assert!(ui.has(&format!("mail-{}", p.id)));
+    ui.click(&format!("call-{}", p.id));
+    let digits: String = p.phone.chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(ui.s().toast.as_ref().unwrap().text.contains(&digits));
+}
 
-    let firm = |ui: &Ui, n: usize| {
-        let c = &ui.s().db.companies[n];
-        (RecordId::new(CrmKind::Company, &*c.id), c.name.clone())
-    };
-    let ((a, name_a), (b, name_b)) = (firm(&ui, 0), firm(&ui, 1));
-    assert!(offers(&mut ui, &a, Seek::Parent, &name_b));
-    let up = json!({"parent": a.id});
-    ui.0.update(|s, _| s.save_record("Under", &b, up, None));
-    assert!(!offers(&mut ui, &a, Seek::Parent, &name_b), "a circle");
-    assert!(
-        !offers(&mut ui, &b, Seek::Of(CrmKind::Company), &name_a),
-        "a circle"
-    );
-    let (c, name_c) = firm(&ui, 2);
-    scope(&mut ui, &c, "private");
-    assert!(!offers(&mut ui, &a, Seek::Parent, &name_c));
+/// A second deal of a company is a row of its own beside the first.
+#[test]
+fn another_deal_is_another_row() {
+    let r = deal(&State::mock(), true);
+    let mut ui = Ui::on(&r);
+    let firm = ui
+        .s()
+        .db
+        .customer_at(&r.id)
+        .unwrap()
+        .firm
+        .unwrap()
+        .id
+        .clone();
+    ui.act(Do::Deal);
+    let new = ui.s().record().unwrap();
+    assert_ne!(new, r);
+    let c = ui.s().db.customer_at(&new.id).unwrap();
+    assert_eq!(c.firm.unwrap().id, firm);
+    assert_eq!(c.stage.unwrap().id, ui.s().db.pipelines[0].stages[0].id);
+    assert!(ui.s().db.customer_at(&r.id).is_some());
 }
 
 /// A note about a shared deal that names a private person is hidden from everybody else, and the
@@ -478,134 +500,12 @@ fn what_everybody_reads_names_nobody_private() {
     assert_eq!(named(&[Contact, Deal]), [true, true]);
 }
 
-/// Drawing a page or a search again asks no record again.
-#[test]
-fn a_long_list_is_sorted_and_searched_once() {
-    let mut s = State::mock();
-    let one = s.db.contacts[0].clone();
-    let many = (0..20_000).map(|n| {
-        let mut c = (*one).clone();
-        c.id = uuid::Uuid::from_u128(n + 1).to_string();
-        c.name = format!("Person {n}");
-        std::sync::Arc::new(c)
-    });
-    s.db.contacts.extend(many);
-    let once_each = |what: &str, ask: &dyn Fn()| {
-        let first = std::time::Instant::now();
-        ask();
-        let first = first.elapsed();
-        let again = std::time::Instant::now();
-        (0..50).for_each(|_| ask());
-        let again = again.elapsed();
-        assert!(again < first * 10, "{what}: {first:?}, then {again:?}");
-    };
-    let on = deal(&s, true);
-    s.apply(Act::Crm(CrmAct::Open(on)));
-    s.apply(Act::Crm(CrmAct::Record(Do::Seek(Seek::Of(
-        CrmKind::Contact,
-    )))));
-    s.crm.record.find = rune::TextEdit::new("Person 12");
-    once_each("the search for a link", &|| drop(s.hits()));
-}
-
-#[test]
-fn a_person_is_added_to_a_company_with_their_address() {
-    let s = State::mock();
-    let r = RecordId::new(CrmKind::Company, &*s.db.companies[6].id);
-    let mut ui = Ui::on(&r);
-    let had = ui.s().db.people_of(&r.id).len();
-    ui.act(Do::Seek(Seek::Of(CrmKind::Contact)));
-    ui.keys("Anna Berg, anna.berg@example.com");
-    ui.key(Key::Enter);
-    let all = ui.s().db.people_of(&r.id);
-    assert_eq!(all.len(), had + 1);
-    let anna = all.iter().find(|c| c.name == "Anna Berg").unwrap();
-    assert_eq!(anna.email, "anna.berg@example.com");
-}
-
-#[test]
-fn one_press_moves_a_deal() {
-    let r = deal(&State::mock(), true);
-    let mut ui = Ui::on(&r);
-    let before = ui.s().db.deal(&r.id).unwrap().stage;
-    ui.click("stage-3");
-    let line = ui.s().db.pipelines[0].clone();
-    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, line.stages[3].id);
-    ui.undo();
-    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, before);
-    ui.keys("s");
-    ui.choose(&line.stages[1].name);
-    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, line.stages[1].id);
-}
-
-#[test]
-fn a_stage_asks_for_what_it_needs() {
-    let r = deal(&State::mock(), true);
-    let mut ui = Ui::on(&r);
-    let lost = ui.s().db.pipelines[0].stages[6].id;
-    let before = ui.s().db.deal(&r.id).unwrap().stage;
-    ui.click("stage-6");
-    assert!(matches!(ui.s().ov, Some(Overlay::Crm(_))));
-    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, before);
-    // Without a reason it does not move.
-    ui.send();
-    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, before);
-    assert_eq!(ui.s().crm.record.filling(), Some("reason"));
-    ui.keys("Too expensive");
-    ui.send();
-    let d = ui.s().db.deal(&r.id).unwrap();
-    assert_eq!(
-        (d.stage, d.reason.as_deref()),
-        (lost, Some("Too expensive"))
-    );
-    assert!(ui.s().ov.is_none() && d.closed.is_some());
-    ui.undo();
-    let d = ui.s().db.deal(&r.id).unwrap();
-    assert_eq!((d.stage, d.reason.as_deref()), (before, None));
-    // Somebody who closes the dialog moved nothing, and the page edits its own fields again.
-    ui.click("stage-6");
-    ui.key(Key::Escape);
-    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, before);
-    ui.click("field-cents");
-    assert_eq!(ui.s().crm.record.typing(), Some("cents"));
-}
-
-/// The people and the company of a deal know about what is written there.
-#[test]
-fn a_note_of_a_deal_is_one_of_its_people_too() {
-    let r = deal(&State::mock(), true);
-    let mut ui = Ui::on(&r);
-    ui.keys("n");
-    ui.keys("From the side");
-    ui.send();
-    let all = ui.s().db.notes_of(&r.id);
-    assert_eq!(all[0].text, "From the side");
-    let kinds: Vec<CrmKind> = all[0].about.iter().map(|r| r.kind).collect();
-    assert_eq!(kinds, [CrmKind::Contact, CrmKind::Company, CrmKind::Deal]);
-}
-
-/// The board moves deals too, and there no record is open.
-#[test]
-fn the_dialog_of_a_stage_works_without_a_panel() {
-    let mut ui = Ui::sized(State::mock(), (1440.0, 900.0));
-    ui.run(Act::Go(Screen::Customers));
-    let r = deal(ui.s(), true);
-    let lost = ui.s().db.pipelines[0].stages[6].id;
-    let to = r.clone();
-    ui.0.update(|s, tx| {
-        s.to_stage(&to, lost);
-        tx.focus("record-field", false);
-    });
-    ui.settle();
-    ui.keys("Too late");
-    ui.send();
-    let d = ui.s().db.deal(&r.id).unwrap();
-    assert_eq!((d.stage, d.reason.as_deref()), (lost, Some("Too late")));
-}
-
-/// Every kind of record: there is always a place to write, and the longest form fits.
+/// Every kind of customer, and the worst there can be: there is always a place to write, and nothing
+/// leaves the panel.
 fn fits(width: f32) {
-    let mut ui = Ui::sized(State::mock(), (width, 844.0));
+    let mut s = State::mock();
+    let worst = s.db.worst_customer();
+    let mut ui = Ui::sized(s, (width, 844.0));
     let s = ui.s();
     let deals = [deal(s, true), deal(s, false)];
     let company = RecordId::new(CrmKind::Company, &*s.db.companies[13].id);
@@ -613,16 +513,26 @@ fn fits(width: f32) {
     let mut all = s.db.contacts.iter();
     let new = all.find(|c| s.db.notes_of(&c.id).is_empty());
     let new = RecordId::new(CrmKind::Contact, &*new.unwrap().id);
-    for r in deals.into_iter().chain([company, new, contact(s, 0)]) {
+    for r in deals.into_iter().chain([company, new, worst]) {
         ui.open(&r);
-        assert!(ui.has("record-note"), "{r:?} at {width}");
-    }
-    ui.act(Do::Write(Write::Call));
-    let [_, _, w, _] = ui.rect("record-then");
-    assert!(w >= 120.0, "the next step has {w} at {width}");
-    for key in ["record-save", "record-note", "record-then"] {
-        let [x, _, w, _] = ui.rect(key);
-        assert!(x >= 0.0 && x + w <= width, "{key} at {width}");
+        ui.act(Do::Write(Write::Unreached));
+        for key in [
+            "comment",
+            "record-write",
+            "record-then",
+            "issue-title",
+            "prop-more",
+            "add-Step",
+        ] {
+            let [x, _, w, _] = ui.rect(key);
+            let [left, _, room, _] = ui.rect("inspector");
+            assert!(
+                x >= left && x + w <= left + room,
+                "{key} of {r:?} at {width}"
+            );
+        }
+        let [_, _, w, _] = ui.rect("record-then");
+        assert!(w >= 120.0, "the next step has {w} at {width}");
     }
 }
 #[test]
