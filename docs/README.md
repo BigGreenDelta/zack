@@ -9,6 +9,7 @@ New here? [Set Zack up](../README.md#set-it-up), then read [Use Zack](use.md).
 | [Use Zack](use.md) | The inbox, shortcuts, more computers, the wiki, house rules, settings, bug reports |
 | [Issues](issues.md) | Lists, boards, saved views, the timeline, quick notes, files, import from TickTick |
 | [Keys](keys.md) | Give an agent a key for a limited time, or let two people decide |
+| [Customers](customers.md) | Contacts, companies, deals, tasks, reports, import from HubSpot |
 | [Time](hours.md) | A timer, your week, Clockify |
 | [Documents, meetings and speech](voice.md) | Turn a PDF, a transcript or a recording into a page, and speak instead of typing |
 
@@ -32,7 +33,7 @@ New here? [Set Zack up](../README.md#set-it-up), then read [Use Zack](use.md).
 | [Help a customer](customer.md) | They show you their screen in the browser |
 | [Slack](slack.md) | Questions, issues and project channels |
 | [GitHub](github.md) | Branches and pull requests move their issues |
-| [Mail into the CRM](mail-in.md) | A mail in blind copy lands on its people |
+| [Mails of customers](mail-in.md) | A mail in blind copy lands on its people |
 
 ## Run a server
 

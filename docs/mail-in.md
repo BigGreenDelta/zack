@@ -1,8 +1,8 @@
-# Mail into the CRM
+# Mails of customers
 
 Put the address of your team into the blind copy of a mail, and the mail appears on the people in To and Cc. An unknown person becomes a contact. Forward a mail you received to the same address, and it appears on whoever wrote it.
 
-The address is a part of the settings of the CRM: `crm.setup` answers it as `settings.mail`, once the server can receive mail. Nobody can guess it. Keep it in blind copy, so that nobody else learns it. If it got around anyway, an admin gets a new one with `crm.save` and `{"settings": {"expected": "<rev of the settings>", "new_mail": true}}`, and the old one stops working.
+The address stands under **Settings › Customers** once the server can receive mail. Nobody can guess it. Keep it in blind copy, so that nobody else learns it. If it got around anyway, an admin replaces it there, and the old one stops working.
 
 ## What counts
 
