@@ -113,15 +113,15 @@ fn goes_on(above: &str, line: &str) -> bool {
 }
 /// The fields of a header that begins with the first of these lines, and how many lines it has. It
 /// ends with an empty line, or right where the text begins: whatever is no field of it is the text.
-/// With `folds` a line above another field belongs to the header, whatever it says.
-fn fields(lines: &[&str], folds: bool) -> (Vec<(usize, String)>, usize) {
+/// A line above another field belongs to the header, whatever it says.
+fn fields(lines: &[&str]) -> (Vec<(usize, String)>, usize) {
     let mut header: Vec<(usize, String)> = Vec::new();
     let has = |header: &[(usize, String)], which| header.iter().any(|(w, _)| *w == which);
     for (at, line) in lines.iter().enumerate() {
         if bare(line).is_empty() {
             return (header, at);
         }
-        if let Some(which) = begins(line).filter(|w| folds || *w < 5) {
+        if let Some(which) = begins(line) {
             // Each stands there once. A second one is what somebody wrote.
             if has(&header, which) && which < 5 {
                 return (header, at);
@@ -134,7 +134,7 @@ fn fields(lines: &[&str], folds: bool) -> (Vec<(usize, String)>, usize) {
         let mut below = below.take_while(|l| !bare(l).is_empty());
         let more = below.any(|l| begins(l).is_some_and(|w| w < 5 && !has(&header, w)));
         match header.last_mut() {
-            Some((which, last)) if folds && more || *which < 3 && goes_on(last, line) => {
+            Some((which, last)) if more || *which < 3 && goes_on(last, line) => {
                 last.push(' ');
                 last.push_str(bare(line));
             }
@@ -159,18 +159,11 @@ fn original(subject: &str, lines: &[&str], sent: DateTime<FixedOffset>) -> Optio
             .collect();
         clean(&body)
     };
-    let (mut header, mut end) = fields(&lines[start..], true);
+    let (header, end) = fields(&lines[start..]);
     let mut text = body(start + end);
     if text.is_empty() {
-        // The header has taken all there was.
-        (header, end) = fields(&lines[start..], false);
-        text = body(start + end);
-    }
-    if text.is_empty() {
-        // Nothing came with it but the words above.
-        let rule = |l: &str| !l.is_empty() && l.chars().all(|c| "-_>* ".contains(c));
-        let above = lines[..start].iter().filter(|l| !marks(l) && !rule(l));
-        text = clean(&above.copied().collect::<Vec<_>>());
+        // Whatever the header has taken: a mail never comes without the text it had.
+        text = lines.join("\n").trim().to_owned();
     }
     let of = |names: &[&str]| header.iter().find_map(|(_, l)| field(l, names));
     let from = person(of(FROM)?)?;
@@ -242,14 +235,17 @@ const ZONES: [(&str, f32); 28] = [
     ("NZST", 12.0),
     ("NZDT", 13.0),
 ];
+/// Short words behind the clock that are no time zone.
+const HOURS: [&str; 5] = ["uhr", "uur", "hrs", "ore", "horas"];
 /// Seconds ahead of UTC, from `+0200`, `-3` or `+05:30`. `Some(None)` for one that there is not.
 fn ahead(text: &str) -> Option<Option<i32>> {
-    let (sign, rest) = match text.split_at_checked(1)? {
-        ("+", rest) => (1, rest),
-        ("-" | "\u{2212}", rest) => (-1, rest),
+    let mut rest = text.chars();
+    let sign = match rest.next()? {
+        '+' => 1,
+        '-' | '\u{2212}' => -1,
         _ => return None,
     };
-    let digits: String = rest.chars().filter(|c| *c != ':').collect();
+    let digits: String = rest.filter(|c| *c != ':').collect();
     let number: i32 = digits.parse().ok()?;
     let (hours, minutes) = match digits.len() {
         1 | 2 => (number, 0),
@@ -408,14 +404,15 @@ impl Said {
                 self.day(&lower)
             };
         }
-        let zone = ZONES.iter().find(|(zone, _)| *zone == name);
+        let mut zones = ZONES.iter();
+        let zone = zones.find(|(zone, _)| zone.eq_ignore_ascii_case(name));
         if let Some((_, hours)) = zone {
             self.zone = Some((hours * 3600.0) as i32);
         } else if !self.dated() {
             self.before(name)?;
         } else {
-            let short = (2..=5).contains(&name.len());
-            let short = short && name.chars().all(|c| c.is_ascii_uppercase()) && name != "UHR";
+            let short = (2..=5).contains(&name.len()) && !HOURS.contains(&&*lower);
+            let short = short && name.chars().all(|c| c.is_ascii_alphabetic());
             // `Pacific Daylight Time`, `Mitteleuropäische Sommerzeit`
             self.elsewhere |= short || lower.ends_with("time") || lower.ends_with("zeit");
         }
@@ -689,17 +686,29 @@ mod tests {
         let many = "x\n".repeat(400_000);
         let busy = forwarded("Fwd: Offer", &format!("{head}\n{many}{to}"));
         assert!(busy.text.starts_with("x\nx"));
-        // No text in the forward: the words above it. None at all: none.
-        let above = forwarded(
-            "Fwd: Offer",
-            &format!("They accept.\n\n---------- Forwarded message ---------\n{head}\n{to}"),
-        );
-        assert_eq!(above.text, "They accept.");
-        let none = forwarded(
-            "Fwd: Offer",
-            &format!("---------- Forwarded message ---------\n{head}\n{to}\n"),
-        );
-        assert_eq!(none.text, "");
+    }
+
+    /// Whatever is taken for the header: a mail with a text never ends up without one.
+    #[test]
+    fn a_text_is_never_lost() {
+        let mark = "---------- Forwarded message ---------";
+        let head = "From: Ada <ada@example.com>\nDate: Mon, Mar 2, 2026 at 9:00 AM\nSubject: Offer";
+        let to = "To: Mara <mara@example.test>";
+        for text in [
+            // It looks like one more receiver.
+            format!("{head}\n{to}\nContact me at <bill@example.org>"),
+            format!("{head}\n{to}\nbill@example.org"),
+            format!("They accept.\n\n{mark}\n{head}\n{to}\nContact me at <bill@example.org>"),
+            // It looks like a part of the header, with a field below it.
+            format!("From: Ada <ada@example.com>\nWe accept.\n{to}"),
+            // Nothing came with it but the words above, or nothing at all.
+            format!("They accept.\n\n{mark}\n{head}\n{to}"),
+            format!("{mark}\n{head}\n{to}"),
+        ] {
+            let original = forwarded("Fwd: Offer", &format!("\n{text}\n\n"));
+            assert_eq!(original.text, text);
+            assert_eq!(original.from.address, "ada@example.com");
+        }
     }
 
     #[test]
@@ -772,6 +781,12 @@ mod tests {
             ("2 June 2026 00:30 UTC+05:30", "01 Jun 19:00"),
             ("2 June 2026 00:30 (GMT-3)", "02 Jun 03:30"),
             ("2 June 2026 00:30 GMT", "02 Jun 00:30"),
+            ("2 June 2026 00:30 \u{2212}0400", "02 Jun 04:30"),
+            ("2 June 2026 00:30 (UTC\u{2212}04:00)", "02 Jun 04:30"),
+            ("2026-06-02T00:30:00\u{2212}04:00", "02 Jun 04:30"),
+            ("June 2, 2026 at 12:30:00 am edt", "02 Jun 04:30"),
+            ("2 June 2026 00:30 cest", "01 Jun 22:30"),
+            ("2 June 2026 00:30 Utc", "02 Jun 00:30"),
             ("2026-06-02T00:30:00Z", "02 Jun 00:30"),
             ("2026-06-02T00:30:00+09:00", "01 Jun 15:30"),
             ("June 2, 2026 at 12:30:00 AM PDT", "02 Jun 07:30"),
@@ -779,11 +794,13 @@ mod tests {
             // On the clock of whoever forwards it, when it says none.
             ("2. Juni 2026 00:30", "01 Jun 22:30"),
             ("2. Juni 2026 um 00:30 Uhr", "01 Jun 22:30"),
+            ("2 juni 2026 om 00:30 uur", "01 Jun 22:30"),
         ] {
             assert_eq!(read(text).as_deref(), Some(wanted), "{text}");
         }
         // One that we do not know could be another day.
         assert_eq!(read("June 2, 2026 at 12:30:00 AM IST"), None);
+        assert_eq!(read("June 2, 2026 at 12:30:00 am ist"), None);
         assert_eq!(read("2 June 2026 00:30 +9900"), None);
     }
 

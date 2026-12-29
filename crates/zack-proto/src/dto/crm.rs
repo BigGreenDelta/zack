@@ -201,7 +201,7 @@ record! {
         pub owner: Option<Id>,
         /// Firms that have not heard from us for so many days, or never. People without a firm are in
         /// contact.list. It counts a call that reached somebody, a meeting and a mail we sent, also
-        /// with its people and about its deals.
+        /// with its people and about its deals, unless that names another firm.
         #[schemars(range(min = 1, max = 3650))]
         pub quiet_days: Option<u32>,
         pub archived: Option<bool>,

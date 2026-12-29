@@ -6,7 +6,7 @@ use crate::access::{
 };
 use crate::contacts::{note, some};
 use crate::sync::{Audience, Frame, Origin};
-use crate::{Call, Tx, deal_visible, human_of, note_visible};
+use crate::{Call, Tx, deal_visible, human_of, names_no_firm, note_visible};
 use sqlx::Row;
 use zack_proto::{ErrorCode::*, *};
 
@@ -46,11 +46,11 @@ pub async fn note_list(
         (_, Some(id), _) => Some((CrmKind::Contact, id)),
         (.., id) => id.map(|id| (CrmKind::Company, id)),
     };
-    let (people, deals) = match customer {
+    // Of those that are loose only what names no firm.
+    let (loose, deals) = match customer {
         Some((kind, id)) => {
             let kin = Kin::of(tx, &viewer, kind, &[id]).await?;
-            let ids = |table| -> Vec<Id> { kin.at(table).map(|(_, id)| id).collect() };
-            (ids("contacts"), ids("deals"))
+            (kin.ids(true), kin.ids(false))
         }
         None => (vec![], vec![]),
     };
@@ -61,7 +61,12 @@ pub async fn note_list(
             "(n.contacts @> ARRAY[$5::uuid] OR n.deals<>'{}' AND n.deals && $15::uuid[])"
         }
         (.., Some(_)) => {
-            "(n.companies<>'{}' AND n.companies @> ARRAY[$5::uuid] OR n.contacts && $6 OR n.deals<>'{}' AND n.deals && $15::uuid[])"
+            concat!(
+                "(n.companies<>'{}' AND n.companies @> ARRAY[$5::uuid] OR n.deals<>'{}' AND n.deals && $15::uuid[]
+                  OR (n.contacts && $6 OR n.deals<>'{}' AND n.deals && $6) AND ",
+                names_no_firm!("n.companies", "n.deals"),
+                ")"
+            )
         }
         _ => "n.deals<>'{}' AND n.deals @> ARRAY[$5::uuid]",
     };
@@ -84,7 +89,7 @@ pub async fn note_list(
     .bind(viewer.owner)
     .bind(viewer.delegated)
     .bind(named)
-    .bind(people)
+    .bind(loose)
     .bind(kinds)
     .bind(input.from)
     .bind(input.to)

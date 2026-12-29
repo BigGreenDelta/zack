@@ -603,10 +603,15 @@ async fn a_forward_without_a_blank_line_keeps_its_text() {
     let header = "---------- Forwarded message ---------\nFrom: Ada Lane <ada@example.com>\n\
                   Date: Mon, Mar 2, 2026 at 9:00 AM\nSubject: Offer\nTo: Mara <mara@example.test>";
     let forward = |text: String| mail("mara@example.test", &post.address, "", "Fwd: Offer", &text);
+    // With nothing left in the forward itself, the whole mail is the text.
+    let whole = [
+        format!("They accept.\n\n{header}"),
+        format!("{header}\nContact me at <bill@example.org>"),
+    ];
     for (text, wanted) in [
         (format!("{header}\nWe accept."), "We accept."),
-        // With nothing in the forward itself, what stands above it is the text.
-        (format!("They accept.\n\n{header}\n"), "They accept."),
+        (format!("{}\n", whole[0]), &whole[0]),
+        (whole[1].clone(), &whole[1]),
     ] {
         assert_eq!(post.deliver(&forward(text)).await, "filed");
         assert_eq!(post.text().await.pop().unwrap(), wanted);

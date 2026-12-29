@@ -14,7 +14,7 @@ use serde_json::{Map, json};
 use sqlx::postgres::PgRow;
 use zack_core::{
     crm::{deals::moves, query::Setup},
-    issue_live,
+    issue_live, names_no_firm,
 };
 use zack_proto::{
     CompanyDetail, ContactDetail, ContactNote, CrmSetupOutput, Deal, DealListOutput, DealStage,
@@ -933,7 +933,7 @@ struct View<'a> {
     typed: Option<&'a Typed>,
 }
 
-/// The open issues about a customer, those due first.
+/// The open issues about a customer, those due first. Of a firm's people only what names no firm.
 async fn steps(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -946,11 +946,12 @@ async fn steps(
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
          WHERE i.workspace_id=$1 AND i.status NOT IN ('done','canceled') AND {live} AND {open}
            AND (i.about_companies<>'{{}}' AND i.about_companies && $5
-             OR i.about_contacts<>'{{}}' AND i.about_contacts && $6
+             OR i.about_contacts<>'{{}}' AND i.about_contacts && $6 AND ($5='{{}}' OR {no_firm})
              OR i.about_deals<>'{{}}' AND i.about_deals && $7)
          ORDER BY i.due_on NULLS LAST,i.due_time NULLS LAST,i.number LIMIT 12",
         live = issue_live!(),
-        open = open_sql("'issue'", "i.id")
+        open = open_sql("'issue'", "i.id"),
+        no_firm = names_no_firm!("i.about_companies", "i.about_deals")
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)

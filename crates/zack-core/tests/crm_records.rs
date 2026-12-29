@@ -1767,6 +1767,111 @@ async fn a_customer_counts_what_is_tied_to_its_people_and_its_deals() {
     assert_eq!(w.told(w.bob, "company", &birch).await, known);
 }
 
+/// What names a firm stays with it when its people go. What names none goes with them.
+#[tokio::test]
+async fn what_names_a_firm_counts_for_that_firm() {
+    let w = World::new().await;
+    let (none, no) = (json!([]), Value::Null);
+    let old = w.company(w.ada, json!({"name":"Old"})).await;
+    let new = w.company(w.ada, json!({"name":"New"})).await;
+    let anna = json!({"name":"Anna","companies":[old["id"]]});
+    let anna = w.contact(w.ada, anna).await;
+    let one = json!([anna["id"]]);
+    let olds = json!([old["id"]]);
+    let of_old = w.deal("workspace", "open", 1, (&one, &olds)).await;
+    let of_anna = w.deal("workspace", "open", 1, (&one, &none)).await;
+    // Said with the firm itself, with a deal of it, and with a deal that is hers.
+    let (first, second, third) = (ago(90), ago(80), ago(70));
+    let all = [
+        (
+            json!({"contacts":one,"companies":olds,"deals":[]}),
+            &first,
+            "First",
+            "2030-01-01",
+        ),
+        (
+            json!({"contacts":one,"companies":[],"deals":[of_old]}),
+            &second,
+            "Second",
+            "2030-01-02",
+        ),
+        (
+            json!({"contacts":[],"companies":olds,"deals":[of_anna]}),
+            &third,
+            "Third",
+            "2030-01-03",
+        ),
+    ];
+    for (about, at, title, day) in all {
+        w.note(
+            w.ada,
+            json!({"about":about,"kind":"call","text":title,"at":at}),
+        )
+        .await;
+        let task = json!({"title":title,"assignee":w.ada.actor,"about":about,"due_on":day});
+        w.issue(w.ada, task).await.unwrap();
+    }
+    let anna = w
+        .save(
+            w.ada,
+            "contact.save",
+            Some(&anna),
+            json!({"companies":[new["id"]]}),
+        )
+        .await;
+
+    let count = async |of: &Value| {
+        let list = w.ok(w.bob, "note.list", json!({"company":of["id"]})).await;
+        list["total_count"].clone()
+    };
+    let olds_own = (json!(third), json!(third), json!("First"), false);
+    let nothing = (no.clone(), no.clone(), no.clone(), true);
+    assert_eq!(w.told(w.bob, "company", &old).await, olds_own);
+    assert_eq!(count(&old).await, 3);
+    assert_eq!(w.told(w.bob, "company", &new).await, nothing);
+    assert_eq!(count(&new).await, 0);
+    for field in ["last", "contacted", "next_task"] {
+        assert_eq!(w.sorted(w.bob, "company", field).await, ["Old"], "{field}");
+    }
+    // It was with her all the same.
+    assert_eq!(w.told(w.bob, "contact", &anna).await.0, json!(third));
+
+    // What names no firm is with the firm she is in now: about her, and about a deal of hers.
+    let (fourth, fifth) = (ago(60), ago(50));
+    let hers = [
+        (
+            json!({"contacts":one,"companies":[],"deals":[]}),
+            &fourth,
+            "Fourth",
+            "2029-01-02",
+        ),
+        (
+            json!({"contacts":[],"companies":[],"deals":[of_anna]}),
+            &fifth,
+            "Fifth",
+            "2029-01-01",
+        ),
+    ];
+    for (n, (about, at, title, day)) in hers.into_iter().enumerate() {
+        w.note(
+            w.ada,
+            json!({"about":about,"kind":"call","text":title,"at":at}),
+        )
+        .await;
+        let task = json!({"title":title,"assignee":w.ada.actor,"about":about,"due_on":day});
+        w.issue(w.ada, task).await.unwrap();
+        let now = (json!(at), json!(at), json!(title), false);
+        assert_eq!(w.told(w.bob, "company", &new).await, now);
+        assert_eq!(count(&new).await, n + 1);
+        assert_eq!(w.told(w.bob, "company", &old).await, olds_own);
+        assert_eq!(count(&old).await, 3);
+    }
+    for field in ["last", "contacted", "next_task"] {
+        let firms = w.sorted(w.bob, "company", field).await;
+        assert_eq!(firms.len(), 2, "{field}");
+    }
+}
+
 /// Everybody has their own count: nobody's tells of what they do not see.
 #[tokio::test]
 async fn a_count_tells_nobody_of_what_is_private() {

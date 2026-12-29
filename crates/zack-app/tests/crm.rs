@@ -550,6 +550,94 @@ fn the_row_counts_from_the_newest_entry_of_the_history() {
     assert!(says.any(|x| x.starts_with("Last contact: Dec ") && x.ends_with(", 2026")));
 }
 
+/// What names a firm stays with it when its people go. What names none goes with them, as on the
+/// server.
+#[test]
+fn what_names_a_firm_is_shown_with_that_firm() {
+    let mut ui = Ui::customers(false);
+    let s = ui.s();
+    // Two firms with people, and one more deal of the first, with nobody named.
+    let mut firms =
+        s.db.companies
+            .iter()
+            .filter(|c| !s.db.people_of(&c.id).is_empty());
+    let (old, new) = (firms.next().unwrap(), firms.next().unwrap());
+    let (old, new) = (old.id.clone(), new.id.clone());
+    let person = s.db.people_of(&old)[0].id.clone();
+    let mut deal = (*s.db.deals[0]).clone();
+    deal.id = zack_proto::Id::new_v4().to_string();
+    deal.is.id = deal.id.parse().unwrap();
+    deal.is.contacts = Some(vec![]);
+    deal.is.companies = Some(vec![old.parse().unwrap()]);
+    let deal_id = deal.id.clone();
+    let hours = |n| s.now() - chrono::TimeDelta::hours(n);
+    let (first, second, third) = (hours(3), hours(2), hours(4));
+    let on = |kind, id: &str| RecordId::new(kind, id);
+    let her = on(CrmKind::Contact, &person);
+    let all = [
+        (
+            "with-firm",
+            first,
+            vec![her.clone(), on(CrmKind::Company, &old)],
+        ),
+        (
+            "with-deal",
+            second,
+            vec![her.clone(), on(CrmKind::Deal, &deal_id)],
+        ),
+        ("alone", third, vec![her.clone()]),
+    ];
+    let task = s.db.issues.iter().find(|i| i.task.is_some()).unwrap();
+    let task = (**task).clone();
+    ui.0.update(|s, _| {
+        s.db.deals.push(deal.into());
+        s.db.notes.retain(|n| !n.about.contains(&her));
+        s.db.issues.retain(|i| !i.about.contains(&her));
+        for (id, at, about) in all {
+            let note = Note {
+                kind: NoteKind::Call,
+                about: about.clone(),
+                ..Note::blank(id, at)
+            };
+            s.db.notes.push(note.into());
+            let mut issue = task.clone();
+            (issue.id, issue.about, issue.stored) = (id.into(), about, Stored::Todo);
+            s.db.issues.push(issue.into());
+        }
+        let mut people = s.db.contacts.iter_mut();
+        let her = people.find(|c| c.id == person).unwrap();
+        let her = std::sync::Arc::make_mut(her);
+        // The newest of her own notes, as the server says it.
+        (her.companies, her.last) = (vec![new.clone()], Some(second));
+    });
+    let s = ui.s();
+    let mine = |id: &str| {
+        let c = s.db.customer_at(id).unwrap();
+        let ours = |id: &str| ["with-firm", "with-deal", "alone"].contains(&id);
+        let notes: Vec<_> = c.notes(&s.db).iter().map(|n| n.id.clone()).collect();
+        let steps: Vec<_> = c.steps(&s.db).iter().map(|i| i.id.clone()).collect();
+        let mut both = [notes, steps];
+        for all in &mut both {
+            all.retain(|id| ours(id));
+            all.sort();
+        }
+        both
+    };
+    assert_eq!(mine(&new), [["alone"], ["alone"]]);
+    let c = s.db.customer_at(&new).unwrap();
+    let shown = s.timeline(&c).into_iter().map(|n| n.at);
+    let shown = shown.filter(|at| *at <= s.now()).max();
+    assert_eq!(c.last(&s.db, s.now()), shown);
+    assert_ne!(shown, Some(second));
+    // The firm keeps what was about it, and its deal has an issue of its own.
+    let [notes, steps] = mine(&old);
+    assert_eq!(notes, ["with-deal", "with-firm"]);
+    assert_eq!(steps, ["with-firm"]);
+    assert_eq!(mine(&deal_id), [["with-deal", "with-firm"]; 2]);
+    // The person alone has all of it.
+    assert_eq!(s.db.notes_of(&person).len(), 3);
+}
+
 /// The sample is what somebody sees first, and the pictures are taken of it.
 #[test]
 fn the_sample_has_customers() {

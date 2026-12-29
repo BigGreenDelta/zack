@@ -264,10 +264,31 @@ impl<'a> Query<'a> {
     ) -> Result<Vec<PgRow>, ErrorCode> {
         let (from, wheres) = (self.from(), self.wheres.join(" AND "));
         let sql = format!("SELECT {columns} FROM {from} WHERE {wheres} {rest}");
-        sqlx::query_with(&sql, self.args.clone())
+        self.rows(tx, &sql, self.args.clone()).await
+    }
+    /// What is counted for each customer comes as one pile for all of them. Right after an import
+    /// Postgres takes it for a few rows, and would read all of it again for every customer.
+    async fn rows(
+        &self,
+        tx: &mut Tx<'_>,
+        sql: &str,
+        args: PgArguments,
+    ) -> Result<Vec<PgRow>, ErrorCode> {
+        let set = async |tx: &mut Tx<'_>, sql: &str| match self.joins.is_empty() {
+            true => Ok(()),
+            false => sqlx::query(sql)
+                .execute(&mut **tx)
+                .await
+                .map(|_| ())
+                .map_err(db),
+        };
+        set(tx, "SET LOCAL enable_nestloop TO off").await?;
+        let rows = sqlx::query_with(sql, args)
             .fetch_all(&mut **tx)
             .await
-            .map_err(db)
+            .map_err(db)?;
+        set(tx, "SET LOCAL enable_nestloop TO DEFAULT").await?;
+        Ok(rows)
     }
     /// The records after `after`, in their order.
     pub async fn page(
@@ -330,10 +351,7 @@ impl<'a> Query<'a> {
              SELECT {columns},page.id,page.total{shown} FROM part page JOIN {table} {a} ON {a}.workspace_id=$1 AND {a}.id=page.id
              ORDER BY {order}page.id"
         );
-        let mut rows = sqlx::query_with(&sql, args)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(db)?;
+        let mut rows = self.rows(tx, &sql, args).await?;
         let total = total(&rows)?;
         let more = rows.len() as i64 > limit;
         rows.truncate(limit as usize);

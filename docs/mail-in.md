@@ -16,6 +16,7 @@ To get the address, open **Customers** and choose **⋯ › Send mails along**. 
 - Each mail counts once. Attachments are not kept, their names stand under the text.
 - A mail stands with up to 50 people and shows up to 100 receivers. If more got it, the text says how many.
 - Of a very long mail the beginning is kept. If its text cannot be read whole, the entry says so.
+- Of a forwarded mail its own text is kept. If nothing is found under its header, the entry has the whole mail.
 - A forwarded mail keeps its own day and time zone. If the day cannot be read for certain, it is the day you forwarded it.
 
 Everything else is dropped, and nobody gets an answer.

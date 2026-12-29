@@ -131,6 +131,9 @@ pub async fn company_list(
     let ids: Vec<Id> = page.ids().collect();
     let mut people = people(tx, &viewer, &ids).await?;
     let kin = Kin::of(tx, &viewer, CrmKind::Company, &ids).await?;
+    let own = page.rows.iter();
+    let own = own.map(|r| (r.get("id"), r.get("last_at"), r.get("contacted_at")));
+    let kin = kin.dated(tx, &viewer, own).await?;
     let mut tasks = kin.next_tasks(tx, &viewer, &ids).await?;
     let mut worth = worth(tx, &viewer, &ids).await?;
     let mut items = Vec::with_capacity(page.rows.len());
