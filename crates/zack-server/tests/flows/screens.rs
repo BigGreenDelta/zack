@@ -157,8 +157,7 @@ impl Computer {
         terminal.success().await;
         // The last words are read a moment after the end.
         tokio::time::sleep(Duration::from_millis(300)).await;
-        let said = screen.lock().unwrap().clone();
-        said
+        screen.lock().unwrap().clone()
     }
     /// What the app gets as the id of the agent there.
     async fn turn_of(&self, name: &str) -> Value {

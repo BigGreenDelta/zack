@@ -28,7 +28,6 @@ impl Desk {
             stops: chan::unbounded_channel().0,
             hurry: Arc::new(Notify::new()),
             reported_stop: false,
-            stops: chan::unbounded_channel().0,
         });
         let env = rune::Env::new(true, 1.0);
         let mut ui = rune::Runtime::new(state, crate::views::view, (1440.0, 900.0), env);
