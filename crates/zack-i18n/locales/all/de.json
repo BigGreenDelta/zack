@@ -510,7 +510,7 @@
   "house.own_hint": "Zum Beispiel: Nur planen, Subagenten bauen lassen.",
   "house.own_name": "Nur für deine Agenten",
   "house.own_whom": "Dein Team kann es lesen. Nur du änderst es.",
-  "house.say": "Jeder Agent liest das beim Start. Eine Änderung erreicht seine nächste Sitzung, keine, die schon läuft.",
+  "house.say": "Jeder Agent liest das beim Start. Eine Änderung erreicht seine nächste Session, keine, die schon läuft.",
   "house.still_getting": "Die andere Version kommt noch. Speichere gleich noch einmal.",
   "house.team_hint": "Zum Beispiel: Roll aus, ohne zu fragen.",
   "house.team_name": "Für das ganze Team",
