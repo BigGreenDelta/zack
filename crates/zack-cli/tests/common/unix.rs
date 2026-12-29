@@ -124,14 +124,16 @@ pub fn says_bye(ready: &Path) -> Vec<String> {
     ))
 }
 /// A `claude` that notes in `home` how it was started. It needs a moment before it writes the text,
-/// its last argument, down as `record` says, and it is on the list of open sessions while it runs.
+/// its last argument, down as `record` says, with the time for `%t`. It is on the list of open
+/// sessions while it runs.
 pub fn claude(home: &Path, record: &str) {
     program(
         &home.join("bin/claude"),
         &format!(
             "#!/bin/sh\nfor text; do :; done\ntext=$(printf %s \"$text\" | sed 's/\"/\\\\\"/g')\necho \"$*\" >> '{}/starts'\nme=\"$CLAUDE_CONFIG_DIR/sessions/$$.json\"\necho \"{{\\\"pid\\\":$$,\\\"sessionId\\\":\\\"$3\\\",\\\"cwd\\\":\\\"/\\\"}}\" > \"$me\"\nenv >> '{0}/env'\nif [ -e '{0}/leaves' ]; then sleep 300 & echo $! >> '{0}/leaves'; env -u ZACK_RUN sleep 300 & echo $! >> '{0}/leaves'; fi\nsleep 0.2\nwhile [ -e '{0}/slow' ]; do sleep 0.1; done\nprintf '{}\\n' \"$text\" >> \"$CLAUDE_CONFIG_DIR/projects/p/$3.jsonl\"\nwhile [ -e '{0}/busy' ]; do sleep 0.1; done\nrm -f \"$me\"\n",
             home.display(),
-            record
+            // At the end of its second, so never before the start.
+            record.replace("%t", r#"'"$(date -u +%Y-%m-%dT%H:%M:%S.999Z)"'"#)
         ),
     );
 }

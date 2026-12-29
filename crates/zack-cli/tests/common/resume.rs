@@ -4,7 +4,7 @@ use super::*;
 
 const CARD: &str = "Go on at 14:20 UTC";
 
-/// How the turn of a client ends: with this line in its record. It is dated after the start.
+/// How the turn of a client ends: with this line in its record. `%t` is when it wrote that.
 fn ends(kind: &str, until: chrono::DateTime<chrono::Utc>) -> String {
     let more = match kind {
         "limit" => {
@@ -14,12 +14,16 @@ fn ends(kind: &str, until: chrono::DateTime<chrono::Utc>) -> String {
         "refused" => json!({"error":"billing_error"}),
         _ => json!({"error":"server_error"}),
     };
-    let mut line = json!({"type":"assistant","timestamp":soon(300),"isApiErrorMessage":true,
+    let mut line = json!({"type":"assistant","timestamp":"%t","isApiErrorMessage":true,
         "message":{"role":"assistant","content":[{"type":"text","text":"It stopped"}]}});
     for (name, value) in more.as_object().unwrap() {
         line[name] = value.clone();
     }
     line.to_string()
+}
+/// The same, written just now.
+fn ended(kind: &str, until: chrono::DateTime<chrono::Utc>) -> String {
+    ends(kind, until).replace("%t", &now().to_rfc3339())
 }
 fn now() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now()
@@ -122,7 +126,7 @@ async fn after_the_second_time_a_person_decides() {
         shop.rested(|run| {
             (run["again"], run["rest"]["until"]) = (json!(2), json!(now()));
         });
-        shop.client(Some(&ends("limit", soon(3))));
+        shop.client(Some(&ends("limit", soon(12))));
         shop.paused(json!({"go":CARD}));
         let (mut child, _) = listener(&shop.desk.bench).await;
         until("the question", || shop.accounts().len() == 2).await;
@@ -244,7 +248,7 @@ async fn a_session_of_a_person_is_one_card() {
             let mut file = fs::OpenOptions::new().append(true).open(&record).unwrap();
             std::io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).unwrap();
         };
-        write(&ends("limit", soon(8)));
+        write(&ended("limit", soon(8)));
         let (mut child, socket) = listener(&shop.desk.bench).await;
         let mut window = Window::open(&shop.desk, &socket, 1).await;
         until("the question", || !shop.accounts().is_empty()).await;
@@ -292,7 +296,7 @@ async fn a_window_says_how_it_was_started() {
     shop.says(json!({"paused":{"go":CARD}}));
     let seat = shop.desk.seat(1);
     let record = format!("claude/projects/p/{}.jsonl", seat.session);
-    let limit = ends("limit", soon(60));
+    let limit = ended("limit", soon(60));
     shop.desk.bench.home.write(&record, &format!("{limit}\n"));
     let (mut child, _) = listener(&shop.desk.bench).await;
     let (mut window, input, entry) = client(&shop.desk).await;
@@ -316,8 +320,8 @@ async fn a_session_that_stops_again_is_not_forgotten() {
         shop.says(json!({"paused":{"go":CARD}}));
         let seat = shop.desk.seat(1);
         let record = format!("claude/projects/p/{}.jsonl", seat.session);
-        let limit = ends("limit", soon(8));
-        shop.desk.bench.home.write(&record, &format!("{limit}\n"));
+        let limit = ended("limit", soon(8));
+        shop.desk.bench.home.write(&record, &format!("{HELLO}\n{limit}\n"));
         let (mut child, socket) = listener(&shop.desk.bench).await;
         let window = Window::open(&shop.desk, &socket, 1).await;
         until("the question", || !shop.accounts().is_empty()).await;
