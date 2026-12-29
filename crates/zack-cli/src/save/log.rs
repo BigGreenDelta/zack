@@ -413,23 +413,22 @@ impl Log {
                         }
                     }
                 }
-                "user" => {
+                "user"
                     if row["isMeta"] != true
                         && row["isCompactSummary"] != true
                         && row["isVisibleInTranscriptOnly"] != true
-                        && human(&row)
+                        && human(&row) =>
+                {
+                    for b in content
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|b| b["type"] == "tool_result")
                     {
-                        for b in content
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter(|b| b["type"] == "tool_result")
-                        {
-                            chat.result(&b["content"]);
-                        }
-                        if row["toolUseResult"].is_null() {
-                            chat.user(content, time, &key);
-                        }
+                        chat.result(&b["content"]);
+                    }
+                    if row["toolUseResult"].is_null() {
+                        chat.user(content, time, &key);
                     }
                 }
                 _ => (),

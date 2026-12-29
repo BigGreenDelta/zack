@@ -361,11 +361,11 @@ async fn send(client: &Client, log: &Log, urgent: bool) -> Result<String> {
     let mut output = format!("{label}: {}/wiki/saved/{id}", profile.origin);
     if changed {
         output.push('\n');
-        output += &t!("saved.changed");
+        output += t!("saved.changed");
     }
     if (saved.is_some() || changed) && writable.is_none() {
         output.push('\n');
-        output += &t!("saved.read_only");
+        output += t!("saved.read_only");
     }
     Ok(output)
 }
