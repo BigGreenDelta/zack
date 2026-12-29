@@ -1036,7 +1036,7 @@ async fn a_mail_address_leads_to_the_company() {
         (back.get("companies"), &back["company"]),
         (None, &json!("Own"))
     );
-    w.sql("INSERT INTO crm_settings(workspace_id,id,company_by_mail) VALUES($1,$1,false)")
+    w.sql("UPDATE crm_settings SET company_by_mail=false WHERE workspace_id=$1")
         .await;
     let off = w
         .contact(w.ada, json!({"name":"Off","email":"off@delta.com"}))
@@ -1319,7 +1319,7 @@ async fn contacts_of_before_keep_everything() {
     assert_eq!(read().await, before);
 
     let w = World::on(admin.clone(), options, ada).await;
-    // The dates come with the first sweep, and nothing else changes.
+    // The dates come with the first sweep, and nothing else of them changes.
     let report = sweep::sweep_workspace(&w.core, w.ws).await.unwrap();
     assert!(report.dates > 0);
     assert_eq!(read().await, before);
@@ -1339,7 +1339,12 @@ async fn contacts_of_before_keep_everything() {
         let silent = s(&c["name"]).ends_with('7');
         assert_eq!(notes["total_count"], if silent { 0 } else { 2 });
         if !silent {
-            assert_eq!(notes["items"][0]["about"], json!({"contacts":[c["id"]]}));
+            // The sweep made a customer of them, and the note is about that one too.
+            let about = &notes["items"][0]["about"];
+            assert_eq!(
+                (&about["contacts"], &about["companies"]),
+                (&json!([c["id"]]), &c["companies"])
+            );
             assert_eq!(
                 (&c["last"], &c["contacted"]),
                 (

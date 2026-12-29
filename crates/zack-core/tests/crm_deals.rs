@@ -843,12 +843,12 @@ impl World {
         all.map(|n| s(n).to_owned()).collect()
     }
 }
-const ENGLISH: [&str; 6] = ["Sales", "First talk", "Offer", "Contract", "Won", "Lost"];
+const ENGLISH: [&str; 6] = ["Sales", "Lead", "Talking", "Offer", "Won", "Lost"];
 const GERMAN: [&str; 6] = [
     "Vertrieb",
-    "Erstgespräch",
+    "Lead",
+    "Im Gespräch",
     "Angebot",
-    "Vertrag",
     "Gewonnen",
     "Verloren",
 ];

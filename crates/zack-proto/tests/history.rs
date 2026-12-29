@@ -921,6 +921,14 @@ fn examples() -> Vec<(Event, &'static str)> {
             "Zack canceled it after a week in the backlog without a renewal",
         ),
         (
+            save("sweep.customers", "deal", json!([])),
+            "The update to 1.1 made a customer with a stage out of the contacts",
+        ),
+        (
+            issue("sweep.customers", json!([])),
+            "The update to 1.1 tied it to its customer",
+        ),
+        (
             save("sweep.proposal", "proposal", json!([])),
             "A suggestion expired because nobody decided on it",
         ),

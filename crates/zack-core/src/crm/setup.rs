@@ -137,11 +137,12 @@ pub async fn crm_setup(
 
 // ---- The first use ----
 
-/// What every team starts with. The names are words of the team from then on, so they can be changed.
+/// What every team starts with: the stages that a contact had in 1.0, in the same order. The names
+/// are words of the team from then on, so they can be changed.
 const FIRST: [(Key, StageKind); 5] = [
-    (Key::named(KEYS, "crm_first.first_talk"), StageKind::Open),
+    (Key::named(KEYS, "crm_first.lead"), StageKind::Open),
+    (Key::named(KEYS, "crm_first.talking"), StageKind::Open),
     (Key::named(KEYS, "crm_first.offer"), StageKind::Open),
-    (Key::named(KEYS, "crm_first.contract"), StageKind::Open),
     (Key::named(KEYS, "crm_first.won"), StageKind::Won),
     (Key::named(KEYS, "crm_first.lost"), StageKind::Lost),
 ];
@@ -165,10 +166,54 @@ async fn language(tx: &mut Tx<'_>, p: AuthContext) -> Result<Option<String>, Err
     .map_err(db)
 }
 
-/// Makes the settings and the first pipeline if they are missing. The caller holds the workspace
-/// lock, so two servers do this one after the other and the second finds everything there.
+/// The language that most of the team speaks, as far as anybody said it.
+async fn common(tx: &mut Tx<'_>, workspace: Id) -> Result<Option<String>, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT left(digest_language,2) FROM actors WHERE workspace_id=$1 AND kind='human' AND digest_language IS NOT NULL
+         GROUP BY 1 ORDER BY count(*) DESC,min(created_at) LIMIT 1",
+    )
+    .bind(workspace)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+async fn ready(tx: &mut Tx<'_>, workspace: Id) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM crm_settings WHERE workspace_id=$1) AND EXISTS(SELECT FROM crm_pipelines WHERE workspace_id=$1)",
+    )
+    .bind(workspace)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+/// Makes the settings and the first pipeline if they are missing, and customers of the contacts that
+/// a team brings from 1.0. The caller holds the workspace lock, so two servers do this one after the
+/// other and the second finds everything there. Every write that makes a customer calls it first.
 pub(crate) async fn first_use(tx: &mut Tx<'_>, p: AuthContext) -> Result<bool, ErrorCode> {
-    let workspace = p.workspace;
+    if ready(tx, p.workspace).await? {
+        return Ok(false);
+    }
+    let language = language(tx, p).await?;
+    make(tx, p.workspace, language).await
+}
+/// The same for the sweep, which nobody asks: a team that comes from 1.0 finds its customers there.
+/// How many contacts it had.
+pub(crate) async fn bring(tx: &mut Tx<'_>, workspace: Id) -> Result<u32, ErrorCode> {
+    let contacts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND NOT EXISTS(SELECT FROM crm_pipelines WHERE workspace_id=$1)",
+    )
+    .bind(workspace)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if contacts > 0 {
+        let language = common(tx, workspace).await?;
+        make(tx, workspace, language).await?;
+    }
+    contacts.try_into().map_err(|_| Unavailable)
+}
+async fn make(tx: &mut Tx<'_>, workspace: Id, language: Option<String>) -> Result<bool, ErrorCode> {
     let mut frame = Frame::default();
     let made = sqlx::query(
         "INSERT INTO crm_settings(workspace_id,id) VALUES($1,$1) ON CONFLICT DO NOTHING",
@@ -181,7 +226,6 @@ pub(crate) async fn first_use(tx: &mut Tx<'_>, p: AuthContext) -> Result<bool, E
     if new {
         frame.upsert("crm_settings", workspace, Rev::from(1));
     }
-    let language = language(tx, p).await?;
     let (name, words) = first(language.as_deref());
     let stages: Vec<DealStage> = words
         .iter()
@@ -210,6 +254,7 @@ pub(crate) async fn first_use(tx: &mut Tx<'_>, p: AuthContext) -> Result<bool, E
     if let Some(id) = made {
         frame.upsert("crm_pipeline", id, Rev::new(rev)?);
         new = true;
+        super::upgrade::customers(tx, workspace, (id, &stages), &mut frame).await?;
     }
     if new {
         crate::backlinks::separate_timelines(tx, workspace, &mut frame).await?;
@@ -218,7 +263,8 @@ pub(crate) async fn first_use(tx: &mut Tx<'_>, p: AuthContext) -> Result<bool, E
     Ok(new)
 }
 /// The first pipeline while it waits for somebody whose language is known: made for one whose
-/// language is not, touched by nobody, and without a deal. Then their words replace the English ones.
+/// language is not, touched by nobody, and without a deal but the ones that came from 1.0 with it.
+/// Then their words replace the English ones.
 async fn unsettled(tx: &mut Tx<'_>, workspace: Id) -> Result<Option<Pipeline>, ErrorCode> {
     let mut all = pipelines(tx, workspace, None).await?;
     let one = if all.len() == 1 { all.pop() } else { None };
@@ -234,11 +280,14 @@ async fn unsettled(tx: &mut Tx<'_>, workspace: Id) -> Result<Option<Pipeline>, E
     let Some(one) = one.filter(same) else {
         return Ok(None);
     };
-    let deals: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM deals WHERE workspace_id=$1)")
-        .bind(workspace)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(db)?;
+    let deals: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM deals d JOIN crm_pipelines p ON p.workspace_id=$1 AND p.id=d.pipeline_id
+           WHERE d.workspace_id=$1 AND (d.rev>1 OR d.source IS NOT NULL OR d.created_at>=p.created_at))",
+    )
+    .bind(workspace)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok((!deals).then_some(one))
 }
 async fn settle(tx: &mut Tx<'_>, p: AuthContext) -> Result<bool, ErrorCode> {
@@ -280,14 +329,7 @@ pub(crate) async fn begin(core: &Core, p: AuthContext) -> Result<(), ErrorCode> 
     {
         let mut tx = core.read(p).await?;
         Viewer::load(&mut tx, p).await?;
-        let ready: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM crm_settings WHERE workspace_id=$1) AND EXISTS(SELECT FROM crm_pipelines WHERE workspace_id=$1)",
-        )
-        .bind(p.workspace)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
-        let ready = ready
+        let ready = ready(&mut tx, p.workspace).await?
             && (language(&mut tx, p).await?.is_none()
                 || unsettled(&mut tx, p.workspace).await?.is_none());
         // The question itself is refused if the team does not use this part.

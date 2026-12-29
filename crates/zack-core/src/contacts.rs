@@ -491,6 +491,7 @@ pub async fn contact_save(
 ) -> Result<ContactSaveOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let workspace = viewer.workspace;
+    setup::first_use(tx, call.auth).await?;
     let before = stored(tx, workspace, &[input.id]).await?.pop();
     let old = before.as_ref();
     // Somebody else's private contact looks missing, whatever revision was expected.

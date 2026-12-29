@@ -8,13 +8,19 @@ Contacts, companies and deals, with everything that was said and what comes next
 
 **See who is next.** **Tasks** shows what is overdue, for today and for later, by day, by customer or by month. **Work through** takes one after the other, with the customer beside it. In the lists, **No next step** finds everybody who would be forgotten.
 
-**Move deals.** Drag a card to its next stage, or press <kbd>Alt</kbd> and an arrow key. A team starts with First talk, Offer, Contract, Won and Lost, and an admin renames, adds and removes stages. Amounts in two currencies are never added up.
+**Move deals.** Drag a card to its next stage, or press <kbd>Alt</kbd> and an arrow key. A team starts with Lead, Talking, Offer, Won and Lost, and an admin renames, adds and removes stages. Amounts in two currencies are never added up.
 
 **Make a list your own.** Filter, sort, choose columns, and save it as a view for yourself or for everybody. An admin adds fields of your own under **Settings › Customers**.
 
 **On a phone,** open your server in the browser: search, call or mail with one tap, write down what was said, finish a task.
 
 **Private:** a contact, a company or a deal is for the whole team or only for you. What everybody sees never points at something private.
+
+## Coming from 1.0
+
+The first time 1.1 runs, the contacts of 1.0 become customers by themselves, once. People with the same company become one firm, however its name was written. Each firm, and each person without one, stands in the stage that the furthest of its people had, with its project, its assignee and its next issue. Private contacts stay among themselves. Archived contacts stay archived, and get no stage.
+
+A computer that still runs 1.0 goes on showing its contacts with their stages. A stage that somebody changes there is kept with the contact and does not move the customer, and a contact that somebody adds there has no stage in 1.1 yet. Update it soon.
 
 ## Bring in what you have
 

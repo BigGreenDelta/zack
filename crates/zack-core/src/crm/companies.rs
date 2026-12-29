@@ -4,7 +4,7 @@ use super::hand::{by_hand, line, list};
 use super::links::{Whose, circle, fits, labelled, loosen, next_tasks, settle, unnamed};
 use super::notes;
 use super::query::{Query, Setup};
-use super::setup::own_fields;
+use super::setup::{first_use, own_fields};
 use crate::access::{
     Cursor, Get, Viewer, cited, db, json, object, page_size, refuse, rows_by_id, visible, wire,
     wrong,
@@ -260,6 +260,7 @@ pub async fn company_save(
 ) -> Result<CompanySaveOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let workspace = viewer.workspace;
+    first_use(tx, call.auth).await?;
     let before = stored(tx, workspace, &[input.id]).await?.pop();
     let old = before.as_ref();
     // Somebody else's private company looks missing, whatever revision was expected.
