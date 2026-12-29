@@ -297,7 +297,9 @@ impl Core {
         }
         let key = envelope.idempotency_key.ok_or(ErrorCode::InvalidInput)?;
         well_formed(&key)?;
-        let done = self.execute(tx, p, envelope.input, key, false, true).await?;
+        let done = self
+            .execute(tx, p, envelope.input, key, false, true)
+            .await?;
         let hint = finish(tx, p, &done).await?;
         Ok((done.output, hint))
     }
