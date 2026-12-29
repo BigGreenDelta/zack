@@ -53,7 +53,16 @@ pub fn view(s: &State, (width, height): (f32, f32)) -> El {
         .child(head);
     if all.is_empty() {
         let size = TextStyle::new(36.0, 600.0).lh(44.0).tracking(-0.7);
-        let note = "A session shows up here as soon as it starts.";
+        let (words, note) = match s.lives.lost {
+            true => (
+                "The server does not answer",
+                "What your agents do shows up here as soon as it does.",
+            ),
+            false => (
+                "No agent is at work",
+                "A session shows up here as soon as it starts.",
+            ),
+        };
         return page.child(
             col()
                 .grow(1.0)
@@ -61,7 +70,7 @@ pub fn view(s: &State, (width, height): (f32, f32)) -> El {
                 .justify_center()
                 .gap(12.0)
                 .pb(HEAD)
-                .child(txt("No agent is at work", size, t.ink))
+                .child(txt(words, size, t.ink))
                 .child(txt(note, SECTION, t.ink2)),
         );
     }

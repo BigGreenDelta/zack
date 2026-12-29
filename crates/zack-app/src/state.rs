@@ -2183,6 +2183,7 @@ impl State {
         }
         self.follow_page(&db);
         let old = std::mem::replace(&mut self.db, db);
+        self.settle_lives();
         self.follow(&old);
         self.unfold();
         if self.cols.is_empty() {
@@ -2597,14 +2598,18 @@ impl State {
     fn take_in(&mut self, news: Vec<sync::News>) -> bool {
         let before = self.before_news();
         let mut closed = false;
-        // Every round tells these two, and mostly nothing new.
-        let quiet = |n: &_| matches!(n, sync::News::Link { .. } | sync::News::VaultUnavailable(_));
+        // Every round tells these, and mostly nothing new.
+        let quiet = |n: &_| {
+            use sync::News::*;
+            matches!(n, Link { .. } | VaultUnavailable(_) | Now(_) | Lost)
+        };
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
             (link, s.vault_unavailable, failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
+        let mut moved = false;
         for n in news {
             match n {
                 sync::News::Db(db) => {
@@ -2748,7 +2753,9 @@ impl State {
                 }
                 sync::News::Say(text) => self.say(text, ToastAct::None),
                 sync::News::Now(_) if self.locked.is_some() => {}
-                sync::News::Now(now) => self.lives = Lives::from(*now),
+                sync::News::Now(now) => moved |= self.live_now(Lives::from(*now)),
+                sync::News::Lost if self.locked.is_some() => {}
+                sync::News::Lost => moved |= self.live_now(Lives::lost()),
                 // Nothing of a workspace that closed meanwhile.
                 sync::News::Found(..) if self.locked.is_some() => {}
                 sync::News::Found(query, hits) => self.found = (query, hits),
@@ -2775,7 +2782,7 @@ impl State {
             }
         }
         self.after_news(before, closed);
-        changed || was != told(self)
+        changed || moved || was != told(self)
     }
     /// The questions and the agents there are.
     fn known(&self) -> [HashSet<String>; 2] {

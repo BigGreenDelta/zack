@@ -1,5 +1,5 @@
 //! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
-use crate::model::{AgentState, Ask, AskKind, Db, St, Suggested};
+use crate::model::{Ask, AskKind, Db, St, Suggested};
 use crate::now::{Life, Lives};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
@@ -236,12 +236,7 @@ fn lives(s: &mut State, n: usize) {
     // What the workspace says about them is the same.
     for life in &all {
         if let Some(a) = s.db.agent_mut(&life.session) {
-            a.state = match life.state {
-                Working => AgentState::Working,
-                WaitingForHuman => AgentState::Waiting,
-                HandingOff => AgentState::HandingOff,
-                Idle => AgentState::Idle,
-            };
+            a.state = life.state.into();
         }
     }
     s.lives = Lives::new(all, at);

@@ -353,6 +353,8 @@ pub enum AgentState {
     Waiting,
     HandingOff,
     Idle,
+    /// The server does not answer, so nobody here can say.
+    Unknown,
 }
 impl AgentState {
     pub fn name(self) -> &'static str {
@@ -361,6 +363,7 @@ impl AgentState {
             AgentState::Waiting => "Waiting",
             AgentState::HandingOff => "Handing off",
             AgentState::Idle => "Idle",
+            AgentState::Unknown => "No answer",
         }
     }
 }
@@ -380,6 +383,8 @@ pub struct Agent {
     /// The last word of it. The computer under it sends signs of its own.
     pub heard: Option<chrono::DateTime<chrono::Utc>>,
 }
+/// How an agent wakes whose computer holds a line to the server.
+pub const INSTANTLY: &str = "Instantly";
 impl Agent {
     /// "Quiet for 6 min" instead of "Working". That it is stuck would be a guess.
     pub fn quiet(&self, db: &Db) -> Option<String> {

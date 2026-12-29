@@ -35,6 +35,21 @@ impl Desk {
         let reply = self.agent.op(&self.lab, "session.beat", input, &key).await;
         reply.is(200).json()["data"].clone()
     }
+    /// An issue that this agent takes on.
+    async fn begun(&self, title: &str, who: &Device) -> Value {
+        let fields = json!({"title":title,"assignee":who.id("actor_id")});
+        let new = json!({"id":Id::new_v4(),"mode":"commit","fields":fields});
+        let new = self.saves(&self.app, "issue.create", new).await["value"].clone();
+        self.moves(who, &new, "in_progress").await
+    }
+    async fn moves(&self, who: &Device, issue: &Value, to: &str) -> Value {
+        let input = json!({"id":issue["id"],"expected":issue["rev"],"status":to});
+        self.saves(who, "issue.transition", input).await
+    }
+    async fn saves(&self, who: &Device, op: &str, input: Value) -> Value {
+        let key = format!("now-{}", Id::new_v4());
+        who.op(&self.lab, op, input, &key).await.is(200).json()["data"].clone()
+    }
     async fn tell(&self, who: &Device, body: &Value) -> Res {
         let (bearer, token) = (who.bearer(), who.text("access_token"));
         let extra = [("authorization", bearer.as_str())];
@@ -140,12 +155,7 @@ async fn only_the_person_of_an_agent_reads_what_it_does() {
     let cookie = lab.sign_in(&email).await;
     let other = lab.connect(&cookie, "Another Mac", "zack-app").await;
     let stranger = lab.connect(&cookie, "Another agent", "zack-cli").await;
-    let new = json!({"id":Id::new_v4(),"mode":"commit","fields":{"title":"Round up"}});
-    let new = desk
-        .app
-        .op(lab, "issue.create", new, "now-issue-0000001")
-        .await;
-    let issue = new.is(200).json()["data"]["value"]["id"].clone();
+    let issue = desk.begun("Round up", &desk.agent).await["id"].clone();
     desk.beat(json!({"issue":issue})).await;
     desk.tell(&desk.agent, &desk.does("run", "cargo test", 8))
         .await
@@ -198,6 +208,47 @@ async fn only_the_person_of_an_agent_reads_what_it_does() {
     lab.exec("UPDATE issues SET status='done' WHERE workspace_id=$1")
         .await;
     assert_eq!(desk.seen_by(&desk.app).await[0]["issue"], Value::Null);
+}
+
+/// A computer hears nothing when somebody else moves the issue, and goes on naming it.
+#[tokio::test]
+async fn an_issue_belongs_to_the_session_that_is_at_work_on_it() {
+    let desk = Desk::new().await;
+    let lab = &desk.lab;
+    let cookie = lab.sign_in("mara@example.test").await;
+    let second = lab.connect(&cookie, "Second agent", "zack-cli").await;
+    let taken = desk.begun("Round up", &desk.agent).await;
+    let issue = &taken["id"];
+    let on = async || {
+        desk.beat(json!({"issue":issue})).await;
+        desk.tell(&desk.agent, &desk.does("read", "x", 0))
+            .await
+            .is(200);
+        let all = desk.seen_by(&desk.app).await;
+        let has = all.iter().filter(|s| s["issue"] == *issue);
+        has.map(|s| s["actor"].clone()).collect::<Vec<_>>()
+    };
+    let bound = async || {
+        let sql =
+            "SELECT count(*) FROM agent_sessions WHERE workspace_id=$1 AND issue_id IS NOT NULL";
+        lab.count(sql).await
+    };
+    let id = |who: &Device| json!(who.id("actor_id"));
+    assert_eq!(on().await, [id(&desk.agent)]);
+    assert_eq!(bound().await, 1);
+    // A person takes it back. The row of the session loses it at once, for everybody.
+    let back = desk.moves(&desk.app, &taken, "in_review").await;
+    assert_eq!(bound().await, 0);
+    assert_eq!(on().await, Vec::<Value>::new());
+    let to = json!({"id":issue,"expected":back["rev"],"patch":{"assignee":id(&second)}});
+    let given = desk.saves(&desk.app, "issue.update", to).await["value"].clone();
+    desk.moves(&second, &given, "in_progress").await;
+    assert_eq!(on().await, Vec::<Value>::new(), "the other one has it");
+    let session =
+        json!({"session_id":Id::new_v4(),"state":"working","listener":true,"issue":issue});
+    desk.saves(&second, "session.beat", session).await;
+    assert_eq!(on().await, [id(&second)]);
+    assert_eq!(bound().await, 1);
 }
 
 #[tokio::test]
@@ -283,12 +334,7 @@ async fn the_page_shows_every_session_large_and_to_its_person_alone() {
     let door = page("").await;
     assert!(door.contains("Sign in to Zack") && !door.contains("http-equiv=\"refresh\""));
 
-    let new = json!({"id":Id::new_v4(),"mode":"commit","fields":{"title":"<b>Round up</b>"}});
-    let new = desk
-        .app
-        .op(lab, "issue.create", new, "now-issue-0000002")
-        .await;
-    let issue = new.is(200).json()["data"]["value"]["id"].clone();
+    let issue = desk.begun("<b>Round up</b>", &desk.agent).await["id"].clone();
     desk.beat(json!({"issue":issue})).await;
     desk.tell(&desk.agent, &desk.does("edit", "src/<i>.rs", 8))
         .await

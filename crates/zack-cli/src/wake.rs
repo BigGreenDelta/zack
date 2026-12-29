@@ -1611,9 +1611,8 @@ impl Waker {
             let did = course.did.get(id);
             did.is_none_or(|(old, at)| *old != seen.doing || at.elapsed() >= STEP)
         };
-        if !all.iter().any(due) {
-            return Ok(());
-        }
+        // Only these: each one is a row that the server writes.
+        let all: Vec<_> = all.into_iter().filter(due).collect();
         for part in all.chunks(SESSIONS) {
             let did = part.iter().map(|(session, seen)| Did {
                 session: *session,

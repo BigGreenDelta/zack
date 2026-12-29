@@ -6,7 +6,7 @@ use crate::state::{Act, State, left};
 use crate::theme::Tokens;
 use rune::{El, col, el, row};
 
-pub fn view(s: &State) -> El {
+pub fn view(s: &State, width: f32) -> El {
     let t = &s.t;
     let tab = |l: &str, v| (l.to_string(), s.vault_tab == v, Act::VaultTab(v));
     col()
@@ -18,14 +18,20 @@ pub fn view(s: &State) -> El {
             vec![tab("Agents", false), tab("Vault", true)],
             vec![],
         ))
-        .child(if s.vault_tab { vault(s) } else { agents(s) })
+        .child(if s.vault_tab {
+            vault(s)
+        } else {
+            agents(s, width)
+        })
 }
 
 fn state_dot(s: &State, a: AgentState) -> El {
     let t = &s.t;
     let g = match a {
         AgentState::HandingOff => ic(&icons::RIGHT, 12.0, t.ink2),
-        AgentState::Idle => el().size(8.0, 8.0).radius(4.0).border(1.5, t.idle),
+        AgentState::Idle | AgentState::Unknown => {
+            el().size(8.0, 8.0).radius(4.0).border(1.5, t.idle)
+        }
         AgentState::Working => dot(8.0, t.working.glyph),
         AgentState::Waiting => dot(8.0, t.needs.glyph),
     };
@@ -54,7 +60,12 @@ fn acts(width: f32) -> El {
     row().w(width).gap(8.0).items_center().justify_end()
 }
 
-fn agents(s: &State) -> El {
+fn agents(s: &State, width: f32) -> El {
+    // What an agent does is a sentence. Where room is short it gets some from the words beside it.
+    let [name, state_w, machine, wake, access] = match width < 900.0 {
+        true => [0.24, 0.37, 0.14, 0.13, 0.12],
+        false => [0.25, 0.27, 0.15, 0.16, 0.17],
+    };
     let t = &s.t;
     let live = s.live.is_some();
     let note = match s.conn {
@@ -81,11 +92,11 @@ fn agents(s: &State) -> El {
             copy(Kind::Primary, "Copy connect prompt")
         });
     let heads = [
-        ("Agent", 0.25),
-        ("State", 0.27),
-        ("Machine", 0.15),
-        ("Wake", 0.16),
-        ("Access", 0.17),
+        ("Agent", name),
+        ("State", state_w),
+        ("Machine", machine),
+        ("Wake", wake),
+        ("Access", access),
         ("", 126.0),
     ];
     let rows = s.agents().into_iter().map(|a| {
@@ -113,15 +124,15 @@ fn agents(s: &State) -> El {
         let e = table_row(t)
             .key(format!("agent-{}", a.id))
             .child(cell(
-                0.25,
+                name,
                 row()
                     .child(badge(s, &a.id))
                     .child(cut(&a.id, MEDIUM, t.ink)),
             ))
-            .child(cell(0.27, state))
-            .child(cell(0.15, row().child(cut(&a.machine, BODY, t.ink2))))
-            .child(cell(0.16, row().child(cut(&a.wake, BODY, t.ink2))))
-            .child(cell(0.17, row().child(cut(&a.access, BODY, t.ink3))))
+            .child(cell(state_w, state))
+            .child(cell(machine, row().child(cut(&a.machine, BODY, t.ink2))))
+            .child(cell(wake, row().child(cut(&a.wake, BODY, t.ink2))))
+            .child(cell(access, row().child(cut(&a.access, BODY, t.ink3))))
             .child(acts(126.0).children(revoke(
                 s,
                 format!("a:{}", a.id),
@@ -147,10 +158,10 @@ fn agents(s: &State) -> El {
     outer.child(inner)
 }
 
-/// Only Claude Code tells that it waits in its own window. Silence about the others would look like
-/// good news.
+/// Only Claude Code and OpenCode tell that they wait in their own window. Silence about the others
+/// would look like good news.
 fn window_note(t: &Tokens) -> El {
-    let note = "When Claude Code waits for you in its own window, the Inbox says so. Other agents do not tell Zack, so look there yourself.";
+    let note = "When Claude Code or OpenCode waits for you in its own window, the Inbox says so. Other agents do not tell Zack, so look there yourself.";
     para(note, BODY, t.ink3).px(8.0).py(12.0)
 }
 

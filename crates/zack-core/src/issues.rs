@@ -1116,6 +1116,11 @@ async fn record_with(
     {
         ready::follow(tx, call.auth.workspace, &mut frame, &[parent], None).await?;
     }
+    let at_work = |b: &Loaded| b.issue.status == Status::InProgress;
+    if before.is_some_and(at_work) {
+        let freed = crate::now::release(tx, call.auth.workspace, after.issue.id, &mut frame);
+        Box::pin(freed).await?;
+    }
     // Work that somebody else ended is news to whoever wanted it or was at it.
     let ended = |i: &Issue| i.status == Status::Canceled || i.archived.is_some();
     if ended(&after.issue) && before.is_some_and(|b| !ended(&b.issue)) {

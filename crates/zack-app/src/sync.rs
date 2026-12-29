@@ -80,8 +80,10 @@ pub enum News {
         found: Result<Value, String>,
     },
     Say(String),
-    /// What the agents of this person do right now. Only sent when that changed.
+    /// What the agents of this person do right now. Sent when that changed, and now and then.
     Now(Box<Now>),
+    /// Nobody confirms the last one of these any more, so it says nothing.
+    Lost,
     /// What the server found for exactly this text, best first.
     Found(String, Vec<Hit>),
     /// Something did not happen. It is said as a warning.
@@ -204,7 +206,7 @@ pub struct Handle {
     /// The text of the open search. Only the latest matters, and it never causes a pull.
     query: watch::Sender<String>,
     /// Whether the window shows what the agents do right now. Nobody asks for it otherwise.
-    lives: watch::Sender<bool>,
+    lives: watch::Sender<Option<Pace>>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
@@ -225,7 +227,7 @@ impl Handle {
             agents: None,
             tx,
             query: watch::channel(String::new()).0,
-            lives: watch::channel(false).0,
+            lives: watch::channel(None).0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
@@ -410,8 +412,8 @@ impl Handle {
     pub fn undo(&mut self, keys: Vec<String>) {
         self.submit(Cmd::Undo(keys));
     }
-    /// Answered by [`News::Now`], again and again as long as it is shown.
-    pub fn lives(&self, shown: bool) {
+    /// Answered by [`News::Now`], again and again as long as somebody can see it.
+    pub fn lives(&self, shown: Option<Pace>) {
         self.lives
             .send_if_modified(|on| std::mem::replace(on, shown) != shown);
     }
@@ -710,7 +712,7 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
-    let (lives, shown) = watch::channel(false);
+    let (lives, shown) = watch::channel(None);
     let wake = Arc::new(Mutex::new(wake));
     let origin = login.origin.clone();
     let hurry = Arc::new(Notify::new());
@@ -2419,20 +2421,40 @@ async fn find(
     }
 }
 
-/// Ask what the agents of this person do right now, every few seconds and only while a window shows
-/// it. No hint says that it changed: it does so all the time, and it is no row of the replica. A
-/// failure is silent, because the line has its age.
+/// How often the server is asked what the agents do: for a line on the screen, or only for the
+/// number of those at work, which stands beside every screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    Line,
+    Number,
+}
+/// Without an answer for this long, and for the one that is still awaited, nobody knows any more
+/// what an agent does. The server gives up a silent computer after as long: 90 seconds.
+const LOST: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 80 });
+/// The same answer is told again after this, so whoever keeps it knows how old it is.
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 0 } else { 30 });
+
+/// Ask what the agents do as long as somebody can see it. A change of theirs wakes nobody, so this
+/// comes round by itself.
 async fn now(
     logins: watch::Receiver<Option<Login>>,
     http: reqwest::Client,
-    mut shown: watch::Receiver<bool>,
+    mut shown: watch::Receiver<Option<Pace>>,
     tell: impl Fn(News),
 ) {
     use std::time::Duration;
     const TARGET: &str = "/api/v1/now";
-    let mut told: Option<(Login, Vec<Live>)> = None;
-    while shown.wait_for(|on| *on).await.is_ok() {
-        let mut wait = Duration::from_secs(3);
+    let mut told: Option<(Login, Vec<Live>, Instant)> = None;
+    // The last answer, and whether it was already said that there is none any more.
+    let (mut heard, mut lost) = (Instant::now(), false);
+    loop {
+        let Ok(pace) = shown.wait_for(Option::is_some).await.map(|pace| *pace) else {
+            return;
+        };
+        let mut wait = Duration::from_secs(match pace {
+            Some(Pace::Number) => 30,
+            _ => 3,
+        });
         let login = logins.borrow().clone();
         if let Some(login) = login
             && let Ok(url) = login.url(TARGET)
@@ -2443,19 +2465,36 @@ async fn now(
             let same = |l: &Login| l.same_credentials(&login);
             match answer.map(serde_json::from_value::<Now>) {
                 Ok(Ok(now)) if logins.borrow().as_ref().is_some_and(same) => {
-                    let known = |(l, old): &(Login, Vec<Live>)| same(l) && *old == now.sessions;
+                    (heard, lost) = (Instant::now(), false);
+                    let known = |(l, old, at): &(Login, Vec<Live>, Instant)| {
+                        same(l) && *old == now.sessions && at.elapsed() < AGAIN
+                    };
                     if !told.as_ref().is_some_and(known) {
-                        told = Some((login, now.sessions.clone()));
+                        told = Some((login, now.sessions.clone(), heard));
                         tell(News::Now(Box::new(now)));
                     }
                 }
                 // A server from before this, or one with words that this program does not know.
-                Err(Fail::No(_)) | Ok(Err(_)) => wait = Duration::from_secs(600),
+                Err(Fail::No(_)) | Ok(Err(_)) => {
+                    wait = Duration::from_secs(600);
+                    if told.is_none() {
+                        heard = Instant::now();
+                    }
+                }
                 _ => {}
             }
         }
+        if !lost {
+            match LOST.checked_sub(heard.elapsed()).filter(|d| !d.is_zero()) {
+                Some(left) => wait = wait.min(left),
+                None => {
+                    (told, lost) = (None, true);
+                    tell(News::Lost);
+                }
+            }
+        }
         // Whoever looks away and back again hears at once how it is by then.
-        let _ = tokio::time::timeout(wait, shown.wait_for(|on| !*on)).await;
+        let _ = tokio::time::timeout(wait, shown.wait_for(|now| *now != pace)).await;
     }
 }
 
@@ -3341,7 +3380,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             on: number(&r.data["issue"]),
             machine: target.unwrap_or("Unknown").into(),
             wake: if listener {
-                "Instantly".into()
+                INSTANTLY.into()
             } else {
                 no_sign(&seen)
             },
