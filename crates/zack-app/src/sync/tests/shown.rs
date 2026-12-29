@@ -1113,6 +1113,11 @@ fn rewrites(d: &mut Db, n: usize, before: &str, after: &str) {
     a.suggested = Some(x);
 }
 impl Desk {
+    /// Whether this suggestion is shown in full.
+    fn full(&self, id: &str) -> bool {
+        let ask = self.ui.state.ask(id).unwrap();
+        ask.suggested.as_ref().unwrap().full
+    }
     /// How far below the lower edge of its pane the text with these words ends.
     fn below(&self, words: &str) -> f32 {
         let all = self.ui.elements();
@@ -1184,7 +1189,7 @@ fn enter_reads_on_until_all_of_it_was_in_sight() {
     let mut d = Desk::new("i2");
     d.sync(|d| rewrites(d, 0, "Initial text", &new));
     d.wait(1.0);
-    while !d.ui.state.db.inbox[0].suggested.as_ref().unwrap().full {
+    while !d.full("i2") {
         d.enter();
         d.wait(0.5);
     }
@@ -1665,7 +1670,7 @@ fn a_suggestion_in_full_is_a_new_version_and_stays_open() {
     d.sync(|d| suggests(d, 0, "body", &text));
     d.wait(0.0);
     d.wait(0.5);
-    let full = |d: &Desk| d.ui.state.db.inbox[0].suggested.as_ref().unwrap().full;
+    let full = |d: &Desk| d.full("i2");
     d.enter();
     assert!(full(&d) && d.sent().is_empty());
     d.enter();
@@ -1827,7 +1832,7 @@ fn what_cannot_be_read_cannot_be_answered() {
         };
         let offers = |d: &Desk| {
             let s = &d.ui.state;
-            let all = s.offered(&s.db.inbox[0]).into_iter();
+            let all = s.offered(s.ask("i2").unwrap()).into_iter();
             all.map(|o| o.label).collect::<Vec<_>>()
         };
         let whole = offers(&d);
@@ -1841,13 +1846,13 @@ fn what_cannot_be_read_cannot_be_answered() {
         d.ignored(CHANGED);
         d.wait(0.5);
         assert_eq!(offers(&d), left, "and they stay");
-        let (id, last) = (d.ui.state.db.inbox[0].id.clone(), left.len() - 1);
-        let page = d.ui.state.page_of(&id, last);
+        let (id, last) = ("i2", left.len() - 1);
+        let page = d.ui.state.page_of(id, last);
         let path = if suggestion { "x" } else { "i2" };
         assert_eq!(page.unwrap(), format!("https://zack.test/approve/{path}"));
         d.keys(if suggestion { "2" } else { "1" });
         assert!(d.sent().is_empty());
-        assert!(d.ui.state.ask(&id).is_some());
+        assert!(d.ui.state.ask(id).is_some());
         if !suggestion {
             // The field has no room to type in, but a reply may still be in it.
             d.ui.update(|s, tx| {
@@ -1886,6 +1891,8 @@ fn a_reply_broken_off_by_a_suggestion_is_told_on_its_card() {
     d.keys("ryes");
     d.sync(|d| {
         d.inbox.remove(0);
+        // A question that somebody waits for would come up before it.
+        d.inbox.truncate(1);
         suggests(d, 0, "title", "One");
     });
     d.wait(0.5);
