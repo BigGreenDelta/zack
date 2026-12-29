@@ -339,3 +339,30 @@ async fn contacts_check_people_enabled_only_in_v2_even_with_old_group_membership
         assert!(allowed.applied, "{:?}", allowed.blockers);
     }).await;
 }
+
+#[tokio::test]
+async fn project_settings_warning_counts_people_only_once_and_does_not_block() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        shared(&v1).await;
+        let warning = "Members with Edit in v1 can rename and archive projects in v2";
+        sqlx::query("UPDATE actor SET disabled_at=now() WHERE handle IN ('bob','eve')")
+            .execute(&v1)
+            .await
+            .unwrap();
+        let solo = migrate_v1(&source, Some(&v2), true, Some(KEK), None)
+            .await
+            .unwrap();
+        assert!(!solo.notes.contains_key(warning));
+        sqlx::query("UPDATE actor SET disabled_at=NULL WHERE handle='bob'")
+            .execute(&v1)
+            .await
+            .unwrap();
+        let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None)
+            .await
+            .unwrap();
+        assert!(report.applied, "{:?}", report.blockers);
+        assert_eq!(report.notes.get(warning), Some(&1));
+    })
+    .await;
+}

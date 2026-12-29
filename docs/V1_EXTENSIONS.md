@@ -36,6 +36,9 @@ v1 grant, even if they had a group before being disabled. Agents follow their
 person. V2 owners and their agents already have full workspace access.
 An exact repeat adds no rows to expose.
 
+When more than one person is enabled, the report warns once that members with
+Edit in v1 can rename and archive projects in v2. This warning does not stop the import.
+
 If everyone enabled can already edit, a restriction on Everyone gives a warning
 in `notes`. People invited later will be able to see and edit those projects.
 Review the warnings before inviting anyone. For events tied to a deleted restricted

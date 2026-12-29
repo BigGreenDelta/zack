@@ -380,6 +380,15 @@ fn project_counts(source: &Source) -> Result<HashMap<Id, Counts>, String> {
     Ok(counts)
 }
 
+fn warn_settings(report: &mut MigrationReport, people: impl Iterator<Item = Id>) {
+    if people.collect::<HashSet<_>>().len() > 1 {
+        report.notes.insert(
+            "Members with Edit in v1 can rename and archive projects in v2".into(),
+            1,
+        );
+    }
+}
+
 /// V2 shares projects with every enabled actor. Even agents that need approval
 /// to commit work can comment. Check even when importing contacts alone.
 pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<Vec<Actor>, String> {
@@ -389,6 +398,7 @@ pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<Vec<Actor>, String
     }
     let actors = actors(mapper);
     let report = &mut *mapper.report;
+    warn_settings(report, actors.iter().filter(|a| !a.agent).map(|a| a.id));
     for table in [
         "ours_group_member",
         "ours_group_project",
@@ -514,6 +524,12 @@ pub(super) async fn check_target(
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| fail("reading enabled workspace actors", &e))?;
+    let people = plan.actors.iter().filter(|a| !a.agent).map(|a| a.id);
+    let invited = target
+        .iter()
+        .filter(|(id, person, _)| id == person)
+        .map(|&(id, _, _)| id);
+    warn_settings(report, people.chain(invited));
     let mut extra = Vec::new();
     for (id, person, owner) in target {
         if owner || plan.actors.iter().any(|a| a.id == id) {
