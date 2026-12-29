@@ -89,10 +89,9 @@ impl Relay {
 // A relay can echo a password, a code or a private link in its answer. Never print it.
 fn reason(error: Error) -> &'static str {
     // The async TLS handshake reports a bad certificate as an I/O error.
-    let invalid = error
-        .source()
-        .and_then(|cause| cause.downcast_ref::<io::Error>())
-        .is_some_and(|cause| cause.kind() == io::ErrorKind::InvalidData);
+    let invalid = std::iter::successors(error.source(), |&cause| cause.source())
+        .filter_map(|cause| cause.downcast_ref::<io::Error>())
+        .any(|cause| cause.kind() == io::ErrorKind::InvalidData);
     if error.is_tls() || invalid {
         "SMTP could not start TLS. Check SMTP_HOST, SMTP_SECURITY and the certificate"
     } else if let Some(code) = error.status() {
