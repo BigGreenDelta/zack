@@ -25,8 +25,13 @@ fn project(row: &PgRow) -> Result<Project, ErrorCode> {
         start_date: row.get("start_date"),
         target_date: row.get("target_date"),
         health: row.code("health")?,
-        archived: row.get::<Option<Time>, _>("archived_at").is_some(),
+        archived: gone(row).is_some(),
+        color: row.maybe("color")?,
     })
+}
+/// Set once a row is archived.
+fn gone(row: &PgRow) -> Option<bool> {
+    row.get::<Option<Time>, _>("archived_at").map(|_| true)
 }
 fn milestone(row: &PgRow) -> Result<Milestone, ErrorCode> {
     Ok(Milestone {
@@ -35,6 +40,7 @@ fn milestone(row: &PgRow) -> Result<Milestone, ErrorCode> {
         project: row.get("project_id"),
         name: row.get("name"),
         due_on: row.get("due_on"),
+        archived: gone(row),
     })
 }
 fn cycle(row: &PgRow) -> Result<Cycle, ErrorCode> {
@@ -45,6 +51,7 @@ fn cycle(row: &PgRow) -> Result<Cycle, ErrorCode> {
         name: row.get("name"),
         start: row.get("start_date"),
         end: row.get("end_date"),
+        archived: gone(row),
     })
 }
 fn label(row: &PgRow) -> Result<Label, ErrorCode> {
@@ -124,6 +131,67 @@ pub(crate) async fn wake(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode
     };
     frame.stage_any(tx, origin).await
 }
+/// One row whether it was archived or not. Reads leave archived ones out. This is for the save that
+/// brings one back, and for what an issue already names.
+async fn stored(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    table: &str,
+    id: Id,
+) -> Result<Option<PgRow>, ErrorCode> {
+    sqlx::query(&format!(
+        "SELECT * FROM {table} WHERE workspace_id=$1 AND id=$2"
+    ))
+    .bind(workspace)
+    .bind(id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+/// With `named` a closed one counts as well.
+pub(crate) async fn named_milestone(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    id: Id,
+    named: bool,
+) -> Result<Option<Milestone>, ErrorCode> {
+    let row = stored(tx, workspace, "milestones", id).await?;
+    let found = row.as_ref().map(milestone).transpose()?;
+    Ok(found.filter(|m| named || m.archived.is_none()))
+}
+/// The same for a cycle.
+pub(crate) async fn named_cycle(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    id: Id,
+    named: bool,
+) -> Result<Option<Cycle>, ErrorCode> {
+    let row = stored(tx, workspace, "cycles", id).await?;
+    let found = row.as_ref().map(cycle).transpose()?;
+    Ok(found.filter(|c| named || c.archived.is_none()))
+}
+
+/// The record a save is about. Only a person closes one or brings it back, and until then a closed
+/// one is not there for anybody else.
+async fn held<T>(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    (table, read): (&str, fn(&PgRow) -> Result<T, ErrorCode>),
+    id: Id,
+    archived: Option<bool>,
+) -> Result<Option<T>, ErrorCode> {
+    if archived.is_some() && !Viewer::load(tx, call.auth).await?.human {
+        return Err(Forbidden);
+    }
+    match stored(tx, call.auth.workspace, table, id).await? {
+        Some(row) if gone(&row).is_some() && archived != Some(false) => Err(NotFound),
+        Some(row) => read(&row).map(Some),
+        // Nothing is made only to be put away.
+        None if archived == Some(true) => Err(NotFound),
+        None => Ok(None),
+    }
+}
+
 /// By own id or by project.
 pub(crate) async fn milestones(
     tx: &mut Tx<'_>,
@@ -327,8 +395,13 @@ async fn record<T: serde::Serialize>(
     let rev = after["rev"].as_str().ok_or(Unavailable)?.parse()?;
     let changes = diff(&subject, before.as_ref(), Some(&after));
     let mut frame = Frame::default();
+    // An archived project stays on every replica and carries the flag. The rest leaves.
+    if saved.kind != "project" && after["archived"] == true {
+        frame.remove(saved.kind, saved.id, rev, saved.audience.clone());
+    } else {
+        frame.upsert(saved.kind, saved.id, rev);
+    }
     frame.event(saved.op, vec![subject], changes, true, saved.audience);
-    frame.upsert(saved.kind, saved.id, rev);
     frame.stage(tx, call.auth).await
 }
 
@@ -404,6 +477,10 @@ pub async fn project_save(
         };
         return Ok(Saved::waiting(propose(tx, call, &viewer, draft).await?));
     }
+    let color = match input.color {
+        Some(color) => color,
+        None => before.as_ref().and_then(|p| p.color),
+    };
     let slugs: Vec<&str> = before
         .iter()
         .map(|p| p.slug.as_str())
@@ -411,11 +488,11 @@ pub async fn project_save(
         .collect();
     let around = Around::project(tx, workspace, input.id, &slugs).await?;
     let row = sqlx::query(
-        "INSERT INTO projects(workspace_id,id,name,slug,tier,side,goal,lead_id,start_date,target_date,health,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $12 THEN now() END)
+        "INSERT INTO projects(workspace_id,id,name,slug,tier,side,goal,lead_id,start_date,target_date,health,archived_at,color)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $12 THEN now() END,$13)
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,slug=excluded.slug,tier=excluded.tier,side=excluded.side,
            goal=excluded.goal,lead_id=excluded.lead_id,start_date=excluded.start_date,target_date=excluded.target_date,
-           health=excluded.health,archived_at=CASE WHEN $12 THEN COALESCE(projects.archived_at,now()) END,quiet_at=NULL,
+           health=excluded.health,color=excluded.color,archived_at=CASE WHEN $12 THEN COALESCE(projects.archived_at,now()) END,quiet_at=NULL,
            quiet_from=CASE WHEN projects.archived_at IS NULL THEN projects.quiet_from ELSE now() END,
            rev=projects.rev+1,updated_at=now() RETURNING *",
     )
@@ -431,6 +508,7 @@ pub async fn project_save(
     .bind(input.target_date)
     .bind(wire(&input.health))
     .bind(input.archived)
+    .bind(color.as_ref().map(wire))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -468,19 +546,21 @@ pub async fn milestone_save(
     if projects(tx, workspace, &[input.project]).await?.is_empty() {
         return Err(NotFound);
     }
-    let before = milestones(tx, workspace, &[input.id], &[]).await?.pop();
+    let table = ("milestones", milestone as fn(&PgRow) -> _);
+    let before = held(tx, call, table, input.id, input.archived).await?;
     guard(input.expected, before.as_ref().map(|m| m.rev))?;
     // Issues point at (project, milestone) together, so a used milestone cannot change project.
     let row = sqlx::query(
         "INSERT INTO milestones(workspace_id,id,project_id,name,due_on) VALUES($1,$2,$3,$4,$5)
          ON CONFLICT(workspace_id,id) DO UPDATE SET project_id=excluded.project_id,name=excluded.name,due_on=excluded.due_on,
-           rev=milestones.rev+1,updated_at=now() RETURNING *",
+           archived_at=CASE WHEN $6 THEN now() END,rev=milestones.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
     .bind(input.id)
     .bind(input.project)
     .bind(&input.name)
     .bind(input.due_on)
+    .bind(input.archived == Some(true))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -515,12 +595,14 @@ pub async fn cycle_save(
     {
         return Err(NotFound);
     }
-    let before = cycles(tx, workspace, &[input.id], &[]).await?.pop();
+    let table = ("cycles", cycle as fn(&PgRow) -> _);
+    let before = held(tx, call, table, input.id, input.archived).await?;
     guard(input.expected, before.as_ref().map(|c| c.rev))?;
     let row = sqlx::query(
         "INSERT INTO cycles(workspace_id,id,project_id,name,start_date,end_date) VALUES($1,$2,$3,$4,$5,$6)
          ON CONFLICT(workspace_id,id) DO UPDATE SET project_id=excluded.project_id,name=excluded.name,
-           start_date=excluded.start_date,end_date=excluded.end_date,rev=cycles.rev+1,updated_at=now() RETURNING *",
+           start_date=excluded.start_date,end_date=excluded.end_date,
+           archived_at=CASE WHEN $7 THEN now() END,rev=cycles.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
     .bind(input.id)
@@ -528,6 +610,7 @@ pub async fn cycle_save(
     .bind(&input.name)
     .bind(input.start)
     .bind(input.end)
+    .bind(input.archived == Some(true))
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

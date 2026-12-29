@@ -138,7 +138,9 @@ pub fn children(s: &State, i: &Issue) -> Option<El> {
             .child(gap())
             .children((!x.who.is_empty()).then(|| badge(s, &x.who)))
     });
-    let e = section(s, "Sub-issues", &note).key("children").children(rows);
+    let e = section(s, "Sub-issues", &note)
+        .key("children")
+        .children(rows);
     if i.draft {
         return Some(e);
     }
@@ -160,7 +162,9 @@ pub fn children(s: &State, i: &Issue) -> Option<El> {
                     s.props.adding = None;
                 }
             });
-        field(t, input, s.props.sub.focused).key("sub-field").mt(4.0)
+        field(t, input, s.props.sub.focused)
+            .key("sub-field")
+            .mt(4.0)
     } else {
         let e = row()
             .key("sub-add")
@@ -417,10 +421,7 @@ fn choice(s: &State, x: &Sheet, c: &Choice, sel: bool, digit: Option<usize>) -> 
     if ticks {
         let act = Act::Props(Do::Open(Kind::Rename(c.id.clone()), x.ids.clone()));
         let more = icon_button(t, &icons::MORE, &format!("Rename {}, F2", c.text), act);
-        e = e
-            .pr(2.0)
-            .hover_group()
-            .child(more.group_opacity(0.0, 1.0));
+        e = e.pr(2.0).hover_group().child(more.group_opacity(0.0, 1.0));
     }
     let label = match c.note.is_empty() {
         true => c.text.clone(),

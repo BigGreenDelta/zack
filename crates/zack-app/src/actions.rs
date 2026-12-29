@@ -4,9 +4,9 @@ use crate::model::*;
 use crate::platform::context::{self, Entry};
 use crate::state::contacts::ContactAct;
 use crate::state::lists::By;
-use crate::state::props;
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
+use crate::state::{plan, props};
 use rune::{El, Icon};
 
 /// What an action is about.
@@ -14,6 +14,8 @@ use rune::{El, Icon};
 pub enum On {
     Issues(Vec<String>),
     Project(String),
+    Milestone(String),
+    Cycle(String),
     Page(String),
     Contact(String),
     App,
@@ -24,6 +26,8 @@ impl On {
             On::Issues(ids) if ids.len() > 1 => "Selected issues",
             On::Issues(_) => "This issue",
             On::Project(_) => "This project",
+            On::Milestone(_) => "This milestone",
+            On::Cycle(_) => "This cycle",
             On::Page(_) => "This page",
             On::Contact(_) => "This contact",
             On::App => "Commands",
@@ -67,10 +71,14 @@ fn away(name: &str, act: Act) -> Row {
 pub fn rows(s: &State, on: &On) -> Vec<Row> {
     match on {
         On::Issues(ids) => issues(s, ids),
-        On::Project(id) => vec![
-            row(&icons::PROJECT, "Open", "", 0, Act::OpenProject(id.clone())),
-            away("Archive project", Act::ArchiveProject(id.clone())),
-        ],
+        On::Project(id) => {
+            let open = Act::OpenProject(id.clone());
+            let mut out = vec![row(&icons::PROJECT, "Open", "", 0, open)];
+            out.extend(plan::rows(s, on));
+            out.push(away("Archive project", Act::ArchiveProject(id.clone())));
+            out
+        }
+        On::Milestone(_) | On::Cycle(_) => plan::rows(s, on),
         On::Page(id) => page(s, id),
         On::Contact(id) => contact(s, id),
         On::App => app(s),
@@ -199,6 +207,15 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::KEY, "Agents & Vault", "G K", Agents),
         c(&icons::CAL2, "Open roadmap", "", roadmap),
         c(&icons::PROJECT, "New project", "", Act::NewProject),
+        Row {
+            also: "sprint zyklus",
+            ..c(
+                &icons::CYCLE,
+                "New cycle",
+                "",
+                plan::Do::NewCycle(String::new()).into(),
+            )
+        },
     ];
     if s.proj.is_some() {
         let keys = if s.on_contacts() { "N" } else { "" };

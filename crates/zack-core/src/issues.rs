@@ -724,13 +724,16 @@ async fn check(
         None => {}
     }
     if let Some(id) = i.milestone {
-        let m = crate::projects::milestones(tx, ws, &[id], &[]).await?.pop();
+        // An issue keeps the milestone and the cycle that somebody closed since.
+        let named = old.is_some_and(|o| o.milestone == Some(id));
+        let m = crate::projects::named_milestone(tx, ws, id, named).await?;
         if Some(m.ok_or(NotFound)?.project) != i.project {
             return Err(wrong("milestone"));
         }
     }
     if let Some(id) = i.cycle {
-        let c = crate::projects::cycles(tx, ws, &[id], &[]).await?.pop();
+        let named = old.is_some_and(|o| o.cycle == Some(id));
+        let c = crate::projects::named_cycle(tx, ws, id, named).await?;
         if c.ok_or(NotFound)?
             .project
             .is_some_and(|p| Some(p) != i.project)

@@ -3,8 +3,8 @@ use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
 use crate::state::contacts::ContactAct;
-use crate::state::props;
 use crate::state::*;
+use crate::state::{plan, props};
 use crate::theme::{Accent, Theme};
 use rune::{Key, KeyEvent, KeyFallback, Mods, Tx};
 
@@ -276,6 +276,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         let to = match k {
             K::Char("+" | "=") => s.span.zoom(1.5, 0.5),
             K::Char("-") => s.span.zoom(1.0 / 1.5, 0.5),
+            K::Char("t") => return go(s, Act::Plan(plan::Do::Today)),
             K::Left | K::Right => {
                 let by = s.span.days / if matches!(k, K::Left) { -4.0 } else { 4.0 };
                 s.span.pan(by)
@@ -373,6 +374,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             true
         }
         Overlay::Props(_) => props::key(s, e, tx),
+        Overlay::Plan(_) => plan::key(s, e, tx),
         Overlay::Peek { id } => match k {
             K::Char(" ") => go(s, Act::CloseOverlay),
             K::Enter => go(s, Act::Open(id)),

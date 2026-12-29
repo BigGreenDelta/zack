@@ -2593,14 +2593,22 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
             "page.save" | "contact.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
-            "contact.save" | "note.save" | "project.save" if at.is_none() => {
+            "milestone.save" | "cycle.save" if p.input["archived"] == true => {
+                rows.retain(|r| !r.is(kind, id))
+            }
+            "contact.save" | "note.save" | "project.save" | "milestone.save" | "cycle.save"
+                if at.is_none() =>
+            {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
                     data["at"] = json!(Utc::now().to_rfc3339());
                 }
                 add(&mut rows, data);
             }
-            "project.save" | "page.save" | "contact.save" | "note.save" if at.is_some() => {
+            "project.save" | "page.save" | "contact.save" | "note.save" | "milestone.save"
+            | "cycle.save"
+                if at.is_some() =>
+            {
                 for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
                     !["id", "expected", "base", "own"].contains(&x.0.as_str())
                         && (x.0 != "archived" || p.op == "project.save")
@@ -2984,7 +2992,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         db.projects.push(Project {
             id,
             name: s(&d["name"]),
-            bead: Bead::ALL[n % 8],
+            bead: Bead::ALL
+                .into_iter()
+                .find(|b| d["color"] == b.wire())
+                .unwrap_or(Bead::ALL[n % 8]),
             health: Health::SET
                 .into_iter()
                 .find(|h| d["health"] == h.wire())

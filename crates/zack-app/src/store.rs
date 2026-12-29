@@ -271,6 +271,7 @@ pub(crate) fn full_fields(op: &str) -> &'static [&'static str] {
             "target_date",
             "health",
             "archived",
+            "color",
         ],
         "page.save" => &["slug", "title", "markdown", "project", "purpose", "scope"],
         "milestone.save" => &["project", "name", "due_on", "archived"],

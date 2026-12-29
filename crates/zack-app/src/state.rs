@@ -17,6 +17,7 @@ pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
 pub mod lists;
+pub mod plan;
 pub mod props;
 mod shown;
 mod target;
@@ -247,6 +248,8 @@ pub enum Overlay {
     Menu(Menu),
     /// One property of one or many issues.
     Props(props::Sheet),
+    /// A small form about a project, a milestone or a cycle.
+    Plan(plan::Sheet),
     Theme,
     Conflict(Box<Conflict>),
     Evidence,
@@ -284,6 +287,7 @@ pub enum Act {
     Peek(String),
     PropMenu(Prop, Vec<String>),
     Props(props::Do),
+    Plan(plan::Do),
     Status(Vec<String>, St),
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
@@ -552,8 +556,8 @@ pub struct State {
     pub proj: Option<String>,
     pub ptab: PTab,
     pub span: Span,
-    /// The end of a project while it is dragged.
-    pub drag: Option<(String, i32)>,
+    /// What is dragged on the timeline, and where it is by now.
+    pub drag: Option<plan::Drag>,
     pub side: Side,
     pub page: String,
     pub facts: bool,
@@ -586,6 +590,7 @@ pub struct State {
     pub drop_on: Option<Group>,
     pub contacts: Contacts,
     pub props: props::Local,
+    pub plan: plan::Local,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -787,6 +792,7 @@ impl State {
             drop_on: None,
             contacts: Contacts::default(),
             props: props::Local::default(),
+            plan: plan::Local::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -1639,6 +1645,7 @@ impl State {
     pub fn choices(&self, act: &Act) -> Vec<MenuItem> {
         match act {
             Act::PropMenu(p, ids) => self.issue_items(*p, ids).1,
+            Act::Plan(act) => self.plan_choices(act),
             Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
             Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
             _ => vec![],
@@ -1648,6 +1655,7 @@ impl State {
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
         self.commit_contact();
+        self.commit_project();
         let Some(edit) = self.edited_issue() else {
             return;
         };
@@ -1729,6 +1737,7 @@ impl State {
             }
             Some(Overlay::Question { .. }) => typed(&self.question),
             Some(Overlay::Connect) => typed(&self.server),
+            Some(Overlay::Plan(_)) => typed(&self.plan.text),
             Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
             _ => false,
         }
@@ -1762,6 +1771,7 @@ impl State {
             Act::Peek(i) => Act::Peek(id(i)),
             Act::PropMenu(p, i) => Act::PropMenu(p, all(i)),
             Act::Props(x) => Act::Props(x.named(&self.db)),
+            Act::Plan(x) => Act::Plan(x.named(&self.db)),
             Act::Status(i, v) => Act::Status(all(i), v),
             Act::Priority(i, v) => Act::Priority(all(i), v),
             Act::Assign(i, v) => Act::Assign(all(i), v),
@@ -1819,6 +1829,10 @@ impl State {
             })
             .collect();
         self.proj.iter_mut().for_each(project);
+        self.plan.typing.iter_mut().for_each(|x| project(&mut x.0));
+        if let Some(Overlay::Plan(x)) = &mut self.ov {
+            x.project().into_iter().for_each(project);
+        }
         project(&mut self.draft.project);
         person(&mut self.draft.who);
         person(&mut self.draft.lead);
@@ -2115,6 +2129,7 @@ impl State {
         self.follow_inspector();
         self.repair_contacts();
         self.props_tidy();
+        self.repair_project();
     }
     /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
     /// where it is, and a new agent goes below.
@@ -2363,6 +2378,8 @@ impl State {
             tx.scroll_into_view(m.anchor.clone());
         } else if let Some(Overlay::Props(x)) = &self.ov {
             tx.scroll_into_view(x.anchor.clone());
+        } else if let Some(Overlay::Plan(x)) = &self.ov {
+            tx.scroll_into_view(x.anchor());
         } else if !beside
             && self.beside()
             && let Some(row) = self.cursor_row()
@@ -2417,9 +2434,11 @@ impl State {
             Some(Overlay::Connect) => Some("server"),
             Some(Overlay::Question { .. }) => Some("question-input"),
             Some(Overlay::Props(x)) => x.field(),
+            Some(Overlay::Plan(x)) => Some(x.field()),
             None if self.props.adding.is_some() && self.props.adding == self.open => {
                 Some("sub-title")
             }
+            None => self.plan.typing.as_ref().map(|x| x.1.field()),
             _ => None,
         }
     }
@@ -3344,6 +3363,7 @@ impl State {
                 self.menu(About::Issues(p, ids), &title, &anchor, items);
             }
             Act::Props(act) => self.props(act),
+            Act::Plan(act) => self.plan(act),
             Act::Due(ids, to) => self.set_due(ids, to),
             Act::OtherDay(ids) => {
                 // Cmd K acts on what is open, selected or under the cursor.
@@ -3786,21 +3806,6 @@ impl State {
                     }
                 });
                 self.send("project.save", p.remote, json!({"health": h.wire()}));
-            }
-            Act::Target(id, day) => {
-                let Some(p) = self.db.project(&id).cloned() else {
-                    return;
-                };
-                let date = self.db.timeline.date(day);
-                self.change(format!("{} ends {}", p.name, date.format("%b %-d")), |db| {
-                    let all = db.projects.iter_mut();
-                    all.filter(|x| x.id == id).for_each(|x| {
-                        x.to = Some(day);
-                        x.target = date.format("%b %-d %Y").to_string();
-                    });
-                });
-                let input = json!({"target_date": date.to_string()});
-                self.send("project.save", p.remote, input);
             }
             Act::DueMenu(title, anchor, ids) => {
                 let issues = ids.iter().filter_map(|id| self.db.issue(id));

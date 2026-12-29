@@ -97,6 +97,11 @@ impl State {
                 }
             }
         }
+        if let Some((id, _)) = &self.plan.typing
+            && self.proj.as_ref() == Some(id)
+        {
+            all.push(("project", id, self.plan.words.focused));
+        }
         match self.screen {
             Screen::Wiki => all.push(("page", &self.wiki.page, self.wiki.title.focused)),
             Screen::Inbox => {
@@ -136,6 +141,7 @@ impl State {
             Some(Overlay::Question { .. }) => any(&[&self.question]),
             Some(Overlay::Connect) => any(&[&self.server]),
             Some(Overlay::Props(_)) => any(&[&self.props.find]),
+            Some(Overlay::Plan(_)) => any(&[&self.plan.text, &self.plan.days]),
             Some(_) => false,
             None => self.place_below().is_some(),
         }

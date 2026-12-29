@@ -421,6 +421,8 @@ record! {
         pub target_date: Option<Date>,
         pub health: Health,
         pub archived: bool,
+        /// What somebody chose. Without it an app picks one.
+        pub color: Option<Color>,
     }
     pub struct Milestone {
         pub id: Id,
@@ -429,6 +431,8 @@ record! {
         #[schemars(length(min = 1, max = 180))]
         pub name: String,
         pub due_on: Option<Date>,
+        /// Only there when somebody closed it.
+        pub archived: Option<bool>,
     }
     pub struct Cycle {
         pub id: Id,
@@ -438,7 +442,24 @@ record! {
         pub name: String,
         pub start: Date,
         pub end: Date,
+        /// Only there when somebody closed it.
+        pub archived: Option<bool>,
     }
+}
+/// The colors a project can have.
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Color {
+    Tide,
+    Clay,
+    Moss,
+    Plum,
+    Ochre,
+    Rose,
+    Slate,
+    Pine,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1702,6 +1723,8 @@ record! {
         pub target_date: Option<Date>,
         pub health: Health,
         pub archived: bool,
+        /// Left out it stays as it is, null takes it away.
+        pub color: Option<Option<Color>>,
         pub evidence: Option<Proof>,
     }
 }
@@ -1715,6 +1738,8 @@ record! {
         #[serde(deserialize_with = "text::<_, 180>")]
         pub name: String,
         pub due_on: Option<Date>,
+        /// True closes it, false brings it back. Only a person does either.
+        pub archived: Option<bool>,
     }
 }
 pub type MilestoneSaveOutput = Milestone;
@@ -1728,6 +1753,8 @@ record! {
         pub name: String,
         pub start: Date,
         pub end: Date,
+        /// True closes it, false brings it back. Only a person does either.
+        pub archived: Option<bool>,
     }
 }
 pub type CycleSaveOutput = Cycle;
