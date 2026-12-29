@@ -25,7 +25,7 @@ use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
     Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List, Milestone,
     Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody, Scope,
-    Status, Time, Vouched,
+    Status, Time, TimeEntry, Vouched, sheet,
 };
 
 #[derive(clap::Args)]
@@ -281,6 +281,10 @@ impl Book {
             write(root, place, &self.project(data, *id, place)?)?;
         }
         write(root, "memory/facts.md", &self.facts(data)?)?;
+        let times = self.times(data)?;
+        if times.lines().count() > 1 {
+            write(root, "time.csv", &times)?;
+        }
         let counts = [
             count(issues.len(), "issue"),
             count(projects.len(), "project"),
@@ -465,6 +469,40 @@ impl Book {
         }
         self.requests(data)?;
         self.contacts(data)
+    }
+
+    /// Worked time as one table for a spreadsheet, the same one the app writes. Money is in it for whom
+    /// the server sends it.
+    fn times(&self, data: &Data) -> Result<String> {
+        let projects = data.each::<Project>("project");
+        let projects: HashMap<Id, Project> = projects.collect::<Result<_>>()?;
+        let issues = data.each::<Issue>("issue");
+        let issues: HashMap<Id, Issue> = issues.collect::<Result<_>>()?;
+        let entries = data.each::<TimeEntry>("time_entry");
+        let mut entries = entries.collect::<Result<Vec<_>>>()?;
+        entries.sort_by_cached_key(|(_, e)| (e.day, self.person(e.person).to_lowercase(), e.start));
+        let money = entries.iter().any(|(_, e)| e.rate_cents.is_some());
+        let rows = entries.into_iter().map(|(_, e)| {
+            let issue = e.issue.and_then(|id| issues.get(&id));
+            let project = e.project.and_then(|id| projects.get(&id));
+            sheet::Hours {
+                settled: sheet::Settled::of(&e),
+                day: e.day,
+                person: self.person(e.person),
+                author: self.person(e.author),
+                agent: e.agent,
+                project: project.map(|p| p.name.clone()).unwrap_or_default(),
+                issue: issue.map(|i| format!("Z-{}", i.number)).unwrap_or_default(),
+                title: issue.map(|i| i.title.clone()).unwrap_or_default(),
+                note: e.note.unwrap_or_default(),
+                start: e.start,
+                end: e.end,
+                offsets: [e.offset, e.end_offset.unwrap_or(e.offset)],
+                billable: e.billable,
+                rate: e.rate_cents.zip(e.currency),
+            }
+        });
+        Ok(sheet::table(rows, chrono::Utc::now(), money))
     }
 
     /// Questions and their answers, under their issue or in the first file.

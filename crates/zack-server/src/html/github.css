@@ -1,0 +1,7 @@
+.repos{margin-top:12px}
+.repos li{padding:12px 0}
+.repos li:first-child{padding-top:4px}
+@media(min-width:521px){.repos li{display:flex;align-items:center;justify-content:space-between;gap:16px}.repos label{min-width:0}.repos select.t{width:46%;flex:none;margin:0}}
+.go{display:flex;flex-wrap:wrap;align-items:center;gap:0 24px;margin-top:8px}.go form{margin:0}
+.go a,.go button{display:inline-flex;align-items:center;width:auto;min-height:44px;margin:0;padding:0;border:0;color:var(--link);font-size:14px;font-weight:400;text-decoration:underline}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.two form{margin:0}.two button{height:100%;margin:0}.two+.fine{margin-top:20px}

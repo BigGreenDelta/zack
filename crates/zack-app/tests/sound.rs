@@ -1,9 +1,10 @@
 //! When Zack may be heard: five moments, never for looking around, and never with the switch off.
+//! Buttons are heard only by who asked for it.
 use rune::{AudioClip, Env, Key, KeyEvent, Mods, Runtime};
 use std::cell::RefCell;
 use zack_app::model::*;
 use zack_app::sound::Sound;
-use zack_app::state::{Screen, State};
+use zack_app::state::{Act, Screen, State};
 use zack_app::store::Pending;
 use zack_app::sync::{self, News};
 use zack_app::{demo, keys, views};
@@ -163,6 +164,32 @@ fn the_switch_silences_everything_and_is_remembered() {
     ui.keys("Vs");
     assert_eq!(heard(), [Sound::Answer], "turning it on is heard");
     assert!(State::mock().with_prefs(file).sounds);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Off until somebody turns it on, remembered, and never on top of another sound.
+#[test]
+fn a_button_is_heard_only_by_who_wants_it() {
+    let dir = std::env::temp_dir().join(format!("zack-clicks-{}", std::process::id()));
+    let file = dir.join("theme");
+    let mut s = State::mock().with_prefs(file.clone());
+    s.play = hear;
+    s.press(|_| {});
+    assert_eq!(heard(), [], "off at first");
+    s.apply(Act::Clicks);
+    assert_eq!(heard(), [Sound::Click], "turning it on is heard");
+    assert!(State::mock().with_prefs(file.clone()).clicks);
+    s.press(|_| {});
+    assert_eq!(heard(), [Sound::Click]);
+    s.press(|s| s.sound(Sound::Answer));
+    assert_eq!(heard(), [Sound::Answer], "one sound for one press");
+    s.apply(Act::Sounds);
+    s.press(|_| {});
+    assert_eq!(heard(), [], "the switch silences this too");
+    s.apply(Act::Sounds);
+    s.apply(Act::Clicks);
+    heard();
+    assert!(!State::mock().with_prefs(file).clicks);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

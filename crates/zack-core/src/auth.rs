@@ -14,7 +14,7 @@ use zack_proto::{ErrorCode::*, *};
 use zeroize::Zeroizing;
 
 /// Presence older than this is shown as idle without a listener.
-const STALE_SECONDS: i64 = 90;
+pub(crate) const STALE_SECONDS: i64 = 90;
 /// App sessions end after 30 days without use.
 const APP_SESSION_IDLE_DAYS: i64 = 30;
 
@@ -101,6 +101,7 @@ pub(crate) async fn sessions(
             receipts: vec![],
             since: None,
             undecided: vec![],
+            t3: None,
         })
     })
     .collect()
@@ -121,7 +122,7 @@ pub(crate) async fn actors(
     .await
     .map_err(db)?;
     let targets = sqlx::query(
-        "SELECT id,actor_id,device_label FROM connections WHERE workspace_id=$1 AND actor_id=ANY($2)
+        "SELECT id,actor_id,device_label,signed_out,CASE WHEN limited_until>now() THEN limited_until END AS limited FROM connections WHERE workspace_id=$1 AND actor_id=ANY($2)
            AND revoked_at IS NULL AND archived_at IS NULL ORDER BY created_at,id",
     )
     .bind(workspace)
@@ -151,6 +152,9 @@ pub(crate) async fn actors(
                 owner: row.get("owner_id"),
                 capabilities: row.get("capabilities"),
                 enabled,
+                admin: matches!(row.get("role"), "owner" | "admin")
+                    .then_some(true)
+                    .filter(|_| row.get::<&str, _>("kind") == "human"),
                 client: serde_json::from_value(
                     row.get::<serde_json::Value, _>("policy")["client"].clone(),
                 )
@@ -163,6 +167,7 @@ pub(crate) async fn actors(
                         connection: t.get("id"),
                         device_label: t.get("device_label"),
                         enabled,
+                        halted: crate::account::halted(t.get("limited"), t.get("signed_out")),
                     })
                     .collect(),
                 sessions: live.iter().filter(|s| s.actor == id).cloned().collect(),
@@ -229,22 +234,24 @@ pub(crate) async fn receipts(
     sessions: &mut [AgentSession],
 ) -> Result<(), ErrorCode> {
     let ids: Vec<Id> = sessions.iter().map(|s| s.id).collect();
-    let rows: Vec<(Id, serde_json::Value, Time)> = sqlx::query_as(
-        "SELECT id,receipts,updated_at FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2)",
+    let rows: Vec<(Id, serde_json::Value, Time, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT id,receipts,updated_at,t3 FROM agent_sessions WHERE workspace_id=$1 AND id=ANY($2)",
     )
     .bind(workspace)
     .bind(ids)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    for (id, found, since) in rows {
+    for (id, found, since, t3) in rows {
         let Some(session) = sessions.iter_mut().find(|s| s.id == id) else {
             continue;
         };
         session.receipts = unjson(found)?;
         session.since = Some(since);
+        session.t3 = t3.map(unjson).transpose()?;
         if let Some(viewer) = viewer {
             known_receipts(tx, viewer, session).await?;
+            own_thread(tx, viewer, session).await?;
         }
     }
     Ok(())
@@ -262,6 +269,58 @@ pub(crate) async fn known_receipts(
     }
     session.receipts = known;
     Ok(())
+}
+/// A thread is a place on the computer of one person, and only that person is led there.
+pub(crate) async fn own_thread(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    session: &mut AgentSession,
+) -> Result<(), ErrorCode> {
+    if session.t3.is_none() {
+        return Ok(());
+    }
+    let own: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM actors WHERE workspace_id=$1 AND id=$2 AND owner_id=$3)",
+    )
+    .bind(viewer.workspace)
+    .bind(session.actor)
+    .bind(viewer.actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if !own {
+        session.t3 = None;
+    }
+    Ok(())
+}
+/// Notes the thread of T3 Code that a session works in. Returns whether that was news.
+async fn note_thread(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    session: Id,
+    t3: Option<T3>,
+) -> Result<bool, ErrorCode> {
+    let Some(t3) = t3 else {
+        return Ok(false);
+    };
+    // Both become part of a link and of a line that a person reads.
+    let id = (1..=500).contains(&t3.thread.len())
+        && t3.thread.bytes().all(|b| b.is_ascii_graphic())
+        && t3.label.chars().count() <= 100
+        && !card::deceives(&t3.label);
+    if !id {
+        return Err(InvalidInput);
+    }
+    let noted = sqlx::query(
+        "UPDATE agent_sessions SET t3=$3 WHERE workspace_id=$1 AND id=$2 AND t3 IS DISTINCT FROM $3",
+    )
+    .bind(workspace)
+    .bind(session)
+    .bind(sqlx::types::Json(t3))
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(noted.rows_affected() > 0)
 }
 /// Notes what became of answers. Returns whether that was news, and which requests are not decided.
 async fn note_receipts(
@@ -390,6 +449,19 @@ pub async fn session_beat(
     {
         return Err(NotFound);
     }
+    // Its last word, if it was silent for a while.
+    let silent: Option<Time> = sqlx::query_scalar(
+        "SELECT last_seen FROM agent_sessions WHERE workspace_id=$1 AND connection_id=$2 AND session_id=$3
+           AND last_seen<=clock_timestamp()-make_interval(secs=>$4)",
+    )
+    .bind(auth.workspace)
+    .bind(auth.connection)
+    .bind(input.session_id)
+    .bind(STALE_SECONDS as f64)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let issue = Box::pin(crate::now::at_work(tx, &viewer, input.issue)).await?;
     // An unchanged beat that is still fresh only moves last_seen. Coming back from stale is news.
     let same: Option<Id> = sqlx::query_scalar(
         "UPDATE agent_sessions SET last_seen=clock_timestamp() WHERE workspace_id=$1 AND connection_id=$2 AND session_id=$3
@@ -400,7 +472,7 @@ pub async fn session_beat(
     .bind(auth.connection)
     .bind(input.session_id)
     .bind(crate::access::wire(&input.state))
-    .bind(input.issue)
+    .bind(issue)
     .bind(input.listener)
     .bind(STALE_SECONDS as f64)
     .fetch_optional(&mut **tx)
@@ -424,7 +496,7 @@ pub async fn session_beat(
             .bind(auth.connection)
             .bind(input.session_id)
             .bind(crate::access::wire(&input.state))
-            .bind(input.issue)
+            .bind(issue)
             .bind(input.listener)
             .fetch_one(&mut **tx)
             .await
@@ -450,6 +522,7 @@ pub async fn session_beat(
         }
     };
     let (news, undecided) = note_receipts(tx, &viewer, id, input.receipts).await?;
+    let news = note_thread(tx, auth.workspace, id, input.t3).await? || news;
     if news && same.is_some() {
         sqlx::query(
             "UPDATE agent_sessions SET rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2",
@@ -465,9 +538,11 @@ pub async fn session_beat(
         .pop()
         .ok_or(NotFound)?;
     session.undecided = undecided;
+    let mut frame = Frame::default();
+    let working = input.state == Presence::Working;
+    crate::time::beat(tx, &viewer, id, working, input.issue, silent, &mut frame).await?;
     if same.is_none() || news {
         // Presence is state, not history: replicas learn it, the audit log stays quiet.
-        let mut frame = Frame::default();
         frame.event(
             "session.beat",
             vec![object("actor", auth.actor)],
@@ -475,12 +550,18 @@ pub async fn session_beat(
             false,
             Audience::actors([auth.actor]),
         );
-        frame.upsert("agent_session", session.id, session.rev);
+        // Nor is it anything that somebody wrote, so no briefing names it.
+        frame.follow(
+            "agent_session",
+            session.id,
+            session.rev,
+            Audience::workspace(),
+        );
         if let Some(rev) = renamed {
             frame.upsert("actor", auth.actor, rev);
         }
-        frame.stage(tx, auth).await?;
     }
+    frame.stage_any(tx, auth).await?;
     Ok(session)
 }
 
@@ -504,11 +585,11 @@ macro_rules! canonical {
 }
 fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
-        MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
+        MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave TimeList TimeSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
-        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
+        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave ToolFind ToolCall)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
 }
@@ -727,6 +808,16 @@ async fn replayed(
             }
             json(&contact)
         }
+        Input::TimeSave(_) => {
+            let mut saved: TimeSaveOutput = unjson(result)?;
+            if let Some(entry) = &mut saved.entry {
+                crate::time::redact(tx, viewer, entry).await?;
+            }
+            if let Some(worth) = &mut saved.project {
+                crate::time::redact_worth(viewer, worth);
+            }
+            json(&saved)
+        }
         Input::IssueTransition(_) => {
             let mut issue: Issue = unjson(result)?;
             hide_parent(tx, viewer, &mut issue).await?;
@@ -773,6 +864,7 @@ async fn replayed(
         | Input::EventList(_)
         | Input::ProjectList(_)
         | Input::ContactList(_)
+        | Input::TimeList(_)
         | Input::IssueList(_)
         | Input::IssueGet(_)
         | Input::ProposalList(_)
@@ -783,6 +875,9 @@ async fn replayed(
         | Input::RequestWait(_)
         | Input::KeyList(_)
         | Input::KeyGet(_)
-        | Input::ConnectorList(_) => Err(Unavailable),
+        | Input::ConnectorList(_)
+        | Input::ToolFind(_)
+        // The server makes these calls itself.
+        | Input::ToolCall(_) => Err(Unavailable),
     }
 }

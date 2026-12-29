@@ -109,6 +109,8 @@ impl Lab {
             taps: Default::default(),
             core,
             calls: crate::calls::Desk::new(None),
+            hub: crate::hub::Hub::new(None),
+            web: None,
             slack: crate::slack::Api::new(),
             push,
             config: ServerConfig {

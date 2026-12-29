@@ -5,19 +5,22 @@ use crate::{
     proof::{ProofKey, random_hex},
 };
 use reqwest::{Method, Response, Url, header};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use zack_proto::{ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, origin};
+use zack_proto::{
+    ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, origin, parts::Part,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const CLIENT_ID: &str = "zack-cli";
 const REFRESH_AHEAD: i64 = 60;
 const ATTEMPTS: u32 = 4;
 const TIMEOUT: Duration = Duration::from_secs(30);
+const TOOL: Duration = Duration::from_secs(75);
 /// The server replays a lost refresh reply for 30 s after the rotation. Presenting the old
 /// generation later ends the whole sign-in, so every retry has to be over before that.
 pub const REFRESH_BUDGET: Duration = Duration::from_secs(24);
@@ -40,7 +43,7 @@ pub fn normalize_origin(url: &str) -> Result<String> {
 }
 pub fn http_client(origin: &str) -> Result<reqwest::Client> {
     let url = Url::parse(origin).map_err(|_| Error::invalid("invalid origin"))?;
-    let mut builder = reqwest::Client::builder()
+    let mut builder = zack_proto::http::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(concat!("zack-cli/", env!("CARGO_PKG_VERSION")));
@@ -103,6 +106,9 @@ pub struct TokenReply {
     pub actor_id: Option<Id>,
     #[serde(default, alias = "connection")]
     pub connection_id: Option<Id>,
+    /// What the person ticked beside the approval. An older server did not ask.
+    #[serde(default)]
+    pub chosen: Option<zack_proto::offer::Chosen>,
 }
 impl Drop for TokenReply {
     fn drop(&mut self) {
@@ -672,7 +678,7 @@ impl Client {
         body: &[u8],
         key: Option<&str>,
     ) -> Result<(u16, Zeroizing<Vec<u8>>)> {
-        let op = zack_proto::operation(name).ok_or_else(|| {
+        let op = zack_proto::callable(name).ok_or_else(|| {
             Error::invalid(format!(
                 "Unknown operation {name:?}. Run zack ops --names for the list."
             ))
@@ -691,15 +697,20 @@ impl Client {
             }
             (_, None) => Some(new_idempotency_key()),
         };
+        // The server gives a page up to a minute, and has told why there is none.
+        let web = zack_proto::web_operation(name).is_some();
         // A lost redeem or receive reply is gone. Repeating it can only report consumed.
-        let one_shot = op.channel == OpChannel::Private && name != "key.set";
+        // A service may have acted on a tool call whose answer was lost.
+        let tool = name == "tool.call";
+        let one_shot = web || tool || op.channel == OpChannel::Private && name != "key.set";
         let target = format!("/api/v1/op/{name}");
         let request = Request {
             method: Method::POST,
             target: &target,
             body,
             headers: key.iter().map(|k| ("Idempotency-Key", k.clone())).collect(),
-            timeout: Some(TIMEOUT),
+            // The server gives a service and a page one minute.
+            timeout: Some(if web || tool { TOOL } else { TIMEOUT }),
         };
         let mut attempt = 0;
         loop {
@@ -750,6 +761,18 @@ impl Client {
         };
         Ok(self.fetch(&request).await?.1)
     }
+    /// Whether this server searches and reads the web. `None` if it did not say so in time.
+    /// Asked without the sign-in, so a session that only starts renews no token.
+    pub async fn web(&self) -> Option<bool> {
+        let request = self.http.get(format!("{}/api/health", self.origin));
+        let response = request.timeout(Duration::from_secs(2)).send().await.ok()?;
+        let bytes = read_body(response, &self.origin).await.ok()?;
+        let health: Value = serde_json::from_slice(&bytes).ok()?;
+        // An older server does not name it.
+        health["meta"]
+            .is_object()
+            .then(|| health["meta"]["web"] == true)
+    }
     pub async fn get_ops(
         &self,
         name: Option<&str>,
@@ -769,22 +792,62 @@ impl Client {
         let query = form(&pairs);
         let target = format!("/api/v1/ops?{}", String::from_utf8_lossy(&query));
         Ok(Reply {
-            body: self.route(Method::GET, &target).await?,
+            body: self.route(Method::GET, &target, b"").await?,
             staged: false,
         })
     }
+    /// Tells the server something that is true now, and is old the next time. It is sent once.
+    pub async fn tell(&self, target: &str, body: &impl Serialize) -> Result<Value> {
+        let body = serde_json::to_vec(body).map_err(|_| Error::invalid("invalid input"))?;
+        self.route(Method::POST, target, &body).await
+    }
     /// A route that is no operation.
-    pub async fn route(&self, method: Method, target: &str) -> Result<Value> {
+    pub async fn route(&self, method: Method, target: &str, body: &[u8]) -> Result<Value> {
         let request = Request {
             method,
             target,
-            body: b"",
+            body,
             headers: vec![],
             timeout: Some(TIMEOUT),
         };
         let (_, bytes) = self.fetch(&request).await?;
         serde_json::from_slice(&bytes)
             .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
+    }
+    /// Sends a file. The same one twice is no second one, so a lost answer is asked for again.
+    pub async fn put_file(&self, target: &str, body: &[u8]) -> Result<Value> {
+        let request = Request {
+            method: Method::PUT,
+            target,
+            body,
+            headers: vec![],
+            timeout: Some(Duration::from_secs(150)),
+        };
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            match self.fetch(&request).await {
+                Ok((_, bytes)) => {
+                    return serde_json::from_slice(&bytes).map_err(|_| {
+                        Error::Network("The server sent an unreadable reply.".into())
+                    });
+                }
+                Err(Error::Network(_)) if attempt < ATTEMPTS => {
+                    tokio::time::sleep(backoff(attempt)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    /// The parts of Zack that this company does not use. Nobody waits long for it, and without an
+    /// answer nothing is left out: the server refuses what is off all the same.
+    pub async fn hidden(&self) -> Vec<Part> {
+        let ask = self.route(Method::GET, "/api/v1/settings", b"");
+        let told = tokio::time::timeout(Duration::from_secs(3), ask).await;
+        let told = told.ok().and_then(Result::ok).unwrap_or_default();
+        let names = told["off"].as_array().into_iter().flatten();
+        let names = names.filter_map(Value::as_str);
+        names.filter_map(Part::parse).collect()
     }
     /// Sends one request through Zack. Never repeated on its own, because the service may
     /// have acted on a request whose answer was lost.

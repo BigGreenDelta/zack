@@ -5,6 +5,7 @@ use crate::document::{self, Doc};
 use crate::store::{Held, Queued, Work};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use zack_proto::{House, nudge::Nudge};
 
 /// What a save says about a page. Everything a save leaves alone comes from the replica.
 const FIELDS: [&str; 6] = ["slug", "title", "markdown", "project", "purpose", "scope"];
@@ -53,6 +54,12 @@ pub enum PageCmd {
         page: String,
         cursor: Option<String>,
     },
+    /// Whether the server hands the house rules to agents.
+    House,
+    /// Which page has this address, or had it once.
+    Find(String),
+    /// A word to a quiet session. It is said now or not at all, never from a queue hours later.
+    Nudge(String, Nudge),
     /// Show the replica again.
     Refresh,
 }
@@ -351,12 +358,12 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
     let base = input.get("base").filter(|b| is_save(p) && b.is_object())?;
     let why = match remote["code"].as_str() {
         Some("stale_revision") => None,
-        Some("not_found") => Some("This page is no longer there".to_string()),
-        Some("cursor_expired") => Some("The workspace went back to an earlier state".to_string()),
+        Some("not_found") => Some(t!("wiki.this_page_is_no_longer").to_string()),
+        Some("cursor_expired") => Some(t!("pages.the_workspace_went_back_to").to_string()),
         _ => Some(
             remote["message"]
                 .as_str()
-                .unwrap_or("The server refused it")
+                .unwrap_or(t!("pages.the_server_refused_it"))
                 .into(),
         ),
     };
@@ -376,10 +383,14 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
     })
 }
 
-/// A save that asks for an address the page did not have.
+/// A save that asks for an address the page did not have. A page of house rules has only its own.
 fn renames(input: &Value) -> bool {
     input["slug"].is_string()
+        && !house(input)
         && (input["expected"] == "0" || input["slug"] != input["base"]["slug"])
+}
+fn house(input: &Value) -> bool {
+    input["slug"].as_str().is_some_and(House::reserved)
 }
 
 /// The revision a save makes out of `rev`.
@@ -591,11 +602,25 @@ impl Worker {
                         };
                     if there {
                         let source = p.input["evidence"]["source_ref"].as_str();
-                        let source = source.unwrap_or("The source");
+                        let source = source.unwrap_or(t!("pages.the_source"));
                         e["code"] = json!("source_not_found");
-                        e["message"] = json!(format!("{source} was not found"));
+                        e["message"] = json!(t!("pages.was_not_found", source = source));
                     }
                     return Err(Fail::No(e));
+                }
+                // Somebody else made the house page first, and there is one of it.
+                Err(Fail::No(e))
+                    if e["code"] == "invalid_input" && p.base_rev == "0" && house(&p.input) =>
+                {
+                    let slug = p.input["slug"].as_str().unwrap_or_default();
+                    let body = json!({"ref": format!("wiki:{slug}")}).to_string();
+                    return Err(Fail::No(match self.read("page.get", body).await {
+                        Ok(v) if v["data"]["id"] != p.input["id"] => {
+                            json!({"code": "stale_revision", "house": v["data"]["id"]})
+                        }
+                        Ok(_) | Err(Fail::No(_)) => e,
+                        Err(other) => return Err(other),
+                    }));
                 }
                 // Some page nobody shows any more can still hold the address we made up.
                 Err(Fail::No(e)) if e["code"] == "invalid_input" && !named && renames(&p.input) => {
@@ -618,7 +643,7 @@ impl Worker {
             }
         }
         // Somebody saves faster than we can follow. Next round.
-        Err(Fail::Later("the page keeps changing".into()))
+        Err(Fail::Later(t!("pages.the_page_keeps_changing").into()))
     }
     /// What goes out next instead of `p` is on the disk first. When it was taken back or written on
     /// meanwhile, the queue decides what becomes of it.
@@ -635,7 +660,7 @@ impl Worker {
         // Other bytes under another key, so nothing of it can have arrived.
         attempt.marked = false;
         let first = self.mark(p, &attempt.key)?;
-        attempt.first = first.ok_or_else(|| Fail::Later("the queue changed".into()))?;
+        attempt.first = first.ok_or_else(|| Fail::Later(t!("pages.the_queue_changed").into()))?;
         attempt.marked = true;
         Ok(())
     }
@@ -643,6 +668,23 @@ impl Worker {
         let (login, http) = (self.login.clone(), self.http.clone());
         self.receiving(login.post(&http, op, None, None, body.into()))
             .await
+    }
+
+    /// Whether a computer takes it to the session.
+    async fn nudge(&mut self, session: &str, nudge: Nudge) -> bool {
+        let target = format!("/api/v1/sessions/{session}/nudge");
+        let Ok(url) = self.login.url(&target) else {
+            return false;
+        };
+        let body = json!({"nudge": nudge}).to_string();
+        let r = self
+            .http
+            .post(url)
+            .timeout(std::time::Duration::from_secs(30));
+        let r = self.login.sign(r, "POST", &target, body.as_bytes());
+        let r = r.header("Content-Type", "application/json").body(body);
+        let answer = self.receiving(super::response(r, None, &mut None)).await;
+        answer.is_ok_and(|v| v["reached"] == true)
     }
 
     /// The server took this save. True when somebody took it back meanwhile.
@@ -711,6 +753,30 @@ impl Worker {
         }
         if kept(p, e).is_none() {
             return Ok(false);
+        }
+        // Ours becomes an edit of their page that started from nothing, so both are there to compare.
+        if let Some(page) = e["house"].as_str() {
+            let take = |w: &mut Work| {
+                let mut all = w.clone();
+                let ours = all.refuse(&p.key, e).then(|| all.kept.pop()).flatten();
+                if ours.is_some() {
+                    (w.queue, w.kept) = Default::default();
+                }
+                ours
+            };
+            let put = |w: &mut Work, mut ours: Held| {
+                ours.input["id"] = json!(page);
+                if w.kept.is_empty() {
+                    w.kept.push(ours);
+                } else {
+                    w.join(&ours.input);
+                    w.kept[0].remote = ours.remote;
+                }
+            };
+            self.store.hand_over(id, page, take, put).map_err(sql)?;
+            self.tell_work(page).map_err(sql)?;
+            self.tell_work(id).map_err(sql)?;
+            return Ok(true);
         }
         let from = &p.input["from"];
         if let (Some(page), Some(key)) = (from["page"].as_str(), from["key"].as_str()) {
@@ -908,11 +974,49 @@ impl Worker {
                 }
             }
             PageCmd::History { page, cursor } => self.asks.push((page, cursor)),
+            PageCmd::House => self.asks_house = true,
+            PageCmd::Find(address) => self.finds.push(address),
+            PageCmd::Nudge(session, nudge) => self.nudges.push((session, nudge)),
         }
     }
 
     /// Fetch the versions somebody asked for. `reached` is false when there is no connection.
     pub(super) async fn answer(&mut self, reached: bool) {
+        while let Some(address) = self.finds.first().cloned() {
+            let sent = if reached {
+                let body = json!({"ref": format!("wiki:{address}")});
+                self.read("page.get", body.to_string()).await
+            } else {
+                Err(Fail::Later(String::new()))
+            };
+            let found = match sent {
+                Ok(v) => Ok(v["data"]["id"].as_str().map(Into::into)),
+                Err(Fail::No(e)) if e["code"] == "not_found" => Ok(None),
+                Err(_) => Err(t!("first-morning.link_needs_a_connection").to_string()),
+            };
+            self.finds.remove(0);
+            self.tell(News::Page { address, found });
+        }
+        for (session, nudge) in std::mem::take(&mut self.nudges) {
+            let told = match reached {
+                true => self.nudge(&session, nudge).await,
+                false => false,
+            };
+            self.tell(match (told, nudge) {
+                (true, Nudge::Ask) => News::Say(t!("asks.asked_it_answers").into()),
+                (true, Nudge::Stop) => News::Say(t!("asks.told_to_stop").into()),
+                (false, _) => News::Warn(t!("asks.not_told").into()),
+            });
+        }
+        // Without an answer the next time the view opens asks again.
+        if std::mem::take(&mut self.asks_house) && reached {
+            let body = json!({"rules": true}).to_string();
+            match self.read("prime", body).await {
+                Ok(_) => self.tell(News::House(true)),
+                Err(Fail::No(e)) if e["code"] == "invalid_input" => self.tell(News::House(false)),
+                Err(_) => {}
+            }
+        }
         while let Some((page, cursor)) = self.asks.first().cloned() {
             let mut body = json!({"page": page, "limit": 30});
             if let Some(c) = &cursor {
@@ -925,8 +1029,11 @@ impl Worker {
             };
             let found = match sent {
                 Ok(mut v) => Ok(v["data"].take()),
-                Err(Fail::No(e)) => Err(e["message"].as_str().unwrap_or("No answer").to_string()),
-                Err(_) => Err("History needs a connection".to_string()),
+                Err(Fail::No(e)) => Err(e["message"]
+                    .as_str()
+                    .unwrap_or(t!("pages.no_answer"))
+                    .to_string()),
+                Err(_) => Err(t!("pages.history_needs_a_connection").to_string()),
             };
             self.asks.remove(0);
             self.tell(News::History { page, found });

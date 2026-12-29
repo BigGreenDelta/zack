@@ -58,7 +58,8 @@ pub async fn list(
     };
     let rows = sqlx::query(
         "WITH visible AS (
-        SELECT c.*, count(*) OVER () AS total FROM key_collections c
+        SELECT c.*, CASE WHEN c.end_asked_at>clock_timestamp()-interval '1 hour' THEN c.end_asked_by END AS ending,
+          count(*) OVER () AS total FROM key_collections c
         WHERE workspace_id=$1 AND archived_at IS NULL
           AND ($2=owner_id OR $2=ANY(visible_to||writers||approvers))
           AND ($3::text IS NULL OR slug=$3)
@@ -96,6 +97,8 @@ pub async fn list(
                 visible_to: row.get("visible_to"),
                 writers: row.get("writers"),
                 approvers: row.get("approvers"),
+                two_yeses: row.get("two_yeses"),
+                ending: row.get("ending"),
                 keys: vec![],
                 leases: vec![],
             },
@@ -260,6 +263,8 @@ pub async fn collection(
         if !input.writers.contains(&auth.actor) {
             input.writers.push(auth.actor);
         }
+    } else if agrees_to_end(tx, auth, &input).await? {
+        return one(tx, root, auth, input.slug).await;
     }
     format!("{}/X", input.slug).parse::<KeyName>()?;
     let members: Vec<Id> = input
@@ -282,11 +287,13 @@ pub async fn collection(
     if !valid {
         return Err(InvalidInput);
     }
+    let mut two = input.two_yeses.unwrap_or_default();
+    let mut asks_to_end = false;
     let removed = if input.expected == Rev::ZERO {
         Vec::new()
     } else {
         let row = sqlx::query(&format!(
-            "SELECT slug,rev,owner_id||visible_to||writers||approvers AS members,{MAY_CHANGE} AS decides
+            "SELECT slug,rev,two_yeses,owner_id||visible_to||writers||approvers AS members,{MAY_CHANGE} AS decides
             FROM key_collections c WHERE workspace_id=$1 AND id=$3 AND archived_at IS NULL FOR UPDATE"
         ))
         .bind(auth.workspace)
@@ -305,17 +312,28 @@ pub async fn collection(
         if row.get::<&str, _>("slug") != input.slug {
             return Err(InvalidInput);
         }
+        if row.get("two_yeses") {
+            // Alone only when nobody is left who could agree, or the keys would be lost.
+            asks_to_end = input.two_yeses == Some(false)
+                && others(tx, auth.workspace, input.id, auth.actor).await? > 0;
+            two = asks_to_end || input.two_yeses != Some(false);
+        }
         row.get::<Vec<Id>, _>("members")
             .into_iter()
             .filter(|id| *id != auth.actor && !members.contains(id))
             .collect()
     };
+    if two && people(tx, auth.workspace, &input.approvers).await? < 2 {
+        return Err(InvalidInput);
+    }
     let query = if input.expected == Rev::ZERO {
-        "INSERT INTO key_collections(workspace_id,id,slug,owner_id,purpose,visible_to,writers,approvers)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING"
+        "INSERT INTO key_collections(workspace_id,id,slug,owner_id,purpose,visible_to,writers,approvers,two_yeses)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING"
     } else {
-        "UPDATE key_collections SET owner_id=$4,purpose=$5,visible_to=$6,writers=$7,approvers=$8,rev=rev+1,updated_at=clock_timestamp()
-        WHERE workspace_id=$1 AND id=$2 AND slug=$3 AND archived_at IS NULL AND rev=$9"
+        "UPDATE key_collections SET owner_id=$4,purpose=$5,visible_to=$6,writers=$7,approvers=$8,two_yeses=$9,
+          end_asked_by=CASE WHEN $11 THEN $12::uuid END,end_asked_at=CASE WHEN $11 THEN clock_timestamp() END,
+          rev=rev+1,updated_at=clock_timestamp()
+        WHERE workspace_id=$1 AND id=$2 AND slug=$3 AND archived_at IS NULL AND rev=$10"
     };
     let mut q = sqlx::query(query)
         .bind(auth.workspace)
@@ -325,9 +343,13 @@ pub async fn collection(
         .bind(input.purpose)
         .bind(input.visible_to)
         .bind(input.writers)
-        .bind(input.approvers);
+        .bind(input.approvers)
+        .bind(two);
     if input.expected != Rev::ZERO {
-        q = q.bind(input.expected.get());
+        q = q
+            .bind(input.expected.get())
+            .bind(asks_to_end)
+            .bind(auth.actor);
     }
     if q.execute(&mut **tx).await.map_err(db)?.rows_affected() != 1 {
         return Err(StaleRevision);
@@ -351,21 +373,79 @@ pub async fn collection(
         .await
         .map_err(db)?;
     }
-    list(
-        tx,
-        root,
-        auth,
-        KeyListInput {
-            collection: Some(input.slug),
-            query: None,
-            limit: None,
-            cursor: None,
-        },
+    one(tx, root, auth, input.slug).await
+}
+async fn one(
+    tx: &mut Tx<'_>,
+    root: &VaultRoot,
+    auth: AuthContext,
+    slug: String,
+) -> Result<Collection, ErrorCode> {
+    let input = KeyListInput {
+        collection: Some(slug),
+        query: None,
+        limit: None,
+        cursor: None,
+    };
+    list(tx, root, auth, input)
+        .await?
+        .items
+        .pop()
+        .ok_or(NotFound)
+}
+
+/// How many of them are people who are here.
+async fn people(tx: &mut Tx<'_>, workspace: Id, ids: &[Id]) -> Result<i64, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM actors WHERE workspace_id=$1 AND id=ANY($2) AND kind='human' AND
+            enabled AND archived_at IS NULL",
     )
-    .await?
-    .items
-    .pop()
-    .ok_or(NotFound)
+    .bind(workspace)
+    .bind(ids)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+/// How many people besides `me` approve the keys of a collection.
+async fn others(tx: &mut Tx<'_>, workspace: Id, id: Id, me: Id) -> Result<i64, ErrorCode> {
+    let approvers: Vec<Id> = sqlx::query_scalar(
+        "SELECT unnest(approvers) FROM key_collections WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(workspace)
+    .bind(id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let others: Vec<Id> = approvers.into_iter().filter(|id| *id != me).collect();
+    people(tx, workspace, &others).await
+}
+/// Two people switch the rule of the two yeses off. The one who decides about the collection asks, and
+/// this is the other one, who approves its keys, within an hour. Nothing else changes by that.
+async fn agrees_to_end(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    input: &KeyCollectionInput,
+) -> Result<bool, ErrorCode> {
+    if input.two_yeses != Some(false) || input.expected == Rev::ZERO {
+        return Ok(false);
+    }
+    let ended = sqlx::query(
+        "UPDATE key_collections SET two_yeses=false,end_asked_by=NULL,end_asked_at=NULL,rev=rev+1,
+            updated_at=clock_timestamp()
+        WHERE workspace_id=$1 AND id=$2 AND slug=$3 AND rev=$4 AND archived_at IS NULL AND two_yeses
+          AND end_asked_by<>$5 AND end_asked_at>clock_timestamp()-interval '1 hour' AND $5=ANY(approvers)
+          AND EXISTS(SELECT FROM actors a WHERE a.workspace_id=$1 AND a.id=end_asked_by AND
+              a.kind='human' AND a.enabled AND a.archived_at IS NULL)",
+    )
+    .bind(auth.workspace)
+    .bind(input.id)
+    .bind(&input.slug)
+    .bind(input.expected.get())
+    .bind(auth.actor)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(ended.rows_affected() == 1)
 }
 
 /// Stores a key. An agent only adds new ones: what is there was saved to be used as it is, and

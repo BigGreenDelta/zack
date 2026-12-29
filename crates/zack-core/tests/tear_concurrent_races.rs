@@ -133,7 +133,7 @@ impl World {
     async fn connect(&self, actor: Id) -> Principal {
         let connection = sqlx::query_scalar(
             "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key)
-             VALUES($1,$2,'test','test','') RETURNING id",
+             VALUES($1,$2,'test','test','proof') RETURNING id",
         )
         .bind(self.owner.workspace)
         .bind(actor)

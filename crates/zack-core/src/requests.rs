@@ -14,11 +14,17 @@ use zack_proto::{ErrorCode::*, fsm::request as machine, *};
 
 /// Private keys inside the stored body. The public body never carries them.
 const WANTED: &str = "_key_batch";
+/// Not only help with an issue: the issue itself goes to whoever takes this on.
+const GIVES: &str = "_gives_issue";
+/// The option of a question that gives the issue away, and to whom. See `account`.
+const GIVES_TO: &str = "_gives_to";
 const RELEASED: &str = "_released";
 /// Inside the stored outcome. An `Outcome` cannot carry it, older listeners refuse new fields there.
 const LATE: &str = "late_at";
 /// The question was asked on an issue that everybody could read, so its answer may stand there too.
 const SHARED: &str = "_shared";
+/// When a person allowed the call of a question. Their words alone allow nothing.
+pub(crate) const ALLOWED: &str = "_allowed";
 
 /// A deadline that passed before the sweep ran already counts for every reader.
 /// `r` is the request.
@@ -114,13 +120,26 @@ impl Record {
         let mut body = self.body.clone();
         if let Some(fields) = body.as_object_mut() {
             fields.remove(WANTED);
+            fields.remove(GIVES);
+            fields.remove(GIVES_TO);
             fields.remove(RELEASED);
             fields.remove(SHARED);
+            fields.remove(ALLOWED);
         }
         unjson(body)
     }
     fn text(&self, field: &str) -> Option<&str> {
         self.body[field].as_str()
+    }
+    /// This release is the yes to the whole issue.
+    async fn gives(&self, tx: &mut Tx<'_>, call: Call<'_>) -> Result<(), ErrorCode> {
+        let (Some(issue), Some(to)) = (self.issue, self.claimant) else {
+            return Ok(());
+        };
+        match self.body[GIVES] == true {
+            true => Box::pin(crate::issues::give(tx, call, issue, [self.requester, to])).await,
+            false => Ok(()),
+        }
     }
     fn wanted(&self) -> Result<Option<HandoffKeyBatch>, ErrorCode> {
         self.body.get(WANTED).map(|v| unjson(v.clone())).transpose()
@@ -216,6 +235,7 @@ impl Record {
             deadline: self.deadline,
             fallback: self.text("fallback").is_some(),
             form: self.form()?,
+            tells: self.body["notice"] == true,
         })
     }
     fn context(&self, v: &Viewer, now: Time, expected: Rev) -> machine::Ctx {
@@ -366,6 +386,8 @@ pub(crate) async fn batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Batc
         leases,
         show: row.get("show"),
         says: vec![],
+        two_yeses: zack_vault::leases::needs_two(tx, workspace, id).await?,
+        yeses: zack_vault::leases::yeses(tx, workspace, id).await?,
     };
     let to = batch.target.actor;
     batch.says = zack_vault::leases::says(tx, workspace, to, &batch.refs, batch.show).await?;
@@ -397,6 +419,32 @@ pub(crate) async fn masked(
     }
     Ok(batch)
 }
+/// Decides about keys. The first of two yeses puts the card before somebody else, so whoever had it
+/// before has to drop it, unless they see it for another reason.
+pub(crate) async fn grant_keys(
+    tx: &mut Tx<'_>,
+    root: &zack_vault::VaultRoot,
+    auth: AuthContext,
+    frame: &mut Frame,
+    input: KeyGrantInput,
+) -> Result<Batch, ErrorCode> {
+    let asked = "SELECT target_id FROM requests WHERE workspace_id=$1 AND id=$2";
+    let before: Option<Id> = sqlx::query_scalar(asked)
+        .bind(auth.workspace)
+        .bind(input.id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?
+        .flatten();
+    let batch = zack_vault::leases::grant(tx, root, auth, input).await?;
+    if let (Some(before), Some(card)) = (before, &batch.card)
+        && card.recipient != before
+    {
+        let audience = Audience::private(before, before);
+        frame.remove("request", batch.id, batch.rev, audience);
+    }
+    Ok(batch)
+}
 /// Whether an undecided handoff carries this batch. Its owner then decides about both at once.
 pub(crate) async fn decided_by_handoff(
     tx: &mut Tx<'_>,
@@ -407,9 +455,6 @@ pub(crate) async fn decided_by_handoff(
         .await?
         .iter()
         .any(|r| r.linked))
-}
-fn access(batch: &Batch) -> serde_json::Value {
-    serde_json::json!({"refs":batch.refs,"minutes":batch.minutes,"target":batch.target,"issue":batch.issue,"says":batch.says})
 }
 fn key_card(batch: &Batch, requester: Id, recipient: Id) -> Card {
     let subject = object("request", batch.id);
@@ -424,7 +469,7 @@ fn key_card(batch: &Batch, requester: Id, recipient: Id) -> Card {
             subject: subject.clone(),
             field: "access".into(),
             before: None,
-            after: Some(access(batch)),
+            after: Some(batch.access()),
         }],
         subject,
         target: Some(batch.target),
@@ -469,12 +514,16 @@ async fn card(
         match r.body()? {
             RequestBody::Ask {
                 question,
+                detail,
                 options,
                 recommended,
                 fallback,
                 ..
             } => {
                 let mut changes = vec![];
+                if let Some(detail) = detail {
+                    changes.push(change("detail", detail.into()));
+                }
                 if let Some(options) = options {
                     changes.push(change("options", json(&options)?));
                 }
@@ -519,7 +568,7 @@ async fn card(
                         "access",
                         match &linked {
                             Some(b) => {
-                                let mut value = access(b);
+                                let mut value = b.access();
                                 value["batch"] = json(&b.id)?;
                                 value["state"] = json(&b.state)?;
                                 value
@@ -529,6 +578,10 @@ async fn card(
                     ));
                     target = linked.map(|b| b.target);
                 }
+                let need = match r.body[GIVES] == true {
+                    true => format!("Take over the whole issue: {need}"),
+                    false => need,
+                };
                 (CardKind::Handoff, need, changes)
             }
             RequestBody::Key { batch_id } => {
@@ -746,6 +799,7 @@ pub(crate) async fn versioned(
             card: None,
             outcome: None,
             late_at: None,
+            files: None,
             ..saved
         });
     }
@@ -793,6 +847,13 @@ async fn whole(
         _ => None,
     };
     let recipient = r.recipient().filter(|_| full);
+    let files = match full {
+        true => {
+            let on = crate::attachments::Subject::Request(r.id);
+            crate::attachments::of(tx, workspace, on).await?
+        }
+        false => vec![],
+    };
     Ok(Request {
         key_batch_id: r.key_batch.filter(|_| full),
         snoozed_until: r
@@ -829,6 +890,7 @@ async fn whole(
             Some(at) if full => Some(unjson(at.clone())?),
             _ => None,
         },
+        files: (!files.is_empty()).then_some(files),
         url: format!("/requests/{}", r.id),
     })
 }
@@ -952,7 +1014,7 @@ pub async fn inbox_list(
         human_of!("r.workspace_id", "r.claimed_by"),
         " AS claimant_owner FROM requests r WHERE r.workspace_id=$1 AND r.archived_at IS NULL
          ), cards AS (
-           SELECT 'request' AS source,m.id,m.created_at AS at,m.issue_id AS issue FROM mine m WHERE
+           SELECT 'request' AS source,m.id,m.created_at AS at,CASE WHEN m.body->>'mention' IS NULL THEN m.issue_id END AS issue FROM mine m WHERE
              NOT (m.kind='key' AND EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1 AND h.key_batch_id=m.id AND h.id<>m.id
                     AND h.kind='handoff' AND h.state IN ('open','pending_release')))
              AND (($3 AND (m.target_id=$2 OR $4 AND m.claimant_owner=$2))
@@ -1392,6 +1454,7 @@ pub async fn request_ask(
         || input.fallback.as_ref().is_some_and(|f| f.trim().is_empty())
         || input.notice && (!options.is_empty() || input.fallback.is_some())
         || input.several && (options.len() < 2 || options.join(", ").chars().count() > 4000)
+        || !picks(input.several, input.at_least, input.at_most, options.len())
     {
         return Err(InvalidInput);
     }
@@ -1425,11 +1488,20 @@ pub async fn request_ask(
     let (next, _) = machine::step(None, event, ctx)?;
     let body = RequestBody::Ask {
         question: input.question,
+        detail: input.detail.filter(|text| !text.trim().is_empty()),
         options: input.options,
         recommended: input.recommended,
         fallback: input.fallback,
         notice: input.notice,
         several: input.several,
+        open: crate::rights::asked(tx, &viewer, to.id, &input.open).await?,
+        call: match input.call {
+            Some(call) => Some(crate::services::asked(tx, &viewer, to.id, call).await?),
+            None => None,
+        },
+        mention: None,
+        at_least: input.at_least,
+        at_most: input.at_most,
     };
     let mut body = json(&body)?;
     if shared {
@@ -1447,6 +1519,111 @@ pub async fn request_ask(
     opened(tx, call, "request.ask", &r, to.id).await?;
     project(tx, &viewer, &r).await
 }
+/// Tells one person that a comment names them. The card is a notice, so nothing waits for it.
+pub(crate) async fn mention(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    frame: &mut Frame,
+    (issue, shared): (Id, bool),
+    (comment, text): (Id, &str),
+    person: Id,
+) -> Result<(), ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let now = now(tx).await?;
+    let ctx = machine::Ctx {
+        target_human: true,
+        ..context(viewer.context(now, true, Rev::ZERO, Rev::ZERO))
+    };
+    let event = machine::Event::Open {
+        kind: RequestKind::Ask,
+        target: Some(person),
+        deadline: Some(now + chrono::TimeDelta::days(30)),
+        fallback: false,
+        form: None,
+    };
+    let (next, _) = machine::step(None, event, ctx)?;
+    let mut body = json(&RequestBody::Ask {
+        question: text.into(),
+        detail: None,
+        options: None,
+        recommended: None,
+        fallback: None,
+        notice: true,
+        several: false,
+        at_least: None,
+        at_most: None,
+        open: vec![],
+        call: None,
+        mention: Some(comment),
+    })?;
+    if shared {
+        body[SHARED] = true.into();
+    }
+    let new = New {
+        id: Id::now_v7(),
+        kind: next.kind,
+        target: next.target,
+        issue: Some(issue),
+        body,
+        deadline: next.deadline,
+    };
+    let r = insert(tx, &viewer, new, next.state).await?;
+    announced(frame, "request.ask", &r, person)
+}
+/// The comment is taken back, so nobody has to read it any more.
+pub(crate) async fn unmention(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    comment: Id,
+) -> Result<(), ErrorCode> {
+    let open: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM requests WHERE workspace_id=$1 AND kind='ask' AND state='pending' AND body->>'mention'=$2::text ORDER BY id",
+    )
+    .bind(call.auth.workspace)
+    .bind(comment)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut frame = Frame::default();
+    for id in &open {
+        let mut r = one(tx, call.auth.workspace, *id).await?;
+        let before = r.state;
+        r.state = RequestState::Withdrawn;
+        r.snoozed_until = None;
+        let r = save(tx, call.auth.workspace, &r).await?;
+        moved(&mut frame, "request.stop", Some(before), &r, vec![])?;
+    }
+    if open.is_empty() {
+        return Ok(());
+    }
+    frame.stage(tx, call.auth).await
+}
+/// This option on a card that Zack itself wrote is the person's word that the issue goes to `to`.
+pub(crate) async fn gives_to(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    id: Id,
+    option: &str,
+    to: Id,
+) -> Result<(), ErrorCode> {
+    let gives = serde_json::json!({ GIVES_TO: { "option": option, "to": to } });
+    sqlx::query("UPDATE requests SET body=body||$3 WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(id)
+        .bind(gives)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+/// Whether somebody can pick that many of the options. One is always the least.
+fn picks(several: bool, least: Option<u8>, most: Option<u8>, options: usize) -> bool {
+    let (from, to) = (
+        least.map_or(1, usize::from),
+        most.map_or(options, usize::from),
+    );
+    several && 1 <= from && from <= to && to <= options || least.or(most).is_none()
+}
 /// Address a fresh card to one person.
 async fn opened(
     tx: &mut Tx<'_>,
@@ -1456,7 +1633,11 @@ async fn opened(
     recipient: Id,
 ) -> Result<(), ErrorCode> {
     let mut frame = Frame::default();
-    let event = moved(&mut frame, op, None, r, vec![])?;
+    announced(&mut frame, op, r, recipient)?;
+    frame.stage(tx, call.auth).await
+}
+fn announced(frame: &mut Frame, op: &str, r: &Record, recipient: Id) -> Result<(), ErrorCode> {
+    let event = moved(frame, op, None, r, vec![])?;
     frame.signal(
         event,
         SignalKind::Approval,
@@ -1465,7 +1646,7 @@ async fn opened(
         vec![recipient],
         None,
     );
-    frame.stage(tx, call.auth).await
+    Ok(())
 }
 
 /// Ask for the keys of a handoff in the requester's name, bound to one installation.
@@ -1530,6 +1711,14 @@ pub async fn request_handoff(
     if let Some(issue) = input.issue {
         resolve(tx, &viewer, &object("issue", issue)).await?;
     }
+    let gives = input.gives_issue == Some(true);
+    // Only what it works on at this moment.
+    if gives {
+        let issue = input.issue.ok_or(InvalidInput)?;
+        if viewer.human || !crate::runner::runs(tx, &viewer, issue).await? {
+            return Err(InvalidTransition);
+        }
+    }
     let ctx = machine::Ctx {
         has_capability: input.capability.is_some(),
         ..context(viewer.context(now(tx).await?, true, Rev::ZERO, Rev::ZERO))
@@ -1556,6 +1745,9 @@ pub async fn request_handoff(
             return Err(Unavailable);
         }
         body[WANTED] = json(wanted)?;
+    }
+    if gives {
+        body[GIVES] = true.into();
     }
     let new = New {
         id: input.id,
@@ -1625,8 +1817,9 @@ pub async fn request_claim(
     // Release without a card needs the receiving owner's standing word. Keys always get a card.
     ctx.auto_release = wanted.is_none()
         && (viewer.human
-            || r.requester == viewer.owner
-            || r.requester_owner == viewer.owner && viewer.granted("auto_release"));
+            || r.body[GIVES] != true
+                && (r.requester == viewer.owner
+                    || r.requester_owner == viewer.owner && viewer.granted("auto_release")));
     let (next, _) = machine::step(Some(r.machine()?), machine::Event::Claim, ctx)?;
     let addressed = eligible(tx, viewer.workspace, &r).await?;
     r.state = next.state;
@@ -1638,6 +1831,7 @@ pub async fn request_claim(
         // A claim that needs no card is the release itself.
         r.decidable(tx, &viewer).await?;
         r.body[RELEASED] = true.into();
+        r.gives(tx, call).await?;
     }
 
     let mut frame = Frame::default();
@@ -1707,7 +1901,7 @@ pub async fn request_claim(
 pub async fn request_answer(
     tx: &mut Tx<'_>,
     call: Call<'_>,
-    input: RequestAnswerInput,
+    mut input: RequestAnswerInput,
 ) -> Result<RequestAnswerOutput, ErrorCode> {
     use machine::Event;
     let viewer = Viewer::load(tx, call.auth).await?;
@@ -1718,14 +1912,13 @@ pub async fn request_answer(
         return snooze(tx, call, &viewer, r, input.expected, time, until).await;
     }
     let before = r.state;
-    let reply = json(&input.reply)?;
     let ctx = r.context(&viewer, time, input.expected);
     let event = match &input.reply {
         Reply::Progress { text } | Reply::Answer { text } if text.trim().is_empty() => {
             return Err(InvalidInput);
         }
         Reply::Progress { .. } => Event::Progress,
-        Reply::Answer { .. } => Event::Answer,
+        Reply::Answer { .. } | Reply::Allow {} => Event::Answer,
         Reply::Approve {} => Event::Approve,
         Reply::Reject {} => Event::Reject,
         Reply::ReleaseWithKey { .. } | Reply::ReleaseWithoutKey => {
@@ -1741,13 +1934,35 @@ pub async fn request_answer(
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
+    if input.reply == (Reply::Allow {}) {
+        let RequestBody::Ask { open, call, .. } = r.body()? else {
+            return Err(InvalidTransition);
+        };
+        // Everybody else reads an answer like any other.
+        let text = match call {
+            Some(call) => {
+                crate::services::allowed(tx, &viewer, r.requester, &call).await?;
+                r.body[ALLOWED] = json(&time)?;
+                format!("Yes, {} may be called once, within an hour.", call.name)
+            }
+            None => crate::rights::opened(tx, &viewer, r.requester, r.issue, &open).await?,
+        };
+        input.reply = Reply::Answer { text };
+    }
+    let reply = json(&input.reply)?;
     r.state = next.state;
     r.snoozed_until = None;
     let released = before != RequestState::Released && r.state == RequestState::Released;
     if released {
         r.body[RELEASED] = true.into();
+        r.gives(tx, call).await?;
     }
     if let Reply::Answer { text } = &input.reply {
+        let gives = &r.body[GIVES_TO];
+        if let (Some(issue), true) = (r.issue, gives["option"] == **text) {
+            let to = unjson(gives["to"].clone())?;
+            crate::issues::give(tx, call, issue, [r.requester, to]).await?;
+        }
         let mut outcome = serde_json::json!({ "text": text });
         if before == RequestState::Fallback {
             outcome[LATE] = json(&time)?;
@@ -1797,7 +2012,7 @@ pub async fn request_answer(
             target,
             minutes,
         };
-        let b = zack_vault::leases::grant(tx, root, call.auth, grant).await?;
+        let b = grant_keys(tx, root, call.auth, &mut frame, grant).await?;
         r.key_batch = Some(b.id);
         granted = Some(b);
     }
@@ -2057,7 +2272,8 @@ pub async fn request_stop(
     let told: Vec<Id> = [Some(r.requester), r.target, r.claimant]
         .into_iter()
         .flatten()
-        .filter(|a| *a != viewer.actor)
+        // Whoever wrote the comment need not hear that it was read.
+        .filter(|a| *a != viewer.actor && r.text("mention").is_none())
         .collect();
     frame.signal(event, SignalKind::Outcome, r.subject(), None, told, None);
     frame.stage(tx, call.auth).await?;
@@ -2112,6 +2328,7 @@ pub(crate) async fn sweep(
     }
     let mut to = vec![r.requester];
     to.extend(r.claimant);
+    to.retain(|_| r.text("mention").is_none());
     frame.signal(event, SignalKind::Outcome, r.subject(), None, to, None);
     let origin = crate::sync::Origin {
         workspace,

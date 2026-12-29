@@ -3,8 +3,8 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_core::{issue_acceptor, issue_live, rights};
-use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
+use zack_core::{account, issue_acceptor, issue_live, rights};
+use zack_proto::{Fact, FactListInput, List, Page, T3, Vouched, VouchedBy, parts::Part};
 
 /// Rows per list.
 const ROWS: i64 = 30;
@@ -165,21 +165,36 @@ fn span(text: &str) -> Option<(String, usize)> {
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;
-    let web = url.starts_with("https://") || url.starts_with("http://");
-    (web && !label.contains(['[', ']']) && !url.contains(char::is_whitespace)).then(|| {
-        (
-            format!("<a href=\"{}\">{}</a>", prose(url), prose(label)),
-            label.len() + url.len() + 4,
-        )
-    })
+    // Version 1 wrote links between pages like this.
+    let page = zack_proto::wiki_address(url).and_then(wiki_path);
+    let web = url.starts_with("https://")
+        || url.starts_with("http://")
+        || zack_proto::original::page(url).is_some();
+    ((web || page.is_some()) && !label.contains(['[', ']']) && !url.contains(char::is_whitespace))
+        .then(|| {
+            (
+                format!(
+                    "<a href=\"{}\">{}</a>",
+                    page.unwrap_or_else(|| prose(url)),
+                    prose(label)
+                ),
+                label.len() + url.len() + 4,
+            )
+        })
 }
 
 // Sign-in
 
-const INTRO: &str = "<h1>Sign in to Zack</h1><p>We mail you a code. There is no password.</p>";
+const INTRO: Words = Words(|| intro(t!("html.sign_in_to_zack"), t!("home.we_mail_you_a_code")));
 
 /// Below the sign-in and at the end of the home page.
-pub(super) const GET_ZACK: &str = "<p class=\"more\"><a href=\"/download\">Get the Zack app</a><a href=\"/connect\">Enter a code</a></p>";
+pub(super) const GET_ZACK: Words = Words(|| {
+    format!(
+        "<p class=\"more\"><a href=\"/download\">{w0}</a><a href=\"/connect\">{w1}</a></p>",
+        w0 = t!("html.get_the_zack_app"),
+        w1 = t!("home.enter_a_code")
+    )
+});
 pub(super) fn front(path: &str) -> SignIn<'_> {
     SignIn {
         path,
@@ -209,8 +224,11 @@ pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
                     .scoped(caller.principal.workspace, caller.principal.actor)
                     .await?;
                 let list = computers(&app, &mut tx, &caller, 28_000).await?;
-                let body = format!("<h1>Signed in as you</h1>{list}{BACK}");
-                Ok(page(200, "Signed in as you", &body))
+                let body = format!(
+                    "<h1>{w0}</h1>{list}{BACK}",
+                    w0 = t!("home.signed_in_as_you")
+                );
+                Ok(page(200, t!("home.signed_in_as_you"), &body))
             }
             Some(caller) => overview(&app, &caller).await,
             None if crate::people::waiting(&app).await? => Ok(people::nobody_yet()),
@@ -261,15 +279,30 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
     let main = format!(
-        "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
-<section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
+        "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
+<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a>{}<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
+<section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
         mark::one("slack"),
-        csrf(app, &holder(caller), "/logout")
+        if viewer.admin {
+            format!("<a href=\"/github\">{}{}</a>",mark::one("github"), t!("github.connect"))
+        } else {
+            String::new()
+        },
+        csrf(app, &holder(caller), "/logout"),
+        w0 = t!("model.needs_you"),
+        w1 = t!("home.signed_in_as"),
+        w2 = t!("home.notifications"),
+        w3 = t!("state.people"),
+        w4 = t!("state.agents"),
+        w5 = t!("home.sign_out"),
+        w6 = t!("home.signed_in_as_you"),
+        w7 = t!("runner.automatic_start"),
+        w8 = t!("trust.keys_in_use"),
+        w9 = t!("trust.ssh_key")
     );
-    Ok(phone::shell(200, "Inbox", "/", 0, &main))
+    Ok(phone::shell(200, t!("actions.inbox"), "/", 0, &main))
 }
 /// The query that shows every computer.
 const ALL: &str = "computers=all";
@@ -285,7 +318,10 @@ async fn computers(
     let rows = sqlx::query(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT c.id,a.id=$2 AS me,a.name,coalesce(c.host,c.device_label) AS place,c.client_id='zack-web' AS web,
-                  coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at
+                  coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at,
+                  (SELECT s.t3 FROM agent_sessions s WHERE s.workspace_id=c.workspace_id AND s.connection_id=c.id
+                    AND s.t3 IS NOT NULL AND s.archived_at IS NULL ORDER BY s.last_seen DESC,s.id LIMIT 1) AS t3,
+                  c.signed_out,CASE WHEN c.limited_until>now() THEN c.limited_until END AS limited
            FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
            LEFT JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
            LEFT JOIN api_tokens t ON t.workspace_id=c.workspace_id AND t.id=c.id
@@ -293,7 +329,7 @@ async fn computers(
              AND a.enabled AND a.archived_at IS NULL
              AND (f.revoked_at IS NULL AND f.expires_at>now() OR t.id IS NOT NULL AND t.revoked_at IS NULL)
            UNION ALL
-           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at
+           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at,NULL,false,NULL
            FROM api_tokens t JOIN actors a ON a.workspace_id=t.workspace_id AND a.id=t.actor_id
            WHERE t.workspace_id=$1 AND $2 IN (a.id,a.owner_id) AND t.revoked_at IS NULL
              AND a.enabled AND a.archived_at IS NULL
@@ -311,23 +347,49 @@ async fn computers(
     for row in &rows {
         let (id, me): (Id, bool) = (row.get("id"), row.get("me"));
         let (name, place): (&str, &str) = (row.get("name"), row.get("place"));
+        let logo = match (row.get("web"), me) {
+            (false, false) => mark::one(name),
+            _ => mark::known(place),
+        };
         let title = match (row.get("web"), me) {
             (true, _) => cut(place, 80),
-            (_, true) => format!("You on {}", cut(place, 80)),
-            (_, false) => format!("{} on {}", cut(name, 80), cut(place, 80)),
+            (_, true) => t!("home.you_on", place = cut(place, 80)),
+            (_, false) => t!("sync.on", client = cut(name, 80), machine = cut(place, 80)),
         };
         let used = match row.get::<Option<Time>, _>("used") {
-            Some(at) => format!("Last used {}", ago(at)),
-            None => format!("Signed in {}", ago(row.get("created_at"))),
+            Some(at) => t!("home.last_used", at = ago(at)),
+            None => t!("home.signed_in", get = ago(row.get("created_at"))),
         };
         let end = if id == p.connection {
-            "<span class=\"chip\">This browser</span>".into()
+            format!(
+                "<span class=\"chip\">{w0}</span>",
+                w0 = t!("home.this_browser")
+            )
         } else {
-            format!("<button name=\"action\" value=\"end:{id}\">Sign out</button>")
+            format!(
+                "<button name=\"action\" value=\"end:{id}\">{w0}</button>",
+                w0 = t!("home.sign_out")
+            )
         };
-        let whose = if me { "" } else { "Your agent · " };
+        let whose = if me { "" } else { t!("home.your_agent") };
+        // The thread there that was heard of last.
+        let t3: Option<serde_json::Value> = row.get("t3");
+        let t3 = t3.and_then(|t3| serde_json::from_value::<T3>(t3).ok());
+        let t3 = t3.map_or_else(String::new, |t3| {
+            let (link, label) = (esc(&t3.link()), cut(&t3.label, 100));
+            format!("<small><a href=\"{link}\" rel=\"noreferrer\">T3 · {label}</a></small>")
+        });
+        // What its computer said about its account.
+        let account = match row.get::<Option<Time>, _>("limited") {
+            _ if row.get("signed_out") => format!(" · {}", t!("resume.its_client_is_signed_out")),
+            Some(at) => {
+                let at = account::clock(tx, p.workspace, p.actor, at).await?;
+                format!(" · {}", t!("resume.limited_until", at = at))
+            }
+            None => String::new(),
+        };
         let piece = format!(
-            "<li><div><span><b>{title}</b><small>{whose}{used}</small></span>{end}</div></li>"
+            "<li><div><span><b>{logo}{title}</b><small>{whose}{used}{account}</small>{t3}</span>{end}</div></li>"
         );
         if !out.push(&piece) {
             break;
@@ -337,8 +399,9 @@ async fn computers(
     let total = rows.first().map_or(0, |r| r.get::<i64, _>("total"));
     let more = if total > shown {
         format!(
-            "<p class=\"fine\">{} more. <a href=\"/?{ALL}\">Show all</a></p>",
-            total - shown
+            "<p class=\"fine\">{w0} <a href=\"/?{ALL}\">{w1}</a></p>",
+            w0 = t!("home.more", shown = total - shown),
+            w1 = t!("model.show_all")
         )
     } else {
         String::new()
@@ -351,13 +414,26 @@ async fn computers(
 }
 pub(super) fn ago(at: Time) -> String {
     let minutes = (Utc::now() - at).num_minutes();
-    let (n, unit) = match minutes {
-        ..=0 => return "just now".into(),
-        1..=59 => (minutes, "minute"),
-        60..=1439 => (minutes / 60, "hour"),
-        _ => (minutes / 1440, "day"),
-    };
-    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+    match minutes {
+        ..=0 => t!("home.just_now").into(),
+        1..=59 => tn!("home.minutes_ago", minutes),
+        60..=1439 => tn!("home.hours_ago", minutes / 60),
+        _ => tn!("home.days_ago", minutes / 1440),
+    }
+}
+/// `Dec 27, 2026` as the reader writes it.
+fn day(at: Time) -> String {
+    worded(&at.format("%b %-d, %Y").to_string()).into_owned()
+}
+/// How far a time is that comes. A page without a script does not know the clock of its reader.
+pub(super) fn ahead(at: Time) -> String {
+    let minutes = (at - Utc::now()).num_minutes();
+    match minutes {
+        ..=0 => t!("age.now").into(),
+        1..=59 => tn!("first-morning.in_minutes", minutes),
+        60..=1439 => tn!("first-morning.in_hours", minutes / 60),
+        _ => tn!("first-morning.in_days", minutes / 1440),
+    }
 }
 /// A list of links within `limit` bytes. `more` says what follows it, with `#` for the number of
 /// rows that are left.
@@ -407,8 +483,11 @@ pub(super) fn list<T>(
 fn paged(rows: &[PgRow], show: &str, from: i64, item: impl Fn(&PgRow) -> Item) -> String {
     let total = rows.first().map_or(0, |row| row.get::<i64, _>("total")) - from;
     let next = from + ROWS.min(rows.len() as i64);
-    let more = format!("<a href=\"/find?show={show}&amp;from={next}\">Show more</a>");
-    list(rows, total, 30_000, "Nothing here.", &more, item)
+    let more = format!(
+        "<a href=\"/find?show={show}&amp;from={next}\">{w0}</a>",
+        w0 = t!("home.show_more")
+    );
+    list(rows, total, 30_000, t!("home.nothing_here"), &more, item)
 }
 pub(super) struct Item {
     pub href: String,
@@ -428,7 +507,14 @@ pub(super) fn words(code: &str) -> String {
     if let Some(first) = text.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    text
+    worded(&text).into_owned()
+}
+/// A priority in words. In German "None" depends on what there is none of.
+pub(super) fn priority(code: &str) -> String {
+    match code {
+        "none" => t!("home.none_priority").into(),
+        _ => words(code),
+    }
 }
 
 /// Everything `/approve/{id}` would let this person decide now, by the rules of
@@ -442,7 +528,7 @@ pub(super) async fn needs(
 ) -> Result<Vec<PgRow>, ErrorCode> {
     sqlx::query(&format!(
         "SELECT *,count(*) OVER () AS total FROM (
-           SELECT r.id,r.kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
+           SELECT r.id,CASE WHEN r.body->>'mention' IS NULL THEN r.kind ELSE 'mention' END AS kind,r.created_at AS at,who.name AS requester,worker.name AS receiver,i.number,
                   CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
@@ -457,6 +543,7 @@ pub(super) async fn needs(
              AND (r.snoozed_until IS NULL OR r.snoozed_until<=now())
              AND (r.kind='key' OR r.issue_id IS NULL OR i.id IS NOT NULL)
              AND {DECIDES}
+             AND NOT EXISTS(SELECT FROM key_yeses y WHERE y.workspace_id=$1 AND y.batch_id=r.id AND y.actor_id=$2)
              AND CASE r.kind
                WHEN 'handoff' THEN r.state='pending_release' AND coalesce(r.deadline>now(),true)
                WHEN 'ask' THEN r.state='fallback' OR r.state='pending'
@@ -507,38 +594,43 @@ pub(super) fn place(row: &PgRow) -> String {
 /// What a row of `needs` is, in one word.
 pub(super) fn chip(kind: &str) -> &'static str {
     match kind {
-        "key" => "Key",
-        "handoff" => "Handoff",
-        "ask" => "Question",
-        "approval" => "Approval",
-        "review" => "Finished work",
-        _ => "Proposal",
+        "key" => t!("agents.key"),
+        "handoff" => t!("home.handoff"),
+        "ask" => t!("overlays.question"),
+        "mention" => t!("inspector.mention"),
+        "approval" => t!("home.approval"),
+        "review" => t!("home.finished_work"),
+        _ => t!("home.proposal"),
+    }
+}
+/// What a row of `needs` asks, in one sentence.
+pub(super) fn question(row: &PgRow) -> String {
+    let text = |name: &str| row.get::<Option<String>, _>(name).unwrap_or_default();
+    let (receiver, title) = (text("receiver"), text("title"));
+    let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
+    match row.get("kind") {
+        "key" => key_question(&receiver, keys),
+        "handoff" => release_question(&receiver),
+        "ask" | "review" | "mention" => title,
+        "approval" => t!("html.approve_this_change").into(),
+        op => proposal_question(op, &title, Some(&title), row.get("replaces")),
     }
 }
 async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
     let rows = needs(tx, viewer, ROWS).await?;
-    let empty = "All clear. Nothing waiting on you.";
+    let empty = t!("home.all_clear_nothing_waiting_on");
     let total = rows.first().map_or(0, |row| row.get("total"));
-    let more = "And # more in the Zack app.";
+    let more = t!("home.and_more_in_the_zack");
     Ok(list(&rows, total, 8_000, empty, more, |row| {
         let text = |name: &str| row.get::<Option<String>, _>(name);
-        let receiver = text("receiver").unwrap_or_default();
-        let title = text("title").unwrap_or_default();
-        let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
         let kind = row.get("kind");
-        let title = match kind {
-            "key" => key_question(&receiver, keys),
-            "handoff" => release_question(&receiver),
-            "ask" | "review" => title,
-            "approval" => APPROVAL_QUESTION.into(),
-            op => proposal_question(op, &title, Some(&title), row.get("replaces")),
-        };
+        let title = question(row);
         let number = row.get::<Option<i64>, _>("number");
         Item {
             href: place(row),
             title,
             detail: joined(&[
-                text("requester").map(|name| format!("From {name}")),
+                text("requester").map(|name| t!("home.from", name = name)),
                 number.map(|n| format!("Z-{n}")),
                 text("detail"),
             ]),
@@ -616,8 +708,8 @@ pub(super) async fn pages(
         detail: row.get("slug"),
         from_agent: None,
         chip: match row.get("scope") {
-            "private" => "Private".into(),
-            _ => "Shared".into(),
+            "private" => t!("widgets.private").into(),
+            _ => t!("home.shared").into(),
         },
     }))
 }
@@ -628,9 +720,11 @@ pub(super) async fn pages(
 fn missing() -> Response {
     page(
         404,
-        "Not found",
+        t!("home.not_found"),
         &format!(
-            "<h1>Nothing to see here</h1><p>The link is wrong, or you have no access to what it names.</p>{BACK}"
+            "<h1>{w0}</h1><p>{w1}</p>{BACK}",
+            w0 = t!("home.nothing_to_see_here"),
+            w1 = t!("home.the_link_is_wrong_or")
         ),
     )
 }
@@ -681,6 +775,10 @@ pub(super) async fn wiki(
     let run = async {
         let path = wiki_path(&slug).ok_or(ErrorCode::NotFound)?;
         match person(&app, &parts).await? {
+            Some(caller) if api::hidden(&app, &caller).await?.contains(&Part::Wiki) => {
+                let kept = t!("company.off_is_kept");
+                Ok(notice(403, t!("company.wiki_is_off"), kept))
+            }
             Some(caller) => wiki_page(&app, &caller, slug, all(&parts)).await,
             None => Ok(front(&path).show(&app, &parts, 200, None)),
         }
@@ -695,23 +793,32 @@ pub(super) fn unread(code: ErrorCode) -> Response {
 }
 /// Whose word a proof is, and what they cite. An agent stays an agent, whoever it cites.
 fn whose(proof: &Vouched, name: Option<&str>) -> String {
-    let cites = proof.cites.as_deref().map(|c| format!(", citing {c}"));
+    let cites = proof
+        .cites
+        .as_deref()
+        .map(|c| t!("suggestion.citing", c = c));
     match (proof.by, name) {
-        (VouchedBy::PullRequest, _) => "The pull request was merged".into(),
+        (VouchedBy::PullRequest, _) => t!("suggestion.the_pull_request_was_merged").into(),
         (_, Some(name)) => format!("{name}{}", cites.unwrap_or_default()),
-        (VouchedBy::Person, None) => "A person".into(),
-        (VouchedBy::Agent, None) => "An agent".into(),
+        (VouchedBy::Person, None) => t!("suggestion.a_person").into(),
+        (VouchedBy::Agent, None) => t!("suggestion.an_agent").into(),
     }
 }
 /// Somebody asked for all of a long text.
 fn all(parts: &Parts) -> bool {
     parts.uri.query() == Some("all=1")
 }
-fn part(full: bool) -> &'static str {
+fn part(full: bool) -> String {
     if full {
-        "<p class=\"fine\">This is not all of it. Open it in the Zack app.</p>"
+        format!(
+            "<p class=\"fine\">{w0}</p>",
+            w0 = t!("home.this_is_not_all_of_2")
+        )
     } else {
-        "<p class=\"more\"><a href=\"?all=1\">This is not all of it. Show all</a></p>"
+        format!(
+            "<p class=\"more\"><a href=\"?all=1\">{w0}</a></p>",
+            w0 = t!("home.this_is_not_all_of")
+        )
     }
 }
 
@@ -748,7 +855,7 @@ pub(super) async fn issue_page(
     .ok_or(ErrorCode::NotFound)?;
     // The issue was just found visible, and its comments share its audience.
     let comments = sqlx::query(
-        "SELECT c.body,c.created_at,a.name,count(*) OVER () AS total FROM comments c
+        "SELECT c.id,c.body,c.created_at,c.author_id,c.github_origin,a.name,count(*) OVER () AS total FROM comments c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id
          WHERE c.workspace_id=$1 AND c.issue_id=$2 AND c.archived_at IS NULL
          ORDER BY c.created_at DESC,c.id DESC LIMIT $3",
@@ -768,6 +875,8 @@ pub(super) async fn issue_page(
             who = Some(super::actor(&mut tx, viewer.workspace, actor).await?.0);
         }
     }
+    let links = zack_core::issues::pr_links(&mut tx, &viewer, "p.issue_id", &[id]).await?;
+    let targets = crate::github::exchange_data::targets(&mut tx, p.workspace, id).await?;
     let within = (&mut tx, &viewer);
     let [moves, write] = phone::forms(app, caller, within, id, &issue, typed).await?;
     drop(tx);
@@ -787,45 +896,70 @@ pub(super) async fn issue_page(
             .get::<Option<String>, _>(name)
             .unwrap_or_else(|| none.into())
     };
-    fact("Priority", &words(issue.get("priority")));
-    fact("Project", &or("project", "None"));
-    fact("Assignee", &or("assignee", "Nobody"));
+    fact(t!("actions.priority"), &priority(issue.get("priority")));
+    fact(t!("actions.project"), &or("project", t!("home.none")));
+    fact(t!("state.assignee_2"), &or("assignee", t!("lists.nobody")));
     let stand: Option<Value> = issue.get("stand");
     for (label, name) in [
-        ("Goal", "goal"),
-        ("Done", "done"),
-        ("Next", "next"),
-        ("Where", "where"),
-        ("Open", "open"),
+        (t!("inspector.goal"), "goal"),
+        (t!("model.done"), "done"),
+        (t!("inbox.next"), "next"),
+        (t!("agents.where"), "where"),
+        (t!("actions.open"), "open"),
     ] {
         let text = stand.as_ref().and_then(|s| s[name].as_str());
         fact(label, text.unwrap_or_default());
     }
     if let Some(proof) = proof {
         let canceled = issue.get::<&str, _>("status") == "canceled";
-        fact(if canceled { "Reason" } else { "Proof" }, &proof.note);
-        fact("Whose word", &whose(&proof, who.as_deref()));
-        fact("Quote", proof.quote.as_deref().unwrap_or_default());
+        fact(
+            if canceled {
+                t!("suggestion.reason")
+            } else {
+                t!("inspector.proof")
+            },
+            &match &proof.source_ref {
+                Ref::Object { kind, .. } if kind == "pr_link" || kind == "connector" => {
+                    zack_i18n::github::proof(&proof.note)
+                }
+                _ => proof.note.as_str().into(),
+            },
+        );
+        fact(t!("home.whose_word"), &whose(&proof, who.as_deref()));
+        fact(t!("wiki.quote"), proof.quote.as_deref().unwrap_or_default());
+    }
+    for (_, _, pr) in links {
+        let summary = pr.summary(zack_i18n::github::label);
+        let value = if pr.url.starts_with("https://github.com/") {
+            format!(r#"<a href="{}">{summary}</a>"#, esc(&pr.url))
+        } else {
+            summary
+        };
+        facts.push(&format!("<dt>GitHub</dt><dd>{value}</dd>"));
     }
     if let Some(source) = cited {
         let text = cut(&source.text, 200);
         facts.push(&match source.path {
             Some(link) => format!(
-                "<dt>Source</dt><dd><a href=\"{}\">{text}</a></dd>",
-                esc(&link)
+                "<dt>{w0}</dt><dd><a href=\"{}\">{text}</a></dd>",
+                esc(&link),
+                w0 = t!("inspector.source")
             ),
-            None => format!("<dt>Source</dt><dd>{text}</dd>"),
+            None => format!("<dt>{w0}</dt><dd>{text}</dd>", w0 = t!("inspector.source")),
         });
     }
     let mut body = Bounded::new(room(10_000));
     markdown(&or("body", ""), &mut body);
     let private = if issue.get::<&str, _>("scope") == "private" {
-        "<span class=\"chip\">Private</span>"
+        &format!(
+            "<span class=\"chip\">{w0}</span>",
+            w0 = t!("widgets.private")
+        )
     } else {
         ""
     };
     let mut main = format!(
-        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>Comments</h2>{write}",
+        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>{w0}</h2>{write}",
         note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),
@@ -834,8 +968,9 @@ pub(super) async fn issue_page(
         if body.full || facts.full {
             part(full)
         } else {
-            ""
-        }
+            String::new()
+        },
+        w0 = t!("home.comments")
     );
     if let Some(first) = comments.first() {
         let left = room(CARD.saturating_sub(main.len()));
@@ -845,12 +980,25 @@ pub(super) async fn issue_page(
             let at: Time = comment.get("created_at");
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
             markdown(comment.get("body"), &mut piece);
+            if comment.get::<Id, _>("author_id") == p.actor
+                && comment.get::<Option<String>, _>("github_origin").is_none()
+            {
+                for target in &targets {
+                    if !piece.push(&github::share_form(app, caller, comment.get("id"), target)) {
+                        break;
+                    }
+                }
+            }
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
                 cut(comment.get("name"), 80),
-                at.format("%b %-d, %Y, %H:%M UTC"),
+                ago(at),
                 piece.html,
-                if piece.full { part(full) } else { "" }
+                if piece.full {
+                    part(full)
+                } else {
+                    String::new()
+                }
             ));
             if !fits {
                 break;
@@ -861,9 +1009,15 @@ pub(super) async fn issue_page(
         let older = if total > shown {
             let older = total - shown;
             if full {
-                format!("<p class=\"fine\">{older} older in the Zack app.</p>")
+                format!(
+                    "<p class=\"fine\">{w0}</p>",
+                    w0 = t!("home.older_in_the_zack_app", older = older)
+                )
             } else {
-                format!("<p class=\"more\"><a href=\"?all=1\">Show {older} older</a></p>")
+                format!(
+                    "<p class=\"more\"><a href=\"?all=1\">{w0}</a></p>",
+                    w0 = t!("home.show_older", older = older)
+                )
             }
         } else {
             String::new()
@@ -908,33 +1062,34 @@ async fn wiki_page(
     let mut text = Bounded::new(room(18_000));
     markdown(&page.markdown, &mut text);
     let mut main = format!(
-        "<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {}</span></div><h1>{}</h1>{}{}</article>",
+        "<article class=\"card\"><div class=\"top\"><code>{}</code><span>{w0}</span></div><h1>{}</h1>{}{}</article>",
         cut(&page.slug, 120),
-        page.updated_at.format("%b %-d, %Y"),
         cut(&page.title, 180),
         text.html,
-        if text.full { part(full) } else { "" }
+        if text.full { part(full) } else { String::new() },
+        w0 = t!("home.updated", updated_at = day(page.updated_at))
     );
     let mut facts = Bounded::new(room(10_000));
     for fact in known.items.iter().filter(|f| f.valid_until.is_none()) {
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
-            "<li><div><span>{}<small>Since {}</small></span><span class=\"chip\">{}</span></div></li>",
+            "<li><div><span>{}<small>{w0}</small></span><span class=\"chip\">{}</span></div></li>",
             cut(&fact.text, 800),
-            fact.valid_from.format("%b %-d, %Y"),
-            words(kind.as_str().unwrap_or_default())
+            words(kind.as_str().unwrap_or_default()),
+            w0 = t!("home.since", valid_from = day(fact.valid_from))
         ));
     }
     if !facts.html.is_empty() {
         let more = if facts.full || known.cursor.is_some() {
             part(full)
         } else {
-            ""
+            String::new()
         };
         let _ = write!(
             main,
-            "<section class=\"card\"><h2>Known facts</h2><ul class=\"rows\">{}</ul>{more}</section>",
-            facts.html
+            "<section class=\"card\"><h2>{w0}</h2><ul class=\"rows\">{}</ul>{more}</section>",
+            facts.html,
+            w0 = t!("home.known_facts")
         );
     }
     let extra = if full { 2 * WHOLE } else { 0 };
@@ -978,6 +1133,23 @@ mod tests {
             for bad in ["<script", "<img", "href=\"javascript", "\"onclick"] {
                 assert!(!html.contains(bad), "{text}: {html}");
             }
+        }
+    }
+    #[test]
+    fn links_of_version_1_lead_to_their_page() {
+        let html = |text: &str| render(text, 3_000).html;
+        assert_eq!(
+            html("[Fees & more](/wiki/ops/fees)"),
+            "<p><a href=\"/wiki/ops/fees\">Fees &amp; more</a></p>"
+        );
+        assert!(html("- [a](/wiki/fees/#top)").contains("<a href=\"/wiki/fees\">a</a>"));
+        for text in [
+            "[a](/wiki/)",
+            "[a](/wiki/A\"b)",
+            "[a](/issues/1)",
+            "[a](//x/wiki/b)",
+        ] {
+            assert!(!html(text).contains("<a"), "{text}");
         }
     }
     #[test]

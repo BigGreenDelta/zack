@@ -8,14 +8,20 @@ pub mod bridge;
 pub mod client;
 pub mod commands;
 pub mod connect;
+pub mod course;
 pub mod daemon;
 pub mod document;
 pub mod door;
+pub mod ending;
 pub mod error;
 pub mod export_workspace;
+mod git;
+pub mod handover;
 pub mod jsonc;
+pub mod keep;
 pub mod keys;
 pub mod legacy;
+pub mod lestack;
 pub mod loopback;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
@@ -24,13 +30,17 @@ pub mod os;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
+pub mod report;
 pub mod runner;
 pub mod seat;
 pub mod setup;
+pub mod t3;
 pub mod terms;
 pub mod tidy;
+pub mod time;
 pub mod toml_section;
 pub mod wake;
+pub mod window;
 pub mod yaml_entry;
 
 pub use door::dir;
@@ -82,11 +92,27 @@ pub enum Command {
         /// Name shown for this machine. Default: its host name.
         #[arg(long)]
         label: Option<String>,
+        /// Put Zack into every thread of T3 Code.
+        #[arg(long, conflicts_with = "no_t3")]
+        t3: bool,
+        /// Keep Zack out of the threads of T3 Code.
+        #[arg(long)]
+        no_t3: bool,
     },
     /// Check the setup on this computer and repair it.
     Doctor,
     /// Sign this computer out and remove Zack from every agent client.
     Disconnect,
+    /// Skills that make your agents better, from github.com/duozokker/lestack.
+    Lestack {
+        #[arg(value_enum, default_value = "status")]
+        act: lestack::Act,
+        /// Answer with one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what a bug report needs. Nothing is sent, and no name, address or key is in it.
+    Report,
     /// For `install.sh`, which checked the release before.
     #[command(hide = true)]
     Setup {
@@ -118,8 +144,26 @@ pub enum Command {
         #[command(subcommand)]
         action: RunnerAction,
     },
+    /// What you may answer from Zack that Claude Code asks in its own window.
+    Answers {
+        /// off, questions (also plans), or all (also whether a command may run).
+        #[arg(value_enum)]
+        which: Option<window::Which>,
+        /// How long `all` lasts, at most 24.
+        #[arg(long, default_value_t = 12, value_name = "HOURS")]
+        hours: u32,
+    },
+    /// Claude Code runs this when it asks its person something.
+    #[command(hide = true)]
+    Hook,
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
+    /// Take messages out of your own T3 Code threads into the wiki, as a suggestion only you see.
+    Keep {
+        /// Where the page belongs: a project's name, short name or id.
+        #[arg(long)]
+        project: String,
+    },
     /// Compact briefing.
     Prime {
         /// "last" or a sequence number.
@@ -138,6 +182,20 @@ pub enum Command {
         /// Only this request or key batch.
         #[arg(long)]
         id: Option<Id>,
+    },
+    /// Hang pictures, films or other files on an issue or a request.
+    Attach {
+        /// Z-12, or request:<id>.
+        on: String,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Save a file that issue get or request list names.
+    File {
+        id: Id,
+        /// Where to. Default: its id, here.
+        #[arg(long)]
+        to: Option<PathBuf>,
     },
     /// Find issues, pages and facts with their sources.
     Search {
@@ -186,6 +244,9 @@ pub enum Command {
     /// list, ask, handoff, claim, answer, deliver, stop, wait, ack.
     #[command(override_help = commands::namespace_help("request"))]
     Request(OpArgs),
+    /// start, stop, add, clockify, list, save.
+    #[command(override_help = format!("{}{}", time::HELP, commands::namespace_help("time")))]
+    Time(OpArgs),
     /// Stored keys. Values never appear in arguments or results.
     Keys {
         #[command(subcommand)]
@@ -237,6 +298,23 @@ pub enum Command {
         #[arg(long, conflicts_with = "apply")]
         before_deploy: bool,
     },
+    /// Make entries of the hours that an import left in the archive.
+    ///
+    /// Without --apply it does the whole work, prints the counts and takes everything back.
+    #[command(
+        after_help = "Environment:\n  DATABASE_URL  v2 database, signed in as the owner of its tables\n\nA second run changes nothing, and an entry that somebody changed since stays as it is."
+    )]
+    MigrateV1Time {
+        /// The workspace, as the report of migrate-v1-rest names it.
+        #[arg(long)]
+        workspace: Id,
+        /// The time zone in which the days began, like Europe/Berlin.
+        #[arg(long)]
+        zone: String,
+        /// Keep the result.
+        #[arg(long)]
+        apply: bool,
+    },
     /// Dispatch a named operation with JSON on stdin.
     Op {
         name: String,
@@ -282,11 +360,22 @@ pub enum RunnerAction {
         /// Its name, short name or id.
         #[arg(long)]
         project: String,
+        /// What starts here. Default: the first one that is installed.
+        #[arg(long)]
+        client: Option<seat::Host>,
     },
     /// End what runs and switch this computer off, for every profile.
     Stop,
     /// What runs and what may start next.
     Status,
+    /// Holds a client while its listener gives no sign.
+    #[command(hide = true)]
+    Guard {
+        client: String,
+        mark: String,
+        lease: PathBuf,
+        socket: PathBuf,
+    },
 }
 
 /// The installation that gets access. Default: this one.
@@ -488,6 +577,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             json,
             no_daemon,
             label,
+            t3,
+            no_t3,
         } => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
@@ -500,6 +591,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 },
                 daemon: !no_daemon,
                 label,
+                t3: (t3 || no_t3).then_some(t3),
                 exe: exe(&store)?,
                 homes,
                 json,
@@ -517,6 +609,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 mode: connect::Mode::Repair,
                 daemon: true,
                 label: None,
+                t3: None,
                 exe: exe(&store)?,
                 homes,
                 json: false,
@@ -528,6 +621,23 @@ pub async fn run(cli: Cli) -> Result<u8> {
         }
         Command::Disconnect => {
             connect::disconnect(&Store::from_env()?, &adapters::Homes::from_env()?).await?;
+        }
+        Command::Lestack { act, json } => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env_for_setup(&homes.home)?;
+            let (value, text) = lestack::run(&store, &homes, act).await?;
+            commands::print_line(&if json { value.to_string() } else { text })?;
+        }
+        Command::Report => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env()?;
+            commands::print_line(&report::text(&store, &homes, profile.as_deref()).await?)?;
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                eprintln!(
+                    "\nNothing was sent. Copy it to {} and write above it what happened.",
+                    report::ISSUES
+                );
+            }
         }
         Command::Setup { action } => {
             setup::run(&adapters::Homes::from_env()?, action).await?;
@@ -567,15 +677,39 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Runner { .. } if cfg!(windows) => {
             return Err(Error::invalid("The runner works on Mac and Linux for now."));
         }
+        Command::Runner {
+            action:
+                RunnerAction::Guard {
+                    client,
+                    mark,
+                    lease,
+                    socket,
+                },
+        } => runner::guard(&client, &mark, &lease, &socket).await,
         Command::Runner { action } => {
             let runner = || runner::Runner::open(open()?);
             commands::print_line(&match action {
-                RunnerAction::On { project } => runner()?.on(&project).await?,
+                RunnerAction::On { project, client } => runner()?.on(&project, client).await?,
                 RunnerAction::Stop => runner::Runner::stop(&Store::from_env()?).await?,
                 RunnerAction::Status => runner()?.status().await?,
+                RunnerAction::Guard { .. } => return Ok(0),
             })?;
         }
+        Command::Answers { which, hours } => {
+            let store = Store::from_env()?;
+            let profile = store.select(profile.as_deref())?;
+            let said = window::answers(&store, &profile, which, hours)?;
+            commands::print_line(&said)?;
+        }
+        Command::Hook => {
+            let store = Store::from_env()?;
+            let profile = store.select(profile.as_deref())?;
+            window::hook(store, &profile).await;
+        }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
+        Command::Keep { project } => {
+            commands::print_line(&keep::run(&open()?, &project).await?)?;
+        }
         Command::Prime { since, project } => {
             let since =
                 match since.as_deref() {
@@ -592,6 +726,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             seconds,
             id,
         } => commands::wait(&open()?, cursor, seconds, id).await?,
+        Command::Attach { on, files } => commands::attach(&open()?, &on, &files).await?,
+        Command::File { id, to } => commands::file(&open()?, id, to).await?,
         Command::Search {
             query,
             project,
@@ -616,7 +752,19 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let name = name.as_deref();
             match remote {
                 true => commands::print_reply(&open()?.get_ops(name, kind, output).await?)?,
-                false => commands::local_ops(name, kind, output)?,
+                false => {
+                    let asked = name.is_none_or(|n| zack_proto::web_operation(n).is_some());
+                    // It works without a sign-in, which then has nothing to leave out.
+                    let (web, off) = match open() {
+                        Ok(client) if asked => {
+                            let (web, off) = tokio::join!(client.web(), client.hidden());
+                            (web == Some(true), off)
+                        }
+                        Ok(client) => (false, client.hidden().await),
+                        Err(_) => (false, vec![]),
+                    };
+                    commands::local_ops(name, kind, output, web, &off)?
+                }
             }
         }
         Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,
@@ -624,6 +772,20 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Page(op) => commands::words(open, &word_args("page", op)).await?,
         Command::Fact(op) => commands::words(open, &word_args("fact", op)).await?,
         Command::Request(op) => commands::words(open, &word_args("request", op)).await?,
+        Command::Time(op) => match op.action.as_deref() {
+            Some(verb) if time::knows(verb) => {
+                let mut args = op.args;
+                if op.help {
+                    args.push("--help".into());
+                }
+                time::run(&open()?, verb, &args).await?;
+            }
+            None => {
+                let all = commands::namespace_help("time");
+                commands::print_line(&format!("{}{all}", time::HELP))?;
+            }
+            _ => commands::words(open, &word_args("time", op)).await?,
+        },
         Command::Other(words) => {
             let mut words = words.into_iter();
             let noun = words.next().unwrap_or_default();
@@ -631,7 +793,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 return Err(Error::invalid("Use zack keys. Run zack keys --help."));
             }
             let mut args: Vec<String> = words.collect();
-            let name = if zack_proto::operation(&noun).is_some() {
+            let name = if zack_proto::callable(&noun).is_some() {
                 noun
             } else if args.first().is_none_or(|a| commands::asks_help(a)) {
                 format!("{noun}.")
@@ -661,6 +823,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
             apply,
             before_deploy,
         } => return migrate_v1_rest(&from, &target, apply.as_deref(), before_deploy).await,
+        Command::MigrateV1Time {
+            workspace,
+            zone,
+            apply,
+        } => return migrate_v1_hours(workspace, &zone, apply).await,
         Command::Op {
             name,
             idempotency_key,
@@ -777,7 +944,7 @@ async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
 }
 
 #[cfg(feature = "migration")]
-use migrate::{migrate_v1, migrate_v1_rest};
+use migrate::{migrate_v1, migrate_v1_hours, migrate_v1_rest};
 #[cfg(not(feature = "migration"))]
 async fn migrate_v1_rest(
     from: &str,
@@ -786,6 +953,10 @@ async fn migrate_v1_rest(
     _before_deploy: bool,
 ) -> Result<u8> {
     migrate_v1(from, apply.is_some(), false).await
+}
+#[cfg(not(feature = "migration"))]
+async fn migrate_v1_hours(_workspace: Id, _zone: &str, apply: bool) -> Result<u8> {
+    migrate_v1("", apply, false).await
 }
 #[cfg(not(feature = "migration"))]
 async fn migrate_v1(_from: &str, _apply: bool, _contacts: bool) -> Result<u8> {
@@ -802,6 +973,8 @@ mod tests {
         for args in [
             "connect",
             "connect --switch --json",
+            "connect --no-t3",
+            "connect --t3",
             "doctor",
             "disconnect",
             "connect --url https://example.org",
@@ -817,6 +990,10 @@ mod tests {
             "ops --name issue.update --output",
             "issue update Z-1 --expected 2 --title x",
             "proposal list --state pending",
+            "time start Z-12 Review",
+            "time add 1:30 yesterday Z-12 call",
+            "time clockify --key clockify/API_KEY",
+            "time list --from 2026-12-21",
             "keys set mail/KEY",
             "keys set mail/KEY --expected 2",
             "keys run mail/KEY mail/OTHER -- ./verify --flag",
@@ -826,6 +1003,7 @@ mod tests {
             "migrate-v1-rest --from local --target zack@7",
             "migrate-v1-rest --from local --target zack@7 --apply 5d41",
             "migrate-v1-rest --from local --target zack@7 --before-deploy",
+            "migrate-v1-time --workspace 320ef76a-f682-42ec-b075-1f391ba74d90 --zone Europe/Berlin --apply",
             "op cycle.save",
         ] {
             Cli::try_parse_from(std::iter::once("zack").chain(args.split_whitespace())).unwrap();

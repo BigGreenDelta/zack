@@ -77,6 +77,21 @@ pub async fn migrate_v1(from: &str, apply: bool, contacts: bool) -> Result<u8> {
     Ok(0)
 }
 
+/// Prints what became of the archived hours as one line of JSON.
+pub async fn migrate_v1_hours(workspace: zack_proto::Id, zone: &str, apply: bool) -> Result<u8> {
+    let Some(pool) = target(true).await? else {
+        return Err(Error::invalid("DATABASE_URL is missing."));
+    };
+    let report = zack_core::migrate_v1::hours::migrate_v1_hours(&pool, workspace, zone, apply)
+        .await
+        .map_err(|why| Error::Network(format!("The run stopped and wrote nothing: {why}.")))?;
+    commands::print_line(&json!(report).to_string())?;
+    if !apply {
+        eprintln!("Dry run, everything was taken back. To keep it, run it again with --apply.");
+    }
+    Ok(0)
+}
+
 /// Prints the report as one line of JSON. Status 1 means that something blocked the run.
 pub async fn migrate_v1_rest(
     from: &str,

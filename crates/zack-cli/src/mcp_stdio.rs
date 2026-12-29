@@ -24,7 +24,7 @@ use tokio::{
 };
 use zack_proto::{
     ErrorCode, KEY_CALL, KeyCallOutput, MCP_TOOLS_LIST_JSON, OpChannel, Operation, OpsInput,
-    described, instructions, ops_for_agents,
+    instructed, keep_rules, offered, ops_for_agents, parts::Part,
 };
 
 /// Newest first. 2025-03-26 is left out because it requires JSON-RPC batches.
@@ -36,6 +36,9 @@ const KEEP: Duration = Duration::from_secs(15 * 60);
 /// How often a quiet process looks for expired results.
 const SWEEP: Duration = Duration::from_secs(60);
 const MAX_LINE: u64 = 16 * 1024 * 1024;
+
+/// How long the handshake waits for the house rules. A session that has none by then has none.
+const RULES_WAIT: Duration = Duration::from_secs(3);
 
 /// The client name of `zack connect` when it checks an installed entry.
 pub const CHECK: &str = "zack-connect";
@@ -55,6 +58,11 @@ pub struct Server {
     /// The client that started this process, if Zack can wake its sessions.
     host: OnceLock<Host>,
     bridge: Mutex<Option<Arc<Bridge>>>,
+    /// Whether the server has the web, once it said so.
+    web: OnceLock<bool>,
+    /// The house rules as the handshake told them, also when it told none. A change is for the next
+    /// session.
+    rules: OnceLock<String>,
 }
 
 impl Server {
@@ -65,6 +73,20 @@ impl Server {
             client: Mutex::new(None),
             host: OnceLock::new(),
             bridge: Mutex::new(None),
+            web: OnceLock::new(),
+            rules: Default::default(),
+        }
+    }
+    /// The house rules the server has now. One that knows none has none.
+    async fn ask_rules(&self) -> Result<String> {
+        let input = json!({"rules": true});
+        match self.client()?.call_op("prime", &input, None).await {
+            Ok(reply) => Ok(reply.data()["rules"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()),
+            Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => Ok(String::new()),
+            Err(e) => Err(e),
         }
     }
     /// Opened on first use, so the handshake works before anyone has signed in.
@@ -77,6 +99,18 @@ impl Server {
         let client = Arc::new(Client::open(self.store.clone(), &id)?);
         *slot = Some(client.clone());
         Ok(client)
+    }
+
+    /// Whether the operations for the web are listed. They are not while nobody knows.
+    async fn web(&self) -> bool {
+        if let Some(web) = self.web.get() {
+            return *web;
+        }
+        let Ok(client) = self.client() else {
+            return false;
+        };
+        let said = client.web().await;
+        said.is_some_and(|web| *self.web.get_or_init(|| web))
     }
 
     /// The line to the listener. Starts as soon as somebody is signed in.
@@ -92,6 +126,14 @@ impl Server {
             *slot = Some(bridge);
         }
         slot.clone()
+    }
+
+    /// The parts of Zack that this company does not use. Nobody waits long for it.
+    async fn hidden(&self) -> Vec<Part> {
+        match self.client() {
+            Ok(client) => client.hidden().await,
+            Err(_) => vec![],
+        }
     }
 
     /// Removes expired results of the profile this process opened, if any.
@@ -185,6 +227,14 @@ impl Server {
                         let _ = self.host.set(host);
                         self.bridge();
                     }
+                    if name != Some(CHECK) && self.rules.get().is_none() {
+                        // Not cut off halfway: a renewed sign-in would be lost with it.
+                        let server = self.clone();
+                        let asked = tokio::spawn(async move { server.ask_rules().await });
+                        let told = tokio::time::timeout(RULES_WAIT, asked).await;
+                        let told = told.ok().and_then(|done| done.ok()?.ok());
+                        _ = self.rules.set(told.unwrap_or_default());
+                    }
                 }
                 let reply = self.answer(&id, &method, &message["params"]);
                 if method == "initialize" {
@@ -262,10 +312,11 @@ impl Server {
                     .iter()
                     .find(|v| Some(**v) == asked)
                     .unwrap_or(&VERSIONS[0]);
-                let woken = self.host.get().is_some_and(|host| !seat::hosted(*host));
+                let woken = self.host.get().is_some_and(|host| seat::wakes(*host));
+                let rules = self.rules.get().map_or("", String::as_str);
                 let result = json!({"protocolVersion":version,"capabilities":{"tools":{}},
                     "serverInfo":{"name":"zack","version":SERVER_VERSION},
-                    "instructions":instructions(woken)});
+                    "instructions":instructed(woken, rules)});
                 success(id, &result.to_string())
             }
             "ping" => success(id, "{}"),
@@ -313,7 +364,13 @@ impl Server {
         if op.name == "ops" {
             let input: OpsInput = serde_json::from_value(input)
                 .map_err(|_| Error::invalid("ops takes name, kind and output."))?;
-            let told = ops_for_agents(&input)
+            // Offline it names everything, which costs an agent a few words and nothing else.
+            let off = self.hidden().await;
+            let part = Part::of(input.name.as_deref().unwrap_or_default());
+            if let Some(part) = part.filter(|part| off.contains(part)) {
+                return Err(Error::invalid(part.switched_off()));
+            }
+            let told = ops_for_agents(&input, self.web().await, &off)
                 .ok_or_else(|| Error::invalid("Unknown operation. ops with {} names all."))?;
             return Ok(json!({ "data": told }));
         }
@@ -332,13 +389,22 @@ impl Server {
     ) -> Result<Reply> {
         let client = self.client()?;
         let call = async {
-            // An older server does not know the field.
-            if op.name == "prime" && input.get("lines").is_none() {
-                let mut input = input.clone();
-                input["lines"] = true.into();
-                match client.call_op(op.name, &input, key).await {
-                    Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {}
-                    reply => return reply,
+            if op.name == "prime" {
+                let mut words = input.clone();
+                if words.get("lines").is_none() {
+                    words["lines"] = true.into();
+                }
+                // This session has the house rules, so the server puts none among the lines.
+                let mut quiet = words.clone();
+                if quiet.get("rules").is_none() {
+                    quiet["rules"] = false.into();
+                }
+                // An older server knows neither field.
+                for input in [quiet, words] {
+                    match client.call_op(op.name, &input, key).await {
+                        Err(e) if e.api_code() == Some(ErrorCode::InvalidInput) => {}
+                        reply => return reply,
+                    }
                 }
             }
             client.call_op(op.name, input, key).await
@@ -348,6 +414,7 @@ impl Server {
             if self.host.get().is_some() {
                 asks::note(op.name, input, &mut reply.body);
             }
+            self.started_with(op, &mut reply.body);
             return Ok(reply);
         };
         let noted = bridge.before(turn.meta, &[(op.name, input)]).await;
@@ -368,7 +435,14 @@ impl Server {
         if op.name == "prime" {
             bridge.own_lines(turn.meta, &mut reply.body["data"]).await;
         }
+        self.started_with(op, &mut reply.body);
         Ok(reply)
+    }
+    fn started_with(&self, op: &Operation, body: &mut Value) {
+        if op.name == "prime" {
+            let rules = self.rules.get().map_or("", String::as_str);
+            keep_rules(&mut body["data"], rules);
+        }
     }
     /// The answer of the service as one value. Its body stops at 1 MiB, as on the server.
     async fn key_call(&self, input: Value, key: Option<&str>) -> Result<KeyCallOutput> {
@@ -494,9 +568,11 @@ fn item(map: &Map<String, Value>) -> Result<(&'static Operation, Value)> {
         .get("op")
         .and_then(Value::as_str)
         .ok_or_else(|| Error::invalid("op is required."))?;
-    let op = described()
-        .find(|op| op.name == name)
-        .ok_or_else(|| Error::invalid(format!("Unknown operation {name:?}.")))?;
+    let op = offered(true).find(|op| op.name == name).ok_or_else(|| {
+        Error::invalid(format!(
+            "Unknown operation {name:?}. zack_read op ops lists them."
+        ))
+    })?;
     match map.get("input") {
         None => Ok((op, json!({}))),
         Some(input) if input.is_object() => Ok((op, input.clone())),

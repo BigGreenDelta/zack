@@ -6,12 +6,16 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
 mod archive;
+mod filed;
+mod files;
 mod pages;
 
 mod kept;
+mod links;
 mod shown;
 mod steps;
 mod target;
+mod time;
 
 /// Objects as the server names them.
 const U1: &str = "00000000-0000-4000-8000-000000000001";
@@ -310,6 +314,21 @@ fn old_sessions_do_not_fill_the_roster() {
     assert_eq!(no_sign("12m"), "No sign for 12m");
 }
 
+/// Whoever opens the machine of an agent in T3 Code lands in its thread.
+#[test]
+fn a_session_in_t3_code_leads_to_its_thread() {
+    let mut all = rows();
+    let session = all.iter_mut().find(|r| r.kind == "agent_session").unwrap();
+    session.data["t3"] = json!({"environment":I9,"thread":"thread:a","label":"hetzner"});
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    let t3 = db.agents[0].t3.as_ref().unwrap();
+    assert_eq!(t3.label, "hetzner");
+    assert_eq!(
+        t3.link(),
+        format!("https://app.t3.codes/threads/{I9}/thread%3Aa")
+    );
+}
+
 /// Whoever has just connected an agent wants to give it something to do.
 #[test]
 fn a_connected_agent_is_there_before_its_first_session() {
@@ -345,7 +364,7 @@ fn the_installation_proof_is_the_frozen_contract() {
         key: Some(key),
         profile: None,
     };
-    let http = reqwest::Client::new();
+    let http = zack_proto::http::client();
     let r = login
         .sign(http.post("http://localhost/a?b=1"), "POST", "/a?b=1", b"{}")
         .build()
@@ -979,6 +998,12 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// What `inbox.list` answers. It is a read, so `seen` does not list it.
     cards: Vec<Value>,
+    /// Where the agents are.
+    places: Value,
+    /// So many lines were said about a project elsewhere.
+    said: usize,
+    /// The sessions at `/api/v1/now`. Without them the server is one from before that.
+    live: Option<Value>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
     /// How the hits of a search were found.
@@ -987,9 +1012,42 @@ struct Fake {
     deleted: Vec<String>,
     /// Full objects for follow-up partial writes in the transport tests.
     written: HashMap<String, Value>,
+    /// Pages of `more` are refused and replaced as the service does it: by revision and by address.
+    checked: bool,
     seen: Vec<Seen>,
 }
 impl Fake {
+    /// The two refusals of a page save, and the page as it is after one that passes.
+    fn checked_page(&mut self, line: &str, body: &[u8]) -> Option<(u16, Value)> {
+        if !self.checked || !line.ends_with("/op/page.save") {
+            return None;
+        }
+        let input: Value = serde_json::from_slice(body).unwrap();
+        let id = input["id"].as_str().unwrap().to_string();
+        let held = self
+            .more
+            .iter()
+            .position(|r| r.kind == "page" && r.id == id);
+        let no = |status: u16, code: &str| {
+            let error = json!({"code": code, "message": code, "next_step": "next"});
+            Some((status, json!({ "error": error })))
+        };
+        match held.map(|n| self.more[n].rev.clone()) {
+            Some(rev) if input["expected"] != rev.as_str() => return no(409, "stale_revision"),
+            None if self.more.iter().any(|r| r.data["slug"] == input["slug"]) => {
+                return no(400, "invalid_input");
+            }
+            _ => {}
+        }
+        let base: u64 = input["expected"].as_str().unwrap().parse().unwrap();
+        let rev = (base + 1).to_string();
+        let data = json!({"id":id,"rev":rev,"slug":input["slug"],"title":input["title"],
+            "markdown":input["markdown"],"purpose":"procedure","scope":"workspace","updated_at":AT,
+            "links":[],"backlinks":[],"author":A1});
+        self.more.retain(|r| r.id != id);
+        self.more.push(row("page", &id, &rev, data));
+        None
+    }
     // Fault injection still needs a real wire shape. An object starts at
     // revision 1 regardless of how far the workspace stream has advanced.
     fn receipt(&mut self, op: &str, input: &Value, actor: Id) -> Value {
@@ -1023,9 +1081,16 @@ impl Fake {
                 }
                 data
             }
+            // The view of the house rules asks whether the server hands them on.
+            "prime" => json!({"actor":actor,"through":"0","open":[],"unread":[],"changes":[],
+                "more":false}),
             "page.get" => {
                 let mut held = self.more.iter().rev();
-                let page = held.find(|r| input["ref"] == format!("page:{}", r.id));
+                let page = held.find(|r| {
+                    let slug = r.data["slug"].as_str().unwrap_or_default();
+                    input["ref"] == format!("page:{}", r.id)
+                        || input["ref"] == format!("wiki:{slug}")
+                });
                 page.unwrap().data.clone()
             }
             _ => self.saved_object(op, input, actor),
@@ -1118,6 +1183,13 @@ impl Fake {
             row["labels"] = json!((!ids.is_empty()).then_some(ids));
         }
         row.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        // Snapshots and deltas must return the contact the server just acknowledged.
+        if op == "contact.save"
+            && let Some(contact) = self.more.iter_mut().find(|r| r.is("contact", id))
+        {
+            contact.rev = row["rev"].as_str().unwrap().into();
+            contact.data = row.clone();
+        }
         self.written.insert(id.to_owned(), row.clone());
         match op {
             "page.save" => json!({"type":"page","value":row}),
@@ -1145,6 +1217,7 @@ fn proof_holds(line: &str, head: &HashMap<String, String>, body: &[u8], token: &
         .verify(message.as_bytes(), &Signature::from_slice(&proof).unwrap())
         .is_ok()
 }
+const NOW: &str = "GET /api/v1/now";
 fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     let mut r = BufReader::new(c.try_clone().unwrap());
     let mut line = String::new();
@@ -1230,9 +1303,43 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             200,
             json!({"workspace": workspace, "actor": actor, "connection": connection, "via": via}),
         )
+    } else if line.contains("/runner/places?") {
+        match &f.places {
+            Value::Null => (404, json!({"error": {"code": "not_found"}})),
+            places => (200, places.clone()),
+        }
     } else if line.contains(SYNC) && !f.pages.is_empty() {
         let at = line.split_once("&cursor=").map_or("0", |(_, at)| at);
         f.pages[at.parse::<usize>().unwrap()].clone()
+    } else if let Some(at) = line.strip_prefix("PUT /attachments/") {
+        // The question comes again with the file on it, and with the revision it had.
+        let (id, query) = at.split_once('?').unwrap();
+        assert!(
+            query.contains(&format!("subject=request&id={Q1}")),
+            "{query}"
+        );
+        let name = query.rsplit_once("name=").unwrap().1;
+        let mut question = match f.more.iter().position(|r| r.id == Q1) {
+            Some(n) => f.more.remove(n),
+            None => rows().into_iter().find(|r| r.id == Q1).unwrap(),
+        };
+        let mut files = question.data["files"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        files.push(
+            json!({"id": id, "name": name, "mime": "image/png", "size": body.len(),
+            "by": actor, "at": AT}),
+        );
+        question.data["files"] = files.into();
+        f.more.push(question);
+        f.rev += 1;
+        (200, json!({"id": id, "name": name}))
+    } else if line == NOW {
+        match &f.live {
+            Some(live) => (200, json!({"at": Utc::now(), "sessions": live})),
+            None => (404, json!({"error": {"code": "not_found"}})),
+        }
     } else if line.contains("since=0") {
         let objects: Vec<Value> = rows()
             .iter()
@@ -1246,6 +1353,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             json!({"mode": "snapshot", "objects": objects, "through": f.rev.to_string(),
                 "high_water": f.rev.to_string(), "epoch": "1", "more": false}),
         )
+    } else if line.starts_with("PUT /originals/") {
+        (if f.down { 503 } else { 200 }, json!({}))
     } else if line.starts_with("GET") {
         let mut frame = json!({"seq": f.rev.to_string(), "event_ids": [], "signals": [],
             "changes": [{"type": "upsert", "row": issue(&f)}]});
@@ -1269,9 +1378,38 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             json!({"mode": "delta", "frames": frames, "through": f.rev.to_string(),
                 "high_water": f.rev.to_string(), "epoch": "1", "more": false}),
         )
+    } else if line.ends_with("/op/project.list") {
+        let ask: Value = serde_json::from_slice(&body).unwrap();
+        let most = ask["limit"].as_u64().unwrap() as usize;
+        let from: usize = ask["cursor"].as_str().map_or(0, |c| c.parse().unwrap());
+        let to = f.said.min(from + most);
+        let line = |n: usize| {
+            json!({"id": Id::from_u128(n as u128 + 1), "source": "slack", "kind": "message",
+            "at": AT, "author": "Mara", "title": format!("Line {n}")})
+        };
+        let lines: Vec<Value> = (from..to).map(line).collect();
+        let mut said = json!({"warning": "w", "items": lines, "total_count": f.said});
+        // What is not there is left out, a null would be refused.
+        if to < f.said {
+            said["cursor"] = json!(to.to_string());
+        }
+        let data = json!({"items": [{"id": ask["id"], "sources": said}], "total_count": 1});
+        (200, json!({"data": data, "seq": f.rev.to_string()}))
     } else if line.ends_with("/op/inbox.list") {
         let data = json!({"items": f.cards, "total_count": f.cards.len()});
         (200, json!({"data": data, "seq": f.rev.to_string()}))
+    } else if line.ends_with("/op/issue.get") {
+        // Which files an open issue has.
+        (
+            200,
+            json!({"data": {"files": []}, "seq": f.rev.to_string()}),
+        )
+    } else if line.ends_with("/op/event.list") {
+        // What happened to it.
+        (
+            200,
+            json!({"data": {"items": []}, "seq": f.rev.to_string()}),
+        )
     } else if line.ends_with("/search") {
         let by = f.found_by;
         let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}, "found_by": by});
@@ -1296,6 +1434,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             409,
             json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
+    } else if let Some(refusal) = f.checked_page(&line, &body) {
+        refusal
     } else {
         let input: Value = serde_json::from_slice(&body).unwrap();
         if let Some(t) = input["patch"]["title"].as_str() {
@@ -1309,7 +1449,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let more = std::mem::take(&mut f.then_denied);
         f.denied.extend(more);
     }
-    let read = refusal.is_none() && line.ends_with("/op/inbox.list");
+    let reads = ["/op/inbox.list", "/op/issue.get", "/op/event.list", NOW];
+    let read = refusal.is_none() && reads.iter().any(|op| line.ends_with(op));
     f.seen.extend((!read).then(|| Seen {
         line,
         head,
@@ -1534,6 +1675,49 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
     }
 }
 
+/// The same person signs in once more while the window is open, as "Try again" for the agents does.
+/// The connection is a new one and the workspace is the same, so nothing closes and nothing is lost.
+#[test]
+fn a_new_sign_in_of_the_same_person_keeps_the_workspace() {
+    let locked = |n: &News| matches!(n, News::Locked(_));
+    for ids in [[1, 2, 9], [1, 9, 9]] {
+        let same = ids == [1, 2, 9];
+        let (origin, fake) = serve();
+        fake.lock().unwrap().who = [("new-token".to_string(), ids)].into();
+        let device = Device::new(&origin);
+        // Only the file that is named after the person may change its connection.
+        let file = device.0.join(device.login().identity().work_file());
+        let mut h = start(device.login(), Some(file), || {}).unwrap();
+        let mut rest = VecDeque::new();
+        until(&mut h, &mut rest, |n| titled(n, "Verify webhooks"));
+        fake.lock().unwrap().down = true;
+        h.send("issue.update", "4".into(), edit("Typed before"));
+        until(&mut h, &mut rest, |n| queued(n, 1));
+        device.sign_in_as(&origin, "new-token", ids);
+        fake.lock().unwrap().down = false;
+        h.retry("nothing".into());
+        if !same {
+            until(&mut h, &mut rest, locked);
+            let foreign = posts(&fake).into_iter().any(|p| p.0 == "Bearer new-token");
+            assert!(!foreign, "another person sent it");
+            continue;
+        }
+        until(&mut h, &mut rest, |n| {
+            assert!(!locked(n), "the workspace closed");
+            queued(n, 0)
+        });
+        h.send("issue.update", "5".into(), edit("Typed afterwards"));
+        until(&mut h, &mut rest, |n| {
+            assert!(!locked(n), "the workspace closed");
+            titled(n, "Typed afterwards")
+        });
+        let sent = posts(&fake);
+        assert_eq!(sent.last().unwrap().0, "Bearer new-token", "{sent:?}");
+        let writes = sent.iter().filter(|p| p.1.ends_with("issue.update"));
+        assert_eq!(writes.count(), 2, "{sent:?}");
+    }
+}
+
 #[test]
 fn origins_are_https_or_this_machine() {
     let good = [
@@ -1597,7 +1781,7 @@ fn a_cleartext_server_gets_no_request() {
     // Past that check, with a client that would reach a real listener under the remote name.
     let address: std::net::SocketAddr = origin.trim_start_matches("http://").parse().unwrap();
     let client = || {
-        let b = reqwest::Client::builder().no_proxy();
+        let b = zack_proto::http::builder().no_proxy();
         b.resolve("example.com", address).build().unwrap()
     };
     let remote = format!("http://example.com:{}", address.port());
@@ -3482,9 +3666,12 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         agents: None,
         tx,
         query: watch::channel(String::new()).0,
+        lives: watch::channel(None).0,
         rx,
         sent: 0,
         frame: Frame::default(),
+        files: chan::unbounded_channel().0,
+        originals: chan::unbounded_channel().0,
         hurry: Arc::new(Notify::new()),
         reported_stop: false,
     };
@@ -4401,9 +4588,12 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         legacy: vec![],
         tx,
         query: watch::channel(String::new()).0,
+        lives: watch::channel(None).0,
         rx,
         sent: 0,
         frame: Frame::default(),
+        files: chan::unbounded_channel().0,
+        originals: chan::unbounded_channel().0,
         hurry: Arc::new(Notify::new()),
         reported_stop: false,
     };
@@ -4865,7 +5055,9 @@ fn transport_fixtures_use_the_operation_contract_and_object_revisions() {
 /// A step, a note and a new line about contacts are typed text like any other.
 #[test]
 fn what_was_typed_about_a_contact_comes_back() {
-    let (_fake, device, mut ui) = with_lena();
+    let (fake, device, mut ui) = with_lena();
+    // Closing the window queues the contact fields. The note stays a draft.
+    fake.lock().unwrap().down = true;
     act(&mut ui, ContactAct::Open(C1.into()));
     ui.update(|s, _| {
         s.contacts.add = TextEdit::new("Anna, half a line");
@@ -4873,13 +5065,19 @@ fn what_was_typed_about_a_contact_comes_back() {
         s.contacts.note = TextEdit::new("Wants flowers");
         s.contacts.with = TextEdit::new("Lena");
         (s.contacts.meeting, s.contacts.day) = (true, 2);
+        s.contacts.name = TextEdit::new("Anna Berg");
+        s.contacts.company = TextEdit::new("Berg Flowers");
+        s.contacts.email = TextEdit::new("anna@example.com");
         s.contacts.phone = TextEdit::new("+49 30 1234567");
     });
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
     drop(ui);
     let mut ui = window(&device);
-    wait(&mut ui, "the line", |s| {
-        s.contacts.add.text == "Anna, half a line" && s.db.contact(C1).is_some()
+    wait(&mut ui, "the offline contact and its draft", |s| {
+        s.offline
+            && s.queued == 1
+            && s.contacts.add.text == "Anna, half a line"
+            && s.db.contact(C1).is_some()
     });
     act(&mut ui, ContactAct::Open(C1.into()));
     let c = &ui.state.contacts;
@@ -4888,7 +5086,18 @@ fn what_was_typed_about_a_contact_comes_back() {
         ("Call about the offer", "Wants flowers", "Lena")
     );
     assert_eq!((c.meeting, c.day), (true, 2));
-    assert_eq!(c.phone.text, "+49 30 1234567");
+    let check = |s: &State| {
+        let c = &s.contacts;
+        assert_eq!(c.phone.text, "+49 30 1234567");
+        assert_eq!(c.name.text, "Anna Berg");
+        assert_eq!(c.company.text, "Berg Flowers");
+        assert_eq!(c.email.text, "anna@example.com");
+    };
+    check(&ui.state);
+    fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    wait(&mut ui, "the saved contact", |s| s.current && s.queued == 0);
+    check(&ui.state);
     // Once it is saved, the disk has it only as a note.
     act(&mut ui, ContactAct::SaveNote);
     act(&mut ui, ContactAct::SaveStep);
@@ -5065,6 +5274,20 @@ async fn recovery_refreshes_an_expired_cursor_before_replaying() {
 }
 
 #[tokio::test]
+async fn every_line_said_elsewhere_can_be_reached() {
+    let (_device, fake, mut worker, _) = recovery_worker().await;
+    worker.shown = true;
+    fake.lock().unwrap().said = 101;
+    let (lines, total) = worker.heard(P1, 1).await.unwrap();
+    assert_eq!((lines.len(), total), (100, 101));
+    let (lines, total) = worker.heard(P1, 2).await.unwrap();
+    assert_eq!((lines.len(), total), (101, 101));
+    assert_eq!(lines[100].title, "Line 100");
+    let ids: std::collections::HashSet<_> = lines.iter().map(|l| &l.id).collect();
+    assert_eq!(ids.len(), 101, "one line stands there twice");
+}
+
+#[tokio::test]
 async fn recovery_undo_cancels_a_write_that_never_reached_the_server() {
     let (_device, fake, mut worker, write) = recovery_worker().await;
     deny(&fake, UPDATE, 429, "rate_limited");
@@ -5141,6 +5364,115 @@ fn a_question_for_several_answers_is_drawn_with_ticks() {
     ask.data["body"]["several"] = json!(true);
     let db = project(all, today(), Some(U1.parse().unwrap()));
     assert_eq!(db.inbox[0].kind, AskKind::Multi);
+    assert_eq!(db.inbox[0].pick.says(), "Pick at least one");
+    let mut all = rows();
+    let ask = all.iter_mut().find(|r| r.id == Q1).unwrap();
+    ask.data["body"]["several"] = json!(true);
+    ask.data["body"]["at_least"] = json!(2);
+    let mut s = State::mock();
+    s.db = project(all, today(), Some(U1.parse().unwrap()));
+    let id = s.db.inbox[0].id.clone();
+    let mut tx = rune::Tx::default();
+    s.run(Act::Tick(id.clone(), 0), &mut tx);
+    s.apply(Act::Choose(id.clone(), 0));
+    // One is too few, so the card stays and says it.
+    assert!(s.db.inbox.iter().any(|a| a.id == id));
+    assert_eq!(s.toast.as_ref().unwrap().text, "Pick 2 first.");
+}
+
+/// Own words instead of an option are a no with its reason. One press makes a line of the person's
+/// house rules out of it, and nothing is saved before they do that.
+#[test]
+fn a_no_with_a_reason_can_become_a_house_rule() {
+    use crate::state::ToastAct;
+    let mut s = State::mock();
+    let ask = |s: &State| {
+        let mut all = s.db.inbox.iter();
+        let of = |a: &&crate::model::Ask| a.kind == AskKind::Single && a.opts.len() > 1;
+        all.find(of).unwrap().id.clone()
+    };
+    let id = ask(&s);
+    let mut tx = rune::Tx::default();
+    let words = TextEdit::new("Never on\n a Friday.");
+    s.reply.insert(id.clone(), words);
+    s.apply(Act::Reply(id));
+    let act = s.toast.as_ref().unwrap().act.clone();
+    assert_eq!(act, ToastAct::Always("Never on\n a Friday.".into()));
+    s.run(Act::Always("Never on\n a Friday.".into()), &mut tx);
+    assert!(zack_proto::House::reserved(&s.page));
+    assert_eq!(s.house_box(true).text.text, "Never on a Friday.");
+    assert!(s.house_box(true).changed());
+    assert!(s.db.page(&s.page).is_none_or(|p| p.md.is_empty()));
+    // The same words twice are one rule.
+    s.run(Act::Always("Never on a Friday.".into()), &mut tx);
+    assert_eq!(s.house_box(true).text.text, "Never on a Friday.");
+}
+
+/// The answer goes out after its files, and only once.
+#[test]
+fn files_reach_the_question_before_the_answer_does() {
+    use crate::state::clips::Clip;
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "the question", |s| s.ask(Q1).is_some());
+    let folder = std::env::temp_dir().join(format!("zack-clips-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let paths = ["one.png", "two.png", "run.exe"].map(|name| folder.join(name));
+    for p in &paths {
+        std::fs::write(p, p.to_string_lossy().as_bytes()).unwrap();
+    }
+    ui.update(|s, tx| {
+        s.item = Some(Q1.into());
+        s.run(Act::Clip(Clip::Add(Q1.into(), paths.to_vec())), tx);
+        let held: Vec<_> = s
+            .clips
+            .held(Q1)
+            .iter()
+            .map(|h| (h.id, h.name.clone()))
+            .collect();
+        // No program goes along, and what is taken off again does not either.
+        assert_eq!(
+            held.iter().map(|h| &*h.1).collect::<Vec<_>>(),
+            ["one.png", "two.png"]
+        );
+        s.run(Act::Clip(Clip::Leave(Q1.into(), held[1].0)), tx);
+        s.apply(Act::Choose(Q1.into(), 0));
+        assert!(s.clips.going(Q1) && s.ask(Q1).is_some());
+        // Pressing it again is no second answer.
+        s.apply(Act::Choose(Q1.into(), 1));
+    });
+    wait(&mut ui, "the answer", |s| s.ask(Q1).is_none());
+    let sent = |f: &Mutex<Fake>| -> Vec<String> {
+        let f = f.lock().unwrap();
+        let all = f.seen.iter().map(|s| s.line.clone());
+        all.filter(|l| l.contains("/attachments/") || l.contains("request.answer"))
+            .collect()
+    };
+    wait(&mut ui, "both at the server", |_| sent(&fake).len() > 1);
+    let sent = sent(&fake);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].starts_with("PUT /attachments/") && sent[0].ends_with("name=one.png"));
+    let f = fake.lock().unwrap();
+    let answer = f
+        .seen
+        .iter()
+        .find(|s| s.line.contains("request.answer"))
+        .unwrap();
+    assert_eq!(answer.body["reply"]["text"], "Germany");
+    assert!(ui.state.clips.held(Q1).is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn what_opens_something_is_answered_in_the_browser() {
+    let mut all = rows();
+    let ask = all.iter_mut().find(|r| r.id == Q1).unwrap();
+    let id = json!("00000000-0000-4000-8000-000000000001");
+    ask.data["body"]["open"] =
+        json!([{ "kind": "service", "id": id, "name": "Railway", "level": "look" }]);
+    let db = project(all, today(), Some(U1.parse().unwrap()));
+    assert_eq!(db.inbox[0].opts, [Opt::browser()]);
 }
 
 /// An agent at work whose computer sends signs all the time, but which said nothing since then.
@@ -5170,6 +5502,119 @@ fn an_agent_that_says_nothing_is_quiet_and_not_working() {
     assert_eq!(quiet(2), None);
     assert_eq!(quiet(6).as_deref(), Some("Quiet for 6 min"));
     assert_eq!(quiet(130).as_deref(), Some("Quiet for 2 h"));
+}
+/// What the computer said about its account goes before everything else, until its time is over.
+#[test]
+fn an_agent_whose_account_cannot_work_says_so() {
+    let shown = |halted: serde_json::Value| {
+        let mut all = rows();
+        let actor = all.iter_mut().find(|r| r.id == A1).unwrap();
+        actor.data["targets"][0]["halted"] = halted;
+        let mut both = vec![];
+        // With a session on it, and without one.
+        for sessions in [true, false] {
+            all.retain(|r| sessions || r.kind != "agent_session");
+            let db = project(all.clone(), today(), None);
+            both.push(db.agents[0].quiet(&db));
+        }
+        assert_eq!(both[0], both[1]);
+        both.remove(0)
+    };
+    let at = Utc::now() + Duration::seconds(90);
+    let until = format!("Limited until {}", super::moment(at));
+    assert_eq!(shown(json!({"limited_until":at})), Some(until));
+    assert_eq!(shown(json!("signed_out")).as_deref(), Some("Signed out"));
+    let past = Utc::now() - Duration::seconds(1);
+    for free in [json!({"limited_until":past}), json!(null), json!("later")] {
+        assert_eq!(shown(free), None);
+    }
+}
+/// Its person asks it or stops it from the open issue. Nobody else has the buttons.
+#[test]
+fn a_quiet_agent_is_asked_or_stopped_from_its_issue() {
+    let now = Utc::now();
+    let mut s = State::mock();
+    s.db = project(
+        silent(now - Duration::minutes(6)),
+        today(),
+        Some(U1.parse().unwrap()),
+    );
+    s.db.clock = Clock(Some((now, Instant::now())));
+    let agent =
+        s.db.agents
+            .iter()
+            .find(|a| !a.on.is_empty())
+            .unwrap()
+            .clone();
+    assert!(agent.session.is_some());
+    s.open = Some(agent.on.clone());
+    let boss = |s: &mut State, who: &str| {
+        let of = |w: &&mut crate::model::Who| w.id == agent.id;
+        s.db.who.iter_mut().find(of).unwrap().boss = who.into();
+    };
+    let buttons = |s: &State| {
+        let issue = s.db.issue(&agent.on).unwrap();
+        !crate::views::inspector::quiet(s, issue).is_empty()
+    };
+    let me = s.db.me.clone();
+    boss(&mut s, &me);
+    assert!(buttons(&s));
+    boss(&mut s, "somebody-else");
+    assert!(!buttons(&s));
+}
+/// A computer that died says no goodbye, and a broken connection neither. The copy of the workspace
+/// keeps both at work.
+#[test]
+fn nobody_stays_at_work_without_a_word_from_the_server() {
+    let (origin, fake) = serve();
+    let me = U1.parse::<Id>().unwrap().as_u128();
+    let device = Device::new(&origin);
+    device.sign_in_as(&origin, "old-token", [1, me, 3]);
+    let live = json!([{"session": S1, "actor": A1, "issue": I1, "state": "working", "doing": null, "sign": null}]);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), [1, me, 3]);
+        f.more = rows();
+        f.more.retain(|r| matches!(r.id.as_str(), A1 | S1));
+        for r in &mut f.more {
+            match r.kind.as_str() {
+                "actor" => r.data["owner"] = json!(U1),
+                _ => r.data["state"] = json!("working"),
+            }
+        }
+        f.live = Some(live.clone());
+    }
+    let mut ui = window(&device);
+    wait(&mut ui, "the copy", |s| !s.db.agents.is_empty());
+    ui.update(|s, tx| s.run(Act::Go(Screen::Agents), tx));
+    let works = |s: &State| (s.db.working().count(), s.lives.sorted().len());
+    let word = |ui: &mut Window| words(ui).iter().any(|w| w == "Working");
+    let looks = |ui: &mut Window, at_work: bool| {
+        for team in [false, true] {
+            if ui.state.team != team {
+                ui.update(|s, tx| s.run(Act::Team, tx));
+            }
+            assert_eq!(word(ui), at_work, "team: {team}");
+        }
+    };
+    wait(&mut ui, "the session", |s| works(s) == (1, 1));
+    looks(&mut ui, true);
+    // Its computer died. The copy hears nothing of that.
+    fake.lock().unwrap().live = Some(json!([]));
+    wait(&mut ui, "its end", |s| works(s) == (0, 0));
+    assert_eq!(ui.state.db.agents[0].state, AgentState::Idle);
+    looks(&mut ui, false);
+    // It is back, and then this computer has no connection.
+    fake.lock().unwrap().live = Some(live);
+    wait(&mut ui, "the session again", |s| works(s) == (1, 1));
+    fake.lock().unwrap().gone = true;
+    wait(&mut ui, "no answer", |s| works(s) == (0, 0));
+    assert_eq!(ui.state.db.agents[0].state, AgentState::Unknown);
+    looks(&mut ui, false);
+    // The very same answer counts again.
+    fake.lock().unwrap().gone = false;
+    wait(&mut ui, "the connection", |s| works(s) == (1, 1));
+    looks(&mut ui, true);
 }
 /// The clock of this computer is an hour behind the one of the server.
 #[test]
@@ -5214,5 +5659,150 @@ fn quiet_goes_on_while_somebody_looks() {
                 "{team} {min}"
             );
         }
+    }
+}
+
+/// The choice of who works on an issue says where an agent is and whether it can take it, as the
+/// server says at that moment, and asks for nothing once it is closed.
+#[test]
+fn the_choice_says_where_an_agent_is() {
+    use zack_proto::runner::{Halted, Place, Readiness};
+    let db = project(rows(), today(), Some(U1.parse().unwrap()));
+    let issue = db.issues.iter().find(|i| i.remote.is_some()).unwrap();
+    let (issue, remote) = (issue.id.clone(), issue.remote.clone().unwrap().id);
+    let agent = db.person("codex-hetzner").unwrap().remote.clone().unwrap();
+    let (me, name) = (
+        db.name(&db.me).to_owned(),
+        db.name("codex-hetzner").to_owned(),
+    );
+    let mut s = State::new(db, crate::theme::Theme::Dark, crate::theme::Accent::Steel);
+    let texts = |s: &State| -> Vec<String> {
+        let Some(crate::state::Overlay::Menu(m)) = &s.ov else {
+            return vec![];
+        };
+        m.items.iter().map(|i| i.text.clone()).collect()
+    };
+    let mut tx = rune::Tx::default();
+    s.run(Act::PropMenu(crate::state::Prop::Who, vec![issue]), &mut tx);
+    s.find_places();
+    assert!(texts(&s).contains(&name));
+    let says = |(state, halted)| {
+        let computers = vec!["Laptop".to_owned(), "Studio".to_owned()];
+        let agent = agent.id.parse().unwrap();
+        vec![Place {
+            agent,
+            state,
+            computers,
+            halted,
+        }]
+    };
+    let at = Utc::now() + Duration::hours(1);
+    let limited = Halted::LimitedUntil(at);
+    let until = format!("limited until {}", super::moment(at));
+    let about = Asked::Issue(remote);
+    let hears = |s: &mut State, about: &Asked, state| {
+        s.receive(vec![News::Places(about.clone(), says(state))], 100.0);
+    };
+    for (state, words) in [
+        ((Readiness::Ready, None), "ready".to_owned()),
+        (
+            (Readiness::Working, Some(Halted::SignedOut)),
+            "signed out".into(),
+        ),
+        ((Readiness::Working, Some(limited)), until),
+        ((Readiness::ByHand, None), "starts by hand".into()),
+        ((Readiness::Offline, None), "offline".into()),
+    ] {
+        hears(&mut s, &about, state);
+        let now = texts(&s);
+        let line = format!("{name} · Laptop, Studio · {words}");
+        assert!(now.contains(&line) && now.contains(&me), "{now:?}");
+    }
+    // An answer about something else, and one that comes after the menu was closed.
+    hears(
+        &mut s,
+        &Asked::Issue("other".into()),
+        (Readiness::Ready, None),
+    );
+    assert!(texts(&s).iter().any(|t| t.ends_with("offline")));
+    s.ov = None;
+    s.find_places();
+    hears(&mut s, &about, (Readiness::Ready, None));
+    assert!(s.ov.is_none());
+}
+#[test]
+fn github_follows_the_link_even_when_the_issue_revision_stays_the_same() {
+    let mut snapshot: Vec<Arc<Row>> = rows().into_iter().map(Arc::new).collect();
+    let mut built = Built::default();
+    let mut link = row(
+        "pr_link",
+        I9,
+        "1",
+        json!({
+            "issue":I1,"repo_id":"123","number":45,"state":"open","head_sha":"abc",
+            "url":"https://github.com/acme/site/pull/45","checks":"pending","draft":true
+        }),
+    );
+    snapshot.push(Arc::new(link.clone()));
+    let db = project_rows(&snapshot, today(), None, &mut built);
+    assert_eq!(db.issue("Z-42").unwrap().pr, Some((45, PrState::Draft)));
+    assert_eq!(db.issue("Z-44").unwrap().pr, None);
+    link.rev = "2".into();
+    link.data["draft"] = json!(false);
+    link.data["checks"] = json!("passed");
+    link.data["review"] = json!("approved");
+    *snapshot.last_mut().unwrap() = Arc::new(link);
+    let db = project_rows(&snapshot, today(), None, &mut built);
+    assert_eq!(
+        db.issue("Z-42").unwrap().pulls[0].summary(zack_i18n::github::label),
+        "#45 · Open · Checks passed · Approved"
+    );
+    snapshot.pop();
+    let db = project_rows(&snapshot, today(), None, &mut built);
+    assert_eq!(db.issue("Z-42").unwrap().pr, None);
+}
+
+/// "Ready" is true for a moment. Once nobody can say it any more the open menu has only the names.
+#[test]
+fn a_choice_says_nothing_that_is_too_old() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    let issue = |s: &State| {
+        let mut all = s.db.issues.iter();
+        all.find(|i| i.remote.is_some()).map(|i| i.id.clone())
+    };
+    wait(&mut ui, "an issue", |s| {
+        issue(s).is_some() && s.db.person("codex-hetzner").is_some()
+    });
+    let agent = ui.state.db.person("codex-hetzner").unwrap();
+    let agent = agent.remote.clone().unwrap().id;
+    let ready = json!([{"agent":agent,"state":"ready","computers":["Laptop"]}]);
+    fake.lock().unwrap().places = ready.clone();
+    let which = issue(&ui.state).unwrap();
+    ui.update(|s, tx| s.run(Act::Open(which.clone()), tx));
+    ui.frame(1.0);
+    ui.update(|s, tx| s.run(Act::PropMenu(crate::state::Prop::Who, vec![which]), tx));
+    ui.frame(1.0);
+    let says = |s: &State| {
+        let Some(crate::state::Overlay::Menu(m)) = &s.ov else {
+            panic!("the menu closed");
+        };
+        m.items.iter().any(|i| i.text.ends_with("Laptop · ready"))
+    };
+    let again = |ui: &mut Window| {
+        let about = ui.state.placing.clone();
+        ui.state.live.as_mut().unwrap().places(about);
+    };
+    // Only this question fails, and then the whole server.
+    for pages in [vec![], vec![(0, Value::Null)]] {
+        wait(&mut ui, "ready", says);
+        fake.lock().unwrap().places = Value::Null;
+        fake.lock().unwrap().pages = pages;
+        again(&mut ui);
+        wait(&mut ui, "only the names", |s| !says(s));
+        fake.lock().unwrap().places = ready.clone();
+        fake.lock().unwrap().pages.clear();
+        again(&mut ui);
     }
 }

@@ -83,6 +83,8 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
         fatal,
         stop: Default::default(),
     });
+    // Before anything says that this one is there: whoever ends it then finds it ready for that.
+    let mut stops = os::Stops::new(false)?;
     eprintln!("Listening for {id} on {}", socket.display());
     let mut tasks = JoinSet::new();
     tasks.spawn(daemon.clone().serve(listener));
@@ -105,7 +107,6 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
             let _ = daemon.fatal.send(error);
         });
     }
-    let mut stops = os::Stops::new(false)?;
     let result = tokio::select! {
         Some(error) = failed.recv() => Err(error),
         // A task reports why before it ends, but its end can be noticed first.
@@ -318,6 +319,11 @@ async fn status(store: &Store, id: &str, socket: &Path) -> Result<Listener> {
     } else {
         Ok(Listener::Outdated)
     }
+}
+/// Whether the listener of this profile answers.
+pub async fn runs(store: &Store, id: &str) -> bool {
+    let found = status(store, id, &store.socket(id)).await;
+    matches!(found, Ok(Listener::Ready(_)))
 }
 async fn wait_ready(store: &Store, id: &str, socket: &Path) -> Option<Value> {
     for _ in 0..50 {

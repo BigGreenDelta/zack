@@ -10,6 +10,7 @@
 
 mod archive;
 mod document;
+pub mod hours;
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};
@@ -213,6 +214,10 @@ fn slug(name: &str, wiki: bool, max: usize) -> String {
     }
     out.truncate(max);
     let out = out.trim_end_matches(['-', '/']);
+    // What version 1 held is nobody's house rules, whatever it was called.
+    if wiki && zack_proto::House::reserved(out) {
+        return out.replacen('_', "-", 1);
+    }
     if out.is_empty() { "import" } else { out }.to_owned()
 }
 fn unique(taken: &mut HashSet<String>, wanted: String, max: usize) -> String {
@@ -2127,4 +2132,14 @@ async fn insert(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nothing_from_version_1_lands_in_the_house_rules() {
+        assert_eq!(super::slug("Zack_House", true, 180), "zack-house");
+        assert_eq!(super::slug("zack_house/a", true, 180), "zack-house/a");
+        assert_eq!(super::slug("zack_houses", true, 180), "zack_houses");
+    }
 }

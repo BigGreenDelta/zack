@@ -120,12 +120,21 @@ pub fn marks(text: &str) -> Vec<Mark> {
         };
         open.push((r.start, style, text.len()..0));
     }
-    let code: Vec<Range<usize>> = out
+    let covered: Vec<Range<usize>> = out
         .iter()
         .filter(|m| matches!(m.style, Style::Code | Style::Link(_)))
         .map(|m| m.all.clone())
         .collect();
-    let free = |r: &Range<usize>| !code.iter().any(|c| c.start < r.end && r.start < c.end);
+    // `[text](/wiki/page)`, as version 1 wrote it, is `[[page|text]]`.
+    for m in &mut out {
+        if let Style::Link(url) = &m.style
+            && !text[m.all.clone()].starts_with('!')
+            && let Some(page) = zack_proto::wiki_address(url)
+        {
+            m.style = Style::Page(page.into());
+        }
+    }
+    let free = |r: &Range<usize>| !covered.iter().any(|c| c.start < r.end && r.start < c.end);
     let mut add = |all: Range<usize>, inner: Range<usize>, style| {
         if free(&all) {
             out.push(Mark { all, inner, style });
@@ -242,6 +251,17 @@ mod tests {
             "**[[pay]]**=[[pay]]:Strong ¦ [[pay]]=:Page(\"pay\")",
         );
         case("[[pay|Geld]]", "[[pay|Geld]]=Geld:Page(\"pay\")");
+        // The same link as version 1 wrote it.
+        case(
+            "- [**Geld** hier](/wiki/ops/pay#fees)",
+            "[**Geld** hier](/wiki/ops/pay#fees)=**Geld** hier:Page(\"ops/pay\") ¦ **Geld**=Geld:Strong",
+        );
+        case(
+            "[a [[b]]](/wiki/c)",
+            "[a [[b]]](/wiki/c)=a [[b]]:Page(\"c\")",
+        );
+        case("![a](/wiki/c)", "![a](/wiki/c)=a:Link(\"/wiki/c\")");
+        case("[a](/wiki/)", "[a](/wiki/)=a:Link(\"/wiki/\")");
         case(
             "[[Z-4]] {Z-42} {Z-x}",
             "[[Z-4]]=:Issue(\"Z-4\") ¦ {Z-42}=:Issue(\"Z-42\")",

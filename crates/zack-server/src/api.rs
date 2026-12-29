@@ -2,7 +2,7 @@
 use crate::{
     App, AppRef, Problem,
     auth::{self, Caller, Needs},
-    db, is_json, json, not_json, problem, read, text,
+    db, is_json, json, not_json, problem, read, text, web,
 };
 use axum::{
     Router,
@@ -23,7 +23,7 @@ use zack_core::{
 };
 use zack_proto::{
     ApiError, ApiReply, Card, ErrorCode, Id, Input, KNOWS, Kind, OpChannel, Operation, OpsInput,
-    Proposal, Rev, Seq, leave_out, operation, ops_for_agents,
+    Proposal, Rev, Seq, leave_out, operation, ops_for_agents, parts, web_operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -110,6 +110,15 @@ pub(crate) async fn run(
     if !caller.permits(op) || !caller.may_send(&input) {
         return Err(ErrorCode::Forbidden);
     }
+    let mut input = input;
+    let off = match &input {
+        Input::Search(_) | Input::Ops(_) => hidden(app, caller).await?,
+        _ => vec![],
+    };
+    let nothing_left = match &mut input {
+        Input::Search(v) => !parts::narrow(v, &off),
+        _ => false,
+    };
     let read = op.kind == Kind::Read;
     // Taken before a read, so the data is at least as new as its sequence.
     let before = if read {
@@ -118,14 +127,22 @@ pub(crate) async fn run(
         None
     };
     if let Input::Ops(input) = &input {
+        named(app, caller, input).await?;
         let told = if mcp {
-            ops_for_agents(input).ok_or(ErrorCode::NotFound)?
+            ops_for_agents(input, app.web.is_some(), &off).ok_or(ErrorCode::NotFound)?
         } else {
-            let page = sync::ops(caller.principal, input)?;
+            let page = sync::ops(caller.principal, input, app.web.is_some(), &off)?;
             serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?
         };
         return Ok(Reply {
             data: Output::Public(told),
+            seq: before.unwrap_or_default(),
+            event: None,
+        });
+    }
+    if nothing_left {
+        return Ok(Reply {
+            data: Output::Public(serde_json::json!({ "items": [], "total_count": 0 })),
             seq: before.unwrap_or_default(),
             event: None,
         });
@@ -149,6 +166,28 @@ pub(crate) async fn run(
         }),
     }
 }
+/// Refuses the fields of an operation that belongs to a part that is off.
+async fn named(app: &App, caller: &Caller, input: &OpsInput) -> Result<(), ErrorCode> {
+    let Some(name) = &input.name else {
+        return Ok(());
+    };
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    zack_core::parts::check(&mut tx, p.workspace, name).await
+}
+/// What to say if something was refused because its part is off.
+fn off_text() -> Option<String> {
+    match why()? {
+        Why::Off(part) => Some(part.switched_off()),
+        _ => None,
+    }
+}
+/// The parts that this company does not use.
+pub(crate) async fn hidden(app: &App, caller: &Caller) -> Result<Vec<parts::Part>, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    zack_core::parts::off(&mut tx, p.workspace).await
+}
 /// The answer to a committed write, with the sequence and event its receipt keeps.
 async fn written(app: &App, caller: &Caller, data: Output, key: &str) -> Result<Reply, ErrorCode> {
     let data = match data {
@@ -168,7 +207,13 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
             "Use name, kind, output, limit and cursor.",
         )
     })?;
-    let page = sync::ops(caller.principal, &input)?;
+    let refused = named(&app, &caller, &input).await;
+    refused.map_err(|code| match off_text() {
+        Some(why) => Problem::new(code, why),
+        None => code.into(),
+    })?;
+    let off = hidden(&app, &caller).await?;
+    let page = sync::ops(caller.principal, &input, app.web.is_some(), &off)?;
     let reply = ApiReply::Success {
         data: page,
         seq: head(&app, &caller).await?,
@@ -250,6 +295,12 @@ pub(crate) async fn failure(
     wanted: Option<&Outline>,
 ) -> ApiError {
     let mut error = problem(code, None);
+    if let Some(message) = off_text() {
+        error.message = message;
+        error.next_step =
+            "Nothing in it is deleted. An owner or an admin switches it on in the Settings.".into();
+        return error;
+    }
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (
@@ -282,7 +333,11 @@ pub(crate) async fn failure(
         let origin = &app.core.public_origin;
         let (message, next) = match (needs, op.name, id) {
             // The card of a request or a batch has its id.
-            (Needs::Browser, "key.grant" | "request.answer", Some(id)) => (
+            (Needs::Browser, "request.answer", Some(id)) => (
+                "Keys are released and access is given in the browser, by a signed-in person.",
+                format!("Decide it in the browser: {origin}/approve/{id}"),
+            ),
+            (Needs::Browser, "key.grant", Some(id)) => (
                 "Keys are released in the browser, by a signed-in person.",
                 format!("Release keys in the browser: {origin}/approve/{id}"),
             ),
@@ -310,7 +365,8 @@ pub(crate) async fn failure(
         (error.message, error.next_step) = (message.into(), next);
     }
     if let (true, false, Some(message)) = (
-        code == ErrorCode::Forbidden && !matches!(why(), Some(Why::Switch | Why::Link)),
+        code == ErrorCode::Forbidden
+            && !matches!(why(), Some(Why::Switch | Why::Link | Why::Giver)),
         caller.human,
         match op.name {
             "key.collection" => Some(
@@ -347,10 +403,14 @@ pub(crate) async fn failure(
     }
     let told = match (op.name, code) {
         // The switch decides before any rule about the record does.
-        _ if matches!(why(), Some(Why::Switch | Why::Link)) => None,
+        _ if matches!(why(), Some(Why::Switch | Why::Link | Why::Giver)) => None,
         ("page.save", ErrorCode::InvalidInput) if !caller.human => Some((
             "The evidence is missing or does not fit, or another page has this slug.",
             zack_proto::PAGE_PROOF,
+        )),
+        ("page.save", ErrorCode::TooLarge) => Some((
+            "This text is too long for this page.",
+            "House rules hold 1,200 bytes for the team and 600 for one person. Cut some and send again.",
         )),
         ("page.save", ErrorCode::NotFound) if !caller.human => Some((
             "The page, its project or the source of its evidence is not visible to you.",
@@ -379,6 +439,22 @@ pub(crate) async fn failure(
         ("note.save", ErrorCode::InvalidTransition) => Some((
             "A removed note cannot be changed.",
             "Bring it back as it was with archived false, then change it.",
+        )),
+        ("time.save", ErrorCode::Forbidden) if !caller.meets(Needs::Person) => Some((
+            "An agent changes only the time it wrote down itself, may stop the timer of its person, and never says that hours are billable.",
+            "Add an entry of its own, without billable.",
+        )),
+        ("time.save", ErrorCode::Forbidden) => Some((
+            "Everybody changes only their own time. Rates, budgets and locks are for admins.",
+            "Ask whose time it is, or an admin.",
+        )),
+        ("time.save", ErrorCode::InvalidTransition) => Some((
+            "This day is locked, or another timer runs or ran since.",
+            "An admin can open the days again. For more time, add an entry with a start and an end.",
+        )),
+        ("time.save", ErrorCode::InvalidInput) => Some((
+            "The end is before the start, the day is still to come, the time zone is unknown, or the issue and the project do not fit.",
+            "Name a start and an end that are over, a zone like Europe/Berlin, and an issue you can read, without its project.",
         )),
         _ => None,
     };
@@ -427,6 +503,7 @@ pub(crate) async fn failure(
         "view.save" => "saved_views",
         "contact.save" => "contacts",
         "note.save" => "contact_notes",
+        "time.save" => "time_entries",
         "page.save" => "pages",
         "key.collection" => "key_collections",
         "connector.save" => "connectors",
@@ -504,6 +581,11 @@ fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
         );
         return;
     }
+    if why() == Some(Why::Giver) {
+        error.message = "The person in to cannot decide this. An owner or admin can.".into();
+        error.next_step = "Ask one of them instead.".into();
+        return;
+    }
     if why() == Some(Why::Link) {
         error.message = "While “Require my approval” is on, an agent links a pull request only on an issue that is assigned to it.".into();
         error.next_step =
@@ -537,7 +619,14 @@ pub(crate) fn object_id(body: &[u8]) -> Option<Id> {
         #[serde(alias = "event_id")]
         id: Id,
     }
-    serde_json::from_slice::<Object>(body).ok().map(|o| o.id)
+    /// Time is saved as an entry, a project, a lock or an import.
+    #[derive(Deserialize)]
+    struct Entry {
+        entry: Object,
+    }
+    let inside = || serde_json::from_slice::<Entry>(body).map(|e| e.entry);
+    let object = serde_json::from_slice::<Object>(body).or_else(|_| inside());
+    object.ok().map(|o| o.id)
 }
 
 pub(crate) fn unknown_op(name: &str) -> ApiError {
@@ -565,6 +654,17 @@ async fn op(
     }
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(&app, &parts, &body).await?;
+    if let Some(op) = web_operation(&name) {
+        let reply = ApiReply::Success {
+            data: web::answer(&app, &caller, op, &body)
+                .await
+                .map_err(Problem)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
     let op = operation(&name).ok_or_else(|| Problem(unknown_op(&name)))?;
     let parsed = op.parse(&body, caller.principal.private);
     let id = object_id(&body);
@@ -614,6 +714,17 @@ async fn op(
             _ => return Err(ErrorCode::InvalidInput.into()),
         }
     };
+    if let Input::ToolCall(input) = input {
+        let key = key.unwrap_or_default();
+        let answer = crate::hub::call(&app, &caller, *input, &key).await;
+        let reply = ApiReply::Success {
+            data: answer.map_err(Problem)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
     let deadline = Deadline::now() + DEADLINE;
     let wanted = rights::outline(&input);
     let needs = auth::needs(&input);

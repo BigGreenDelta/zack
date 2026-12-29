@@ -28,8 +28,8 @@ pub use click::double_click;
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
 pub use files::{canonicalize, identity, patiently};
 pub use process::{
-    GATE, Paused, Tied, born, end, end_all, group, is_bound, is_left, own_group, parent, parent_id,
-    process, started, tie,
+    GATE, Paused, Tied, born, end, end_all, group, hold, is_bound, is_left, own_group, parent,
+    parent_id, process, started, tie,
 };
 pub use terminal::Terminal;
 

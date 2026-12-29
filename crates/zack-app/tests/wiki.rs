@@ -3,7 +3,7 @@ use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 use zack_app::document::edit::{Editor, Pick};
 use zack_app::model::Arc;
 use zack_app::state::wiki::Do;
-use zack_app::state::{Act, State};
+use zack_app::state::{Act, MenuItem, State};
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, views};
 
@@ -1128,4 +1128,261 @@ fn the_insert_menu_shows_that_it_goes_on_and_follows_the_keys() {
     ui.frames();
     let row = edges(&ui, &format!("choice-{last}")).unwrap();
     assert!(row.0 >= top && row.1 <= end, "{row:?} in {top} to {end}");
+}
+
+/// Whoever writes with the mouse gets the marks above the words they selected.
+#[test]
+fn selected_words_get_their_marks_from_a_bar() {
+    let mut ui = Ui::of("A plain line");
+    ui.enter(0);
+    assert!(ui.0.find("marks").is_none(), "nothing is selected");
+    ui.cmd('a');
+    for (key, want) in [
+        ("mark-bold", "**A plain line**"),
+        // Two stars are not italic, so it adds one and takes only that one away.
+        ("mark-italic", "***A plain line***"),
+        ("mark-italic", "**A plain line**"),
+        ("mark-bold", "A plain line"),
+        ("mark-code", "`A plain line`"),
+        ("mark-code", "A plain line"),
+        ("mark-heading", "## A plain line"),
+        ("mark-heading", "A plain line"),
+    ] {
+        ui.click(key);
+        assert_eq!(ui.md().trim(), want, "{key}");
+        assert!(
+            ui.0.find("marks").is_some(),
+            "{key} keeps the words selected"
+        );
+    }
+    ui.click("mark-link");
+    assert!(ui.0.find("marks").is_none(), "the address comes next");
+    ui.write("example.org");
+    assert_eq!(ui.md().trim(), "[A plain line](https://example.org)");
+}
+
+/// The menu of a page says where it can go, and never offers what would close a loop.
+#[test]
+fn a_page_moves_below_another_one_from_its_menu() {
+    let mut ui = Ui::of("");
+    let top = ui.0.state.page.clone();
+    ui.0.update(|s, tx| s.run(Act::Wiki(Do::New(Some(s.page.clone()), false)), tx));
+    ui.frames();
+    let inside = ui.0.state.page.clone();
+    let s = &ui.0.state;
+    let places = |id: &str| -> Vec<String> {
+        s.places(s.db.page(id).unwrap())
+            .map(|p| p.id.clone())
+            .collect()
+    };
+    assert!(!places(&top).contains(&top), "not below itself");
+    assert!(!places(&top).contains(&inside), "not below its own page");
+    assert!(!places(&inside).contains(&top), "it is there already");
+    let to = places(&inside).first().unwrap().clone();
+    ui.0.update(|s, tx| s.run(Act::Wiki(Do::Below(inside.clone())), tx));
+    ui.frames();
+    let go = Do::Move(inside.clone(), Some(to.clone()));
+    let Some(zack_app::state::Overlay::Menu(m)) = &ui.0.state.ov else {
+        panic!("no menu")
+    };
+    let offered = |i: &MenuItem| matches!(&i.act, Act::Wiki(d) if *d == go);
+    assert!(m.items.iter().any(offered));
+    ui.0.update(|s, tx| s.run(Act::Wiki(go), tx));
+    ui.frames();
+    let below =
+        ui.0.state
+            .db
+            .pages
+            .iter()
+            .filter(|p| p.parent.as_ref() == Some(&to));
+    let leaf = inside.rsplit('/').next().unwrap();
+    assert!(below.into_iter().any(|p| p.id.ends_with(leaf)));
+}
+
+#[test]
+fn how_we_work_is_written_on_top_of_the_wiki() {
+    let mut ui = Ui::of("Text");
+    ui.click("how-we-work");
+    assert_eq!(ui.0.state.page, "zack_house");
+    // Nothing to save until something stands there. An example is one press.
+    assert!(ui.0.find("house-team-save").is_none());
+    ui.click("example-0");
+    assert!(ui.0.state.db.page("zack_house").is_none());
+    ui.click("house-team-save");
+    let team = ui.0.state.db.page("zack_house").unwrap();
+    assert_eq!(
+        (&*team.name, &*team.md),
+        ("How we work", "Roll out without asking.")
+    );
+    assert!(ui.0.find("house-team-save").is_none());
+
+    // Yours is a page of its own. An example goes to the box somebody last wrote in.
+    ui.click("house-own");
+    ui.write("Small steps.");
+    ui.click("example-2");
+    let send = Mods {
+        ctrl: !cfg!(target_os = "macos"),
+        cmd: true,
+        ..Mods::default()
+    };
+    ui.press(Key::Enter, send);
+    let own = ui.0.state.house_slug(true).unwrap();
+    let md = &ui.0.state.db.page(&own).unwrap().md;
+    assert_eq!(&**md, "Small steps.\nOnly plan, let subagents build.");
+    assert_eq!(
+        &*ui.0.state.db.page("zack_house").unwrap().md,
+        "Roll out without asking."
+    );
+
+    // Past its budget it says so and keeps every word.
+    ui.click("house-own");
+    ui.write(&"x".repeat(600));
+    ui.click("house-own-save");
+    assert_eq!(ui.0.state.db.page(&own).unwrap().md.len(), 44);
+    assert!(ui.0.state.house.own.text.text.len() > 600);
+}
+
+#[test]
+fn no_key_on_how_we_work_reaches_the_page_behind_it() {
+    let mut ui = Ui::of("First\n\nSecond");
+    // A block stays picked, and somebody goes to read the rules.
+    ui.enter(0);
+    ui.key(Key::Escape);
+    ui.click("how-we-work");
+    ui.key(Key::Backspace);
+    ui.0.state.wiki_save();
+    let page = ui.0.state.db.page("payments").unwrap();
+    assert_eq!(&*page.md, "First\n\nSecond");
+}
+
+fn texts(ui: &Ui) -> Vec<String> {
+    let all = ui.0.elements();
+    all.iter().filter_map(|e| e.text.clone()).collect()
+}
+fn says(ui: &Ui, words: &str) -> bool {
+    texts(ui).iter().any(|t| t.contains(words))
+}
+
+/// A link to the rules a teammate keeps for their agents shows theirs, not a field with yours.
+#[test]
+fn a_teammates_own_rules_are_read_only() {
+    use zack_app::model::Remote;
+    const ADA: &str = "00000000-0000-0000-0000-00000000004d";
+    let slug = format!("zack_house/{ADA}");
+    let mut ui = Ui::of(&format!("[[{slug}]]"));
+    let mut db = ui.0.state.db.clone();
+    let mut ada = db.who[0].clone();
+    (ada.id, ada.name, ada.human) = ("ada".into(), "Ada Lovelace".into(), true);
+    ada.remote = Some(Remote {
+        id: ADA.into(),
+        rev: "1".into(),
+    });
+    db.who.push(ada);
+    let mine = "zack_house/00000000-0000-0000-0000-000000000000";
+    for (at, md) in [(&*slug, "Ada's way."), (mine, "My way.")] {
+        let mut page = (**db.pages.iter().find(|p| p.id == "payments").unwrap()).clone();
+        (page.id, page.name) = (at.into(), "How we work (my agents)".into());
+        (page.md, page.remote) = (md.into(), None);
+        db.pages.push(std::sync::Arc::new(page));
+    }
+    ui.0.state.replace_db(db);
+    ui.frames();
+    let block = format!("text-{}", ui.block(0));
+    let all = ui.0.elements();
+    let [x, y, _, h] = all
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&block))
+        .unwrap()
+        .rect;
+    ui.0.pointer_down(x + 30.0, y + h / 2.0);
+    ui.0.pointer_up(x + 30.0, y + h / 2.0);
+    ui.frames();
+    assert_eq!(ui.0.state.page, slug, "the link opens it");
+    assert!(
+        says(&ui, "Ada Lovelace") && says(&ui, "Ada's way."),
+        "{:?}",
+        texts(&ui)
+    );
+    assert!(!says(&ui, "My way."), "{:?}", texts(&ui));
+    for field in ["house-own", "house-team"] {
+        assert!(ui.0.find(field).is_none(), "{field}");
+    }
+}
+
+/// The count speaks up only near the limit, in no unit, and a server that hands nothing on is not
+/// promised to.
+#[test]
+fn how_we_work_counts_only_near_the_limit() {
+    let mut ui = Ui::of("Text");
+    ui.click("how-we-work");
+    let mut with = |n: usize| {
+        ui.0.state.house.team.text = rune::TextEdit::new("x".repeat(n));
+        ui.frames();
+        assert!(!says(&ui, "byte"), "{n}: {:?}", texts(&ui));
+        let count = |t: &String| t.ends_with(" left") || t.starts_with("too long by ");
+        let found: Vec<String> = texts(&ui).into_iter().filter(count).collect();
+        assert!(!says(&ui, " of 1,200"), "{n}: {:?}", texts(&ui));
+        found
+    };
+    assert_eq!(with(1000), [""; 0]);
+    assert_eq!(with(1079), [""; 0]);
+    assert_eq!(with(1120), ["80 left"]);
+    assert_eq!(with(1200), ["0 left"]);
+    assert_eq!(with(1212), ["too long by 12"]);
+
+    assert!(says(&ui, "Every agent reads this"));
+    ui.0.state.house.handed_on = Some(false);
+    ui.frames();
+    assert!(says(&ui, "Your server is older"));
+    assert!(!says(&ui, "Every agent reads this"), "{:?}", texts(&ui));
+}
+
+/// An example that stands in a box is not offered again, and without any left the row is gone.
+#[test]
+fn an_example_that_is_written_is_not_offered() {
+    let mut ui = Ui::of("Text");
+    ui.click("how-we-work");
+    ui.click("example-0");
+    assert!(ui.0.find("example-0").is_none());
+    assert!(ui.0.find("example-1").is_some());
+    ui.click("house-own");
+    ui.write("Only plan, let subagents build.");
+    assert!(ui.0.find("example-2").is_none());
+    ui.click("example-1");
+    for n in 0..3 {
+        assert!(ui.0.find(&format!("example-{n}")).is_none(), "{n}");
+    }
+}
+
+/// An example goes into the box that has the caret, typed in or not, and else where somebody last wrote.
+#[test]
+fn an_example_goes_where_the_caret_is() {
+    let save = Mods {
+        ctrl: !cfg!(target_os = "macos"),
+        cmd: true,
+        ..Mods::default()
+    };
+    let mut ui = Ui::of("Text");
+    ui.click("how-we-work");
+    ui.click("house-own");
+    ui.click("example-2");
+    assert_eq!(
+        ui.0.state.house.own.text.text,
+        "Only plan, let subagents build."
+    );
+    assert_eq!(ui.0.state.house.team.text.text, "");
+    assert!(ui.0.find("house-team-save").is_none());
+    ui.press(Key::Enter, save);
+    let own = ui.0.state.house_slug(true).unwrap();
+    assert_eq!(
+        ui.0.state.db.page(&own).unwrap().md,
+        "Only plan, let subagents build."
+    );
+    // The other way round, after something was typed in one's own box.
+    ui.click("house-own");
+    ui.write(" And test.");
+    ui.click("house-team");
+    ui.click("example-0");
+    assert_eq!(ui.0.state.house.team.text.text, "Roll out without asking.");
+    assert!(!ui.0.state.house.own.text.text.contains("Roll out"));
 }

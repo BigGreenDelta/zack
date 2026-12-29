@@ -17,9 +17,9 @@ async fn postgres_inventory_and_tenant_isolation() -> Result<(), Box<dyn std::er
         sqlx::query_scalar("SELECT count(*) FROM pg_extension WHERE extname='vector'")
             .fetch_one(&pool)
             .await?;
-    assert_eq!(count, 53 + 2 * vectors);
+    assert_eq!(count, 79 + 2 * vectors);
     let forced:i64=sqlx::query_scalar("SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relrowsecurity AND relforcerowsecurity").fetch_one(&pool).await?;
-    assert_eq!(forced, 53 + 2 * vectors);
+    assert_eq!(forced, 79 + 2 * vectors);
     // An unknown type compares to NULL, which an ordinary check lets pass.
     let mut tx = pool.begin().await?;
     let ws: String = sqlx::query_scalar(
@@ -280,7 +280,8 @@ async fn collections_of_agents_go_to_their_person() -> Result<(), Box<dyn std::e
         }
         spaces.push(ws);
     }
-    let rest = "SELECT array_agg(to_jsonb(c)-'owner_id'-'writers'-'rev'-'updated_at' ORDER BY workspace_id,id) FROM key_collections c";
+    // Later migrations add the rule of the two yeses, which nobody has asked for yet.
+    let rest = "SELECT array_agg(to_jsonb(c)-'owner_id'-'writers'-'rev'-'updated_at'-'two_yeses'-'end_asked_by'-'end_asked_at' ORDER BY workspace_id,id) FROM key_collections c";
     let before: Vec<serde_json::Value> = sqlx::query_scalar(rest).fetch_one(&pool).await?;
     zack_core::run_migrations(&pool, &all).await?;
     let after: Vec<serde_json::Value> = sqlx::query_scalar(rest).fetch_one(&pool).await?;

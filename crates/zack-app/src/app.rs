@@ -218,7 +218,7 @@ pub fn spec() -> AppSpec<State> {
         families: ("Inter", "Geist Mono"),
         setup: Some(setup),
         poll: Some(poll),
-        ..AppSpec::new("Zack", (1440.0, 900.0), State::mock, views::view)
+        ..AppSpec::new(t!("app.zack"), (1440.0, 900.0), State::mock, views::view)
     }
 }
 
@@ -253,12 +253,22 @@ pub fn run(args: Args) -> Result<(), String> {
     // Snapshots and scripts must not depend on this machine's saved theme.
     let still = platform::still();
     let start = args.start(still, |k| std::env::var_os(k))?;
+    let prefs = data_dir().filter(|_| !still).map(|d| d.join("theme"));
+    if !still {
+        zack_i18n::follow(
+            prefs
+                .as_deref()
+                .map(crate::state::language)
+                .unwrap_or_default(),
+        );
+    } else if let Ok(id) = std::env::var("ZACK_LANGUAGE") {
+        zack_i18n::follow(zack_i18n::Choice::parse(&id));
+    }
     let own = signin::root(|k| std::env::var_os(k)).map(|root| signin::file(&root));
     let what = window_name(&start, own.as_deref());
     if !platform::claim(what.as_deref(), data_dir().as_deref())? {
         return Ok(());
     }
-    let prefs = data_dir().filter(|_| !still).map(|d| d.join("theme"));
     let mut state = match start {
         Start::Mock => {
             let mut s = State::mock();
@@ -273,6 +283,13 @@ pub fn run(args: Args) -> Result<(), String> {
     if let Some(p) = prefs {
         state = state.with_prefs(p);
     }
+    if let Some(dir) = data_dir().filter(|_| !still).map(|d| d.join("speech")) {
+        state.speech.space = zack_speech::model::space(&dir);
+        state.speech.dir = Some(dir);
+    }
+    if still && std::env::var("ZACK_THEME").is_ok_and(|t| t == "light") {
+        state.apply(crate::state::Act::Theme(crate::theme::Theme::Light));
+    }
     state.shell.pretend = std::env::var("ZACK_FRAME")
         .ok()
         .filter(|_| still)
@@ -280,7 +297,8 @@ pub fn run(args: Args) -> Result<(), String> {
     let app = platform::glass::open(App::new(spec()), &mut state)
         .color_scheme(platform::frame::scheme(state.t.theme))
         .with_state(state)
-        .on_key_capture(capture);
+        .on_key_capture(capture)
+        .on_key_up_capture(|s, _, tx| s.voice_key_up(tx));
     platform::attach(app, data_dir()).run();
     Ok(())
 }

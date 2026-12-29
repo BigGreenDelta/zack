@@ -208,7 +208,7 @@ impl Stack {
             origin: format!("http://{address}"),
             ws,
             pool,
-            http: reqwest::Client::builder()
+            http: zack_proto::http::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(60))
                 .build()

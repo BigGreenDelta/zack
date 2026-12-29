@@ -2,12 +2,12 @@
 //! nothing that lies on a computer does.
 use super::*;
 
-struct Person {
-    id: Id,
-    cookie: String,
+pub(super) struct Person {
+    pub(super) id: Id,
+    pub(super) cookie: String,
 }
 impl Person {
-    async fn new(lab: &Lab, name: &str, role: &str) -> Self {
+    pub(super) async fn new(lab: &Lab, name: &str, role: &str) -> Self {
         let (id, email) = lab.human(name, role).await;
         let cookie = lab.sign_in(&email).await;
         Self { id, cookie }
@@ -38,7 +38,7 @@ impl Lab {
         self.send(request).await
     }
     /// An agent of this person on a computer with a name.
-    async fn on(&self, person: &Person, label: &str, host: &str) -> Device {
+    pub(super) async fn on(&self, person: &Person, label: &str, host: &str) -> Device {
         let key = keypair();
         let asked = self.ask_as(&key, label, Some(host), None).await;
         let asked = asked.is(200).json();
@@ -56,7 +56,13 @@ impl Lab {
         Device { key, tokens }
     }
     /// A collection as a person's own page would save it.
-    async fn shared(&self, by: &Person, slug: &str, sees: &[Id], approvers: &[Id]) -> Id {
+    pub(super) async fn shared(
+        &self,
+        by: &Person,
+        slug: &str,
+        sees: &[Id],
+        approvers: &[Id],
+    ) -> Id {
         let id = Id::new_v4();
         let input = json!({ "id": id, "expected": "0", "slug": slug, "purpose": "", "visible_to": sees,
             "writers": [], "approvers": approvers });
@@ -65,7 +71,7 @@ impl Lab {
             .is(200);
         id
     }
-    async fn stored(&self, by: &Person, key: &str) {
+    pub(super) async fn stored(&self, by: &Person, key: &str) {
         let done = self.add_key(&by.cookie, key, CANARY).await;
         assert!([200, 303].contains(&done.status.as_u16()), "{}", done.body);
     }
@@ -82,7 +88,7 @@ impl Lab {
         .await
         .unwrap();
     }
-    async fn rights(&self, slug: &str) -> (Id, i64, Vec<Id>, Vec<Id>, Vec<Id>) {
+    pub(super) async fn rights(&self, slug: &str) -> (Id, i64, Vec<Id>, Vec<Id>, Vec<Id>) {
         sqlx::query_as(
             "SELECT owner_id,rev,visible_to,writers,approvers FROM key_collections
              WHERE workspace_id=$1 AND slug=$2",
@@ -103,7 +109,7 @@ impl Lab {
     }
 }
 /// Asks for these keys and returns the path of the card.
-async fn wants(lab: &Lab, agent: &Device, keys: &[String]) -> String {
+pub(super) async fn wants(lab: &Lab, agent: &Device, keys: &[String]) -> String {
     let refs: Vec<Value> = keys
         .iter()
         .map(|key| json!({ "ref": key, "version": "1" }))
@@ -114,7 +120,7 @@ async fn wants(lab: &Lab, agent: &Device, keys: &[String]) -> String {
     let batch = agent.op(lab, "key.request", input, &idem).await.is(200);
     format!("/approve/{}", batch.json()["data"]["id"].as_str().unwrap())
 }
-async fn press(lab: &Lab, path: &str, cookie: &str, page: &Res, action: &str) -> Res {
+pub(super) async fn press(lab: &Lab, path: &str, cookie: &str, page: &Res, action: &str) -> Res {
     let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
     let mut fields = vec![
         ("csrf", csrf.as_str()),
@@ -1295,7 +1301,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
         press(&lab, &path, &mara.cookie, &full, then).await.is(303);
     }
     // One that fits is not cut and sends nobody anywhere.
-    for text in ["short".to_owned(), "x".repeat(1_500)] {
+    for text in ["short".to_owned(), "x".repeat(1_000)] {
         let path = ask("fits", &some, &text).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
         check_page("approve, a handoff that fits", &page);

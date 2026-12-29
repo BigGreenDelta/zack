@@ -10,26 +10,28 @@ use tokio_rustls::{
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     },
 };
-use zack_server::calls::Outside;
+use zack_server::outside::Outside;
 
 const KEY: &str = "sk_live/CANARY+9948271";
 const HOST: &str = "api.pay.test";
 
 /// A certificate authority that lives as long as one test.
-struct Pki {
-    root: Vec<u8>,
+pub(super) struct Pki {
+    pub root: Vec<u8>,
     leaf: Vec<u8>,
     key: Vec<u8>,
 }
 impl Pki {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("zack-pki-{}", Id::new_v4().simple()));
         std::fs::create_dir(&dir).unwrap();
         let config = format!(
             "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=Zack test\n\
              [ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n\
              [leaf]\nbasicConstraints=critical,CA:FALSE\n\
-             subjectAltName=DNS:{HOST},DNS:other.test,DNS:inside.test,DNS:mixed.test\n"
+             subjectAltName=DNS:{HOST},DNS:other.test,DNS:inside.test,DNS:mixed.test,\
+             DNS:mcp.railway.com,DNS:backboard.railway.com,DNS:mcp.context7.com,\
+             DNS:oauth2.googleapis.com,DNS:gmailmcp.googleapis.com\n"
         );
         std::fs::write(dir.join("c.cnf"), config).unwrap();
         let openssl = |args: &str| {
@@ -52,6 +54,21 @@ impl Pki {
         };
         std::fs::remove_dir_all(&dir).unwrap();
         pki
+    }
+    pub fn acceptor(&self) -> TlsAcceptor {
+        // Deprecated for its missing post-quantum key exchange, which a test does without.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(&self.leaf).unwrap()],
+                PrivateKeyDer::from_pem_slice(&self.key).unwrap(),
+            )
+            .unwrap();
+        TlsAcceptor::from(Arc::new(config))
     }
 }
 
@@ -76,19 +93,7 @@ struct Service {
 }
 impl Service {
     async fn start(pki: &Pki) -> Self {
-        // Deprecated for its missing post-quantum key exchange, which a test does without.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from_pem_slice(&pki.leaf).unwrap()],
-                PrivateKeyDer::from_pem_slice(&pki.key).unwrap(),
-            )
-            .unwrap();
-        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let acceptor = pki.acceptor();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let service = Self {
             at: listener.local_addr().unwrap(),

@@ -6,11 +6,16 @@
 use crate::{
     asks::{self, Asks, Noted, Read, Sending},
     client::{Client, backoff},
+    course::{
+        Seen,
+        opencode::{Server, Told},
+    },
     daemon,
     error::{Error, Result},
     os,
     seat::{self, Host, Seat},
-    terms, wake,
+    terms::{self, Terms},
+    wake,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -18,7 +23,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -43,6 +48,9 @@ pub struct Open {
     /// What the client itself is asking in its window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Prompt>,
+    /// What it does, of a client that keeps no record for the listener to read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<Seen>,
     /// Somebody opened it here, and the listener has not said yet that it noted that.
     #[serde(default)]
     pub new: bool,
@@ -76,12 +84,19 @@ pub struct Bridge {
     socket: PathBuf,
     /// Sessions that made a call here, for clients that name them.
     seen: Mutex<HashMap<String, (Seat, Instant)>>,
+    /// The OpenCode server that started this process, and what it said about these sessions.
+    server: OnceLock<Option<Server>>,
+    said: Mutex<HashMap<String, Told>>,
+    /// When it last answered.
+    answered: Mutex<Option<Instant>>,
     /// Wake-ups this process has already put into the inbox.
     posted: Mutex<HashSet<Id>>,
     /// Sessions of which the listener said that it noted that they are open here.
     told: Mutex<HashSet<String>>,
     connected: AtomicBool,
     started: AtomicBool,
+    /// How the client above this process was started: where it finds commands, and its rules.
+    start: tokio::sync::OnceCell<(Option<String>, Option<Terms>)>,
     /// Something changed that the listener should hear at once.
     news: tokio::sync::Notify,
 }
@@ -94,10 +109,14 @@ impl Bridge {
             socket: client.store().socket(client.id()),
             client,
             seen: Default::default(),
+            server: Default::default(),
+            said: Default::default(),
+            answered: Default::default(),
             posted: Default::default(),
             told: Default::default(),
             connected: Default::default(),
             started: Default::default(),
+            start: Default::default(),
             news: Default::default(),
         }))
     }
@@ -215,7 +234,25 @@ impl Bridge {
             seat,
             state,
             prompt,
+            seen: None,
             new,
+        }
+    }
+    /// Asks OpenCode what its sessions do. One that rests is not asked again. Without an answer the
+    /// last one holds for a while, and after that only the calls of a session count.
+    async fn ask_server(&self) {
+        let seats: Vec<Seat> = {
+            let seen = held(&self.seen);
+            seen.values().map(|(seat, _)| seat.clone()).collect()
+        };
+        let server = self.server.get_or_init(Server::above);
+        let Some(server) = server.as_ref().filter(|_| !seats.is_empty()) else {
+            return;
+        };
+        if server.ask(seats, &self.said).await {
+            *held(&self.answered) = Some(Instant::now());
+        } else if held(&self.answered).is_none_or(|at| at.elapsed() > FRESH) {
+            held(&self.said).clear();
         }
     }
     async fn open(&self) -> Vec<Open> {
@@ -232,19 +269,26 @@ impl Bridge {
             let prompt = prompt.filter(|_| state == Presence::WaitingForHuman);
             return vec![self.entry(seat, state, prompt)];
         }
+        if self.host == Host::Opencode {
+            self.ask_server().await;
+        }
         let mut seen = held(&self.seen);
         seen.retain(|_, (_, at)| at.elapsed() < FORGET);
+        let mut said = held(&self.said);
+        said.retain(|session, _| seen.contains_key(session));
         // Whoever comes back after that is new again.
         held(&self.told).retain(|session| seen.contains_key(session));
         let mut seen: Vec<&(Seat, Instant)> = seen.values().collect();
         seen.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
         let mut room = daemon::MAX_IPC as usize - 1024;
         let open = seen.into_iter().map(|(seat, at)| {
-            let state = match at.elapsed() < FRESH {
-                true => Presence::Working,
-                false => Presence::Idle,
-            };
-            self.entry(seat.clone(), state, None)
+            let said = said.get(&seat.session);
+            let told = said.cloned().unwrap_or_default();
+            let state = told.presence(at.elapsed() < FRESH);
+            Open {
+                seen: said.map(|told| told.seen.clone()),
+                ..self.entry(seat.clone(), state, told.prompt)
+            }
         });
         // One server can hold very many. The ones that did something last count.
         let mut open: Vec<Open> = open
@@ -257,6 +301,30 @@ impl Bridge {
             .collect();
         open.sort_by(|a, b| a.seat.session.cmp(&b.seat.session));
         open
+    }
+    /// The line about these sessions. They are all in one client, so the first one says for all how
+    /// that was started. When the window is closed, nobody can read it any more.
+    async fn attach(&self, open: &[Open]) -> String {
+        let line = |open: &[Open]| format!("{}\n", json!({"type":"attach","open":open}));
+        let mut told = open.to_vec();
+        if let Some(first) = told.first_mut().filter(|first| !first.seat.hosted) {
+            let mut seat = first.seat.clone();
+            let learn = move || {
+                seat.learn_terms();
+                let path = std::env::var("PATH").ok();
+                (path, seat.terms)
+            };
+            let start = self.start.get_or_init(async || {
+                let learned = tokio::task::spawn_blocking(learn).await;
+                learned.unwrap_or_default()
+            });
+            (first.seat.path, first.seat.terms) = start.await.clone();
+        }
+        let whole = line(&told);
+        match whole.len() < daemon::MAX_IPC as usize {
+            true => whole,
+            false => line(open),
+        }
     }
     /// Keeps the line to the listener until the client ends this process.
     pub async fn run(self: Arc<Self>) {
@@ -287,8 +355,8 @@ impl Bridge {
                 .as_ref()
                 .is_some_and(|(old, at)| *old == open && at.elapsed() < REPEAT);
             if !known {
-                let news = json!({"type":"attach","open":open});
-                write.write_all(format!("{news}\n").as_bytes()).await?;
+                let news = self.attach(&open).await;
+                write.write_all(news.as_bytes()).await?;
                 if self.host == Host::Claude && !open.is_empty() {
                     // The window shows one session. An earlier one is opened again when it returns.
                     let shows = |session: &String| open.iter().any(|o| o.seat.session == *session);

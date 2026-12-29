@@ -194,7 +194,7 @@ impl Stack {
             origin: format!("http://{address}"),
             ws,
             pool,
-            http: reqwest::Client::builder()
+            http: zack_proto::http::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .build()
@@ -578,6 +578,89 @@ async fn cli_connects_and_gets_its_briefing() {
     assert!(full.stdout.len() < BRIEF_LIMIT);
 }
 
+/// The real command sends a picture and fetches it again, and `issue get` names it.
+#[tokio::test]
+async fn an_agent_hangs_a_picture_on_an_issue() {
+    let stack = Stack::new().await;
+    stack.issue("Draw the page").await;
+    let cli = stack.cli("Codex").await;
+    let found = cli.data(&["op", "issue.list"], "{}").await;
+    let id = text(&found["items"][0]["id"]).to_owned();
+    let number = format!("Z-{}", found["items"][0]["number"]);
+    let (shot, copy) = (cli.home.0.join("page one.png"), cli.home.0.join("copy.png"));
+    let bytes: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+    fs::write(&shot, &bytes).unwrap();
+    let sent = cli
+        .run(&["attach", &number, shot.to_str().unwrap()], "")
+        .await;
+    assert!(sent.status.success(), "{}", show(&sent.stderr));
+    let sent: Value = serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!(sent[0]["name"], "page one.png");
+    let input = json!({"ref":format!("issue:{id}")}).to_string();
+    let issue = cli.data(&["op", "issue.get"], &input).await;
+    assert_eq!(issue["files"][0]["id"], sent[0]["id"], "{issue}");
+    let file = text(&sent[0]["id"]);
+    let args = ["file", file, "--to", copy.to_str().unwrap()];
+    let got = cli.run(&args, "").await;
+    assert!(got.status.success(), "{}", show(&got.stderr));
+    assert_eq!(fs::read(&copy).unwrap(), bytes);
+    // What is on the disk already stays.
+    assert!(!cli.run(&args, "").await.status.success());
+    let program = cli.home.0.join("run.exe");
+    fs::write(&program, "MZ").unwrap();
+    let refused = cli
+        .run(&["attach", &number, program.to_str().unwrap()], "")
+        .await;
+    assert!(!refused.status.success());
+}
+/// What the command writes lands on the issue or the project that was named, or is not written.
+#[tokio::test]
+async fn the_command_notes_time_on_what_it_names() {
+    let stack = Stack::new().await;
+    let issue = stack.issue("Call the customer").await;
+    let project = json!({ "id": Id::new_v4(), "expected": "0", "name": "Spring Fair", "slug": "spring-fair", "tier": "firma", "health": "unknown", "archived": false });
+    let project = stack.op("project.save", project).await;
+    let cli = stack.cli("Codex").await;
+    let number = format!("Z-{}", issue["number"]);
+    let say = async |args: &[&str]| {
+        let output = cli.run(args, "").await;
+        let text = show(&output.stdout) + &show(&output.stderr);
+        (output.status.success(), text)
+    };
+
+    let (done, text) = say(&["time", "start", &number, "Prepare"]).await;
+    assert!(done && text.contains("Call the customer"), "{text}");
+    let (done, text) = say(&["time", "stop"]).await;
+    assert!(done && text.contains("Stopped after 0:0"), "{text}");
+    let (_, text) = say(&["time", "stop"]).await;
+    assert!(text.contains("No timer is running"), "{text}");
+    let (done, text) = say(&["time", "add", "1:30", "yesterday", "#spring-fair", "Booth"]).await;
+    assert!(
+        done && text.contains("1:30") && text.contains("Spring Fair"),
+        "{text}"
+    );
+    for wrong in [["1h", "#nowhere"], ["1h", "Z-99999"], ["soon", ""]] {
+        let (done, text) = say(&["time", "add", wrong[0], wrong[1]]).await;
+        assert!(!done && !text.contains("unexpected"), "{wrong:?}: {text}");
+    }
+    let (_, help) = say(&["time", "--help"]).await;
+    assert!(
+        help.contains("zack time add PHRASE") && help.contains("time.save"),
+        "{help}"
+    );
+
+    // The person has both, written by the agent and billable to nobody yet.
+    let list = stack.op("time.list", json!({})).await;
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{list}");
+    let on = |note: &str| items.iter().find(|e| e["note"] == note).unwrap();
+    assert_eq!(on("Prepare")["issue"], issue["id"]);
+    assert_eq!(on("Booth")["project"], project["id"]);
+    for entry in items {
+        assert!(entry["author"] != entry["person"] && entry["billable"] == false);
+    }
+}
+
 #[tokio::test]
 async fn a_handoff_releases_its_key_into_one_child_process() {
     let stack = Stack::new().await;
@@ -629,7 +712,7 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
         .await;
     let said = show(&refused.stderr);
     assert!(!refused.status.success(), "{said}");
-    let page = format!("Release keys in the browser: {}/approve/{id}", stack.origin);
+    let page = format!("Decide it in the browser: {}/approve/{id}", stack.origin);
     assert!(said.contains(&page), "{said}");
 
     // The recipient sleeps in request.wait while the owner opens the card on a phone.
@@ -800,7 +883,7 @@ async fn seventy_refreshes_at_once_rotate_once() {
         let (origin, key) = (stack.origin.clone(), cli.key());
         storm.spawn(async move {
             // A client of its own, so every request has a connection of its own.
-            let http = reqwest::Client::new();
+            let http = zack_proto::http::client();
             let request = signed(&http, &origin, &key, "/oauth/token", body, &token);
             start.wait().await;
             let reply = request.send().await.unwrap();
@@ -1447,6 +1530,11 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
 #[path = "desktop/contacts.rs"]
 mod contacts;
 
+#[path = "desktop/edit.rs"]
+mod edit;
+
+#[path = "desktop/time.rs"]
+mod time;
 #[path = "desktop/wiki.rs"]
 mod wiki;
 #[path = "desktop/writes.rs"]

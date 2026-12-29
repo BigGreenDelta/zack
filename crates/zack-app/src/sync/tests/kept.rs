@@ -1467,3 +1467,274 @@ fn a_caret_alone_writes_nothing_and_wakes_nothing() {
         assert!(idle(&ui.state));
     }
 }
+
+/// On the wire the house rules are a page: made by the first save, at their address, for the team.
+#[test]
+fn how_we_work_is_sent_as_a_page_at_its_address() {
+    use crate::state::house::Do;
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = desk(&device);
+    run(&mut ui, Act::OpenPage(zack_proto::HOUSE.into()));
+    run(&mut ui, Act::House(Do::Example(0)));
+    run(&mut ui, Act::House(Do::Save(false)));
+    let sent = arrived(&mut ui, &fake, "page.save", 1).remove(0);
+    let is = |k: &str| sent[k].as_str().unwrap_or_default();
+    let got = ["slug", "title", "scope", "expected", "markdown"].map(is);
+    let words = "Roll out without asking.";
+    assert_eq!(
+        got,
+        ["zack_house", "How we work", "workspace", "0", words],
+        "{sent}"
+    );
+    assert!(ui.state.house_refused(false).is_none());
+}
+
+const TEAM_PAGE: &str = "00000000-0000-4000-8000-0000000000aa";
+const OWN_PAGE: &str = "00000000-0000-4000-8000-0000000000bb";
+
+/// The house page at `slug` as somebody else saved it. The server has it from here on.
+fn saved_there(fake: &Mutex<Fake>, slug: &str, rev: &str, md: &str) {
+    let mut f = fake.lock().unwrap();
+    let id = match slug {
+        zack_proto::HOUSE => TEAM_PAGE,
+        _ => OWN_PAGE,
+    };
+    let data = json!({"id":id,"rev":rev,"slug":slug,"title":"How we work","markdown":md,
+        "purpose":"procedure","scope":"workspace","updated_at":AT,"links":[],"backlinks":[],
+        "author":A1});
+    f.more.retain(|r| r.id != id);
+    f.more.push(row("page", id, rev, data));
+    f.rev += 1;
+}
+/// What the server has at this address, and at addresses made out of it.
+fn there(fake: &Mutex<Fake>, slug: &str) -> Vec<String> {
+    let f = fake.lock().unwrap();
+    let pages = f.more.iter().filter(|r| r.kind == "page");
+    let at = |r: &&Row| r.data["slug"].as_str().unwrap().starts_with(slug);
+    let md = |r: &Row| r.data["markdown"].as_str().unwrap().to_string();
+    pages.filter(at).map(md).collect()
+}
+fn box_of(s: &State, own: bool) -> &TextEdit {
+    &s.house_box(own).text
+}
+/// Somebody writes in a box: what they selected goes, or they go on at the end.
+fn writes(ui: &mut Window, own: bool, over: bool, words: &str) {
+    let key = if own { "house-own" } else { "house-team" };
+    ui.frame(0.0);
+    ui.update(|_, tx| tx.focus(key, false));
+    ui.frame(1.0 / 60.0);
+    ui.update(|s, _| {
+        let edit = if own {
+            &mut s.house.own.text
+        } else {
+            &mut s.house.team.text
+        };
+        edit.focus = edit.text.len();
+        edit.anchor = if over { 0 } else { edit.focus };
+    });
+    types(ui, words);
+    for _ in 0..90 {
+        ui.frame(1.0 / 60.0);
+    }
+}
+fn click_button(ui: &mut Window, name: &str) {
+    ui.frame(0.0);
+    let all = ui.elements();
+    let named =
+        |e: &&rune::ElementInfo| e.role == "button" && e.accessible_name.as_deref() == Some(name);
+    let [x, y, w, h] = all
+        .iter()
+        .find(named)
+        .unwrap_or_else(|| panic!("no {name}"))
+        .rect;
+    ui.pointer_down(x + w / 2.0, y + h / 2.0);
+    ui.pointer_up(x + w / 2.0, y + h / 2.0);
+    ui.frame(1.0 / 60.0);
+}
+/// Somebody saved "Friday", this window shows it, and then it cannot send.
+fn friday(own: bool) -> (Arc<Mutex<Fake>>, Device, Window, String) {
+    let (origin, fake) = serve();
+    // Whose agents the second box is for has to be known.
+    let me = uuid::Uuid::from_u128(2).to_string();
+    let actor = json!({"id":me,"rev":"1","enabled":true,"capabilities":[],"targets":[],
+        "sessions":[],"keys":[],"kind":"human","name":"Me","handle":"me"});
+    fake.lock()
+        .unwrap()
+        .more
+        .push(row("actor", &me, "1", actor));
+    let device = Device::new(&origin);
+    let mut ui = desk(&device);
+    ui.poll = Some(State::poll);
+    let slug = ui.state.house_slug(own).expect("a person is signed in");
+    saved_there(&fake, &slug, "1", "Friday");
+    fake.lock().unwrap().checked = true;
+    run(&mut ui, Act::OpenPage(zack_proto::HOUSE.into()));
+    round_now(&mut ui);
+    wait(&mut ui, "the rules", |s| box_of(s, own).text == "Friday");
+    fake.lock().unwrap().down = true;
+    (fake, device, ui, slug)
+}
+/// This window saves `mine`, a colleague saves `theirs` meanwhile, and the connection is back.
+fn both_save(ui: &mut Window, fake: &Mutex<Fake>, own: bool, slug: &str, after: &str) {
+    use crate::state::house::Do;
+    writes(ui, own, true, "Monday");
+    run(ui, Act::House(Do::Save(own)));
+    wait(ui, "queued", |s| s.queued == 1);
+    if !after.is_empty() {
+        writes(ui, own, false, after);
+    }
+    saved_there(fake, slug, "2", "Tuesday");
+    fake.lock().unwrap().down = false;
+    round_now(ui);
+}
+fn refused_and_shown(ui: &mut Window, slug: &str) {
+    wait(ui, "the refusal and their page", |s| {
+        let theirs = s.db.page(slug).is_some_and(|p| p.md == "Tuesday");
+        s.not_saved().len() == 1 && s.queued == 0 && theirs
+    });
+}
+
+/// The server's no arrives after more was typed. The box keeps all of it, also over a restart.
+#[test]
+fn a_late_refusal_keeps_what_was_typed_after_save() {
+    for own in [false, true] {
+        let (fake, device, mut ui, slug) = friday(own);
+        both_save(&mut ui, &fake, own, &slug, " after lunch");
+        refused_and_shown(&mut ui, &slug);
+        let written = "Monday after lunch";
+        let edit = box_of(&ui.state, own);
+        let caret = (&*edit.text, edit.anchor, edit.focus);
+        assert_eq!(caret, (written, written.len(), written.len()), "own {own}");
+        assert_eq!(there(&fake, &slug), ["Tuesday"]);
+
+        for _ in 0..90 {
+            ui.frame(1.0 / 60.0);
+        }
+        lands(&device, "the draft", |d| d.contains(written));
+        let mut ui = died(&device, ui);
+        run(&mut ui, Act::OpenPage(zack_proto::HOUSE.into()));
+        refused_and_shown(&mut ui, &slug);
+        ui.frame(0.0);
+        assert_eq!(
+            box_of(&ui.state, own).text,
+            written,
+            "own {own}, after a restart"
+        );
+    }
+}
+
+/// Saving again is no answer to a question nobody saw: their words stay until somebody chooses.
+#[test]
+fn a_second_save_does_not_replace_a_rule_nobody_compared() {
+    use crate::state::house::Do;
+    for choice in ["Keep mine", "Take theirs", "Keep both"] {
+        let (fake, _device, mut ui, slug) = friday(false);
+        both_save(&mut ui, &fake, false, &slug, "");
+        refused_and_shown(&mut ui, &slug);
+        ui.frame(0.0);
+        // A choice counts for the version that was on screen, and no other.
+        let old = Do::Choose(false, crate::document::edit::Pick::Theirs, 1); // NEW
+        run(&mut ui, Act::House(old)); // NEW
+        run(&mut ui, Act::House(Do::Save(false)));
+        for _ in 0..30 {
+            std::thread::sleep(Wait::from_millis(10));
+            ui.frame(1.0 / 60.0);
+        }
+        wait(&mut ui, "quiet", |s| s.queued == 0);
+        assert_eq!(there(&fake, &slug), ["Tuesday"], "{choice}");
+        assert_eq!(box_of(&ui.state, false).text, "Monday", "{choice}");
+        assert_eq!(ui.state.not_saved().len(), 1, "{choice}");
+        assert!(on_screen(&mut ui, "Tuesday"), "{choice}: their version");
+        assert!(!button(&mut ui, "Save"), "{choice}");
+
+        click_button(&mut ui, choice);
+        if choice != "Take theirs" {
+            run(&mut ui, Act::House(Do::Save(false)));
+        }
+        wait(&mut ui, "settled", |s| {
+            s.not_saved().is_empty() && s.queued == 0 && !s.house_box(false).changed()
+        });
+        let now = there(&fake, &slug).remove(0);
+        assert_eq!(now, box_of(&ui.state, false).text, "{choice}");
+        let has = [now.contains("Monday"), now.contains("Tuesday")];
+        let want = match choice {
+            "Keep mine" => [true, false],
+            "Take theirs" => [false, true],
+            _ => [true, true],
+        };
+        assert_eq!(has, want, "{choice}: {now}");
+    }
+}
+
+/// Two people write the first rules without a connection. There is one page for them, and the second
+/// one sees both texts.
+#[test]
+fn two_first_saves_leave_one_house_page_and_both_texts() {
+    use crate::state::house::Do;
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = desk(&device);
+    ui.poll = Some(State::poll);
+    fake.lock().unwrap().checked = true;
+    let slug = zack_proto::HOUSE;
+    run(&mut ui, Act::OpenPage(slug.into()));
+    fake.lock().unwrap().down = true;
+    writes(&mut ui, false, true, "Rule B");
+    run(&mut ui, Act::House(Do::Save(false)));
+    wait(&mut ui, "queued", |s| s.queued == 1);
+    saved_there(&fake, slug, "1", "Rule A");
+    // The disk has no room at the moment our words change over to their page, and the app ends.
+    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    let full = format!(
+        "CREATE TRIGGER full BEFORE INSERT ON conflicts
+         WHEN json_extract(NEW.local,'$.input.id')='{TEAM_PAGE}'
+         BEGIN SELECT RAISE(ABORT,'full'); END"
+    );
+    disk.execute_batch(&full).unwrap();
+    fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    let looked_up = || {
+        let f = fake.lock().unwrap();
+        let wanted = format!("wiki:{slug}");
+        f.seen.iter().any(|s| s.body["ref"] == wanted.as_str())
+    };
+    let end = Instant::now() + Wait::from_secs(10);
+    while !looked_up() {
+        assert!(Instant::now() < end, "their page was never looked up");
+        ui.update(|s, tx| {
+            s.poll(0.0, tx);
+        });
+        std::thread::sleep(Wait::from_millis(5));
+    }
+    std::thread::sleep(Wait::from_millis(300));
+    drop(ui);
+    let held = "SELECT (SELECT count(*) FROM pending WHERE op='page.save')
+        + (SELECT count(*) FROM conflicts WHERE json_extract(local,'$.op')='page.save')";
+    let held: i64 = disk.query_row(held, [], |r| r.get(0)).unwrap();
+    assert_eq!(held, 1, "our words are still queued or held");
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+    let mut ui = desk(&device);
+    ui.poll = Some(State::poll);
+    run(&mut ui, Act::OpenPage(slug.into()));
+    round_now(&mut ui);
+    wait(&mut ui, "both", |s| {
+        let theirs = s.db.page(slug).is_some_and(|p| p.md == "Rule A");
+        s.not_saved().len() == 1 && s.queued == 0 && theirs
+    });
+    ui.frame(0.0);
+    assert_eq!(
+        there(&fake, slug),
+        ["Rule A"],
+        "one page, at no other address"
+    );
+    assert_eq!(box_of(&ui.state, false).text, "Rule B");
+    assert!(on_screen(&mut ui, "Rule A"), "theirs to compare");
+    click_button(&mut ui, "Keep both");
+    run(&mut ui, Act::House(Do::Save(false)));
+    wait(&mut ui, "settled", |s| {
+        s.not_saved().is_empty() && s.queued == 0 && !s.house_box(false).changed()
+    });
+    let [now] = there(&fake, slug).try_into().expect("still one page");
+    assert!(now.contains("Rule A") && now.contains("Rule B"), "{now}");
+}

@@ -1,18 +1,25 @@
 //! Wiki & Memory: page tree, the page you write in, its facts and backlinks, its versions.
+use super::adding;
+use super::voice::mic;
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::document;
 use crate::icons;
 use crate::model::*;
+use crate::state::adding::Add;
+use crate::state::voice::Place;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
 use crate::sync::{Kept, Text};
 use rune::{Cx, El, GrowthSpec, ScrollSpec, Side, col, el, row, text_input};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use zack_i18n::worded;
 
 #[path = "wiki_block.rs"]
 mod block;
+#[path = "house.rs"]
+mod house;
 
 /// What the shortcut list says about writing.
 pub const KEYS: [(&str, &[(&str, &str)]); 2] = [
@@ -28,7 +35,7 @@ pub const KEYS: [(&str, &[(&str, &str)]); 2] = [
         ],
     ),
     (
-        "Blocks",
+        "Block",
         &[
             ("Nest, unnest", "Tab"),
             ("Tick a to-do", "cmd ret"),
@@ -46,6 +53,10 @@ fn act(a: Do) -> Act {
 /// Text of a page. A word longer than its line goes on in the next one.
 fn flow(s: impl Into<String>, style: rune::TextStyle, c: rune::Color) -> El {
     para(s, style, c).wrap_anywhere()
+}
+/// Words somebody wrote elsewhere, with their marks as they look on a page.
+pub(super) fn written(s: &State, text: &str) -> El {
+    block::dress(s, flow(text, BODY, s.t.ink), None, text, BODY, None)
 }
 
 /// What stands side by side in the room there is. When it gets narrow one thing goes after the other:
@@ -79,13 +90,28 @@ impl Fit {
     }
 }
 
-/// `width` is what the panel has.
+/// `width` is what the panel has. Documents can be dropped anywhere on it.
 pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
+    adding::target(s, screen(s, cx, width), None)
+}
+fn screen(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let t = &s.t;
     let fit = Fit::new(s, width);
+    if zack_proto::House::reserved(&s.page) && s.lost().is_none() {
+        let top = head(t)
+            .child(txt(t!("wiki.wiki"), BODY, t.ink3))
+            .child(txt("/", BODY, t.ink3))
+            .child(cut(t!("house.how_we_work"), BOLD, t.ink).role("heading"));
+        let mut body = row().grow(1.0).min_h(0.0);
+        if fit.tree > 0.0 {
+            body = body.child(tree(s, fit.tree));
+        }
+        let body = body.child(house::page(s).grow(1.0).min_w(0.0));
+        return col().grow(1.0).min_h(0.0).child(top).child(body);
+    }
     if let Some(k) = s.lost() {
         let top = head(t)
-            .child(txt("Wiki", BODY, t.ink3))
+            .child(txt(t!("wiki.wiki"), BODY, t.ink3))
             .child(txt("/", BODY, t.ink3))
             .child(cut(&k.mine.title, BOLD, t.ink).role("heading"));
         let body = row()
@@ -100,26 +126,26 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
             t,
             Kind::Secondary,
             Some(&icons::PLUS),
-            "New page",
+            t!("wiki.new_page_2"),
             "",
             act(Do::New(None, false)),
         );
         let none = empty(
             t,
-            "No pages yet",
-            "Decisions and facts your agents write down appear here.",
+            t!("wiki.no_pages_yet"),
+            t!("wiki.decisions_and_facts_your_agents"),
             Some(new),
         );
         let body = row().grow(1.0).min_h(0.0).child(tree(s, fit.tree));
         return col()
             .grow(1.0)
-            .child(header(t, "Wiki", vec![], vec![]))
+            .child(header(t, t!("wiki.wiki"), vec![], vec![]))
             .child(body.child(none.grow(1.0).w(0.0).min_w(0.0)));
     };
     let mut top = head(t);
     if fit.wide {
         top = top
-            .child(txt("Wiki", BODY, t.ink3))
+            .child(txt(t!("wiki.wiki"), BODY, t.ink3))
             .child(txt("/", BODY, t.ink3));
         if let Some(q) = p.parent.as_ref().and_then(|q| s.db.page(q)) {
             top = top
@@ -135,11 +161,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     if let Some((label, a)) = more {
         top = top.child(button(t, Kind::Quiet, None, label, "", act(a)));
     }
+    if s.wiki.history.is_none() && s.changed_page().is_none() {
+        top = top.children(mic(s, Place::Page));
+    }
     let e = button(
         t,
         Kind::Quiet,
         Some(&icons::CLOCK),
-        "History",
+        t!("wiki.history"),
         "",
         act(Do::History),
     );
@@ -149,11 +178,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     });
     let n = p.back.len();
     if n > 0 && fit.wide {
-        let l = if n == 1 {
-            "1 backlink".into()
-        } else {
-            format!("{n} backlinks")
-        };
+        let l = tn!("wiki.backlinks", n);
         top = top.child(button(
             t,
             Kind::Quiet,
@@ -186,7 +211,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         body = body.child(history(s, h, fit));
     }
     let mut e = col().grow(1.0).min_h(0.0).child(top).child(body);
-    if let Some(menu) = popup(s, cx) {
+    if let Some(menu) = popup(s, cx).or_else(|| marks(s, cx)) {
         e = e.child(menu);
     }
     e
@@ -198,15 +223,18 @@ fn lost(s: &State, k: &Kept) -> El {
     let blocks = |md: &str| document::Doc::parse(md).blocks;
     let own = document::added(&blocks(&k.base.md), &blocks(&k.mine.md));
     let renamed = k.base.title != k.mine.title;
-    let why = k.why.as_deref().unwrap_or("This page is no longer there");
-    let why = why.trim_end_matches('.');
-    let mut say = format!("Not saved. {why}. ");
+    let why = k
+        .why
+        .as_deref()
+        .unwrap_or(t!("wiki.this_page_is_no_longer"));
+    let why = worded(why.trim_end_matches('.'));
+    let mut say = t!("wiki.not_saved_4", why = why);
     say += if k.saving {
-        "Your version is on its way as a new page."
+        t!("wiki.your_version_is_on_its")
     } else if own.is_empty() && !renamed {
-        "You only took text out of it."
+        t!("wiki.you_only_took_text_out")
     } else {
-        "This is what you wrote in it. Nobody else has it."
+        t!("wiki.this_is_what_you_wrote")
     };
     let mut keys = row().flex_wrap().gap(6.0).mt(16.0);
     let page = k.page.clone();
@@ -218,15 +246,22 @@ fn lost(s: &State, k: &Kept) -> El {
                 t,
                 Kind::Primary,
                 None,
-                "Save as a new page",
+                t!("wiki.save_as_a_new_page"),
                 "",
                 save,
             ));
         }
         let copy = act(Do::CopyLost(page.clone()));
-        keys = keys.child(button(t, Kind::Secondary, None, "Copy", "", copy));
+        keys = keys.child(button(t, Kind::Secondary, None, t!("inbox.copy"), "", copy));
         let drop = act(Do::DropLost(page));
-        keys = keys.child(button(t, Kind::Quiet, None, "Discard", "", drop));
+        keys = keys.child(button(
+            t,
+            Kind::Quiet,
+            None,
+            t!("inspector.discard"),
+            "",
+            drop,
+        ));
     }
     let mut e = col()
         .pt(36.0)
@@ -241,12 +276,12 @@ fn lost(s: &State, k: &Kept) -> El {
         e = e.child(passage(s, &own).key("lost-words").mt(24.0));
     }
     if let Some([note, source]) = &k.proof {
-        let words = format!("Evidence from {source}: {note}");
+        let words = t!("wiki.evidence_from", source = source, note = note);
         e = e.child(para(words, BODY, t.ink2).key("lost-proof").mt(24.0));
     }
     pane("lost")
         .role("document")
-        .label("Not saved")
+        .label(t!("wiki.not_saved"))
         .child(column(e))
 }
 /// Blocks one below the other, to read.
@@ -259,7 +294,7 @@ fn passage(s: &State, blocks: &[document::Block]) -> El {
 fn titles(s: &State, old: &str, new: &str) -> El {
     let t = &s.t;
     para(
-        format!("The title was {old}, now it is {new}."),
+        t!("wiki.the_title_was_now_it", old = old, new = new),
         BODY,
         t.ink2,
     )
@@ -279,9 +314,23 @@ fn changed(s: &State, p: &Page, seen: &Text) -> El {
         .flex_wrap()
         .gap(6.0)
         .mt(16.0)
-        .child(button(t, Kind::Primary, None, "Archive anyway", "", anyway))
-        .child(button(t, Kind::Secondary, None, "Keep the page", "", keep));
-    let say = "Somebody changed this page since you opened it. Archive anyway?";
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            t!("wiki.archive_anyway"),
+            "",
+            anyway,
+        ))
+        .child(button(
+            t,
+            Kind::Secondary,
+            None,
+            t!("wiki.keep_the_page"),
+            "",
+            keep,
+        ));
+    let say = t!("wiki.somebody_changed_this_page_since");
     let mut e = col()
         .pt(36.0)
         .pb(80.0)
@@ -292,8 +341,8 @@ fn changed(s: &State, p: &Page, seen: &Text) -> El {
         e = e.child(titles(s, &seen.title, &p.name));
     }
     let parts = [
-        ("New in it", document::added(&old, &now)),
-        ("No longer in it", document::added(&now, &old)),
+        (t!("wiki.new_in_it"), document::added(&old, &now)),
+        (t!("wiki.no_longer_in_it"), document::added(&now, &old)),
     ];
     for (name, blocks) in parts.iter().filter(|x| !x.1.is_empty()) {
         let head = txt(*name, META_M, t.ink3).role("heading").mt(24.0).mb(4.0);
@@ -301,7 +350,7 @@ fn changed(s: &State, p: &Page, seen: &Text) -> El {
     }
     pane("changed")
         .role("document")
-        .label("Archive this page?")
+        .label(t!("wiki.archive_this_page"))
         .child(column(e))
 }
 
@@ -313,31 +362,37 @@ fn name(s: &State, p: &Page) -> String {
     } else {
         &p.name
     };
-    if title.is_empty() { "Untitled" } else { title }.into()
+    // A page without a title is stored with this one.
+    if title.is_empty() || title == "Untitled" {
+        t!("wiki.untitled")
+    } else {
+        title
+    }
+    .into()
 }
 
 /// Where the text is right now, and what can be done about it.
 fn status(s: &State, p: &Page) -> (String, Option<(&'static str, Do)>) {
     if s.disputed() {
-        return ("Two versions, choose one".into(), None);
+        return (t!("wiki.two_versions_choose_one").into(), None);
     }
     if let Some(why) = s.kept().and_then(|k| k.why.as_ref()) {
-        let why = why.trim_end_matches('.');
+        let why = worded(why.trim_end_matches('.'));
         let label = if s.needs_proof() {
-            "Add evidence"
+            t!("overlays.add_evidence")
         } else {
-            "Try again"
+            t!("mod.try_again")
         };
-        return (format!("Not saved. {why}"), Some((label, Do::Again)));
+        return (t!("wiki.not_saved_3", why = why), Some((label, Do::Again)));
     }
     let waits = s.live.is_some() && s.queued > 0;
     if s.offline && (waits || s.wiki_unsaved()) {
-        return ("Saved here until you are online".into(), None);
+        return (t!("wiki.saved_here_until_you_are").into(), None);
     }
     if waits || s.wiki_unsaved() {
-        return ("Saving…".into(), None);
+        return (t!("wiki.saving").into(), None);
     }
-    (format!("Edited by {}", p.editor), None)
+    (t!("wiki.edited_by", editor = p.editor), None)
 }
 
 /// A page on its way through the tree.
@@ -359,7 +414,8 @@ fn shown(s: &State) -> Vec<(&Page, usize, Option<bool>)> {
     }
     let mut depths: HashMap<&str, usize> = HashMap::new();
     let mut out = vec![];
-    for p in pages.iter() {
+    // The house rules have their own row on top of the tree.
+    for p in pages.iter().filter(|p| !p.house()) {
         let parent = p.parent.as_deref().filter(|q| above.contains_key(q));
         if parent.is_some_and(|q| !way.contains(q)) {
             continue;
@@ -381,7 +437,7 @@ fn tree(s: &State, width: f32) -> El {
             .h(30.0)
             .mb(1.0)
             .pl(8.0 + 18.0 * depth.min(6) as f32)
-            .pr(2.0)
+            .pr(8.0)
             .gap(9.0)
             .items_center()
             .radius(6.0)
@@ -409,18 +465,26 @@ fn tree(s: &State, width: f32) -> El {
             )
             .children(lock(t, p.private));
         let e = if s.wiki.kept.contains_key(p.key()) {
-            e.child(dot(6.0, t.needs.glyph).role("image").label("Not saved"))
+            e.child(
+                dot(6.0, t.needs.glyph)
+                    .role("image")
+                    .label(t!("wiki.not_saved")),
+            )
         } else {
             e
         };
         let menu = icon_button(
             t,
             &icons::MORE,
-            &format!("Actions for {}", p.name),
+            &t!("wiki.actions_for", name = p.name),
             act(Do::Menu(p.id.clone())),
         );
+        // The title has the whole row, and the menu lies over its end while the pointer is here.
+        let plate = el().radius(6.0).fill(t.panel_solid).child(menu);
         let e = e.child(
-            menu.group_opacity(if cur { 1.0 } else { 0.0 }, 1.0)
+            plate
+                .ml(-37.0)
+                .group_opacity(0.0, 1.0)
                 .group_focus_within(format!("page-{}", p.id)),
         );
         let e = e
@@ -455,7 +519,7 @@ fn tree(s: &State, width: f32) -> El {
             });
         focusable(e, t)
     });
-    let new = |icon, text, private| {
+    let new = |icon, text, press| {
         let e = row()
             .h(30.0)
             .px(8.0)
@@ -467,7 +531,7 @@ fn tree(s: &State, width: f32) -> El {
             .child(cut(text, BODY, t.ink3))
             .role("button")
             .label(text)
-            .on_press(on(act(Do::New(None, private))));
+            .on_press(on(press));
         focusable(e.key(text), t)
     };
     // What is dropped below the list goes to the top level.
@@ -516,7 +580,7 @@ fn tree(s: &State, width: f32) -> El {
                 .child(cut(&k.mine.title, BODY, c).grow(1.0))
                 .key(format!("not-saved-{}", k.page))
                 .role("button")
-                .label(format!("{}, not saved", k.mine.title))
+                .label(t!("wiki.not_saved_2", title = k.mine.title))
                 .on_press(on(act(Do::Lost(k.page.clone()))));
             focusable(e, t)
         });
@@ -524,23 +588,65 @@ fn tree(s: &State, width: f32) -> El {
             .key("not-saved")
             .mb(12.0)
             .child(
-                txt("Not saved", META_M, t.ink3)
+                txt(t!("wiki.not_saved"), META_M, t.ink3)
                     .role("heading")
                     .px(8.0)
                     .mb(4.0),
             )
             .children(rows)
     });
+    let open = zack_proto::House::reserved(&s.page) && s.lost().is_none();
+    let mut how = row()
+        .h(30.0)
+        .mb(8.0)
+        .px(8.0)
+        .gap(9.0)
+        .items_center()
+        .radius(6.0);
+    how = if open {
+        how.fill(t.selected)
+    } else {
+        how.hover_fill(t.hover).held(t.pressed)
+    };
+    let how = how
+        .child(ic(&icons::USERS, 14.0, if open { t.ink } else { t.ink3 }))
+        .child(
+            cut(
+                t!("house.how_we_work"),
+                BODY,
+                if open { t.ink } else { t.ink2 },
+            )
+            .grow(1.0),
+        )
+        .key("how-we-work")
+        .role("treeitem")
+        .label(t!("house.how_we_work"))
+        .checked(open)
+        .on_press(on(Act::OpenPage(zack_proto::HOUSE.into())));
     pane("tree")
         .w(width)
+        .child(focusable(how, t))
         .children(waiting)
         .padding(8.0)
         .border_sides([0.0, 1.0, 0.0, 0.0], t.line)
         .role("tree")
-        .label("Pages")
+        .label(t!("state.pages"))
         .children(list)
-        .child(new(&icons::PLUS, "New page", false))
-        .child(new(&icons::LOCK, "New private page", true))
+        .child(new(
+            &icons::PLUS,
+            t!("wiki.new_page_2"),
+            act(Do::New(None, false)),
+        ))
+        .child(new(
+            &icons::LOCK,
+            t!("wiki.new_private_page"),
+            act(Do::New(None, true)),
+        ))
+        .child(new(
+            &icons::FOLDER,
+            t!("voice.add_documents"),
+            Act::Adding(Add::Open(None)),
+        ))
         .child(rest)
 }
 
@@ -595,9 +701,9 @@ fn title(s: &State) -> El {
     let t = &s.t;
     let input = text_input(&s.wiki.title, PAGE)
         .key(TITLE)
-        .label("Page title")
+        .label(t!("wiki.page_title"))
         .color(t.ink)
-        .placeholder("Untitled", t.ink3)
+        .placeholder(t!("wiki.untitled"), t.ink3)
         .wrap_anywhere()
         .on_edit(|s: &mut State| &mut s.wiki.title)
         .on_input_change(|s: &mut State, tx| s.wiki_titled(tx));
@@ -605,7 +711,7 @@ fn title(s: &State) -> El {
     if let Some(theirs) = &s.wiki.their_title {
         let pick = |p| act(Do::SettleTitle(p));
         let who = s.db.page(&s.page).map(|p| p.editor.clone());
-        let text = format!("{} named it", who.unwrap_or_default());
+        let text = t!("wiki.named_it", who = who.unwrap_or_default());
         e = e.child(block::choice(
             s,
             &text,
@@ -654,16 +760,16 @@ fn end(s: &State) -> El {
                 14.0,
                 t.ink3,
             ))
-            .child(txt("Timeline and facts", MEDIUM, t.ink2));
+            .child(txt(t!("wiki.timeline_and_facts_2"), MEDIUM, t.ink2));
         let count = if old > 0 {
-            format!("{valid} current, {old} superseded")
+            t!("wiki.current_superseded", valid = valid, old = old)
         } else {
-            format!("{valid} current")
+            t!("wiki.current", valid = valid)
         };
         head = head.child(txt(&count, num(BODY), t.ink3));
         let head = head
             .role("button")
-            .label(format!("Timeline and facts, {count}"))
+            .label(t!("wiki.timeline_and_facts", count = count))
             .expanded(s.facts);
         let mut all = col()
             .key("facts")
@@ -700,7 +806,11 @@ fn end(s: &State) -> El {
                 .mt(20.0)
                 .pt(16.0)
                 .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-                .child(txt("Linked from", BOLD, t.ink).mb(8.0).role("heading"))
+                .child(
+                    txt(t!("wiki.linked_from"), BOLD, t.ink)
+                        .mb(8.0)
+                        .role("heading"),
+                )
                 .children(list),
         );
     }
@@ -725,14 +835,14 @@ fn fact(s: &State, f: &Fact) -> El {
     let mut middle = middle.grow(1.0).w(0.0).min_w(0.0);
     if let Some(d) = &f.superseded {
         let mark = if below { "" } else { "· " };
-        let note = format!("{mark}Superseded {d}");
+        let note = t!("wiki.superseded", mark = mark, d = worded(d));
         middle = middle.child(low20(txt(note, META.lh(20.0), t.ink2)));
     }
     row()
         .py(9.0)
         .gap(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(txt(&f.date, num(BODY), t.ink3).w(56.0))
+        .child(txt(worded(&f.date), num(BODY), t.ink3).w(56.0))
         .child(middle)
         .child(
             row()
@@ -756,9 +866,9 @@ fn history(s: &State, h: &History, fit: Fit) -> El {
             .gap(8.0)
             .items_center()
             .child(cut(&v.who, MEDIUM, t.ink).grow(1.0))
-            .child(txt(&v.at, num(META), t.ink3));
+            .child(txt(worded(&v.at), num(META), t.ink3));
         let what = if n == 0 {
-            format!("Now · {}", v.what)
+            t!("wiki.now", what = v.what)
         } else {
             v.what.clone()
         };
@@ -777,11 +887,20 @@ fn history(s: &State, h: &History, fit: Fit) -> El {
     let foot = if let Some(e) = &h.problem {
         Some(para(e, META, t.ink3).px(10.0).py(8.0))
     } else if h.waiting {
-        Some(txt("Loading…", META, t.ink3).px(10.0).py(8.0))
+        Some(txt(t!("wiki.loading"), META, t.ink3).px(10.0).py(8.0))
     } else if h.cursor.is_some() {
-        Some(ghost(t, "Show older versions", t.ink2, act(Do::More)))
+        Some(ghost(
+            t,
+            t!("wiki.show_older_versions"),
+            t.ink2,
+            act(Do::More),
+        ))
     } else if last == 0 {
-        Some(txt("No versions yet", META, t.ink3).px(10.0).py(8.0))
+        Some(
+            txt(t!("wiki.no_versions_yet"), META, t.ink3)
+                .px(10.0)
+                .py(8.0),
+        )
     } else {
         None
     };
@@ -793,14 +912,19 @@ fn history(s: &State, h: &History, fit: Fit) -> El {
     };
     e.padding(8.0)
         .role("listbox")
-        .label("Versions")
+        .label(t!("wiki.versions"))
         .child(
             row()
                 .h(30.0)
                 .px(10.0)
                 .items_center()
-                .child(txt("Versions", BOLD, t.ink).grow(1.0))
-                .child(icon_button(t, &icons::X, "Close history", act(Do::History))),
+                .child(txt(t!("wiki.versions"), BOLD, t.ink).grow(1.0))
+                .child(icon_button(
+                    t,
+                    &icons::X,
+                    t!("wiki.close_history"),
+                    act(Do::History),
+                )),
         )
         .children(list)
         .children(foot)
@@ -825,14 +949,14 @@ fn version_page(s: &State, fit: Fit) -> El {
         .items_center()
         .fill(t.plate)
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-        .child(cut(format!("{} · {}", v.who, v.at), MEDIUM, t.ink2).grow(1.0))
+        .child(cut(format!("{} · {}", v.who, worded(&v.at)), MEDIUM, t.ink2).grow(1.0))
         .child(ghost(
             t,
             // The list is what stood here before.
             if fit.one {
-                "All versions"
+                t!("wiki.all_versions")
             } else {
-                "Back to the page"
+                t!("wiki.back_to_the_page")
             },
             t.ink2,
             act(Do::Version(None)),
@@ -843,7 +967,7 @@ fn version_page(s: &State, fit: Fit) -> El {
             t,
             Kind::Secondary,
             None,
-            "Restore this version",
+            t!("wiki.restore_this_version"),
             "",
             a,
         ));
@@ -881,6 +1005,77 @@ fn version_page(s: &State, fit: Fit) -> El {
         .child(rows)
         .pb(80.0);
     col().min_h(0.0).child(bar).child(list)
+}
+
+/// What a mouse can do with the selected words, above them.
+fn marks(s: &State, cx: &mut Cx<State>) -> Option<El> {
+    let t = &s.t;
+    let (spot, words) = s.wiki_selected()?;
+    let at = cx.caret(&field_key(spot))?;
+    let one = |key: &'static str, icon, name: &str, on_: bool, d: Do| {
+        let e = icon_button(t, icon, name, act(d)).checked(on_);
+        let e = if on_ { e.fill(t.selected) } else { e };
+        e.key(key).preserve_focus_on_press(true)
+    };
+    let mark = |key, icon, name: &str, keys: &str, mark| {
+        let on_ = s.wiki_marked(spot, &words, mark);
+        one(key, icon, &format!("{name}, {keys}"), on_, Do::Mark(mark))
+    };
+    let mut bar = row()
+        .key("marks")
+        .padding(4.0)
+        .gap(2.0)
+        .role("toolbar")
+        .label(t!("first-morning.selected_words"))
+        .child(mark(
+            "mark-bold",
+            &icons::BOLD,
+            t!("wiki.bold"),
+            "cmd B",
+            "**",
+        ))
+        .child(mark(
+            "mark-italic",
+            &icons::ITALIC,
+            t!("wiki.italic"),
+            "cmd I",
+            "*",
+        ))
+        .child(mark(
+            "mark-code",
+            &icons::CODE,
+            t!("wiki.code"),
+            "cmd E",
+            "`",
+        ))
+        .child(one(
+            "mark-link",
+            &icons::LINK,
+            t!("first-morning.link"),
+            false,
+            Do::Link,
+        ));
+    if spot.cell.is_none() {
+        let b = s.wiki.ed.block(spot.block)?;
+        let head = matches!(b.kind, document::Kind::Heading(_));
+        let to = if head {
+            document::Kind::Text
+        } else {
+            document::Kind::Heading(2)
+        };
+        bar = bar.child(one(
+            "mark-heading",
+            &icons::HEADING,
+            t!("first-morning.heading"),
+            head,
+            Do::Turn(to),
+        ));
+    }
+    Some(
+        overlay(t, bar)
+            .anchored_rect(at, Side::Top, rune::Align::Center, 8.0)
+            .paint_order(30),
+    )
 }
 
 /// The menu at the caret for `/` and `[[`.
@@ -929,8 +1124,8 @@ fn popup(s: &State, cx: &mut Cx<State>) -> Option<El> {
         .padding(6.0)
         .role("listbox")
         .label(match p.kind {
-            Pop::Block => "Insert",
-            Pop::Link => "Link to",
+            Pop::Block => t!("wiki.insert"),
+            Pop::Link => t!("wiki.link_to"),
         })
         .children(rows);
     Some(

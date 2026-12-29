@@ -6,7 +6,9 @@ use crate::state::Snooze;
 use crate::store::{self, Delta, Identity, Legacy, Pending, Row, Store};
 use crate::theme::Bead;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Days, Duration, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc,
+};
 use ed25519_dalek::{Signer, SigningKey};
 use reqwest::Url;
 use serde::Deserialize;
@@ -16,11 +18,23 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
+pub mod files;
+mod originals;
 mod pages;
+pub use originals::Moved;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
+use zack_i18n::worded;
 pub use zack_proto::origin::canonical as canonical_origin;
-use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, proof};
+use zack_proto::{
+    ErrorCode, Id, LockState, Seq,
+    now::{Live, Now},
+    nudge::Nudge,
+    origin::is_loopback,
+    pick::Pick,
+    proof,
+    runner::Place,
+};
 
 mod suggestion;
 const CHANGED_DECISION: &str =
@@ -73,19 +87,53 @@ pub enum News {
         page: String,
         found: Result<Value, String>,
     },
+    /// Whether the server hands the house rules to agents.
+    House(bool),
+    /// The key of the page that has this address or had it once. None if there is no such page.
+    Page {
+        address: String,
+        found: Result<Option<String>, String>,
+    },
     Say(String),
+    /// What the agents of this person do right now. Sent when that changed, and now and then.
+    Now(Box<Now>),
+    /// Nobody confirms the last one of these any more, so it says nothing.
+    Lost,
     /// What the server found for exactly this text, best first.
     Found(String, Vec<Hit>),
     /// Something did not happen. It is said as a warning.
     Warn(String),
+    /// Where the agents are, for what [`Handle::places`] asked about.
+    Places(Asked, Vec<Place>),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
+    /// What happened to this issue, newest first, and whether there is more. None if it could not be
+    /// asked for.
+    Past(String, Option<(Vec<zack_proto::Event>, bool)>),
+    File(files::Told),
+    /// The file a page was made from arrived there, or here.
+    Moved(Id, Moved),
+    /// Who is signed in and what the team has turned off, or why the server did not change it.
+    Settings(Result<Value, String>),
+    /// What was said elsewhere about the project with this id: the newest lines, as many pages of them
+    /// as were asked for, and how many there are. None if it could not be asked for.
+    Heard(String, Option<(Vec<Heard>, u32)>),
+    /// What an import would do or did, by its number or the key of its write.
+    Imported(String, Result<[u32; 5], String>),
+    /// The server had news about these issues, by their ids there.
+    Changed(Vec<String>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
     Drafts(Option<Value>),
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
+}
+/// The issue that somebody wants to give away, or the project of a new one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Issue(String),
+    Project(String),
 }
 enum Cmd {
     Vault(bool),
@@ -95,6 +143,18 @@ enum Cmd {
     Undo(Vec<String>),
     /// The proof of an issue is not part of the replica.
     Look(String),
+    /// Where the agents are, again and again until somebody says that it is enough.
+    Places(Option<Asked>),
+    /// What happened to an issue, this many pages of it.
+    Trace(String, usize),
+    /// What the Settings show, after this change if there is one.
+    Settings(Option<Value>),
+    /// Nor is what was said about a project elsewhere.
+    Listen(String, usize),
+    /// Something changed on the server that was no write of ours.
+    Pull,
+    /// What an import would do. Only the server knows what it has.
+    Try(String, Vec<Value>),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -185,6 +245,12 @@ pub struct Handle {
     tx: chan::UnboundedSender<Cmd>,
     /// The text of the open search. Only the latest matters, and it never causes a pull.
     query: watch::Sender<String>,
+    /// Whether the window shows what the agents do right now. Nobody asks for it otherwise.
+    /// Files go beside the queue.
+    files: chan::UnboundedSender<files::Ask>,
+    /// So do the files that pages were made from.
+    originals: chan::UnboundedSender<originals::Ask>,
+    lives: watch::Sender<Option<Pace>>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
@@ -205,6 +271,9 @@ impl Handle {
             agents: None,
             tx,
             query: watch::channel(String::new()).0,
+            files: chan::unbounded_channel().0,
+            originals: chan::unbounded_channel().0,
+            lives: watch::channel(None).0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
@@ -235,7 +304,12 @@ impl Handle {
     fn submit(&mut self, cmd: Cmd) {
         let urgent = matches!(
             &cmd,
-            Cmd::Write(..) | Cmd::Retry(..) | Cmd::Keep(..) | Cmd::Undo(..) | Cmd::Page(..)
+            Cmd::Write(..)
+                | Cmd::Retry(..)
+                | Cmd::Keep(..)
+                | Cmd::Undo(..)
+                | Cmd::Page(..)
+                | Cmd::Pull
         );
         if self.tx.send(cmd).is_ok() {
             self.frame.confirmed = false;
@@ -252,11 +326,15 @@ impl Handle {
     pub fn settle(&mut self) -> Result<(), String> {
         let (answer, done) = mpsc::sync_channel(1);
         if self.tx.send(Cmd::Settle(answer)).is_err() {
-            return Err("Sync stopped. Your last change may not be saved.".into());
+            return Err(t!("sync.sync_stopped_your_last_change").into());
         }
         self.hurry.notify_one();
         done.recv_timeout(SETTLE)
-            .unwrap_or_else(|_| Err("Zack is still saving your last change.".into()))
+            .unwrap_or_else(|_| Err(t!("sync.zack_is_still_saving_your").into()))
+    }
+    /// Asks the server now, without waiting for its hint.
+    pub fn pull(&mut self) {
+        self.submit(Cmd::Pull);
     }
     /// Not a write: nobody but this disk hears of it.
     pub fn drafts(&mut self, drafts: Option<Value>) {
@@ -375,6 +453,30 @@ impl Handle {
     pub fn look(&mut self, issue: String) {
         self.submit(Cmd::Look(issue));
     }
+    /// Answered by [`News::Places`], also when it changes, until this is called with None.
+    pub fn places(&mut self, about: Option<Asked>) {
+        self.submit(Cmd::Places(about));
+    }
+    /// Asks for the settings, or changes one. Answered by [`News::Settings`].
+    pub fn settings(&mut self, change: Option<Value>) {
+        self.submit(Cmd::Settings(change));
+    }
+    /// Answered by [`News::Past`].
+    pub fn trace(&mut self, issue: String, pages: usize) {
+        self.submit(Cmd::Trace(issue, pages));
+    }
+    /// Answered by [`News::File`]. False once the worker is gone.
+    pub fn file(&self, ask: files::Ask) -> bool {
+        self.files.send(ask).is_ok()
+    }
+    /// Answered by [`News::Heard`].
+    pub fn listen(&mut self, project: String, pages: usize) {
+        self.submit(Cmd::Listen(project, pages));
+    }
+    /// Answered by [`News::Imported`].
+    pub fn try_import(&mut self, id: String, parts: Vec<Value>) {
+        self.submit(Cmd::Try(id, parts));
+    }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
     }
@@ -384,6 +486,11 @@ impl Handle {
     }
     pub fn undo(&mut self, keys: Vec<String>) {
         self.submit(Cmd::Undo(keys));
+    }
+    /// Answered by [`News::Now`], again and again as long as somebody can see it.
+    pub fn lives(&self, shown: Option<Pace>) {
+        self.lives
+            .send_if_modified(|on| std::mem::replace(on, shown) != shown);
     }
     pub fn find(&self, query: &str) {
         self.query.send_replace(query.into());
@@ -396,7 +503,7 @@ impl Handle {
             self.reported_stop = true;
             self.frame = Frame::default();
             return vec![News::Locked(
-                "Sync stopped. Restart Zack and check your last change before retrying.".into(),
+                t!("sync.sync_stopped_restart_zack_and").into(),
             )];
         }
         let sent = self.sent;
@@ -441,7 +548,7 @@ const PROOF: &str = "whoami-v3:";
 /// Never follows a redirect, and speaks plain HTTP to this machine only.
 pub fn http_client(origin: &str) -> Result<reqwest::Client, String> {
     let url = Url::parse(origin).map_err(|e| e.to_string())?;
-    let builder = reqwest::Client::builder()
+    let builder = zack_proto::http::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10));
     let builder = if is_loopback(&url) {
@@ -481,12 +588,12 @@ impl Login {
         let field = |k: &str| {
             v[k].as_str()
                 .map(str::to_string)
-                .ok_or(format!("{}: no {k}", path.display()))
+                .ok_or(t!("sync.no", display = path.display(), k = k))
         };
         let id = |k: &str| {
             field(k)?
                 .parse::<Id>()
-                .map_err(|_| format!("{}: invalid {k}", path.display()))
+                .map_err(|_| t!("sync.invalid", display = path.display(), k = k))
         };
         let key = match v["proof_private_key_b64"].as_str() {
             None | Some("") => None,
@@ -495,7 +602,10 @@ impl Login {
                     .decode(k)
                     .ok()
                     .and_then(|b| <[u8; 32]>::try_from(b).ok())
-                    .ok_or(format!("{}: invalid installation key", path.display()))?,
+                    .ok_or(t!(
+                        "sync.invalid_installation_key",
+                        display = path.display()
+                    ))?,
             ),
         };
         Ok(Self {
@@ -545,6 +655,16 @@ impl Login {
     }
     fn reload(&self) -> Option<Self> {
         self.renewed(false).ok().flatten()
+    }
+    /// The login in the file when the same person signed in there once more. Only the connection is
+    /// another one, so it is still their workspace.
+    fn signed_in_again(&self) -> Option<Self> {
+        let new = Self::from_profile(&self.profile.as_ref()?.path).ok()?;
+        let person = |l: &Self| Identity {
+            connection_id: String::new(),
+            ..l.identity()
+        };
+        (person(&new) == person(self) && new.token_fits()).then_some(new)
     }
     fn same_credentials(&self, other: &Self) -> bool {
         let key = |l: &Self| l.key.as_ref().map(SigningKey::to_bytes);
@@ -615,6 +735,20 @@ impl Login {
         }
         response(r.body(body), Some(op), &mut None).await
     }
+    async fn settings(&self, http: &reqwest::Client, change: Option<Value>) -> Res<Value> {
+        const TARGET: &str = "/api/v1/settings";
+        let url = self.url(TARGET).map_err(Fail::Later)?;
+        let r = match change {
+            None => self.sign(http.get(url), "GET", TARGET, b""),
+            Some(change) => {
+                let body = change.to_string().into_bytes();
+                let r = self.sign(http.post(url), "POST", TARGET, &body);
+                r.header("Content-Type", "application/json").body(body)
+            }
+        };
+        let r = r.timeout(std::time::Duration::from_secs(30));
+        response(r, None, &mut None).await
+    }
     /// The only way to an address for a request, so none leaves for an origin we may not use.
     fn url(&self, target: &str) -> Result<String, String> {
         Ok(format!("{}{target}", canonical_origin(&self.origin)?))
@@ -666,13 +800,16 @@ pub fn start(
         ..login
     };
     let http = http_client(&login.origin)?;
-    let broken = |e| format!("local replica: {e}");
+    let broken = |e| t!("sync.local_replica", e = e);
     let mut store = Store::open(path.as_deref()).map_err(broken)?;
     let file = path.unwrap_or_default();
     if !store.bind(&login.identity()).map_err(broken)?
         && !store.same_person(&login.identity()).map_err(broken)?
     {
-        return Err(format!("{} belongs to another login", file.display()));
+        return Err(t!(
+            "sync.belongs_to_another_login",
+            display = file.display()
+        ));
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
     let profile = login.profile.as_ref();
@@ -680,6 +817,9 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
+    let (files, asks) = chan::unbounded_channel();
+    let (originals, papers) = chan::unbounded_channel();
+    let (lives, shown) = watch::channel(None);
     let wake = Arc::new(Mutex::new(wake));
     let origin = login.origin.clone();
     let hurry = Arc::new(Notify::new());
@@ -691,16 +831,30 @@ pub fn start(
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
-            let (found, woken) = (out.clone(), wake.clone());
+            let tell = {
+                let (out, wake) = (out.clone(), wake.clone());
+                move |n| {
+                    if out.send((0, n, Frame::default())).is_ok() {
+                        (wake.lock().unwrap_or_else(|e| e.into_inner()))();
+                    }
+                }
+            };
             let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
-            let find = find(w.logins.subscribe(), w.http.clone(), queries, move |n| {
-                if found.send((0, n, Frame::default())).is_ok() {
-                    (woken.lock().unwrap_or_else(|e| e.into_inner()))();
-                }
-            });
+            let with = || (w.logins.subscribe(), w.http.clone(), tell.clone());
+            let (logins, http, said) = with();
+            let now = now(logins, http, shown, said);
+            let (logins, http, said) = with();
+            let find = find(logins, http, queries, said);
+            let (logins, http, said) = with();
+            let serve = files::serve(logins, http, asks, said);
+            let (logins, http, said) = with();
+            let originals = originals::run(logins, http, papers, said);
             rt.block_on(async {
                 tokio::spawn(find);
+                tokio::spawn(now);
+                tokio::spawn(serve);
+                tokio::spawn(originals);
                 w.run().await;
             });
             w.store.close();
@@ -712,6 +866,9 @@ pub fn start(
         agents,
         tx,
         query,
+        lives,
+        files,
+        originals,
         hurry,
         rx,
         sent: 0,
@@ -732,6 +889,14 @@ struct Worker {
     hurry: Arc<Notify>,
     /// Issues whose proof the window waits for. A round asks for them at its end.
     looks: Vec<String>,
+    /// What an open menu waits for. Silence is no news, so every round asks for it.
+    places: Option<Asked>,
+    traces: Vec<(String, usize)>,
+    /// Questions about the settings and changes of them, in their order.
+    settings: Vec<Option<Value>>,
+    listens: Vec<(String, usize)>,
+    /// The import that waits for its preview. The last one counts.
+    tries: Option<(String, Vec<Value>)>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -741,6 +906,12 @@ struct Worker {
     unsent: HashSet<String>,
     /// Pages whose versions somebody wants to see, and from where on.
     asks: Vec<(String, Option<String>)>,
+    /// Whether somebody looks at the house rules and wants to know if the server hands them on.
+    asks_house: bool,
+    /// Addresses of pages that somebody pressed and this device does not know.
+    finds: Vec<String>,
+    /// What a person says to sessions of their agents.
+    nudges: Vec<(String, Nudge)>,
     /// Pages we archived, as the server put them away. It shows them to nobody.
     away: HashMap<String, Value>,
     /// Pages with a question from before a restore. It is asked once the restored rows are here.
@@ -818,7 +989,7 @@ fn refusal<T>(admitted: &Res<T>) -> &'static str {
     }
 }
 fn sql(e: rusqlite::Error) -> Fail {
-    Fail::Later(format!("local replica: {e}"))
+    Fail::Later(t!("sync.local_replica", e = e))
 }
 
 impl Worker {
@@ -848,9 +1019,17 @@ impl Worker {
             seen: 0,
             cmds,
             looks: Vec::new(),
+            places: None,
+            traces: Vec::new(),
+            settings: Vec::new(),
+            listens: Vec::new(),
+            tries: None,
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
+            asks_house: false,
+            finds: Vec::new(),
+            nudges: vec![],
             away: HashMap::new(),
             held: Default::default(),
             told: Default::default(),
@@ -890,9 +1069,7 @@ impl Worker {
             return;
         }
         let Ok(pending) = self.store.pending() else {
-            return self.tell(News::Warn(
-                "Cannot read the queue. Check disk space and restart Zack.".into(),
-            ));
+            return self.tell(News::Warn(t!("sync.cannot_read_the_queue_check").into()));
         };
         let queued = pending.len() + self.unstored.len();
         self.tell(News::Link {
@@ -909,6 +1086,33 @@ impl Worker {
         }
         owned
     }
+    /// The login to go on with: what its file has now, or the one of a new sign-in of the same person.
+    /// None when the file is somebody else's.
+    fn renewed(&self) -> Res<Option<Login>> {
+        let ours = |_: &Login| !self.resumed || self.owned();
+        let new = self.login.renewed(self.locked)?.filter(ours);
+        Ok(new.or_else(|| self.signed_in_again()))
+    }
+    fn signed_in_again(&self) -> Option<Login> {
+        let new = self.login.signed_in_again()?;
+        if new.identity() == self.login.identity() {
+            return None;
+        }
+        let same = self.store.same_person(&new.identity());
+        same.unwrap_or(false).then_some(new)
+    }
+    /// Whether the window may stay open until the next round asks the server.
+    fn still_ours(&self) -> bool {
+        self.login.reload().is_some() || self.signed_in_again().is_some()
+    }
+    /// The store went over to another login while a request was on its way. When it is a new sign-in of
+    /// the same person, the next round takes it up.
+    fn taken_over(&self) -> Fail {
+        match self.signed_in_again() {
+            Some(_) => Fail::Later("signed in again".into()),
+            None => Fail::Lost(MISMATCH),
+        }
+    }
     /// Take over what the profile file has now, once the server confirmed whose it is. Every request
     /// comes after this. False when the credentials are not those of this replica. Shows nothing yet.
     async fn admit(&mut self) -> Res<bool> {
@@ -918,11 +1122,7 @@ impl Worker {
             self.receiving(crate::signin::renew(&http, file, None))
                 .await;
         }
-        let Some(new) = self
-            .login
-            .renewed(self.locked)?
-            .filter(|_| !self.resumed || self.owned())
-        else {
+        let Some(new) = self.renewed()? else {
             return Ok(false);
         };
         if !self.proven || !new.same_credentials(&self.login) {
@@ -935,7 +1135,7 @@ impl Worker {
             {
                 self.receiving(crate::signin::renew(&http, file, Some(&new.token)))
                     .await;
-                let next = self.login.renewed(self.locked)?;
+                let next = self.renewed()?;
                 if let Some(next) = next.filter(|n| n.token != new.token) {
                     new = next;
                     confirmed = self.receiving(new.confirm(&http)).await;
@@ -947,7 +1147,7 @@ impl Worker {
             let Some(actor) = confirmed? else {
                 return Ok(false);
             };
-            if !self.resumed {
+            if !self.resumed || new.identity() != self.login.identity() {
                 if new.reload().is_none() || !self.store.resume(&new.identity()).map_err(sql)? {
                     return Ok(false);
                 }
@@ -998,7 +1198,7 @@ impl Worker {
         }
         let Ok(rows) = self.store.conflicts() else {
             return self.tell(News::Warn(
-                "Cannot read unsaved edits. Check disk space and restart Zack.".into(),
+                t!("sync.cannot_read_unsaved_edits_check").into(),
             ));
         };
         for (key, local, error) in rows {
@@ -1028,7 +1228,7 @@ impl Worker {
             // The form with the evidence says nothing about what was wrong with it.
             let why = error["message"].as_str();
             let why = why.filter(|_| input["evidence"].is_object());
-            let why = why.map(|why| format!("Not saved: {why}"));
+            let why = why.map(|why| t!("sync.not_saved", t = why));
             if restored || write.reviewable(stale) {
                 let rejection = News::Rejected {
                     write,
@@ -1038,9 +1238,10 @@ impl Worker {
                     text: if decision {
                         CHANGED_DECISION
                     } else if restored {
-                        "Workspace changed. Review your unsaved edit before retrying."
+                        t!("sync.workspace_changed_review_your_unsaved")
                     } else {
-                        why.as_deref().unwrap_or("Not saved. Review your edit.")
+                        why.as_deref()
+                            .unwrap_or(t!("sync.not_saved_review_your_edit"))
                     }
                     .into(),
                 };
@@ -1109,7 +1310,7 @@ impl Worker {
         else {
             self.stale = true;
             return self.tell(News::Warn(
-                "Cannot read local changes. Check disk space and restart Zack.".into(),
+                t!("sync.cannot_read_local_changes_check").into(),
             ));
         };
         pending.extend(self.unstored.iter().map(|w| w.0.clone()));
@@ -1179,7 +1380,7 @@ impl Worker {
     /// after this one asks the server.
     fn meanwhile(&mut self, c: Cmd) {
         if self.note(c) && self.shown {
-            self.stay_open(&Ok(self.login.reload().is_some()));
+            self.stay_open(&Ok(self.still_ours()));
             self.stale = true;
         }
     }
@@ -1247,6 +1448,45 @@ impl Worker {
                 let found = if ok { self.proof(&issue).await } else { None };
                 self.tell(News::Proof(issue, found));
             }
+            if let Some(about) = self.places.clone() {
+                let found = if ok {
+                    self.find_places(&about).await
+                } else {
+                    None
+                };
+                // What nobody can say now is not shown any more.
+                self.tell(News::Places(about, found.unwrap_or_default()));
+            }
+            for (issue, pages) in std::mem::take(&mut self.traces) {
+                let found = if ok {
+                    self.past(&issue, pages).await
+                } else {
+                    None
+                };
+                self.tell(News::Past(issue, found));
+            }
+            for change in std::mem::take(&mut self.settings) {
+                let said = if ok {
+                    self.settled(change).await
+                } else {
+                    Err(t!("company.unanswered").into())
+                };
+                self.tell(News::Settings(said));
+            }
+            for (project, pages) in std::mem::take(&mut self.listens) {
+                let found = match ok {
+                    true => self.heard(&project, pages).await,
+                    false => None,
+                };
+                self.tell(News::Heard(project, found));
+            }
+            if let Some((id, parts)) = self.tries.take() {
+                let done = match ok {
+                    true => self.try_import(&parts).await,
+                    false => Err(t!("time.needs_a_connection").into()),
+                };
+                self.tell(News::Imported(id, done));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1262,7 +1502,11 @@ impl Worker {
             }
             // A closed window should not stay closed for a minute after the CLI renewed the token.
             wait = if ok { 1 } else { (wait * 2).min(60) };
-            let pause = if ok { 60 } else { wait };
+            let pause = match ok {
+                true if self.places.is_some() => 20,
+                true => 60,
+                false => wait,
+            };
             let pause = tokio::time::sleep(std::time::Duration::from_secs(pause));
             tokio::pin!(pause);
             loop {
@@ -1373,12 +1617,12 @@ impl Worker {
     fn failed(&mut self, e: Fail) -> bool {
         let closed = match e {
             Fail::No(e) => {
-                let why = e["message"].as_str().unwrap_or("no reason given");
+                let why = e["message"].as_str().unwrap_or(t!("sync.no_reason_given"));
                 tracing::warn!("sync refused: {why}");
                 if signed_out(&e) {
                     return self.failed(Fail::Lost(SIGNED_OUT));
                 }
-                let text = format!("Sync refused: {why}");
+                let text = t!("sync.sync_refused", why = why);
                 self.tell(News::Warn(text.clone()));
                 text
             }
@@ -1390,7 +1634,7 @@ impl Worker {
             Fail::Later(e) => {
                 if e.starts_with("local replica:") {
                     self.tell(News::Warn(
-                        "Cannot sync local changes. Check disk space and retry.".into(),
+                        t!("sync.cannot_sync_local_changes_check").into(),
                     ));
                 }
                 tracing::info!("offline: {e}");
@@ -1409,13 +1653,26 @@ impl Worker {
     /// One edit into the queue on this disk. False when the disk does not take it.
     fn enqueue(&mut self, (p, replaces, seen): &mut Unstored) -> bool {
         let given = p.input.clone();
-        let whole = matches!(p.op.as_str(), "page.save" | "project.save");
+        let whole = !store::full_fields(&p.op).is_empty();
         let mut old = seen.row.clone();
         if old.is_none() && whole {
-            let Ok(rows) = self.store.rows() else {
+            let (Ok(rows), Ok(queue)) = (self.store.rows(), self.store.pending()) else {
                 return false;
             };
             old = rows.into_iter().find(|r| r.is(p.kind(), p.subject()));
+            // Made a moment ago, so only the queue knows what else it says.
+            let mine = |q: &&Pending| q.op == p.op && q.subject() == p.subject();
+            let made = queue.iter().rfind(mine).filter(|_| !pages::is_save(p));
+            old = old.or_else(|| {
+                made.map(|q| {
+                    Arc::new(Row {
+                        kind: q.kind().into(),
+                        id: q.subject().into(),
+                        rev: q.base_rev.clone(),
+                        data: q.input.clone(),
+                    })
+                })
+            });
         }
         let old = old.as_deref().filter(|r| r.is(p.kind(), p.subject()));
         complete(p, old);
@@ -1512,6 +1769,19 @@ impl Worker {
             }
             // That asks the server, and the end of the round does.
             Cmd::Look(issue) => self.looks.push(issue),
+            Cmd::Places(about) => self.places = about,
+            Cmd::Trace(issue, pages) => {
+                self.traces.retain(|t| t.0 != issue);
+                self.traces.push((issue, pages));
+            }
+            Cmd::Settings(change) => self.settings.push(change),
+            Cmd::Listen(project, pages) => {
+                self.listens.retain(|l| l.0 != project);
+                self.listens.push((project, pages));
+            }
+            // The same goes for this.
+            Cmd::Pull => {}
+            Cmd::Try(id, parts) => self.tries = Some((id, parts)),
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -1530,9 +1800,7 @@ impl Worker {
                 if matches!(done, Err(rusqlite::Error::QueryReturnedNoRows)) {
                     self.publish();
                     self.restore_conflicts();
-                    self.tell(News::Warn(
-                        "This changed again. Check the latest version.".into(),
-                    ));
+                    self.tell(News::Warn(t!("sync.this_changed_again_check_the").into()));
                 } else {
                     self.noted(done);
                 }
@@ -1549,9 +1817,7 @@ impl Worker {
     fn noted(&mut self, done: rusqlite::Result<bool>) {
         match done {
             Err(_) => self.refused(UNSAVED),
-            Ok(false) => self.tell(News::Warn(
-                "That edit is no longer waiting for retry.".into(),
-            )),
+            Ok(false) => self.tell(News::Warn(t!("sync.that_edit_is_no_longer").into())),
             Ok(true) => {}
         }
     }
@@ -1569,16 +1835,16 @@ impl Worker {
             at.map(|n| self.unstored.remove(n)).is_none()
         });
         if keys.is_empty() {
-            return self.tell(News::Say("Unsent changes cancelled".into()));
+            return self.tell(News::Say(t!("sync.unsent_changes_cancelled").into()));
         }
         let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
-            Ok(true) => "Undo queued",
-            Ok(false) => "Unsent changes cancelled",
+            Ok(true) => t!("sync.undo_queued"),
+            Ok(false) => t!("sync.unsent_changes_cancelled"),
             Err(rusqlite::Error::QueryReturnedNoRows) => {
-                let why = "This action has no further undo.";
+                let why = t!("sync.this_action_has_no_further");
                 return self.tell(News::Warn(why.into()));
             }
-            Err(_) => return self.refused("Undo failed. Check disk space and try again."),
+            Err(_) => return self.refused(t!("sync.undo_failed_check_disk_space")),
         };
         self.tell(News::Say(msg.into()));
     }
@@ -1590,7 +1856,7 @@ impl Worker {
         let admitted = if self.locked {
             self.admit().await
         } else {
-            Ok(self.login.reload().is_some())
+            Ok(self.still_ours())
         };
         self.stay_open(&admitted);
     }
@@ -1604,9 +1870,14 @@ impl Worker {
 
     async fn flush(&mut self) -> Res<()> {
         let mut saved: HashMap<String, Value> = HashMap::new();
+        let (moved, unknown) = self.store.set_clocks_back(Utc::now()).map_err(sql)?;
+        if moved {
+            self.publish();
+        }
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
-        let mut blocked = HashSet::new();
+        // Timers wait as long as nobody said when they began. That holds nothing else back.
+        let mut blocked = unknown.clone();
         // A command taken during a request can lock the window. Then nothing more is sent.
         while self.proven
             && let Some(store::Delivery {
@@ -1639,7 +1910,7 @@ impl Worker {
                 self.call(&p, &sent.key, restores.as_deref()).await
             };
             if !self.owned() {
-                return Err(Fail::Lost(MISMATCH));
+                return Err(self.taken_over());
             }
             if matches!(response, Err(Fail::Later(_) | Fail::No(_))) {
                 self.uncertain.remove(&p.key);
@@ -1652,7 +1923,7 @@ impl Worker {
                     && matches!(response, Err(Fail::Later(_)))
                 {
                     self.publish();
-                    self.tell(News::Say("Unsent changes cancelled".into()));
+                    self.tell(News::Say(t!("sync.unsent_changes_cancelled").into()));
                 }
             }
             match response {
@@ -1681,6 +1952,9 @@ impl Worker {
                         );
                     }
                     self.uncertain.remove(&p.key);
+                    if p.op == "time.import" {
+                        self.tell(News::Imported(p.key.clone(), Ok(counts(&v))));
+                    }
                     let event = v["event_id"].as_str();
                     let inverse = if page {
                         self.settle_page(&p, &v)?
@@ -1699,17 +1973,15 @@ impl Worker {
                         own.1 = to;
                     }
                     if inverse && event.is_none() {
-                        self.tell(News::Warn(
-                            "No undo available. Check the original change.".into(),
-                        ));
+                        self.tell(News::Warn(t!("sync.no_undo_available_check_the").into()));
                     }
                     if staged(&p.op, &v["data"]) {
-                        self.tell(News::Say("Sent for review".into()));
+                        self.tell(News::Say(t!("sync.sent_for_review").into()));
                     } else if p.input.get("evidence").is_some() {
-                        self.tell(News::Say("Saved".into()));
+                        self.tell(News::Say(t!("sync.saved").into()));
                     }
                     if p.op == "event.undo" {
-                        self.tell(News::Say("Undone".into()));
+                        self.tell(News::Say(t!("state.undone").into()));
                     }
                 }
                 // Not about this write. It stays queued until somebody signs in again.
@@ -1720,7 +1992,10 @@ impl Worker {
                     {
                         // Not settled: it may be the login that was refused, not this write.
                         if matches!(lost, Fail::Later(_)) {
-                            self.tell(News::Warn(format!("Not sent yet. {UNCONFIRMED}")));
+                            self.tell(News::Warn(t!(
+                                "sync.not_sent_yet",
+                                why = worded(UNCONFIRMED)
+                            )));
                         }
                         return Err(lost);
                     }
@@ -1764,10 +2039,10 @@ impl Worker {
                         // The server knows what still works instead.
                         Some("invalid_transition") if p.op == "event.undo" => e["message"]
                             .as_str()
-                            .unwrap_or("Could not undo.")
+                            .unwrap_or(t!("sync.could_not_undo"))
                             .to_string(),
                         _ if p.op == "event.undo" => {
-                            "Could not undo. Check the latest changes.".to_string()
+                            t!("sync.could_not_undo_check_the").to_string()
                         }
                         // Only the suggestion itself moved on. The server says that for a program.
                         Some("stale_revision")
@@ -1782,15 +2057,17 @@ impl Worker {
                             format!("{} {}", part("message"), part("next_step"))
                         }
                         Some("cursor_expired") => {
-                            "Workspace changed. Review your unsaved edit before retrying.".into()
+                            t!("sync.workspace_changed_review_your_unsaved").into()
                         }
                         Some("stale_revision") if p.is_decision() => CHANGED_DECISION.into(),
                         Some("stale_revision") => {
-                            "Someone changed this first, your edit was taken back.".to_string()
+                            t!("sync.someone_changed_this_first_your").to_string()
                         }
-                        _ => format!(
-                            "Not saved: {}",
-                            e["message"].as_str().unwrap_or("the server refused it")
+                        _ => t!(
+                            "sync.not_saved",
+                            t = e["message"]
+                                .as_str()
+                                .unwrap_or(t!("sync.the_server_refused_it"))
                         ),
                     };
                     if p.op == "issue.comment"
@@ -1827,7 +2104,7 @@ impl Worker {
                 }
             }
         }
-        if blocked.is_empty() {
+        if blocked == unknown {
             Ok(())
         } else {
             Err(Fail::Uncertain)
@@ -1848,6 +2125,134 @@ impl Worker {
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
     }
 
+    async fn find_places(&mut self, about: &Asked) -> Option<Vec<Place>> {
+        let (name, id) = match about {
+            Asked::Issue(id) => ("issue", id),
+            Asked::Project(id) => ("project", id),
+        };
+        let id: Id = id.parse().ok()?;
+        let target = format!("/api/v1/runner/places?{name}={id}");
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let r = http.get(login.url(&target).ok()?);
+        let r = login.sign(r, "GET", &target, b"");
+        let found = self.receiving(reply(r.timeout(std::time::Duration::from_secs(30))));
+        // An older server does not know. Then the menu has only the names.
+        let found = found.await.ok()?;
+        serde_json::from_value(found).ok().filter(|_| self.shown)
+    }
+
+    async fn past(&mut self, issue: &str, pages: usize) -> Option<(Vec<zack_proto::Event>, bool)> {
+        let mut events = vec![];
+        let mut cursor = Value::Null;
+        for _ in 0..pages {
+            let mut body = json!({"subject": format!("issue:{issue}"), "limit": 100});
+            if !cursor.is_null() {
+                body["cursor"] = cursor;
+            }
+            let body = body.to_string().into_bytes();
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self.receiving(login.post(&http, "event.list", None, None, body));
+            let mut reply = reply.await;
+            // A command that came in meanwhile can have locked the window.
+            if !self.shown {
+                return None;
+            }
+            let data = &mut reply.as_mut().ok()?["data"];
+            // One line that this version cannot read hides no other.
+            let items = data["items"].as_array().into_iter().flatten();
+            events.extend(items.filter_map(|e| serde_json::from_value(e.clone()).ok()));
+            cursor = data["cursor"].take();
+            if cursor.is_null() {
+                return Some((events, false));
+            }
+        }
+        Some((events, true))
+    }
+
+    /// The settings, after the change if there is one. A change is sent once. Whoever sees no answer
+    /// sees the switch where it was and can press it again, which does no harm.
+    async fn settled(&mut self, change: Option<Value>) -> Result<Value, String> {
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let reply = self.receiving(login.settings(&http, change)).await;
+        if !self.shown {
+            return Err(t!("company.unanswered").into());
+        }
+        reply.map_err(|e| match e {
+            Fail::No(v) => {
+                let why = v["message"].as_str().filter(|m| !m.is_empty());
+                why.map_or(t!("company.not_allowed").into(), |m| worded(m).into())
+            }
+            Fail::Lost(why) => why.into(),
+            _ => t!("company.unanswered").into(),
+        })
+    }
+
+    async fn heard(&mut self, project: &str, pages: usize) -> Option<(Vec<Heard>, u32)> {
+        let mut lines: Vec<Heard> = vec![];
+        let (mut total, mut cursor) = (0, None);
+        for _ in 0..pages {
+            let mut body = json!({"id": project, "sources": true, "limit": 100});
+            if let Some(cursor) = cursor.take() {
+                body["cursor"] = Value::String(cursor);
+            }
+            let body = body.to_string().into_bytes();
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self.receiving(login.post(&http, "project.list", None, None, body));
+            let mut reply = reply.await.ok()?;
+            if !self.shown {
+                return None;
+            }
+            let said = reply["data"]["items"][0]["sources"].take();
+            // An older server knows nothing of this, and then there is nothing to show.
+            if said.is_null() {
+                break;
+            }
+            let said: zack_proto::Lines = serde_json::from_value(said).ok()?;
+            (total, cursor) = (said.total_count, said.cursor);
+            for l in said.items {
+                let id = l.id.to_string();
+                // A line that came in between moves the others by one.
+                if lines.iter().any(|x| x.id == id) {
+                    continue;
+                }
+                lines.push(Heard {
+                    id,
+                    source: l.source,
+                    kind: l.kind,
+                    at: ago(&l.at.to_rfc3339()),
+                    author: l.author.unwrap_or_default(),
+                    title: l.title,
+                    link: l.link,
+                });
+            }
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Some((lines, total))
+    }
+    /// Every part of it as a preview. The server does the work and takes it back.
+    async fn try_import(&mut self, parts: &[Value]) -> Result<[u32; 5], String> {
+        let mut sum = [0; 5];
+        for part in parts {
+            let mut input = part.clone();
+            input["dry_run"] = json!(true);
+            let body = json!({ "import": input }).to_string().into_bytes();
+            let key = uuid::Uuid::new_v4().to_string();
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self.receiving(login.post(&http, "time.save", Some(&key), None, body));
+            let reply = match reply.await {
+                Ok(reply) if self.shown => reply,
+                Err(Fail::No(e)) => return Err(refused_import(&e)),
+                _ => return Err(t!("time.server_did_not_answer").into()),
+            };
+            for (n, m) in sum.iter_mut().zip(counts(&reply)) {
+                *n += m;
+            }
+        }
+        Ok(sum)
+    }
+
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
         let mut leases = HashMap::new();
         if !self.store.has_collections().map_err(sql)? {
@@ -1861,8 +2266,8 @@ impl Worker {
                 limit: Some(100),
                 cursor,
             };
-            let body =
-                serde_json::to_vec(&input).map_err(|_| Fail::Later("invalid key list".into()))?;
+            let body = serde_json::to_vec(&input)
+                .map_err(|_| Fail::Later(t!("sync.invalid_key_list").into()))?;
             let (login, http) = (self.login.clone(), self.http.clone());
             let reply = self
                 .receiving(login.post(&http, "key.list", None, None, body))
@@ -1887,7 +2292,7 @@ impl Worker {
         let first = self.store.sending(p, attempt, &connection).map_err(sql)?;
         if first.is_none() {
             if !self.owned() {
-                return Err(Fail::Lost(MISMATCH));
+                return Err(self.taken_over());
             }
             // Another window may have imported a queue between recovery and flush.
             if self.store.needs_recovery(&connection).map_err(sql)? {
@@ -1923,28 +2328,28 @@ impl Worker {
     }
 
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
-        let input = &p.input;
+        let (op, input) = p.wire();
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
-        if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
+        if !zack_proto::operation(op).is_some_and(|op| op.parse(&body, false).is_ok()) {
             let fields = &input["fields"];
             let message = if fields["title"]
                 .as_str()
                 .is_some_and(|s| s.chars().count() > 180)
             {
-                "Shorten the title to 180 characters or fewer."
+                t!("sync.shorten_the_title_to_180")
             } else if fields["body"]
                 .as_str()
                 .is_some_and(|s| s.chars().count() > 4000)
             {
-                "Shorten the description to 4,000 characters or fewer."
+                t!("sync.shorten_the_description_to_4")
             } else {
-                "Check the fields and submit again."
+                t!("sync.check_the_fields_and_submit")
             };
             return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
         let (login, http) = (self.login.clone(), self.http.clone());
-        self.receiving(login.post(&http, &p.op, Some(attempt), restores, body))
+        self.receiving(login.post(&http, op, Some(attempt), restores, body))
             .await
     }
 
@@ -1974,7 +2379,7 @@ impl Worker {
     /// complete snapshot has replaced it: `show` relies on that.
     async fn pull(&mut self) -> Res<bool> {
         const WS: &str = store::MAIN;
-        let invalid = || Fail::Later("invalid sync response".into());
+        let invalid = || Fail::Later(t!("sync.invalid_sync_response").into());
         let saved = self.store.checkpoint(WS).map_err(sql)?;
         let (mut since, mut epoch) = saved
             .and_then(|(seq, epoch)| Some((seq.parse().ok()?, epoch.parse().ok()?)))
@@ -2027,7 +2432,7 @@ impl Worker {
                 x => x?,
             };
             if !self.owned() {
-                return Err(Fail::Lost(MISMATCH));
+                return Err(self.taken_over());
             }
             let page = SyncPage::parse(&v, since).ok_or_else(invalid)?;
             if page_restores.get_or_insert_with(|| page.restores.clone()) != &page.restores {
@@ -2092,6 +2497,14 @@ impl Worker {
                         .map_err(sql)?;
                     // The next page may fail, and the next pull starts after this one.
                     self.stale |= changed;
+                    let issue = |d: &Delta| match d {
+                        Delta::Upsert(row) if row.kind == "issue" => Some(row.id.clone()),
+                        _ => None,
+                    };
+                    let issues: Vec<String> = deltas.iter().filter_map(issue).collect();
+                    if !issues.is_empty() {
+                        self.tell(News::Changed(issues));
+                    }
                     if page.next.is_none() {
                         return Ok(changed);
                     }
@@ -2221,7 +2634,7 @@ async fn response(
         return Err(Fail::Uncertain);
     }
     if status.is_server_error() {
-        return Err(Fail::Later(format!("server: {status}")));
+        return Err(Fail::Later(t!("sync.server", status = status)));
     }
     let body = res.json::<Value>().await;
     // A gateway page on a retry says nothing about a previous commit. Check
@@ -2237,7 +2650,7 @@ async fn response(
         return Err(Fail::Uncertain);
     }
     if status.as_u16() == 429 {
-        return Err(Fail::Later(format!("server: {status}")));
+        return Err(Fail::Later(t!("sync.server", status = status)));
     }
     if !status.is_client_error() {
         let v = body.map_err(|e| {
@@ -2293,7 +2706,7 @@ fn refused(status: reqwest::StatusCode, body: Option<Value>) -> Value {
     let told = body.and_then(|mut v| v.get_mut("error").map(Value::take));
     let mut e = told
         .filter(Value::is_object)
-        .unwrap_or_else(|| json!({ "message": format!("server answered {status}") }));
+        .unwrap_or_else(|| json!({ "message": t!("sync.server_answered", status = status) }));
     e["status"] = json!(status.as_u16());
     match status.as_u16() {
         401 => e["code"] = json!("unauthenticated"),
@@ -2352,6 +2765,83 @@ async fn find(
             let hits = items.into_iter().flatten().filter_map(hit).collect();
             tell(News::Found(query, hits));
         }
+    }
+}
+
+/// How often the server is asked what the agents do: for a line on the screen, or only for the
+/// number of those at work, which stands beside every screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pace {
+    Line,
+    Number,
+}
+/// Without an answer for this long, and for the one that is still awaited, nobody knows any more
+/// what an agent does. The server gives up a silent computer after as long: 90 seconds.
+const LOST: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 1 } else { 80 });
+/// The same answer is told again after this, so whoever keeps it knows how old it is.
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(if cfg!(test) { 0 } else { 30 });
+
+/// Ask what the agents do as long as somebody can see it. A change of theirs wakes nobody, so this
+/// comes round by itself.
+async fn now(
+    logins: watch::Receiver<Option<Login>>,
+    http: reqwest::Client,
+    mut shown: watch::Receiver<Option<Pace>>,
+    tell: impl Fn(News),
+) {
+    use std::time::Duration;
+    const TARGET: &str = "/api/v1/now";
+    let mut told: Option<(Login, Vec<Live>, Instant)> = None;
+    // The last answer, and whether it was already said that there is none any more.
+    let (mut heard, mut lost) = (Instant::now(), false);
+    loop {
+        let Ok(pace) = shown.wait_for(Option::is_some).await.map(|pace| *pace) else {
+            return;
+        };
+        let mut wait = Duration::from_secs(match pace {
+            Some(Pace::Number) => 30,
+            _ => 3,
+        });
+        let login = logins.borrow().clone();
+        if let Some(login) = login
+            && let Ok(url) = login.url(TARGET)
+        {
+            let ask = login.sign(http.get(url), "GET", TARGET, b"");
+            let answer = response(ask.timeout(Duration::from_secs(10)), None, &mut None).await;
+            // The login may have been refused while the answer was on its way.
+            let same = |l: &Login| l.same_credentials(&login);
+            match answer.map(serde_json::from_value::<Now>) {
+                Ok(Ok(now)) if logins.borrow().as_ref().is_some_and(same) => {
+                    (heard, lost) = (Instant::now(), false);
+                    let known = |(l, old, at): &(Login, Vec<Live>, Instant)| {
+                        same(l) && *old == now.sessions && at.elapsed() < AGAIN
+                    };
+                    if !told.as_ref().is_some_and(known) {
+                        told = Some((login, now.sessions.clone(), heard));
+                        tell(News::Now(Box::new(now)));
+                    }
+                }
+                // A server from before this, or one with words that this program does not know.
+                Err(Fail::No(_)) | Ok(Err(_)) => {
+                    wait = Duration::from_secs(600);
+                    if told.is_none() {
+                        heard = Instant::now();
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !lost {
+            match LOST.checked_sub(heard.elapsed()).filter(|d| !d.is_zero()) {
+                Some(left) => wait = wait.min(left),
+                None => {
+                    (told, lost) = (None, true);
+                    tell(News::Lost);
+                }
+            }
+        }
+        // Whoever looks away and back again hears at once how it is by then.
+        let _ = tokio::time::timeout(wait, shown.wait_for(|now| *now != pace)).await;
     }
 }
 
@@ -2448,14 +2938,20 @@ fn staged(op: &str, data: &Value) -> bool {
 /// our old screen. A merge, even a successful one, needs a fresh comparison.
 fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
     let data = &reply["data"];
-    let row = data.get("value").unwrap_or(data);
+    let row = match p.op.as_str() {
+        "time.save" => &data["entry"],
+        "time.worth" => &data["project"],
+        _ => data.get("value").unwrap_or(data),
+    };
     let to = row["rev"].as_str()?;
+    // The server leaves out what is not so: `archived` of an open milestone.
+    let kept = |k: &String, v: &Value| row[k] == *v || row[k].is_null() && *v == false;
     if row["id"].as_str()? != p.input["id"].as_str()?
         || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
         || staged(&p.op, data)
         || [reply, data, row].iter().any(|v| v["merged"] == true)
         || p.patch()
-            .is_some_and(|fields| fields.iter().any(|(key, value)| row[key] != *value))
+            .is_some_and(|fields| fields.iter().any(|(key, value)| !kept(key, value)))
     {
         return None;
     }
@@ -2495,7 +2991,10 @@ fn complete(p: &mut Pending, old: Option<&Row>) {
         fresh = json!({});
     }
     for f in fields {
-        if p.input.get(*f).is_none_or(Value::is_null) {
+        // Null takes something away. Only a page has fields that it does not know yet.
+        if p.input.get(*f) == Some(&Value::Null) && !pages::is_save(p) {
+            _ = p.input.as_object_mut().and_then(|o| o.remove(*f));
+        } else if p.input.get(*f).is_none_or(Value::is_null) {
             match old.get(*f).or(fresh.get(*f)).filter(|v| !v.is_null()) {
                 Some(v) => p.input[*f] = v.clone(),
                 None => _ = p.input.as_object_mut().and_then(|o| o.remove(*f)),
@@ -2529,33 +3028,205 @@ pub fn snooze_time(z: Snooze) -> String {
         .to_rfc3339()
 }
 
-pub fn view_input(name: &str, f: &Filter, board: bool, db: &Db) -> Value {
+/// A saved view as `view.save` takes it: all of it, because a save replaces the whole view.
+pub fn view_input(v: &SavedView, db: &Db) -> Value {
+    let f = &v.filter;
     let mut q = json!({});
-    if let Some(s) = f.st.and_then(St::writes) {
-        q["status"] = json!([s.wire()]);
+    if !f.st.is_empty() {
+        let active = Filter::ACTIVE.iter().all(|s| f.st.contains(s));
+        let mut st = vec![];
+        for s in &f.st {
+            st.extend(match s {
+                St::Working => vec!["in_progress", "in_review"],
+                St::Todo => vec!["todo"],
+                St::Backlog => vec!["backlog", "triage"],
+                St::Done => vec!["done", "canceled"],
+                // They follow from questions and relations, so only all active work has them.
+                St::Needs | St::Blocked => vec![],
+            });
+        }
+        if active || !st.is_empty() {
+            q["status"] = json!(st);
+        }
     }
-    if let Some(p) = f
-        .project
-        .as_ref()
-        .and_then(|p| db.project(p))
-        .and_then(|p| p.remote.as_ref())
-    {
-        q["project"] = json!(p.id);
+    let ids = |all: Vec<Option<&Remote>>| -> Vec<String> {
+        all.into_iter().flatten().map(|r| r.id.clone()).collect()
+    };
+    let project = |p: &String| db.project(p).and_then(|p| p.remote.as_ref());
+    let person = |w: &String| db.person(w).and_then(|w| w.remote.as_ref());
+    // One goes where versions before this look for it.
+    for (one, many, ids) in [
+        (
+            "project",
+            "projects",
+            ids(f.project.iter().map(project).collect()),
+        ),
+        (
+            "assignee",
+            "assignees",
+            ids(f.who.iter().map(person).collect()),
+        ),
+    ] {
+        match &ids[..] {
+            [] => {}
+            [id] => q[one] = json!(id),
+            ids => q[many] = json!(ids),
+        }
     }
-    if let Some(id) = f.label.as_ref().and_then(|l| db.label_ids.get(l)) {
-        q["labels"] = json!([id]);
+    let labels: Vec<_> = f.label.iter().filter_map(|l| db.label_ids.get(l)).collect();
+    if !labels.is_empty() {
+        q["labels"] = json!(labels);
+    }
+    if !f.prio.is_empty() {
+        let all = f.prio.iter().map(|p| PRIORITY_WIRE[*p as usize]);
+        q["priority"] = json!(all.collect::<Vec<_>>());
     }
     if let Some(a) = f.agent {
         q["assignee_kind"] = json!(if a { "agent" } else { "human" });
     }
+    let milestone = f.milestone.as_ref().and_then(|m| db.milestone(m));
+    if let Some(r) = milestone.and_then(|(_, m)| m.remote.as_ref()) {
+        q["milestone"] = json!(r.id);
+    }
+    let cycle = f
+        .cycle
+        .as_ref()
+        .and_then(|c| db.cycles.iter().find(|x| x.id == *c));
+    if let Some(r) = cycle.and_then(|c| c.remote.as_ref()) {
+        q["cycle"] = json!(r.id);
+    }
+    if let Some(soon) = f.due {
+        q["due"] = json!(soon);
+    }
+    if f.private {
+        q["scope"] = json!("private");
+    }
     if f.draft {
         q["include_drafts"] = json!(true);
     }
-    if f.high {
-        q["priority"] = json!(["high", "urgent"]);
+    if let Some(ready) = f.ready {
+        q["ready"] = json!(ready);
     }
-    json!({"id": uuid::Uuid::new_v4(), "expected": "0", "name": name, "filter": q,
-        "layout": if board { "board" } else { "list" }, "visibility": "workspace"})
+    if let Some(side) = f.side {
+        q["side"] = json!(if side == Side::Sales {
+            "sales"
+        } else {
+            "product"
+        });
+    }
+    if let Some(up) = &f.parent {
+        let i = db.issue(up).and_then(|i| i.remote.as_ref());
+        q["parent"] = json!(i.map_or(up, |r| &r.id));
+    }
+    let mut input = json!({"id": v.id, "expected": "0", "name": v.name, "filter": q,
+        "layout": if v.shape.board { "board" } else { "list" },
+        "visibility": if v.private { "private" } else { "workspace" },
+        "display": v.shape.wire()});
+    if !v.icon.is_empty() {
+        input["icon"] = json!(v.icon);
+    }
+    if let Some(k) = &v.kept {
+        if k.read.0 == v.filter {
+            input["filter"] = k.filter.clone();
+        }
+        if k.read.1 == v.shape {
+            input["layout"] = k.layout.clone();
+            input["display"] = k.display.clone();
+        }
+    }
+    input
+}
+/// The filter and the look of a saved view, from its row.
+fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView {
+    let f = &r.data["filter"];
+    let list = |k: &str| -> Vec<String> {
+        let all = f[k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        all.map(Into::into).collect()
+    };
+    // One value has a field of its own.
+    let any = |one: &str, many: &str| {
+        let mut all = list(many);
+        all.extend(f[one].as_str().map(Into::into));
+        all
+    };
+    let status: Vec<_> = list("status")
+        .iter()
+        .filter_map(|s| Stored::parse(s))
+        .collect();
+    let active = [Stored::Todo, Stored::InProgress, Stored::InReview];
+    let mut st: Vec<St> = vec![];
+    if active.iter().all(|s| status.contains(s)) {
+        st.extend(Filter::ACTIVE);
+    }
+    for s in status.into_iter().map(Stored::plain) {
+        if !st.contains(&s) {
+            st.push(s);
+        }
+    }
+    let people = any("assignee", "assignees");
+    let label = |id: &String| {
+        db.labels
+            .iter()
+            .find(|l| l.id == *id)
+            .map(|l| l.name.clone())
+    };
+    let prio = |p: &String| PRIORITY_WIRE.iter().position(|x| x == p).map(|n| n as u8);
+    let mut prio: Vec<u8> = list("priority").iter().filter_map(prio).collect();
+    prio.sort_by(|a, b| b.cmp(a));
+    let own = |id: &String| projects.get(id.as_str()).cloned().unwrap_or(id.clone());
+    let filter = Filter {
+        st,
+        project: any("project", "projects").iter().map(own).collect(),
+        who: people
+            .iter()
+            .map(|id| db.person(id).map_or(id.clone(), |w| w.id.clone()))
+            .collect(),
+        agent: f["assignee_kind"].as_str().map(|k| k == "agent"),
+        label: list("labels").iter().filter_map(label).collect(),
+        prio,
+        milestone: f["milestone"].as_str().map(Into::into),
+        cycle: f["cycle"].as_str().map(Into::into),
+        due: serde_json::from_value(f["due"].clone()).ok(),
+        private: f["scope"] == "private",
+        draft: f["include_drafts"] == true,
+        ready: f["ready"].as_bool(),
+        side: f["side"].as_str().map(|s| match s {
+            "sales" => Side::Sales,
+            _ => Side::Product,
+        }),
+        parent: f["parent"].as_str().map(|id| {
+            let up = db.issue(id);
+            up.map_or(id, |i| &i.id).into()
+        }),
+    };
+    let text = |k: &str| r.data[k].as_str().unwrap_or_default().to_string();
+    let display = serde_json::from_value(r.data["display"].clone()).unwrap_or_default();
+    let shape = Shape::read(display, r.data["layout"] == "board");
+    SavedView {
+        id: r.id.clone(),
+        name: text("name"),
+        icon: text("icon"),
+        private: r.data["visibility"] == "private",
+        owner: db
+            .person(&text("owner"))
+            .map_or(String::new(), |w| w.id.clone()),
+        kept: Some(KeptView {
+            filter: f.clone(),
+            layout: r.data["layout"].clone(),
+            display: r.data["display"].clone(),
+            read: (filter.clone(), shape.clone()),
+        }),
+        filter,
+        shape,
+        remote: Some(Remote {
+            id: r.id.clone(),
+            rev: r.rev.clone(),
+        }),
+    }
 }
 
 /// Replica rows with the writes that are still on their way, so a restart or a pull never loses an edit.
@@ -2580,6 +3251,18 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 data,
             }));
         };
+        // Days that open here are open, whatever the server said about their entries before.
+        if p.op == "time.lock" && (p.input["archived"] == true || p.input["state"] == "returned") {
+            let day = |v: &Value| v.as_str().and_then(date);
+            let (from, until) = (day(&p.input["from"]), day(&p.input["until"]));
+            for row in rows.iter_mut().filter(|r| r.kind == "time_entry") {
+                let on = day(&row.data["day"]);
+                if row.data["person"] == p.input["person"] && on >= from && on <= until {
+                    let data = &mut Arc::make_mut(row).data;
+                    (data["locked"], data["settled"]) = (json!(false), json!(false));
+                }
+            }
+        }
         match p.op.as_str() {
             "issue.update" => {
                 for (k, v) in p.input["patch"].as_object().into_iter().flatten() {
@@ -2590,19 +3273,71 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
             "page.save" | "contact.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
-            "contact.save" | "note.save" | "project.save" if at.is_none() => {
+            "milestone.save" | "cycle.save" if p.input["archived"] == true => {
+                rows.retain(|r| !r.is(kind, id))
+            }
+            "contact.save" | "note.save" | "project.save" | "milestone.save" | "cycle.save"
+                if at.is_none() =>
+            {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
                     data["at"] = json!(Utc::now().to_rfc3339());
                 }
                 add(&mut rows, data);
             }
-            "project.save" | "page.save" | "contact.save" | "note.save" if at.is_some() => {
+            "project.save" | "page.save" | "contact.save" | "note.save" | "milestone.save"
+            | "cycle.save"
+                if at.is_some() =>
+            {
                 for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
                     !["id", "expected", "base", "own"].contains(&x.0.as_str())
                         && (x.0 != "archived" || p.op == "project.save")
                 }) {
                     set(&mut rows, k, v.clone());
+                }
+            }
+            "time.save" | "time.worth" if p.input["archived"] == true => {
+                rows.retain(|r| !r.is(kind, id))
+            }
+            "time.lock" if p.input["archived"] == true => rows.retain(|r| !r.is(kind, id)),
+            "time.lock" if at.is_none() => {
+                let same = |r: &Row| {
+                    r.kind == kind
+                        && r.data["state"] == "returned"
+                        && ["person", "from"].iter().all(|k| r.data[k] == p.input[k])
+                };
+                rows.retain(|r| !same(r));
+                add(&mut rows, p.input.clone());
+            }
+            "time.lock" => {
+                set(&mut rows, "state", p.input["state"].clone());
+                set(&mut rows, "note", p.input["note"].clone());
+            }
+            "time.save" | "time.worth" if at.is_none() => {
+                let mut data = p.input.clone();
+                data["timer"] = json!(p.op == "time.save" && data["end"].is_null());
+                (data["unsent"], data["unpriced"]) = (json!(true), json!(true));
+                add(&mut rows, data);
+            }
+            "time.save" | "time.worth" => {
+                set(&mut rows, "unsent", json!(true));
+                for (k, v) in p.patch().into_iter().flatten() {
+                    // It gets the price of where it comes to now.
+                    if matches!(&*k, "issue" | "project" | "agent") {
+                        set(&mut rows, "unpriced", json!(true));
+                    }
+                    // The project comes with the issue, and the day with the start.
+                    match k.as_str() {
+                        "issue" if !v.is_null() => set(&mut rows, "project", Value::Null),
+                        "start" => {
+                            set(&mut rows, "day", Value::Null);
+                            set(&mut rows, "offset", Value::Null);
+                            set(&mut rows, "asks", Value::Null);
+                        }
+                        "end" => set(&mut rows, "end_offset", Value::Null),
+                        _ => {}
+                    }
+                    set(&mut rows, &k, v);
                 }
             }
             "page.save" => add(&mut rows, pages::row(p)),
@@ -2612,6 +3347,34 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 data["id"] = json!(id);
                 data["status"] = json!("triage");
                 add(&mut rows, data);
+            }
+            // The pull may already have the relation, or its opposite.
+            "issue.relate" => {
+                let edge = |r: &Row| {
+                    r.data["from"] == id
+                        && r.data["to"] == p.input["to"]
+                        && r.data["relation"] == p.input["relation"]
+                };
+                rows.retain(|r| r.kind != "issue_relation" || !edge(r));
+                let data = json!({"from": id, "to": p.input["to"],
+                    "relation": p.input["relation"], "removed": p.input["remove"]});
+                rows.push(Arc::new(Row {
+                    kind: "issue_relation".into(),
+                    id: p.key.clone(),
+                    rev: "0".into(),
+                    data,
+                }));
+            }
+            "milestone.save" | "cycle.save" | "label.save" | "view.save" => {
+                if at.is_none() {
+                    add(&mut rows, p.input.clone());
+                    continue;
+                }
+                for (k, v) in p.input.as_object().into_iter().flatten() {
+                    if !["id", "expected", "base", "own"].contains(&k.as_str()) {
+                        set(&mut rows, k, v.clone());
+                    }
+                }
             }
             "issue.comment" if at.is_none() => {
                 let data = json!({"id": id, "issue": p.input["issue"], "body": p.input["body"], "at": Utc::now().to_rfc3339()});
@@ -2668,8 +3431,8 @@ fn present<'a>(rows: impl Iterator<Item = &'a Row>) -> Vec<&'a Row> {
 /// Silence is a fact. That somebody is stuck would be a guess.
 fn no_sign(seen: &str) -> String {
     match seen {
-        "" | "now" => "At its next start".into(),
-        seen => format!("No sign for {seen}"),
+        "" | "now" => t!("sync.at_its_next_start").into(),
+        seen => t!("sync.no_sign_for", seen = worded(seen)),
     }
 }
 /// An open request that somebody addressed: who waits, for whom, and its id.
@@ -2757,18 +3520,28 @@ pub(crate) fn ahead(at: &Value) -> Option<String> {
 }
 fn clock(at: &Value) -> Option<String> {
     let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
+    Some(moment(at.to_utc()))
+}
+pub(crate) fn moment(at: DateTime<Utc>) -> String {
     let at = at.with_timezone(&Local);
     let today = at.date_naive() == Local::now().date_naive();
-    let form = if today { "%H:%M" } else { "%H:%M on %b %-d" };
-    Some(at.format(form).to_string())
+    let time = at.format("%H:%M").to_string();
+    match today {
+        true => time,
+        false => t!(
+            "sync.time_on_day",
+            time = time,
+            day = worded(&short(at.date_naive()))
+        ),
+    }
 }
 /// The words for the clients are ours.
 fn client(receipt: &Value) -> &'static str {
     match receipt["client"].as_str() {
-        Some("claude") => "Claude Code",
-        Some("codex") => "Codex",
-        Some("opencode") => "OpenCode",
-        _ => "The agent",
+        Some("claude") => t!("sync.claude_code"),
+        Some("codex") => t!("sync.codex"),
+        Some("opencode") => t!("sync.opencode"),
+        _ => t!("sync.the_agent"),
     }
 }
 /// The session of a receipt, as a person finds it among several windows.
@@ -2777,21 +3550,23 @@ fn window(receipt: &Value, machine: &str) -> String {
     let plain = |s: &&str| s.len() <= 8 && s.bytes().all(|b| b.is_ascii_alphanumeric());
     let name = receipt["session"].as_str().filter(plain);
     let session = match (receipt["client"].is_string(), name) {
-        (true, Some(name)) => format!("{client} session {name}"),
-        (true, None) => format!("{client} session"),
-        _ => "session".into(),
+        (true, Some(name)) => t!("sync.session_3", client = client, name = name),
+        (true, None) => t!("sync.session_2", client = client),
+        _ => t!("sync.session").into(),
     };
     match machine {
         "" => session,
-        machine => format!("{session} on {machine}"),
+        machine => t!("sync.on", client = session, machine = machine),
     }
 }
 /// For an answer that came after the session had read the fallback. Nothing brings it there.
 fn too_late(receipt: &Value, machine: &str, fallback: &str) -> String {
     let at = clock(&receipt["working_at"]).unwrap_or_default();
-    format!(
-        "This answer came too late. The {} went on with “{fallback}” at {at}, and Zack does not bring it the answer.",
-        window(receipt, machine)
+    t!(
+        "sync.this_answer_came_too_late",
+        machine = window(receipt, machine),
+        fallback = fallback,
+        at = at
     )
 }
 /// What the card says about the way of an answer: only what happened, with its time, so that it
@@ -2800,43 +3575,84 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
     let client = client(receipt);
     let who = match machine {
         "" => client.to_owned(),
-        machine => format!("{client} on {machine}"),
+        machine => t!("sync.on", client = client, machine = machine),
     };
     if let Some(read) = clock(&receipt["working_at"]).filter(|_| receipt["fallback"] == true) {
-        return format!("{who} went on without an answer at {read}.");
+        return t!("sync.went_on_without_an_answer", who = who, read = read);
     }
     let at = clock(&receipt["at"]).unwrap_or_default();
     match (receipt["state"].as_str(), clock(&receipt["working_at"])) {
         (Some("resumed"), Some(read)) => {
-            format!("{who} was started again at {at} and read the answer at {read}.")
+            t!(
+                "sync.was_started_again_at_and",
+                who = who,
+                at = at,
+                read = read
+            )
         }
-        (_, Some(read)) => format!("{who} read the answer at {read}."),
-        (Some("working"), None) => format!("{who} read the answer at {at}."),
-        (Some("delivered"), None) => format!("{who} was told at {at}."),
-        (Some("resumed"), None) => format!("{who} was started again at {at}."),
-        _ if receipt["why"] == "unclear" => format!(
-            "Open the {}. Zack could not confirm that this session read the answer. Look at the session before you go on.",
-            window(receipt, machine)
+        (_, Some(read)) => t!("sync.read_the_answer_at", who = who, at = read),
+        (Some("working"), None) => t!("sync.read_the_answer_at", who = who, at = at),
+        (Some("delivered"), None) => t!("sync.was_told_at", who = who, at = at),
+        (Some("resumed"), None) => t!("sync.was_started_again_at", who = who, at = at),
+        _ if receipt["why"] == "unclear" => t!(
+            "sync.open_the_zack_could_not",
+            machine = window(receipt, machine)
         ),
         _ => {
             let to = match issue {
                 "" => String::new(),
-                issue => format!(" to {issue}"),
+                issue => t!("sync.to_2", issue = issue),
             };
             let why = match receipt["why"].as_str() {
                 Some("settings") => {
-                    " Zack did not start it, because it ran with settings that Zack cannot repeat."
+                    t!("sync.zack_did_not_start_it_3")
                 }
-                Some("hosted") => " Zack did not start it, because another app runs it.",
-                Some("stopped") => " Zack did not start it, because its owner said Stop.",
-                Some("unread") => " It was told and ended before it read the answer.",
+                Some("hosted") => t!("sync.zack_did_not_start_it_2"),
+                Some("stopped") => t!("sync.zack_did_not_start_it"),
+                Some("unread") => t!("sync.it_was_told_and_ended"),
                 _ => "",
             };
-            format!(
-                "Open the {}. The answer{to} is waiting there.{why}",
-                window(receipt, machine)
+            t!(
+                "sync.open_the_the_answer_is",
+                machine = window(receipt, machine),
+                to = to,
+                why = why
             )
         }
+    }
+}
+
+/// What waits here can hold a timer that the server ends as soon as it hears of the next one. Newest
+/// first, as they stand here. What the server has already is as it says.
+pub(crate) fn cut_timers(work: &mut [Work]) {
+    let mut next: HashMap<String, (DateTime<Utc>, bool)> = HashMap::new();
+    for w in work.iter_mut().filter(|w| w.timer && !w.agent) {
+        if let Some((at, unsent)) = next.insert(w.who.clone(), (w.start, w.unsent))
+            && (unsent || w.unsent)
+            && w.end.is_none_or(|end| end > at)
+        {
+            (w.end, w.cut) = (Some(at), true);
+        }
+    }
+}
+
+/// New, changed, as before, and left alone because the days are closed.
+fn counts(reply: &Value) -> [u32; 5] {
+    let done = &reply["data"]["import"];
+    ["created", "updated", "unchanged", "locked", "unclear"].map(|k| {
+        let n = done[k].as_u64().and_then(|n| n.try_into().ok());
+        n.unwrap_or_default()
+    })
+}
+fn refused_import(error: &Value) -> String {
+    match error["code"].as_str() {
+        Some("forbidden") => t!("time.only_an_admin_imports").into(),
+        _ => t!(
+            "time.server_does_not_take",
+            why = error["message"]
+                .as_str()
+                .unwrap_or(t!("time.it_says_no_more"))
+        ),
     }
 }
 
@@ -2905,6 +3721,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             short,
             gone: r.data["enabled"] == false,
             client: s(&r.data["client"]),
+            admin: r.data["admin"] == true,
             remote: remote(r),
         });
     }
@@ -2935,15 +3752,28 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let id = d["slug"].as_str().unwrap_or(&r.id).to_string();
         projects.insert(r.id.clone(), id.clone());
         let target = d["target_date"].as_str().and_then(date);
-        let mut ms: Vec<(NaiveDate, String)> = all("milestone")
-            .filter(|m| m.data["project"] == r.id.as_str())
-            .filter_map(|m| Some((date(m.data["due_on"].as_str()?)?, s(&m.data["name"]))))
+        let mut ms: Vec<(Option<NaiveDate>, &Row)> = all("milestone")
+            .filter(|m| m.data["project"] == r.id.as_str() && m.data["archived"] != true)
+            .map(|m| (m.data["due_on"].as_str().and_then(date), m))
             .collect();
-        ms.sort();
+        ms.sort_by_key(|(at, m)| (*at, s(&m.data["name"])));
+        let (ms, undated) = ms
+            .into_iter()
+            .map(|(at, m)| Milestone {
+                id: m.id.clone(),
+                name: s(&m.data["name"]),
+                date: at.map(short).unwrap_or_default(),
+                day: at.map_or(0, day),
+                remote: remote(m),
+            })
+            .partition(|m: &Milestone| !m.date.is_empty());
         db.projects.push(Project {
             id,
             name: s(&d["name"]),
-            bead: Bead::ALL[n % 8],
+            bead: Bead::ALL
+                .into_iter()
+                .find(|b| d["color"] == b.wire())
+                .unwrap_or(Bead::ALL[n % 8]),
             health: Health::SET
                 .into_iter()
                 .find(|h| d["health"] == h.wire())
@@ -2959,14 +3789,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 .and_then(date)
                 .map_or(day(today), day),
             to: target.map(day),
-            ms: ms
-                .into_iter()
-                .map(|(at, name)| Milestone {
-                    name,
-                    date: short(at),
-                    day: day(at),
-                })
-                .collect(),
+            ms,
+            undated,
+            tier: s(&d["tier"]),
+            started: d["start_date"].is_string(),
             remote: remote(r),
         });
     }
@@ -2980,10 +3806,14 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         .map(|r| (r.id.as_str(), s(&r.data["name"])))
         .collect();
 
-    db.label_ids = labels
-        .iter()
-        .map(|(id, name)| (name.clone(), (*id).to_owned()))
+    db.labels = all("label")
+        .map(|r| Label {
+            id: r.id.clone(),
+            name: s(&r.data["name"]),
+            remote: remote(r),
+        })
         .collect();
+    db.labels.sort_by_key(|l| l.name.to_lowercase());
     let numbered = |r: &Row| match r.data["number"].as_u64() {
         Some(n) => format!("Z-{n}"),
         None => r.id.clone(),
@@ -2998,11 +3828,19 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         ("issue", "parent"),
         ("issue_relation", "from"),
         ("comment", "issue"),
+        ("pr_link", "issue"),
     ] {
         for r in all(kind) {
             let of = r.data[of].as_str().unwrap_or_default();
             parts.entry(of).or_default().push(r);
         }
+    }
+    // "Belongs together" is written down once and holds for both.
+    let mut related: HashMap<&str, Vec<&Row>> = HashMap::new();
+    let both = |r: &&Row| r.data["relation"] == "relates" && r.data["removed"] != true;
+    for r in all("issue_relation").filter(both) {
+        let to = r.data["to"].as_str().unwrap_or_default();
+        related.entry(to).or_default().push(r);
     }
     // What every issue takes its names from.
     let mut names = DefaultHasher::new();
@@ -3024,7 +3862,18 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .unwrap_or(0) as u8;
         i.who = person(&d["assignee"]);
         i.due = due(&d["due_on"]);
+        i.planned = due(&d["planned_on"]);
+        i.position = d["position"].as_f64().unwrap_or_default();
+        i.milestone = s(&d["milestone"]);
+        i.cycle = s(&d["cycle"]);
+        i.expires = due(&d["expires_at"]);
+        i.sided = d["side"].is_string();
         i.private = d["scope"] == "private";
+        i.ends = d["expires_at"]
+            .as_str()
+            .filter(|_| d["status"] == "backlog")
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.with_timezone(&Local).date_naive());
         i.side = if d["side"] == "sales" {
             Side::Sales
         } else {
@@ -3048,41 +3897,61 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     };
     let archived = |kind| all(kind).filter(|r| r.data["archived"] == true);
     let shut: HashSet<&str> = archived("project").map(|r| r.id.as_str()).collect();
-    let cycle = all("cycle").find(|c| {
-        if c.data["project"].as_str().is_some_and(|p| shut.contains(p)) {
-            return false;
-        }
-        let at = |k: &str| c.data[k].as_str().and_then(date);
-        at("start").is_some_and(|d| d <= today) && at("end").is_some_and(|d| d >= today)
+    let mut cycles: Vec<(NaiveDate, NaiveDate, &Row)> = all("cycle")
+        .filter(|c| c.data["archived"] != true)
+        .filter_map(|c| {
+            let at = |k: &str| c.data[k].as_str().and_then(date);
+            Some((at("start")?, at("end")?, c))
+        })
+        .collect();
+    cycles.sort_by_key(|c| (c.0, c.1));
+    let cycles = cycles.into_iter().map(|(from, to, c)| Cycle {
+        id: c.id.clone(),
+        project: c.data["project"]
+            .as_str()
+            .and_then(|p| projects.get(p))
+            .cloned()
+            .unwrap_or_default(),
+        name: s(&c.data["name"]),
+        dates: t!(
+            "sync.to",
+            at = worded(&short(from)),
+            at2 = worded(&short(to))
+        ),
+        from: day(from),
+        to: day(to),
+        remote: remote(c),
     });
-    if let Some(c) = cycle {
-        let at = |k: &str| c.data[k].as_str().and_then(date).unwrap_or(today);
-        let left = (at("end") - today).num_days();
-        db.cycle = Some(Cycle {
-            name: s(&c.data["name"]),
-            dates: format!("{} to {}", short(at("start")), short(at("end"))),
-            note: format!("{left} days left"),
-        });
-    }
+    db.cycles = cycles.collect();
     for r in all("issue") {
         let d = &r.data;
-        if cycle.is_some_and(|c| d["cycle"] == c.id.as_str()) {
-            db.in_cycle.insert(numbered(r));
-        }
+        let parent = number(&d["parent"]);
         let (mut subs, mut blocks, mut said) = (vec![], vec![], vec![]);
+        let (mut duplicate, mut relates) = (String::new(), vec![]);
+        let mut pulls = vec![];
         for p in parts.remove(r.id.as_str()).unwrap_or_default() {
             match p.kind.as_str() {
                 "issue" => subs.push(numbered(p)),
                 "comment" => said.push(p),
-                _ if p.data["relation"] == "blocks" && p.data["removed"] != true => {
-                    blocks.push(number(&p.data["to"]));
-                }
-                _ => {}
+                "pr_link" => pulls.push(p),
+                _ if p.data["removed"] == true => {}
+                _ => match p.data["relation"].as_str() {
+                    Some("blocks") => blocks.push(number(&p.data["to"])),
+                    Some("duplicate") => duplicate = number(&p.data["to"]),
+                    Some("relates") => relates.push(number(&p.data["to"])),
+                    _ => {}
+                },
             }
         }
         let mut of = names.clone();
+        for p in related.remove(r.id.as_str()).unwrap_or_default() {
+            relates.push(number(&p.data["from"]));
+        }
+        zack_i18n::now().hash(&mut of);
         (std::ptr::from_ref(r), &subs, &blocks).hash(&mut of);
-        said.iter().for_each(|c| std::ptr::hash(*c, &mut of));
+        (&parent, &duplicate, &relates).hash(&mut of);
+        let parts = said.iter().chain(&pulls);
+        parts.for_each(|c| std::ptr::hash(*c, &mut of));
         let of = of.finish();
         made.insert(&r.id, of);
         if let Some(same) = built.issues.get(&of) {
@@ -3102,6 +3971,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         fill(d, &mut i);
         i.remote = remote(r);
         (i.subs, i.blocks) = (subs, blocks);
+        (i.parent, i.duplicate, i.relates) = (parent, duplicate, relates);
+        i.creator = person(&d["creator"]);
         // Newest first.
         said.sort_by_key(|c| c.data["at"].as_str());
         let said = said.into_iter().rev().map(|c| Activity {
@@ -3112,6 +3983,24 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             ..Activity::default()
         });
         i.act = said.collect();
+        i.pulls = pulls
+            .into_iter()
+            .filter_map(|row| serde_json::from_value(row.data.clone()).ok())
+            .collect();
+        i.pulls
+            .sort_by_key(|pr| (pr.state, std::cmp::Reverse(pr.number)));
+        i.pr = i.pulls.first().map(|pr| {
+            use zack_proto::PrLinkState::*;
+            (
+                pr.number,
+                match pr.state {
+                    Open if pr.draft => PrState::Draft,
+                    Open => PrState::Open,
+                    Closed => PrState::Closed,
+                    Merged => PrState::Merged,
+                },
+            )
+        });
         db.issues.push(i.into());
     }
     for r in
@@ -3135,6 +4024,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .unwrap_or_default()
             .into();
         i.who = person(&r.data["author"]);
+        i.creator.clone_from(&i.who);
         i.remote = remote(r);
         db.issues.push(i.into());
     }
@@ -3206,6 +4096,19 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         }));
     }
 
+    for r in all("time_project") {
+        let d = &r.data;
+        let number = |v: &Value| v.as_u64().and_then(|n| n.try_into().ok());
+        db.worth.push(Worth {
+            id: r.id.clone(),
+            rev: r.rev.clone(),
+            billable: d["billable"] == true,
+            rate: number(&d["rate_cents"]),
+            currency: d["currency"].as_str().unwrap_or("EUR").into(),
+            budget: number(&d["budget_minutes"]),
+        });
+    }
+
     for r in present(all("agent_session")) {
         let id = person(&r.data["actor"]);
         let state = match r.data["state"].as_str() {
@@ -3228,21 +4131,27 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let words = words.filter_map(|c| when(&c.data["at"]));
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
-            .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]))
-            .and_then(|t| t["device_label"].as_str());
+            .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]));
+        let halted = target.and_then(|t| serde_json::from_value(t["halted"].clone()).ok());
         db.agents.push(Agent {
             id,
             state,
+            halted,
             on: number(&r.data["issue"]),
-            machine: target.unwrap_or("Unknown").into(),
+            machine: target
+                .and_then(|t| t["device_label"].as_str())
+                .unwrap_or(t!("sync.unknown"))
+                .into(),
             wake: if listener {
-                "Instantly".into()
+                t!("demo.instantly").into()
             } else {
                 no_sign(&seen)
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
+            session: Some(r.id.clone()),
             heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
+            t3: serde_json::from_value(r.data["t3"].clone()).ok(),
         });
     }
     // `zack connect` is enough to stand here and to be given an issue. The first session may start
@@ -3259,18 +4168,25 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 Some("pending" | "pending_release")
             );
             // Without a card nobody here can answer it.
-            open && r.data["card"].is_object() && r.data["from"] == a.id.as_str()
+            let waits = r.data["body"]["mention"].is_null();
+            open && waits && r.data["card"].is_object() && r.data["from"] == a.id.as_str()
         });
         let caps = a.data["capabilities"].as_array().into_iter().flatten();
         db.agents.push(Agent {
             id,
             state: asks.map_or(AgentState::Idle, |_| AgentState::Waiting),
+            halted: serde_json::from_value(target["halted"].clone()).ok(),
             on: asks.map_or_else(String::new, |r| number(&r.data["issue"])),
-            machine: target["device_label"].as_str().unwrap_or("Unknown").into(),
+            machine: target["device_label"]
+                .as_str()
+                .unwrap_or(t!("sync.unknown"))
+                .into(),
             wake: no_sign(""),
             access: caps.map(&s).collect::<Vec<_>>().join(", "),
             target: Some(json!({"actor": a.id, "connection": target["connection"]})),
+            session: None,
             heard: None,
+            t3: None,
         });
     }
 
@@ -3288,6 +4204,89 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     db.me = actor
         .and_then(|id| who.get(&id.to_string()).cloned())
         .unwrap_or_default();
+    for r in all("time_lock") {
+        let d = &r.data;
+        let day = |v: &Value| v.as_str().and_then(date);
+        let Some(until) = day(&d["until"]) else {
+            continue;
+        };
+        db.closed.push(Closed {
+            id: r.id.clone(),
+            who: d["person"]
+                .as_str()
+                .map(|p| who.get(p).cloned().unwrap_or_else(|| p.into())),
+            from: day(&d["from"]),
+            until,
+            state: serde_json::from_value(d["state"].clone()).unwrap_or(LockState::Settled),
+            note: s(&d["note"]),
+        });
+    }
+    let mut work: Vec<Work> = all("time_entry")
+        .filter(|r| r.data["archived"] != true)
+        .filter_map(|r| {
+            let d = &r.data;
+            let at = |v: &Value| v.as_str()?.parse::<DateTime<Utc>>().ok();
+            let start = at(&d["start"])?;
+            let offset = |of: &Value| {
+                let east = of.as_i64().and_then(|m| i32::try_from(m * 60).ok());
+                east.and_then(FixedOffset::east_opt)
+            };
+            let here = start.with_timezone(&Local).date_naive();
+            // What waits here names nobody and is yours. Somebody who is not in the list any more
+            // stays somebody else.
+            let mine = |id: &Value| match id.as_str() {
+                None => db.me.clone(),
+                Some(id) => who.get(id).cloned().unwrap_or_else(|| id.into()),
+            };
+            let issue = number(&d["issue"]);
+            let project = d["project"].as_str().and_then(|p| projects.get(p)).cloned();
+            let project = project
+                .or_else(|| Some(db.issue(&issue)?.project.clone()))
+                .unwrap_or_default();
+            let cents: Option<u32> = d["rate_cents"].as_u64().and_then(|n| n.try_into().ok());
+            let rate = match d["unpriced"] == true {
+                true => db.price(&project),
+                false => cents.zip(d["currency"].as_str().map(String::from)),
+            };
+            let end = at(&d["end"]);
+            let whose = mine(&d["person"]);
+            let day = d["day"].as_str().and_then(date).unwrap_or(here);
+            // What was said here about these days holds before the server repeats it.
+            let mut about = db.closed.iter().filter(|c| c.about(&whose, day));
+            let holds = end.is_some() && about.clone().any(Closed::holds);
+            let settles = end.is_some() && about.any(|c| c.state == LockState::Settled);
+            Some(Work {
+                id: r.id.clone(),
+                rev: r.rev.clone(),
+                locked: d["locked"] == true || holds,
+                settled: d["settled"] == true || settles,
+                late: d["late"] == true,
+                unsent: d["unsent"] == true,
+                asks: d["asks"] == true,
+                author: mine(&d["author"]),
+                agent: d["agent"] == true,
+                issue,
+                note: s(&d["note"]),
+                start,
+                end,
+                day,
+                who: whose,
+                offset: offset(&d["offset"]),
+                end_offset: offset(&d["end_offset"]),
+                timer: d["timer"] == true,
+                cut: d["cut"] == true,
+                // What waits here without a word about it is as the server will decide.
+                billable: d["billable"]
+                    .as_bool()
+                    .unwrap_or_else(|| d["unpriced"] == true && db.worth(&project).billable),
+                project,
+                rate,
+            })
+        })
+        .collect();
+    work.sort_by(|a, b| (b.start, &b.id).cmp(&(a.start, &a.id)));
+    cut_timers(&mut work);
+    db.work = work.into_iter().map(Arc::new).collect();
     // What still waits here has no author yet.
     for c in db.contacts.iter_mut().map(Arc::make_mut) {
         let notes = c.notes.iter_mut().map(|n| &mut n.who);
@@ -3307,6 +4306,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let kind = match d["kind"].as_str() {
             Some("handoff") => AskKind::Handoff,
             Some("key") => AskKind::Keys,
+            _ if b["mention"].is_string() => AskKind::Mention,
             _ if b["notice"] == true => AskKind::Notice,
             _ if b["several"] == true => AskKind::Multi,
             _ => AskKind::Single,
@@ -3348,11 +4348,20 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             });
             all.collect()
         };
+        // Some keys need the yes of two people. It stands on the card itself: the button for keys
+        // only says that it opens the browser.
+        let yeses = access["yeses"].as_array().into_iter().flatten();
+        let yeses: Vec<_> = yeses.map(|id| db.name(&person(id)).to_owned()).collect();
+        let two = match (access["two_yeses"] == true, yeses.is_empty()) {
+            (false, _) => String::new(),
+            (true, true) => t!("trust.two_people_have_to_say").into(),
+            (true, false) => t!("trust.said_yes_one_more", who = yeses.join(t!("trust.and"))),
+        };
         // The page in the browser cuts long texts and sends here for the rest of them.
         let work = || {
             let done = b["success"]
                 .as_str()
-                .map(|text| format!("Finished when: {text}"));
+                .map(|text| t!("sync.finished_when", text = text));
             [s(&b["need"]), s(&b["reason"]), done.unwrap_or_default()]
                 .into_iter()
                 .filter(|text| !text.is_empty())
@@ -3363,28 +4372,49 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             AskKind::Handoff if refs().next().is_none() => (
                 s(&card["summary"]),
                 work(),
-                vec![opt("Approve".into(), ""), opt("Decline".into(), "")],
+                vec![
+                    opt(t!("actions.approve").into(), ""),
+                    opt(t!("demo.decline").into(), ""),
+                ],
                 vec![],
             ),
             AskKind::Handoff => (
                 s(&card["summary"]),
-                work(),
+                match two.is_empty() {
+                    true => work(),
+                    false => format!("{}\n\n{two}", work()),
+                },
                 vec![
-                    opt("Release with key".into(), &format!("{to} starts now")),
-                    opt("Release without key".into(), "Work only, no access"),
-                    opt(format!("Keep it with {from}"), ""),
+                    opt(
+                        t!("demo.release_with_key").into(),
+                        &t!("sync.starts_now", to = to),
+                    ),
+                    opt(
+                        t!("demo.release_without_key").into(),
+                        t!("sync.work_only_no_access"),
+                    ),
+                    opt(t!("sync.keep_it_with", from = from), ""),
                 ],
                 asked(),
             ),
             AskKind::Keys => (
                 s(&card["summary"]),
-                String::new(),
+                two,
                 vec![
-                    opt("Approve".into(), ""),
-                    opt("Decline".into(), "The issue stays blocked"),
+                    opt(t!("actions.approve").into(), ""),
+                    opt(
+                        t!("demo.decline").into(),
+                        t!("sync.the_issue_stays_blocked"),
+                    ),
                 ],
                 asked(),
             ),
+            AskKind::Mention => {
+                // The first line stands for the comment in the list, the rest follows below it.
+                let text = s(&b["question"]);
+                let (first, rest) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+                (first.trim().into(), rest.trim().into(), vec![], vec![])
+            }
             _ => {
                 let mut o: Vec<Opt> = b["options"]
                     .as_array()
@@ -3397,23 +4427,34 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                     let x = o.remove(n);
                     o.insert(0, x);
                 }
+                // Only a person in the browser opens something for an agent.
+                if b["call"].is_object()
+                    || b["open"].as_array().is_some_and(|open| !open.is_empty())
+                {
+                    o = vec![Opt::browser()];
+                }
                 let note = b["fallback"]
                     .as_str()
-                    .map(|f| match (d["state"] == "fallback", went_on.get(r.id.as_str())) {
-                        (true, Some(at)) => format!(
-                            "The agent already went on with “{f}” at {at}. An answer now does not reach it by itself. Handled then shows how to tell it."
-                        ),
-                        (true, None) => {
-                            format!("The deadline has passed, so the agent goes on with: {f}")
-                        }
-                        _ => format!("Without an answer it continues with: {f}"),
-                    })
+                    .map(
+                        |f| match (d["state"] == "fallback", went_on.get(r.id.as_str())) {
+                            (true, Some(at)) => {
+                                t!("sync.the_agent_already_went_on", f = f, at = at)
+                            }
+                            (true, None) => {
+                                t!("sync.the_deadline_has_passed_so", f = f)
+                            }
+                            _ => t!("sync.without_an_answer_it_continues", f = f),
+                        },
+                    )
                     .unwrap_or_default();
-                (s(&b["question"]), note, o, vec![])
+                let about = [s(&b["detail"]), note];
+                let about: Vec<String> = about.into_iter().filter(|t| !t.is_empty()).collect();
+                (s(&b["question"]), about.join("\n\n"), o, vec![])
             }
         };
         let snoozed = ahead(&d["snoozed_until"]).is_some();
         let ask = Ask {
+            files: hung(&d["files"], &person),
             id: r.id.clone(),
             issue: number(&d["issue"]),
             kind,
@@ -3433,6 +4474,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             suggested: None,
             keys,
             facts: vec![],
+            pick: Pick::of(b),
             remote: remote(r),
             target: card.get("target").filter(|t| t.is_object()).cloned(),
         };
@@ -3466,6 +4508,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         }
         let at = clock(&d["expires_at"]).unwrap_or_default();
         let ask = Ask {
+            files: vec![],
             id: format!("backlog-{}", r.id),
             issue: number(&json!(r.id)),
             kind: AskKind::Backlog,
@@ -3473,16 +4516,17 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             to: db.me.clone(),
             asked: db.me.clone(),
             at: String::new(),
-            q: format!("Keep “{}”?", s(&d["title"])),
-            cx: format!("Without an answer it is canceled at {at}."),
+            q: t!("sync.keep_2", d = s(&d["title"])),
+            cx: t!("sync.without_an_answer_it_is", at = at),
             key: String::new(),
             collection: String::new(),
-            opts: ["Keep", "Let it go"]
+            opts: [t!("sync.keep"), t!("sync.let_it_go")]
                 .map(|x| Opt::new(x, Does::Answer))
                 .into(),
             suggested: None,
             keys: vec![],
             facts: vec![],
+            pick: Default::default(),
             minutes: None,
             remote: remote(r),
             target: None,
@@ -3516,7 +4560,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let cards = db.inbox.iter_mut().chain(&mut db.snoozed);
         let cards = cards.filter(|c| c.kind != AskKind::Backlog);
         for card in cards.filter(|c| c.from == to && c.id != id && to != from) {
-            let also = format!("{from} waits for {to}.");
+            let also = t!("sync.waits_for", from = from, to = to);
             if !card.cx.contains(&also) {
                 let gap = if card.cx.is_empty() { "" } else { " " };
                 card.cx = format!("{}{gap}{also}", card.cx);
@@ -3688,38 +4732,22 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             facts: facts.into_iter().map(|f| f.1).collect(),
             back,
             remote: remote(r),
+            project: d["project"].as_str().and_then(|p| projects.get(p)).cloned(),
         }));
     }
     db.place_pages();
-    for r in all("saved_view") {
-        let f = &r.data["filter"];
-        let list = |k: &str| f[k].as_array().cloned().unwrap_or_default();
-        let filter = Filter {
-            st: list("status")
-                .first()
-                .and_then(Value::as_str)
-                .and_then(Stored::parse)
-                .map(Stored::plain),
-            project: f["project"].as_str().and_then(|p| projects.get(p)).cloned(),
-            agent: f["assignee_kind"].as_str().map(|k| k == "agent"),
-            label: list("labels")
-                .first()
-                .and_then(|l| labels.get(l.as_str()?).cloned()),
-            draft: f["include_drafts"] == true,
-            high: list("priority").iter().any(|p| p == "high"),
-        };
-        db.views.push(SavedView {
-            board: r.data["layout"] == "board",
-            name: s(&r.data["name"]),
-            filter,
-            caption: String::new(),
-        });
+    for r in all("saved_view").filter(|r| r.data["archived"] != true) {
+        let view = read_view(r, &db, &projects);
+        db.views.push(view);
     }
     let gone: HashSet<&str> = archived("issue").map(|r| r.id.as_str()).collect();
     db.archive_issues(|i| i.remote.as_ref().is_some_and(|r| gone.contains(&*r.id)));
     for id in shut.iter().filter_map(|id| projects.get(*id)) {
         db.archive_project(id);
     }
+    // What the team does not use is not shown. It stays in the replica and on the server.
+    let off = all("workspace_parts").next();
+    db.off = off.map_or(vec![], |r| crate::state::settings::off(&r.data["off"]));
     db.derive();
     let away = db.archived.iter().flat_map(|a| &a.issues);
     let done = db.issues.iter().chain(away).filter(|i| !i.draft);
@@ -3730,6 +4758,24 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
 
 /// The card of finished work: what the agent left, its proof with whose word that is, and where the
 /// work can be looked at.
+/// The files on a request. What this app does not understand is left out.
+fn hung(files: &Value, person: &impl Fn(&Value) -> String) -> Vec<Hung> {
+    let one = |f: &Value| {
+        Some(Hung {
+            id: f["id"].as_str()?.parse().ok()?,
+            name: f["name"].as_str()?.to_owned(),
+            mime: f["mime"].as_str().unwrap_or_default().to_owned(),
+            size: f["size"].as_u64().unwrap_or_default(),
+            by: person(&f["by"]),
+        })
+    };
+    files
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(one)
+        .collect()
+}
 fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask {
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let changes = || card["changes"].as_array().into_iter().flatten();
@@ -3742,29 +4788,45 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
     let proof = field("proof");
     facts.push(match proof["note"].as_str() {
         Some(note) => {
-            let quote = proof["quote"].as_str().map(|q| format!(" “{q}”"));
+            let quote = proof["quote"]
+                .as_str()
+                .map(|q| t!("sync.quoted", quote = q));
             // An agent that cites a person is still an agent. What it cites stands beside its word.
             let cites = proof["cites"].as_str().map(zack_proto::card::drawn);
-            let cites = cites.map_or_else(|| ".".into(), |c| format!(", citing {c}"));
+            let cites = cites.map_or_else(|| ".".into(), |c| t!("sync.citing", source = c));
             let by = match proof["by"].as_str() {
-                Some("pull_request") => "GitHub reported the pull request as merged.".into(),
-                Some("person") => format!("A person says so{cites}"),
-                _ => format!("Only the agent says so{cites}"),
+                Some("pull_request") => t!("sync.github_reported_the_pull").into(),
+                Some("person") => t!("sync.a_person_says_so", cites = cites),
+                _ => t!("sync.only_the_agent_says_so", cites = cites),
             };
-            ("Proof", format!("{note}{}", quote.unwrap_or_default()), by)
+            (
+                t!("inspector.proof"),
+                format!("{note}{}", quote.unwrap_or_default()),
+                by,
+            )
         }
-        None => ("Proof", "None was given.".into(), String::new()),
+        None => (
+            t!("inspector.proof"),
+            t!("sync.none_was_given").into(),
+            String::new(),
+        ),
     });
     let place = text(&field("stand")["where"]);
     if !place.is_empty() {
-        facts.push(("Where", place, String::new()));
+        facts.push((t!("agents.where"), place, String::new()));
     }
     for pr in changes().filter(|c| c["field"] == "pr") {
         let pr = &pr["after"];
-        let label = format!("#{}, {}", pr["number"], text(&pr["state"]));
-        facts.push(("Pull request", label, text(&pr["url"])));
+        // Earlier review cards carry just a number, state and URL.
+        let label = match serde_json::from_value::<zack_proto::PrLink>(pr.clone()) {
+            Ok(link) => link.summary(zack_i18n::github::label),
+            Err(_) => format!("#{}, {}", pr["number"], worded(&text(&pr["state"]))),
+        };
+        facts.push((t!("sync.pull_request"), label, text(&pr["url"])));
     }
     Ask {
+        pick: Default::default(),
+        files: vec![],
         id: text(&card["id"]),
         issue: i.id.clone(),
         kind: AskKind::Review,
@@ -3777,8 +4839,8 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
         key: String::new(),
         collection: String::new(),
         opts: vec![Opt {
-            label: "Accept".into(),
-            note: format!("Closes {}", i.id),
+            label: t!("sync.accept").into(),
+            note: t!("sync.closes", issue = i.id),
             on: false,
             does: Does::Answer,
         }],

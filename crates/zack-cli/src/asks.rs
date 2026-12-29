@@ -1,7 +1,7 @@
 //! Which session asked what. One private file per request, written before the request is sent, so
 //! an answer finds its way back even if everything on this machine died in between.
 use crate::{
-    client::Client,
+    client::{Client, Reply},
     dir::Dir,
     door::own,
     error::{Error, Result},
@@ -24,6 +24,8 @@ const SENT: &str = ".sent";
 /// This request is over for good. Whoever sends it again gets the old reply from the server and
 /// would look like somebody who waits. The server keeps those replies for ever, so this stays too.
 const DONE: &str = ".done";
+/// The issue that a session has at work, under the id of the session.
+const ON: &str = ".on";
 /// The server takes this many receipts in one report.
 pub const REPORT: usize = 20;
 
@@ -73,15 +75,56 @@ pub struct Ask {
     pub woken: Option<Time>,
     #[serde(default)]
     pub left: Left,
-    /// The server has it. Without that it may never have got there.
+    /// The server has it. Without that it may never have got there. Of an issue: nobody has to write
+    /// its Stand any more.
     #[serde(default)]
     pub known: bool,
+    /// The Stand of an issue is written, since the last time that somebody asked for one.
+    #[serde(default)]
+    pub stand: bool,
+    /// Of an issue that never began here: nothing of it is in the folder.
+    #[serde(default)]
+    pub bare: bool,
+    /// A person gave the issue to another agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<Leaves>,
+    /// Of a card about a limit: the answer that lets the session go on, and from when on it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go: Option<(String, Time)>,
+    /// How often the session got the news and could not read it, because its account was at a limit.
+    #[serde(default)]
+    pub rested: u32,
+    /// The process that brings the answer into the client's window, see `window` and `seat::born`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<String>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leaves {
+    pub since: Time,
+    /// That one is at it already.
+    pub gone: bool,
+    /// The session was told, or cannot be.
+    pub told: bool,
+    /// What goes over. From here on nothing in the folder counts any more, also after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out: Option<Out>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Out {
+    /// All its files, or its notes only.
+    pub commit: Option<String>,
+    pub noted: bool,
+    /// Where the commit is on the remote.
+    pub branch: Option<String>,
+    /// What stays here, for the person.
+    pub words: Option<String>,
 }
 impl Ask {
-    /// The session can still get the news.
+    /// The session can still get the news. An answer that is dated later waits for that time.
     pub fn ready(&self) -> bool {
         let here = matches!(self.left, Left::No | Left::Open);
-        self.role.waits() && self.answered.is_some() && self.woken.is_none() && here
+        let now = self.answered.is_some_and(|a| a.at <= crate::now());
+        self.role.waits() && now && self.woken.is_none() && here
     }
 }
 /// Who still brings the answer to the session.
@@ -94,6 +137,9 @@ pub enum Left {
     Closed,
     /// It was opened since, so the answer may go into its window. It is still not started for it.
     Open,
+    /// Its thread may have the answer already, and nobody can say. It is never sent again, also not
+    /// once a person opens the thread.
+    Unsure,
 }
 
 /// For the card of the person who answered.
@@ -188,7 +234,9 @@ impl Sending {
             self.asks.done(id);
         }
         let session = self.read.seat.id();
-        match report(client, session, "working", true, &mut self.read.receipts).await {
+        let on = self.asks.on(session);
+        let receipts = &mut self.read.receipts;
+        match report(client, session, on, "working", true, receipts).await {
             // The listener says the rest later.
             Ok(()) if !self.read.receipts.is_empty() => {}
             Ok(()) => {
@@ -246,6 +294,12 @@ impl Asks {
             woken: None,
             left: Left::No,
             known: false,
+            stand: false,
+            bare: false,
+            leaves: None,
+            go: None,
+            rested: 0,
+            hook: None,
         })?;
         Ok(true)
     }
@@ -441,14 +495,53 @@ impl Asks {
         let Some(issue) = input["id"].as_str().and_then(|id| id.parse().ok()) else {
             return;
         };
+        if op == "issue.transition" {
+            let takes = input["status"] == "in_progress";
+            self.is_on(issue, takes.then(|| seat.id()));
+        }
         match op {
             "issue.transition" if input["status"] == "in_progress" => {
+                // Whoever had it before this session has nothing to do with it any more.
+                self.forget(issue);
                 let _ = self.begin(issue, Role::Stand, false, seat.clone());
             }
             "issue.transition" => self.forget(issue),
-            "issue.update" if input["patch"]["stand"].is_object() => self.forget(issue),
+            "issue.update" if input["patch"]["stand"].is_object() => {
+                let _ = self.change(issue, |ask| (ask.known, ask.stand) = (true, true));
+            }
             _ => {}
         }
+    }
+    /// Notes which session has this issue at work, or that none has it any more. Only moving an issue
+    /// says that. Whoever comments on another one still works on this. It is only shown to people,
+    /// so nothing fails for it.
+    pub fn is_on(&self, issue: Id, session: Option<Id>) {
+        for (name, other) in self.at_work() {
+            if other == Some(issue) {
+                let _ = own::remove(&self.0, name);
+            }
+        }
+        if let Some(session) = session {
+            let _ = own::write(
+                &self.0,
+                &format!("{session}{ON}"),
+                issue.to_string().as_bytes(),
+            );
+        }
+    }
+    /// The issue that this session has at work.
+    pub fn on(&self, session: Id) -> Option<Id> {
+        let bytes = self.0.read_private(format!("{session}{ON}")).ok()?;
+        std::str::from_utf8(&bytes).ok()?.parse().ok()
+    }
+    fn at_work(&self) -> Vec<(String, Option<Id>)> {
+        let names = self.0.names().unwrap_or_default().into_iter();
+        let of = |name: std::ffi::OsString| {
+            let name = name.into_string().ok()?;
+            let session = name.strip_suffix(ON)?.parse().ok()?;
+            Some((name, self.on(session)))
+        };
+        names.filter_map(of).collect()
     }
     /// The requests in this reply that are decided and that somebody here waits for, and whether
     /// the fallback decided.
@@ -690,11 +783,24 @@ fn reading(seat: Seat, answers: Vec<(Ask, bool)>, also: Vec<Id>) -> Option<Read>
         writer: None,
     })
 }
-/// Tells the server about a session. What it has is taken off the list. What it calls undecided
+/// Tells the server about a session, with the issue that it has at work.
+pub async fn beat(client: &Client, mut input: Value, on: Option<Id>) -> Result<Reply> {
+    if let Some(issue) = on {
+        input["issue"] = json!(issue);
+        match client.call_op("session.beat", &input, None).await {
+            // Nobody shows it to this agent any more. The session is still there.
+            Err(e) if e.api_code() == Some(ErrorCode::NotFound) => input["issue"] = Value::Null,
+            reply => return reply,
+        }
+    }
+    client.call_op("session.beat", &input, None).await
+}
+/// Also takes receipts along. What the server has is taken off the list. What it calls undecided
 /// stays there, for the next time.
 pub async fn report(
     client: &Client,
     session: Id,
+    on: Option<Id>,
     state: &str,
     listener: bool,
     receipts: &mut Vec<Receipt>,
@@ -705,7 +811,7 @@ pub async fn report(
         let part = from..receipts.len().min(from + REPORT);
         let input = json!({"session_id":session,"state":state,"listener":listener,
             "receipts":receipts[part.clone()]});
-        let undecided: Vec<Id> = match client.call_op("session.beat", &input, None).await {
+        let undecided: Vec<Id> = match beat(client, input, on).await {
             Ok(reply) => {
                 serde_json::from_value(reply.data()["undecided"].clone()).unwrap_or_default()
             }

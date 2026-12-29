@@ -21,7 +21,7 @@ const UNREAD: &str = "Not counted. The question is out of sight. Scroll up to re
 const BROKEN: &str = "Not counted. Your reply was interrupted. Press Esc to go on.";
 const CUT: &str = "Not counted. This window is too small to show all of the question.";
 pub const HIDDEN: &str = zack_proto::card::HIDDEN;
-pub const REST: &str = "Not counted. You have not seen all of the question. Read on first.";
+pub const REST: &str = "You have not seen all of the question yet. Enter reads on from here.";
 const END: &str = "Not counted. The end of the question has only just come into sight.";
 const DRAFT: &str = "This question may have changed. Read it, then press Enter to send.";
 
@@ -120,6 +120,10 @@ pub(super) struct Sight {
     walked: Option<Card>,
     /// The version each reply was written for, and from when on it may be sent.
     drafts: HashMap<String, (Card, f64)>,
+    /// The version of each question that Enter read on in. There it no longer answers.
+    paged: HashMap<String, Card>,
+    /// Until then whatever comes into sight was brought there by a key.
+    led: f64,
 }
 fn fresh() -> u64 {
     static NR: AtomicU64 = AtomicU64::new(0);
@@ -144,6 +148,8 @@ impl Default for Sight {
             broken: None,
             walked: None,
             drafts: HashMap::new(),
+            paged: HashMap::new(),
+            led: 0.0,
         }
     }
 }
@@ -165,6 +171,8 @@ fn card(db: &Db, a: &Ask) -> Card {
         key,
         collection,
         opts,
+        pick,
+        files,
         keys,
         facts,
         minutes,
@@ -189,6 +197,11 @@ fn card(db: &Db, a: &Ask) -> Card {
     target.as_ref().map(Value::to_string).hash(&mut h);
     for o in opts {
         (&o.label, &o.note).hash(&mut h);
+    }
+    (pick.least, pick.most).hash(&mut h);
+    // What the person adds to the answer themselves is no news to them.
+    for f in files.iter().filter(|f| f.by != db.me) {
+        (&f.id, &f.name, f.size).hash(&mut h);
     }
     for k in keys {
         (&k.name, &k.right).hash(&mut h);
@@ -370,7 +383,8 @@ impl State {
         let was = (self.sight.cut, self.sight.unread);
         self.sight.lay(pane, now);
         if !self.covered() && visible {
-            self.sight.look(now + SETTLE);
+            let wait = if now <= self.sight.led { 0.0 } else { SETTLE };
+            self.sight.look(now + wait);
         }
         self.sight.judge();
         if (self.sight.cut, self.sight.unread) == was {
@@ -387,9 +401,49 @@ impl State {
     pub fn unread(&self) -> bool {
         self.sight.unread
     }
+    /// A key moves the text. Whoever presses it is done with what is in sight, however quickly, and
+    /// asks for what comes next, so neither needs a moment of its own.
+    pub fn leaf(&mut self, now: f64) {
+        self.sight.led = now + 1.0;
+        if let Some(Seen { card, .. }) = &self.sight.seen
+            && let Some(read) = self.sight.read.get_mut(&card.id)
+            && read.0 == *card
+        {
+            read.1 = read.1.min(now);
+        }
+    }
+    /// Enter has read on in this question, or opened all of it. Whoever goes on pressing it is still
+    /// reading, so the answer needs a press of its own. A tick is one.
+    pub fn paged(&self, a: &Ask) -> bool {
+        let read = self
+            .sight
+            .paged
+            .get(&a.id)
+            .is_some_and(|c| *c == self.card(a));
+        (read || a.suggested.as_ref().is_some_and(|s| s.full))
+            && !(a.kind == AskKind::Multi && a.opts.iter().any(|o| o.on))
+    }
+    /// Says at the end of the text which key answers.
+    pub fn at_end(&mut self, a: &Ask, tx: &mut Tx) {
+        let first = self.offered(a).into_iter().next().map(|o| o.label);
+        let text = match first {
+            Some(_) if a.kind == AskKind::Multi => t!("first-morning.all_of_it_ticks").into(),
+            first => t!(
+                "first-morning.all_of_it",
+                answer = worded(&first.unwrap_or_default())
+            ),
+        };
+        tx.scroll_into_view("option-1");
+        self.say(text, ToastAct::None);
+        self.arm(tx);
+    }
     /// Brings the first text that has not been in sight near the upper edge. What was at the lower
     /// edge stays in sight, so the eye finds its place.
     pub fn read_on(&mut self, tx: &mut Tx) {
+        self.leaf(tx.clock());
+        if let Some(card) = self.item.as_deref().and_then(|id| self.card_of(id)) {
+            self.sight.paged.insert(card.id.clone(), card);
+        }
         let next = self.sight.lines().filter_map(|(at, l)| {
             let ([_, y, _, _], from) = (l.rect?, l.unseen()?);
             Some((!l.part, y + from, from, at))
@@ -426,13 +480,13 @@ impl State {
             .chain(a.opts.iter().flat_map(|o| [&o.label, &o.note]))
             .chain(a.keys.iter().flat_map(|k| [&k.name, &k.right]))
             .chain(stand.into_iter().flat_map(|s| [&s.done, &s.next]));
-        !matches!(a.kind, AskKind::Proposal | AskKind::Notice) && texts.any(|t| deceiving(t))
+        a.kind != AskKind::Proposal && !a.kind.tells() && texts.any(|t| deceiving(t))
     }
     /// The answers that stand on the card. What cannot be read cannot be approved.
     pub fn offered(&self, a: &Ask) -> Vec<Opt> {
         match &a.suggested {
             // Nothing is decided there, so nothing has to give way.
-            _ if a.kind == AskKind::Notice || !self.cut(a) => a.opts.clone(),
+            _ if a.kind.tells() || !self.cut(a) => a.opts.clone(),
             Some(s) => s.unread(),
             None => vec![Opt::browser()],
         }
@@ -449,6 +503,8 @@ impl State {
             Some(s) if s.card == *card && now >= s.from => match read {
                 Some(r) if now >= r.1 => Ok(()),
                 Some(_) => Err(NEW),
+                // Every word of it was in sight, however quickly they went on.
+                None if self.sight.done.get(&card.id).is_some_and(|d| d.0 == *card) => Ok(()),
                 // No scrolling brings the words into sight here. What is left answers nothing.
                 None if self.sight.cut => Ok(()),
                 None => Err(UNREAD),
@@ -559,6 +615,11 @@ impl State {
                     self.sight.drafts.insert(id.clone(), (c, now + SETTLE));
                 }
             }
+            // Where they skipped something it is shown to them.
+            _ if why == REST => {
+                tx.instant();
+                self.read_on(tx);
+            }
             _ => {}
         }
         self.tell(why, tx);
@@ -629,9 +690,13 @@ impl State {
             return self.tell(BROKEN, tx);
         }
         let kept = self.kept.take();
-        self.say("Text copied", ToastAct::None);
+        self.say(t!("shown.text_copied"), ToastAct::None);
         self.kept = kept;
         self.arm(tx);
+    }
+    /// Nobody sees the window.
+    pub(super) fn window_hidden(&self) -> bool {
+        self.sight.hidden
     }
     /// The window went out of sight or came back. True: draw the question anew, from here on it counts.
     pub(super) fn window(&mut self, visible: bool) -> bool {

@@ -1,0 +1,373 @@
+//! Every word a person reads, in English and German, from `locales/all/<id>.json`.
+//!
+//! [`t!`] and [`tn!`] read the language of [`now`]. In the desktop app that is the one [`follow`]
+//! set. A server answers many people at once: it says with [`ASKED`] who is being answered.
+//! What agents read never comes from here.
+pub mod github;
+
+use chrono::{Datelike, NaiveDate};
+use rune_i18n::{DateSkeleton, LocaleFormats, NameWidth, TimeZone};
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::{LazyLock, OnceLock};
+
+pub use rune_i18n::{self, Key};
+
+include!(concat!(env!("OUT_DIR"), "/i18n.rs"));
+
+pub static I18N: rune_i18n::I18n = rune_i18n::I18n::new(&CATALOG);
+/// The language of the request at hand, on a server.
+pub static ASKED: OnceLock<fn() -> Option<usize>> = OnceLock::new();
+static FORMATS: LazyLock<Vec<LocaleFormats>> = LazyLock::new(|| {
+    let all = I18N.locales().iter();
+    all.map(|l| LocaleFormats::new(l.tag())).collect()
+});
+
+/// The index of the language to speak right now. English is 0.
+pub fn now() -> usize {
+    let asked = ASKED.get().and_then(|asked| asked());
+    asked.unwrap_or_else(|| I18N.locale())
+}
+/// The language as a page or a system names it.
+pub fn tag() -> &'static str {
+    I18N.locales()[now()].tag()
+}
+
+/// Words an English text that the code keeps as data: a `const`, a name from `zack-proto`, an age
+/// ("4m") or a date ("Dec 27"). Called where it is drawn. Any other text comes back as it is, so never
+/// give it what a person wrote. Where one English word has two German ones, use its key.
+pub fn worded(en: &str) -> Cow<'_, str> {
+    static ENGLISH: LazyLock<HashMap<&str, Key>> = LazyLock::new(|| {
+        // "Open" is a state on a card and something to press elsewhere. Only cards come as data.
+        let (card, rest): (Vec<_>, Vec<_>) = KEYS.iter().partition(|k| k.starts_with("card."));
+        let mut all = HashMap::new();
+        for name in card.into_iter().chain(rest) {
+            let k = Key::named(KEYS, name);
+            all.entry(I18N.text_in(0, k)).or_insert(k);
+        }
+        all
+    });
+    match now() {
+        0 => en.into(),
+        other => match ENGLISH.get(en) {
+            Some(key) => I18N.text_in(other, *key).into(),
+            None => age(en)
+                .or_else(|| date(en))
+                .or_else(|| day_name(en, NameWidth::Wide))
+                .or_else(|| filled(en))
+                .map_or(en.into(), Cow::from),
+        },
+    }
+}
+/// The sentences that come with their places filled: from the server, a card and `zack connect`.
+fn filled(en: &str) -> Option<String> {
+    // What an agent does right now can also be what it did last.
+    if let Some(did) = en.strip_prefix("Last: ") {
+        return Some(t!("now.last", what = worded(did)));
+    }
+    const SENTENCES: &[Key] = &[
+        Key::named(KEYS, "card.can_call"),
+        Key::named(KEYS, "card.receives_the_key"),
+        Key::named(KEYS, "card.this_card_cannot_show_all"),
+        Key::named(KEYS, "welcome.old_entries_removed"),
+        Key::named(KEYS, "now.editing"),
+        Key::named(KEYS, "now.running"),
+        Key::named(KEYS, "model.quiet_for"),
+        // The one with an end first: without it, it would be read as part of the name.
+        Key::named(KEYS, "rights.ask_until"),
+        Key::named(KEYS, "rights.ask"),
+        Key::named(KEYS, "rights.look_until"),
+        Key::named(KEYS, "rights.look"),
+        Key::named(KEYS, "rights.work_until"),
+        Key::named(KEYS, "rights.work"),
+        Key::named(KEYS, "rights.and_their_agents"),
+        // The last one fits what is said by the three before it.
+        Key::named(KEYS, "card.pick_at_least"),
+        Key::named(KEYS, "card.pick_up_to"),
+        Key::named(KEYS, "card.pick_from_to"),
+        Key::named(KEYS, "card.pick_exactly"),
+    ];
+    SENTENCES.iter().find_map(|&k| {
+        // What stands between the names of the places, and what the text has there.
+        let mut parts = I18N.text_in(0, k).split("{{");
+        let mut rest = en.strip_prefix(parts.next()?)?;
+        let mut found = vec![];
+        for part in parts {
+            let (name, after) = part.split_once("}}")?;
+            let at = match after {
+                "" => rest.len(),
+                _ => rest.find(after)?,
+            };
+            let count = matches!(name, "n" | "from" | "to");
+            if count && !rest[..at].bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            // "Kim and their agents" inside "{{who}} may ask for …" is a sentence of its own.
+            let who = (name == "who").then(|| filled(&rest[..at])).flatten();
+            found.push((name, who.map_or(rest[..at].into(), Cow::from)));
+            rest = &rest[at + after.len()..];
+        }
+        let places: Vec<(&str, &dyn std::fmt::Display)> = found
+            .iter()
+            .map(|(name, what)| (*name, what as _))
+            .collect();
+        rest.is_empty()
+            .then(|| rune_i18n::render(I18N.text_in(now(), k), &places))
+    })
+}
+/// A name inside a sentence: small in English, as it is in German, where it is mostly a noun.
+pub fn lower(name: &str) -> String {
+    match now() {
+        0 => name.to_lowercase(),
+        _ => name.into(),
+    }
+}
+fn age(en: &str) -> Option<String> {
+    let (n, unit) = en.split_at_checked(en.len().checked_sub(1)?)?;
+    let n: u32 = n.parse().ok()?;
+    match unit {
+        "m" => Some(t!("age.minutes", n = n)),
+        "h" => Some(t!("age.hours", n = n)),
+        "d" => Some(t!("age.days", n = n)),
+        _ => None,
+    }
+}
+/// "Dec 27", "Dec 27 2026", "Dec 27, 2026" and "Sun, Dec 27", as chrono writes them.
+fn date(en: &str) -> Option<String> {
+    let (weekday, day) = match en.split_once(", ") {
+        Some((name, day)) if name.len() == 3 => (true, day),
+        _ => (false, en),
+    };
+    let day = day.replace(',', "");
+    let year = day.split(' ').count() > 2;
+    // A year with a February 29. No weekday is ever said with a year.
+    let whole = if year { day } else { day + " 2024" };
+    let d = NaiveDate::parse_from_str(&whole, "%b %d %Y").ok()?;
+    let days = (d - NaiveDate::default()).num_days();
+    let shape = if year {
+        DateSkeleton::YMMMd
+    } else {
+        DateSkeleton::MMMd
+    };
+    let said = FORMATS[now()].date(days * 86_400_000, shape, TimeZone::Utc);
+    if !weekday {
+        return Some(said);
+    }
+    let name = day_name(en, NameWidth::Abbreviated)?;
+    Some(format!("{name}, {said}"))
+}
+/// "Friday", or the "Fri" in front of a day.
+fn day_name(en: &str, width: NameWidth) -> Option<String> {
+    let short = width == NameWidth::Abbreviated;
+    let at = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ]
+    .iter()
+    .position(|n| en == *n || short && en.starts_with(&n[..3]))?;
+    Some(FORMATS[now()].weekday_names(width)[at].to_string())
+}
+
+/// "Mon", as the language shortens it.
+pub fn short_weekday(d: NaiveDate) -> String {
+    let at = d.weekday().num_days_from_sunday() as usize;
+    FORMATS[now()].weekday_names(NameWidth::Abbreviated)[at].to_string()
+}
+/// "December", without a day.
+pub fn month(d: NaiveDate) -> String {
+    FORMATS[now()].month_names(NameWidth::Wide)[d.month0() as usize].to_string()
+}
+
+/// What the person picked. `System` follows the machine.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Choice {
+    #[default]
+    System,
+    English,
+    German,
+}
+
+impl Choice {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::System => "",
+            Self::English => "en",
+            Self::German => "de",
+        }
+    }
+    pub fn parse(id: &str) -> Self {
+        let own = [Self::English, Self::German];
+        own.into_iter().find(|c| c.id() == id).unwrap_or_default()
+    }
+}
+
+/// The catalog index for a choice. English wherever neither language is asked for.
+pub fn locale_of(choice: Choice, system: &[String]) -> usize {
+    match choice {
+        Choice::System => I18N.negotiate(system.iter().map(String::as_str)),
+        c => I18N.find_locale(c.id()).unwrap_or(0),
+    }
+}
+
+/// Switch the desktop app.
+pub fn follow(choice: Choice) {
+    I18N.set_locale(locale_of(choice, &rune_i18n::system_languages()));
+}
+
+/// The catalog index a browser asks for, by the order and weights of `Accept-Language`.
+pub fn for_accept_language(header: &str) -> usize {
+    let mut wanted: Vec<(f32, &str)> = header
+        .split(',')
+        .filter_map(|part| {
+            let mut bits = part.split(';');
+            let tag = bits.next()?.trim();
+            let q = bits
+                .find_map(|b| b.trim().strip_prefix("q="))
+                .map_or(Some(1.0), |v| v.parse::<f32>().ok())?;
+            (!tag.is_empty() && q > 0.0).then_some((q, tag))
+        })
+        .collect();
+    // Stable, so equal weights keep the browser's order.
+    wanted.sort_by(|a, b| b.0.total_cmp(&a.0));
+    I18N.negotiate(wanted.into_iter().map(|w| w.1))
+}
+
+/// The message for a key; a key the catalog lacks does not compile. With `name = value` pairs it fills
+/// the `{{name}}` places and returns a `String`.
+#[macro_export]
+macro_rules! t {
+    ($key:literal) => {{
+        const K: $crate::Key = $crate::Key::named($crate::KEYS, $key);
+        $crate::I18N.text_in($crate::now(), K)
+    }};
+    ($key:literal, $($name:ident = $value:expr),+ $(,)?) => {
+        $crate::rune_i18n::render(
+            $crate::t!($key),
+            &[$((stringify!($name), &$value as &dyn ::std::fmt::Display)),+],
+        )
+    };
+}
+/// The message for a count: `key.one` or `key.other`, which is all that English and German need.
+/// `{{count}}` and the named places are filled.
+#[macro_export]
+macro_rules! tn {
+    ($key:literal, $count:expr $(, $name:ident = $value:expr)* $(,)?) => {{
+        const ONE: $crate::Key = $crate::Key::named($crate::KEYS, concat!($key, ".one"));
+        const OTHER: $crate::Key = $crate::Key::named($crate::KEYS, concat!($key, ".other"));
+        let count = $count;
+        $crate::rune_i18n::render(
+            $crate::I18N.text_in($crate::now(), if count == 1 { ONE } else { OTHER }),
+            &[("count", &count as &dyn ::std::fmt::Display) $(, (stringify!($name), &$value as &dyn ::std::fmt::Display))*],
+        )
+    }};
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_browser_gets_its_language_by_weight() {
+        let (en, de) = (0, I18N.find_locale("de").expect("German catalog"));
+        assert_eq!(for_accept_language("de-AT,de;q=0.9,en;q=0.8"), de);
+        assert_eq!(for_accept_language("en;q=0.5,de;q=0.9"), de);
+        assert_eq!(for_accept_language("fr-FR,fr;q=0.9"), en);
+        assert_eq!(for_accept_language("de;q=0,en"), en);
+        assert_eq!(for_accept_language(""), en);
+    }
+
+    #[test]
+    fn a_choice_beats_the_system() {
+        let german = [String::from("de-DE")];
+        assert_eq!(locale_of(Choice::System, &german), 1);
+        assert_eq!(locale_of(Choice::English, &german), 0);
+        assert_eq!(locale_of(Choice::German, &[]), 1);
+    }
+
+    /// The only test that sets the language, for its own thread.
+    #[test]
+    fn data_is_worded_where_it_is_drawn() {
+        thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+        ASKED.get_or_init(|| || SPOKEN.get());
+        for same in ["Done", "4m", "Dec 27", "A title"] {
+            assert_eq!(worded(same), same);
+        }
+        SPOKEN.set(Some(1));
+        for (en, de) in [
+            ("Done", "Fertig"),
+            ("Open", "Offen"),
+            ("now", "jetzt"),
+            ("4m", "4 min"),
+            ("2d", "2 T."),
+            ("Dec 27", "27. Dez."),
+            ("Feb 29", "29. Feb."),
+            ("Dec 27 2026", "27. Dez. 2026"),
+            ("Dec 7, 2026", "7. Dez. 2026"),
+            ("Sun, Dec 27", "So., 27. Dez."),
+            ("A title, Dec 27", "A title, Dec 27"),
+            ("Möhre", "Möhre"),
+            ("May", "Mai"),
+            ("13 old entries removed", "13 alte Einträge entfernt"),
+            ("Wednesday", "Mittwoch"),
+            ("Editing auth.rs", "Bearbeitet auth.rs"),
+            ("Last: Running cargo test", "Zuletzt: Führt cargo test aus"),
+            ("Quiet for 6 min", "Still seit 6 min"),
+            ("Someday", "Someday"),
+            ("Sunny day", "Sunny day"),
+            (
+                "Codex can call api.example.com without seeing the key.",
+                "Codex kann api.example.com aufrufen, ohne den Key zu sehen.",
+            ),
+            ("Codex receives the key.", "Codex bekommt den Key."),
+            ("Pick 2", "Wähl 2"),
+            ("Pick at least 2", "Wähl mindestens 2"),
+            ("Pick up to 3", "Wähl höchstens 3"),
+            ("Pick 1 to 3", "Wähl 1 bis 3"),
+            ("Pick a color", "Pick a color"),
+            ("", ""),
+        ] {
+            assert_eq!(worded(en), de);
+        }
+    }
+
+    /// Both catalogs hold the same keys, each with the same `{{places}}`.
+    #[test]
+    fn no_message_is_missing_or_loses_a_place() {
+        let places = |s: &str| {
+            let mut p: Vec<&str> = s
+                .split("{{")
+                .skip(1)
+                .filter_map(|x| x.split_once("}}").map(|x| x.0))
+                .collect();
+            p.sort_unstable();
+            p.dedup();
+            p.join(",")
+        };
+        let read = |text: &str| {
+            text.lines()
+                .filter_map(|l| {
+                    let (k, v) = l.trim().trim_end_matches(',').split_once("\": \"")?;
+                    Some((
+                        k.trim_start_matches('"').to_owned(),
+                        v.trim_end_matches('"').to_owned(),
+                    ))
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let en = read(include_str!("../locales/all/en.json"));
+        let de = read(include_str!("../locales/all/de.json"));
+        assert_eq!(en.len(), KEYS.len(), "one message per line in en.json");
+        for key in en.keys().chain(de.keys()) {
+            let (Some(a), Some(b)) = (en.get(key), de.get(key)) else {
+                panic!("{key} is missing in one language");
+            };
+            assert!(!a.is_empty() && !b.is_empty(), "{key} is empty");
+            assert_eq!(places(a), places(b), "{key}");
+        }
+    }
+}

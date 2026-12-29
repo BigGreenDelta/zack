@@ -1,0 +1,25 @@
+[package]
+name = "zack-speech"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+zack-proto = { workspace = true, features = ["http"] }
+# Reads MP3, M4A, MP4, WebM, Ogg, FLAC and WAV without anything of the system.
+rune-audio    = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+# The microphone. On Linux it looks for the sound server when it is opened and links to nothing.
+rune-media-av = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["macos-media", "windows-media"] }
+rubato = "5"
+
+# The engine of Handy. The graphics chip only where it always helps: on an Intel Mac Metal is slower
+# than the processor, and elsewhere it would need a driver.
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false, features = ["metal"] }
+[target.'cfg(not(all(target_os = "macos", target_arch = "aarch64")))'.dependencies]
+transcribe-cpp = { version = "0.6.0", default-features = false }

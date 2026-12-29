@@ -12,66 +12,74 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - `V` expands to `id:Id,expected:Rev` on an existing row. `S` uses the same fields with expected zero for create and positive for full replacement. Create IDs are client-generated UUIDs. `P` expands to `limit?:uint,cursor?:str`. List defaults to 25, range 1–100. `List<T>={items:T[],cursor?:str,total_count:uint}`. Bind opaque keyset cursors to principal, filter and sort. Sort by ID unless a more specific order is given. Count after visibility checks. For `event.list`, `total_count` counts the returned page plus one if another visible entry follows. Page nested collections through their parent when specified. Reject stale cursors with recovery below.
 - Kinds are `read`, `write`, `destructive`. The latter requires explicit human confirmation on the exact revision or a reviewed card. Operational acknowledgments and ephemeral dispatch metadata do not authorize any other action.
 
-- `GET /api/v1/runner?issue=Id` and `POST /api/v1/runner/stop` are for the listener of an agent, signed by its installation, and no operations. The first says what may start there and why the rest waits. The second switches the calling computer off. Nothing on this API switches it on. See [RUNNER.md](RUNNER.md).
+- `PUT /originals/<page id>?name=<file name>` and `GET /originals/<page id>` keep and send the file a wiki page was made from, and are no operations. Only a person can add one, to a page of their own or before the page is saved, up to 25 MB. The same file for the same page again is no error. A file whose page has not come after 30 days is removed by the hourly sweep. Whoever can open the page can fetch it, agents included. Its name is written in the page.
+- `GET /api/v1/runner?issue=Id&held=Id,…`, `POST /api/v1/runner/arrived`, `POST /api/v1/runner/left`, `POST /api/v1/runner/account` and `POST /api/v1/runner/stop` are for the listener of an agent, signed by its installation, and no operations. The first says what may start there, which of the held issues a person gave to somebody else, and which issues another agent offers. Without `held` the computer is an older one and gets nothing that another one began. The second says that the client of a claim is at work (`{issue, claim}`, the claim is the idempotency key of the `issue.transition` that began it). The third gives a held issue away, once, only for the run that the calling computer has (`{issue, run, commit?, noted}`). The fourth says how the account of the calling computer is (`{halted?, issue?, ask?, apart?, client?}`, where `halted` is `{"limited_until": time}`, `"signed_out"` or nothing if it works). It answers `{passed, go}`: whether the issue went to another agent, which only happens if the person allowed that before, and with which answer on the card `ask` the session goes on. The fifth switches the calling computer off. Nothing on this API switches it on. `GET /api/v1/runner/places?issue=Id` or `?project=Id` is for everybody who can read, and says for each agent on which computers it is and whether it can take that issue now (`ready`, `working`, `old`, `by_hand`, `offline`), and in `halted` why an account cannot work now. The entries in `targets` of `directory` have the same `halted`. See [RUNNER.md](RUNNER.md).
+- `GET /api/v1/now` and `POST /api/v1/now` say what the agents of one person do right now, and are no operations either. The listener of an agent tells it every few seconds, signed by its installation: `{sessions:[{session:Id,doing?:{verb,object?},ago?:u32}]}` with at most 100 sessions, a verb of `read edit run search web delegate zack tool`, an object of at most 60 characters and the seconds since the session's record last grew. The answer `{known:[Id]}` names those the server has as open; for the others it wants a whole `session.beat`. `GET` returns `{at,sessions:[{session,actor,issue,state,doing,sign}]}`: the agents of the calling person, or for an agent its own sessions. Nobody else reads it. A session is in it for 90 seconds after the last word of its computer, so nobody has to say goodbye. `issue` is there only while it is `in_progress`, that connection began it last and no other agent is its assignee, whatever the computer says. When the issue moves on, the server takes it off the session. Telling it moves `last_seen` and these columns of the caller's own rows. It takes no lock on the workspace, leaves no receipt, moves no sequence number and wakes nobody, so whoever shows it asks again. A server without this route answers 404, and a listener then only beats.
+- `GET /api/v1/settings` and `POST /api/v1/settings` are for the Settings of the app and no operations. A person reads their name, address, role, `digest` (the morning mail), `mail` (the server can send), `slack` (`none`, `unknown`, `muted`, `on`), the version of the server and `off`, the parts the company has turned off: `contacts`, `time`, `wiki`, `cycles`, `services`. An agent reads only `off`. `POST` takes `{digest,zone,language}`, `{language}` or `{part,on}`, signed by the installation of a person. A part takes an owner or an admin. A part that is off is missing in the list of `ops`, in `search` and in the changes of `prime`. Its operations, reads and writes, answer HTTP 403 `forbidden` with "Wiki is switched off in this workspace.", and so do approving a proposal and undoing a change that belong to it. With `cycles` off, `project.list` holds none and an issue takes no `cycle`. The other fields can change and it keeps the one it has. What was stored before is not given out either: a replayed write and the rest of a large MCP result get the same answer until the part is on again. The replica still carries its records, and none of them change. The morning mail holds titles of shared issues only. What else waits is a number in it.
+- `POST /api/v1/sessions/{id}/nudge` with `{"nudge":"ask"|"stop"}` is what a person says to a session of their own agent, from the app only, and answers `{"reached":bool}`. `POST /api/v1/nudges` is for the listener of that computer, signed by its installation: it takes what was said in the last ten minutes, once. Neither is an operation, so no agent can say it to another.
 
 ## Registry
 
-52 operations. 19 reads, 29 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+56 operations. 21 reads, 31 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
-| 1 | `prime` | read | `since?:Seq,project?:Id,session_id?:Id,lines?:bool` | `Brief` | zack_read |
+| 1 | `prime` | read | `since?:Seq,project?:Id,session_id?:Id,lines?:bool,rules?:bool` | `Brief` | zack_read |
 | 2 | `ops` | read | `name?:str,kind?:Kind,output?:bool,P` | `List<OpSpec>` | zack_read |
 | 3 | `search` | read | `query:str,project?:Id,kinds?:EntityKind[],as_of?:Time,P` | `List<Hit> + {hint?:str}` | zack_read |
 | 4 | `directory` | read | `actor?:Id,P` | `List<ActorDetail>` | zack_read |
-| 5 | `session.beat` | write | `session_id:Id,state:Presence,issue?:Id,listener:bool,receipts?:AnswerReceipt[1..20]` | `AgentSession` | zack_write, not listed |
+| 5 | `session.beat` | write | `session_id:Id,state:Presence,issue?:Id,listener:bool,receipts?:AnswerReceipt[1..20],t3?:T3` | `AgentSession` | zack_write, not listed |
 | 6 | `inbox.list` | read | `resolved?:bool,P` | `List<Card>` | zack_read |
 | 7 | `event.list` | read | `subject?:Ref,P` | `List<Event>` | zack_read |
 | 8 | `event.undo` | destructive | `event_id:Id` | `Event` | zack_write |
-| 9 | `project.list` | read | `id?:Id,archived?:bool,P` | `List<ProjectDetail>` | zack_read |
-| 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,evidence?:Proof` | `Project` | zack_write |
-| 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date` | `Milestone` | zack_write |
-| 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date` | `Cycle` | zack_write |
+| 9 | `project.list` | read | `id?:Id,archived?:bool,sources?:bool,P` | `List<ProjectDetail>` | zack_read |
+| 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,color?:Color\|null,evidence?:Proof` | `Project` | zack_write |
+| 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date,archived?:bool` | `Milestone` | zack_write |
+| 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date,archived?:bool` | `Cycle` | zack_write |
 | 13 | `label.save` | write | `S,name:str,color:str,evidence?:Proof` | `Label` | zack_write |
 | 14 | `view.save` | write | `S,name:str,filter:Filter,layout:Layout,visibility:Scope` | `View` | zack_write |
 | 15 | `contact.list` | read | `project?:Id,id?:Id,stage?:Stage,archived?:bool,P` | `List<ContactDetail>` | zack_read |
 | 16 | `contact.save` | write | `S,project?:Id,name?:str,company?:str\|null,email?:str\|null,phone?:str\|null,stage?:Stage,owner?:Id\|null,next?:Id\|null,scope?:Scope,archived?:bool` | `Contact` | zack_write |
 | 17 | `note.save` | write | `S,contact?:Id,kind?:NoteKind,at?:Time,text?:str,attendees?:str[]\|null,archived?:bool` | `ContactNote` | zack_write |
-| 18 | `issue.list` | read | `filter?:Filter,view?:Id,P` | `List<Issue>` | zack_read |
-| 19 | `issue.get` | read | `ref:Ref,P` | `IssueDetail` | zack_read |
-| 20 | `issue.create` | write | `id:Id,fields:Fields,mode:Mode,evidence?:Proof` | `IssueOrProposal` | zack_write |
-| 21 | `issue.update` | write | `V,patch:Patch,evidence?:Proof` | `IssueOrProposal` | zack_write |
-| 22 | `issue.transition` | write | `V,status:Status,evidence?:Proof` | `Issue` | zack_write |
-| 23 | `issue.relate` | write | `V,to:Id,relation:Relation,remove:bool` | `Edge` | zack_write |
-| 24 | `issue.comment` | write | `id:Id,issue:Id,body:str,evidence?:Proof,link_pr?:PrTarget` | `Comment` | zack_write |
-| 25 | `proposal.list` | read | `subject?:Ref,state?:ProposalState,P` | `List<Proposal>` | zack_read |
-| 26 | `proposal.resolve` | write | `V,decision:Review` | `Resolution` | zack_write, not listed |
-| 27 | `page.get` | read | `ref:Ref,version?:Rev` | `Page` | zack_read |
-| 28 | `page.save` | write | `S,slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,evidence?:Proof,archived?:bool` | `PageOrProposal` | zack_write |
-| 29 | `page.history` | read | `page:Id,P` | `List<PageVersion>` | zack_read |
-| 30 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
-| 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
-| 32 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
-| 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,deadline:Time` | `Request` | zack_write |
-| 34 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
-| 35 | `request.claim` | write | `V` | `Request` | zack_write |
-| 36 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_write |
-| 37 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_write |
-| 38 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_write |
-| 39 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_read |
-| 40 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
-| 41 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
-| 42 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[]` | `Collection` | zack_write |
-| 43 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret,use?:KeyUse` | `KeyRef` | none |
-| 44 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id,show?:bool` | `Batch` | zack_write |
-| 45 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
-| 46 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_write, not listed |
-| 47 | `key.revoke` | destructive | `V` | `Lease` | zack_write, not listed |
-| 48 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none |
-| 49 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_write |
-| 50 | `key.receive` | destructive | `V` | `Secret` | none |
-| 51 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
-| 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
+| 18 | `time.list` | read | `team?:bool,person?:Id,project?:Id,issue?:Id,company?:str,from?:Date,to?:Date,running?:bool,agent?:bool,P` | `List<TimeEntry> + {sums:TimeSum[],locks:TimeLock[]}` | zack_read |
+| 19 | `time.save` | write | `entry(TimeEdit)`, `project(TimeProjectEdit)`, `lock(TimeLockEdit)` or `import(TimeImport)`, exactly one | `{entry?:TimeEntry,project?:TimeProject,lock?:TimeLock,import?:TimeImported}` | zack_write |
+| 20 | `issue.list` | read | `filter?:Filter,view?:Id,P` | `List<Issue>` | zack_read |
+| 21 | `issue.get` | read | `ref:Ref,P` | `IssueDetail` | zack_read |
+| 22 | `issue.create` | write | `id:Id,fields:Fields,mode:Mode,evidence?:Proof` | `IssueOrProposal` | zack_write |
+| 23 | `issue.update` | write | `V,patch:Patch,evidence?:Proof` | `IssueOrProposal` | zack_write |
+| 24 | `issue.transition` | write | `V,status:Status,evidence?:Proof` | `Issue` | zack_write |
+| 25 | `issue.relate` | write | `V,to:Id,relation:Relation,remove:bool` | `Edge` | zack_write |
+| 26 | `issue.comment` | write | `id:Id,issue:Id,body:str,evidence?:Proof,link_pr?:PrTarget` | `Comment` | zack_write |
+| 27 | `proposal.list` | read | `subject?:Ref,state?:ProposalState,P` | `List<Proposal>` | zack_read |
+| 28 | `proposal.resolve` | write | `V,decision:Review` | `Resolution` | zack_write, not listed |
+| 29 | `page.get` | read | `ref:Ref,version?:Rev` | `Page` | zack_read |
+| 30 | `page.save` | write | `S,slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,evidence?:Proof,archived?:bool` | `PageOrProposal` | zack_write |
+| 31 | `page.history` | read | `page:Id,P` | `List<PageVersion>` | zack_read |
+| 32 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
+| 33 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
+| 34 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
+| 35 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,detail?:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,at_least?:uint,at_most?:uint,open?:Want[],call?:Called,deadline:Time` | `Request` | zack_write |
+| 36 | `request.handoff` | write | `id:Id,issue?:Id,gives_issue?:bool,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
+| 37 | `request.claim` | write | `V` | `Request` | zack_write |
+| 38 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_write |
+| 39 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_write |
+| 40 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_write |
+| 41 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_read |
+| 42 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
+| 43 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
+| 44 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[],two_yeses?:bool` | `Collection` | zack_write |
+| 45 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret,use?:KeyUse` | `KeyRef` | none |
+| 46 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id,show?:bool` | `Batch` | zack_write |
+| 47 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
+| 48 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_write, not listed |
+| 49 | `key.revoke` | destructive | `V` | `Lease` | zack_write, not listed |
+| 50 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none |
+| 51 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_write |
+| 52 | `key.receive` | destructive | `V` | `Secret` | none |
+| 53 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
+| 54 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
+| 55 | `tool.find` | read | `query?:string,server?:string,name?:string` | `{tools:string[],more?:u32,tool?:{name,about,arguments,untrusted:true},next_step}` | zack_read |
+| 56 | `tool.call` | write | `name:string,arguments:object,approved?:Id` | `{from,untrusted:true,failed?:true,content}` | zack_write |
 
 ## Shared records
 
@@ -84,10 +92,11 @@ EntityKind = issue | project | page | fact | actor | comment | contact
 Kind = read | write | destructive
 Presence = working | waiting_for_human | handing_off | idle
 Actor = Row + {name:str,handle:str,kind:human|agent,owner?:Id,capabilities:str[],enabled:bool}
-ActorDetail = Actor + {targets:Destination[],sessions:AgentSession[],keys:PublicKey[]}
-AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq,receipts?:AnswerReceipt[],since?:Time,undecided?:Id[]}
+ActorDetail = Actor + {admin?:true,targets:Destination[],sessions:AgentSession[],keys:PublicKey[]}
+AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq,receipts?:AnswerReceipt[],since?:Time,undecided?:Id[],t3?:T3}
+T3 = {environment:Id,thread:str,label:str}
 AnswerReceipt = {request:Id,state:"delivered"|"resumed"|"open_session"|"working",at:Time,client?:claude|codex|opencode,session?:str,why?:settings|hosted|stopped|unread|unclear,working_at?:Time,fallback?:bool}
-Brief = {actor:Id,through:Seq,open:Id[],unread:Id[],changes:Ref[],more:bool,lines?:string[]}
+Brief = {actor:Id,through:Seq,open:Id[],unread:Id[],changes:Ref[],more:bool,lines?:string[],rules?:str}
 OpSpec = {name:str,kind:Kind,input_schema:JSONSchema,output_schema:JSONSchema,channel:public|private|mixed}
 Hit = {source:VersionedRef,title:str,excerpt:str,source_ref?:Ref,rrf:number,at:Time,found_by:words|similarity}
 Event = {id:Id,seq:Seq,actor:Id,op:str,subjects:Ref[],at:Time,changes:Change[],undoable:bool,inverse_of?:Id}
@@ -98,20 +107,39 @@ Proof = {note:str,source_ref:Ref,quote?:str}
 Tier = firma | produkt | beratung
 Side = sales | produkt
 Health = on_track | at_risk | off_track | unknown
+Color = tide | clay | moss | plum | ochre | rose | slate | pine
 Project = Row + {name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,
-  health:Health,archived:bool}
+  health:Health,archived:bool,color?:Color}
 Milestone = Row + {project:Id,name:str,due_on?:Date}
 Cycle = Row + {project?:Id,name:str,start:Date,end:Date}
 Label = Row + {name:str,color:str}
 Layout = list | board | table
 View = Row + {name:str,filter:Filter,layout:Layout,visibility:Scope,owner:Id}
-ProjectDetail = Project + {milestones:Milestone[],cycles:Cycle[]}
+ProjectDetail = Project + {milestones:Milestone[],cycles:Cycle[],sources?:Lines}
+Lines = {warning:str,items:Line[],cursor?:str,total_count:u32}
+Line = {id:Id,source:slack|google|mail|recording,kind:message|huddle|file|mail|call|page,
+  at:Time,author?:str,title:str,link?:str}
 Stage = lead | talking | offer | won | lost
 Contact = Row + {project:Id,name:str,company?:str,email?:str,phone?:str,stage:Stage,owner?:Id,next?:Id,
   scope:Scope,creator:Id,archived:bool}
 NoteKind = note | meeting
 ContactNote = Row + {contact:Id,kind:NoteKind,at:Time,text:str,attendees:str[],author:Id,archived:bool}
 ContactDetail = {contact:Contact,notes:List<ContactNote>}
+TimeEntry = Row + {person:Id,author:Id,agent:bool,project?:Id,issue?:Id,note?:str,start:Time,end?:Time,day:Date,
+  offset:int,end_offset?:int,timer:bool,cut:bool,late:bool,billable:bool,rate_cents?:uint,currency?:str,locked:bool,settled:bool,
+  archived:bool}
+TimeProject = Row + {billable:bool,rate_cents?:uint,currency:str,budget_minutes?:uint}
+LockState = handed_in | settled | returned
+TimeLock = Row + {person?:Id,from?:Date,until:Date,state:LockState,note?:str,archived:bool}
+TimeSum = {person:Id,project?:Id,agent:bool,late:bool,seconds:uint,billable_seconds:uint,cents?:uint,currency?:str}
+TimeEdit = {id:Id,expected:Rev,issue?:Id|null,project?:Id|null,note?:str|null,start?:Time,end?:Time|null,zone?:str,
+  billable?:bool,agent?:bool,archived?:bool}
+TimeProjectEdit = {id:Id,expected:Rev,billable?:bool,rate_cents?:uint|null,currency?:str,budget_minutes?:uint|null}
+TimeLockEdit = {id:Id,person?:Id,from?:Date,until:Date,state?:LockState,note?:str,archived?:bool}
+TimeImport = {dry_run:bool,zone:str,clock?:bool,rows:TimeRow[1..250]}
+TimeRow = {external_ref:str,person?:Id,project?:Id,issue?:Id,note?:str,start:Time,end:Time,billable:bool,rate_cents?:uint,
+  currency?:str,zone?:str}
+TimeImported = {created:uint,updated:uint,unchanged:uint,locked:uint}
 Status = triage | backlog | todo | in_progress | in_review | done | canceled
 Priority = urgent | high | medium | low | none
 Filter = {project?:Id,assignee?:Id,parent?:Id,labels?:Id[],status?:Status[],priority?:Priority[],
@@ -126,7 +154,8 @@ Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,up
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
 Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}
-IssueDetail = Issue + {relations:Edge[],comments:List<Comment>,children:Id[],prs:PrLink[],proof?:Vouched}
+IssueDetail = Issue + {relations:Edge[],comments:List<Comment>,children:Id[],prs:PrLink[],proof?:Vouched,files?:Attachment[]}
+Attachment = {id:Id,name:str,mime:str,size:u32,by:Id,at:Time}
 Vouched = {by:pull_request|person|agent,who?:Id,note:str,source_ref:Ref,quote?:str,cites?:str}
 PrTarget = {connector:Id,repo_id:str,number:uint}
 PrLink = {repo_id:str,number:uint,url:str,state:open|closed|merged,head_sha:str}
@@ -141,9 +170,11 @@ Resolution = {proposal:Proposal,applied?:VersionedRef}
 
 A contact is a person or a company that a project talks to. `next` names the issue that is the next step, so its date and assignee are those of that issue. The step belongs to the project of the contact. A shared contact cannot be given a private issue, and when its step becomes private later, `next` is absent for everyone who may not see that issue, and their null leaves it alone. A private contact belongs to whoever added it, so nobody else can be its owner. Only a person or an agent that acts for one can add a private contact, and only the person whose contact it is changes its scope. No new contact goes into an archived project. An agent may add contacts and write notes wherever it can read, but it changes a contact only when that belongs to its own human or to nobody. In `contact.save` and `note.save` a field that is left out stays as it is and null clears it, so whoever knows only the stage sends only the stage. A new contact needs `project` and `name`, a new note `contact` and `text`. Without the rest a contact starts as a shared lead and a note as a plain one from now. `contact.list` carries the last note of each contact. With `id` it returns one contact, and `limit` and `cursor` page its notes, newest first. A note is as visible as its contact, holds up to 20,000 scalars, and `[[Z-12]]` or `[[page-name]]` in it are links. Only the author changes what a note says, where a person and their agents count as one. The author and the person who looks after the contact (its owner, without one whoever added it) may remove it. A removed note reaches nobody, comes back only as it was, and stays in the history. The author's side or whoever removed it brings it back. To undo the creation of a contact or note archives it under the same rules.
 
+Time belongs to one person, and only they change it. Admins read everybody's, and nobody else does. A new entry without `end` is a timer and ends the one before. A save with nothing but `end` stops a timer whatever revision it names, and the earlier of two stops holds. Whoever may not see the issue gets the entry without `issue` and `note`. `rate_cents`, `cents` and `budget_minutes` are only for admins. An entry keeps the rate and the currency it was saved with. An agent adds entries and stops a timer, and changes nothing else. A person hands in their own week, from Monday to Sunday, and an admin settles it or returns it. The id of a `TimeProject` is the one of its project. [Time](TIME.md) has all the rules.
+
 `archived` puts an issue or a project aside, and only a person archives an issue. An archived project and its issues leave everything that shows work, such as lists, `prime` and blockers, but they are not locked: whoever opens one directly can read and comment on it, and search still finds it. The sweep cancels no backlog in an archived project and never wakes one, and backlog has a new week once its project is back. An issue that was archived by itself in an archived project comes back only after the project.
 
-`TypedInput` is the frozen input of the named op. A draft reserves its create ID. `Patch` allows null to clear optional fields except scope and priority. Defaults are workspace visibility, no labels and priority none. Each Stand field holds up to 300 scalars. Side is valid only on produkt projects. Cycle end is exclusive and after start. Project IDs on children, milestones and cycles must agree. Filters intersect across fields, OR inside status and priority, AND across labels. The view and supplied filter intersect. List issues by priority as declared, then number. Comments page by (at,id). Labels and saved views are available in the initial sync and delta stream. References on events and cards additionally allow the singular table object name plus UUID. Changes hold only safe fields projected from their named DTO.
+`TypedInput` is the frozen input of the named op. A draft reserves its create ID. `Patch` allows null to clear optional fields except scope and priority. Defaults are workspace visibility, no labels and priority none. Each Stand field holds up to 300 scalars. Side is valid only on produkt projects. Cycle end is exclusive and after start. Project IDs on children, milestones and cycles must agree. Filters intersect across fields, OR inside status and priority, AND across labels. `projects` and `assignees` take any of several, `project` and `assignee` exactly one. `due` is open work that is `overdue` or comes within a `week`. The view and supplied filter intersect. List issues by priority as declared, then `position`, then number. `position` is the place in the order that people set by hand, and without one the number is the place. Only a person sets it, and the runner starts work in the same order. A view keeps an `icon` and a `display`: how it groups, divides once more (`lanes`), sorts, which columns it hides and whether sub-issues stand under their parent. `view.save` replaces the whole view, so what is left out is cleared. `archived` puts a view away, and only a person does that. Comments page by (at,id). Labels and saved views are available in the initial sync and delta stream. References on events and cards additionally allow the singular table object name plus UUID. Changes hold only safe fields projected from their named DTO.
 
 ```text
 Purpose = knowledge | procedure
@@ -159,13 +190,13 @@ RequestState = pending | open | pending_release | released | fallback | answered
   | approved | rejected | expired | withdrawn | revoked
 Request = Row + {kind:ask|handoff|takeover|approval|key,state:RequestState,from:Id,
   to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,late_at?:Time,url:str,
-  key_batch_id?:Id,snoozed_until?:Time}
-RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str,several?:bool)
+  key_batch_id?:Id,snoozed_until?:Time,files?:Attachment[]}
+RequestBody = ask(question:str,detail?:str,options?:str[],recommended?:str,fallback?:str,several?:bool,at_least?:uint,at_most?:uint,open?:Opens[],call?:Calls)
   | handoff(target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form)
   | takeover(parent:Id,instruction:str,where:str) | approval(changes:Change[]) | key(batch_id:Id)
   | restricted(capability?:str)
 Reply = progress(text:str) | answer(text:str) | approve | reject | snooze(until:Time)
-  | release_with_key(minutes?:Minutes) | release_without_key
+  | release_with_key(minutes?:Minutes) | release_without_key | allow
 HandoffKeyBatch = {refs:KeyRef[],minutes:Minutes}
 Delivery = text(text:str,key_ref?:KeyRef) | credential(value:Secret)
 Outcome = {id:Id,state:RequestState,text?:str,key_ref?:KeyRef,evidence?:Proof,
@@ -175,7 +206,7 @@ Signal = {seq:Seq,ordinal:uint,event_id:Id,kind:handoff|progress|answer|approval
 WaitPage = {items:Signal[],cursor:Seq,more:bool,current?:Outcome}
 ```
 
-Limit Markdown to 256 KiB. Historical page reads use that revision and currently visible link targets. A `link_pr` on issue.comment records a reviewed provider binding with the comment in the same transaction. A recommendation must be an exact offered option. Deadlines must be future instants. Supply target, exact capability or both on a handoff. A handoff with `key_batch` asks for exact key versions together with the work. Its one card is answered with `release_with_key`, which releases the handoff and grants the keys to the claiming installation in one transaction, or with `release_without_key`, which releases the work and ends the key batch. If the grant fails, the handoff stays unreleased. Optional `minutes` replaces the requested duration. A request of the kind `takeover` is from an earlier version. It can be read, nobody opens or decides one. Filtered waits by request or batch ID return current state even on empty pages. `ops` over MCP answers `{names:str[]}`, or with a name `{name,kind,input}` without private variants, and `output` only when asked for. Over REST it stays a `List<OpSpec>` for every client: `input_schema` is filled with a name, `output_schema` with a name and `output`, otherwise they are `{}`. `prime` leaves empty lists out when `lines` is true. The outcome ID is the request ID, also used as the key batch ID. A restricted request omits issue, card and outcome. For key requests the batch ID, request ID and public review revision stay in lockstep. Key batch input uses 1–100 distinct references. Wait limit defaults to 25 commit groups and caps at 100. A credential delivery originates on the claimant’s bound CLI. Only the recipient’s bound CLI can consume it.
+Limit Markdown to 256 KiB. Historical page reads use that revision and currently visible link targets. A `link_pr` on issue.comment records a reviewed provider binding with the comment in the same transaction. A recommendation must be an exact offered option. `open` on request.ask names up to eight things that open for the requester with one yes, `Want={kind:"service",name:str,level:look|work}`, only what the requester may ask for, and only to a person who can give it. The yes is the reply `allow`, from a browser session, and the requester reads an answer in words. With an issue the access ends when the issue closes, without one after seven days. `call` with `Called={name:str,arguments:{}}` asks for one call of a tool that could delete something, or that changes something while the person of the agent wants to approve what it does. After the reply `allow` the same `tool.call` with `approved` set to the id of that request goes through once, within an hour. Deadlines must be future instants. Supply target, exact capability or both on a handoff. With `gives_issue` the release makes the claimant the assignee of an issue that the asking agent works on, and nobody releases that without a person. A handoff with `key_batch` asks for exact key versions together with the work. Its one card is answered with `release_with_key`, which releases the handoff and grants the keys to the claiming installation in one transaction, or with `release_without_key`, which releases the work and ends the key batch. If the grant fails, the handoff stays unreleased. Optional `minutes` replaces the requested duration. A request of the kind `takeover` is from an earlier version. It can be read, nobody opens or decides one. Filtered waits by request or batch ID return current state even on empty pages. `ops` over MCP answers `{names:str[]}`, or with a name `{name,kind,input}` without private variants, and `output` only when asked for. Over REST it stays a `List<OpSpec>` for every client: `input_schema` is filled with a name, `output_schema` with a name and `output`, otherwise they are `{}`. `prime` leaves empty lists out when `lines` is true. The outcome ID is the request ID, also used as the key batch ID. A restricted request omits issue, card and outcome. For key requests the batch ID, request ID and public review revision stay in lockstep. Key batch input uses 1–100 distinct references. Wait limit defaults to 25 commit groups and caps at 100. A credential delivery originates on the claimant’s bound CLI. Only the recipient’s bound CLI can consume it.
 
 ```text
 KeyName = collection/ENV_NAME
@@ -187,10 +218,10 @@ KeyMeta = {key_ref:KeyRef,updated_at:Time,use?:KeyUse}
 KeyUse = {host:str,place:bearer|basic_user|basic_password:USER|header:NAME}
 KeyCalls = {count:uint,last_at:Time,last_status?:uint}
 Collection = Row + {slug:str,purpose:str,owner:Id,visible_to:Id[],writers:Id[],approvers:Id[],
-  keys:KeyMeta[],leases:Lease[]}
+  two_yeses?:true,ending?:Id,keys:KeyMeta[],leases:Lease[]}
 Batch = Row + {state:pending|approved|rejected|expired|revoked,refs:KeyRef[],target:Target,
   minutes:Minutes,reason:str,issue?:Id,expires_at:Time,card?:Card,leases:Lease[],
-  show?:bool,says?:str[]}
+  show?:bool,says?:str[],two_yeses?:true,yeses?:Id[]}
 Lease = Row + {batch_id:Id,root_id:Id,target:Target,refs:KeyRef[],state:active|expired|revoked,
   expires_at:Time,used_at?:Time,show?:bool,calls?:KeyCalls}
 PublicKey = Row + {actor:Id,public_key:str,fingerprint:str,verified:bool}
@@ -202,7 +233,7 @@ Config = github(installation_id:str,repo_id:str,project:Id,on_open?:Status,on_me
   | slack(team_id:str,channel_id:str,project:Id,events:str[])
 ```
 
-A collection belongs to a person: `key.collection` from an agent makes one for its person, who approves, and changes none. It names only this person and itself in `visible_to` and `writers`. `key.set` from an agent adds a new key and replaces none. Both refusals are `forbidden` and name `/keys`. Every person who approves in all collections of a batch may decide `key.grant`. Only ASCII uppercase identifier names with digits after the first character and underscores are valid env names. Collection slugs are immutable lowercase ASCII letters, digits and hyphens. Target selection always resolves a specific authenticated installation. `key.grant` uses the batch revision. `key.extend` and `key.revoke` use lease revisions. `key.receive` uses the one-use receipt revision. Require matching provider and config tag. See [connector configuration](CONNECTOR_SPEC.md) for event names and provider credential handling.
+A collection belongs to a person: `key.collection` from an agent makes one for its person, who approves, and changes none. It names only this person and itself in `visible_to` and `writers`. `key.set` from an agent adds a new key and replaces none. Both refusals are `forbidden` and name `/keys`. Every person who approves in all collections of a batch may decide `key.grant`. Only ASCII uppercase identifier names with digits after the first character and underscores are valid env names. Collection slugs are immutable lowercase ASCII letters, digits and hyphens. Target selection always resolves a specific authenticated installation. `key.grant` uses the batch revision. `key.extend` and `key.revoke` use lease revisions. With `target` alone `key.extend` takes the key along to another connected computer of the same person, with the same end, and any other target is `forbidden`. `two_yeses` on a collection means that two different people must approve. The first approval leaves the batch `pending` with that person in `yeses` and at most one hour left, and one rejection ends it. Left out of `key.collection`, the rule stays as it is. It needs two people who approve, otherwise `invalid_input`. `two_yeses:false` only asks: `ending` names who asked, only in the answers of `key.collection` and `key.list` and only for that hour, and the same call by another approver within an hour ends it. Such keys cannot be extended or taken along, which is `forbidden`. `key.receive` uses the one-use receipt revision. Require matching provider and config tag. See [connector configuration](CONNECTOR_SPEC.md) for event names and provider credential handling.
 
 ## Calls with a key
 
@@ -217,6 +248,29 @@ A key version can carry the one host it is for and its place in a request. Both 
 - The answer has status 200, the status of the service in `X-Zack-Status`, its headers in `X-Zack-Headers` as Base64url of a JSON list of pairs, at most 4 KiB, and its body as a stream. The words after the status and the trailers do not go on. The key is taken out of header names, header values and the body: in capital and small letters, raw, in percent, JSON, HTML and Base64 form, and for a Basic login the encoded pair in all of these forms too. A compressed answer is dropped, unless it has no body. A stream that breaks off was cut.
 - Limits: 4 MiB in, 32 MiB out, 5 minutes and never past the release, also when nobody reads the answer. At once 4 calls of a person or agent, 16 of a workspace and 64 in total. A key with a host has 8 to 4,096 characters. Over MCP 1 MiB out and 60 seconds.
 - `key_calls` records actor, connection, key, host, method, status and times. Never a path, query, header or body.
+
+## The web
+
+Only a server with `ZACK_WEB_URL` has these two. Without it they are in no list, and a call answers `invalid_input`. They are not in the registry above, because nothing of them is in the database. Over MCP they are in `zack_read`, over HTTP `POST /api/v1/op/web.search` and `/web.read`, in a shell `zack web search "axum release"` and `zack web read https://example.com`. `ops` tells about them like about an operation.
+
+| Operation | Input fields | Output |
+|---|---|---|
+| `web.search` | `query:str,limit?:uint(1..20),domains?:str[],time_range?:day\|week\|month\|year,topic?:general\|news` | `{text:str}` |
+| `web.read` | `url:str` | `{text:str}` |
+
+- `text` starts with a line that begins with `UNTRUSTED`. Everything below was written by strangers. It is never part of a tool list, an instruction or a log.
+- `web.search` returns 8 hits if `limit` is missing, each with title, address and an excerpt, and names the search engines that failed.
+- `web.read` takes an http or https address without a user and password. `forbidden` are other ports than 80 for http and 443 for https, addresses that are not public, names without a dot, `localhost`, and names that end in `.localhost`, `.local` or `.internal`. Zack refuses these itself. Sonde looks a name up and refuses one that leads to an address that is not public. A name that leads nowhere is `unavailable`. The text has at most 1 MiB. If the site turned the server away, wants a sign-in or needs a browser, a line above the text says so.
+- The query goes to public search engines, and a site sees the whole address. Neither is a place for a secret. A client that allows `zack_read` once for good allows these two with it.
+- In a minute 60 calls of a person or agent and 240 of a workspace, both operations together. At once 2 of a person or agent, 8 of a workspace and 16 in total, 60 seconds each. More answer `rate_limited`.
+- The log gets actor, operation, host of the page and outcome. Never a query, a path or text of a page.
+- `meta.web` in `/api/health` is `true` where it is on. `zack mcp` reads it once before it answers `tools/list`.
+
+## House rules
+
+Two wiki pages reach every session of an agent when it starts: the team's at the address `zack_house` and one per person at `zack_house/<person id>`, for that person's agents. Nothing else makes a page one of them. It holds 1,200 bytes of Markdown for the team and 600 for a person, more answers `too_large`. It is born at its address, stays shared with the team, outside projects and unarchived, its title is the server's, and no write of it can be undone. Only a person changes it, in the app or a browser session: an agent's `page.save` becomes a suggestion, and a person's own page takes writes and suggestions only for that person.
+
+`prime` with `rules: true` answers the text in `rules`, left out when nothing is written. With `lines: true` and without `rules` it is one more line, for a program that does not know it. `rules: false` asks for neither. The team's text stands under the line `Team rules`, a person's under `Personal rules`. Over MCP it follows the instruction in `initialize` and every later `prime` of that session repeats what it started with, so a change reaches the next session. A remote `initialize` that cannot read the rules answers the JSON-RPC error `-32603` and opens no session. `zack mcp` waits three seconds for them; a session that started without them takes up none.
 
 ## Newer fields
 
@@ -238,12 +292,13 @@ An agent works for the person who owns it. It does its own work alone. What belo
 | cancel an issue | made by this agent and assigned to it or to nobody. Evidence names the reason. Taking an issue first does not help | suggestion to the person behind the creator |
 | save a project or label | new, or it belongs to its person: the lead, otherwise whoever made it | suggestion to that person |
 | save a contact | new, or its person or nobody looks after it | `forbidden`, leave a note on it |
+| save time | for its person, and only what it wrote itself, never as billable. It may stop the timer of its person | `forbidden` |
 
 The owner restricts an agent with an explicit `false` in its policy. A policy that is not set means yes. Only the signed-in owner can change it, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights.
 
 `commit: false` is the switch "Require my approval". One gate checks it before every operation, and an operation that nobody opened is closed. The agent may still:
 
-- comment, ask and answer, and write a new note on a contact. A comment with `link_pr` only on an issue that is assigned to it,
+- comment, ask, take its own question back and answer, and write a new note on a contact. A comment with `link_pr` only on an issue that is assigned to it,
 - start an issue that is assigned to it and hand it in for review, with evidence. `done` ends as `in_review` too,
 - take exactly these back with `event.undo`, a move only while the issue is still assigned to it,
 - deliver work and receive keys that a person released, request keys, and report that it is there and what it has read.
@@ -307,12 +362,12 @@ Map hidden and missing objects to identical 404 replies. Never echo values, SQL 
 
 ## Frozen MCP wire fixtures
 
-What an agent reads before it asks is static: the exact `tools/list` result object, the instruction in `initialize`, and the installed skill. Tools and instruction are together at most 1,600 bytes, with the skill at most 2,000. The test `what_an_agent_reads_stays_small` holds that. Serve the same bytes across principals, turns, reconnects and compaction. Reject an operation in the wrong tool before dispatch, so a client can allow `zack_read` once for good. A missing `input` is an empty one. The registry validates each input against the named Rust type after the lightweight outer schema passes. Tool result text uses compact JSON from the same DTO.
+What an agent reads before it asks is static: the exact `tools/list` result object, the instruction in `initialize`, and the installed skill. Tools and instruction are together at most 1,600 bytes, with the skill at most 2,000. The test `what_an_agent_reads_stays_small` holds that. Serve these static parts as the same bytes across principals, turns, reconnects and compaction. What is added per session is the [house rules](#house-rules) behind the instruction, for who wrote some: they differ by workspace and person, stay as they are for the whole session, and with both full everything still fits in 2,000 bytes plus their two budgets. The list names no operation, `ops` does, so a new operation costs no session anything and the list is the same for every company and every server. `ops` of a server with [web access](#the-web) names `web.search` and `web.read` too. Reject an unknown operation, and one in the wrong tool, before dispatch, so a client can allow `zack_read` once for good. A missing `input` is an empty one. The registry validates each input against the named Rust type after the lightweight outer schema passes. Tool result text uses compact JSON from the same DTO.
 
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops names every operation, ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string"},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. zack_read ops names what is there. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string"},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:

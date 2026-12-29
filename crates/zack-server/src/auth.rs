@@ -8,7 +8,7 @@
 use crate::{
     App, AppRef, Problem, db, fields, is_json, is_loopback, json,
     keys::{b64, random, same, sha256, unb64},
-    mail::{self, Mail},
+    mail::{self, Body, Mail},
     nearest, not_json, peer_ip,
     private::Owner,
     read, text,
@@ -34,7 +34,7 @@ use zack_core::{
     Principal, Tx,
     auth::{live_token_sql, signed_in_sql, welcome_sql},
 };
-use zack_proto::{ErrorCode, Id, Input, Kind, OpChannel, Operation, Reply, Review, Time};
+use zack_proto::{ErrorCode, House, Id, Input, Kind, OpChannel, Operation, Reply, Review, Time};
 
 pub(crate) const ACCESS: &str = "zack_at_";
 pub(crate) const REFRESH: &str = "zack_rt_";
@@ -114,10 +114,12 @@ pub fn needs(input: &Input) -> Needs {
         Input::KeySsh(v) if v.verified => Needs::Browser,
         Input::RequestAnswer(v) => match v.reply {
             Reply::Progress { .. } => Needs::Rights,
-            Reply::ReleaseWithKey { .. } => Needs::Browser,
+            Reply::ReleaseWithKey { .. } | Reply::Allow {} => Needs::Browser,
             _ => Needs::Person,
         },
         Input::KeyGrant(_) | Input::KeyRevoke(_) | Input::ProposalResolve(_) => Needs::Person,
+        // The house rules are orders to every agent.
+        Input::PageSave(v) if House::reserved(&v.slug) => Needs::Person,
         // One names who approves, the other is the key.
         Input::KeyCollection(_) | Input::KeySet(_) => Needs::NotSaved,
         _ => Needs::Rights,
@@ -162,6 +164,12 @@ impl Caller {
     }
     /// Core checks the person's rights. This checks that it is the person.
     pub fn may_send(&self, input: &Input) -> bool {
+        // An agent's save of a page only ever proposes, so it may suggest house rules.
+        if let Input::PageSave(_) = input
+            && !self.human
+        {
+            return true;
+        }
         self.meets(needs(input))
     }
     pub fn meets(&self, needs: Needs) -> bool {
@@ -769,11 +777,16 @@ pub(crate) async fn start_login(
         return Ok(id);
     }
     let code_mail = Mail {
-        subject: &format!("{code} is your Zack code"),
-        title: &code,
-        line: "Your code for Zack. It works once, for 10 minutes. Not you? Ignore this mail.",
-        button: link.as_ref().map_or("Open Zack", |_| "Sign in"),
+        subject: &t!("auth.is_your_zack_code", code = code),
+        title: t!("company.your_code"),
+        line: t!("company.type_the_code"),
+        body: Body::Code(&code),
+        button: match link {
+            Some(_) => t!("actions.sign_in"),
+            None => t!("auth.open_zack"),
+        },
         link: link.as_deref().unwrap_or(&app.core.public_origin),
+        foot: t!("company.code_foot"),
     };
     mail::send(app, id, &email, &code_mail);
     Ok(id)
@@ -1108,7 +1121,7 @@ async fn email(State(app): AppRef, request: Request) -> Result<Response, Problem
     let id = start_login(&app, &parts, &input.email, input.workspace, next, None).await?;
     let body = serde_json::json!({
         "challenge_id": id, "expires_in": 600,
-        "message": "If this address has access, a code is on its way.",
+        "message": t!("auth.if_this_address_has_access"),
     });
     Ok(json(200, body.to_string()))
 }
@@ -1142,7 +1155,7 @@ async fn verify(State(app): AppRef, request: Request) -> Result<Response, Proble
     };
     let (actor, cookie) = finish_login(&app, &parts, secret).await.map_err(|code| {
         if code == ErrorCode::Unauthenticated {
-            Problem::new(code, "This code is wrong, used or expired.")
+            Problem::new(code, t!("auth.this_code_is_wrong_used"))
         } else {
             code.into()
         }

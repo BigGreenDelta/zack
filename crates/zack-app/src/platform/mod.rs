@@ -5,10 +5,12 @@
 mod alone;
 pub mod anywhere;
 mod bench;
+pub mod command;
 pub mod context;
 mod desk;
 pub mod frame;
 pub mod glass;
+pub mod icon;
 mod install;
 pub mod leave;
 pub mod links;
@@ -17,6 +19,7 @@ pub mod moving;
 pub mod notify;
 mod owned;
 mod tidy;
+pub mod tray;
 pub mod update;
 pub mod window;
 
@@ -38,6 +41,7 @@ pub struct Shell {
     pub pretend: Option<ChromeInsets>,
     pub notes: notify::Notes,
     pub rehearsal: notify::Rehearsal,
+    pub corner: tray::Corner,
     pub update: update::Update,
     /// This copy does not run from where it can stay, but from this disk image if it has a name.
     pub(crate) away: Option<PathBuf>,
@@ -45,6 +49,8 @@ pub struct Shell {
     /// The context menu Rune asks us to draw where the system has none.
     pub menu: Option<context::Open>,
     pub(crate) window: Option<WindowHandle>,
+    /// How another thread brings something back to the window.
+    pub(crate) hand: Option<rune::AppHandle<State>>,
     /// The window has the keyboard, so the person is looking at it.
     pub focused: bool,
     /// Zack has the key of [`anywhere`], so it may be shown.
@@ -170,12 +176,16 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         // Rune has asked for the key before the window opens.
         let refused = shell.take_shortcut_errors();
         has &= refused.is_empty();
+        let app = shell.clone();
         shell.update(move |s: &mut State, tx: &mut Tx| {
+            s.shell.corner.app = Some(app);
             s.shell.leave = here;
             s.shell.zoom = place.zoom();
             s.shell.place = place;
             s.shell.window = Some(w);
             moving::look(s);
+            s.shell.hand = Some(updates.clone());
+            icon::start(s.settings.light);
             s.shell.update.start(updates);
             s.shell.anywhere = has;
             anywhere::refused(s, &refused, tx);
@@ -215,7 +225,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let updated = update::poll(s, tx);
     let asked = notify::rehearse(s, now, tx);
     notify::poll(s);
-    let ended = leave::poll(s);
+    tray::poll(s);
+    let ended = leave::finish(s, tx) | leave::poll(s);
     let offered = moving::poll(s);
     dressed | linked | updated | asked | ended | offered
 }

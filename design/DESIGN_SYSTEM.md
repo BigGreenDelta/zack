@@ -229,7 +229,7 @@ Never on hover, navigation, opening, closing or typing, and never while a worksp
 | macOS | Traffic lights sit in a 28 pt strip above the sidebar header; the strip is a drag region |
 | Search pill | 32 high, 10 below it |
 | Nav row | 30 high, project row 28, 1 apart, 12 between groups |
-| Dock | Agents & Vault, Theme, then presence strip 42 high, 6 above it |
+| Dock | Agents & Vault, Settings, then presence strip 42 high, 6 above it |
 | Board | 5 columns `minmax(216, 1fr)`, 8 apart, 12 padding, then the Done rail, 44 wide. Fits 1440 without scrolling |
 | Main panel | 8 from top, right and bottom, 0 from the sidebar, radius 10 |
 | Panel header | 44 high, padding 16 left, 10 right. One row for title, tabs and tools |
@@ -289,7 +289,11 @@ Also: `unknown` health is a hollow `idle` dot with "No update". A label's stored
 
 **Badge** 18 (28 in a handoff). Person: circle, one letter. Agent: square, radius 5, two lowercase letters. Fill `plate`, edge `line2`, text `ink2` 600. State dot only in the presence strip: 7 pt bottom right with a 1.5 pt cutout ring in the sidebar color. Badges there are 4 apart and never overlap.
 
-**Buttons** 28 high, 36 for the one action of a page, 22 for the micro button inside a row or card (12 pt text, radius 6, `control` with `line2`; "Approve" on drafts, and "Revoke" with its word in `ink2`). Filled: `accent.solid`, white. Secondary: `control` with `line2`. Quiet: no edge, `ink2`. Text action in tables: 12 / 500, no edge, `hover` fill, and its word ends on the column edge. One filled button per screen.
+**Buttons** 28 high, 36 for the one action of a page, 22 for the micro button inside a row or card (12 pt text, radius 6, `control` with `line2`; "Approve" on drafts, "2 questions" beside the number of an issue, and "Revoke" with its word in `ink2`). Filled: `accent.solid`, white. Secondary: `control` with `line2`. Quiet: no edge, `ink2`. Text action in tables: 12 / 500, no edge, `hover` fill, and its word ends on the column edge. One filled button per screen.
+
+**What an agent does** one line in `meta`: 6 pt dot, words, age, "Editing auth.rs · 10 s". Only the agent's own person sees it: on a card under the title, in a row behind it, at most 240 wide, in the Team drawer under the name, in the Agents table instead of the state. Dot: `needs` when it waits for you, `working` at work, a hollow `idle` one when it is quiet or idle. After a minute without a sign the line starts with "Last:", after five minutes the dot goes hollow. Nothing moves, and the age goes in steps of 5 s. Where room is short the words are cut and the age stays. In a list narrower than 900 the labels go first.
+
+**Now** (`G N`, or "Show large" in the Team drawer) covers the window and is read from two metres: one row per open session, 72 to 132 high, those that need you first, then quiet, working, idle. Beside the title it counts them, "5 waiting · 28 working". Project 32 % of the row's height, line 24 %, never below 17 pt. A second column only when rows would be lower than 88. It shows and has no menus, Esc leaves. The phone page `/now` has the same rows.
 
 **Option** min 40 high, radius 8, 6 apart, full width. Key cap, label, consequence on the right in `meta`, at least 16 apart. When the option is narrower than 460, the consequence goes to a second line under the label, on all options of the card. First option is the recommended one and filled. Checked multi-choice: `accent.tint` with `accent.mark` edge, and one filled "Confirm Germany, Austria" button below.
 
@@ -331,9 +335,23 @@ Also: `unknown` health is a hollow `idle` dot with "No update". A label's stored
 *Agent drafts* have a dashed edge, the Draft badge instead of a number, "by hermes-fra" and the Approve micro button, in the list and on the board. Approval assigns the next number and the toast names it. A number is never reused, also not after Undo. Until then status, priority, assignee and project are fixed ("Approve the draft first"), the card cannot be dragged, and Copy link gives a proposal link.
 *Board:* five open states side by side, own scroll, drag or `S`. Done is a 44 rail with ring and count, a click unfolds it, a card can be dropped on it. While a card is in the hand, a column that does not take it is at 40% and says why instead of its count: "Todo first". When the columns do not fit, a 48 pt fade on the cut side and a slim scrollbar show that there is more.
 
+*Dividing a list:* the arrow button in the header, Cmd K and a right-click on the head of a group offer the same: group by, then group by (on a board: rows), sort by, and sub-issues under their parent. A group inside a group has a 28 head in `META_M`. A board with rows keeps the heads of its columns in place, its cards are all 110 high with two lines of title, and a click on the head of a row shuts it. "Hide column" stands on the right-click of its head, and a hidden column is a 44 rail like Done.
+
+*Dragging:* rows and cards. The group that would take them lights up, and sorted by manual order a 2 pt line in `accent.mark` shows the place. What is marked goes along, and the pointer carries "3 issues". A project in the sidebar takes them too.
+
+*Filter and views:* a chip opens its values with a click on its name, the cross takes it away. An open view that no longer looks as it was saved offers "Update view" in the same bar. The dialog has the name, sixteen pictures and "Everyone" or "Only you".
+
 Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, From), description, sub-issues, relations, activity, comment. Undo stands beside every agent write that changed a value.
 
-**Projects.** Overview table, Roadmap, Cycles as tabs. Roadmap: lanes 48, bars 24 in `plate`, one tone, with "2 of 10 done" below the name. Three weeks with nothing due are a hole in the bar that says "Nothing due" where the words fit, once until something is due, also across a milestone. Issues due are 6 pt dots below the bar. Milestones as 10 pt diamonds (filled when reached), today as a 1.5 pt ink line. Left column: bead, name, health dot and word. Beside each bar the next milestone and its date, "Next Webhooks verified Dec 30", on the left when the bar runs to the edge. If that date has passed: "Previews, due Dec 19", "8 days late" in `needs.ink`, and a dashed `needs.glyph` box from the end of the bar to today. A one-line legend below. "New project" is a secondary button in the header: name, goal, lead, target date. Project page: goal, health, progress, lead, date, milestones, issues. `Sales | Product` only on projects marked as a product. Cycles tab only if the workspace uses cycles; its bar is gray, not colored by state. The API keeps cycles per project; the tab joins cycles with the same dates into one list.
+*Properties* is one small window for one issue or all that are marked: labels, milestone, cycle, start, parent, relations and "Only you". A sub-issue is typed where the sub-issues stand. *History* stands between the comments: one line per change, what one person did in one go folded into one, Undo on each line that the server can take back, and struck through afterwards.
+
+*Files* are small pictures and rows under the description, and beside the comment being written. Drop, paste or the clip adds them, the pen beside it opens a sheet that is white in every theme. A click on a picture shows it large, `←` `→` go on.
+
+*One line* (`Q`, or `Ctrl Alt Z` from any program) makes an issue only its writer sees: "Call the printer tomorrow" keeps the day apart from the title.
+
+**Projects.** Overview table, Roadmap, Cycles as tabs. Roadmap: lanes 48, bars 24 in `plate`, one tone, with "2 of 10 done" below the name. Three weeks with nothing due are a hole in the bar that says "Nothing due" where the words fit, once until something is due, also across a milestone. Issues due are 6 pt dots below the bar. Milestones as 10 pt diamonds (filled when reached), today as a 1.5 pt ink line. Left column: bead, name, health dot and word. Beside each bar the next milestone and its date, "Next Webhooks verified Dec 30", on the left when the bar runs to the edge. If that date has passed: "Previews, due Dec 19", "8 days late" in `needs.ink`, and a dashed `needs.glyph` box from the end of the bar to today. A one-line legend below. "New project" is a secondary button in the header: name, goal, lead, target date. Project page: goal, health, progress, lead, dates, kind, color, milestones, issues, each changed with a click where it stands. `Sales | Product` only on projects marked as a product. Cycles tab only if the workspace uses cycles; its bar is gray, not colored by state. The API keeps cycles per project; the tab joins cycles with the same dates into one list.
+
+*Scale:* years, quarters, months, weeks, days, with `Ctrl` and the wheel or the segment. The scale names as many days, Mondays, months or years as fit, and weekends are shaded once a day is 12 wide. A bar moves, its ends pull, a milestone slides, and the day it would get stands beside it while it is in the hand.
 
 **Wiki & Memory.** Header: "Wiki / Payments", who edited last, History and "3 backlinks"; both jump down the page. The page itself is the compiled truth and is edited in place. Below a line: Timeline and facts, newest first, date, fact, source. Superseded facts stay, struck through, with the date. Then "Linked from". `[[` opens the page menu at the caret. Diagram and source toggle in the block's corner.
 
@@ -349,8 +367,11 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 | Where | Key | Action |
 |---|---|---|
 | Everywhere | `⌘K` / `Ctrl+K` | Search or run |
+| Everywhere | `⌘T` / `Ctrl+T` | New issue, also while you type |
+| Issue lists | `Alt+↑` `Alt+↓` | Move the issue, or all that are marked, in the manual order |
 | | `C` | New issue |
 | | `Z` | Undo. Directly after a key change it says "Key changes have no undo". Undoing older work never brings a grant back |
+| | `G` `S` | Settings: You, Look, This computer, Team |
 | | `Shift+V` | Theme. Then `1` to `4`, `←` `→` for the accent, `↑` `↓` for glass, `S` for the sounds |
 | | `[` | Collapse sidebar |
 | | `?` | Shortcuts |

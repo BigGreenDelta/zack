@@ -1,10 +1,29 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light dark"><title>{title}</title></head>
-<body style="margin:0;padding:32px 16px">
-<table role="presentation" align="center" width="100%" style="max-width:440px;margin:0 auto;border:1px solid rgba(128,128,128,.3);border-radius:16px;font-family:-apple-system,'Segoe UI',Helvetica,Arial,sans-serif"><tr><td style="padding:32px">
-<img src="{origin}/icon-192.png?v=2" width="56" height="56" alt="Zack" style="display:block;font-size:20px;font-weight:600">
-<h1 style="margin:24px 0 8px;font-size:28px;line-height:36px;font-weight:600;letter-spacing:-.01em">{title}</h1>
-<p style="margin:0 0 24px;font-size:16px;line-height:24px">{line}</p>
-<a href="{link}" style="display:block;padding:14px 16px;border-radius:10px;background:#4c658c;color:#ffffff;font-size:16px;line-height:20px;font-weight:600;text-align:center;text-decoration:none">{button}</a>
+<html lang="{lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="x-apple-disable-message-reformatting"><meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><title>{title}</title>
+<style>
+:root{{color-scheme:light dark;supported-color-schemes:light dark}}
+@media (prefers-color-scheme:dark){{
+.canvas{{background:#0b0c0f!important}}
+.card{{background:#12141a!important;border-color:#262932!important}}
+.ink{{color:#f2f3f5!important}}
+.soft{{color:#b4b8c0!important}}
+.fine{{color:#9a9fa9!important}}
+.plate{{background:#1e2229!important;color:#f2f3f5!important}}
+.line{{border-color:#262932!important}}
+.go{{background:#54709a!important}}
+}}
+@media (max-width:480px){{.pad{{padding:28px 22px!important}}.out{{padding:16px 10px!important}}}}
+</style></head>
+<body class="canvas" style="margin:0;padding:0;background:#fafafb;-webkit-text-size-adjust:100%">
+<div style="display:none;overflow:hidden;line-height:1px;opacity:0;max-height:0;max-width:0">{preview}</div>
+<table role="presentation" class="canvas" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#fafafb" style="background:#fafafb"><tr><td class="out" align="center" style="padding:40px 16px">
+<table role="presentation" class="card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="max-width:480px;background:#ffffff;border:1px solid #e4e5e9;border-radius:16px;border-collapse:separate;font-family:Inter,-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;text-align:left"><tr><td class="pad" style="padding:36px 40px">
+<img src="{origin}/icon-192.png?v=2" width="44" height="44" alt="Zack" class="ink" style="display:block;border:0;color:#111215;font-size:18px;font-weight:600">
+<h1 class="ink" style="margin:24px 0 0;color:#111215;font-size:24px;line-height:32px;font-weight:600;letter-spacing:-.02em">{title}</h1>
+<p class="soft" style="margin:8px 0 0;color:#4a4d55;font-size:15px;line-height:24px">{line}</p>
+{body}
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 0"><tr><td class="go" align="center" bgcolor="#4c658c" style="background:#4c658c;border-radius:10px"><a href="{link}" style="display:block;padding:13px 20px;color:#ffffff;font-size:15px;line-height:20px;font-weight:600;text-decoration:none">{button}</a></td></tr></table>
+<p class="fine line" style="margin:28px 0 0;padding:20px 0 0;border-top:1px solid #e4e5e9;color:#5c606a;font-size:13px;line-height:20px">{foot}</p>
+</td></tr></table>
 </td></tr></table>
 </body></html>

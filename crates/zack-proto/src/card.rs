@@ -31,14 +31,125 @@ pub struct Line {
     pub field: String,
     pub before: Option<String>,
     pub after: String,
+    /// The same as a difference, for a long text of many lines. Where it is there, it is drawn
+    /// instead of the two texts.
+    pub parts: Vec<Part>,
+}
+/// Whole lines of a long text, next to each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Same(String),
+    Gone(String),
+    New(String),
+    /// So many lines that stay as they are and are not drawn.
+    Rest(usize),
+}
+impl Part {
+    /// What stands before it, and its words.
+    pub fn told(&self) -> (&'static str, Cow<'_, str>) {
+        match self {
+            Self::Same(s) => ("", s.into()),
+            Self::Gone(s) => ("−", s.into()),
+            Self::New(s) => ("+", s.into()),
+            Self::Rest(1) => ("", "1 line stays as it is".into()),
+            Self::Rest(n) => ("", format!("{n} lines stay as they are").into()),
+        }
+    }
+}
+/// So many lines that stay are drawn around a change.
+const AROUND: usize = 1;
+/// The way from one drawn text to the other. What is next to each other and only looks the same is
+/// spelled out.
+fn parts_of(before: &str, after: &str) -> Vec<Part> {
+    let [old, new] = [before, after].map(|s| s.split('\n').collect::<Vec<_>>());
+    let bare = |s: &str| s.replace(shapes, "");
+    let mut out = vec![];
+    let (mut y, mut x) = (0, 0);
+    let mut same: Vec<&str> = vec![];
+    let all = crate::diff::pairs(&old, &new);
+    for (to_y, to_x) in all.into_iter().chain([(old.len(), new.len())]) {
+        let (gone, come) = (&old[y..to_y], &new[x..to_x]);
+        if !(gone.is_empty() && come.is_empty()) {
+            if !same.is_empty() {
+                out.push(Part::Same(std::mem::take(&mut same).join("\n")));
+            }
+            let words = |of: &[&str], other: &[&str]| {
+                let line = |s: &&str| match *s {
+                    "" => "↵".to_owned(),
+                    s if other.iter().any(|o| bare(o) == bare(s)) => shaped_out(s),
+                    s => s.to_owned(),
+                };
+                of.iter().map(line).collect::<Vec<_>>().join("\n")
+            };
+            if !gone.is_empty() {
+                out.push(Part::Gone(words(gone, come)));
+            }
+            if !come.is_empty() {
+                out.push(Part::New(words(come, gone)));
+            }
+        }
+        same.extend(old.get(to_y));
+        (y, x) = (to_y + 1, to_x + 1);
+    }
+    if !same.is_empty() {
+        out.push(Part::Same(same.join("\n")));
+    }
+    out
+}
+/// Leaves out what stays, up to the lines around a change.
+fn brief(parts: &[Part]) -> Vec<Part> {
+    let mut out = vec![];
+    for (n, part) in parts.iter().enumerate() {
+        let Part::Same(text) = part else {
+            out.push(part.clone());
+            continue;
+        };
+        let lines: Vec<_> = text.split('\n').collect();
+        let head = if n == 0 { 0 } else { AROUND };
+        let tail = if n + 1 == parts.len() { 0 } else { AROUND };
+        // One line takes no more room than saying that it is left out.
+        if lines.len() <= head + tail + 1 {
+            out.push(part.clone());
+            continue;
+        }
+        let (first, last) = (&lines[..head], &lines[lines.len() - tail..]);
+        let same = |of: &[&str]| (!of.is_empty()).then(|| Part::Same(of.join("\n")));
+        out.extend(same(first));
+        out.push(Part::Rest(lines.len() - head - tail));
+        out.extend(same(last));
+    }
+    out
 }
 impl Line {
+    fn new(field: String, before: Option<String>, after: String) -> Self {
+        let mut line = Self {
+            field,
+            before,
+            after,
+            parts: vec![],
+        };
+        if let Some(before) = line.before.as_deref().filter(|b| *b != EMPTY)
+            && line.after != EMPTY
+            && line.long()
+            && (before.contains('\n') || line.after.contains('\n'))
+        {
+            line.parts = parts_of(before, &line.after);
+        }
+        line
+    }
     fn long(&self) -> bool {
         let long = |s: &str| s.chars().nth(VALUE).is_some();
-        long(&self.after) || self.before.as_deref().is_some_and(long)
+        // A difference shows every word that comes and goes.
+        self.parts.is_empty() && (long(&self.after) || self.before.as_deref().is_some_and(long))
     }
     /// The line on the short card. A long text starts shortly before its first difference.
     pub fn short(&self) -> Line {
+        if !self.parts.is_empty() {
+            return Line {
+                parts: brief(&self.parts),
+                ..self.clone()
+            };
+        }
         let same = self.before.as_deref().map_or(0, |b| {
             let pairs = b.chars().zip(self.after.chars());
             pairs.take_while(|(a, b)| a == b).count()
@@ -58,6 +169,7 @@ impl Line {
             field: self.field.clone(),
             before: self.before.as_deref().map(cut),
             after: cut(&self.after),
+            parts: vec![],
         }
     }
 }
@@ -102,6 +214,10 @@ impl Card {
             notes: 0,
         }
     }
+    /// Whether the short card shows a difference, so that there is a whole text to look at.
+    pub fn differs(&self) -> bool {
+        self.lines.iter().take(LINES).any(|l| !l.parts.is_empty())
+    }
     /// Whether the short card leaves something out.
     pub fn long(&self) -> bool {
         self.lines.len() > LINES || self.lines.iter().any(Line::long)
@@ -142,11 +258,7 @@ impl Card {
     pub fn note(&mut self, field: &str, text: &str) {
         if !text.is_empty() {
             self.hides |= deceiving(text);
-            let line = Line {
-                field: field.into(),
-                before: None,
-                after: drawn(text),
-            };
+            let line = Line::new(field.into(), None, drawn(text));
             self.lines.insert(self.notes, line);
             self.notes += 1;
         }
@@ -177,11 +289,7 @@ impl Card {
             Some((old, was)) if looks(&was) == looks(&word) => (Some(raw(old)), raw(after)),
             before => (before.map(|b| b.1), word),
         };
-        self.lines.push(Line {
-            field: field.into(),
-            before,
-            after,
-        });
+        self.lines.push(Line::new(field.into(), before, after));
     }
 }
 
@@ -241,6 +349,7 @@ const EMPTY: &str = "empty";
 enum Sort {
     Text,
     Flag,
+    Number,
     /// The id of one record of this kind.
     One(&'static str),
     /// Many of them, in no order.
@@ -248,7 +357,7 @@ enum Sort {
     /// An instruction, which has no current value.
     Order,
 }
-use Sort::{Flag, Many, One, Order, Text};
+use Sort::{Flag, Many, Number, One, Order, Text};
 /// The path of a value in the record, what a person calls it, and how to read it.
 type Fields = &'static [(&'static str, &'static str, Sort)];
 
@@ -267,6 +376,7 @@ const ISSUE: Fields = &[
     ("planned_on", "Planned", Text),
     ("renew_backlog", "Renew backlog", Order),
     ("archived", "Archived", Flag),
+    ("position", "Place in the order set by hand", Number),
     ("body", "Description", Text),
     ("stand.goal", "Goal", Text),
     ("stand.done", "Done", Text),
@@ -285,6 +395,7 @@ const PROJECT: Fields = &[
     ("start_date", "Start date", Text),
     ("target_date", "Target date", Text),
     ("archived", "Archived", Flag),
+    ("color", "Color", Text),
     ("goal", "Goal", Text),
 ];
 const LABEL: Fields = &[("name", "Name", Text), ("color", "Color", Text)];
@@ -370,11 +481,8 @@ fn which(op: &str, input: &Value, now: &Value) -> Line {
         "label.save" => ("Label", None),
         _ => ("Issue", now["number"].as_u64().map(|n| format!("Z-{n}"))),
     };
-    Line {
-        field: field.into(),
-        before: None,
-        after: drawn(&handle.unwrap_or_else(|| id.into())),
-    }
+    let after = drawn(&handle.unwrap_or_else(|| id.into()));
+    Line::new(field.into(), None, after)
 }
 
 /// Every change of a suggestion. `now` is the current record, None for a new one and for one that
@@ -484,6 +592,7 @@ impl Sort {
             (_, Value::Null) => Some(EMPTY.into()),
             (Text, Value::String(s)) => Some(text(s)),
             (Flag, v) => v.as_bool().map(yes),
+            (Number, v) => v.is_number().then(|| v.to_string()),
             (One(kind), Value::String(id)) => tell(names, kind, id),
             (Many(kind), Value::Array(all)) => {
                 let ids = all
@@ -536,8 +645,11 @@ fn text(s: &str) -> String {
 }
 /// What is stored, with every sign spelled out that has no shape of its own.
 fn raw(v: &Value) -> String {
+    shaped_out(&drawn(&v.to_string()))
+}
+fn shaped_out(text: &str) -> String {
     let mut out = String::new();
-    for c in drawn(&v.to_string()).chars() {
+    for c in text.chars() {
         if shapes(c) {
             out.extend(c.escape_unicode());
         } else {
@@ -1169,6 +1281,73 @@ mod tests {
         let card = suggestion("issue.update", &many, Some(&json!({})), Base::Same, &[]);
         assert_eq!(card.shown(false)[1].after.chars().count(), 601);
         assert_eq!(card.offer(false, 9_000), Offer::ShowAll);
+    }
+
+    /// A long text of many lines shows what comes and what goes, and nothing of it is left out.
+    #[test]
+    fn a_long_text_of_many_lines_is_a_difference() {
+        let old: Vec<String> = (0..80).map(|n| format!("Paragraph {n} stays.")).collect();
+        let mut new = old.clone();
+        new[40] = "Paragraph 40 is new.".into();
+        new.insert(60, String::new());
+        new.push("One more at the end.".into());
+        let card = |new: &[String]| {
+            update(
+                json!({"body": new.join("\n")}),
+                json!({"body": old.join("\n")}),
+                &[],
+            )
+        };
+        let c = card(&new);
+        assert!(c.differs());
+        assert_eq!(c.offer(false, 20_000), Offer::Approve);
+        let same = |n: usize| Part::Same(old[n].clone());
+        assert_eq!(
+            c.shown(false)[1].parts,
+            [
+                Part::Rest(39),
+                same(39),
+                Part::Gone(old[40].clone()),
+                Part::New(new[40].clone()),
+                same(41),
+                Part::Rest(17),
+                same(59),
+                Part::New("↵".into()),
+                same(60),
+                Part::Rest(18),
+                same(79),
+                Part::New("One more at the end.".into()),
+            ]
+        );
+        // The whole text is the new one, with what goes in its place.
+        let whole = &c.shown(true)[1].parts;
+        assert!(!whole.iter().any(|p| matches!(p, Part::Rest(_))));
+        let of = |keep: fn(&Part) -> bool| {
+            let words = whole.iter().filter(|p| keep(p)).map(|p| p.told().1);
+            words.collect::<Vec<_>>().join("\n").replace('↵', "")
+        };
+        assert_eq!(of(|p| !matches!(p, Part::Gone(_))), new.join("\n"));
+        assert_eq!(of(|p| !matches!(p, Part::New(_))), old.join("\n"));
+        // Two lines that look the same are told apart.
+        let mut new = old.clone();
+        new[7] = format!("{}\u{200c}", "نامه");
+        let mut old = old.clone();
+        old[7] = "نامه".into();
+        let c = update(
+            json!({"body": new.join("\n")}),
+            json!({"body": old.join("\n")}),
+            &[],
+        );
+        let parts = &c.shown(false)[1].parts;
+        assert!(parts.iter().any(|p| p.told().1.contains("\\u{200c}")));
+        // What nobody can see is refused here as well.
+        new[9] = "safe \u{202E}lave".into();
+        let c = update(
+            json!({"body": new.join("\n")}),
+            json!({"body": old.join("\n")}),
+            &[],
+        );
+        assert_eq!(c.offer(false, 20_000), Offer::Never(HIDDEN.into()));
     }
 
     #[test]

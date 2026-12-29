@@ -29,7 +29,8 @@ const HELD: [(&str, &[Fate]); 7] = [
     ("request", &[Private]),
 ];
 /// The others have no text that one person can keep from another, or are shown by who takes part.
-const SHARED: [&str; 13] = [
+const SHARED: [&str; 14] = [
+    "workspace_parts",
     "actor",
     "agent_session",
     "label",
@@ -44,6 +45,9 @@ const SHARED: [&str; 13] = [
     "key_collection",
     "connector",
 ];
+
+/// Only for whoever they belong to and for admins, who may not read every issue behind them.
+const OWN: [&str; 3] = ["time_entry", "time_project", "time_lock"];
 
 struct Side {
     app: Device,
@@ -309,6 +313,11 @@ impl Cell {
                 json!({"id":self.id}),
                 json!({"id":self.root.1}),
             ],
+            "time.list" => vec![
+                json!({"project":self.project}),
+                json!({"issue":self.id}),
+                json!({"issue":self.root.1}),
+            ],
             "issue.get" => vec![
                 json!({"ref":format!("issue:{}", self.board)}),
                 json!({"ref":format!("issue:{}", self.id)}),
@@ -325,8 +334,10 @@ impl Cell {
                 .map(|p| json!({"page":p,"history":true}))
                 .to_vec(),
             // These know no text of a record: the operations, keys and connectors. Waiting answers
-            // with the signals that sync has.
-            "ops" | "request.wait" | "key.list" | "key.get" | "connector.list" => vec![],
+            // with the signals that sync has. Tools belong to other services.
+            "ops" | "request.wait" | "key.list" | "key.get" | "connector.list" | "tool.find" => {
+                vec![]
+            }
             op => panic!("say what {op} could tell about a record"),
         }
     }
@@ -460,11 +471,12 @@ impl Cell {
 
 #[test]
 fn every_kind_is_in_the_table() {
-    let listed: BTreeSet<&str> = HELD.iter().map(|h| h.0).chain(SHARED).collect();
+    let held = HELD.iter().map(|h| h.0);
+    let listed: BTreeSet<&str> = held.chain(SHARED).chain(OWN).collect();
     let known: BTreeSet<&str> = REPLICA_KINDS.split_whitespace().collect();
     assert_eq!(
         listed, known,
-        "say in HELD or SHARED whether the new kind can hold something private"
+        "say in HELD, SHARED or OWN whether the new kind can hold something private"
     );
 }
 
@@ -893,4 +905,105 @@ async fn a_request_on_an_issue_stays_between_those_who_take_part() {
             }
         }
     }
+}
+
+/// Bob is an admin, so he reads everybody's hours. That Ada worked is no secret from him, on what is
+/// one: neither the issue nor her note reaches him, whichever way he asks.
+#[tokio::test]
+async fn time_does_not_tell_what_somebody_worked_on_in_private() {
+    let lab = Lab::new().await;
+    let ada = Side::new(&lab, "ada", "owner").await;
+    let bob = Side::new(&lab, "bob", "admin").await;
+    let cara = Side::new(&lab, "cara", "member").await;
+    let (project, task, entry) = (Id::new_v4(), Id::new_v4(), Id::new_v4());
+    let input = json!({"id":project,"expected":"0","name":"P","slug":"p","tier":"firma","health":"unknown","archived":false});
+    ada.save(&lab, "project.save", input).await;
+    let input = issue(task, project, "secrettitle", "", "workspace");
+    ada.save(&lab, "issue.create", input).await;
+    let at = |minutes: i64| json!(Utc::now() - TimeDelta::minutes(minutes));
+    // Enough of it that a tool answers with a file.
+    let note = format!("secretnote {}", "and more ".repeat(400));
+    let worked = json!({"entry":{"id":entry,"expected":"0","issue":task,"note":note,"start":at(60),"end":at(30)}});
+    let made = ada.save(&lab, "time.save", worked).await;
+    for n in 0..3 {
+        let more = json!({"entry":{"id":Id::new_v4(),"expected":"0","issue":task,"note":note,"start":at(90+n),"end":at(70)}});
+        ada.save(&lab, "time.save", more).await;
+    }
+
+    let ways = async |side: &Side, file: Option<&str>| {
+        let mut out = vec![];
+        for (op, input) in [
+            ("time.list", json!({"team":true})),
+            ("time.list", json!({"person":ada.app.id("actor_id")})),
+            ("time.list", json!({"project":project})),
+            ("time.list", json!({"team":true,"issue":task})),
+            ("event.list", json!({"limit":100})),
+            (
+                "event.list",
+                json!({"subject":format!("time_entry:{entry}")}),
+            ),
+            ("project.list", json!({})),
+        ] {
+            let key = Id::new_v4().to_string();
+            let res = side.app.op(&lab, op, input.clone(), &key).await;
+            assert!(!res.status.is_server_error(), "{op}: {}", res.body);
+            out.push((format!("{op} {input}"), res.body));
+            let args = json!({ "op": op, "input": input });
+            let (told, _) = side.app.tool_full(&lab, "/mcp", "zack_read", args).await;
+            out.push((format!("mcp {op} {input}"), told.to_string()));
+        }
+        let all = "/api/v1/sync?since=0&limit=500";
+        out.push(("sync".into(), side.app.read(&lab, all).await.body));
+        if let Some(file) = file {
+            let params = json!({ "uri": format!("{file}?limit=262144") });
+            let read = side.app.rpc(&lab, "/mcp", "resources/read", params).await;
+            out.push(("file".into(), read.to_string()));
+        }
+        out
+    };
+    // As long as the issue is shared, an admin reads it all and a member nothing of the hours.
+    let args = json!({"op":"time.list","input":{"team":true}});
+    let (answer, _) = bob.app.tool(&lab, "/mcp", "zack_read", args).await;
+    let file = answer["file"].as_str().expect("a large answer").to_owned();
+    let told = ways(&bob, Some(&file)).await;
+    for way in ["time.list {\"team", "mcp time.list {\"team", "sync", "file"] {
+        let tells =
+            |(w, body): &(String, String)| w.starts_with(way) && body.contains("secretnote");
+        assert!(told.iter().any(tells), "{way}");
+    }
+    for (way, body) in ways(&cara, None).await {
+        let hours = body.contains("secretnote") || body.contains(&entry.to_string());
+        assert!(!hours || way.contains("subject"), "{way}: {body}");
+        assert!(!body.contains("secretnote"), "{way}: {body}");
+    }
+
+    let input = json!({"id":task,"expected":"1","patch":{"scope":"private"}});
+    ada.save(&lab, "issue.update", input).await;
+    let hidden = ways(&bob, Some(&file)).await;
+    for (way, body) in &hidden {
+        for word in ["secretnote", "secrettitle"] {
+            assert!(!body.contains(word), "{way} tells {word}: {body}");
+        }
+        let asked = way.contains("\"issue\"");
+        assert!(
+            asked || !body.contains(&task.to_string()),
+            "{way} names the issue: {body}"
+        );
+    }
+    // The hours still count for him, and she reads everything.
+    let (_, team) = &hidden[0];
+    assert!(team.contains(&entry.to_string()), "{team}");
+    let mine = ada.save(&lab, "time.list", json!({})).await.to_string();
+    assert!(mine.contains("secretnote") && mine.contains(&task.to_string()));
+    // Undoing it is hers alone.
+    let undo = json!({ "event_id": made["event_id"] });
+    let key = Id::new_v4().to_string();
+    let refused = bob.app.op(&lab, "event.undo", undo.clone(), &key).await;
+    assert!(
+        (400..500).contains(&refused.status.as_u16()),
+        "{}",
+        refused.body
+    );
+    assert!(!refused.body.contains("secret"));
+    ada.save(&lab, "event.undo", undo).await;
 }

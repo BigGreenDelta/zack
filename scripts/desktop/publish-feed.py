@@ -243,7 +243,7 @@ def publish(tag):
         if made.returncode:
             die(f"Cannot create {CHANNEL}: {made.stderr.strip()}")
     elif channel.get("immutable"):
-        die(f"The release {CHANNEL} is immutable, so its feed can never change. See docs/DEPLOY.md.")
+        die(f"The release {CHANNEL} is immutable, so its feed can never change. See docs/releasing.md.")
     # A switch that broke off left the feed under its other name.
     name = next((n for n in (LIVE, OLD) if n in there), None)
     if name:

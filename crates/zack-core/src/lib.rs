@@ -1,21 +1,30 @@
 pub mod access;
+pub mod account;
+pub mod attachments;
 pub mod audit;
 pub mod auth;
 mod backlinks;
 pub mod connectors;
 pub mod contacts;
 mod index;
-pub use index::{catch_up_redactions, slack_request_visible_sql};
+pub use index::{announce_made, catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
 pub mod meaning;
+mod mentions;
 pub mod migrate_v1;
+pub mod now;
+pub mod nudge;
+pub mod parts;
 pub mod projects;
 pub mod ready;
 pub mod requests;
 pub mod rights;
 pub mod runner;
+pub mod services;
+pub mod sources;
 pub mod sweep;
 pub mod sync;
+pub mod time;
 use sqlx::{
     PgPool,
     migrate::{MigrateError, Migrator},
@@ -25,6 +34,10 @@ use tokio::sync::broadcast;
 pub use zack_proto::AuthContext as Principal;
 use zack_proto::{ErrorCode, Hint, Input, Kind, Secret, SecretMap};
 use zack_vault::VaultRoot;
+
+/// How a write holds its workspace against every other write. No key of the workspace changes, so
+/// whoever only adds a row that belongs to it does not wait: every signed request does that once.
+pub const HOLD: &str = "SELECT restores FROM workspaces WHERE id=$1 FOR NO KEY UPDATE";
 
 pub type Deadline = tokio::time::Instant;
 pub type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
@@ -178,6 +191,7 @@ impl Core {
             let mut tx = self.read(p).await?;
             // A revoked connection reads nothing, whatever the operation checks itself.
             access::Viewer::load(&mut tx, p).await?;
+            parts::check_input(&mut tx, p.workspace, &envelope.input).await?;
             let call = Call {
                 core: self,
                 auth: p,
@@ -205,11 +219,29 @@ impl Core {
         Ok(done.output)
     }
 
+    /// One write inside a transaction of the caller, who holds the workspace lock, commits and then
+    /// publishes the hint. For what has to be stored together with an operation or not at all.
+    pub async fn within(
+        &self,
+        tx: &mut Tx<'_>,
+        p: Principal,
+        envelope: Envelope,
+    ) -> Result<(Output, Option<Hint>), ErrorCode> {
+        if permitted(p, &envelope.input)? == Kind::Read {
+            return Err(ErrorCode::InvalidInput);
+        }
+        let key = envelope.idempotency_key.ok_or(ErrorCode::InvalidInput)?;
+        well_formed(&key)?;
+        let done = self.execute(tx, p, envelope.input, key, false).await?;
+        let hint = finish(tx, p, &done).await?;
+        Ok((done.output, hint))
+    }
+
     /// A transaction that holds the workspace lock to its end.
-    async fn write(&self, p: Principal) -> Result<(Tx<'static>, i64), ErrorCode> {
+    pub(crate) async fn write(&self, p: Principal) -> Result<(Tx<'static>, i64), ErrorCode> {
         let mut tx = self.pool.begin().await.map_err(access::db)?;
         access::scope_tx(&mut tx, p.workspace, Some(p.actor)).await?;
-        let restores = sqlx::query_scalar("SELECT restores FROM workspaces WHERE id=$1 FOR UPDATE")
+        let restores = sqlx::query_scalar(HOLD)
             .bind(p.workspace)
             .fetch_optional(&mut *tx)
             .await
@@ -235,6 +267,8 @@ impl Core {
             idempotency_key: Some(&key),
             waits: false,
         };
+        // Before the answer of an earlier try too, which holds what is off now.
+        parts::check_input(tx, p.workspace, &input).await?;
         let digest = match auth::prepare_write(tx, call, &input, &key).await? {
             auth::Write::Replay(output) => {
                 return Ok(Done {
@@ -259,9 +293,12 @@ impl Core {
             None => None,
         };
         let creates = wanted.is_some_and(|w| w.creates());
+        let looks =
+            matches!(&input, Input::TimeSave(v) if v.import.as_ref().is_some_and(|i| i.dry_run));
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
-        let output = match self.route(tx, call, input, None).await {
+        // On the heap: it is as large as the largest operation, and this one is part of others.
+        let output = match Box::pin(self.route(tx, call, input, None)).await {
             // The first one reserved the id of this new record. That it exists is the answer.
             Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
                 return Err(ErrorCode::InvalidTransition);
@@ -279,8 +316,9 @@ impl Core {
         if sync::progress(tx, p.workspace).await? == start {
             sync::after(tx, p, seen, &output).await?;
         }
-        // A repeated heartbeat changes no shared state, so it wakes nobody.
-        let quiet = op == "session.beat" && sync::progress(tx, p.workspace).await? == start;
+        // A repeated heartbeat changes no shared state, so it wakes nobody. Neither does a preview.
+        let quiet =
+            (looks || op == "session.beat") && sync::progress(tx, p.workspace).await? == start;
         let event = if quiet {
             None
         } else {
@@ -326,7 +364,10 @@ impl Core {
                     brief
                 })
             }
-            Input::Ops(v) => serde_json::to_value(sync::ops(auth, &v)?),
+            Input::Ops(v) => {
+                let off = parts::off(tx, auth.workspace).await?;
+                serde_json::to_value(sync::ops(auth, &v, false, &off)?)
+            }
             Input::Search(v) => {
                 serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
             }
@@ -354,6 +395,8 @@ impl Core {
                 serde_json::to_value(contacts::contact_save(tx, call, *v).await?)
             }
             Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
+            Input::TimeList(v) => serde_json::to_value(time::time_list(tx, call, *v).await?),
+            Input::TimeSave(v) => serde_json::to_value(time::time_save(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::IssueGet(v) => serde_json::to_value(issues::issue_get(tx, call, *v).await?),
             Input::IssueCreate(v) => {
@@ -448,7 +491,10 @@ impl Core {
                         ErrorCode::NotFound
                     });
                 }
-                let batch = zack_vault::leases::grant(tx, root()?, auth, *v).await?;
+                let mut frame = sync::Frame::default();
+                let batch = requests::grant_keys(tx, root()?, auth, &mut frame, *v).await?;
+                sync::batch_changed(tx, auth.workspace, &mut frame, "key.grant", &batch).await?;
+                frame.stage(tx, auth).await?;
                 serde_json::to_value(requests::masked(tx, &viewer, batch).await?)
             }
             Input::KeyExtend(v) => {
@@ -476,6 +522,9 @@ impl Core {
             Input::ConnectorSave(v) => {
                 serde_json::to_value(connectors::connector_save(tx, call, *v).await?)
             }
+            Input::ToolFind(v) => serde_json::to_value(services::tool_find(tx, call, *v).await?),
+            // It leaves the house, so the server makes it and nothing of it is written here.
+            Input::ToolCall(_) => return Err(ErrorCode::Unavailable),
         }
         .map_err(|_| ErrorCode::Unavailable)?;
         Ok(Output::Public(value))

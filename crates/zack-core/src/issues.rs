@@ -42,12 +42,14 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         blocked: row.get::<bool, _>("blocked").then_some(true),
         ready: row.get::<bool, _>("ready").then_some(true),
         archived: row.get::<bool, _>("archived").then_some(true),
+        position: Some(row.get("place")).filter(|p| *p != 0.0),
     })
 }
 macro_rules! issue_columns {
     () => {
         concat!("i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
          i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
+         i.position::float8 AS place,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels,",
          issue_blocked!()," AS blocked,",issue_ready!()," AS ready")
     };
@@ -388,11 +390,29 @@ pub(crate) async fn relations(
     edges(tx, viewer, "r.id=ANY($5)", ids).await
 }
 
+/// A failing check or a request for changes wins over a positive report.
+fn github_summary(states: &serde_json::Value, review: bool) -> Option<String> {
+    let order: &[&str] = if review {
+        &["changes_requested", "approved", "commented"]
+    } else {
+        &["failed", "pending", "passed", "skipped"]
+    };
+    let entries = states.as_object()?;
+    order
+        .iter()
+        .find(|state| entries.values().any(|entry| entry["state"] == **state))
+        .map(|s| (*s).into())
+}
+
 fn pr_link(row: &PgRow) -> Result<(Id, Rev, PrLink), ErrorCode> {
     Ok((
         row.get("id"),
         row.rev_of("rev")?,
         PrLink {
+            issue: Some(row.get("issue_id")),
+            draft: row.get("draft"),
+            checks: github_summary(&row.get("checks"), false),
+            review: github_summary(&row.get("reviews"), true),
             repo_id: row.get("repo_id"),
             number: u32::try_from(row.get::<i64, _>("pr_number")).map_err(|_| Unavailable)?,
             url: row.get("url"),
@@ -401,7 +421,7 @@ fn pr_link(row: &PgRow) -> Result<(Id, Rev, PrLink), ErrorCode> {
         },
     ))
 }
-pub(crate) async fn pr_links(
+pub async fn pr_links(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     column: &str,
@@ -507,6 +527,10 @@ macro_rules! filter_matches {
              AND (",$f,"->>'side' IS NULL OR side=",$f,"->>'side')
              AND (",$f,"->'ready' IS NULL OR ready=(",$f,"->>'ready')::boolean)
              AND (",$f,"->'status' IS NULL OR ",$f,"->'status' ? status)
+             AND (",$f,"->'projects' IS NULL OR ",$f,"->'projects' ? project_id::text)
+             AND (",$f,"->'assignees' IS NULL OR ",$f,"->'assignees' ? assignee_id::text)
+             AND (",$f,"->>'due' IS NULL OR status NOT IN ('done','canceled')
+                   AND CASE ",$f,"->>'due' WHEN 'overdue' THEN due_on<current_date ELSE due_on BETWEEN current_date AND current_date+6 END)
              AND (",$f,"->'priority' IS NULL OR ",$f,"->'priority' ? priority)
              AND (",$f,"->'labels' IS NULL OR labels @> ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(",$f,"->'labels') x))"
         )
@@ -519,13 +543,14 @@ const ISSUE_PAGE: &str = concat!(
     "WITH candidates AS (
        SELECT ",issue_columns!()," FROM issues i WHERE i.workspace_id=$1 AND ",issue_live!()," AND NOT $7 AND ",issue_visible!(),"
      ), found AS (
-       SELECT id,number,array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
+       SELECT id,number,COALESCE(NULLIF(place,0),number) AS seat,
+         array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
        FROM candidates WHERE ",filter_matches!("$5")," AND ",filter_matches!("$6"),"
      ), page AS (
-       SELECT * FROM found WHERE $8::integer IS NULL OR (rank,number,id)>($8,$9,$10) ORDER BY rank,number,id LIMIT $11
+       SELECT * FROM found WHERE $8::integer IS NULL OR (rank,seat,number,id)>($8,$12,$9,$10) ORDER BY rank,seat,number,id LIMIT $11
      )
-     SELECT ",issue_columns!(),",page.rank,page.total FROM page JOIN issues i ON i.workspace_id=$1 AND i.id=page.id
-     ORDER BY page.rank,page.number,page.id"
+     SELECT ",issue_columns!(),",page.rank,page.seat,page.total FROM page JOIN issues i ON i.workspace_id=$1 AND i.id=page.id
+     ORDER BY page.rank,page.seat,page.number,page.id"
 );
 
 const LIST: &str = concat!(
@@ -535,16 +560,17 @@ const LIST: &str = concat!(
        -- A pending draft has fields but no number and no revision yet.
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
-         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,
+         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,0::float8,
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x),false,false
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
          AND ($2 IN (p.author_id,p.reviewer_id) OR ($4 AND $3 IN (p.reviewer_id,", human_of!("p.workspace_id", "p.author_id"), ")))
      ), found AS (
-       SELECT *,array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
+       SELECT *,COALESCE(NULLIF(place,0),number) AS seat,
+         array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
        FROM everything WHERE ", filter_matches!("$5"), " AND ", filter_matches!("$6"), "
      )
-     SELECT * FROM found WHERE $8::integer IS NULL OR (rank,number,id)>($8,$9,$10) ORDER BY rank,number,id LIMIT $11"
+     SELECT * FROM found WHERE $8::integer IS NULL OR (rank,seat,number,id)>($8,$12,$9,$10) ORDER BY rank,seat,number,id LIMIT $11"
 );
 
 pub async fn issue_list(
@@ -559,6 +585,8 @@ pub async fn issue_list(
             crate::projects::views(tx, &viewer, &[id])
                 .await?
                 .pop()
+                // A deleted one is only there to be brought back.
+                .filter(|v| v.archived.is_none())
                 .ok_or(NotFound)?
                 .filter,
         ),
@@ -573,7 +601,7 @@ pub async fn issue_list(
     let filter = |f: &Option<Filter>| f.as_ref().map_or(Ok(serde_json::json!({})), json);
     let (own, view) = (filter(&input.filter)?, filter(&saved)?);
     let cursors = Cursor::new(call.auth, &("issue.list", &own, &view))?;
-    let after: Option<(i32, i64, Id)> = cursors.read(input.cursor.as_deref())?;
+    let after: Option<(i32, i64, Id, f64)> = cursors.read(input.cursor.as_deref())?;
     let rows = sqlx::query(if drafts { LIST } else { ISSUE_PAGE })
         .bind(viewer.workspace)
         .bind(viewer.actor)
@@ -586,6 +614,7 @@ pub async fn issue_list(
         .bind(after.map(|a| a.1))
         .bind(after.map(|a| a.2))
         .bind(limit + 1)
+        .bind(after.map(|a| a.3))
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
@@ -597,6 +626,7 @@ pub async fn issue_list(
                 r.get::<i32, _>("rank"),
                 r.get::<i64, _>("number"),
                 r.get::<Id, _>("id"),
+                r.get::<f64, _>("seat"),
             ))?),
             _ => None,
         },
@@ -677,8 +707,10 @@ pub async fn issue_get(
     let relations = relations.into_iter().map(|r| r.1).collect();
     let prs = prs.into_iter().map(|p| p.2).collect();
     let proof = rights::vouched(tx, &viewer, id).await?;
+    let on = crate::attachments::Subject::Issue(id);
+    let files = crate::attachments::of(tx, viewer.workspace, on).await?;
     Ok(IssueDetail::new(
-        i, relations, comments, children, prs, proof,
+        i, relations, comments, children, prs, proof, files,
     ))
 }
 
@@ -724,13 +756,16 @@ async fn check(
         None => {}
     }
     if let Some(id) = i.milestone {
-        let m = crate::projects::milestones(tx, ws, &[id], &[]).await?.pop();
+        // An issue keeps the milestone and the cycle that somebody closed since.
+        let named = old.is_some_and(|o| o.milestone == Some(id));
+        let m = crate::projects::named_milestone(tx, ws, id, named).await?;
         if Some(m.ok_or(NotFound)?.project) != i.project {
             return Err(wrong("milestone"));
         }
     }
     if let Some(id) = i.cycle {
-        let c = crate::projects::cycles(tx, ws, &[id], &[]).await?.pop();
+        let named = old.is_some_and(|o| o.cycle == Some(id));
+        let c = crate::projects::named_cycle(tx, ws, id, named).await?;
         if c.ok_or(NotFound)?
             .project
             .is_some_and(|p| Some(p) != i.project)
@@ -895,7 +930,7 @@ async fn write(
         "UPDATE issues SET title=$3,body=$4,project_id=$5,side=$6,priority=$7,assignee_id=$8,parent_id=$9,milestone_id=$10,
            cycle_id=$11,scope=$12,stand=$13,due_on=$14,planned_on=$15,status=$16,expires_at=$17,evidence=$18,
            review_at=CASE WHEN $16<>'in_review' THEN NULL WHEN status='in_review' THEN review_at ELSE clock_timestamp() END,
-           archived_at=CASE WHEN $20 THEN COALESCE(archived_at,now()) END,
+           archived_at=CASE WHEN $20 THEN COALESCE(archived_at,now()) END,position=$21,
            rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 AND rev=$19",
     )
     .bind(viewer.workspace)
@@ -918,6 +953,7 @@ async fn write(
     .bind(evidence)
     .bind(i.rev.get())
     .bind(i.archived == Some(true))
+    .bind(i.position.unwrap_or(0.0))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -990,6 +1026,7 @@ async fn from_fields(
         blocked: None,
         ready: None,
         archived: None,
+        position: None,
     })
 }
 
@@ -1067,26 +1104,28 @@ async fn record(
     before: Option<&Loaded>,
     after: &Loaded,
 ) -> Result<(), ErrorCode> {
-    record_with(tx, call, op, before, after, false).await
+    record_with(tx, call, op, before, after, None).await
 }
-/// `cited`: this move brought its own proof. The history says so even if the words did not change.
+/// `more` is part of the history also where the issue itself does not show it.
 async fn record_with(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     op: &str,
     before: Option<&Loaded>,
     after: &Loaded,
-    cited: bool,
+    more: Option<(&str, Option<serde_json::Value>, Option<serde_json::Value>)>,
 ) -> Result<(), ErrorCode> {
     let subject = object("issue", after.issue.id);
     let old = before.map(Loaded::snapshot).transpose()?;
     let mut changes = diff(&subject, old.as_ref(), Some(&after.snapshot()?));
-    if cited && !changes.iter().any(|c| c.field == "evidence") {
+    if let Some((field, before, after)) = more
+        && !changes.iter().any(|c| c.field == field)
+    {
         changes.push(Change {
             subject: subject.clone(),
-            field: "evidence".into(),
-            before: before.and_then(|b| b.evidence.clone()),
-            after: after.evidence.clone(),
+            field: field.into(),
+            before,
+            after,
         });
     }
     // The stricter of both audiences keeps text written in private out of the shared history.
@@ -1106,12 +1145,18 @@ async fn record_with(
         bump_epoch(tx, call.auth.workspace).await?;
     }
     let mut frame = Frame::default();
-    let event = frame.event(op, vec![subject.clone()], changes, true, audience);
+    let undoable = ![crate::runner::LEFT, crate::account::PASSED].contains(&op);
+    let event = frame.event(op, vec![subject.clone()], changes, undoable, audience);
     frame.upsert("issue", after.issue.id, after.issue.rev);
     if let Some(parent) = before.and_then(|b| b.issue.parent)
         && after.issue.parent != Some(parent)
     {
         ready::follow(tx, call.auth.workspace, &mut frame, &[parent], None).await?;
+    }
+    let at_work = |b: &Loaded| b.issue.status == Status::InProgress;
+    if before.is_some_and(at_work) {
+        let freed = crate::now::release(tx, call.auth.workspace, after.issue.id, &mut frame);
+        Box::pin(freed).await?;
     }
     // Work that somebody else ended is news to whoever wanted it or was at it.
     let ended = |i: &Issue| i.status == Status::Canceled || i.archived.is_some();
@@ -1363,7 +1408,9 @@ pub async fn issue_create(
     )?;
     let saved = insert(tx, &viewer, &issue, input.evidence.as_ref()).await?;
     record(tx, call, "issue.create", None, &saved).await?;
-    Ok(IssueOrProposal::Issue { value: saved.issue })
+    Ok(IssueOrProposal::Issue {
+        value: saved.issue.into(),
+    })
 }
 
 /// The issue after a partial change. An explicit null clears, an absent field stays.
@@ -1416,6 +1463,12 @@ async fn candidate(
         let (next, _) = fsm::issue::step(Some(state), fsm::issue::Event::RenewBacklog, ctx)?;
         i.expires_at = next.expires_at;
     }
+    if let Some(position) = p.position {
+        if !position.is_finite() {
+            return Err(wrong("position"));
+        }
+        i.position = Some(position).filter(|p| *p != 0.0);
+    }
     if let Some(archived) = p.archived {
         i.archived = archived.then_some(true);
         if old.issue.archived.is_some() && !archived {
@@ -1447,9 +1500,10 @@ async fn fit(tx: &mut Tx<'_>, viewer: &Viewer, i: &mut Issue) -> Result<(), Erro
         i.side = i.side.filter(|_| project.tier == Tier::Produkt);
     }
     if let Some(id) = i.cycle {
-        let cycle = crate::projects::cycles(tx, ws, &[id], &[]).await?;
+        // One that was closed meanwhile is still its cycle.
+        let cycle = crate::projects::named_cycle(tx, ws, id, true).await?;
         let fits = |c: &Cycle| c.project.is_none() || c.project == i.project;
-        i.cycle = i.cycle.filter(|_| cycle.first().is_some_and(fits));
+        i.cycle = i.cycle.filter(|_| cycle.as_ref().is_some_and(fits));
     }
     if let Some(id) = i.assignee.filter(|_| i.scope == Some(Scope::Private))
         && (person(tx, ws, id).await.is_err() || !actor_sees_issue(tx, ws, id, i.id).await?)
@@ -1478,7 +1532,8 @@ pub async fn issue_update(
         Some(false) => held(tx, &viewer, input.id).await?,
         _ => lock(tx, &viewer, input.id).await?,
     };
-    if !viewer.human && input.patch.archived.is_some() {
+    // The order is a person's word, as the archive is.
+    if !viewer.human && (input.patch.archived.is_some() || input.patch.position.is_some()) {
         return Err(Forbidden);
     }
     if old.issue.rev != input.expected {
@@ -1507,6 +1562,11 @@ pub async fn issue_update(
     // The whole patch waits for review, no part of it applies early.
     let protected = !viewer.human && !old.editable(&viewer) || rewords || keeper.is_some();
     let mut decides = protected.then_some(keeper.unwrap_or(old.owner));
+    // Its own work ends with this, so a person hears of it before that. A colleague's yes is one.
+    if moves && !viewer.human && decides.or(asked).is_none() {
+        let runs = Box::pin(crate::runner::runs(tx, &viewer, input.id)).await?;
+        decides = runs.then_some(viewer.owner);
+    }
     let parent = input.patch.parent.flatten();
     let parent = parent.filter(|_| input.patch.parent != Some(old.issue.parent));
     let hidden = private || input.patch.scope == Some(Scope::Private);
@@ -1548,7 +1608,9 @@ pub async fn issue_update(
         return Err(wrong("evidence"));
     }
     record(tx, call, "issue.update", Some(&old), &saved).await?;
-    Ok(IssueOrProposal::Issue { value: saved.issue })
+    Ok(IssueOrProposal::Issue {
+        value: saved.issue.into(),
+    })
 }
 
 pub async fn issue_transition(
@@ -1620,8 +1682,19 @@ pub async fn issue_transition(
         blocked,
         proof,
     };
+    // The computer that had it does not answer, so this one begins it anew.
+    let again = !viewer.human
+        && (old.issue.status, status) == (Status::InProgress, Status::InProgress)
+        && Box::pin(crate::runner::tasks(tx, &viewer))
+            .await?
+            .iter()
+            .any(|(t, _)| t.id == input.id);
     let state = fsm::issue::State {
-        status: old.issue.status,
+        status: if again {
+            Status::Todo
+        } else {
+            old.issue.status
+        },
         expires_at: old.issue.expires_at,
     };
     // The only input it judges is the proof.
@@ -1663,11 +1736,61 @@ pub async fn issue_transition(
         None => None,
     };
     let saved = store(tx, &viewer, &issue, evidence.as_ref()).await?;
+    // This move brought its own proof. The history says so even if the words did not change.
     let cited = proves && input.evidence.is_some();
-    record_with(tx, call, "issue.transition", Some(&old), &saved, cited).await?;
+    let more = match cited {
+        true => Some(("evidence", old.evidence.clone(), saved.evidence.clone())),
+        false => again.then(|| ("status", None, Some("in_progress".into()))),
+    };
+    record_with(tx, call, "issue.transition", Some(&old), &saved, more).await?;
+    if !viewer.human && status == Status::InProgress && (again || old.issue.status != status) {
+        Box::pin(crate::runner::begin(tx, call, input.id)).await?;
+    }
+    if hands_in {
+        // Whoever has a result has begun, also if its computer could not say so.
+        crate::runner::arrived(tx, call.auth, input.id, None).await?;
+    }
     Ok(Saved::Done(saved.issue))
 }
-
+/// Back to `todo` for the agent that a person gave it to. `Core::leave` checked who asks.
+pub(crate) async fn hand_over(tx: &mut Tx<'_>, call: Call<'_>, id: Id) -> Result<(), ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let old = lock(tx, &viewer, id).await?;
+    let mut issue = old.issue.clone();
+    issue.status = Status::Todo;
+    let saved = store(tx, &viewer, &issue, old.evidence.as_ref()).await?;
+    record(tx, call, crate::runner::LEFT, Some(&old), &saved).await
+}
+/// To another agent of the same person, who allowed that. `Core::account` checked it.
+pub(crate) async fn pass(tx: &mut Tx<'_>, call: Call<'_>, id: Id, to: Id) -> Result<(), ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let old = lock(tx, &viewer, id).await?;
+    let mut issue = old.issue.clone();
+    issue.assignee = Some(to);
+    let saved = store(tx, &viewer, &issue, old.evidence.as_ref()).await?;
+    record(tx, call, crate::account::PASSED, Some(&old), &saved).await
+}
+/// The person behind the new one said yes to what the agent `from` offered. It is the same as if they
+/// had picked it.
+pub(crate) async fn give(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    id: Id,
+    [from, to]: [Id; 2],
+) -> Result<(), ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let old = lock(tx, &viewer, id).await?;
+    if old.issue.assignee != Some(from) || old.issue.status != Status::InProgress {
+        return Err(InvalidTransition);
+    }
+    let input =
+        serde_json::json!({ "id": id, "expected": old.issue.rev, "patch": { "assignee": to } });
+    match issue_update(tx, call, unjson(input)?).await? {
+        IssueOrProposal::Issue { .. } => Ok(()),
+        // One yes is all there is on that card.
+        IssueOrProposal::Proposal { .. } => Err(Forbidden),
+    }
+}
 pub async fn issue_relate(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -2079,6 +2202,8 @@ pub async fn issue_comment(
         input.link_pr.is_none(),
         on.audience(),
     );
+    let place = (input.issue, on.issue.scope);
+    crate::mentions::tell(tx, call, &mut frame, place, (input.id, &input.body)).await?;
     frame.stage(tx, call.auth).await?;
     Ok(saved)
 }

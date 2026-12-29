@@ -93,6 +93,7 @@ fn create(slug: &str, visible: Id, approver: Id) -> KeyCollectionInput {
         visible_to: vec![visible],
         writers: vec![],
         approvers: vec![approver],
+        two_yeses: None,
     }
 }
 fn set_input(path: &str, version: u32) -> KeySetInput {
@@ -946,6 +947,7 @@ async fn read_only_core_transactions_and_acl_removal() {
         visible_to: vec![],
         writers: vec![],
         approvers: c.approvers,
+        two_yeses: None,
     };
     store::collection(&mut tx, &root(), e.owner, replacement)
         .await

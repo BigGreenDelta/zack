@@ -574,7 +574,7 @@ fn space_peeks_and_v_toggles_the_board() {
         cols.iter().all(|r| r[0] >= 220.0 && r[0] + r[2] <= 1432.0),
         "nothing is cut off: {cols:?}"
     );
-    assert_eq!(cols[5][2], 44.0);
+    assert_eq!(cols[5][2], 58.0);
     ui.click("col-Done");
     assert!(!ui.s().fold.contains(&Group::Status(St::Done)));
     ui.keys("v");
@@ -657,6 +657,12 @@ fn revoking_asks_once_and_a_key_is_added_elsewhere() {
     assert_eq!(
         ui.s().toast.as_ref().unwrap().text,
         "Add it in your browser"
+    );
+    ui.click("services");
+    assert!(ui.s().ov.is_none());
+    assert_eq!(
+        ui.s().toast.as_ref().unwrap().text,
+        "Connect them in your browser"
     );
 }
 
@@ -926,6 +932,45 @@ fn every_milestone_stands_on_its_date() {
 }
 
 #[test]
+fn a_project_shows_what_was_said_elsewhere() {
+    let mut ui = scene("project-heard");
+    let lines = |ui: &Ui| {
+        let all = ui.0.elements();
+        let keys = all.iter().filter_map(|e| e.key.clone());
+        keys.filter(|k| k.starts_with("heard-")).count()
+    };
+    let reads = |ui: &Ui, words: &str| {
+        let all = ui.0.elements();
+        all.iter().any(|e| e.text.as_deref() == Some(words))
+    };
+    assert_eq!(lines(&ui), 5);
+    let first = ui.label("heard-0");
+    assert!(first.ends_with(", Mara, Slack, 4m"), "{first}");
+    ui.0.update(|s, _| s.apply(Act::AllHeard(true)));
+    ui.0.frame(0.0);
+    ui.0.frame(0.0);
+    assert_eq!(lines(&ui), 7);
+    assert!(reads(&ui, "Show fewer") && !reads(&ui, "Show older"));
+    // While older ones are missing, nothing says that these are all.
+    ui.0.update(|s, _| s.heard = s.heard.take().map(|h| h.out_of(101)));
+    ui.0.frame(0.0);
+    assert!(reads(&ui, "Show older") && reads(&ui, "The newest 7 of 101"));
+    ui.0.update(|s, _| s.apply(Act::AllHeard(false)));
+    ui.0.frame(0.0);
+    ui.0.frame(0.0);
+    assert!(reads(&ui, "Show the newest 7 of 101") && !reads(&ui, "Show all 101"));
+    // Another project has said nothing, and then nothing stands there.
+    ui.0.update(|s, _| {
+        let other = s.db.projects.iter().find(|p| p.id != "checkout");
+        let other = other.unwrap().id.clone();
+        s.apply(Act::OpenProject(other));
+    });
+    ui.0.frame(0.0);
+    ui.0.frame(0.0);
+    assert!(!ui.has("heard") && lines(&ui) == 0);
+}
+
+#[test]
 fn the_facts_scene_shows_superseded_facts() {
     let ui = scene("wiki-facts");
     let page = ui.s().db.page("payments").unwrap();
@@ -939,12 +984,32 @@ fn the_facts_scene_shows_superseded_facts() {
     }
 }
 
+/// The keys of a request carry the logos they have in the vault.
+#[test]
+fn a_key_that_an_agent_asks_for_starts_with_the_logo_of_its_service() {
+    let mut ui = Ui::new();
+    ui.0.update(|s, _| {
+        let ask = s.db.inbox.iter_mut().find(|a| a.id == "i3").unwrap();
+        ask.keys[1].name = "deploy/LEDGER_SIGNING_KEY".into();
+    });
+    ui.run(Act::Item("i3".into()));
+    ui.rest();
+    let with = ui.words("deploy/CLOUDFLARE_API_TOKEN")[0];
+    let without = ui.words("deploy/LEDGER_SIGNING_KEY")[0];
+    assert!((with - without - 26.0).abs() <= 0.5, "{with} {without}");
+}
+
 #[test]
 fn what_a_key_may_do_starts_under_its_machine() {
     let ui = scene("vault-dark");
     let x = ui.words("Machine")[0];
-    for words in ["Mac Studio", "Test mode", "Never used"] {
-        assert!((ui.words(words)[0] - x).abs() <= 0.5, "{words}");
+    // The logo of the computer stands before its name.
+    for (words, before) in [
+        ("Mac Studio", 24.0),
+        ("Test mode", 0.0),
+        ("Never used", 0.0),
+    ] {
+        assert!((ui.words(words)[0] - before - x).abs() <= 0.5, "{words}");
     }
 }
 
@@ -1042,7 +1107,9 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::NewIssue,
         Overlay::NewProject,
         Overlay::Keys,
+        Overlay::Adding,
         Overlay::Connect,
+        Overlay::ViewForm,
         Overlay::Question { issue },
     ];
     let enter = || (Key::Enter, Mods::default());
@@ -1053,8 +1120,15 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::Palette { .. } | Overlay::Peek { .. } | Overlay::Menu(_) | Overlay::Connect => {
             vec![enter()]
         }
+        Overlay::ViewForm => vec![enter()],
+        // These need an issue, a project or a file, and have their own tests.
+        Overlay::Props(_)
+        | Overlay::Plan(_)
+        | Overlay::File(_)
+        | Overlay::Import(_)
+        | Overlay::Pad => vec![],
         Overlay::Evidence | Overlay::Question { .. } => vec![send()],
-        Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys => vec![],
+        Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys | Overlay::Adding => vec![],
     };
     let open = |ov: &Overlay| {
         let mut ui = Ui::new();
@@ -1064,6 +1138,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
                 &mut s.draft.desc,
                 &mut s.question,
                 &mut s.evidence,
+                &mut s.lists.form.name,
             ] {
                 field.text = "Something typed".into();
             }
@@ -1128,7 +1203,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
             sent += 1;
         }
     }
-    assert_eq!(sent, 9);
+    assert_eq!(sent, 10);
     // The main button of each dialog that holds something, so that none is overlooked.
     for main in [
         "Conflict, Copy draft",
@@ -1137,6 +1212,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         "NewIssue, Create",
         "NewProject, Create",
         "Connect, Sign in",
+        "ViewForm, Save view",
         "Question, Ask",
     ] {
         let found = pressed.iter().any(|p| p.starts_with(main));
@@ -1566,7 +1642,10 @@ fn a_name_in_the_palette_finds_the_person_first() {
     ui.0.update(|s, _| {
         Arc::make_mut(&mut s.db.issues[0]).title = "Sofia Marin: Send the offer".into()
     });
-    for (typed, first) in [("sofia", "Sofia Marin, Marin Books"), ("offer", "Z-")] {
+    for (typed, first) in [
+        ("sofia", "Sofia Marin, Marin Books"),
+        ("send the offer", "Z-"),
+    ] {
         ui.press(Key::Command('k'), cmd);
         ui.0.frame(1.0 / 60.0);
         ui.keys(typed);
@@ -2359,6 +2438,7 @@ fn the_key_from_any_program_keeps_an_open_form() {
     let mut ui = Ui::new();
     from_anywhere(&mut ui);
     ui.keys("Call the bank");
+    ui.click("new-more");
     ui.click("new-details");
     ui.keys("Before noon");
     from_anywhere(&mut ui);
@@ -2403,13 +2483,13 @@ fn the_key_from_any_program_opens_nothing_over_another_dialog() {
 }
 #[test]
 fn the_key_from_any_program_is_written_where_people_look() {
-    use zack_app::platform::anywhere::KEYS;
+    use zack_app::platform::anywhere::keys;
     for look in [Act::Palette, Act::Shortcuts] {
         let mut ui = Ui::new();
         let shown = |ui: &Ui| {
             let all = ui.0.elements();
             all.iter()
-                .filter(|e| e.text.as_deref() == Some(KEYS))
+                .filter(|e| e.text.as_deref() == Some(keys()))
                 .count()
         };
         let palette = matches!(look, Act::Palette);
@@ -2467,7 +2547,7 @@ fn connected_agents_are_ticks_and_names_in_the_middle() {
     assert!(!all.iter().any(says));
     let names = ["Claude Code", "Codex", "Cursor", "OpenCode"].map(|n| ui.words(n));
     // The tick and the logo stand before each name.
-    let left = names[0][0] - 46.0;
+    let left = names[0][0] - 50.0;
     let right = names.iter().map(|r| r[0] + r[2]).fold(0.0, f32::max);
     let title = ui.words("Agents connected");
     let middle = |a: f32, b: f32| (a + b) / 2.0;

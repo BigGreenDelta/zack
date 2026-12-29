@@ -2,8 +2,11 @@
 use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
+use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
+use crate::state::time::TimeAct;
 use crate::state::*;
+use crate::state::{files, lists, pad, plan, props};
 use crate::theme::{Accent, Theme};
 use rune::{Key, KeyEvent, KeyFallback, Mods, Tx};
 
@@ -47,7 +50,9 @@ fn digit(k: &K) -> Option<usize> {
 }
 
 /// Fields in which Enter starts a new line.
-pub const LINES: [&str; 8] = [
+pub const LINES: [&str; 10] = [
+    "house-team",
+    "house-own",
     "new-details",
     "issue-desc",
     "block-edit",
@@ -100,6 +105,10 @@ fn passes(e: &KeyEvent, tx: &Tx) -> bool {
 
 /// `on_key_capture`: true means the key is used up.
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    s.time_touch();
+    if s.voice_key(e, tx) {
+        return true;
+    }
     let k = key(e);
     if s.ov.is_none()
         && let Some(w) = &s.welcome
@@ -200,11 +209,24 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         if matches!(k, K::Esc) {
             tx.instant();
             tx.blur();
+            s.leave_time();
             s.commit_inspector();
             s.refresh_drafts();
             return true;
         }
         return false;
+    }
+    // In the order set by hand, Alt moves the issue and not the cursor.
+    let arrow = matches!(k, K::Up | K::Down);
+    let only_alt = e.mods.alt && !e.mods.cmd && !e.mods.ctrl;
+    if arrow && only_alt && s.is_list() && s.open.is_none() && !s.team {
+        s.pointer = false;
+        tx.instant();
+        s.run(lists::Do::Step(step(&k)).into(), tx);
+        if let Some(row) = s.cursor_row() {
+            tx.scroll_into_view(row);
+        }
+        return true;
     }
     if e.mods.cmd || e.mods.ctrl || e.mods.alt {
         return false;
@@ -215,7 +237,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     // The team sheet is a layer like the others: what lies behind it takes no keys.
-    if s.team && !matches!(k, K::Esc | K::Left | K::Right | K::Tab | K::Other) {
+    if (s.team || s.wall) && !matches!(k, K::Esc | K::Left | K::Right | K::Tab | K::Other) {
         return behind(s, &k, tx);
     }
     let now = tx.clock();
@@ -244,6 +266,8 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         K::Esc => {
             let a = if s.sure.is_some() {
                 Act::Sure(None)
+            } else if s.wall {
+                Act::Wall
             } else if s.team {
                 Act::Team
             } else if s.open.is_some() {
@@ -266,15 +290,29 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return go(s, act);
     }
     if s.screen == Screen::Inbox && s.open.is_none() {
+        if matches!(e.key, Key::Home | Key::End | Key::PageUp | Key::PageDown) {
+            // The pane scrolls by itself.
+            s.leaf(now);
+            return false;
+        }
         return inbox(s, &k, tx);
     }
     if s.on_contacts() && s.open.is_none() {
         return contacts(s, &k, tx);
     }
+    if s.on_time() && s.open.is_none() {
+        let by = match k {
+            K::Left => -1,
+            K::Right => 1,
+            _ => return false,
+        };
+        return go(s, Act::Time(TimeAct::Step(by)));
+    }
     if s.on_roadmap() && s.open.is_none() {
         let to = match k {
             K::Char("+" | "=") => s.span.zoom(1.5, 0.5),
             K::Char("-") => s.span.zoom(1.0 / 1.5, 0.5),
+            K::Char("t") => return go(s, Act::Plan(plan::Do::Today)),
             K::Left | K::Right => {
                 let by = s.span.days / if matches!(k, K::Left) { -4.0 } else { 4.0 };
                 s.span.pan(by)
@@ -295,8 +333,8 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 fn shown(k: &K, shift: bool) -> Option<String> {
     Some(match k {
         K::Enter => "ret".into(),
-        K::Char(" ") => "Space".into(),
-        K::Char("v" | "V") if shift => "Shift V".into(),
+        K::Char(" ") => t!("actions.space").into(),
+        K::Char("v" | "V") if shift => t!("actions.shift_v").into(),
         K::Char(c) => c.to_uppercase(),
         _ => return None,
     })
@@ -371,6 +409,13 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             }
             true
         }
+        Overlay::Props(_) => props::key(s, e, tx),
+        Overlay::Plan(_) => plan::key(s, e, tx),
+        Overlay::File(_) => match k {
+            K::Left => go(s, Act::Files(files::Do::Step(-1))),
+            K::Right => go(s, Act::Files(files::Do::Step(1))),
+            _ => true,
+        },
         Overlay::Peek { id } => match k {
             K::Char(" ") => go(s, Act::CloseOverlay),
             K::Enter => go(s, Act::Open(id)),
@@ -412,6 +457,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
                 }
                 K::Char("V") if e.mods.shift => go(s, Act::CloseOverlay),
                 K::Char("s") => go(s, Act::Sounds),
+                K::Char("k") => go(s, Act::Clicks),
                 _ => true,
             }
         }
@@ -425,11 +471,22 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
             go(s, Act::Undo { sure: true })
         }
         // ⌘Enter sends from any field of a dialog. Plain Enter belongs to the title.
+        Overlay::NewIssue if matches!(k, K::Enter) && e.mods.cmd && e.mods.shift => {
+            go(s, Act::CreateMore)
+        }
         Overlay::NewIssue if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Create),
         Overlay::NewProject if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::CreateProject),
+        Overlay::Pad if matches!(k, K::Enter) && e.mods.cmd => go(s, pad::Do::Add.into()),
+        Overlay::Pad if matches!(k, K::Char("z")) => go(s, pad::Do::Back.into()),
+        Overlay::Import(_) if matches!(k, K::Enter) => go(s, Act::Import),
+        Overlay::Adding if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Adding(Add::Save)),
         Overlay::NewIssue
         | Overlay::NewProject
+        | Overlay::Import(_)
+        | Overlay::Pad
         | Overlay::Connect
+        | Overlay::ViewForm
+        | Overlay::Adding
         | Overlay::Conflict(_)
         | Overlay::Evidence
         | Overlay::Question { .. } => false,
@@ -465,6 +522,15 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // Sideways goes through what is open and nothing else, as a flick on the card does.
+    if let K::Left | K::Right = k {
+        if let Some(id) = s.leaf_to(if matches!(k, K::Right) { 1 } else { -1 }) {
+            let row = format!("item-{id}");
+            go(s, Act::Item(id));
+            tx.scroll_into_view(row);
+        }
+        return true;
+    }
     let Some(id) = s.item.clone() else {
         return false;
     };
@@ -479,7 +545,7 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         K::Char("r" | "R")
             if !matches!(
                 ask.kind,
-                AskKind::Proposal | AskKind::Notice | AskKind::Backlog
+                AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog
             ) =>
         {
             tx.instant();
@@ -495,6 +561,16 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
         K::Enter if s.unread() => {
             s.pointer = false;
             s.read_on(tx);
+            true
+        }
+        // Whoever wants to answer does it where the comment stands.
+        K::Enter if ask.kind == AskKind::Mention && !ask.issue.is_empty() => {
+            go(s, Act::Open(ask.issue))
+        }
+        K::Enter if opts > 0 && s.paged(&ask) => {
+            s.pointer = false;
+            tx.instant();
+            s.at_end(&ask, tx);
             true
         }
         K::Enter if opts > 0 => go(s, Act::Choose(id, 0)),
@@ -596,7 +672,19 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
             let n = list.first().filter(|_| !s.folded(g));
             n.map(|n| s.db.issues[*n].id.clone())
         };
+        // Along the row of a board that has some, as far as there are cards.
+        let lane = s.db.issue(&cur).and_then(|i| s.lane_of(i));
+        let beside = |g: &(_, Vec<usize>)| {
+            let same = |n: &&usize| s.lane_of(&s.db.issues[**n]) == lane;
+            let n = g.1.iter().find(same).filter(|_| !s.folded(&g.0));
+            n.map(|n| s.db.issues[*n].id.clone())
+        };
+        let along = lane.as_ref().and_then(|_| match k {
+            K::Right => groups.iter().skip(at + 1).find_map(beside),
+            _ => groups[..at].iter().rev().find_map(beside),
+        });
         let next = match k {
+            _ if lane.is_some() => along,
             K::Right => groups.iter().skip(at + 1).find_map(first),
             _ => groups[..at].iter().rev().find_map(first),
         };

@@ -11,6 +11,8 @@ pub struct State {
     pub deadline: Option<Time>,
     pub fallback: bool,
     pub form: Option<Form>,
+    /// An ask that only tells: a notice or a mention. Nobody waits for an answer.
+    pub tells: bool,
 }
 #[derive(Debug, Clone, Copy)]
 pub enum Event {
@@ -105,6 +107,7 @@ pub fn step(state: Option<State>, event: Event, c: Ctx) -> Result<(State, Vec<Ef
                 deadline,
                 fallback,
                 form,
+                tells: false,
             },
             vec![effect],
         ));
@@ -118,7 +121,10 @@ pub fn step(state: Option<State>, event: Event, c: Ctx) -> Result<(State, Vec<Ef
         return Err(ErrorCode::Expired);
     }
     let recipient = c.auth.human && s.target == Some(actor);
-    let stop_authorized = actor == s.requester || c.requester_owner;
+    // Whoever has read what only tells them something puts it away. A question, a key or an approval
+    // still needs its answer.
+    let read = s.kind == Ask && s.tells && recipient;
+    let stop_authorized = actor == s.requester || c.requester_owner || read;
     let notify = || vec![Effect::StoreOutcome, Effect::NotifyRequester];
     let (next, effects) = match (s.kind, s.state, event) {
         (Ask, Pending, Sweep) if due => (if s.fallback { Fallback } else { Expired }, notify()),

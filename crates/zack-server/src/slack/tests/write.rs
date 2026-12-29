@@ -200,3 +200,49 @@ async fn a_notice_can_only_be_answered_in_the_original_window() {
     assert_eq!(buttons.len(), 1);
     assert_eq!(buttons[0]["action_id"], "zack.open");
 }
+
+#[tokio::test]
+async fn several_answers_are_ticked_in_the_window() {
+    let l = setup().await;
+    l.op(
+        l.agent,
+        "request.ask",
+        json!({"id":Id::new_v4(),"to":l.a.actor,"question":"Which?","several":true,
+        "at_least":2,"options":["Berlin","Paris","Rome"],"deadline":soon()}),
+    )
+    .await;
+    let msg = l.last().await;
+    let buttons = msg["blocks"][1]["elements"].as_array().unwrap();
+    assert_eq!(buttons.len(), 2);
+    let button = buttons
+        .iter()
+        .find(|b| b["action_id"] == "zack.write")
+        .unwrap();
+    assert_eq!(button["text"]["text"], "Pick answers");
+    let press = json!({"type":"block_actions","team":{"id":"T1"},"user":{"id":"UA"},
+        "channel":{"id":msg["channel"]},"container":{"message_ts":msg["ts"]},"trigger_id":"trigger",
+        "actions":[{"action_ts":"4","action_id":"zack.write","value":button["value"]}]});
+    assert_eq!(interact(&l, &press).await.0, 200);
+    let view = l.fake.lock().unwrap().views[0]["view"].clone();
+    let block = &view["blocks"][0];
+    assert_eq!(block["label"]["text"], "Pick at least 2");
+    let options = block["element"]["options"].as_array().unwrap();
+    let name = block["block_id"].as_str().unwrap();
+    let send = |on: &[usize]| {
+        let on: Vec<_> = on.iter().map(|n| options[*n].clone()).collect();
+        json!({"type":"view_submission","trigger_id":"T1.123","team":{"id":"T1"},"user":{"id":"UA"},
+            "view":{"id":"V1","callback_id":"zack.write","private_metadata":view["private_metadata"],
+              "state":{"values":{name:{"several":{"selected_options":on}},"answer":{"text":{"value":null}}}}}})
+    };
+    let few = interact(&l, &send(&[1])).await.1;
+    assert_eq!(few["errors"][name], "Pick at least 2.");
+    let reply = interact(&l, &send(&[0, 2])).await.1;
+    assert_eq!(reply["response_action"], "clear");
+    let answer: String =
+        sqlx::query_scalar("SELECT outcome->>'text' FROM requests WHERE workspace_id=$1")
+            .bind(l.ws)
+            .fetch_one(&l.db)
+            .await
+            .unwrap();
+    assert_eq!(answer, "Berlin, Rome");
+}

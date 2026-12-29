@@ -254,10 +254,7 @@ async fn main() -> ExitCode {
         }
     }
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,sqlx=warn".into()),
-        )
+        .with_env_filter(zack_server::logs())
         .init();
     match serve().await {
         Ok(()) => ExitCode::SUCCESS,

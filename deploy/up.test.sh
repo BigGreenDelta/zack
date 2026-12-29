@@ -36,6 +36,74 @@ csrf=$(sed -n 's/.*name="csrf" value="\([^"]*\)".*/\1/p' "$dir/page" | head -1)
   fail "nobody became the owner: $(cat "$dir/page")"
 people Mara || fail "the owner is not there"
 
+# The web for agents: two containers that nobody outside reaches, and that do not reach the database.
+has() { grep -qxE "$1" .env; }
+web() { [ "$(docker compose --profile web ps --quiet web searxng | wc -l)" = "$1" ] && curl -s "$url/api/health" | grep -q "\"web\":$2"; }
+sonde() { docker compose exec -T zack sh -c 'curl -s -H "Authorization: Bearer $ZACK_WEB_TOKEN" -H "Content-Type: application/json" -d "$1" http://web:7317/api/scrape' - "$1"; }
+grep -q 'two more containers' "$dir/first" || fail "nobody said that the web is there"
+{ has 'ZACK_WEB_URL=http://web:7317' && has 'ZACK_WEB_TOKEN=[0-9a-f]{48}' && has 'COMPOSE_PROFILES=web' && web 2 true; } || fail "the web is not there"
+case $(docker compose ps --format '{{.Service}} {{.Ports}}' web searxng) in *'->'*) fail "a port of the web is open" ;; esac
+[ "$(docker compose exec -T zack curl -s -o /dev/null -w '%{http_code}' -d '{}' http://web:7317/api/scrape)" = 401 ] || fail "Sonde answers without its token"
+if docker compose exec -T web bash -c 'exec 3<>/dev/tcp/db/5432' 2>/dev/null; then fail "Sonde reaches the database"; fi
+docker compose exec -T web bash -c 'exec 3<>/dev/tcp/searxng/8080' || fail "Sonde does not reach SearXNG"
+for inside in http://searxng:8080/ http://zack:3000/ http://169.254.169.254/latest/ http://127.0.0.1:7317/; do
+  sonde "{\"url\":\"$inside\"}" | grep -q egress_blocked || fail "Sonde reads $inside"
+done
+# A .env from before it, whose last line has no end, on a computer that is too small. Its keys stay.
+mkdir "$dir/bin"
+real=$(command -v docker)
+# Says about the memory what it is told, and is the real one for everything else.
+memory() {
+  cat > "$dir/bin/docker" << END
+#!/bin/sh
+[ "\$1" != info ] || { echo "$1"; exit $2; }
+exec "$real" "\$@"
+END
+  chmod +x "$dir/bin/docker"
+}
+memory 2000000000 0
+grep -vE '^#|^$|WEB|PROFILES' .env > "$dir/keys"
+older() { printf %s "$(cat "$dir/keys")" > .env; }
+keeps() { grep -vE '^#|^$|WEB|PROFILES' .env | cmp -s - "$dir/keys" && [ "$(stat -c %a .env)" = 600 ]; }
+older
+PATH="$dir/bin:$PATH" ./up.sh > "$dir/small" || fail "an update on a small computer"
+{ has 'ZACK_WEB_URL=' && has 'COMPOSE_PROFILES=' && keeps && web 0 false; } || fail "the web on a small computer"
+grep -q 'set ZACK_WEB_URL=http://web:7317' "$dir/small" || fail "nobody said how to add the web"
+# Docker does not say how much memory there is.
+for said in '' '<no value>'; do
+  memory "$said" 1
+  older
+  PATH="$dir/bin:$PATH" ./up.sh > "$dir/unknown" || fail "Zack does not start where nobody knows the memory"
+  { has 'ZACK_WEB_URL=' && web 0 false; } || fail "the web where nobody knows the memory"
+done
+older
+./up.sh > "$dir/large" || fail "an update"
+{ grep -q 'two more containers' "$dir/large" && keeps && web 2 true; } || fail "the web after an update"
+[ "$(docker inspect --format '{{.HostConfig.LogConfig.Type}}' "$(docker compose ps --quiet searxng)")" = none ] || fail "SearXNG writes a log, and with it what people search for"
+# The same address as people write it.
+for same in http://web:7317/ '"http://web:7317"' "'http://web:7317/'"; do
+  sed -i "s|^ZACK_WEB_URL=.*|ZACK_WEB_URL=$same|" .env
+  ./up.sh > /dev/null || fail "ZACK_WEB_URL=$same"
+  { has 'COMPOSE_PROFILES=web' && web 2 true; } || fail "no web with ZACK_WEB_URL=$same"
+done
+# Back to a version from before the web, whose health check does not name it.
+printf '#!/bin/sh\ncase "$*" in *exec*/api/health) "%s" "$@" | sed "s/,\\"web\\":[a-z]*//" ;; *) exec "%s" "$@" ;; esac\n' "$real" "$real" > "$dir/bin/docker"
+PATH="$dir/bin:$PATH" ./up.sh > "$dir/before" || fail "an older version does not start"
+{ grep -q 'no web access yet' "$dir/before" && has 'COMPOSE_PROFILES=' && web 0 true; } || fail "containers for a Zack that has no web access"
+# A token that cannot be one is not a question of the version.
+sed -i 's|^ZACK_WEB_TOKEN=.*|ZACK_WEB_TOKEN=ü|' .env
+./up.sh > "$dir/token" || fail "Zack does not start with a wrong token for the web"
+{ grep -q 'ZACK_WEB_TOKEN' "$dir/token" && ! grep -q 'no web access yet' "$dir/token" && web 0 false; } || fail "nobody said that the token is wrong"
+older
+./up.sh > /dev/null || fail "a new token"
+web 2 true || fail "the web with a new token"
+# Zack does not need it.
+cp compose.yml "$dir/whole.yml"
+sed 's|^    image: ghcr.io/duozokker/sonde:.*|    image: localhost:1/nothing|' "$dir/whole.yml" > compose.yml
+./up.sh > "$dir/broken" || fail "Zack does not start without the web"
+grep -q 'web access did not start' "$dir/broken" || fail "nobody said that the web is broken"
+mv "$dir/whole.yml" compose.yml
+
 if ZACK_PORT=3918 ./up.sh; then fail "another port has to stop"; fi
 if ./up.sh other.example.com; then fail "another domain has to stop"; fi
 if (cd "$dir/two" && ./up.sh); then fail "a second Zack on the database of the first"; fi

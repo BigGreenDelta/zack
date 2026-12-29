@@ -1,4 +1,5 @@
 use crate::*;
+use chrono::Datelike;
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
 
@@ -136,6 +137,8 @@ registry! {
 "contact.list",ContactList,ContactListInput,ContactListOutput,Read,Public,true;
 "contact.save",ContactSave,ContactSaveInput,ContactSaveOutput,Write,Public,true;
 "note.save",NoteSave,NoteSaveInput,NoteSaveOutput,Write,Public,true;
+"time.list",TimeList,TimeListInput,TimeListOutput,Read,Public,true;
+"time.save",TimeSave,TimeSaveInput,TimeSaveOutput,Write,Public,true;
 "issue.list",IssueList,IssueListInput,IssueListOutput,Read,Public,true;
 "issue.get",IssueGet,IssueGetInput,IssueGetOutput,Read,Public,true;
 "issue.create",IssueCreate,IssueCreateInput,IssueCreateOutput,Write,Public,true;
@@ -171,14 +174,55 @@ registry! {
 "key.receive",KeyReceive,KeyReceiveInput,KeyReceiveOutput,Destructive,Private,false;
 "connector.list",ConnectorList,ConnectorListInput,ConnectorListOutput,Read,Public,true;
 "connector.save",ConnectorSave,ConnectorSaveInput,ConnectorSaveOutput,Write,Public,false;
+"tool.find",ToolFind,ToolFindInput,ToolFindOutput,Read,Public,true;
+"tool.call",ToolCall,ToolCallInput,ToolCallOutput,Write,Public,true;
 }
 
 pub fn operation(name: &str) -> Option<&'static Operation> {
     OPERATIONS.iter().find(|op| op.name == name)
 }
-/// Everything `ops` tells about: the operations, and `key.call` beside them.
+/// Everything `ops` tells about on every server: the operations, and `key.call` beside them.
 pub fn described() -> impl Iterator<Item = &'static Operation> + Clone {
-    OPERATIONS.iter().chain([&CALLED])
+    offered(false)
+}
+/// The same, with the two for the web where the server has a Sonde.
+pub fn offered(web: bool) -> impl Iterator<Item = &'static Operation> + Clone {
+    let web = WEB.iter().filter(move |_| web);
+    OPERATIONS.iter().chain([&CALLED]).chain(web)
+}
+/// What `/api/v1/op/<name>` takes.
+pub fn callable(name: &str) -> Option<&'static Operation> {
+    operation(name).or_else(|| web_operation(name))
+}
+pub fn web_operation(name: &str) -> Option<&'static Operation> {
+    WEB.iter().find(|op| op.name == name)
+}
+/// Their answers come from strangers and touch no record, so no `Input` holds them either.
+static WEB: [Operation; 2] = [
+    Operation {
+        name: WEB_SEARCH,
+        kind: Kind::Read,
+        channel: OpChannel::Public,
+        listed: true,
+        input: schema::<WebSearchInput>,
+        output: schema::<WebOutput>,
+        decode: |_| Err(ErrorCode::InvalidInput),
+        accepts_reply: web_reply,
+    },
+    Operation {
+        name: WEB_READ,
+        kind: Kind::Read,
+        channel: OpChannel::Public,
+        listed: true,
+        input: schema::<WebReadInput>,
+        output: schema::<WebOutput>,
+        decode: |_| Err(ErrorCode::InvalidInput),
+        accepts_reply: web_reply,
+    },
+];
+fn web_reply(value: &Value) -> bool {
+    let reply = <ApiReply<WebOutput> as serde::Deserialize>::deserialize(value);
+    matches!(reply, Ok(ApiReply::Success { .. }))
 }
 /// Its answer is a stream from somebody else and not a record, so no `Input` holds it.
 static CALLED: Operation = Operation {
@@ -191,16 +235,21 @@ static CALLED: Operation = Operation {
     decode: |_| Err(ErrorCode::InvalidInput),
     accepts_reply: |_| false,
 };
-/// The answer of `ops` to an agent: the names, or what one operation takes.
-pub fn ops_for_agents(input: &OpsInput) -> Option<Value> {
+/// The answer of `ops` to an agent: the names without those of parts that are `off`, or what one
+/// operation takes. One of a part that is off is not there.
+pub fn ops_for_agents(input: &OpsInput, web: bool, off: &[parts::Part]) -> Option<Value> {
     let Some(name) = &input.name else {
-        let names: Vec<_> = described()
+        let names: Vec<_> = offered(web)
             .filter(|op| op.listed && input.kind.is_none_or(|kind| kind == op.kind))
+            .filter(|op| parts::has(op.name, off))
             .map(|op| op.name)
             .collect();
         return Some(json!({ "names": names }));
     };
-    let op = described().find(|op| op.name == name && op.tool().is_some())?;
+    let op = offered(web).find(|op| op.name == name && op.tool().is_some())?;
+    if !parts::has(op.name, off) {
+        return None;
+    }
     Some(op.told(true, input.output == Some(true)))
 }
 
@@ -215,6 +264,7 @@ impl Input {
             EventList(v) => v.limit,
             ProjectList(v) => v.limit,
             ContactList(v) => v.limit,
+            TimeList(v) => v.limit,
             IssueList(v) => v.limit,
             IssueGet(v) => v.limit,
             ProposalList(v) => v.limit,
@@ -279,10 +329,18 @@ impl Input {
                         .flatten()
                         .all(|all| all.len() <= 50 && all.iter().all(one))
             }
+            TimeList(v) => {
+                !matches!((v.from, v.to), (Some(a), Some(b)) if b < a)
+                    && v.company.as_ref().is_none_or(|c| c.chars().count() <= 160)
+            }
+            TimeSave(v) => v.valid(),
             RequestAsk(v) => {
-                v.options
-                    .as_ref()
-                    .is_none_or(|opts| opts.iter().all(|s| s.chars().count() <= 4000))
+                let plain = v.options.is_none() && !v.notice && !v.several;
+                (v.open.is_empty() && v.call.is_none() || plain && v.open.len() <= 8)
+                    && (v.open.is_empty() || v.call.is_none())
+                    && v.options
+                        .as_ref()
+                        .is_none_or(|opts| opts.iter().all(|s| s.chars().count() <= 4000))
                     && v.recommended
                         .as_ref()
                         .is_none_or(|r| v.options.as_ref().is_some_and(|opts| opts.contains(r)))
@@ -313,5 +371,65 @@ impl Input {
             _ => true,
         };
         valid.then_some(()).ok_or(ErrorCode::InvalidInput)
+    }
+}
+impl TimeSaveInput {
+    fn valid(&self) -> bool {
+        /// A name of the time zone database. Only the database knows whether there is such a zone.
+        fn zone(name: &str) -> bool {
+            (1..=64).contains(&name.len())
+                && name.starts_with(|c: char| c.is_ascii_alphabetic())
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_+-/".contains(&c))
+        }
+        const MOST: u32 = 100_000_000;
+        let money = |c: &str| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase());
+        let given = [
+            self.entry.is_some(),
+            self.project.is_some(),
+            self.lock.is_some(),
+            self.import.is_some(),
+        ];
+        given.iter().filter(|g| **g).count() == 1
+            && self
+                .entry
+                .as_ref()
+                .is_none_or(|e| e.zone.as_deref().is_none_or(zone))
+            && self.project.as_ref().is_none_or(|p| {
+                let short = |n: Option<Option<u32>>| n.flatten().is_none_or(|n| n <= MOST);
+                short(p.rate_cents)
+                    && short(p.budget_minutes)
+                    && p.budget_minutes != Some(Some(0))
+                    && p.currency.as_deref().is_none_or(money)
+            })
+            && self.lock.as_ref().is_none_or(|l| {
+                let week = |from: Date| {
+                    from.weekday() == chrono::Weekday::Mon && (l.until - from).num_days() == 6
+                };
+                match l.state {
+                    None | Some(LockState::Settled) => {
+                        l.note.is_none() && l.from.is_none_or(|from| from <= l.until)
+                    }
+                    Some(state) => {
+                        l.person.is_some()
+                            && l.from.is_some_and(week)
+                            && (l.note.is_none() || state == LockState::Returned)
+                    }
+                }
+            })
+            && self.import.as_ref().is_none_or(|i| {
+                zone(&i.zone)
+                    && (1..=250).contains(&i.rows.len())
+                    && i.rows.iter().all(|r| {
+                        (1..=200).contains(&r.external_ref.chars().count())
+                            // Where the clocks go back, a clock can show an earlier time at the end.
+                            && (r.end >= r.start || i.clock == Some(true) && r.seconds.is_some())
+                            && r.rate_cents.is_none_or(|c| c <= MOST)
+                            && r.rate_cents.is_some() == r.currency.is_some()
+                            && r.currency.as_deref().is_none_or(money)
+                            && r.zone.as_deref().is_none_or(zone)
+                    })
+            })
     }
 }

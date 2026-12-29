@@ -46,7 +46,7 @@ async fn intercept(stack: &Stack) -> (sync::Login, Arc<Mutex<Faults>>) {
     let faults = Arc::new(Mutex::new(Faults::default()));
     let rules = faults.clone();
     let origin = stack.origin.clone();
-    let client = reqwest::Client::new();
+    let client = zack_proto::http::client();
     let app = Router::new().fallback(
         move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
             let (origin, client, rules) = (origin.clone(), client.clone(), rules.clone());

@@ -147,6 +147,9 @@ impl Place {
 }
 
 pub fn moved(s: &mut State, p: WindowPlacement, tx: &mut Tx) -> bool {
+    if p.minimized {
+        s.voice_hidden();
+    }
     let zoom = s.shell.zoom;
     s.shell.place.note(p, zoom);
     if s.shell.place.dirty.is_some() {

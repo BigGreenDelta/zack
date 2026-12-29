@@ -1,0 +1,15 @@
+{"timestamp":"2026-12-28T22:17:23Z","type":"session_meta","payload":{"id":"one","cwd":"/till","cli_version":"0.180.0"}}
+{"timestamp":"2026-12-28T22:17:24Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t1"}}
+{"timestamp":"2026-12-28T22:17:25Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"The key is hunter2"}]}}
+{"timestamp":"2026-12-28T22:17:26Z","type":"response_item","payload":{"type":"function_call","status":"completed","name":"exec_command","arguments":"{\"cmd\": \"cat src/auth.rs\"}","call_id":"call_1"}}
+{"timestamp":"2026-12-28T22:17:27Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"hunter2"}}
+{"timestamp":"2026-12-28T22:17:28Z","type":"response_item","payload":{"type":"function_call","status":"completed","name":"exec_command","arguments":"{\"cmd\": \"SECRET=hunter2 curl -H 'Authorization: Bearer hunter2' http://127.0.0.1:1/\"}","call_id":"call_1"}}
+{"timestamp":"2026-12-28T22:17:29Z","type":"response_item","payload":{"type":"function_call","status":"completed","name":"write_stdin","arguments":"{\"session_id\": 1, \"chars\": \"hunter2\"}","call_id":"call_1"}}
+{"timestamp":"2026-12-28T22:17:30Z","type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","call_id":"call_2","input":"*** Begin Patch\n*** Update File: src/auth.rs\n@@\n-one\n+hunter2\n*** End Patch"}}
+{"timestamp":"2026-12-28T22:17:31Z","type":"response_item","payload":{"type":"function_call","status":"completed","name":"zack_write","arguments":"{\"op\": \"issue.comment\"}","call_id":"call_1","namespace":"mcp__zack"}}
+{"timestamp":"2026-12-28T22:17:32Z","type":"response_item","payload":{"type":"web_search_call","action":{"type":"search","query":"hunter2"}}}
+{"timestamp":"2026-12-28T22:17:33Z","type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"call_3","input":"const key = 'hunter2'"}}
+{"timestamp":"2026-12-28T22:17:34Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage"}}}
+{"timestamp":"2026-12-28T22:17:35Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"hunter2"}}
+{"timestamp":"2026-12-28T22:17:40Z","type":"event_msg","payload":{"type":"task_started","turn_id":"t2"}}
+{"timestamp":"2026-12-28T22:17:41Z","type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}

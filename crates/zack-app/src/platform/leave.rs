@@ -18,6 +18,9 @@ pub(crate) struct Leave {
     warning: Option<Warning>,
     /// The message that said why the window stays.
     said: Option<u64>,
+    /// Zack ends once the spoken words are written: the way out, none for a signal, and the message
+    /// that says so.
+    waits: Option<(Option<QuitReason>, u64)>,
     /// Held shared by every window process of this device. An update needs it alone, because the
     /// updater ends the others. Without it Zack runs, but does not update itself.
     here: Option<Arc<Held>>,
@@ -66,11 +69,7 @@ impl Leave {
                     std::thread::sleep(Duration::from_millis(100));
                 }
                 Err(TryLockError::WouldBlock) => {
-                    return Err(
-                        "Zack is still being updated. Wait a moment and start it again. If \
-                                this stays, restart the computer."
-                            .into(),
-                    );
+                    return Err(t!("leave.zack_is_still_being_updated").into());
                 }
             }
         }
@@ -82,9 +81,8 @@ impl Leave {
     }
     /// Takes this device for an update. Until [`Leave::share`], or the end of this process.
     pub(super) fn alone(&self) -> Result<(), &'static str> {
-        const OTHER: &str = "Another Zack window is open. Close it, then restart to update";
         let (Some(f), Some(turn)) = (&self.here, &self.turn) else {
-            return Err("Zack cannot write to its data folder, so it does not update itself");
+            return Err(t!("leave.zack_cannot_write_to_its"));
         };
         let done = match turn.try_lock() {
             Ok(()) => {
@@ -99,9 +97,9 @@ impl Leave {
             Err(why) => Err(why),
         };
         done.map_err(|why| match why {
-            TryLockError::WouldBlock => OTHER,
+            TryLockError::WouldBlock => t!("leave.another_zack_window_is_open_2"),
             TryLockError::Error(_) => {
-                "Zack cannot see whether another window is open, so it does not update"
+                t!("leave.zack_cannot_see_whether_another")
             }
         })
     }
@@ -196,7 +194,7 @@ fn take(lock: &File, patience: Duration) -> Result<(), String> {
     let start = Instant::now();
     while let Err(e) = lock.try_lock() {
         if start.elapsed() > patience {
-            return Err(format!("another Zack window is open: {e}"));
+            return Err(t!("leave.another_zack_window_is_open", e = e));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -210,7 +208,7 @@ pub(super) fn save(s: &mut State) -> Result<(), String> {
     // What the store or the server refused is typed text again, and may still fit on the disk.
     let done = if s.hear() { s.keep_text() } else { done };
     // An undo is no text and does not come back, so nothing is promised about it.
-    let done = done.map_err(|e| format!("{e} The window stays open until it is saved."));
+    let done = done.map_err(|e| t!("leave.the_window_stays_open_until", e = e));
     s.refused.take().map_or(done, Err)
 }
 
@@ -246,13 +244,29 @@ pub(super) fn poll(s: &mut State) -> bool {
 
 /// `App::on_quit_request_with_reason`. Also when the system logs out: it asks, and takes a no.
 pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitResponse {
+    if s.voice_ends() {
+        let before = s.shell.leave.waits.take();
+        let shown = s.toast.as_ref().map(|t| t.id);
+        // An update starts Zack again and can wait. Whoever asks a second time does not want to.
+        let again = before.is_some_and(|w| w.0 == Some(reason) && Some(w.1) == shown);
+        if !again || reason.is_update() {
+            let why = match reason.is_update() {
+                true => t!("voice.restart_waits"),
+                false => t!("voice.quit_waits"),
+            };
+            s.shell.leave.waits = stay(s, why.into(), tx).map(|id| (Some(reason), id));
+            return QuitResponse::Defer;
+        }
+        s.voice_forget();
+    }
+    s.shell.leave.waits = None;
     // Ends a warning that is about something else by now.
     poll(s);
     let before = s.shell.leave.warning.take();
     let again = if reason.is_update() {
-        "Restart"
+        t!("leave.restart")
     } else {
-        "Quit"
+        t!("leave.quit")
     };
     if let Err(e) = save(s) {
         // The disk may have room in a moment. Only when nothing works on it any more is staying
@@ -268,9 +282,10 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
     if before.is_some_and(|w| w.way == reason && w.text == text) {
         return QuitResponse::Quit;
     }
-    let why = format!(
-        "Your {} not sent. {again} again to discard it.",
-        text.words()
+    let why = t!(
+        "leave.your_not_sent_again_to",
+        words = text.words(),
+        again = again
     );
     s.shell.leave.warning = stay(s, why, tx).map(|toast| Warning {
         way: reason,
@@ -280,9 +295,40 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
     QuitResponse::Defer
 }
 
+/// Goes on with the end that waited for spoken words. They are in their field now, or in a draft.
+pub(crate) fn finish(s: &mut State, tx: &mut Tx) -> bool {
+    if s.shell.leave.waits.is_none() || s.voice_writes() {
+        return false;
+    }
+    // Somebody speaks again, so they stay.
+    if s.speech.at().is_some() && s.shell.leave.waits.is_some_and(|w| w.0.is_some()) {
+        s.shell.leave.waits = None;
+        return false;
+    }
+    let Some((way, _)) = s.shell.leave.waits.take() else {
+        return false;
+    };
+    let failed = s.voice_failed();
+    match way {
+        None => {
+            let _ = save(s);
+            tx.quit();
+        }
+        // The updater asks anew, and a person has to read why their words did not come.
+        Some(way) if failed || way.is_update() => {}
+        Some(way) => {
+            if quit(s, way, tx) == QuitResponse::Quit {
+                tx.quit();
+            }
+        }
+    }
+    true
+}
+
 /// The red button on macOS. The window only hides, so text in dialogs is safe. Edits still go to the
 /// disk: nobody expects a hidden window to hold anything back.
-pub(super) fn hide(s: &mut State, tx: &mut Tx) -> CloseResponse {
+pub(crate) fn hide(s: &mut State, tx: &mut Tx) -> CloseResponse {
+    s.voice_hidden();
     match save(s) {
         Err(e) if !s.live.as_ref().is_some_and(|l| l.gone()) => {
             stay(s, e, tx);
@@ -307,6 +353,10 @@ pub(super) fn on_signal(app: AppHandle<State>) {
             };
             end.recv().await;
             app.update(|s: &mut State, tx: &mut Tx| {
+                if s.voice_ends() {
+                    s.shell.leave.waits = Some((None, 0));
+                    return;
+                }
                 let _ = save(s);
                 tx.quit();
             });

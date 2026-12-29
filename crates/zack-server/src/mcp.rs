@@ -3,11 +3,11 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    calls, is_json, json, not_json,
+    calls, hub, is_json, json, not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
-    text,
+    text, web,
 };
 use axum::{
     Router,
@@ -30,8 +30,8 @@ use zack_core::{
     rights,
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, described,
-    instructions,
+    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, WEB_READ,
+    WEB_SEARCH, instructed, keep_rules, offered, parts::Part, web_operation,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -60,6 +60,8 @@ struct Session {
     binding: Binding,
     /// The protocol version that `initialize` settled on.
     version: &'static str,
+    /// The house rules as this session got them at its start.
+    rules: String,
     seen: Instant,
 }
 type Running = HashMap<(Id, Option<Id>, String), Arc<Notify>>;
@@ -73,6 +75,8 @@ pub(crate) struct Hub {
 struct Offload {
     text: String,
     sources: Vec<Source>,
+    /// The parts of Zack it tells something of.
+    parts: Vec<Part>,
 }
 /// A record that a stored result rests on, and how much of it was open to the caller then.
 type Source = (String, Id, Standing);
@@ -86,7 +90,7 @@ impl Default for Hub {
     }
 }
 impl Hub {
-    fn open(&self, binding: Binding, version: &'static str) -> Id {
+    fn open(&self, binding: Binding, version: &'static str, rules: String) -> Id {
         let mut sessions = crate::lock(&self.sessions);
         sessions.retain(|_, s| s.seen.elapsed() < SESSION_TTL);
         let mut own: Vec<_> = sessions
@@ -104,6 +108,7 @@ impl Hub {
             Session {
                 binding,
                 version,
+                rules,
                 seen: Instant::now(),
             },
         );
@@ -119,6 +124,11 @@ impl Hub {
             }
             _ => None,
         }
+    }
+    fn rules(&self, id: Id) -> Option<String> {
+        crate::lock(&self.sessions)
+            .get(&id)
+            .map(|s| s.rules.clone())
     }
     fn close(&self, id: Id) {
         crate::lock(&self.sessions).remove(&id);
@@ -346,7 +356,7 @@ async fn handle(
     let params = message.params.map_or("{}", RawValue::get);
     let outcome = match method {
         "initialize" if batch => Err(RpcError::new(-32600, "Send initialize on its own.")),
-        "initialize" => initialize(app, peer, params, opened),
+        "initialize" => initialize(app, peer, params, opened).await,
         "ping" => Ok("{}".into()),
         "tools/list" => Ok(MCP_TOOLS_LIST_JSON.into()),
         "tools/call" => call(app, peer, id, params).await,
@@ -358,7 +368,17 @@ async fn handle(
     Some(framed(id, outcome))
 }
 
-fn initialize(
+/// The house rules as this caller's sessions get them. Empty when there are none to give; a failed
+/// read is not that.
+async fn house_rules(app: &App, caller: &Caller) -> Result<String, ErrorCode> {
+    if !caller.reads() {
+        return Ok(String::new());
+    }
+    let (mut tx, viewer) = viewer(app, caller).await?;
+    zack_core::sync::house_rules(&mut tx, &viewer).await
+}
+
+async fn initialize(
     app: &App,
     peer: &Peer,
     params: &str,
@@ -375,13 +395,22 @@ fn initialize(
         .into_iter()
         .find(|v| *v == asked.protocol_version)
         .unwrap_or(PROTOCOLS[0]);
-    *opened = Some(app.mcp.open(peer.binding.clone(), version));
+    // A session keeps what it starts with, so it does not start without having read them.
+    let rules = house_rules(app, &peer.caller)
+        .await
+        .map_err(|code| RpcError {
+            code: -32603,
+            message: "The house rules could not be read. Connect again.".into(),
+            data: Some(json!({ "code": code, "next_step": code.next_step() })),
+        })?;
+    // Nothing wakes a client that speaks HTTP.
+    let told = instructed(false, &rules);
+    *opened = Some(app.mcp.open(peer.binding.clone(), version, rules));
     Ok(json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false }, "resources": { "subscribe": false, "listChanged": false } },
         "serverInfo": { "name": "zack", "version": crate::VERSION },
-        // Nothing wakes a client that speaks HTTP.
-        "instructions": instructions(false),
+        "instructions": told,
     })
     .to_string())
 }
@@ -456,6 +485,13 @@ async fn call(app: &Arc<App>, peer: &Peer, id: &Value, params: &str) -> Result<S
         let unknown = "This server has no such tool.";
         RpcError::new(-32602, if old { zack_proto::OLD_TOOL } else { unknown })
     })?;
+    let started = peer.session.and_then(|id| app.mcp.rules(id));
+    let outcome = outcome.map(|mut answer| {
+        if let Some(rules) = started.as_ref().filter(|_| answer.op == "prime") {
+            keep_rules(&mut answer.value["data"], rules);
+        }
+        answer
+    });
     Ok(wrap(app, peer, outcome).await)
 }
 
@@ -478,14 +514,15 @@ impl Named {
     fn from(answer: &Answer) -> Self {
         let mut named = Self::default();
         let row = match answer.op {
-            // The words of another service name no records of this one.
-            KEY_CALL => return named,
+            // The words of another service or page name no records of this one.
+            KEY_CALL | "tool.find" | "tool.call" | WEB_SEARCH | WEB_READ => return named,
             "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
                 Some("issue")
             }
             "issue.comment" => Some("comment"),
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
+            "time.list" | "time.save" => Some("time_entry"),
             "proposal.list" | "proposal.resolve" => Some("proposal"),
             "page.get" | "page.save" => Some("page"),
             "fact.list" | "fact.record" => Some("fact"),
@@ -546,7 +583,7 @@ impl Named {
                         "items" | "id" | "current" | "outcome" => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
-                        "value" | "proposal" | "contact" => row,
+                        "value" | "proposal" | "contact" | "entry" => row,
                         "notes" => Some("contact_note"),
                         "comments" => Some("comment"),
                         _ => None,
@@ -630,6 +667,7 @@ async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool,
 async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> {
     let (mut tx, viewer) = viewer(app, &peer.caller).await?;
     let sources = Named::from(answer).sources(&mut tx, &viewer).await?;
+    let off = zack_core::parts::off(&mut tx, viewer.workspace).await?;
     drop(tx);
     let sources = sources.ok_or_else(|| {
         let mut error = problem(
@@ -639,6 +677,17 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
         error.next_step = "Repeat the read.".into();
         error
     })?;
+    // What was off already is not in it.
+    let parts = Part::ALL.into_iter().filter(|part| !off.contains(part));
+    let parts = parts.filter(|part| {
+        let one = std::slice::from_ref(part);
+        !zack_proto::parts::has(answer.op, one)
+            || answer.op == "project.list" && *part == Part::Cycles
+            || sources
+                .iter()
+                .any(|(kind, ..)| !zack_proto::parts::has_kind(kind, one))
+    });
+    let parts = parts.collect();
     let text = answer.value.to_string();
     let bytes = text.len();
     app.mcp
@@ -646,7 +695,11 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
         .put(
             peer.caller.owner(),
             peer.session,
-            Offload { text, sources },
+            Offload {
+                text,
+                sources,
+                parts,
+            },
             bytes,
         )
         .map_err(|code| {
@@ -785,7 +838,18 @@ async fn resource(app: &App, peer: &Peer, params: &str) -> Result<String, RpcErr
         .results
         .get(id, peer.caller.owner(), peer.session)
         .ok_or_else(missing)?;
-    match readable(app, &peer.caller, &stored).await {
+    let shut = api::hidden(app, &peer.caller).await;
+    let shut = shut.map(|off| stored.parts.iter().find(|part| off.contains(part)));
+    if let Ok(Some(part)) = shut {
+        // It stays, because the part may come back.
+        let text = part.switched_off();
+        return Err(RpcError {
+            code: -32002,
+            message: text.clone(),
+            data: Some(json!(problem(ErrorCode::Forbidden, Some(text)))),
+        });
+    }
+    match shut.and(readable(app, &peer.caller, &stored).await) {
         Ok(true) => {}
         Ok(false) => {
             app.mcp.results.forget(id);
@@ -824,8 +888,13 @@ fn invalid(message: impl Into<String>) -> ApiError {
     problem(ErrorCode::InvalidInput, Some(message.into()))
 }
 /// The typed input, or an error that names the way out.
-fn typed(name: &str, input: &str, tool: &str) -> Result<(&'static Operation, Input), ApiError> {
-    let op = described()
+fn typed(
+    name: &str,
+    input: &str,
+    tool: &str,
+    web: bool,
+) -> Result<(&'static Operation, Input), ApiError> {
+    let op = offered(web)
         .find(|op| op.name == name)
         .ok_or_else(|| api::unknown_op(name))?;
     let Some(own) = op.tool() else {
@@ -858,6 +927,7 @@ fn typed(name: &str, input: &str, tool: &str) -> Result<(&'static Operation, Inp
         })?;
     // A model reads this one, not a program.
     if let Input::Prime(prime) = &mut input {
+        prime.rules.get_or_insert(true);
         prime.lines.get_or_insert(true);
     }
     Ok((op, input))
@@ -900,9 +970,24 @@ async fn run(
             op: KEY_CALL,
         });
     }
-    let (op, input) = typed(&args.op, raw, tool)?;
+    if let ("zack_read", Some(op)) = (tool, web_operation(&args.op)) {
+        let data = web::answer(app, caller, op, raw.as_bytes()).await?;
+        return Ok(Answer {
+            value: json!({ "data": data }),
+            op: op.name,
+        });
+    }
+    let (op, input) = typed(&args.op, raw, tool, app.web.is_some())?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
+    }
+    if let Input::ToolCall(input) = input {
+        let key = args.idempotency_key.unwrap_or_default();
+        let answer = hub::call(app, caller, *input, &key).await?;
+        return Ok(Answer {
+            value: json!({ "data": answer }),
+            op: op.name,
+        });
     }
     let deadline = Deadline::now() + DEADLINE;
     let id = api::object_id(raw.as_bytes());

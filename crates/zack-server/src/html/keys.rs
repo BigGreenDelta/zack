@@ -3,12 +3,20 @@
 //! keys.
 use super::*;
 use std::collections::{HashMap, HashSet};
-use zack_proto::{KeyCollectionInput, KeyName, KeySetInput, KeyUse};
+use zack_proto::{
+    KeyCollectionInput, KeyExtendInput, KeyName, KeyRevokeInput, KeySetInput, KeyUse,
+};
 use zack_vault::store::{MAY_CHANGE, OPENS};
 
 const PATH: &str = "/keys";
 const COLLECTIONS: &str = "/keys/collections";
-const INTRO: &str = "<h1>Sign in to add a key</h1><p>Keys are stored from the browser only.</p>";
+const USE: &str = "/keys/use";
+const INTRO: Words = Words(|| {
+    intro(
+        t!("keys.sign_in_to_add_a"),
+        t!("keys.keys_are_stored_from_the"),
+    )
+});
 const SIGN_IN: SignIn = SignIn {
     path: PATH,
     intro: INTRO,
@@ -17,7 +25,7 @@ const SIGN_IN: SignIn = SignIn {
 };
 
 /// Says that the key is on its way. The page works without it.
-const SAVING: &str = r#"addEventListener("submit",e=>{const b=e.submitter;if(b?.value==="save"){b.textContent="Saving…";b.ariaBusy="true"}});addEventListener("pageshow",()=>{const b=document.querySelector("[aria-busy]");if(b){b.textContent="Save key";b.ariaBusy=null}})"#;
+const SAVING: &str = r#"const w=document.currentScript.dataset;addEventListener("submit",e=>{const b=e.submitter;if(b?.value==="save"){b.textContent=w.saving;b.ariaBusy="true"}});addEventListener("pageshow",()=>{const b=document.querySelector("[aria-busy]");if(b){b.textContent=w.save;b.ariaBusy=null}})"#;
 static WITH_SAVING: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(SAVING));
 
 /// `mail api-key` becomes `MAIL_API_KEY`.
@@ -44,16 +52,23 @@ const WAYS: [(&str, &str); 4] = [
 /// The folded part of the form. Left empty, the key works as every key did before.
 fn used(typed: &Form, replace: bool) -> String {
     let mut out = format!(
-        "<details{}><summary>Where may it be used</summary><label class=\"f\">Host<input class=\"t\" name=\"host\" value=\"{}\" placeholder=\"api.stripe.com\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"253\"></label><p class=\"fine\">With a host, Zack sends the key there itself and agents never see it. {}</p><label class=\"f\">How it is sent<select class=\"t\" name=\"place\">",
+        "<details{}><summary>{w0}</summary><label class=\"f\">{w1}<input class=\"t\" name=\"host\" value=\"{}\" placeholder=\"api.stripe.com\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"253\"></label><p class=\"fine\">{w2}</p><label class=\"f\">{w3}<select class=\"t\" name=\"place\">",
         if anywhere(typed) { "" } else { " open" },
         cut(&typed.host, 253),
-        if replace {
-            "Left empty, a host that is stored stays."
-        } else {
-            "Left empty, agents receive the value."
-        }
+        w0 = t!("keys.where_may_it_be_used"),
+        w1 = t!("keys.host"),
+        w2 = t!(
+            "keys.with_a_host_zack_sends",
+            t = if replace {
+                t!("keys.left_empty_a_host_that")
+            } else {
+                t!("keys.left_empty_agents_receive_the")
+            }
+        ),
+        w3 = t!("keys.how_it_is_sent")
     );
     for (place, label) in WAYS {
+        let label = worded(label);
         let on = if place == typed.place {
             " selected"
         } else {
@@ -63,8 +78,9 @@ fn used(typed: &Form, replace: bool) -> String {
     }
     let _ = write!(
         out,
-        "</select></label><label class=\"f\">User or header name, if it needs one<input class=\"t\" name=\"with\" value=\"{}\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"128\"></label></details>",
-        cut(&typed.with, 128)
+        "</select></label><label class=\"f\">{w0}<input class=\"t\" name=\"with\" value=\"{}\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" maxlength=\"128\"></label></details>",
+        cut(&typed.with, 128),
+        w0 = t!("keys.user_or_header_name_if")
     );
     out
 }
@@ -111,8 +127,8 @@ impl Also {
             return "you".into();
         }
         let whose = match &self.of {
-            _ if self.own => ", your agent".into(),
-            Some(of) => format!(", {}'s agent", cut(of, 30)),
+            _ if self.own => t!("html.your_agent").into(),
+            Some(of) => t!("html.s_agent", of = cut(of, 30)),
             None => String::new(),
         };
         format!(
@@ -128,12 +144,16 @@ struct Place {
     who: Vec<Also>,
     /// Nobody is left who could approve its keys.
     closed: bool,
+    two: bool,
 }
 impl Place {
     /// What others can do with the keys in it, escaped. No agent replaces a key.
     fn others(&self) -> String {
         if self.closed {
-            return "<small>Closed, because nobody is left who can approve its keys. Make a new collection and store the keys again.</small>".into();
+            return format!(
+                "<small>{w0}</small>",
+                w0 = t!("keys.closed_because_nobody_is_left")
+            );
         }
         let mut lines = vec![];
         let mut line = |label: &str, who: Vec<&Also>| {
@@ -144,22 +164,31 @@ impl Place {
             }
             let mut names: Vec<_> = who.iter().take(NAMES).map(|a| a.label()).collect();
             if who.len() > NAMES {
-                names.push(format!("and {} more", who.len() - NAMES));
+                names.push(t!("keys.and_more", who = who.len() - NAMES));
             }
             lines.push(format!("<small>{label}: {}</small>", names.join(", ")));
         };
         let others = || self.who.iter().filter(|a| !a.you);
         line(
-            "Can replace keys",
+            t!("keys.can_replace_keys"),
             others().filter(|a| a.adds && a.human).collect(),
         );
-        line("Can ask for keys", others().collect());
+        line(t!("keys.can_ask_for_keys"), others().collect());
         let approvers: Vec<_> = self.who.iter().filter(|a| a.approves).collect();
         if approvers.iter().any(|a| !a.you) {
-            line("Approves", approvers);
+            line(t!("keys.approves"), approvers);
+        }
+        if self.two {
+            lines.push(format!(
+                "<small>{}</small>",
+                t!("trust.two_people_must_say")
+            ));
         }
         if lines.is_empty() {
-            return "<small>Nobody else can replace its keys or ask for them.</small>".into();
+            return format!(
+                "<small>{w0}</small>",
+                w0 = t!("keys.nobody_else_can_replace_its")
+            );
         }
         lines.concat()
     }
@@ -173,7 +202,7 @@ async fn collections(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let rows = sqlx::query(&format!(
-        "SELECT c.slug,count(*) OVER () AS total,who.list,
+        "SELECT c.slug,c.two_yeses,count(*) OVER () AS total,who.list,
            NOT EXISTS(SELECT FROM actors h WHERE {OPENS}) AS closed FROM key_collections c
          CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(jsonb_build_object('name',a.name,'handle',a.handle,
              'human',a.kind='human','of',o.name,'own',coalesce(a.owner_id=$2,false),'you',a.id=$2,
@@ -197,6 +226,7 @@ async fn collections(
         Ok(Place {
             slug: r.get("slug"),
             closed: r.get("closed"),
+            two: r.get("two_yeses"),
             who: serde_json::from_value(r.get("list")).map_err(|_| ErrorCode::Unavailable)?,
         })
     };
@@ -234,12 +264,13 @@ struct Mine {
     sees: Vec<Id>,
     adds: Vec<Id>,
     approves: Vec<Id>,
+    two: bool,
 }
 async fn mine(app: &App, caller: &Caller, first: &str) -> Result<Vec<Mine>, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let rows = sqlx::query(&format!(
-        "SELECT id,rev,slug,purpose,visible_to,writers,approvers FROM key_collections c
+        "SELECT id,rev,slug,purpose,visible_to,writers,approvers,two_yeses FROM key_collections c
          WHERE workspace_id=$1 AND archived_at IS NULL AND {MAY_CHANGE}
          ORDER BY slug<>$3,slug LIMIT 100"
     ))
@@ -257,6 +288,7 @@ async fn mine(app: &App, caller: &Caller, first: &str) -> Result<Vec<Mine>, Erro
         sees: r.get("visible_to"),
         adds: r.get("writers"),
         approves: r.get("approvers"),
+        two: r.get("two_yeses"),
     };
     Ok(rows.into_iter().map(row).collect())
 }
@@ -277,23 +309,34 @@ async fn show(
 ) -> Result<Response, ErrorCode> {
     let (all, mut unlisted) = collections(app, caller, &typed.collection).await?;
     let mut out = format!(
-        "<h1>Add key</h1>{}<form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">",
+        "<h1>{w0}</h1>{}<form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">",
         note(message),
-        csrf(app, &holder(caller), PATH)
+        csrf(app, &holder(caller), PATH),
+        w0 = t!("keys.add_key")
     );
     if all.is_empty() {
-        out.push_str("<p>You have no key collection yet. It holds keys that belong together and says who may use them.</p>");
+        out.push_str(&format!(
+            "<p>{w0}</p>",
+            w0 = t!("keys.you_have_no_key_collection")
+        ));
         let _ = write!(
             out,
-            "<a class=\"p\" href=\"{COLLECTIONS}\">New collection</a>"
+            "<a class=\"p\" href=\"{COLLECTIONS}\">{w0}</a>",
+            w0 = t!("keys.new_collection")
         );
     } else {
-        out.push_str("<fieldset class=\"pick\"><legend>Collection</legend>");
+        out.push_str(&format!(
+            "<fieldset class=\"pick\"><legend>{w0}</legend>",
+            w0 = t!("keys.collection")
+        ));
         if !typed.collection.is_empty() && all[0].slug != typed.collection {
             let _ = write!(
                 out,
-                "<p class=\"fine\">You cannot store keys in {}.</p>",
-                cut(&typed.collection, 60)
+                "<p class=\"fine\">{w0}</p>",
+                w0 = t!(
+                    "keys.you_cannot_store_keys_in",
+                    collection = cut(&typed.collection, 60)
+                )
             );
         }
         let mut rows = Bounded::new(PLACES);
@@ -318,28 +361,36 @@ async fn show(
         out.push_str(&rows.html);
         let _ = write!(
             out,
-            "</fieldset><label class=\"f\">Name<input class=\"t\" name=\"name\" value=\"{}\" placeholder=\"MAIL_API_KEY\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" required maxlength=\"180\"></label><label class=\"f\">Value<input class=\"t\" type=\"password\" name=\"value\" autocomplete=\"off\" required maxlength=\"8192\"></label>",
-            cut(&typed.name, 180)
+            "</fieldset><label class=\"f\">{w0}<input class=\"t\" name=\"name\" value=\"{}\" placeholder=\"MAIL_API_KEY\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" required maxlength=\"180\"></label><label class=\"f\">{w1}<input class=\"t\" type=\"password\" name=\"value\" autocomplete=\"off\" required maxlength=\"8192\"></label>",
+            cut(&typed.name, 180),
+            w0 = t!("contacts.name_2"),
+            w1 = t!("keys.value")
         );
         if let Some(version) = replace {
             let _ = write!(
                 out,
-                "<label class=\"c\"><input type=\"checkbox\" name=\"rev\" value=\"{version}\"><span>Replace the stored value. Agents that use it now lose their access.</span></label>"
+                "<label class=\"c\"><input type=\"checkbox\" name=\"rev\" value=\"{version}\"><span>{w0}</span></label>",
+                w0 = t!("keys.replace_the_stored_value_agents")
             );
         }
         out.push_str(&used(typed, replace.is_some()));
-        out.push_str("<p class=\"fine\">Nobody can read the value back here. Agents ask before they use it. If the connection breaks, send it again. The key is stored once.</p><button class=\"p\" name=\"action\" value=\"save\">Save key</button>");
+        out.push_str(&format!("<p class=\"fine\">{w0}</p><button class=\"p\" name=\"action\" value=\"save\">{w1}</button>", w0 = t!("keys.nobody_can_read_the_value"), w1 = t!("keys.save_key")));
     }
     let _ = write!(out, "{}</form>", signed_in_as(caller));
+    out.push_str(&ending(app, caller).await?);
     let mine = mine(app, caller, &typed.collection).await?;
     if !mine.is_empty() {
-        out.push_str("<h2>Your collections</h2><ul class=\"rows\">");
+        out.push_str(&format!(
+            "<h2>{w0}</h2><ul class=\"rows\">",
+            w0 = t!("keys.your_collections")
+        ));
         let mut rows = Bounded::new(OWN);
         for c in &mine {
             let row = format!(
-                "<li><a href=\"{COLLECTIONS}?change={0}\"><span><b>{0}</b><small>{1}</small></span><span class=\"chip\">Change</span></a></li>",
+                "<li><a href=\"{COLLECTIONS}?change={0}\"><span><b>{0}</b><small>{1}</small></span><span class=\"chip\">{w0}</span></a></li>",
                 esc(&c.slug),
-                cut(&c.purpose, 100)
+                cut(&c.purpose, 100),
+                w0 = t!("keys.change")
             );
             if !rows.push(&row) {
                 unlisted = unlisted.max(1);
@@ -352,17 +403,26 @@ async fn show(
     if unlisted > 0 {
         let _ = write!(
             out,
-            "<form action=\"{PATH}\"><label class=\"f\">Some collections are not listed. Write the name of one.<input class=\"t\" name=\"collection\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required maxlength=\"180\"></label><button>Show</button></form>"
+            "<form action=\"{PATH}\"><label class=\"f\">{w0}<input class=\"t\" name=\"collection\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required maxlength=\"180\"></label><button>{w1}</button></form>",
+            w0 = t!("keys.some_collections_are_not_listed"),
+            w1 = t!("keys.show")
         );
     }
     if !all.is_empty() || !mine.is_empty() {
         let _ = write!(
             out,
-            "<p class=\"more\"><a href=\"{COLLECTIONS}\">New collection</a></p>"
+            "<p class=\"more\"><a href=\"{COLLECTIONS}\">{w0}</a></p>",
+            w0 = t!("keys.new_collection")
         );
     }
-    let _ = write!(out, "{BACK}<script>{SAVING}</script>");
-    let mut page = page(status, "Add key", &out);
+    let _ = write!(
+        out,
+        "<p class=\"more\"><a href=\"{USE}\">{w2}</a></p>{BACK}<script data-saving=\"{w0}\" data-save=\"{w1}\">{SAVING}</script>",
+        w0 = t!("keys.saving"),
+        w1 = t!("keys.save_key"),
+        w2 = t!("trust.keys_in_use")
+    );
+    let mut page = page(status, t!("keys.add_key"), &out);
     let policy = WITH_SAVING.clone();
     page.headers_mut()
         .insert(header::CONTENT_SECURITY_POLICY, policy);
@@ -382,10 +442,14 @@ pub(super) async fn get(State(app): AppRef, request: Request) -> Response {
                     && version(&app, &caller, &key).await?.is_some()
                 {
                     let body = format!(
-                        "<h1>Key saved</h1><p><code>{key}</code> is in the vault. Agents ask before they use it.</p><p><a href=\"{PATH}?collection={}\">Add another key</a></p>{BACK}",
-                        key.parts().0
+                        "<h1>{w0}</h1><p><code>{}{key}</code> {w1}</p><p><a href=\"{PATH}?collection={}\">{w2}</a></p>{BACK}",
+                        super::mark::known(key.parts().1),
+                        key.parts().0,
+                        w0 = t!("keys.key_saved"),
+                        w1 = t!("keys.is_in_the_vault_agents"),
+                        w2 = t!("keys.add_another_key")
                     );
-                    return Ok(page(200, "Key saved", &body));
+                    return Ok(page(200, t!("keys.key_saved"), &body));
                 }
                 let typed = Form {
                     collection: query(&parts, "collection").unwrap_or_default().into(),
@@ -493,18 +557,18 @@ async fn edit(
     let me = caller.principal.actor;
     let was = |name: &str| typed.and_then(|t| t.get(name)).map(String::as_str);
     let title = if now.is_some() {
-        "Change collection"
+        t!("keys.change_collection")
     } else {
-        "New collection"
+        t!("keys.new_collection")
     };
     let (mut rows, mut shown) = (String::new(), vec![]);
     for m in &members {
         let mut row = String::new();
         let who = match &m.of {
-            _ if m.id == me => "you".to_owned(),
-            _ if m.own => "your agent".to_owned(),
-            Some(of) => format!("{}'s agent", cut(of, 60)),
-            None => "person".to_owned(),
+            _ if m.id == me => t!("keys.you").to_owned(),
+            _ if m.own => t!("keys.your_agent").to_owned(),
+            Some(of) => t!("keys.s_agent", of = cut(of, 60)),
+            None => t!("keys.person").to_owned(),
         };
         let _ = write!(
             row,
@@ -513,6 +577,7 @@ async fn edit(
             cut(&m.handle, 60)
         );
         for (right, label) in RIGHTS {
+            let label = worded(label);
             // The owner sees and adds anyway, and no agent approves.
             if right != "ok" && m.id == me || right == "ok" && !m.human {
                 continue;
@@ -561,8 +626,10 @@ async fn edit(
         None => {
             let _ = write!(
                 out,
-                "<label class=\"f\">Name<input class=\"t\" name=\"name\" value=\"{}\" placeholder=\"payments\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required maxlength=\"60\"></label>",
-                cut(was("name").unwrap_or_default(), 60)
+                "<label class=\"f\">{w0}<input class=\"t\" name=\"name\" value=\"{}\" placeholder=\"{w1}\" autocomplete=\"off\" autocapitalize=\"none\" spellcheck=\"false\" required maxlength=\"60\"></label>",
+                cut(was("name").unwrap_or_default(), 60),
+                w0 = t!("contacts.name_2"),
+                w1 = t!("keys.payments")
             );
         }
     }
@@ -571,25 +638,42 @@ async fn edit(
     if purpose.len() <= PURPOSE {
         let _ = write!(
             out,
-            "<label class=\"f\">What the keys are for<textarea class=\"t\" name=\"purpose\" rows=\"1\" maxlength=\"4000\">{purpose}</textarea></label>"
+            "<label class=\"f\">{w0}<textarea class=\"t\" name=\"purpose\" rows=\"1\" maxlength=\"4000\">{purpose}</textarea></label>",
+            w0 = t!("keys.what_the_keys_are_for")
         );
     }
-    out.push_str("<p class=\"fine\">Whoever may ask still needs a yes for every key, from somebody who approves here.</p>");
+    out.push_str(&format!(
+        "<p class=\"fine\">{w0}</p>",
+        w0 = t!("keys.whoever_may_ask_still_needs")
+    ));
+    let on = match (typed, now) {
+        (Some(typed), _) => typed.contains_key("two"),
+        (None, now) => now.is_some_and(|c| c.two),
+    };
+    let _ = write!(
+        out,
+        "<div class=\"pick\"><label class=\"c\"><input type=\"checkbox\" name=\"two\" value=\"1\"{}><span><b>{}</b><small>{}</small></span></label></div>",
+        if on { " checked" } else { "" },
+        t!("trust.two_people_must_say"),
+        t!("trust.each_request_then_needs")
+    );
     out.push_str(&rows);
     if left > 0 {
         let _ = write!(
             out,
-            "<p class=\"fine\">{left} more are not listed here. What they may do stays as it is.</p>"
+            "<p class=\"fine\">{w0}</p>",
+            w0 = t!("keys.more_are_not_listed_here", left = left)
         );
     }
     let button = if now.is_some() {
-        "Save changes"
+        t!("keys.save_changes")
     } else {
-        "Make collection"
+        t!("keys.make_collection")
     };
     let _ = write!(
         out,
-        "<button class=\"p\" name=\"action\" value=\"save\">{button}</button></form><p class=\"back\"><a href=\"{PATH}\">← Back to keys</a></p>"
+        "<button class=\"p\" name=\"action\" value=\"save\">{button}</button></form><p class=\"back\"><a href=\"{PATH}\">{w0}</a></p>",
+        w0 = t!("keys.back_to_keys")
     );
     Ok(page(status, title, &out))
 }
@@ -621,6 +705,9 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
         };
         let field = |name: &str| typed.get(name).map_or("", String::as_str);
         let id: Id = field("id").parse().map_err(|_| ErrorCode::InvalidInput)?;
+        if field("action") == "end" {
+            return agree(&app, &caller, id, field("rev"), field("csrf")).await;
+        }
         let rev: i64 = field("rev").parse().map_err(|_| ErrorCode::InvalidInput)?;
         let mine = mine(&app, &caller, field("name")).await?;
         let now = match rev {
@@ -635,7 +722,7 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
             edit(&app, &caller, now, typed, status, Some(message)).await
         };
         if !csrf_valid(&app, &holder(&caller), COLLECTIONS, field("csrf")) {
-            let text = "This page was open too long. Check it and save again.";
+            let text = t!("keys.this_page_was_open_too_2");
             return again(403, text, Some(&typed)).await;
         }
         let slug = match now {
@@ -644,7 +731,7 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
                 auth::handle(field("name"))
             }
             None => {
-                let text = "Enter a name with letters or digits.";
+                let text = t!("keys.enter_a_name_with_letters_2");
                 return again(400, text, Some(&typed)).await;
             }
         };
@@ -681,9 +768,13 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
             visible_to: pick("see:", now.map(|c| &c.sees)),
             writers: pick("add:", now.map(|c| &c.adds)),
             approvers: pick("ok:", now.map(|c| &c.approves)),
+            two_yeses: Some(typed.contains_key("two")),
         };
+        if input.two_yeses == Some(true) && input.approvers.len() < 2 {
+            return again(400, t!("trust.at_least_two_people"), Some(&typed)).await;
+        }
         if !only_people(&app, &caller, &input.approvers).await? {
-            let text = "At least one person has to approve, and only people can.";
+            let text = t!("keys.at_least_one_person_has");
             return again(400, text, Some(&typed)).await;
         }
         let input = Input::KeyCollection(Box::new(input));
@@ -695,27 +786,340 @@ pub(super) async fn collection_post(State(app): AppRef, request: Request) -> Res
         match api::run(&app, &caller, op, input, Some(once), deadline, source).await {
             Ok(_) => Ok(redirect(&format!("{PATH}?collection={slug}"))),
             Err(ErrorCode::StaleRevision) if now.is_none() => {
-                let text = "There is a collection with this name already. Choose another one.";
+                let text = t!("keys.there_is_a_collection_with");
                 again(409, text, Some(&typed)).await
             }
             // What was typed belongs to an older version, so the page shows the current one.
             Err(ErrorCode::StaleRevision) => {
-                let text = "This collection changed while the page was open. Here is the current version, nothing was saved.";
+                let text = t!("keys.this_collection_changed_while_the");
                 again(409, text, None).await
             }
             Err(code @ ErrorCode::Unavailable) => Err(code),
             Err(ErrorCode::IdempotencyConflict) => {
-                let text = "This form was sent already. Check it and save again.";
+                let text = t!("keys.this_form_was_sent_already_2");
                 again(409, text, Some(&typed)).await
             }
+            Err(ErrorCode::InvalidInput) if typed.contains_key("two") => {
+                again(400, t!("trust.at_least_two_people"), Some(&typed)).await
+            }
             Err(code) => {
-                let text = "Zack could not save this. Nothing was changed.";
+                let text = t!("keys.zack_could_not_save_this");
                 again(code.http_status(), text, Some(&typed)).await
             }
         }
     };
     run.await.unwrap_or_else(failed)
 }
+/// The collections whose rule of two yeses somebody wants to end, for the people who can agree and
+/// for the one who asked.
+async fn ending(app: &App, caller: &Caller) -> Result<String, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let rows = sqlx::query(
+        "SELECT c.id,c.rev,c.slug,c.end_asked_by=$2 AS mine,a.name FROM key_collections c
+         JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.end_asked_by
+         WHERE c.workspace_id=$1 AND c.archived_at IS NULL AND c.two_yeses
+           AND c.end_asked_at>now()-interval '1 hour' AND (c.end_asked_by=$2 OR $2=ANY(c.approvers))
+         ORDER BY c.slug LIMIT 20",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let mut out = String::new();
+    for row in &rows {
+        let slug = cut(row.get("slug"), 60);
+        if row.get("mine") {
+            let _ = write!(
+                out,
+                "<p role=\"status\">{}</p>",
+                t!("trust.you_want_one_yes", slug = format!("<b>{slug}</b>"))
+            );
+            continue;
+        }
+        let _ = write!(
+            out,
+            "<form method=\"post\" action=\"{COLLECTIONS}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"id\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><p>{}</p><button name=\"action\" value=\"end\">{}</button></form>",
+            csrf(app, &holder(caller), COLLECTIONS),
+            row.get::<Id, _>("id"),
+            row.get::<i64, _>("rev"),
+            t!(
+                "trust.wants_one_yes",
+                name = cut(row.get("name"), 80),
+                slug = format!("<b>{slug}</b>")
+            ),
+            t!("trust.agree")
+        );
+    }
+    Ok(out)
+}
+/// The second person agrees that one yes is enough from now on.
+async fn agree(
+    app: &Arc<App>,
+    caller: &Caller,
+    id: Id,
+    rev: &str,
+    token: &str,
+) -> Result<Response, ErrorCode> {
+    if !csrf_valid(app, &holder(caller), COLLECTIONS, token) {
+        return Err(ErrorCode::Forbidden);
+    }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let row = sqlx::query(
+        "SELECT slug,purpose,visible_to,writers,approvers FROM key_collections
+         WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL AND $3=ANY(approvers)",
+    )
+    .bind(p.workspace)
+    .bind(id)
+    .bind(p.actor)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?
+    .ok_or(ErrorCode::NotFound)?;
+    drop(tx);
+    let input = Input::KeyCollection(Box::new(KeyCollectionInput {
+        id,
+        expected: Rev::new(rev.parse().map_err(|_| ErrorCode::InvalidInput)?)?,
+        slug: row.get("slug"),
+        purpose: row.get("purpose"),
+        visible_to: row.get("visible_to"),
+        writers: row.get("writers"),
+        approvers: row.get("approvers"),
+        two_yeses: Some(false),
+    }));
+    let once = format!("page:{}", hex::encode(sha256(token.as_bytes())));
+    match send(app, caller, input, once).await {
+        Ok(()) => Ok(redirect(PATH)),
+        Err(ErrorCode::StaleRevision | ErrorCode::Forbidden) => Ok(super::notice(
+            409,
+            t!("trust.nothing_was_changed"),
+            t!("trust.this_was_taken_back"),
+        )),
+        Err(code) => Err(code),
+    }
+}
+/// One operation of the signed-in person.
+async fn send(
+    app: &Arc<App>,
+    caller: &Caller,
+    input: Input,
+    once: String,
+) -> Result<(), ErrorCode> {
+    let op = operation(input.name()).ok_or(ErrorCode::Unavailable)?;
+    let deadline = Deadline::now() + DEADLINE;
+    let source = api::Source::Rest(None);
+    api::run(app, caller, op, input, Some(once), deadline, source)
+        .await
+        .map(|_| ())
+}
+
+// Keys in use
+
+/// The keys that run on this person's computers now, each with where else they could take it. `only`
+/// is one request, for its card.
+pub(super) async fn in_use(
+    app: &App,
+    caller: &Caller,
+    only: Option<Id>,
+) -> Result<String, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let rows = sqlx::query(
+        "SELECT l.id,l.rev,l.refs,l.expires_at,l.target_connection_id AS at,a.name,coalesce(c.host,c.device_label) AS place,
+                b.two_yeses OR rights.two AS two,rights.approves,rights.ends,
+                (SELECT coalesce(jsonb_agg(jsonb_build_array(ka.name,coalesce(kc.host,kc.device_label)) ORDER BY k.id),'[]')
+                 FROM key_leases k JOIN connections kc ON kc.workspace_id=k.workspace_id AND kc.id=k.target_connection_id
+                 JOIN actors ka ON ka.workspace_id=k.workspace_id AND ka.id=k.target_actor_id
+                 WHERE k.workspace_id=$1 AND k.root_id=l.id AND k.id<>l.id AND k.state='active'
+                   AND k.revoked_at IS NULL AND k.expires_at>now()) AS also
+         FROM key_leases l
+         JOIN actors a ON a.workspace_id=l.workspace_id AND a.id=l.target_actor_id
+         JOIN connections c ON c.workspace_id=l.workspace_id AND c.id=l.target_connection_id
+         JOIN key_batches b ON b.workspace_id=l.workspace_id AND b.id=l.batch_id
+         CROSS JOIN LATERAL (SELECT coalesce(bool_or(kc.two_yeses),false) AS two,
+             coalesce(bool_and(coalesce($2=ANY(kc.approvers),false)),false) AS approves,
+             coalesce(bool_or(kc.owner_id=$2 OR $2=ANY(kc.approvers)),false) AS ends
+           FROM jsonb_array_elements(l.refs) r LEFT JOIN key_collections kc ON kc.workspace_id=$1
+             AND kc.slug=split_part(r->>'ref','/',1) AND kc.archived_at IS NULL) rights
+         WHERE l.workspace_id=$1 AND l.id=l.root_id AND l.state='active' AND l.revoked_at IS NULL
+           AND l.archived_at IS NULL AND l.expires_at>now() AND $2 IN (a.id,a.owner_id)
+           AND ($3::uuid IS NULL OR l.batch_id=$3)
+         ORDER BY l.expires_at,l.id LIMIT 20",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .bind(only)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(db)?;
+    let token = csrf(app, &holder(caller), USE);
+    let mut out = Bounded::new(12_000);
+    for row in &rows {
+        let lease: Id = row.get("id");
+        let refs: Vec<KeyRef> =
+            serde_json::from_value(row.get("refs")).map_err(|_| ErrorCode::Unavailable)?;
+        let names: Vec<_> = refs.iter().map(|key| key.r#ref.to_string()).collect();
+        let ends: Time = row.get("expires_at");
+        let day = ends.format("%b %-d").to_string();
+        let until = t!(
+            "trust.until",
+            time = format!("{}{}", worded(&day), ends.format(", %H:%M UTC"))
+        );
+        let mut places: Vec<(String, String)> =
+            serde_json::from_value(row.get("also")).map_err(|_| ErrorCode::Unavailable)?;
+        places.insert(0, (row.get("name"), row.get("place")));
+        let places: Vec<_> = places
+            .iter()
+            .map(|(name, place)| t!("trust.on", name = name, place = place))
+            .collect();
+        let mut buttons = String::new();
+        // Two people agreed to one computer, so another one is a new question for both.
+        if row.get("approves") && !row.get::<bool, _>("two") {
+            for there in elsewhere(&mut tx, caller, lease).await? {
+                let _ = write!(
+                    buttons,
+                    "<button name=\"to\" value=\"{}\">{}</button>",
+                    there.get::<Id, _>("id"),
+                    t!(
+                        "trust.also_on",
+                        name = cut(there.get("name"), 60),
+                        place = cut(there.get("place"), 60)
+                    )
+                );
+            }
+        }
+        if row.get("ends") {
+            let _ = write!(
+                buttons,
+                "<button name=\"to\" value=\"stop\">{}</button>",
+                t!("trust.stop")
+            );
+        }
+        let piece = format!(
+            "<li><form class=\"bar\" method=\"post\" action=\"{USE}\"><p><b>{}</b><small>{} · {until}</small></p><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"lease\" value=\"{lease}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><input type=\"hidden\" name=\"card\" value=\"{}\">{buttons}</form></li>",
+            cut(&names.join(", "), 200),
+            cut(&places.join(", "), 300),
+            row.get::<i64, _>("rev"),
+            only.map(|id| id.to_string()).unwrap_or_default()
+        );
+        if !out.push(&piece) {
+            break;
+        }
+    }
+    Ok(match out.html.is_empty() {
+        true => String::new(),
+        false => format!("<ul class=\"rows\">{}</ul>", out.html),
+    })
+}
+/// This person's other computers that could use the keys of a lease: signed in now, with a key of
+/// their own as proof, for somebody who may ask for these keys anyway.
+async fn elsewhere(
+    tx: &mut Tx<'_>,
+    caller: &Caller,
+    lease: Id,
+) -> Result<Vec<sqlx::postgres::PgRow>, ErrorCode> {
+    sqlx::query(
+        "SELECT c.id,a.id AS actor,a.name,coalesce(c.host,c.device_label) AS place FROM connections c
+         JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
+         JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
+         JOIN key_leases l ON l.workspace_id=c.workspace_id AND l.id=$3
+         JOIN connections here ON here.workspace_id=l.workspace_id AND here.id=l.target_connection_id
+         WHERE c.workspace_id=$1 AND $2 IN (a.id,a.owner_id) AND a.enabled AND a.archived_at IS NULL
+           AND c.revoked_at IS NULL AND c.archived_at IS NULL AND octet_length(c.proof_public_key)>0
+           AND c.client_id<>'zack-app' AND f.revoked_at IS NULL AND f.expires_at>now()
+           AND coalesce(c.host,c.device_label)<>coalesce(here.host,here.device_label)
+           AND NOT EXISTS(SELECT FROM key_leases k WHERE k.workspace_id=$1 AND k.root_id=l.id
+             AND k.target_connection_id=c.id AND k.state='active' AND k.revoked_at IS NULL AND k.expires_at>now())
+           AND NOT EXISTS(SELECT FROM jsonb_array_elements(l.refs) r WHERE NOT EXISTS(
+             SELECT FROM key_collections kc WHERE kc.workspace_id=$1 AND kc.archived_at IS NULL
+               AND kc.slug=split_part(r->>'ref','/',1)
+               AND a.id=ANY(kc.owner_id||kc.visible_to||kc.writers||kc.approvers)))
+         ORDER BY coalesce(c.last_used_at,c.created_at) DESC,c.id LIMIT 5",
+    )
+    .bind(caller.principal.workspace)
+    .bind(caller.principal.actor)
+    .bind(lease)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)
+}
+pub(super) async fn using(State(app): AppRef, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let run = async {
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(home::front(USE).show(&app, &parts, 200, None));
+        };
+        let list = in_use(&app, &caller, None).await?;
+        let list = match list.is_empty() {
+            true => format!("<p>{}</p>", t!("trust.no_key_is_in_use")),
+            false => list,
+        };
+        let main = format!(
+            "<div class=\"bar\"><p><a href=\"{PATH}\">{}</a></p></div><section class=\"card\"><h1>{}</h1><p>{}</p>{list}</section>",
+            t!("keys.back_to_keys"),
+            t!("trust.keys_in_use"),
+            t!("trust.a_key_can_come_along")
+        );
+        Ok(layout(
+            200,
+            t!("trust.keys_in_use"),
+            " class=\"wide\"",
+            &main,
+        ))
+    };
+    run.await.unwrap_or_else(failed)
+}
+pub(super) async fn using_post(State(app): AppRef, request: Request) -> Response {
+    let run = async {
+        let (parts, typed) = submitted_as::<Typed>(&app, request).await?;
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(redirect(USE));
+        };
+        let field = |name: &str| typed.get(name).map_or("", String::as_str);
+        if !csrf_valid(&app, &holder(&caller), USE, field("csrf")) {
+            return Err(ErrorCode::Forbidden);
+        }
+        let wrong = |_| ErrorCode::InvalidInput;
+        let id: Id = field("lease").parse().map_err(wrong)?;
+        let expected = Rev::new(field("rev").parse().map_err(|_| ErrorCode::InvalidInput)?)?;
+        let to = field("to");
+        let input = if to == "stop" {
+            Input::KeyRevoke(Box::new(KeyRevokeInput { id, expected }))
+        } else {
+            let connection: Id = to.parse().map_err(wrong)?;
+            let p = caller.principal;
+            let mut tx = app.scoped(p.workspace, p.actor).await?;
+            let there = elsewhere(&mut tx, &caller, id).await?;
+            let there = there
+                .iter()
+                .find(|row| row.get::<Id, _>("id") == connection);
+            let actor = there.ok_or(ErrorCode::NotFound)?.get("actor");
+            Input::KeyExtend(Box::new(KeyExtendInput {
+                id,
+                expected,
+                target: Target { actor, connection },
+                minutes: None,
+            }))
+        };
+        let once = format!("page:{id}:{to}:{}", Id::new_v4());
+        match send(&app, &caller, input, once).await {
+            Ok(()) => Ok(match field("card").parse::<Id>() {
+                Ok(card) => redirect(&format!("/approve/{card}")),
+                Err(_) => redirect(USE),
+            }),
+            Err(ErrorCode::Unavailable) => Err(ErrorCode::Unavailable),
+            Err(_) => Ok(super::notice(
+                409,
+                t!("trust.nothing_was_changed"),
+                t!("trust.this_key_ended"),
+            )),
+        }
+    };
+    run.await.unwrap_or_else(failed)
+}
+
 /// Somebody has to be able to say yes. An agent never is.
 async fn only_people(app: &App, caller: &Caller, ids: &[Id]) -> Result<bool, ErrorCode> {
     let p = caller.principal;
@@ -741,7 +1145,7 @@ pub(super) async fn post(State(app): AppRef, request: Request) -> Response {
         };
         let value = form.value.take();
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
-            let text = "This page was open too long. Enter the value again.";
+            let text = t!("keys.this_page_was_open_too");
             return show(&app, &caller, &form, 403, Some(text), None).await;
         }
         if form.action == "signout" {
@@ -749,15 +1153,15 @@ pub(super) async fn post(State(app): AppRef, request: Request) -> Response {
         }
         let name = format!("{}/{}", form.collection, key_name(&form.name));
         let (Ok(key), Some(value)) = (name.parse::<KeyName>(), value) else {
-            let text = "Enter a name with letters, digits and _, and a value.";
+            let text = t!("keys.enter_a_name_with_letters");
             return show(&app, &caller, &form, 400, Some(text), None).await;
         };
         if value.expose().is_empty() {
-            let text = "Enter a value. Nothing was saved.";
+            let text = t!("keys.enter_a_value_nothing_was");
             return show(&app, &caller, &form, 400, Some(text), None).await;
         }
         let Ok(r#use) = typed_use(&form) else {
-            let text = "Enter a host such as api.stripe.com, and the user or header name where it needs one. Nothing was saved.";
+            let text = t!("keys.enter_a_host_such_as");
             return show(&app, &caller, &form, 400, Some(text), None).await;
         };
         let input = Input::KeySet(Box::new(KeySetInput {
@@ -789,25 +1193,15 @@ pub(super) async fn post(State(app): AppRef, request: Request) -> Response {
             Err(ErrorCode::StaleRevision) => {
                 let version = version(&app, &caller, &key).await?;
                 let text = match version {
-                    Some(_) => format!(
-                        "{key} exists already. Nothing was changed. To replace it, tick the box and enter the value again."
-                    ),
-                    None => format!("{key} changed. Nothing was saved, try again."),
+                    Some(_) => t!("keys.exists_already_nothing_was_changed", key = key),
+                    None => t!("keys.changed_nothing_was_saved_try", key = key),
                 };
                 return show(&app, &caller, &form, 409, Some(&text), version).await;
             }
-            Err(ErrorCode::Forbidden) => (403, "You may not add keys to this collection."),
-            Err(ErrorCode::InvalidInput) => (
-                400,
-                "Zack cannot send this value to a host. It needs 8 to 4096 characters on one line, without spaces at its ends.",
-            ),
-            Err(ErrorCode::IdempotencyConflict) => {
-                (409, "This form was sent already. Enter the value again.")
-            }
-            Err(code) => (
-                code.http_status(),
-                "Zack could not save the key. Enter the value and try again.",
-            ),
+            Err(ErrorCode::Forbidden) => (403, t!("keys.you_may_not_add_keys")),
+            Err(ErrorCode::InvalidInput) => (400, t!("keys.zack_cannot_send_this_value")),
+            Err(ErrorCode::IdempotencyConflict) => (409, t!("keys.this_form_was_sent_already")),
+            Err(code) => (code.http_status(), t!("keys.zack_could_not_save_the")),
         };
         show(&app, &caller, &form, status, Some(text), None).await
     };

@@ -37,6 +37,10 @@ pub enum Why {
     Switch,
     /// The same, for a pull request on an issue that is not assigned to the agent.
     Link,
+    /// The person who was asked to open something cannot open it.
+    Giver,
+    /// The company does not use this part of Zack.
+    Off(zack_proto::parts::Part),
 }
 tokio::task_local! {
     static WHY: std::cell::Cell<Option<Why>>;
@@ -51,7 +55,7 @@ pub fn why() -> Option<Why> {
 pub fn wrong_field() -> Option<&'static str> {
     match why()? {
         Why::Field(name) | Why::Children(name) => Some(name),
-        Why::Switch | Why::Link => None,
+        Why::Switch | Why::Link | Why::Giver | Why::Off(_) => None,
     }
 }
 pub(crate) fn because(why: impl Into<Option<Why>>) {
@@ -539,9 +543,11 @@ async fn visible_ids(
             let records: Vec<_> = ids.iter().map(|id| (kind.to_owned(), *id)).collect();
             let found = standings(tx, viewer, &records).await?;
             // An archived contact stays in every replica, with a flag, as projects do. A removed note
-            // does not: it may have been written and removed before others could see the contact.
+            // does not: it may have been written and removed before others could see the contact. Whoever
+            // removed an entry of time gets the answer to that again.
             let shown = |s: &Standing| {
-                *s == Standing::Open || *s == Standing::Archived && kind == "contact"
+                *s == Standing::Open
+                    || *s == Standing::Archived && matches!(kind, "contact" | "time_entry")
             };
             let found = ids.iter().zip(found);
             return Ok(found.filter(|(_, s)| shown(s)).map(|(id, _)| *id).collect());
