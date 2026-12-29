@@ -508,7 +508,7 @@ fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
         IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
-        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave ToolFind ToolCall)
+        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave ToolFind ToolCall FileFind FileRead)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
 }
@@ -786,6 +786,8 @@ async fn replayed(
         | Input::ConnectorList(_)
         | Input::ToolFind(_)
         // The server makes these calls itself.
-        | Input::ToolCall(_) => Err(Unavailable),
+        | Input::ToolCall(_)
+        | Input::FileFind(_)
+        | Input::FileRead(_) => Err(Unavailable),
     }
 }
