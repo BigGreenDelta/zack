@@ -302,7 +302,7 @@ async fn oversized_speech_resumes_at_the_first_missing_part() {
 async fn a_missing_grant_or_deleted_session_never_uses_a_different_connection() {
     for (status, code, advice) in [
         (403, "forbidden", "zack connect --switch"),
-        (404, "not_found", "Start a new conversation"),
+        (404, "not_found", "saved.add"),
     ] {
         let bench = Bench::new();
         let mock = bench.mock(move |_| refused(status, code)).await;
