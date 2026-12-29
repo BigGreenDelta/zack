@@ -2641,11 +2641,13 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
         (Kind::Ask, "no") if d.calls || !d.opens.is_empty() => {
             Some(answer(Reply::Answer { text: "No".into() }))
         }
-        (Kind::Ask, "seen") if d.mention => Some(Input::RequestStop(Box::new(RequestStopInput {
-            id: d.id,
-            expected,
-            reason: "Seen".to_owned().try_into()?,
-        }))),
+        (Kind::Ask, "seen") if d.mention => {
+            Some(Input::RequestStop(Box::new(zack_proto::RequestStopInput {
+                id: d.id,
+                expected,
+                reason: "Seen".to_owned().try_into()?,
+            })))
+        }
         (Kind::Ask, "several") if d.several => {
             let on = |(n, _): &(usize, &String)| form.ticks.contains_key(&format!("on{n}"));
             let picked = d.options.iter().enumerate().filter(on);
@@ -2771,7 +2773,8 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             Err(_) => {
                 let wrong = phone::too_long(form.answer.trim(), 4_000);
                 let first = t!("html.pick_an_option_or_write");
-                let picks = (form.action == "several").then(|| worded(&current.pick.says()));
+                let says = current.pick.says();
+                let picks = (form.action == "several").then(|| worded(&says));
                 let why = wrong.as_deref().or(picks.as_deref()).unwrap_or(first);
                 return again(400, why);
             }

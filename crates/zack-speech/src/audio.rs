@@ -395,7 +395,7 @@ fn webm(bytes: &[u8], to: &mut Into) -> Result<(), Fail> {
         ..DecodeLimits::default()
     };
     let mut reader = EbmlReader::with_limits(bytes, limits).map_err(bad)?;
-    let track = reader.info().default_track().ok_or(Fail::Sound)?.clone();
+    let track = *reader.info().default_track().ok_or(Fail::Sound)?;
     let private = track.codec_private;
     let rate = track.sample_rate;
     enum Dec {
