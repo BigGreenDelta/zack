@@ -155,10 +155,20 @@ pub async fn attach(client: &Client, on: &str, files: &[std::path::PathBuf]) -> 
     print_line(&Value::from(kept).to_string())
 }
 /// `zack file <id> --to shot.png`
-pub async fn file(client: &Client, id: Id, to: Option<std::path::PathBuf>) -> Result<()> {
-    let bytes = match client.get(&format!("/attachments/{id}")).await {
+pub async fn file(
+    client: &Client,
+    file: crate::FileId,
+    to: Option<std::path::PathBuf>,
+) -> Result<()> {
+    let id = file.id;
+    let target = if file.original {
+        zack_proto::original::path(id)
+    } else {
+        format!("/attachments/{id}")
+    };
+    let bytes = match client.get(&target).await {
         // Pages and comments from version 1 name its files.
-        Err(e) if e.api_code() == Some(ErrorCode::NotFound) => {
+        Err(e) if !file.original && e.api_code() == Some(ErrorCode::NotFound) => {
             client.get(&zack_proto::original::old_path(id)).await?
         }
         got => got?,

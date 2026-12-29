@@ -78,11 +78,22 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// The id alone, or the link in which it stands.
-fn file_id(text: &str) -> std::result::Result<Id, String> {
-    let id = text.split(['?', '#']).next().unwrap_or_default();
-    let id = id.rsplit('/').next().unwrap_or_default();
-    id.parse().map_err(|_| "This is no id of a file.".into())
+#[derive(Clone)]
+pub struct FileId {
+    id: Id,
+    original: bool,
+}
+
+/// A link to an original names its page. Only the profile says which server to ask.
+fn file_id(text: &str) -> std::result::Result<FileId, String> {
+    let path = text.split(['?', '#']).next().unwrap_or_default();
+    let url = reqwest::Url::parse(path).ok();
+    let path = url.as_ref().map_or(path, reqwest::Url::path);
+    let id = path.rsplit('/').next().unwrap_or_default();
+    Ok(FileId {
+        id: id.parse().map_err(|_| "This is no id of a file.")?,
+        original: zack_proto::original::page(path).is_some(),
+    })
 }
 
 #[derive(Subcommand)]
@@ -243,10 +254,10 @@ pub enum Command {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Save a file that issue get or request list names, or that a page links to as /api/v1/files/<id>.
+    /// Save a file that issue get or request list names, or that a page links to.
     File {
         #[arg(value_parser = file_id)]
-        id: Id,
+        id: FileId,
         /// Where to. Default: its id, here.
         #[arg(long)]
         to: Option<PathBuf>,
