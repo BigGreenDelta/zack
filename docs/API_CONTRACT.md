@@ -74,8 +74,8 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
 | 53 | `tool.find` | read | `query?:string,server?:string,name?:string` | `{tools:string[],more?:u32,tool?:{name,about,arguments,untrusted:true},next_step}` | zack_read |
 | 54 | `tool.call` | write | `name:string,arguments:object,approved?:Id` | `{from,untrusted:true,failed?:true,content}` | zack_write |
-| 55 | `file.find` | read | `query?:string,folder?:string` | `{folders?:{ref,name,of,level}[],files?:{ref,name,kind,changed?,folder}[],more?:true,next_step}` | zack_read |
-| 56 | `file.read` | read | `ref:string,from?:u32` | `{name,folder,untrusted:true,text,next?:u32,note}` | zack_read |
+| 55 | `file.find` | read | `query?:string,folder?:string` | `{untrusted:true,folders?:{ref,name,of,level}[],files?:{ref,name,kind,changed?,folder}[],more?:true,next_step}` | zack_read |
+| 56 | `file.read` | read | `ref:string,from?:u32` | `{name,folder,untrusted:true,text,from:u32,next?:u32,note}` | zack_read |
 
 ## Shared records
 

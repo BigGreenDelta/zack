@@ -18,14 +18,16 @@ use tokio::{
     sync::{Notify, oneshot},
     time::{Instant, timeout, timeout_at},
 };
+use zack_core::{Principal, shelves};
 use zack_proto::{
     ErrorCode, Id,
-    shared::{HELD, Job, Listing, Outcome, Want},
+    shared::{Asked, HELD, Job, Listing, Outcome, Want},
 };
 
 pub(crate) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/api/v1/folders/asked", routing::get(asked))
+        .route("/api/v1/folders/shared", routing::get(shared))
         .route("/api/v1/folders/answer", routing::post(answer))
 }
 
@@ -89,6 +91,7 @@ impl Desk {
             Ok(Ok(Err(Outcome::TooLarge))) => Err(Trouble::TooLarge),
             Ok(Ok(Err(Outcome::NoAgents))) => Err(Trouble::NoAgents),
             Ok(Ok(Err(Outcome::Unshared))) => Err(Trouble::Unshared),
+            Ok(Ok(Err(Outcome::Folder))) => Err(Trouble::Folder),
             Ok(Ok(Err(_))) => Err(Trouble::Gone),
             Ok(Err(_)) => Err(Trouble::Away),
             Err(_) => Err(Trouble::Off),
@@ -122,8 +125,23 @@ async fn asked(State(app): AppRef, request: Request) -> Result<Response, Problem
             new = timeout_at(until, new) => if new.is_err() { break None },
         }
     };
-    let body = serde_json::to_vec(&job).map_err(|_| ErrorCode::Unavailable)?;
+    let shared = in_zack(&app, who).await?;
+    let asked = Asked { job, shared };
+    let body = serde_json::to_vec(&asked).map_err(|_| ErrorCode::Unavailable)?;
     Ok(json(200, body))
+}
+/// `zack share` waits for the yes in the browser with this.
+async fn shared(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let who = installation(&app, &parts, &body).await?;
+    let shared = in_zack(&app, who).await?;
+    let body = serde_json::to_vec(&shared).map_err(|_| ErrorCode::Unavailable)?;
+    Ok(json(200, body))
+}
+/// The folders of this computer that its person shares and did not stop.
+async fn in_zack(app: &App, who: Principal) -> Result<Vec<String>, ErrorCode> {
+    let mut tx = app.scoped(who.workspace, who.actor).await?;
+    shelves::on_computer(&mut tx, who.workspace, who.connection).await
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -157,7 +175,8 @@ async fn answer(State(app): AppRef, request: Request) -> Result<Response, Proble
 /// The path and every folder above it, or nothing if it is not one that a listener names.
 pub(super) fn way(path: &str) -> Option<Vec<String>> {
     let fine = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.contains('\\');
-    if path.len() > 1024 || path.chars().any(char::is_control) || !path.split('/').all(fine) {
+    // A pass names a part of a folder with as much.
+    if path.len() > 500 || path.chars().any(char::is_control) || !path.split('/').all(fine) {
         return None;
     }
     let ends = path.match_indices('/').map(|(at, _)| path[..at].to_owned());
@@ -200,6 +219,15 @@ impl There<'_> {
         let desk = &self.app.folders;
         desk.ask(self.connection, self.root, self.elsewhere, want)
             .await
+    }
+    /// What this path is, if it is there.
+    pub async fn about(&self, path: &str) -> Result<Item, Trouble> {
+        let paths = vec![path.to_owned()];
+        let (mut items, _) = listing(&self.ask(Want::About { paths }).await?)?;
+        items
+            .pop()
+            .filter(|item| item.id == path)
+            .ok_or(Trouble::Gone)
     }
     pub async fn list(
         &self,

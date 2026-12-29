@@ -28,6 +28,8 @@ const LONGEST: Duration = Duration::from_secs(50);
 /// How many files one answer names, and how many characters of a file it has.
 const FILES: usize = 40;
 const PIECE: usize = 100_000;
+/// So much of the name of a file is said.
+const LONG_NAME: usize = 300;
 
 /// Something in a folder.
 #[derive(Debug, Clone, Default)]
@@ -68,6 +70,7 @@ pub(crate) enum Trouble {
     NoAgents,
     /// Its person does not hand it out there any more.
     Unshared,
+    Folder,
     /// A picture, a film or a program.
     Unreadable,
     TooLarge,
@@ -100,6 +103,7 @@ impl Trouble {
             }
             (Self::Gone, _) => "It is not there any more.".into(),
             (Self::Refused, _) => "Google does not hand it out.".into(),
+            (Self::Folder, _) => "This is a folder.".into(),
             (Self::Unreadable, _) => "It has no text that Zack can read.".into(),
             (Self::TooLarge, _) => "It is too large to read here.".into(),
             (Self::Away, Place::Computer { .. }) => "The computer did not answer.".into(),
@@ -111,7 +115,7 @@ impl Trouble {
         match self {
             Self::SignIn | Self::Refused | Self::NoAgents | Self::Unshared => ErrorCode::Forbidden,
             Self::Gone => ErrorCode::NotFound,
-            Self::Unreadable => ErrorCode::InvalidInput,
+            Self::Unreadable | Self::Folder => ErrorCode::InvalidInput,
             Self::TooLarge => ErrorCode::TooLarge,
             Self::Away | Self::Off => ErrorCode::Unavailable,
             Self::Code(code) => *code,
@@ -218,16 +222,9 @@ impl<'a> Source<'a> {
                 let item = all.into_iter().find(|item| item.id == id);
                 Ok((item.ok_or(Trouble::Gone)?, way))
             }
-            Place::Computer { .. } => {
+            Place::Computer { connection, path } => {
                 let way = computer::way(id).ok_or(Trouble::Gone)?;
-                let name = id.rsplit('/').next().unwrap_or(id).to_owned();
-                let item = Item {
-                    id: id.into(),
-                    mime: text::mime(&name).into(),
-                    name,
-                    ..Item::default()
-                };
-                Ok((item, way))
+                Ok((self.there(*connection, path).about(id).await?, way))
             }
         }
     }
@@ -453,6 +450,7 @@ pub(crate) async fn find(
     let query = input.query.as_deref().map(str::trim).unwrap_or_default();
     let asked = input.folder.as_deref().map(str::trim).unwrap_or_default();
     let mut out = FileFindOutput {
+        untrusted: true,
         folders: all.iter().map(folder).collect(),
         files: vec![],
         more: false,
@@ -564,9 +562,11 @@ async fn look(
     let Some(words) = words else {
         return Ok((open, false));
     };
-    // On a computer nobody knows without asking what is a folder.
-    let maybe = |item: &&Item| item.folder() || item.mime == text::UNKNOWN;
-    let folders: Vec<_> = open.iter().filter(maybe).map(|i| i.id.clone()).collect();
+    let folders: Vec<_> = open
+        .iter()
+        .filter(|item| item.folder())
+        .map(|i| i.id.clone())
+        .collect();
     let files: Vec<_> = open.iter().filter(|item| !item.folder()).collect();
     let (mut found, mut more) = best(&files, words, FILES);
     if !folders.is_empty() {
@@ -617,7 +617,13 @@ pub(crate) async fn read(
     let _seat = seat(app, caller, until).await?;
     let source = Source::new(app, p.workspace, &held.shelf).of_agent(p.connection);
     let found = timeout_at(until, source.item(file)).await;
-    let (item, way) = found.unwrap_or(Err(Trouble::Away)).map_err(told)?;
+    // Whoever has a part of it does not learn that something else is there but closed.
+    let part = !held.whole && !held.parts.iter().any(|part| part == file);
+    let found = found.unwrap_or(Err(Trouble::Away));
+    let (item, way) = found.map_err(|trouble| match trouble {
+        Trouble::Refused | Trouble::Unreadable | Trouble::TooLarge if part => not_open(held),
+        trouble => told(trouble),
+    })?;
     let used = {
         let mut tx = app.scoped(p.workspace, p.actor).await?;
         // Read again: it may have ended while Google was asked.
@@ -654,10 +660,11 @@ pub(crate) async fn read(
         held.shelf.of
     );
     Ok(FileReadOutput {
-        name: item.name,
+        name: item.name.chars().take(LONG_NAME).collect(),
         folder: held.shelf.name.clone(),
         untrusted: true,
         text: piece,
+        from: from as u32,
         next: more.then(|| end as u32),
         note,
     })

@@ -94,6 +94,22 @@ async fn open(
 pub async fn of(tx: &mut Tx<'_>, workspace: Id, owner: Id) -> Result<Vec<Shelf>, ErrorCode> {
     open(tx, workspace, None, Some(owner)).await
 }
+/// The paths that are shared from this computer.
+pub async fn on_computer(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    connection: Id,
+) -> Result<Vec<String>, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT place FROM shelves WHERE workspace_id=$1 AND connection_id=$2 AND kind='computer'
+           AND closed_at IS NULL ORDER BY place",
+    )
+    .bind(workspace)
+    .bind(connection)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)
+}
 pub async fn one(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Option<Shelf>, ErrorCode> {
     Ok(open(tx, workspace, Some(&[id]), None).await?.pop())
 }

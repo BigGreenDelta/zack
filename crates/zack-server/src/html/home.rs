@@ -262,7 +262,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
+<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/folders\">Folders</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),

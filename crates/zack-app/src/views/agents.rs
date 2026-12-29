@@ -339,6 +339,19 @@ fn vault(s: &State) -> El {
         Act::Folders,
         "folders",
     );
+    let shared = s.shell.shared.iter().enumerate().map(|(n, one)| {
+        let act = Act::StopShare(one.clone());
+        let stop = button(t, Kind::Secondary, None, "Stop", "", act).key(format!("stop-{n}"));
+        row()
+            .min_h(36.0)
+            .px(8.0)
+            .gap(8.0)
+            .items_center()
+            .child(cut(format!("Shared: {}", one.folder), BODY, t.ink))
+            .child(gap())
+            .child(stop)
+    });
+    let folders = folders.children(shared);
     let (outer, inner) = tables("vault");
     outer.child(
         inner

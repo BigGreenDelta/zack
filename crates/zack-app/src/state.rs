@@ -2,6 +2,7 @@
 //! can never drift apart.
 use crate::look::{Look, file};
 use crate::model::*;
+use crate::platform::shares;
 use crate::signin::{self, Step};
 use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
@@ -333,6 +334,8 @@ pub enum Act {
     Services,
     /// The page in the browser where folders are shared.
     Folders,
+    /// This computer does not hand out the folder any more.
+    StopShare(shares::Shared),
     OpenVault,
     Palette,
     /// Runs the result with this name, see `PalItem::id`.
@@ -3797,6 +3800,14 @@ impl State {
                 },
                 ToastAct::None,
             ),
+            Act::StopShare(one) => match shares::stop(&one) {
+                Ok(()) => {
+                    self.shell.shared.retain(|other| *other != one);
+                    let name = one.folder.rsplit(['/', '\\']).next().unwrap_or_default();
+                    self.say(format!("{name} is not shared any more"), ToastAct::None);
+                }
+                Err(why) => self.say(why, ToastAct::None),
+            },
             Act::Folders => self.say(
                 if self.offline {
                     "Needs a connection. Folders are shared in your browser."

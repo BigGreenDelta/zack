@@ -662,10 +662,15 @@ async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> Stri
         json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": error })
             .to_string()
     };
-    let answer = match outcome {
+    let mut answer = match outcome {
         Err(error) => return result(&json!({ "error": error }), true),
         Ok(answer) => answer,
     };
+    // A file is read as often as it is asked for. Nothing of it stays here, where nobody could end it.
+    let fits = |value: &Value| result(value, false).len() <= INLINE_LIMIT;
+    if zack_proto::shared::cut(answer.op, &mut answer.value, fits) {
+        return result(&answer.value, false);
+    }
     let inline = result(&answer.value, false);
     if inline.len() <= INLINE_LIMIT {
         return inline;

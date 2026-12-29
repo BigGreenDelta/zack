@@ -100,6 +100,11 @@ pub(crate) async fn asked(
             PassKind::Shelf => {
                 let held = shelves::held(tx, viewer.workspace, viewer.actor).await?;
                 let found = shelves::named(&held, &want.name);
+                if let Some(found) = found {
+                    // A yes needs it too, and nobody is asked for what cannot be given.
+                    let object = found.shelf.object();
+                    pass(tx, viewer.workspace, viewer.actor, object, Level::Ask).await?;
+                }
                 found.map(|held| (held.shelf.id, held.shelf.name.clone(), false))
             }
             // The other kinds follow with their modules.

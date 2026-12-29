@@ -600,7 +600,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             commands::print_line(&match folder {
                 folder if stop => share::stop(&client, folder.as_deref())?,
                 None => share::list(&client)?,
-                Some(folder) => share::add(&client, &folder, name.as_deref(), days)?,
+                Some(folder) => share::add(&client, &folder, name.as_deref(), days).await?,
             })?;
         }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,

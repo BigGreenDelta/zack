@@ -1,14 +1,14 @@
 //! Folders of this computer that a person shares. The listener asks the server what somebody wants
 //! to read there, so nothing here is open to the network.
 //!
-//! The list of folders lies in the private folder of the profile and only `zack share` writes it, for
-//! a person at this computer and with an end. The server can ask for nothing else: every path is
-//! resolved here and has to stay in its folder. While somebody elsewhere reads, this computer says so
-//! on its screen.
+//! The list of folders lies in the private folder of the profile. Only `zack share` puts one there, for
+//! a person at this computer, after their yes in the browser and with an end. The server can take one
+//! away and ask for nothing else: every step below a folder goes through its open handle and follows no
+//! link. While somebody elsewhere reads, this computer says so on its screen.
 use crate::{
     client::{Client, backoff},
     connect::open_browser,
-    dir::Dir,
+    dir::{Access, Dir},
     door::own,
     error::{Context, Error, Result},
     os,
@@ -17,6 +17,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
+    ffi::{OsStr, OsString},
+    fs::Metadata,
     io::{IsTerminal, Read},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
@@ -26,12 +28,16 @@ use std::{
 use tokio::task::JoinSet;
 use zack_proto::{
     Time,
-    shared::{Entry, Job, LARGEST, Listing, Outcome, Want},
+    shared::{Asked, Entry, Job, LARGEST, Listing, Outcome, Want},
 };
 
 const ASKED: &str = "/api/v1/folders/asked";
+const SHARED: &str = "/api/v1/folders/shared";
 const ANSWER: &str = "/api/v1/folders/answer";
 const LIST: &str = "folders.json";
+const LOCK: &str = "folders.lock";
+/// How long `zack share` waits for the yes in the browser.
+const YES: Duration = Duration::from_secs(10 * 60);
 /// When somebody elsewhere last read in a folder. The listener writes it.
 const READS: &str = "reads.json";
 /// The screen says it again after this long.
@@ -80,6 +86,16 @@ fn save(dir: &Dir, file: &str, what: &impl Serialize) -> Result<()> {
     own::write(dir, file, &bytes)
 }
 
+/// Changes the list. The listener and `zack share` do it at the same time.
+fn change<T>(dir: &Dir, how: impl FnOnce(&mut Shares) -> T) -> Result<T> {
+    let lock = dir.private_file(LOCK, Access::Lock)?;
+    lock.lock().at(LOCK)?;
+    let mut shares: Shares = load(dir, LIST)?;
+    let done = how(&mut shares);
+    save(dir, LIST, &shares)?;
+    Ok(done)
+}
+
 // ---- zack share ----
 
 /// How a person knows the path. Windows puts `\\?\` before one that was resolved.
@@ -89,8 +105,12 @@ fn shown(path: &Path) -> Result<String> {
         .ok_or_else(|| Error::invalid("Zack cannot write the name of this folder."))?;
     Ok(text.strip_prefix(r"\\?\").unwrap_or(text).to_owned())
 }
-fn hidden(name: &std::ffi::OsStr) -> bool {
-    name.to_string_lossy().starts_with('.')
+/// What nobody shares: hidden things, and files that hold the key to something.
+fn private(name: &OsStr) -> bool {
+    let name = name.to_string_lossy().to_lowercase();
+    let starts = [".", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+    let ends = [".pem", ".key", ".p12", ".pfx", ".ppk", ".kdbx", ".keystore"];
+    starts.iter().any(|one| name.starts_with(one)) || ends.iter().any(|one| name.ends_with(one))
 }
 /// The folder with every link followed, if it is one that can be shared.
 fn sharable(folder: &Path, home: Option<&Path>, zack: &Path) -> Result<PathBuf> {
@@ -109,7 +129,7 @@ fn sharable(folder: &Path, home: Option<&Path>, zack: &Path) -> Result<PathBuf> 
             "This folder holds more than you want to share. Choose one inside it.",
         ));
     }
-    let named = |part: Component| matches!(part, Component::Normal(name) if hidden(name));
+    let named = |part: Component| matches!(part, Component::Normal(name) if name.to_string_lossy().starts_with('.'));
     if full.components().any(named) {
         return Err(Error::invalid(
             "Zack does not share hidden folders. Programs keep their keys there.",
@@ -134,8 +154,8 @@ fn person() -> Result<()> {
         )),
     }
 }
-/// Opens the folder here for some days and asks the person in the browser with whom to share it.
-pub fn add(client: &Client, folder: &Path, name: Option<&str>, days: u32) -> Result<String> {
+/// Asks the person in the browser, and only after their yes there this computer opens the folder.
+pub async fn add(client: &Client, folder: &Path, name: Option<&str>, days: u32) -> Result<String> {
     person()?;
     let home = std::env::home_dir();
     let full = sharable(folder, home.as_deref(), client.store().root())?;
@@ -147,55 +167,73 @@ pub fn add(client: &Client, folder: &Path, name: Option<&str>, days: u32) -> Res
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default(),
     };
-    let dir = place(client)?;
-    let mut shares: Shares = load(&dir, LIST)?;
+    if !in_zack(client, &folder).await? {
+        let profile = client.profile();
+        let page = format!("{}/folders/new", profile.origin);
+        let fields = [
+            ("connection", profile.connection_id.to_string()),
+            ("folder", folder.clone()),
+            ("name", name),
+        ];
+        let link =
+            reqwest::Url::parse_with_params(&page, fields).map_err(|_| Error::invalid(page))?;
+        println!("Say yes in the browser:\n{link}");
+        open_browser(&link);
+        let until = Instant::now() + YES;
+        while !in_zack(client, &folder).await? {
+            if Instant::now() > until {
+                return Err(Error::invalid(
+                    "Nobody said yes in the browser. Nothing is shared.",
+                ));
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
     let until = std::time::SystemTime::now() + Duration::from_secs(u64::from(days) * 24 * 60 * 60);
     let until = Time::from(until);
-    let known = shares.folders.iter_mut().find(|one| one.path == folder);
-    let again = known.map(|one| one.until = until).is_some();
-    if !again {
+    change(&place(client)?, |shares| {
+        shares.folders.retain(|one| one.path != folder);
         let path = folder.clone();
         shares.folders.push(Shared { path, until });
-    }
-    save(&dir, LIST, &shares)?;
+    })?;
     let until = minute(until);
-    let profile = client.profile();
-    let page = format!("{}/folders/new", profile.origin);
-    let fields = [
-        ("connection", profile.connection_id.to_string()),
-        ("folder", folder),
-        ("name", name),
-    ];
-    let link = reqwest::Url::parse_with_params(&page, fields).map_err(|_| Error::invalid(page))?;
-    let ends = format!("This computer hands it out until {until}, or until: zack share --stop");
-    if again {
-        return Ok(format!(
-            "{ends}\nIf it is not in Zack yet, add it here:\n{link}"
-        ));
-    }
-    open_browser(&link);
-    Ok(format!("Share it in the browser:\n{link}\n{ends}"))
+    Ok(format!(
+        "Shared: {folder}\nIt ends {until}. Stop it before: zack share --stop"
+    ))
+}
+/// Whether its person shares this folder of this computer in Zack.
+async fn in_zack(client: &Client, folder: &str) -> Result<bool> {
+    let body = client.get(SHARED).await?;
+    let all: Vec<String> = serde_json::from_slice(&body)
+        .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))?;
+    Ok(all.iter().any(|one| one == folder))
 }
 fn minute(time: Time) -> String {
     time.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 /// Takes the folder from the list, also one that is not there any more. Without one it takes all.
 pub fn stop(client: &Client, folder: Option<&Path>) -> Result<String> {
+    let dir = place(client)?;
     let Some(folder) = folder else {
-        save(&place(client)?, LIST, &Shares::default())?;
+        change(&dir, |shares| shares.folders.clear())?;
         return Ok("Nobody can read a folder of this computer through Zack any more.".into());
     };
     let full = std::fs::canonicalize(folder).or_else(|_| std::path::absolute(folder));
     let folder = shown(&full.at(folder.display())?)?;
-    let dir = place(client)?;
-    let mut shares: Shares = load(&dir, LIST)?;
-    let before = shares.folders.len();
-    shares.folders.retain(|one| one.path != folder);
-    if shares.folders.len() == before {
-        return Err(Error::invalid(format!("{folder} is not shared from here.")));
+    // Windows does not tell large letters from small ones.
+    let same = |one: &str| match cfg!(windows) {
+        true => one.to_lowercase() == folder.to_lowercase(),
+        false => one == folder,
+    };
+    let gone = change(&dir, |shares| {
+        let before = shares.folders.len();
+        shares.folders.retain(|one| !same(&one.path));
+        before - shares.folders.len()
+    })?;
+    match gone {
+        0 => Err(Error::invalid(format!("{folder} is not shared from here."))),
+        _ => Ok(format!("Nobody can read {folder} through Zack any more.")),
     }
-    save(&dir, LIST, &shares)?;
-    Ok(format!("Nobody can read {folder} through Zack any more."))
 }
 pub fn list(client: &Client) -> Result<String> {
     let dir = place(client)?;
@@ -206,16 +244,18 @@ pub fn list(client: &Client) -> Result<String> {
     }
     let line = |one: &Shared| {
         let state = match shares.has(&one.path) {
-            true => "shared until",
+            true => "until",
             false => "ended",
         };
         let read = match reads.get(&one.path) {
             Some(at) => format!("last read from elsewhere {}", minute(*at)),
             None => "never read from elsewhere".into(),
         };
-        format!("{}\n  {state} {}, {read}", one.path, minute(one.until))
+        let until = minute(one.until);
+        format!("Shared: {}\n  {state} {until}, {read}", one.path)
     };
-    let lines: Vec<_> = shares.folders.iter().map(line).collect();
+    let mut lines: Vec<_> = shares.folders.iter().map(line).collect();
+    lines.push("Stop: zack share --stop".into());
     Ok(lines.join("\n"))
 }
 
@@ -238,13 +278,18 @@ pub async fn run(client: Arc<Client>) -> Error {
             work.join_next().await;
         }
         while work.try_join_next().is_some() {}
-        if shares().folders.is_empty() {
+        let before = shares();
+        if before.folders.is_empty() {
             tokio::time::sleep(IDLE).await;
             continue;
         }
-        let job = client.get(ASKED).await.and_then(|body| {
-            serde_json::from_slice::<Option<Job>>(&body)
+        let asked = client.get(ASKED).await.and_then(|body| {
+            serde_json::from_slice::<Asked>(&body)
                 .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
+        });
+        let job = asked.map(|asked| {
+            drop_stopped(&client, &before, &asked.shared);
+            asked.job
         });
         match job {
             Ok(Some(job)) => {
@@ -264,6 +309,20 @@ pub async fn run(client: Arc<Client>) -> Error {
                 attempt += 1;
             }
         }
+    }
+}
+/// A stop in the browser counts here too. Only for those that were on the list before the question,
+/// because the answer knows no newer ones.
+fn drop_stopped(client: &Client, before: &Shares, shared: &[String]) {
+    let gone = |path: &str| before.folders.iter().any(|one| one.path == path);
+    let gone = |path: &str| gone(path) && !shared.iter().any(|one| one == path);
+    if !before.folders.iter().any(|one| gone(&one.path)) {
+        return;
+    }
+    let done = place(client)
+        .and_then(|dir| change(&dir, |shares| shares.folders.retain(|one| !gone(&one.path))));
+    if let Err(e) = done {
+        eprintln!("Folders: {e}");
     }
 }
 /// What this computer itself says against it.
@@ -331,6 +390,7 @@ async fn answer(client: Arc<Client>, job: Job, refused: Option<Outcome>) {
         Err(Outcome::TooLarge) => ("too_large", vec![]),
         Err(Outcome::NoAgents) => ("no_agents", vec![]),
         Err(Outcome::Unshared) => ("unshared", vec![]),
+        Err(Outcome::Folder) => ("folder", vec![]),
         Err(_) => ("gone", vec![]),
     };
     let target = format!("{ANSWER}?job={id}&outcome={outcome}");
@@ -342,51 +402,82 @@ async fn answer(client: Arc<Client>, job: Job, refused: Option<Outcome>) {
 type Done<T> = std::result::Result<T, Outcome>;
 /// Only after `refusal` had nothing against it.
 fn work(job: &Job) -> Done<Vec<u8>> {
-    let root = std::fs::canonicalize(&job.root).map_err(|_| Outcome::Gone)?;
-    // The folder itself was replaced by a link since.
-    if shown(&root).ok().as_ref() != Some(&job.root) {
-        return Err(Outcome::Gone);
-    }
+    let here = |path: &Path| {
+        let full = std::fs::canonicalize(path).map_err(|_| Outcome::Gone)?;
+        (shown(&full).ok().as_ref() == Some(&job.root))
+            .then_some(full)
+            .ok_or(Outcome::Gone)
+    };
+    // The folder itself, or one above it, may have been replaced by a link since.
+    let full = here(Path::new(&job.root))?;
+    let root = Dir::open(&full).map_err(|_| Outcome::Gone)?;
+    here(&full)?;
     let listing = match &job.want {
-        Want::Read { path } => return read(&inside(&root, path)?),
+        Want::Read { path } => return read(&root, path),
+        Want::About { paths } => Listing {
+            entries: paths.iter().filter_map(|p| about(&root, p)).collect(),
+            more: false,
+        },
         Want::List { path, most } => list_in(&root, path, *most)?,
         Want::Find { paths, words, most } => find(&root, paths, words, *most)?,
     };
     serde_json::to_vec(&listing).map_err(|_| Outcome::Gone)
 }
-/// The place of a path that the server names. No part of it may be a link, hidden or lead up.
-fn inside(root: &Path, path: &str) -> Done<PathBuf> {
-    let mut at = root.to_owned();
-    if path.is_empty() {
-        return Ok(at);
-    }
-    for part in path.split('/') {
-        let mut names = Path::new(part).components();
-        let plain = match (names.next(), names.next()) {
-            (Some(Component::Normal(name)), None) => name == part && !hidden(name),
-            _ => false,
-        };
-        // On Windows a colon opens a second stream of the same file.
-        if !plain || part.contains([':', '\\', '\0']) {
-            return Err(Outcome::Gone);
-        }
-        at.push(part);
-        let kind = std::fs::symlink_metadata(&at).map_err(|_| Outcome::Gone)?;
-        if kind.is_symlink() {
-            return Err(Outcome::Gone);
+/// What an entry is, if it can be shared: a file or a folder, not hidden, and no link.
+fn sound(dir: &Dir, name: &OsStr) -> Option<Metadata> {
+    let meta = dir.entry(name).ok()?;
+    #[cfg(windows)]
+    {
+        // Hidden, or of the system.
+        const NOT_SHOWN: u32 = 0x2 | 0x4;
+        if std::os::windows::fs::MetadataExt::file_attributes(&meta) & NOT_SHOWN != 0 {
+            return None;
         }
     }
-    // Mounts and junctions of Windows are no links by name, so the end counts too.
-    let full = std::fs::canonicalize(&at).map_err(|_| Outcome::Gone)?;
-    full.starts_with(root).then_some(full).ok_or(Outcome::Gone)
+    let known = !meta.is_symlink() && (meta.is_file() || meta.is_dir());
+    (known && !private(name)).then_some(meta)
 }
-fn read(path: &Path) -> Done<Vec<u8>> {
-    // Opening a pipe would wait for ever.
-    let file = std::fs::symlink_metadata(path).map_err(|_| Outcome::Gone)?;
-    if !file.is_file() {
+/// The same for a name from the server. It has to be the name that the folder itself lists: Windows
+/// opens `.env` as `ENV~1` too, and other systems do not tell some letters apart.
+fn named(dir: &Dir, name: &str) -> Done<Metadata> {
+    let listed = dir.names().map_err(|_| Outcome::Gone)?;
+    if !listed.iter().any(|one| one == name) || name.contains([':', '\\', '/', '\0']) {
         return Err(Outcome::Gone);
     }
-    let file = std::fs::File::open(path).map_err(|_| Outcome::Gone)?;
+    sound(dir, OsStr::new(name)).ok_or(Outcome::Gone)
+}
+/// The folder that a path of the server is in, and its last part. Every step goes through the handle
+/// of the one before, so nothing that changes meanwhile leads out.
+fn way<'a>(root: &Dir, path: &'a str) -> Done<(Dir, &'a str)> {
+    let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+    Ok((folder_at(root, above)?, name))
+}
+fn folder_at(root: &Dir, path: &str) -> Done<Dir> {
+    let mut at = root.clone();
+    for part in path.split('/').filter(|_| !path.is_empty()) {
+        named(&at, part)?;
+        at = at.child(part).map_err(|_| Outcome::Gone)?;
+    }
+    Ok(at)
+}
+fn about(root: &Dir, path: &str) -> Option<Entry> {
+    let (dir, name) = way(root, path).ok()?;
+    let meta = named(&dir, name).ok()?;
+    Some(entry(path.to_owned(), &meta))
+}
+fn entry(path: String, meta: &Metadata) -> Entry {
+    Entry {
+        path,
+        folder: meta.is_dir(),
+        changed: meta.modified().ok().map(Time::from),
+    }
+}
+fn read(root: &Dir, path: &str) -> Done<Vec<u8>> {
+    let (dir, name) = way(root, path)?;
+    if named(&dir, name)?.is_dir() {
+        return Err(Outcome::Folder);
+    }
+    let file = dir.file(name).map_err(|_| Outcome::Gone)?;
     let mut bytes = vec![];
     let most = LARGEST as u64 + 1;
     file.take(most)
@@ -397,37 +488,23 @@ fn read(path: &Path) -> Done<Vec<u8>> {
         false => Ok(bytes),
     }
 }
-/// What lies in a folder, without links and hidden files, folders first.
-fn entries(root: &Path, folder: &Path) -> Vec<(PathBuf, Entry)> {
-    let Ok(all) = std::fs::read_dir(folder) else {
-        return vec![];
-    };
-    let entry = |one: std::io::Result<std::fs::DirEntry>| {
-        let one = one.ok()?;
-        let data = one.metadata().ok()?;
-        if hidden(&one.file_name()) || !(data.is_file() || data.is_dir()) {
-            return None;
-        }
-        let path = one.path();
-        let below = path.strip_prefix(root).ok()?.components();
-        let below: Option<Vec<&str>> = below.map(|part| part.as_os_str().to_str()).collect();
-        let entry = Entry {
-            path: below?.join("/"),
-            folder: data.is_dir(),
-            changed: data.modified().ok().map(Time::from),
+/// What lies in a folder, folders first. `at` is its path below the shared one.
+fn entries(dir: &Dir, at: &str) -> Vec<(OsString, Entry)> {
+    let entry = |name: OsString| {
+        let meta = sound(dir, &name)?;
+        let path = match at {
+            "" => name.to_str()?.to_owned(),
+            at => format!("{at}/{}", name.to_str()?),
         };
-        Some((path, entry))
+        Some((name, entry(path, &meta)))
     };
-    let mut all: Vec<_> = all.filter_map(entry).collect();
+    let names = dir.names().unwrap_or_default();
+    let mut all: Vec<_> = names.into_iter().filter_map(entry).collect();
     all.sort_by_key(|(_, one)| (!one.folder, one.path.to_lowercase()));
     all
 }
-fn list_in(root: &Path, path: &str, most: usize) -> Done<Listing> {
-    let folder = inside(root, path)?;
-    if !folder.is_dir() {
-        return Err(Outcome::Gone);
-    }
-    let mut all = entries(root, &folder);
+fn list_in(root: &Dir, path: &str, most: usize) -> Done<Listing> {
+    let mut all = entries(&folder_at(root, path)?, path);
     let more = all.len() > most;
     all.truncate(most);
     Ok(Listing {
@@ -436,20 +513,21 @@ fn list_in(root: &Path, path: &str, most: usize) -> Done<Listing> {
     })
 }
 /// Files with the words in their path or their text. The more of them, the earlier.
-fn find(root: &Path, paths: &[String], words: &[String], most: usize) -> Done<Listing> {
+fn find(root: &Dir, paths: &[String], words: &[String], most: usize) -> Done<Listing> {
     let words: Vec<String> = words.iter().map(|word| word.to_lowercase()).collect();
     let until = Instant::now() + SEARCH;
-    let mut open = match paths {
-        [] => vec![root.to_owned()],
-        some => some
-            .iter()
-            .filter_map(|path| inside(root, path).ok())
-            .collect(),
+    // Paths and no handles, or a wide folder would use up what this process may hold open.
+    let mut open: Vec<String> = match paths {
+        [] => vec![String::new()],
+        some => some.to_vec(),
     };
     let mut found: Vec<(usize, Entry)> = vec![];
     let (mut seen, mut more) = (0, false);
-    while let Some(folder) = open.pop() {
-        for (path, entry) in entries(root, &folder) {
+    while let Some(at) = open.pop() {
+        let Ok(dir) = folder_at(root, &at) else {
+            continue;
+        };
+        for (name, entry) in entries(&dir, &at) {
             seen += 1;
             if seen > FILES || Instant::now() > until {
                 more = true;
@@ -457,15 +535,15 @@ fn find(root: &Path, paths: &[String], words: &[String], most: usize) -> Done<Li
                 break;
             }
             if entry.folder {
-                open.push(path);
+                open.push(entry.path);
                 continue;
             }
-            let name = entry.path.to_lowercase();
+            let path = entry.path.to_lowercase();
             let mut text = None;
             let has = |word: &&String| {
-                name.contains(*word)
+                path.contains(*word)
                     || text
-                        .get_or_insert_with(|| small_text(&path))
+                        .get_or_insert_with(|| small_text(&dir, &name))
                         .contains(*word)
             };
             let count = words.iter().filter(has).count();
@@ -490,11 +568,15 @@ fn find(root: &Path, paths: &[String], words: &[String], most: usize) -> Done<Li
     })
 }
 /// The words of a small text file, or nothing.
-fn small_text(path: &Path) -> String {
-    let small = std::fs::metadata(path).is_ok_and(|data| data.len() <= WORDS);
-    let bytes = small.then(|| std::fs::read(path).ok()).flatten();
-    let text = bytes.and_then(|bytes| String::from_utf8(bytes).ok());
-    text.map(|text| text.to_lowercase()).unwrap_or_default()
+fn small_text(dir: &Dir, name: &OsStr) -> String {
+    let small = |file: &std::fs::File| file.metadata().is_ok_and(|meta| meta.len() <= WORDS);
+    let mut bytes = vec![];
+    if let Some(file) = dir.file(name).ok().filter(small) {
+        // It may grow meanwhile.
+        let _ = file.take(WORDS).read_to_end(&mut bytes);
+    }
+    let text = String::from_utf8(bytes).unwrap_or_default();
+    text.to_lowercase()
 }
 
 #[cfg(test)]
@@ -514,6 +596,8 @@ mod tests {
             ("Contracts/2026/Offer.txt", "Harbor offers more"),
             ("Contracts/.env", "TOKEN=x"),
             ("Contracts/.git/config", "x"),
+            ("Contracts/id_rsa", "x"),
+            ("Contracts/2026/Server.PEM", "x"),
         ] {
             std::fs::write(top.join(path), text).unwrap();
         }
@@ -566,8 +650,9 @@ mod tests {
             ".env",
             ".git/config",
             "/etc/hostname",
-            "2026",
             "",
+            "id_rsa",
+            "2026/Server.PEM",
             "nothing.txt",
             "2026//Offer.txt",
             "./Harbor.md",
@@ -575,6 +660,7 @@ mod tests {
         ] {
             assert_eq!(read(&shared, path), Err(Outcome::Gone), "{path:?}");
         }
+        assert_eq!(read(&shared, "2026"), Err(Outcome::Folder));
         // The server cannot name a folder that nobody shared here.
         assert_eq!(read(&top, "secret.txt"), Err(Outcome::Unshared));
         std::fs::write(shared.join("big.bin"), vec![0; LARGEST + 1]).unwrap();
@@ -596,6 +682,76 @@ mod tests {
             let list = [moved.to_str().unwrap().to_owned()];
             assert_eq!(ask(&moved, want, &list), Err(Outcome::Gone));
         }
+    }
+    /// Somebody who can write in the folder puts a link in the place of a folder, again and again.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_comes_meanwhile_leads_nowhere() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let (top, shared) = folder("swap");
+        std::fs::create_dir(top.join("away")).unwrap();
+        for (path, text) in [
+            ("away/a.txt", "outside harbor"),
+            ("Contracts/sub/a.txt", "inside harbor"),
+        ] {
+            std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+            std::fs::write(top.join(path), text).unwrap();
+        }
+        let (sub, aside) = (shared.join("sub"), top.join("aside"));
+        std::os::unix::fs::symlink(top.join("away"), top.join("link")).unwrap();
+        let list = [shown(&shared).unwrap()];
+        let over = AtomicBool::new(false);
+        let (mut good, mut found) = (0, 0);
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                while !over.load(Relaxed) {
+                    std::fs::rename(&sub, &aside).unwrap();
+                    std::fs::rename(top.join("link"), &sub).unwrap();
+                    std::thread::yield_now();
+                    std::fs::rename(&sub, top.join("link")).unwrap();
+                    std::fs::rename(&aside, &sub).unwrap();
+                    std::thread::sleep(Duration::from_micros(50));
+                }
+            });
+            let until = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < until {
+                let path = "sub/a.txt".to_owned();
+                match ask(&shared, Want::Read { path }, &list) {
+                    Ok(bytes) => {
+                        assert_eq!(bytes, b"inside harbor");
+                        good += 1;
+                    }
+                    Err(why) => assert_eq!(why, Outcome::Gone),
+                }
+                let want = Want::Find {
+                    paths: vec![],
+                    words: vec!["outside".into()],
+                    most: 9,
+                };
+                assert!(names(ask(&shared, want, &list)).is_empty());
+                found += 1;
+            }
+            over.store(true, Relaxed);
+        });
+        assert!(good > 0 && found > 0, "{good} {found}");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn hidden_files_and_short_names_stay_here() {
+        let (_, shared) = folder("short");
+        std::fs::write(shared.join("plain.txt"), "x").unwrap();
+        let list = [shown(&shared).unwrap()];
+        let read = |path: &str| ask(&shared, Want::Read { path: path.into() }, &list);
+        assert!(read("plain.txt").is_ok());
+        for path in ["ENV~1", "GIT~1/config", "PLAIN.TXT"] {
+            assert_eq!(read(path), Err(Outcome::Gone), "{path}");
+        }
+        let hide = Command::new("attrib")
+            .arg("+h")
+            .arg(shared.join("plain.txt"))
+            .status();
+        assert!(hide.unwrap().success());
+        assert_eq!(read("plain.txt"), Err(Outcome::Gone));
     }
     #[test]
     fn a_folder_ends_here_whatever_the_server_says() {
@@ -641,6 +797,18 @@ mod tests {
         // By its text and by its name.
         assert_eq!(find(&[], &["harbor", "rent"]), ["Harbor.md"]);
         assert_eq!(find(&["2026"], &["harbor"]), ["2026/Offer.txt"]);
+        let about = Want::About {
+            paths: ["2026", "Harbor.md", "nothing", ".env", "../secret.txt"]
+                .map(String::from)
+                .into(),
+        };
+        let about: Listing = serde_json::from_slice(&ask(&shared, about, &list).unwrap()).unwrap();
+        let about: Vec<_> = about
+            .entries
+            .iter()
+            .map(|one| (one.path.as_str(), one.folder))
+            .collect();
+        assert_eq!(about, [("2026", true), ("Harbor.md", false)]);
         assert!(find(&[], &["token"]).is_empty() && find(&["../"], &["outside"]).is_empty());
     }
     #[test]

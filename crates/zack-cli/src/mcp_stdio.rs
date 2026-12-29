@@ -297,7 +297,7 @@ impl Server {
         // Somebody waited for this one, so it is worth its place.
         let most = OFFLOAD_ABOVE * if reads.is_empty() { 1 } else { 4 };
         let (result, whole) = result
-            .and_then(|value| self.fit(value, most))
+            .and_then(|value| self.fit(value, most, arguments["op"].as_str().unwrap_or_default()))
             .unwrap_or_else(|e| (tool_result(&json!({"error":e.to_api()}), true), false));
         // Of a long result the agent has only the name of a file so far.
         Ok((result, if whole { reads } else { vec![] }))
@@ -399,7 +399,11 @@ impl Server {
     /// The result itself, or a private file with a short preview when it would flood the
     /// context. Like the server, this measures the whole result object before framing. Returns
     /// whether it is the whole result.
-    fn fit(&self, value: Value, most: usize) -> Result<(Value, bool)> {
+    fn fit(&self, mut value: Value, most: usize, op: &str) -> Result<(Value, bool)> {
+        let fits = |value: &Value| tool_result(value, false).to_string().len() <= most;
+        if zack_proto::shared::cut(op, &mut value, fits) {
+            return Ok((tool_result(&value, false), true));
+        }
         let result = tool_result(&value, false);
         if result.to_string().len() <= most {
             return Ok((result, true));

@@ -218,7 +218,7 @@ async fn list_page(
     let _ = write!(
         main,
         "<section class=\"card\"><h2>Share by a link</h2><p>For a Drive folder that is set to “Anyone with the link”. It needs no sign-in. Agents find files there by their names, not by what is in them.</p>{link}</section>\
-         <section class=\"card\"><h2>Share from your computer</h2><p>Run this in the folder. Your browser then asks you once more.</p><pre class=\"line\">zack share .</pre><p class=\"fine\">Others can read it while your computer is on. It ends after seven days, or sooner with <code>zack share --stop .</code>. Your computer says on its screen when somebody elsewhere reads.</p></section>\
+         <section class=\"card\"><h2>Share from your computer</h2><p>Run this in the folder and say yes in your browser.</p><pre class=\"line\">zack share .</pre><p class=\"fine\">Others can read it while your computer is on. It ends after seven days, or sooner with <code>zack share --stop .</code>. Your computer says on its screen when somebody elsewhere reads.</p></section>\
          <section class=\"card\">{}</section>",
         post(&signed_in_as(caller))
     );
@@ -341,6 +341,7 @@ fn yours(trouble: &Trouble) -> &'static str {
         }
         Trouble::NoAgents => "This computer lets no agents in.",
         Trouble::Unshared => "It is not shared on that computer any more.",
+        Trouble::Folder => "This is a folder.",
         Trouble::Off => "This computer is not connected right now. Start Zack there and try again.",
         _ => "Google cannot be reached right now. Try again in a moment.",
     }
@@ -590,7 +591,7 @@ fn owner_page(app: &App, caller: &Caller, shown: &Shown, message: Option<&str>) 
             Openness::Me,
             "me",
             "Only me",
-            "You and your agents. Nobody else learns that it exists."
+            "You and your agents. Nobody else learns that it exists, and what others got ends."
         ),
         choice(
             Openness::Ask,
@@ -795,7 +796,12 @@ async fn one_post(State(app): AppRef, Path(id): Path<String>, request: Request) 
         let all = given(&mut change.tx, workspace, PassKind::Shelf, &[id]).await?;
         let op = match form.action.as_str() {
             action @ ("me" | "asks" | "everyone") => {
-                for pass in all.iter().filter(|pass| pass.to == PassTo::Everyone) {
+                // "Only me" is true for everybody, also for those who got something before.
+                let ends = |to: &PassTo| match action {
+                    "me" => *to != PassTo::Person(me),
+                    _ => *to == PassTo::Everyone,
+                };
+                for pass in all.iter().filter(|pass| ends(&pass.to)) {
                     end_pass(&mut change.tx, workspace, me, pass.id).await?;
                 }
                 let level = match action {

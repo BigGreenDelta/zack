@@ -121,3 +121,9 @@ SOFTWARE.
 [getomnico/omni](https://github.com/getomnico/omni) (Apache License 2.0,
 https://www.apache.org/licenses/LICENSE-2.0). It is changed: no index, no permissions, no shortcuts,
 and sign-ins in the store of Zack.
+
+## gdown
+
+`crates/zack-server/src/folders/link.rs` reads the plain page of a shared Drive folder in the way of
+[wkentaro/gdown](https://github.com/wkentaro/gdown) (MIT License, Copyright (c) 2015 Kentaro Wada,
+https://github.com/wkentaro/gdown/blob/main/LICENSE). No code of it is copied.

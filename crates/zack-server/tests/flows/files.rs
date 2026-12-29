@@ -252,6 +252,9 @@ async fn file(
         return (StatusCode::NOT_FOUND, "no").into_response();
     };
     if asked.get("alt").is_some_and(|alt| alt == "media") {
+        if file.text == "FAILS" {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         world.sent.push(id);
         return file.text.into_response();
     }
@@ -660,6 +663,72 @@ async fn a_colleague_gets_the_file_that_was_picked_and_no_other() {
     s.nothing_kept(&[]).await;
 }
 
+/// A long file comes in pieces that fit. Nothing of it waits on the server for somebody whose access
+/// has ended.
+#[tokio::test]
+async fn a_long_file_comes_in_pieces_and_none_is_kept() {
+    let s = Shelves::new().await;
+    let long: String = (0..2500).map(|n| format!("\"line\" {n} ü\n")).collect();
+    let file = entry("long-file", "Long lease", "text/plain", "top-folder", &long);
+    s.google.world().files.push(file);
+    for n in 0..60 {
+        let id: &'static str = Box::leak(format!("many-{n}").into_boxed_str());
+        let name = format!("Harbor {n} {}", "x".repeat(200));
+        s.google
+            .world()
+            .files
+            .push(entry(id, &name, "text/plain", "top-folder", "words"));
+    }
+    let page = s.share().await;
+    let shelf = id_of(&page);
+    s.press(&page, &[("action", "asks")]).await.is(303);
+    let ben = format!("person:{}", s.ben);
+    let give = [
+        ("action", "give"),
+        ("role", ben.as_str()),
+        ("minutes", "60"),
+    ];
+    s.press(&page, &give).await.is(303);
+    let file = format!("{shelf}/long-file");
+    let read = async |from: u64| {
+        let input = json!({ "op": "file.read", "input": { "ref": file, "from": from } });
+        // Not `tool_full`: nothing may point to a place where the rest lies.
+        s.other.tool(&s.lab, "/mcp", "zack_read", input).await
+    };
+    let (mut from, mut all, mut pieces) = (0, String::new(), 0);
+    loop {
+        let (piece, failed) = read(from).await;
+        assert!(!failed && piece["file"].is_null(), "{piece}");
+        assert_eq!(piece["data"]["from"], from);
+        assert!(piece.to_string().len() <= INLINE_LIMIT);
+        all += piece["data"]["text"].as_str().unwrap();
+        pieces += 1;
+        match piece["data"]["next"].as_u64() {
+            Some(next) => from = next,
+            None => break,
+        }
+    }
+    assert!(all == long && pieces > 3, "{pieces}");
+    let list = json!({ "op": "file.find", "input": { "query": "harbor" } });
+    let (list, failed) = s.other.tool(&s.lab, "/mcp", "zack_read", list).await;
+    assert!(!failed && list["file"].is_null(), "{list}");
+    assert_eq!(
+        (&list["data"]["more"], &list["data"]["untrusted"]),
+        (&json!(true), &json!(true))
+    );
+    assert!(!list["data"]["files"].as_array().unwrap().is_empty());
+
+    // "Only me" ends what others got before, and they do not even learn the name any more.
+    s.press(&page, &[("action", "me")]).await.is(303);
+    let (refused, failed) = read(0).await;
+    assert!(
+        failed && refused["error"]["code"] == "not_found",
+        "{refused}"
+    );
+    assert!(s.find(&s.other, json!({})).await["folders"].is_null());
+    assert!(!s.read(&s.agent, &format!("{shelf}/harbor-file")).await.1);
+}
+
 /// A folder that is opened counts for what lies in it now, and ends when its owner says so.
 #[tokio::test]
 async fn what_leaves_the_folder_is_not_read_any_more() {
@@ -854,7 +923,21 @@ async fn a_folder_on_a_computer_is_answered_by_that_computer() {
         .await
         .is(200);
     assert!(!theirs.body.contains("Add this folder?"));
+    let shared = async |who: &Device| {
+        let (token, bearer) = (who.text("access_token"), who.bearer());
+        let extra = [("authorization", bearer.as_str())];
+        let to = "/api/v1/folders/shared";
+        let kind = "application/json";
+        let reply = s
+            .lab
+            .proven(&who.key, "GET", to, kind, String::new(), token, &extra);
+        reply.await.is(200).json()
+    };
+    // `zack share` waits for this. Only the computer itself hears of it.
+    assert_eq!(shared(&s.agent).await, json!([]));
     let page = s.add(&from(connection), "Papers").await;
+    assert_eq!(shared(&s.agent).await, json!([path]));
+    assert_eq!(shared(&s.other).await, json!([]));
     let shelf = id_of(&page);
     let file = format!("{shelf}/2026/Offer.txt");
     let off = s.refused(&s.agent, &file).await;
@@ -902,42 +985,81 @@ async fn a_folder_on_a_computer_is_answered_by_that_computer() {
     };
     // A token without the key of its computer gets no work.
     s.agent.read(&s.lab, asked).await.is(403);
+    let entries = |all: &[(&str, bool)]| {
+        let one = |(path, folder): &(&str, bool)| json!({ "path": path, "folder": folder, "changed": null });
+        let all: Vec<_> = all.iter().map(one).collect();
+        json!({ "entries": all, "more": false }).to_string()
+    };
+    let about = |path: &str| json!({ "about": { "paths": [path] } });
+    let offer = "2026/Offer.txt";
     let work = async {
         // The first round tells the server that this computer is on.
-        let job = poll(&s.agent).await;
-        assert_eq!(job["root"], path);
-        assert_eq!(job["elsewhere"], false);
-        assert_eq!(job["want"], json!({ "read": { "path": "2026/Offer.txt" } }));
+        let next = async || {
+            let asked = poll(&s.agent).await;
+            assert_eq!(asked["shared"], json!([path]));
+            asked["job"].clone()
+        };
+        let say = async |job: &Value, outcome: &str, body: String| {
+            answer(&s.agent, job, outcome, body).await.is(200);
+        };
+        let job = next().await;
+        assert_eq!(
+            (&job["root"], &job["elsewhere"]),
+            (&json!(path), &json!(false))
+        );
+        assert_eq!(job["want"], about(offer));
+        say(&job, "done", entries(&[(offer, false)])).await;
+        let job = next().await;
+        assert_eq!(job["want"], json!({ "read": { "path": offer } }));
         // Another computer knows the number and answers. Nobody hears it.
         answer(&s.other, &job, "done", "forged".into())
             .await
             .is(200);
-        answer(&s.agent, &job, "done", WORDS.into()).await.is(200);
-        let job = poll(&s.agent).await;
-        answer(&s.agent, &job, "gone", String::new()).await.is(200);
-        // The computer hears that somebody elsewhere asks, and says no.
-        let job = poll(&s.agent).await;
+        say(&job, "done", WORDS.into()).await;
+        // It is not there any more.
+        say(&next().await, "done", entries(&[])).await;
+        // The computer hears that somebody elsewhere asks. Its own yes is over.
+        let job = next().await;
         assert_eq!(job["elsewhere"], true);
-        answer(&s.agent, &job, "no_agents", String::new())
-            .await
-            .is(200);
-        // The yes there is over.
-        let job = poll(&s.agent).await;
-        answer(&s.agent, &job, "unshared", String::new())
-            .await
-            .is(200);
+        say(&job, "unshared", String::new()).await;
+        // A part of it, for a colleague: what it is, twice, and no look into it.
+        for _ in 0..2 {
+            let job = next().await;
+            assert_eq!(job["want"], about("2026"));
+            say(&job, "done", entries(&[("2026", true)])).await;
+        }
     };
+    // An agent of the same person on another computer.
+    let far = s.lab.connect(&s.cookie, "Codex", "zack-cli").await;
+    s.press(&page, &[("action", "asks")]).await.is(303);
     let reads = async {
         tokio::time::sleep(Duration::from_millis(400)).await;
         let (text, failed) = s.read(&s.agent, &file).await;
         assert!(!failed && text["data"]["text"] == WORDS, "{text}");
         assert_eq!(s.refused(&s.agent, &file).await["code"], "forbidden");
-        let refused = s.refused(&far, &file).await;
-        assert_eq!(refused["code"], "forbidden");
-        assert!(refused.to_string().contains("zack computer agents on"));
-        let ended = s.refused(&s.agent, &file).await;
+        let ended = s.refused(&far, &file).await;
         assert_eq!(ended["code"], "forbidden");
         assert!(ended.to_string().contains("not shared on its computer"));
+        let sql = "INSERT INTO passes(workspace_id,object_kind,object_id,scope_ref,to_kind,to_actor,level,given_by,decision)
+             SELECT $1,'shelf',$2,'2026','agent',$3,'look',$4,'test'";
+        sqlx::query(sql)
+            .bind(s.lab.ws)
+            .bind(shelf.parse::<Id>().unwrap())
+            .bind(s.other.id("actor_id"))
+            .bind(s.owner)
+            .execute(&s.lab.pool)
+            .await
+            .unwrap();
+        let found = s.find(&s.other, json!({ "folder": "Papers" })).await;
+        assert_eq!(found["files"][0]["kind"], "folder", "{found}");
+        let noted = "SELECT count(*) FROM file_reads WHERE workspace_id=$1";
+        let before = s.lab.count(noted).await;
+        let refused = s.refused(&s.other, &format!("{shelf}/2026")).await;
+        assert!(
+            refused.to_string().contains("This is a folder."),
+            "{refused}"
+        );
+        assert_eq!(s.lab.count(noted).await, before);
     };
     tokio::join!(work, reads);
     for away in ["../x", "/etc/passwd", ".ssh/id_ed25519", "a/../../b"] {
@@ -946,6 +1068,9 @@ async fn a_folder_on_a_computer_is_answered_by_that_computer() {
             "forbidden"
         );
     }
+    // A stop in the browser reaches the computer, which then takes it from its own list.
+    s.press(&page, &[("action", "stop")]).await.is(303);
+    assert_eq!(shared(&s.agent).await, json!([]));
     s.nothing_kept(&[]).await;
 }
 
@@ -1005,11 +1130,26 @@ async fn a_meeting_becomes_one_page_and_stays_with_whoever_changes_it() {
         DOC,
         "Ada: we ship on Monday.",
     );
+    // By then the recording is no file of the last week any more, and stays on the page. Another
+    // meeting that cannot be read keeps this one away from nobody.
+    for file in &mut s.google.world().files {
+        if file.id == "meet-video" {
+            file.changed = "2026-01-01T10:00:00.000Z".into();
+        }
+    }
+    add(
+        "meet-lost",
+        "A lost one - Transcript",
+        "text/plain",
+        "FAILS",
+    );
     s.press(&page, &to_me).await.is(303);
     let second = until(2).await;
     assert_eq!(second.len(), 1);
     assert!(
-        second[0].1.contains("Ada: we ship on Monday."),
+        second[0].1.contains("\n> Ada: we ship on Monday.")
+            && second[0].1.contains("[Recording](")
+            && second[0].1.starts_with("> From Google Meet."),
         "{second:?}"
     );
     // Somebody wrote in it. What comes later leaves it alone.

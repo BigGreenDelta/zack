@@ -271,6 +271,15 @@ impl Dir {
         others(&self.path, &self.handle)
     }
 
+    /// A regular file to read, whoever it belongs to and whoever else can open it.
+    pub fn file(&self, name: impl AsRef<OsStr>) -> Result<File> {
+        let name = name.as_ref();
+        let path = self.path.join(name);
+        let file = open_in(&self.handle, name, may::READ, Make::No, Kind::File, false)
+            .map_err(|e| self.explain(name, e, false))?;
+        check_type(&path, &file.metadata().at(path.display())?, false)?;
+        Ok(file)
+    }
     /// A regular file that only this user can open.
     pub fn private_file(&self, name: impl AsRef<OsStr>, access: Access) -> Result<File> {
         let name = name.as_ref();
