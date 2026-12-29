@@ -50,7 +50,7 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
             (request.into_parts().0, Form::default())
         };
         let text = form.text.replace("\r\n", "\n");
-        let draw = async |caller: &Caller, status, message: &str| {
+        let load = async |caller: &Caller| {
             let p = caller.principal;
             let mut tx = app.scoped(p.workspace, p.actor).await?;
             let viewer = Viewer::load(&mut tx, p).await?;
@@ -75,11 +75,14 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
             if let Some(id) = comment {
                 query = query.bind(id);
             }
-            let (title, body, rev): (Option<String>, String, i64) = query
+            query
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(db)?
-                .ok_or(ErrorCode::NotFound)?;
+                .ok_or(ErrorCode::NotFound)
+        };
+        let draw = async |caller: &Caller, status, message: &str| {
+            let (title, body, rev): (Option<String>, String, i64) = load(caller).await?;
             let draft = if post { &text } else { &body };
             let mut current = String::new();
             let mut title_field = String::new();
@@ -89,7 +92,9 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
                     let _ = write!(current, "<h2>Current title</h2><p>{}</p>", tagless(&title));
                 }
                 title_field = format!(
-                    r#"<label class="f">Title<input class="t" name="title" value="{}" required></label>"#,
+                    r#"{}{}<label class="f">Title<input class="t" name="title" value="{}" required></label>"#,
+                    original("title", &title),
+                    original("text", &body),
                     editable(typed)
                 );
             }
@@ -134,11 +139,11 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
         if !csrf_valid(&app, &holder(&caller), &path, &form.csrf) {
             return draw(&caller, 403, OLD).await;
         }
-        if let Some(wrong) = too_long(&text, TEXT) {
-            return draw(&caller, 413, &wrong).await;
-        }
         let expected = form.rev.ok_or(ErrorCode::InvalidInput)?;
         let input = if let Some(id) = comment {
+            if let Some(wrong) = too_long(&text, TEXT) {
+                return draw(&caller, 413, &wrong).await;
+            }
             if text.trim().is_empty() {
                 return draw(&caller, 400, "Write a comment first.").await;
             }
@@ -148,15 +153,39 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
                 body: text.clone(),
             }))
         } else {
-            let title = form.title.trim();
-            if title.is_empty() {
-                return draw(&caller, 400, "Give the issue a title.").await;
+            // A repeated submission must produce the same patch even after the first save.
+            // For forms opened before these fields existed, compare with the stored issue.
+            let (same_title, same_text) =
+                if form.ticks.contains_key("base_title") && form.ticks.contains_key("base_text") {
+                    (
+                        form.unchanged("title", &form.title),
+                        form.unchanged("text", &text),
+                    )
+                } else {
+                    let (title, body, _) = load(&caller).await?;
+                    (
+                        fingerprint("title", &title.unwrap_or_default())
+                            == fingerprint("title", &form.title),
+                        fingerprint("text", &body) == fingerprint("text", &text),
+                    )
+                };
+            let mut patch = json!({});
+            if !same_title {
+                let title = form.title.trim();
+                if title.is_empty() {
+                    return draw(&caller, 400, "Give the issue a title.").await;
+                }
+                if let Some(wrong) = too_long(title, TITLE) {
+                    return draw(&caller, 413, &wrong).await;
+                }
+                patch["title"] = json!(title);
             }
-            if let Some(wrong) = too_long(title, TITLE) {
-                return draw(&caller, 413, &wrong).await;
+            if !same_text {
+                if let Some(wrong) = too_long(&text, TEXT) {
+                    return draw(&caller, 413, &wrong).await;
+                }
+                patch["body"] = json!((!text.trim().is_empty()).then_some(&text));
             }
-            let body = (!text.trim().is_empty()).then_some(&text);
-            let patch = json!({"title":title,"body":body});
             Input::IssueUpdate(Box::new(IssueUpdateInput {
                 id: issue,
                 expected,

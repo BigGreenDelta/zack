@@ -281,13 +281,35 @@ pub(super) async fn forms(
 
 /// A tab in Markdown can start a code block. Keep it across a round trip through a form.
 fn editable(text: &str) -> String {
-    text.split('\t')
+    text.replace("\r\n", "\n")
+        .split('\t')
         .map(tagless)
         .collect::<Vec<_>>()
         .join("&#9;")
 }
 
+// Remember what was shown without sending a second copy of a long description.
+// This only selects fields. The operation still checks access and the revision.
+fn fingerprint(field: &str, value: &str) -> String {
+    let mut shown = editable(value);
+    if field == "title" {
+        shown.retain(|c| c != '\n');
+    }
+    hex::encode(sha256(shown.as_bytes()))
+}
+
+fn original(field: &str, value: &str) -> String {
+    let hash = fingerprint(field, value);
+    format!(r#"<input type="hidden" name="base_{field}" value="{hash}">"#)
+}
+
 impl Form {
+    fn unchanged(&self, field: &str, value: &str) -> bool {
+        self.ticks
+            .get(&format!("base_{field}"))
+            .is_some_and(|base| *base == fingerprint(field, value))
+    }
+
     /// What somebody typed, for a form that comes back.
     pub(super) fn kept(&self) -> String {
         let fields = [

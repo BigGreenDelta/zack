@@ -446,3 +446,48 @@ async fn editing_title_and_details_checks_access_and_revision_and_can_clear_deta
             .unwrap();
     assert_eq!(saved, ("Checked".into(), None, "private".into()));
 }
+
+#[tokio::test]
+async fn renaming_an_imported_issue_preserves_long_details_verbatim() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let id = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let body = format!("First\r\n\tSecond\u{7}{}", "x".repeat(4999));
+    sqlx::query("UPDATE issues SET body=$2 WHERE id=$1")
+        .bind(id)
+        .bind(&body)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let path = format!("/issues/{id}/details");
+    let page = lab.get(&path, &cookie).await.is(200);
+    let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+    let text = body.replace('\u{7}', " ");
+    let (title_base, text_base) = (page.hidden("base_title"), page.hidden("base_text"));
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("rev", &rev),
+        ("title", "Paper"),
+        ("text", &text),
+        ("base_title", &title_base),
+        ("base_text", &text_base),
+    ];
+    lab.submit(&path, &cookie, &fields).await.is(303);
+    lab.submit(&path, &cookie, &fields).await.is(303);
+    assert_eq!(lab.writes().await, 1);
+    let saved: (String, String) = sqlx::query_as("SELECT title,body FROM issues WHERE id=$1")
+        .bind(id)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(saved, ("Paper".into(), body));
+    let page = lab.get(&path, &cookie).await.is(200);
+    let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("rev", &rev),
+        ("title", "Book"),
+        ("text", &text),
+    ];
+    lab.submit(&path, &cookie, &fields).await.is(303);
+}
