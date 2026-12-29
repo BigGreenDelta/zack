@@ -26,6 +26,7 @@ use zack_core::{Principal, Tx, machines};
 use zack_proto::{
     ErrorCode, Id,
     road::{Belongs, Computers, Key, LINE_MINUTES, RELAY, Said, is_code, is_name, unhex},
+    screen::{Screen, TurnState},
 };
 
 pub fn routes() -> Router<Arc<App>> {
@@ -38,6 +39,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/computers/close", routing::post(close))
         .route("/api/v1/computers/remove", routing::post(remove))
         .route("/api/v1/computers/said", routing::post(said))
+        .route("/api/v1/computers/screen", routing::post(screen))
+        .route("/api/v1/computers/screen/stop", routing::post(stop_screen))
 }
 
 /// Where the computers of this server find their relay.
@@ -588,6 +591,100 @@ async fn said(State(app): AppRef, request: Request) -> Result<Response, Problem>
     tx.commit().await.map_err(db)?;
     app.computers_changed();
     answer(&serde_json::json!({}))
+}
+/// What a computer says about its own screen. Nobody else can say that an agent may do more there.
+async fn screen(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (caller, body) = signed(&app, request).await?;
+    let mut now: Screen = input(&body)?;
+    if let Some(turn) = &mut now.turn {
+        turn.stopping = false;
+        if !turn.is_sound(Utc::now()) {
+            return Err(ErrorCode::InvalidInput.into());
+        }
+    }
+    let who = caller.principal;
+    let mut tx = app.scoped(who.workspace, who.actor).await?;
+    let asker = Asker::of(&mut tx, who, caller.human).await?;
+    let before: Option<Option<sqlx::types::Json<serde_json::Value>>> = sqlx::query_scalar(
+        "SELECT screen FROM machines
+         WHERE workspace_id=$1 AND connection_id=$2 AND name IS NOT NULL AND removed_at IS NULL FOR UPDATE",
+    )
+    .bind(who.workspace)
+    .bind(who.connection)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let before = before.ok_or(ErrorCode::Forbidden)?;
+    let before: Screen = before
+        .and_then(|before| serde_json::from_value(before.0).ok())
+        .unwrap_or_default();
+    // A word to stop stays until that turn is over.
+    sqlx::query(
+        "UPDATE machines SET screen=$3,screen_stop=CASE WHEN screen_stop=$4 THEN screen_stop END
+         WHERE workspace_id=$1 AND connection_id=$2 AND removed_at IS NULL",
+    )
+    .bind(who.workspace)
+    .bind(who.connection)
+    .bind(sqlx::types::Json(&now))
+    .bind(now.turn.as_ref().map(|turn| turn.id))
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
+    // Who and when, never what for or what was on the screen.
+    let held = |screen: &Screen| {
+        let turn = screen.turn.as_ref();
+        turn.map(|turn| (turn.id, turn.state))
+            .filter(|(_, state)| *state != TurnState::Asks)
+    };
+    let op = match (held(&before), held(&now)) {
+        (old, new) if old == new => {
+            tx.commit().await.map_err(db)?;
+            app.computers_changed();
+            return answer(&serde_json::json!({}));
+        }
+        (_, Some((_, TurnState::Acts))) => "screen.act",
+        (_, Some(_)) => "screen.look",
+        (_, None) => "screen.end",
+    };
+    done(&app, tx, &asker, op, &[("connection", who.connection)]).await?;
+    answer(&serde_json::json!({}))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OneTurn {
+    id: Id,
+    turn: Id,
+}
+/// Asks a computer to end what an agent does or wants at its screen. This only takes away, so everybody may do it for
+/// their own.
+async fn stop_screen(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (caller, body) = signed(&app, request).await?;
+    let OneTurn { id, turn } = input(&body)?;
+    let who = caller.principal;
+    let mut tx = app.scoped(who.workspace, who.actor).await?;
+    let asker = Asker::of(&mut tx, who, caller.human).await?;
+    drop(tx);
+    end_turn(&app, &asker, id, turn).await?;
+    answer(&serde_json::json!({}))
+}
+pub(crate) async fn end_turn(app: &App, asker: &Asker, id: Id, turn: Id) -> Result<(), ErrorCode> {
+    let who = asker.who;
+    let mut tx = app.scoped(who.workspace, who.actor).await?;
+    let connection: Option<Id> = sqlx::query_scalar(
+        "UPDATE machines SET screen_stop=$4
+         WHERE workspace_id=$1 AND id=$2 AND person_id=$3 AND removed_at IS NULL AND screen->'turn'->>'id'=$4::text
+         RETURNING connection_id",
+    )
+    .bind(who.workspace)
+    .bind(id)
+    .bind(asker.person)
+    .bind(turn)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let connection = connection.ok_or(ErrorCode::NotFound)?;
+    let subjects = [("connection", connection)];
+    done(app, tx, asker, "screen.stop", &subjects).await
 }
 async fn remove(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (caller, body) = signed(&app, request).await?;

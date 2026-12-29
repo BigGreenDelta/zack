@@ -17,7 +17,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use zack_core::{
     Deadline, Envelope, Output,
     access::{Viewer, Why, why, wrong_field},
-    audit,
+    audit, machines,
     rights::{self, Outline},
     sync,
 };
@@ -110,6 +110,13 @@ pub(crate) async fn run(
     if !caller.permits(op) || !caller.may_send(&input) {
         return Err(ErrorCode::Forbidden);
     }
+    // The pages in the browser asked already, and they know the browser.
+    if caller.human && caller.via != auth::Via::Cookie && auth::is_yes(&input) {
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let here = machines::Place::Connection(p.connection);
+        machines::refuse_driven(&mut tx, p.workspace, p.actor, here).await?;
+    }
     let read = op.kind == Kind::Read;
     // Taken before a read, so the data is at least as new as its sequence.
     let before = if read {
@@ -178,6 +185,8 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
     Ok(json(200, body))
 }
 
+pub(crate) const DRIVEN: &str = "An agent uses this computer now, so no yes counts from here.";
+pub(crate) const DRIVEN_NEXT: &str = "Say yes on your phone or on another computer, or stop the agent: press Escape twice, or Stop under Computers.";
 /// Names the offending field without repeating any submitted value.
 pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
     let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -308,6 +317,10 @@ pub(crate) async fn failure(
             ),
         };
         (error.message, error.next_step) = (message.into(), next);
+    }
+    if why() == Some(Why::Driven) {
+        (error.message, error.next_step) = (DRIVEN.into(), DRIVEN_NEXT.into());
+        return error;
     }
     if let (true, false, Some(message)) = (
         code == ErrorCode::Forbidden && !matches!(why(), Some(Why::Switch | Why::Link)),

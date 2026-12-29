@@ -2,13 +2,14 @@
 //!
 //! The server can only take away. It passes on who signed what, and every computer checks that and
 //! decides itself who comes in.
-use crate::access::db;
+use crate::access::{Why, because, db};
 use crate::{Tx, auth::signed_in_sql};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::HashMap;
 use zack_proto::{
     ErrorCode, Id, Time,
     road::{Computer, Computers, Key, LINE_MINUTES, Signed, Stop},
+    screen::Screen,
 };
 
 fn key(row: &PgRow, column: &str) -> Result<Key, ErrorCode> {
@@ -67,6 +68,7 @@ pub async fn list(
                 signature: hex::encode(row.get::<&[u8], _>("signature")),
             },
             key,
+            screen: screen(row),
         })
     });
     Ok(Computers {
@@ -75,6 +77,62 @@ pub async fn list(
         me,
         computers: computers.collect::<Result<_, ErrorCode>>()?,
     })
+}
+
+/// What the computer said, and whether somebody told it to stop since. One that a newer version wrote and that
+/// nobody can read here is off.
+fn screen(row: &PgRow) -> Screen {
+    let said: Option<sqlx::types::Json<serde_json::Value>> = row.get("screen");
+    let said = said.and_then(|said| serde_json::from_value(said.0).ok());
+    let mut screen: Screen = said.unwrap_or_default();
+    let stop: Option<Id> = row.get("screen_stop");
+    if let Some(turn) = &mut screen.turn {
+        turn.stopping = stop == Some(turn.id);
+    }
+    screen
+}
+/// Where a yes comes from, as far as anybody knows.
+#[derive(Clone, Copy, Debug)]
+pub enum Place<'a> {
+    /// The computer of this sign-in.
+    Connection(Id),
+    /// A browser on this system, by both what it says now and what it said when its person signed in. `None`: on any.
+    Browser(Option<&'a str>),
+    Unknown,
+}
+/// Refuses a yes of `person` that may come from a computer whose screen an agent uses now. Whose hand it was cannot be
+/// told there. Whatever is not known counts as that computer.
+pub async fn refuse_driven(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    person: Id,
+    from: Place<'_>,
+) -> Result<(), ErrorCode> {
+    let (connection, system) = match from {
+        Place::Connection(id) => (Some(id), None),
+        Place::Browser(system) => (None, system),
+        Place::Unknown => (None, None),
+    };
+    let driven: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM machines m
+           JOIN connections there ON there.workspace_id=m.workspace_id AND there.id=m.connection_id
+           LEFT JOIN connections here ON here.workspace_id=m.workspace_id AND here.id=$3
+         WHERE m.workspace_id=$1 AND m.person_id=$2 AND m.removed_at IS NULL
+           AND m.screen->'turn'->>'state'='acts' AND (m.screen->'turn'->>'until')::timestamptz>now()
+           AND ($4::text IS NULL OR m.system=$4) AND (here.host IS NULL OR there.host IS NULL OR here.host=there.host))",
+    )
+    .bind(workspace)
+    .bind(person)
+    .bind(connection)
+    .bind(system)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if driven {
+        because(Why::Driven);
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok(())
 }
 
 /// Who may meet at the relay, and in which room. One that is being added is there already, because

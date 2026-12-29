@@ -123,6 +123,16 @@ pub fn needs(input: &Input) -> Needs {
         _ => Needs::Rights,
     }
 }
+/// Whether this lets somebody have or do something that they could not before. A no is none.
+pub fn is_yes(input: &Input) -> bool {
+    match input {
+        Input::ProposalResolve(v) => v.decision == Review::Approve,
+        Input::KeyRevoke(_) => false,
+        Input::KeyGrant(v) => v.decision == Review::Approve,
+        Input::KeyExtend(_) | Input::KeyCollection(_) | Input::KeySet(_) => true,
+        input => needs(input) != Needs::Rights,
+    }
+}
 /// A verified identity. `principal.private` is set by a bound proof, and by the page that takes
 /// a key value from a browser session.
 #[derive(Clone)]

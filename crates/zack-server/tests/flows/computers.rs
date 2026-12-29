@@ -806,3 +806,6 @@ async fn an_update_that_loses_the_server_goes_back() {
     // The first listener made room.
     assert!(b.listener.wait().await.is_ok());
 }
+
+#[path = "screens.rs"]
+mod screens;

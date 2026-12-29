@@ -23,7 +23,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{Path, Request, State},
-    http::{HeaderValue, StatusCode, header, request::Parts},
+    http::{HeaderValue, Method, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing,
 };
@@ -38,6 +38,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
+use zack_core::machines::{Place, refuse_driven};
 use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_proto::{
     ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, PageGetInput, Proof,
@@ -305,6 +306,9 @@ pub(crate) fn redirect(to: &str) -> Response {
         .expect("own paths only")
 }
 fn failed(code: ErrorCode) -> Response {
+    if zack_core::access::why() == Some(zack_core::access::Why::Driven) {
+        return notice(403, api::DRIVEN, api::DRIVEN_NEXT);
+    }
     let (title, body) = match code {
         ErrorCode::RateLimited => ("Too many attempts", "Wait a few minutes, then try again."),
         ErrorCode::InvalidInput => (
@@ -396,6 +400,8 @@ struct Form {
     value: Option<zack_proto::Secret>,
     connection: Option<Id>,
     computer: Option<Id>,
+    /// What an agent does at the screen of that computer.
+    turn: Option<Id>,
     folder: String,
     /// Where Zack may use the key itself, how it is sent, and the user or header for that.
     host: String,
@@ -409,7 +415,27 @@ struct Form {
 /// The signed-in person. Agents and API tokens have no business on these pages.
 async fn person(app: &App, parts: &Parts) -> Result<Option<Caller>, ErrorCode> {
     match auth::authenticate(app, parts, &[]).await {
-        Ok(caller) if caller.human && caller.via == Via::Cookie => Ok(Some(caller)),
+        Ok(caller) if caller.human && caller.via == Via::Cookie => {
+            // Forms that only take away work from everywhere.
+            let takes = ["/computers", "/logout"].contains(&parts.uri.path());
+            if parts.method == Method::POST && !takes {
+                let p = caller.principal;
+                let mut tx = app.scoped(p.workspace, p.actor).await?;
+                let then: Option<String> = sqlx::query_scalar(
+                    "SELECT device_label FROM connections WHERE workspace_id=$1 AND id=$2",
+                )
+                .bind(p.workspace)
+                .bind(p.connection)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(crate::db)?;
+                let now = Machine::says(parts);
+                let same = then.is_some_and(|then| then == now.label());
+                let here = Place::Browser(now.system().filter(|_| same));
+                refuse_driven(&mut tx, p.workspace, p.actor, here).await?;
+            }
+            Ok(Some(caller))
+        }
         Ok(_) | Err(ErrorCode::Unauthenticated) => Ok(None),
         Err(code) => Err(code),
     }
@@ -2377,6 +2403,10 @@ impl Machine {
             Some("windows") => return Self::Windows,
             _ => {}
         }
+        Self::says(parts)
+    }
+    /// What the browser says about itself.
+    fn says(parts: &Parts) -> Self {
         let agent = text(&parts.headers, "user-agent").unwrap_or_default();
         let has = |word: &str| agent.contains(word);
         if has("iPhone") || has("iPad") || has("Android") || has("Mobile") {
@@ -2391,16 +2421,29 @@ impl Machine {
             Self::Unknown
         }
     }
+    /// The system as a computer names it itself, see `machines.system`. A phone is none of them.
+    fn system(self) -> Option<&'static str> {
+        match self {
+            Self::Mac => Some("macOS"),
+            Self::Linux => Some("Linux"),
+            Self::Windows => Some("Windows"),
+            Self::Phone => Some("phone"),
+            Self::Unknown => None,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Mac => "Browser on a Mac",
+            Self::Linux => "Browser on Linux",
+            Self::Windows => "Browser on Windows",
+            Self::Phone => "Browser on a phone",
+            Self::Unknown => "Browser",
+        }
+    }
 }
 /// How a browser session is called in the list of computers.
 pub(crate) fn browser_label(parts: &Parts) -> &'static str {
-    match Machine::of(parts) {
-        Machine::Mac => "Browser on a Mac",
-        Machine::Linux => "Browser on Linux",
-        Machine::Windows => "Browser on Windows",
-        Machine::Phone => "Browser on a phone",
-        Machine::Unknown => "Browser",
-    }
+    Machine::of(parts).label()
 }
 /// The files of a release that a person may want to fetch by hand. The names are fixed and
 /// carry no version. `install.sh` and `install.ps1` pick their own.

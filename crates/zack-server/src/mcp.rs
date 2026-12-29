@@ -30,8 +30,8 @@ use zack_core::{
     rights,
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, described,
-    instructions,
+    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref,
+    SCREEN_LIST, SCREEN_USE, described, instructions,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -899,6 +899,11 @@ async fn run(
             value: json!({ "data": data }),
             op: KEY_CALL,
         });
+    }
+    if [SCREEN_LIST, SCREEN_USE].contains(&&*args.op) {
+        return Err(invalid(
+            "Screens belong to the computers of a person. Only an agent on one of them reaches them, through Zack there: zack connect.",
+        ));
     }
     let (op, input) = typed(&args.op, raw, tool)?;
     if op.kind != Kind::Read {

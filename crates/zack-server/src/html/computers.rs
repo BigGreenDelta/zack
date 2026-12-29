@@ -2,7 +2,10 @@
 //! away: one is added and opened at the computers themselves. See docs/ROAD.md.
 use super::*;
 use crate::road;
-use zack_proto::road::{Computer, Stop};
+use zack_proto::{
+    road::{Computer, Stop},
+    screen::{Turn, TurnState},
+};
 
 const PATH: &str = "/computers";
 
@@ -24,6 +27,30 @@ fn state(computer: &Computer) -> &'static str {
         _ => "Off",
     }
 }
+/// What an agent wants or does at the screen there. A yes is said at the computers themselves.
+fn screen(token: &str, computer: &Computer, turn: &Turn) -> String {
+    let (what, button) = match turn.state {
+        TurnState::Asks => ("asks for the screen", "No"),
+        TurnState::Looks => ("looks at the screen", "Stop"),
+        TurnState::Acts => ("uses the screen", "Stop"),
+    };
+    let time = turn.until.format("%Y-%m-%dT%H:%M:%SZ");
+    let words = format!(
+        "<p><b>{} on {}</b><small>{what}, until <time datetime=\"{time}\">{}</time></small><small>{}</small></p>",
+        esc(&turn.agent),
+        esc(&turn.from),
+        turn.until.format("%H:%M UTC"),
+        esc(&turn.job)
+    );
+    let end = match turn.stopping {
+        true => "<small>Stop requested. That computer has not answered yet.</small>".into(),
+        false => format!(
+            "<form class=\"bar\" method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"computer\" value=\"{}\"><input type=\"hidden\" name=\"turn\" value=\"{}\"><button name=\"action\" value=\"stop\">{button}</button></form>",
+            computer.id, turn.id
+        ),
+    };
+    words + &end
+}
 fn row(token: &str, computer: &Computer) -> String {
     let name = esc(&computer.name);
     let admin = if computer.root {
@@ -43,6 +70,9 @@ fn row(token: &str, computer: &Computer) -> String {
         state(computer)
     );
     if !computer.removed {
+        if let Some(turn) = &computer.screen.turn {
+            row += &screen(token, computer, turn);
+        }
         if !computer.closed && computer.stop != Stop::Asked {
             row += &button("close", "", "Close");
         }
@@ -110,6 +140,14 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
         drop(tx);
         match form.action.as_str() {
             "close" => road::ask_to_close(&app, &asker, id).await?,
+            "stop" => {
+                let turn = form.turn.ok_or(ErrorCode::InvalidInput)?;
+                match road::end_turn(&app, &asker, id, turn).await {
+                    // It is over already.
+                    Err(ErrorCode::NotFound) => {}
+                    done => done?,
+                }
+            }
             "remove" => road::take_out(&app, &asker, id).await?,
             _ => return Err(ErrorCode::InvalidInput),
         }
