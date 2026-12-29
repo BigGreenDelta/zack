@@ -5,13 +5,11 @@ async fn the_day_counts_each_open_assignment_once_but_next_needs_ready_work() {
     let w = World::new().await;
     let agent = w.ada_agent;
     let make = async |title, plan, due: Option<&str>| {
-        let i = w
-            .issue_with(
-                w.ada,
-                json!({"title":title,"assignee":agent.actor,
-            "planned_on":plan,"due_on":due}),
-            )
-            .await;
+        let mut fields = json!({"title":title,"assignee":agent.actor,"planned_on":plan});
+        if let Some(date) = due {
+            fields["due_on"] = json!(date);
+        }
+        let i = w.issue_with(w.ada, fields).await;
         w.to(w.ada, &i, "todo").await;
         i
     };

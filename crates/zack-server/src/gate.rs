@@ -121,6 +121,7 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/help", Yes),
     ("POST", "/help/{id}", Yes),
     ("POST", "/now", Yes),
+    ("POST", "/today", Yes),
     ("POST", "/notifications", Yes),
     ("POST", "/find", Yes),
     ("POST", "/issues/new", Yes),
