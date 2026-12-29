@@ -39,7 +39,8 @@ pub fn tag() -> &'static str {
 pub fn worded(en: &str) -> Cow<'_, str> {
     static ENGLISH: LazyLock<HashMap<&str, Key>> = LazyLock::new(|| {
         // "Open" is a state on a card and something to press elsewhere. Only cards come as data.
-        let (card, rest): (Vec<_>, Vec<_>) = KEYS.iter().partition(|k| k.starts_with("card."));
+        let known = KEYS.iter().filter(|k| !is_own(k));
+        let (card, rest): (Vec<_>, Vec<_>) = known.partition(|k| k.starts_with("card."));
         let mut all = HashMap::new();
         for name in card.into_iter().chain(rest) {
             let k = Key::named(KEYS, name);
@@ -88,31 +89,100 @@ fn filled(en: &str) -> Option<String> {
         Key::named(KEYS, "card.pick_exactly"),
     ];
     SENTENCES.iter().find_map(|&k| {
-        // What stands between the names of the places, and what the text has there.
-        let mut parts = I18N.text_in(0, k).split("{{");
-        let mut rest = en.strip_prefix(parts.next()?)?;
-        let mut found = vec![];
-        for part in parts {
-            let (name, after) = part.split_once("}}")?;
-            let at = match after {
-                "" => rest.len(),
-                _ => rest.find(after)?,
-            };
-            let count = matches!(name, "n" | "from" | "to");
-            if count && !rest[..at].bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            // "Kim and their agents" inside "{{who}} may ask for …" is a sentence of its own.
-            let who = (name == "who").then(|| filled(&rest[..at])).flatten();
-            found.push((name, who.map_or(rest[..at].into(), Cow::from)));
-            rest = &rest[at + after.len()..];
+        // "Kim and their agents" inside "{{who}} may ask for …" is a sentence of its own.
+        let inside = |(name, what)| {
+            let who = (name == "who").then(|| filled(what)).flatten();
+            (name, who.map_or(Cow::from(what), Cow::from))
+        };
+        let found = places(I18N.text_in(0, k), en)?;
+        Some(fill(k, &found.into_iter().map(inside).collect::<Vec<_>>()))
+    })
+}
+fn fill(k: Key, found: &[(&str, Cow<'_, str>)]) -> String {
+    let places: Vec<(&str, &dyn std::fmt::Display)> = found
+        .iter()
+        .map(|(name, what)| (*name, what as _))
+        .collect();
+    rune_i18n::render(I18N.text_in(now(), k), &places)
+}
+/// What an English text has in the `{{places}}` of a sentence, if it is that sentence.
+fn places<'a>(sentence: &'a str, en: &'a str) -> Option<Vec<(&'a str, &'a str)>> {
+    let mut parts = sentence.split("{{");
+    let mut rest = en.strip_prefix(parts.next()?)?;
+    let mut parts = parts.peekable();
+    let mut found: Vec<(&str, &str)> = vec![];
+    while let Some(part) = parts.next() {
+        let (name, after) = part.split_once("}}")?;
+        if let Some((_, again)) = found.iter().find(|(known, _)| *known == name) {
+            rest = rest.strip_prefix(again)?.strip_prefix(after)?;
+            continue;
         }
-        let places: Vec<(&str, &dyn std::fmt::Display)> = found
-            .iter()
-            .map(|(name, what)| (*name, what as _))
-            .collect();
-        rest.is_empty()
-            .then(|| rune_i18n::render(I18N.text_in(now(), k), &places))
+        let (what, left) = match parts.peek() {
+            Some(_) => rest.split_once(after)?,
+            None => (rest.strip_suffix(after)?, ""),
+        };
+        let count = matches!(name, "n" | "from" | "to");
+        if count && !what.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        found.push((name, what));
+        rest = left;
+    }
+    rest.is_empty().then_some(found)
+}
+
+/// The words of a card or a comment that Zack writes itself, for a person. They are kept and sent in
+/// English, which is what agents read, and the keys `own.*` know them again. Any other text, also
+/// each name and reason inside that is not known, comes back as it is.
+pub fn own(en: &str) -> Cow<'_, str> {
+    said("own.", en).map_or(en.into(), Cow::from)
+}
+/// One answer that such a card offers, as it reads on its button. What is sent stays `en`. The
+/// "Stop" of an agent's own question is a word of that agent.
+pub fn own_answer<'a>(question: &str, en: &'a str) -> Cow<'a, str> {
+    let ours = said("own.", question);
+    ours.and_then(|_| said("own-answer.", en))
+        .map_or(en.into(), Cow::from)
+}
+fn is_own(name: &str) -> bool {
+    name.starts_with("own.") || name.starts_with("own-")
+}
+fn said(kind: &str, en: &str) -> Option<String> {
+    // The one with the most words of its own first: the others may fit it too.
+    static OWN: LazyLock<Vec<(&str, Key)>> = LazyLock::new(|| {
+        let own = KEYS.iter().filter(|name| is_own(name));
+        let mut all: Vec<_> = own.map(|name| (*name, Key::named(KEYS, name))).collect();
+        let fixed = |k| {
+            let text = I18N.text_in(0, k).split("{{");
+            let parts = text.map(|part| part.split_once("}}").map_or(part, |part| part.1).len());
+            parts.sum::<usize>()
+        };
+        all.sort_by_key(|(_, k)| std::cmp::Reverse(fixed(*k)));
+        all
+    });
+    if now() == 0 {
+        return None;
+    }
+    let part = |en| said("own-part.", en).map(Cow::from);
+    let mut ours = OWN.iter().filter(|(name, _)| name.starts_with(kind));
+    ours.find_map(|&(_, k)| {
+        let found = places(I18N.text_in(0, k), en)?;
+        let found = found.into_iter().map(|(name, what)| {
+            let what = match name {
+                // Without these it is a sentence of somebody else.
+                "what" | "words" => part(what)?,
+                "tool" if what.contains(' ') => return None,
+                "why" => part(what).unwrap_or(what.into()),
+                "list" | "names" => {
+                    let each = what.split(", ").map(|one| part(one).unwrap_or(one.into()));
+                    each.collect::<Vec<_>>().join(", ").into()
+                }
+                "at" => at(what),
+                _ => what.into(),
+            };
+            Some((name, what))
+        });
+        Some(fill(k, &found.collect::<Option<Vec<_>>>()?))
     })
 }
 /// A name inside a sentence: small in English, as it is in German, where it is mostly a noun.
@@ -155,6 +225,16 @@ fn date(en: &str) -> Option<String> {
     }
     let name = day_name(en, NameWidth::Abbreviated)?;
     Some(format!("{name}, {said}"))
+}
+/// "14:20", "Fri 14:20" and "Dec 27 14:20 UTC", as the database writes them.
+pub fn at(en: &str) -> Cow<'_, str> {
+    let colon = en.find(':').filter(|_| now() != 0);
+    let Some((day, time)) = colon.and_then(|n| Some(en.split_at(en[..n].rfind(' ')?))) else {
+        return en.into();
+    };
+    let name = (day.len() == 3).then(|| day_name(day, NameWidth::Abbreviated));
+    let day = name.flatten().or_else(|| date(day));
+    day.map_or(en.into(), |day| format!("{day}{time}").into())
 }
 /// "Friday", or the "Fri" in front of a day.
 fn day_name(en: &str, width: NameWidth) -> Option<String> {
@@ -289,15 +369,20 @@ mod tests {
         assert_eq!(locale_of(Choice::German, &[]), 1);
     }
 
-    /// The only test that sets the language, for its own thread.
+    thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+    /// Only for the test that calls it.
+    fn speak(language: usize) {
+        ASKED.get_or_init(|| || SPOKEN.get());
+        SPOKEN.set(Some(language));
+    }
+
     #[test]
     fn data_is_worded_where_it_is_drawn() {
-        thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
-        ASKED.get_or_init(|| || SPOKEN.get());
+        speak(0);
         for same in ["Done", "4m", "Dec 27", "A title"] {
             assert_eq!(worded(same), same);
         }
-        SPOKEN.set(Some(1));
+        speak(1);
         for (en, de) in [
             ("Done", "Fertig"),
             ("Open", "Offen"),
@@ -324,14 +409,101 @@ mod tests {
                 "Codex kann api.example.com aufrufen, ohne den Key zu sehen.",
             ),
             ("Codex receives the key.", "Codex bekommt den Key."),
-            ("Pick 2", "Wähl 2"),
-            ("Pick at least 2", "Wähl mindestens 2"),
-            ("Pick up to 3", "Wähl höchstens 3"),
-            ("Pick 1 to 3", "Wähl 1 bis 3"),
+            ("Pick 2", "Wähle 2"),
+            ("Pick at least 2", "Wähle mindestens 2"),
+            ("Pick up to 3", "Wähle höchstens 3"),
+            ("Pick 1 to 3", "Wähle 1 bis 3"),
             ("Pick a color", "Pick a color"),
             ("", ""),
         ] {
             assert_eq!(worded(en), de);
+        }
+    }
+
+    #[test]
+    fn a_card_of_zack_reads_german() {
+        let cards = [
+            (
+                "Z-5: It did not start: the client ended at once. Move it to Todo to start again.",
+                "Z-5: Der Agent ist nicht gestartet: Das Programm hat sich sofort beendet. Setze das Issue auf Todo, dann beginnt er neu.",
+            ),
+            (
+                "Z-5: It ended: No such model. Move it to Todo to start again.",
+                "Z-5: Der Agent hat aufgehört: No such model. Setze das Issue auf Todo, dann beginnt er neu.",
+            ),
+            (
+                "Z-7 went on without .env and 3 more, because that looks like a key, and without what git cannot carry: the empty folder run/, changes in a.txt, which git is told to skip. It is still in /home/kim/z-7.",
+                "Z-7 ist weitergegeben, aber ohne .env und 3 weitere, weil das wie ein Key aussieht, und ohne das, was Git nicht mitnehmen kann: der leere Ordner run/, Änderungen in a.txt, die Git auslassen soll. Es liegt noch in /home/kim/z-7.",
+            ),
+            (
+                "Claude Code on Mac mini reached its usage limit until Fri 14:20.",
+                "Claude Code auf Mac mini ist bis Fr. 14:20 am Nutzungslimit.",
+            ),
+            (
+                "May it use “create_issue” of github?",
+                "Darf er „create_issue“ von github nutzen?",
+            ),
+            (
+                "May it run this command?",
+                "Darf er diesen Befehl ausführen?",
+            ),
+        ];
+        speak(0);
+        for (en, _) in cards {
+            assert_eq!(own(en), en);
+        }
+        speak(1);
+        for (en, de) in cards {
+            assert_eq!(own(en), de);
+        }
+        for other in [
+            "May it use the old logo?",
+            "Z-5 went on a trip",
+            "Stop",
+            "Leave it",
+            "",
+        ] {
+            assert_eq!(own(other), other);
+        }
+        let limit = "Codex on Mac mini reached its usage limit until 14:20.";
+        assert_eq!(own_answer(limit, "Go on at 14:20"), "Ab 14:20 weitermachen");
+        assert_eq!(
+            own_answer(limit, "Give it to Claude"),
+            "An Claude übergeben"
+        );
+        assert_eq!(own_answer(limit, "Something else"), "Something else");
+        assert_eq!(own_answer("Which button?", "Stop"), "Stop");
+    }
+
+    /// Whoever changes a sentence that Zack writes itself has to change its key too, or it reads
+    /// English again.
+    #[test]
+    fn every_own_sentence_is_still_written_somewhere() {
+        fn read(dir: &std::path::Path, all: &mut String) {
+            for entry in std::fs::read_dir(dir).expect("sources") {
+                let path = entry.expect("sources").path();
+                match path.extension() {
+                    _ if path.is_dir() => read(&path, all),
+                    Some(kind) if kind == "rs" => {
+                        *all += &std::fs::read_to_string(&path).expect("source");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut all = String::new();
+        for name in ["zack-cli", "zack-core"] {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            read(&dir.with_file_name(name).join("src"), &mut all);
+        }
+        for name in KEYS.iter().filter(|name| is_own(name)) {
+            let text = I18N.text_in(0, Key::named(KEYS, name));
+            for part in text.split("{{") {
+                let part = part.split_once("}}").map_or(part, |part| part.1);
+                for words in part.split(", and ").flat_map(|x| x.split(". ")) {
+                    assert!(all.contains(words), "{name}: nobody writes “{words}”");
+                }
+            }
         }
     }
 

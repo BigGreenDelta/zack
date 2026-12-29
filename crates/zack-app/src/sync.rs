@@ -24,7 +24,7 @@ mod pages;
 pub use originals::Moved;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
-use zack_i18n::worded;
+use zack_i18n::{own, own_answer, worded};
 pub use zack_proto::origin::canonical as canonical_origin;
 use zack_proto::{
     ErrorCode, Id, LockState, Seq,
@@ -3474,6 +3474,8 @@ fn handled<'a>(
             let (from, machine, issue) = names(data, &session.data);
             let first =
                 |a: &Value, b: &Value| Some(word(a)).filter(|a| !a.is_empty()).unwrap_or(word(b));
+            let question = first(&data["body"]["question"], &data["card"]["summary"]);
+            let text = first(&data["outcome"]["text"], &data["state"]);
             // Whoever dismisses the card about the fallback has not seen the one about the answer.
             let kind = if data["state"] == "fallback" {
                 "f"
@@ -3484,8 +3486,8 @@ fn handled<'a>(
                 id: format!("{kind}-{request}"),
                 from,
                 at: ago(&at),
-                q: first(&data["body"]["question"], &data["card"]["summary"]),
-                text: first(&data["outcome"]["text"], &data["state"]),
+                q: own(&question).into_owned(),
+                text: own_answer(&question, &text).into_owned(),
                 went: match late {
                     true => too_late(receipt, &machine, &word(&data["body"]["fallback"])),
                     false => went(receipt, &machine, &issue),
@@ -3977,7 +3979,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         said.sort_by_key(|c| c.data["at"].as_str());
         let said = said.into_iter().rev().map(|c| Activity {
             who: person(&c.data["author"]),
-            text: s(&c.data["body"]),
+            text: own(&s(&c.data["body"])).into_owned(),
             at: s(&c.data["at"]),
             say: true,
             ..Activity::default()
@@ -4319,6 +4321,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .unwrap_or_default();
         let opt = |label: String, note: &str| Opt {
             label,
+            sends: None,
             note: note.into(),
             on: false,
             does: Does::Answer,
@@ -4427,6 +4430,12 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                     let x = o.remove(n);
                     o.insert(0, x);
                 }
+                let question = s(&b["question"]);
+                for x in &mut o {
+                    let says = own_answer(&question, &x.label).into_owned();
+                    let sends = std::mem::replace(&mut x.label, says);
+                    x.sends = (sends != x.label).then_some(sends);
+                }
                 // Only a person in the browser opens something for an agent.
                 if b["call"].is_object()
                     || b["open"].as_array().is_some_and(|open| !open.is_empty())
@@ -4447,9 +4456,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                         },
                     )
                     .unwrap_or_default();
-                let about = [s(&b["detail"]), note];
+                let about = [own(&s(&b["detail"])).into_owned(), note];
                 let about: Vec<String> = about.into_iter().filter(|t| !t.is_empty()).collect();
-                (s(&b["question"]), about.join("\n\n"), o, vec![])
+                (own(&question).into_owned(), about.join("\n\n"), o, vec![])
             }
         };
         let snoozed = ahead(&d["snoozed_until"]).is_some();
@@ -4840,6 +4849,7 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
         collection: String::new(),
         opts: vec![Opt {
             label: t!("sync.accept").into(),
+            sends: None,
             note: t!("sync.closes", issue = i.id),
             on: false,
             does: Does::Answer,

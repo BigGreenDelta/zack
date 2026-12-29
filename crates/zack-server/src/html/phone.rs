@@ -224,7 +224,7 @@ async fn choices(
             let state = match place.halted {
                 Some(Halted::LimitedUntil(at)) => {
                     let at = account::clock(tx, viewer.workspace, viewer.actor, at).await?;
-                    t!("resume.is_limited_until", at = at)
+                    t!("resume.is_limited_until", at = zack_i18n::at(&at))
                 }
                 Some(Halted::SignedOut) => t!("resume.is_signed_out").into(),
                 None => worded(place.state.name()).into_owned(),

@@ -384,7 +384,7 @@ async fn computers(
             _ if row.get("signed_out") => format!(" · {}", t!("resume.its_client_is_signed_out")),
             Some(at) => {
                 let at = account::clock(tx, p.workspace, p.actor, at).await?;
-                format!(" · {}", t!("resume.limited_until", at = at))
+                format!(" · {}", t!("resume.limited_until", at = zack_i18n::at(&at)))
             }
             None => String::new(),
         };
@@ -611,7 +611,8 @@ pub(super) fn question(row: &PgRow) -> String {
     match row.get("kind") {
         "key" => key_question(&receiver, keys),
         "handoff" => release_question(&receiver),
-        "ask" | "review" | "mention" => title,
+        "ask" => zack_i18n::own(&title).into_owned(),
+        "review" | "mention" => title,
         "approval" => t!("html.approve_this_change").into(),
         op => proposal_question(op, &title, Some(&title), row.get("replaces")),
     }
@@ -979,7 +980,7 @@ pub(super) async fn issue_page(
         for comment in &comments {
             let at: Time = comment.get("created_at");
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
-            markdown(comment.get("body"), &mut piece);
+            markdown(&zack_i18n::own(comment.get("body")), &mut piece);
             if comment.get::<Id, _>("author_id") == p.actor
                 && comment.get::<Option<String>, _>("github_origin").is_none()
             {

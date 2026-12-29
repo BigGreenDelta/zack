@@ -73,6 +73,7 @@ fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stan
 fn opt(label: &str, note: &str, on: bool) -> Opt {
     Opt {
         label: s(label),
+        sends: None,
         note: s(note),
         on,
         does: Does::Answer,

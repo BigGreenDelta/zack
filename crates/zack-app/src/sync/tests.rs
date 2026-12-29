@@ -495,6 +495,42 @@ fn lines(a: &Ask) -> Vec<String> {
     };
     x.card.shown(x.full).into_iter().map(line).collect()
 }
+/// A card that Zack writes itself reads German, and the agent gets the English answer it knows.
+#[test]
+fn a_card_of_zack_is_read_in_german_and_answered_in_english() {
+    thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+    zack_i18n::ASKED.get_or_init(|| || SPOKEN.get());
+    SPOKEN.set(Some(1));
+    let card = |question: &str, options: Value| {
+        let mut ask = rows().into_iter().find(|r| r.id == Q1).unwrap();
+        ask.data["body"]["question"] = json!(question);
+        ask.data["body"]["options"] = options;
+        ask.data["body"]["recommended"] = Value::Null;
+        asks(ask).remove(0)
+    };
+    let says = |a: &Ask| -> Vec<(String, String)> {
+        let all = a.opts.iter();
+        all.map(|o| (o.label.clone(), o.answer().to_owned()))
+            .collect()
+    };
+    let limit = "Codex on Mac mini reached its usage limit until 14:20.";
+    let ours = card(limit, json!(["Go on at 14:20", "Leave it"]));
+    assert_eq!(ours.q, "Codex auf Mac mini ist bis 14:20 am Nutzungslimit.");
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(
+        says(&ours),
+        [
+            pair("Ab 14:20 weitermachen", "Go on at 14:20"),
+            pair("Liegen lassen", "Leave it")
+        ]
+    );
+    let theirs = card("Which button is it?", json!(["Stop", "Leave it"]));
+    assert_eq!(theirs.q, "Which button is it?");
+    assert_eq!(
+        says(&theirs),
+        [pair("Stop", "Stop"), pair("Leave it", "Leave it")]
+    );
+}
 fn offered(a: &Ask) -> Vec<Does> {
     a.opts.iter().map(|o| o.does).collect()
 }

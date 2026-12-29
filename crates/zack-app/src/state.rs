@@ -1600,15 +1600,10 @@ impl State {
                 return self.send("key.grant", ask.remote.clone(), input);
             }
             (_, AskKind::Multi, _) => {
-                let on: Vec<_> = ask
-                    .opts
-                    .iter()
-                    .filter(|o| o.on)
-                    .map(|o| o.label.as_str())
-                    .collect();
+                let on: Vec<_> = ask.opts.iter().filter(|o| o.on).map(Opt::answer).collect();
                 json!({"type": "answer", "text": on.join(", ")})
             }
-            (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
+            (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].answer()}),
             // `resolve` and `renew` answer these.
             (
                 _,
@@ -1743,7 +1738,7 @@ impl State {
                     .collect(),
             ),
             Prop::Lead | Prop::Due => (
-                t!("model.lead"),
+                t!("linear-edit.lead"),
                 d.who
                     .iter()
                     .filter(|w| !w.gone && w.human)
@@ -2207,7 +2202,7 @@ impl State {
         self.item = Some(ask.id.clone());
         let words = p.input["reply"]["text"].as_str().unwrap_or_default();
         // An answer that was picked is picked again.
-        let picked = ask.kind == AskKind::Multi || ask.opts.iter().any(|o| o.label == words);
+        let picked = ask.kind == AskKind::Multi || ask.opts.iter().any(|o| o.answer() == words);
         let card = self.card(&ask);
         if !words.is_empty() && !picked && self.reply.get(&ask.id).is_none_or(|e| e.text.is_empty())
         {

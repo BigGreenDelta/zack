@@ -44,7 +44,7 @@ use std::{
 };
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
 use zack_core::{Deadline, Output, Tx, projects, rights};
-use zack_i18n::worded;
+use zack_i18n::{own, own_answer, worded};
 use zack_proto::{
     Calls, ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens,
     PageGetInput, Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target,
@@ -1805,7 +1805,10 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     match kind {
         Kind::Ask => {
             found.question = field("question").unwrap_or_default();
-            found.context.extend(field("detail"));
+            let detail = field("detail");
+            found
+                .context
+                .extend(detail.map(|text| own(&text).into_owned()));
             if !found.withheld {
                 let on = zack_core::attachments::Subject::Request(id);
                 let files = zack_core::attachments::of(&mut tx, workspace, on).await?;
@@ -2261,7 +2264,11 @@ fn card(
     let offer = d.offer(full);
     let whole = d.size(full) <= if full { WHOLE } else { CARD - REST };
     let part = |max: usize| if whole { usize::MAX } else { max };
-    let _ = write!(out, "</div><h1>{}</h1>", fit(&d.question, part(PART)).0);
+    let _ = write!(
+        out,
+        "</div><h1>{}</h1>",
+        fit(&own(&d.question), part(PART)).0
+    );
     // Everything that a decision needs comes first. The text gets the room that is left.
     let words = out.len();
     let finish = |mut out: String| {
@@ -2314,7 +2321,12 @@ fn card(
     }
     // Without its buttons a question still says what they would have been.
     if d.kind == Kind::Ask && d.open() && !d.options.is_empty() && d.hides() {
-        let all = fit(&d.options.join(" · "), part(PART)).0;
+        let all: Vec<_> = d
+            .options
+            .iter()
+            .map(|o| own_answer(&d.question, o))
+            .collect();
+        let all = fit(&all.join(" · "), part(PART)).0;
         let _ = write!(rows, "<dt>{w0}</dt><dd>{all}</dd>", w0 = t!("html.answers"));
     }
     let shown = d.card.shown(full && offer == Offer::Approve);
@@ -2374,7 +2386,11 @@ fn card(
             return finish(out);
         }
         if let Some(said) = &d.said {
-            let _ = write!(out, "<blockquote>{}</blockquote>", cut(said, 1500));
+            let _ = write!(
+                out,
+                "<blockquote>{}</blockquote>",
+                cut(&own_answer(&d.question, said), 1500)
+            );
         }
         let class = if d.agreed() && !d.gone_on { "ok" } else { "no" };
         let _ = write!(
@@ -2522,17 +2538,18 @@ fn card(
                 let _ = write!(out, "<p class=\"fine\">{}</p>", worded(&d.pick.says()));
             }
             for (n, option) in d.options.iter().enumerate() {
+                let says = own_answer(&d.question, option);
                 if d.several {
                     let _ = write!(
                         out,
                         "<label class=\"c\"><input type=\"checkbox\" name=\"on{n}\" value=\"1\"><span>{}</span></label>",
-                        esc(option)
+                        esc(&says)
                     );
                     continue;
                 }
                 let best = d.recommended.as_ref() == Some(option);
                 let class = if best { "p" } else { "" };
-                out.push_str(&button(class, &format!("option:{n}"), &esc(option)));
+                out.push_str(&button(class, &format!("option:{n}"), &esc(&says)));
             }
             if d.several {
                 out.push_str(&button("p", "several", t!("html.send_answer")));

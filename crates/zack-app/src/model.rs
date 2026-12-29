@@ -632,6 +632,8 @@ pub struct Proof {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opt {
     pub label: String,
+    /// What is sent, where the label says it in the language of this person.
+    pub sends: Option<String>,
     pub note: String,
     pub on: bool,
     pub does: Does,
@@ -640,10 +642,14 @@ impl Opt {
     pub fn new(label: &str, does: Does) -> Self {
         Self {
             label: label.into(),
+            sends: None,
             note: String::new(),
             on: false,
             does,
         }
+    }
+    pub fn answer(&self) -> &str {
+        self.sends.as_ref().unwrap_or(&self.label)
     }
     pub fn browser() -> Self {
         Self::new(t!("model.open_in_the_browser"), Does::Open)

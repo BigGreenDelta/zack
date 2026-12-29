@@ -758,7 +758,9 @@ impl Runner {
     /// One card for the person. What was started stays started: only they can move the issue again.
     async fn tell(&self, run: &Run, why: &str) -> Result<()> {
         self.stands(run)?;
-        let question = format!("Z-{}: {why} Move it to Todo to start again.", run.number);
+        // An error can come without its last dot.
+        let why = why.trim_end_matches('.');
+        let question = format!("Z-{}: {why}. Move it to Todo to start again.", run.number);
         self.card(&format!("ended:{}", run.mark()), run.issue, &question)
             .await
     }

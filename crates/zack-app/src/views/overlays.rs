@@ -1061,9 +1061,9 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
                     |d| worded(&d.format("%b %-d %Y").to_string()).into(),
                 )
             }
-            serde_json::Value::Number(n) if field == "rate_cents" => {
-                format!("{:.2}", n.as_f64().unwrap_or_default() / 100.0)
-            }
+            serde_json::Value::Number(n) if field == "rate_cents" => crate::state::files::decimal(
+                format!("{:.2}", n.as_f64().unwrap_or_default() / 100.0),
+            ),
             serde_json::Value::Number(n) if field == "budget_minutes" => {
                 zack_proto::phrase::hours(n.as_i64().unwrap_or_default())
             }
