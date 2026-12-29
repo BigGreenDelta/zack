@@ -577,6 +577,30 @@ fn examples() -> Vec<(Event, &'static str)> {
             "Mira added the contact Acme",
         ),
         (
+            save(
+                "company.save",
+                "company",
+                json!([["name", null, "A"], ["archived", null, false]]),
+            ),
+            "Mira created a company",
+        ),
+        (
+            save("deal.save", "deal", json!([["archived", false, true]])),
+            "Mira archived a deal",
+        ),
+        (
+            save("crm.save", "crm_pipeline", json!([["name", "A", "B"]])),
+            "Mira renamed a pipeline",
+        ),
+        (
+            save("crm.merge", "company", json!([])),
+            "Mira merged customer records",
+        ),
+        (
+            save("crm.import", "crm_import", json!([])),
+            "Mira imported customer data",
+        ),
+        (
             save("contact.save", "contact", json!([["stage", "lead", "won"]])),
             "Mira marked the contact Acme as won",
         ),
