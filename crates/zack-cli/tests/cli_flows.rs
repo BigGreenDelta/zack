@@ -40,7 +40,6 @@ use zack_cli::{
     dir::Dir,
     door,
     error::Error,
-    keep,
     keys::dangerous_env,
     os,
     profile::{Profile, Store},
@@ -7066,7 +7065,7 @@ async fn only_chosen_messages_of_a_thread_become_a_private_suggestion() {
     let choose = async |typed: &str| {
         let mut said = vec![];
         let mut typed = typed.as_bytes();
-        let done = keep::choose(
+        let done = zack_cli::keep::choose(
             &client,
             "zck",
             home.clone(),
