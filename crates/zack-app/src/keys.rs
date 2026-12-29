@@ -4,7 +4,7 @@ use crate::model::*;
 use crate::signin::Step;
 use crate::state::contacts::ContactAct;
 use crate::state::*;
-use crate::state::{files, lists, plan, props};
+use crate::state::{files, lists, pad, plan, props};
 use crate::theme::{Accent, Theme};
 use rune::{Key, KeyEvent, KeyFallback, Mods, Tx};
 
@@ -451,8 +451,13 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         }
         Overlay::NewIssue if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Create),
         Overlay::NewProject if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::CreateProject),
+        Overlay::Pad if matches!(k, K::Enter) && e.mods.cmd => go(s, pad::Do::Add.into()),
+        Overlay::Pad if matches!(k, K::Char("z")) => go(s, pad::Do::Back.into()),
+        Overlay::Import(_) if matches!(k, K::Enter) => go(s, Act::Import),
         Overlay::NewIssue
         | Overlay::NewProject
+        | Overlay::Import(_)
+        | Overlay::Pad
         | Overlay::Connect
         | Overlay::ViewForm
         | Overlay::Conflict(_)

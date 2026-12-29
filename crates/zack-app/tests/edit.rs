@@ -215,6 +215,42 @@ fn what_cannot_be_added_says_why() {
     assert!(ui.s().files().is_empty());
 }
 
+#[test]
+fn a_drawing_becomes_a_picture_under_the_issue() {
+    use zack_app::state::pad;
+    let mut ui = Ui::open();
+    ui.click("draw");
+    ui.click("pad-add");
+    assert!(ui.s().ov.is_some(), "nothing drawn, nothing to add");
+    let (x, y) = ui.at("pad");
+    for by in [0.0, 60.0] {
+        ui.0.pointer_down(x, y + by);
+        ui.0.pointer_move(x + 80.0, y + by);
+        ui.0.pointer_up(x + 80.0, y + by);
+        ui.draw();
+    }
+    ui.key(Key::Text("z".into()));
+    let dark = |ui: &Ui| {
+        let shown = ui.s().pad.shown.clone().unwrap().rgba();
+        shown.chunks(4).filter(|p| p[0] < 128).count()
+    };
+    let one = dark(&ui);
+    assert!(one > 300, "{one}");
+    // Closing keeps it.
+    ui.run(Act::CloseOverlay);
+    ui.click("draw");
+    assert_eq!(dark(&ui), one);
+    ui.click("pad-add");
+    assert!(ui.s().ov.is_none());
+    let file = &ui.s().files()[0].file;
+    assert!(file.name.starts_with("drawing-"));
+    let size = [pad::WIDE as usize, pad::HIGH as usize];
+    let seen = ui.s().picture(file.id).unwrap().size;
+    assert_eq!(seen.map(|n| n as usize), size);
+    ui.click("draw");
+    assert!(ui.s().pad.is_empty(), "the next one starts on white paper");
+}
+
 // ── Templates ──────────────────────────────────────────────────────────────
 
 #[test]

@@ -80,20 +80,24 @@ pub fn files(s: &State) -> Option<El> {
             .radius(8.0)
             .border(1.0, t.idle)
             .border_dash(3.0, 3.0)
-            .child(txt("Drop to add", BODY, t.ink2));
-        return Some(section(s, "Files", "").key("files").child(hint));
+            .child(txt(t!("linear-edit.drop_to_add"), BODY, t.ink2));
+        return Some(
+            section(s, t!("linear-edit.files_2"), "")
+                .key("files")
+                .child(hint),
+        );
     }
     let failed = s.files.failed && list.is_empty();
     if failed {
-        let words = "The files cannot be loaded right now.";
-        let e = section(s, "Files", "").key("files");
+        let words = t!("linear-edit.the_files_cannot_be_loaded_right");
+        let e = section(s, t!("linear-edit.files_2"), "").key("files");
         return Some(e.child(para(words, BODY, t.ink3)));
     }
     if list.is_empty() {
         return None;
     }
     let note = list.len().to_string();
-    let e = section(s, "Files", &note).key("files");
+    let e = section(s, t!("linear-edit.files_2"), &note).key("files");
     Some(e.child(grid(s, list.iter(), "file")))
 }
 
@@ -124,7 +128,7 @@ pub fn with_comment(s: &State) -> Option<El> {
                 icon_button(
                     t,
                     &icons::X,
-                    &format!("Leave {} out of the comment", x.file.name),
+                    &t!("linear-edit.leave_out_of_the_comment", a = x.file.name),
                     Act::Files(Do::Without(id)),
                 )
                 .size(20.0, 20.0),
@@ -150,10 +154,10 @@ pub fn said(s: &State, text: &str) -> El {
     let gone = ids.len() - found.len();
     let gone = (gone > 0).then(|| {
         let words = match (s.files_known(), gone) {
-            (false, 1) => "One file".to_string(),
-            (false, n) => format!("{n} files"),
-            (_, 1) => "One file was removed".into(),
-            (_, n) => format!("{n} files were removed"),
+            (false, 1) => t!("linear-edit.one_file").to_string(),
+            (false, n) => t!("linear-edit.files", n = n),
+            (_, 1) => t!("linear-edit.one_file_was_removed").into(),
+            (_, n) => t!("linear-edit.files_were_removed", n = n),
         };
         txt(words, META, t.ink3)
     });
@@ -173,7 +177,11 @@ pub fn large(s: &State, room: (f32, f32), id: zack_proto::Id) -> Option<El> {
     let (w, h) = ((w * share).round(), (h * share).round());
     let sure = s.files.sure == Some(id);
     let remove = s.removes(x).then(|| {
-        let word = if sure { "Remove for good" } else { "Remove" };
+        let word = if sure {
+            t!("linear-edit.remove_for_good")
+        } else {
+            t!("contacts.remove")
+        };
         ghost(
             t,
             word,
@@ -191,8 +199,13 @@ pub fn large(s: &State, room: (f32, f32), id: zack_proto::Id) -> Option<El> {
         .child(cut(&x.file.name, MEDIUM, t.ink).grow(1.0))
         .child(txt(size(x.file.size), num(META), t.ink3))
         .children(remove)
-        .child(ghost(t, "Save", t.ink2, Act::SaveFile(id)).key("file-save"))
-        .child(icon_button(t, &icons::X, "Close, Esc", Act::CloseOverlay));
+        .child(ghost(t, t!("phone.save"), t.ink2, Act::SaveFile(id)).key("file-save"))
+        .child(icon_button(
+            t,
+            &icons::X,
+            t!("contacts.close_esc"),
+            Act::CloseOverlay,
+        ));
     let picture = el()
         .size(w, h)
         .pixels_fit(&p.pixels, SurfaceFit::Fit)

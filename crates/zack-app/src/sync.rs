@@ -3354,7 +3354,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .cloned()
             .unwrap_or_default(),
         name: s(&c.data["name"]),
-        dates: format!("{} to {}", short(from), short(to)),
+        dates: t!(
+            "sync.to",
+            at = worded(&short(from)),
+            at2 = worded(&short(to))
+        ),
         from: day(from),
         to: day(to),
         remote: remote(c),

@@ -72,6 +72,19 @@ const NAMES: &[&str] = &[
     "Connect to my Zack workspace: open https://zack.example/connect/K7Q4-M2XD and follow the steps there. The code works once and expires in 10 minutes.",
     "Zack: request {request} was answered after you went on with its fallback. Read it with request.list, then change what the answer changes.",
     "Zack: request {request} changed. Read it with request.list, then continue the work that waited for it.",
+    // Columns of a TickTick backup.
+    "List Name",
+    "Content",
+    "Tags",
+    "Repeat",
+    "Repeats",
+    "Is All Day",
+    "Start Date",
+    "Created Time",
+    "Due Date",
+    // Keys of what somebody has begun to type.
+    "name {project}",
+    "goal {project}",
     // Only with a flag for developers.
     "Ship the importer today?",
     "asking: focused {}",

@@ -5,6 +5,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::look::file::Entry;
 use crate::model::*;
+use crate::state::import::Found;
 use crate::state::templates::Of;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
@@ -91,6 +92,8 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Props(x) => super::props::sheet(s, size, x),
         Overlay::Plan(x) => super::plan::sheet(s, size, x),
         Overlay::File(id) => super::files::large(s, size, *id)?,
+        Overlay::Pad => super::pad::view(s, size),
+        Overlay::Import(found) => import(s, size, found),
         Overlay::Theme => theme(s, size.1),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),
@@ -694,13 +697,16 @@ fn due_chip(s: &State) -> El {
     let t = &s.t;
     let chip = |ink, l: &str, name: &str, act| {
         let g = ic(&icons::CALENDAR, 14.0, t.ink3);
-        let (key, name) = ("new-Due".to_string(), format!("Due date: {name}"));
+        let (key, name) = (
+            "new-Due".to_string(),
+            t!("linear-edit.due_date", name = name),
+        );
         match ink {
             true => prop_chip(s, key, name, g, l, act),
             false => empty_chip(s, key, name, g, l, act),
         }
     };
-    let words = |d: chrono::NaiveDate| format!("{}, {}", d.format("%a"), s.say_day(d));
+    let words = |d: chrono::NaiveDate| s.say_weekday(d);
     if let Some(day) = s.draft_day().1 {
         let l = words(day);
         return chip(true, &l, &l, Act::DraftMenu(Prop::Due));
@@ -710,7 +716,12 @@ fn due_chip(s: &State) -> El {
             let l = format!("{}?", words(f.day));
             chip(false, &l, &l, Act::DraftTake)
         }
-        None => chip(false, "Due date", "none", Act::DraftMenu(Prop::Due)),
+        None => chip(
+            false,
+            t!("actions.due_date"),
+            "none",
+            Act::DraftMenu(Prop::Due),
+        ),
     }
 }
 fn label_chip(s: &State) -> El {
@@ -718,9 +729,12 @@ fn label_chip(s: &State) -> El {
     let on = |l: &&Label| s.draft.labels.contains(&l.id);
     let names: Vec<&str> = s.db.labels.iter().filter(on).map(|l| &*l.name).collect();
     let (key, all) = ("new-Labels".to_string(), names.join(", "));
-    let name = format!("Labels: {}", if all.is_empty() { "none" } else { &all });
+    let name = t!(
+        "linear-edit.labels_2",
+        a = if all.is_empty() { "none" } else { &all }
+    );
     match all.is_empty() {
-        true => empty_chip(s, key, name, g, "Labels", Act::DraftLabels),
+        true => empty_chip(s, key, name, g, t!("linear-edit.labels"), Act::DraftLabels),
         false => prop_chip(s, key, name, g, &all, Act::DraftLabels),
     }
 }
@@ -732,7 +746,14 @@ fn template(s: &State, of: Of) -> Vec<El> {
         let g = ic(&icons::PAGE, 14.0, t.ink3);
         let act = Act::Template(templates::Do::Choose(of));
         let key = "new-template".to_string();
-        out.push(empty_chip(s, key, "Template".into(), g, "Template", act));
+        out.push(empty_chip(
+            s,
+            key,
+            t!("linear-edit.template").into(),
+            g,
+            t!("linear-edit.template"),
+            act,
+        ));
     }
     let more = &s.draft.more;
     if !more.is_empty() {
@@ -740,7 +761,7 @@ fn template(s: &State, of: Of) -> Vec<El> {
         let names = more.subs.iter().chain(more.stones.iter().map(|x| &x.0));
         let names = names.map(String::as_str).collect::<Vec<_>>().join(", ");
         let says = more.says();
-        let name = format!("{says}: {names}. Leave out");
+        let name = t!("linear-edit.leave_out", says = says, names = names);
         let act = Act::Template(templates::Do::Only);
         let chip = prop_chip(s, "new-more".into(), name.clone(), g, &says, act);
         out.push(chip.help(name));
@@ -756,7 +777,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             "new-Project".into(),
             t!("overlays.project_none").into(),
             ic(&icons::PROJECT, 14.0, t.ink3),
-            "Project",
+            t!("actions.project"),
             Act::DraftMenu(Prop::Project),
         ),
         found => prop(
@@ -782,11 +803,24 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             .children(labels)
             .child(gap())
             .child(more)
-            .child(button(t, Kind::Primary, None, "Save", "ret", Act::Create));
-        let hint = "What is on your mind? Call Anna friday";
-        let line = title_input(s, "new-title", "Quick capture", hint, Act::Create);
+            .child(button(
+                t,
+                Kind::Primary,
+                None,
+                t!("phone.save"),
+                "ret",
+                Act::Create,
+            ));
+        let hint = t!("linear-edit.what_is_on_your_mind_call");
+        let line = title_input(
+            s,
+            "new-title",
+            t!("linear-edit.quick_capture"),
+            hint,
+            Act::Create,
+        );
         let body = col().px(20.0).pt(16.0).pb(12.0).child(line).child(props);
-        return dialog(s, size, "Quick capture", 560.0, body);
+        return dialog(s, size, t!("linear-edit.quick_capture"), 560.0, body);
     }
     let props = row()
         .flex_wrap()
@@ -822,8 +856,18 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             3.0,
         ))
         .child(props);
-    let more = button(t, Kind::Quiet, None, "Create another", "", Act::CreateMore);
-    let more = tip(more.key("new-another"), "Create it and keep this form open");
+    let more = button(
+        t,
+        Kind::Quiet,
+        None,
+        t!("linear-edit.create_another"),
+        "",
+        Act::CreateMore,
+    );
+    let more = tip(
+        more.key("new-another"),
+        t!("linear-edit.create_it_and_keep_this_form"),
+    );
     let bar = foot(s)
         .children(discard(s))
         .child(leave(t))
@@ -1451,6 +1495,66 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
     )
 }
 
+/// Rows of the look before an import. Enough to see that it is the right file.
+const SHOWN: usize = 100;
+
+/// What is in a file of another program, and one press that takes it over.
+fn import(s: &State, size: (f32, f32), found: &Found) -> El {
+    let t = &s.t;
+    let new = found.new.len();
+    let title = match new {
+        0 => t!("linear-edit.nothing_new_in_this_file").to_string(),
+        n => tn!("linear-edit.become_private", n),
+    };
+    // What there is none of is not named.
+    let some = |n: usize, say: fn(usize) -> String| (n > 0).then(|| say(n));
+    let left = [
+        some(found.here, |n| tn!("linear-edit.are_here", n)),
+        some(found.done, |n| tn!("linear-edit.are_done", n)),
+        some(found.notes, |n| tn!("linear-edit.are_notes", n)),
+        some(found.later, |n| tn!("linear-edit.wait_for_later", n)),
+    ];
+    let left: Vec<String> = left.into_iter().flatten().collect();
+    let mut head = col().px(20.0).pt(18.0).pb(10.0).gap(4.0);
+    head = head.child(para(title, SECTION, t.ink).role("heading"));
+    if !left.is_empty() {
+        let words = t!("linear-edit.left_out", a = left.join(", "));
+        head = head.child(para(words, BODY, t.ink3));
+    }
+    if let Some(words) = some(found.repeats, |n| tn!("linear-edit.repeat", n)) {
+        head = head.child(para(words, BODY, t.ink3));
+    }
+    if let Some(words) = some(found.cut, |n| tn!("linear-edit.are_cut", n)) {
+        head = head.child(para(words, BODY, t.needs.ink));
+    }
+    let mut list = pane("import-list").px(20.0).pb(12.0).gap(2.0);
+    for x in found.new.iter().take(SHOWN) {
+        let day = x.due.map(|d| s.say_day(d)).unwrap_or_default();
+        let line = row().h(28.0).gap(10.0).items_center();
+        let name = cut(x.title.clone(), BODY, t.ink).grow(1.0);
+        let line = line.child(name).child(txt(x.list.clone(), META, t.ink3));
+        list = list.child(line.child(txt(day, META, t.ink2)));
+    }
+    if new > SHOWN {
+        list = list.child(txt(
+            t!("linear-edit.and_more", a = new - SHOWN),
+            META,
+            t.ink3,
+        ));
+    }
+    let mut bar = foot(s).child(leave(t));
+    if new > 0 {
+        let name = if new == 1 {
+            t!("linear-edit.add_it")
+        } else {
+            t!("linear-edit.add_them")
+        };
+        bar = bar.child(button(t, Kind::Primary, None, name, "ret", Act::Import).key("import"));
+    }
+    let body = col().child(head).child(list).child(bar);
+    dialog(s, size, t!("linear-edit.import_from_ticktick"), 560.0, body)
+}
+
 /// The name of a priority as the server writes it.
 fn priority(wire: &str) -> String {
     let name = PRIORITY.iter().find(|p| p.eq_ignore_ascii_case(wire));
@@ -1557,10 +1661,16 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
     if s.shell.anywhere {
         every.insert(
             1,
-            (t!("overlays.capture_from_any_program").into(), "anywhere"),
+            (
+                t!("linear-edit.quick_capture_from_any_program").into(),
+                "anywhere",
+            ),
         );
     }
-    every.insert(1, ("New issue, also while you type".into(), "cmd T"));
+    every.insert(
+        1,
+        (t!("linear-lists.new_issue_while_you_type").into(), "cmd T"),
+    );
     every.push((t!("overlays.close").into(), t!("inbox.esc")));
     let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
         let rows = rows.iter().map(|r| (worded(r.0).into(), r.1));

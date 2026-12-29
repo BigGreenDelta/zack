@@ -3,9 +3,10 @@ use super::widgets::*;
 use super::{files, props};
 use crate::icons;
 use crate::model::*;
-use crate::state::{Act, Looked, State};
+use crate::state::{Act, Looked, State, pad};
 use crate::theme::Tokens;
 use rune::{Align, Color, El, Side as Edge, col, el, row, text_input};
+use zack_i18n::worded;
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -140,7 +141,16 @@ pub fn view(s: &State) -> El {
         .child(
             input
                 .py(7.0)
-                .child(icon_button(t, &icons::CLIP, "Add files", Act::PickFiles))
+                .child(
+                    icon_button(t, &icons::PEN, t!("linear-edit.draw"), pad::Do::Open.into())
+                        .key("draw"),
+                )
+                .child(icon_button(
+                    t,
+                    &icons::CLIP,
+                    t!("linear-edit.add_files"),
+                    Act::PickFiles,
+                ))
                 .children(caps(t, "cmd ret", false)),
         );
     let foot = foot.children(mentions(s));
@@ -372,13 +382,19 @@ fn activity(s: &State, i: &Issue) -> El {
     // Both are in order already, so the lines of a fold stay below it.
     all.sort_by_key(|x| (x.0.is_some(), std::cmp::Reverse(x.0)));
     let none = all.is_empty() && (s.live.is_none() || !s.past.events.is_empty());
-    let none = none.then(|| txt("Nothing has happened here yet", BODY, t.ink3));
+    let none = none.then(|| {
+        txt(
+            t!("linear-edit.nothing_has_happened_here_yet"),
+            BODY,
+            t.ink3,
+        )
+    });
     let failed = s.past.failed.then(|| {
-        let words = "What happened before cannot be loaded right now.";
+        let words = t!("linear-edit.what_happened_before_cannot_be_loaded");
         para(words, BODY, t.ink3).py(6.0)
     });
     let more = s.past.more.then(|| {
-        let e = ghost(t, "Show earlier", t.ink2, Act::EarlierPast);
+        let e = ghost(t, t!("linear-edit.show_earlier"), t.ink2, Act::EarlierPast);
         row().pt(6.0).child(e.key("past-earlier"))
     });
     section(s, t!("inspector.activity"), "")
@@ -409,7 +425,7 @@ fn undo(s: &State, key: String, what: &str, act: Act) -> El {
         .hover_group()
         .child(ic(&icons::UNDO, 12.0, t.ink2).group_color(t.ink))
         .child(txt(t!("actions.undo"), MEDIUM, t.ink2).group_color(t.ink));
-    let u = u.role("button").label(format!("Undo: {what}"));
+    let u = u.role("button").label(t!("linear-edit.undo", what = what));
     focusable(u.key(key).on_press(on(act)), t)
 }
 fn entry(s: &State, mark: El, words: El, more: Option<El>, at: &str) -> El {
@@ -420,7 +436,7 @@ fn entry(s: &State, mark: El, words: El, more: Option<El>, at: &str) -> El {
         .child(row().h(20.0).items_center().child(mark))
         .child(words.grow(1.0).w(0.0).min_w(0.0))
         .children(more)
-        .child(low20(txt(ago(at), num(META).lh(20.0), s.t.ink3)))
+        .child(low20(txt(worded(&ago(at)), num(META).lh(20.0), s.t.ink3)))
 }
 fn comment(s: &State, i: &Issue, n: usize, a: &Activity) -> El {
     let t = &s.t;

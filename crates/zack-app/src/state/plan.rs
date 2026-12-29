@@ -125,11 +125,11 @@ impl Scale {
     ];
     pub fn name(self) -> &'static str {
         match self {
-            Scale::Years => "Years",
-            Scale::Quarters => "Quarters",
-            Scale::Months => "Months",
-            Scale::Weeks => "Weeks",
-            Scale::Days => "Days",
+            Scale::Years => t!("linear-edit.years"),
+            Scale::Quarters => t!("linear-edit.quarters"),
+            Scale::Months => t!("linear-edit.months"),
+            Scale::Weeks => t!("linear-edit.weeks"),
+            Scale::Days => t!("linear-edit.days"),
         }
     }
     pub fn days(self) -> f32 {
@@ -363,46 +363,64 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
             vec![
                 row(
                     &icons::PROJECT,
-                    "Rename",
+                    t!("actions.rename"),
                     "name umbenennen",
                     1,
                     Do::Name(id()),
                 ),
-                row(&icons::PAGE, "Goal", "ziel", 1, Do::Goal(id())),
-                row(&icons::USER, "Lead", "owner leitung", 1, Do::LeadMenu(id())),
+                row(
+                    &icons::PAGE,
+                    t!("inspector.goal"),
+                    "ziel",
+                    1,
+                    Do::Goal(id()),
+                ),
+                row(
+                    &icons::USER,
+                    t!("linear-edit.lead"),
+                    "owner leitung",
+                    1,
+                    Do::LeadMenu(id()),
+                ),
                 row(
                     &icons::CLOCK,
-                    "Start date",
+                    t!("overlays.start_date"),
                     day,
                     1,
                     Do::Day(id(), End::Start),
                 ),
                 row(
                     &icons::CALENDAR,
-                    "Target date",
+                    t!("state.target_date"),
                     day,
                     1,
                     Do::Day(id(), End::Target),
                 ),
                 row(
                     &icons::ISSUES,
-                    "Kind",
-                    "company product consulting art",
+                    t!("state.kind"),
+                    t!("linear-edit.company_product_consulting_art"),
                     1,
                     Do::KindMenu(id()),
                 ),
-                row(&icons::PALETTE, "Color", "farbe", 1, Do::ColorMenu(id())),
+                row(
+                    &icons::PALETTE,
+                    t!("linear-edit.color"),
+                    "farbe",
+                    1,
+                    Do::ColorMenu(id()),
+                ),
                 row(
                     &icons::MILESTONE,
-                    "New milestone",
+                    t!("linear-edit.new_milestone"),
                     "meilenstein",
                     2,
                     Do::NewMilestone(id()),
                 ),
                 row(
                     &icons::CYCLE,
-                    "New cycle",
-                    "sprint zyklus",
+                    t!("linear-edit.new_cycle"),
+                    t!("linear-edit.sprint_zyklus"),
                     2,
                     Do::NewCycle(id()),
                 ),
@@ -413,22 +431,22 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
             vec![
                 row(
                     &icons::MILESTONE,
-                    "Rename",
+                    t!("actions.rename"),
                     "name umbenennen",
                     1,
                     edit(Part::Name),
                 ),
                 row(
                     &icons::CALENDAR,
-                    "Change day",
-                    "date due datum tag",
+                    t!("linear-edit.change_day"),
+                    t!("linear-edit.date_due_datum_tag"),
                     1,
                     edit(Part::Day),
                 ),
                 row(
                     &icons::ARCHIVE,
-                    "Close milestone",
-                    "delete remove archive archivieren",
+                    t!("linear-edit.close_milestone"),
+                    t!("linear-edit.delete_remove_archive_archivieren"),
                     9,
                     Do::ArchiveMilestone(id.clone()),
                 ),
@@ -439,22 +457,22 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
             vec![
                 row(
                     &icons::CYCLE,
-                    "Rename",
+                    t!("actions.rename"),
                     "name umbenennen",
                     1,
                     edit(Part::Name),
                 ),
                 row(
                     &icons::CALENDAR,
-                    "Change days",
+                    t!("linear-edit.change_days"),
                     "date datum tage",
                     1,
                     edit(Part::Day),
                 ),
                 row(
                     &icons::ARCHIVE,
-                    "Close cycle",
-                    "delete remove archive archivieren",
+                    t!("linear-edit.close_cycle"),
+                    t!("linear-edit.delete_remove_archive_archivieren"),
                     9,
                     Do::ArchiveCycle(id.clone()),
                 ),
@@ -500,8 +518,16 @@ impl State {
     /// than eight ahead.
     pub fn say_day(&self, d: NaiveDate) -> String {
         let near = (-120..=240).contains(&(d - self.today()).num_days());
-        d.format(if near { "%b %-d" } else { "%b %-d %Y" })
-            .to_string()
+        let day = d.format(if near { "%b %-d" } else { "%b %-d %Y" });
+        worded(&day.to_string()).into()
+    }
+    /// "Fri, Jan 8".
+    pub fn say_weekday(&self, d: NaiveDate) -> String {
+        let near = (-120..=240).contains(&(d - self.today()).num_days());
+        match near {
+            true => worded(&d.format("%a, %b %-d").to_string()).into(),
+            false => self.say_day(d),
+        }
     }
     /// The same for a day of the timeline.
     pub fn said_on(&self, day: i32) -> String {
@@ -516,7 +542,11 @@ impl State {
         d.format("%b %-d %Y").to_string()
     }
     fn write_days(&self, a: NaiveDate, b: NaiveDate) -> String {
-        format!("{} to {}", self.write_day(a), self.write_day(b))
+        t!(
+            "linear-edit.to",
+            a = self.write_day(a),
+            b = self.write_day(b)
+        )
     }
     /// First and last day of a project, as far as somebody set them.
     pub fn ends(&self, p: &Project) -> (Option<NaiveDate>, Option<NaiveDate>) {
@@ -585,7 +615,7 @@ impl State {
             Typing::Name if text.is_empty() => {}
             Typing::Name => {
                 let name = name(&text);
-                let msg = format!("{} renamed", brief(&name));
+                let msg = t!("linear-edit.renamed", a = brief(&name));
                 let patch = json!({ "name": name });
                 self.save_project(&p, msg, patch, |p| p.name = name);
             }
@@ -594,7 +624,7 @@ impl State {
                     true => Value::Null,
                     false => json!(text),
                 };
-                let msg = format!("Goal of {} changed", brief(&p.name));
+                let msg = t!("linear-edit.goal_of_changed", a = brief(&p.name));
                 self.save_project(&p, msg, json!({ "goal": goal }), |p| p.goal = text);
             }
         }
@@ -626,7 +656,7 @@ impl State {
     pub fn said(&self, sheet: &Sheet) -> Said {
         let today = self.today();
         let text = self.plan.text.text.trim();
-        let no_day = || Said::No("No day in that. Try friday or 9 jan".into());
+        let no_day = || Said::No(t!("linear-edit.no_day_in_that_try_friday").into());
         match sheet {
             Sheet::Sides { .. } => Said::Nothing,
             _ if text.is_empty() => Said::Nothing,
@@ -658,7 +688,7 @@ impl State {
                     let rest: Vec<&str> = f.rest.split_whitespace().collect();
                     let rest = rest.join(" ").trim_end_matches(',').to_string();
                     if rest.is_empty() {
-                        return Said::No("Give it a name as well".into());
+                        return Said::No(t!("linear-edit.give_it_a_name_as_well").into());
                     }
                     Said::Named(name(&rest), Some(f.day))
                 }
@@ -672,15 +702,21 @@ impl State {
     }
     fn said_days(&self, name: String, days: &str) -> Said {
         match read_days(days, self.today()) {
-            None => Said::No("Two days, please, like Jan 4 to Jan 17".into()),
+            None => Said::No(t!("linear-edit.two_days_please_like_jan_4").into()),
             Some((a, b)) if b < a => self.backwards(a, b),
-            Some((a, b)) if a == b => Said::No("A cycle takes more than one day".into()),
+            Some((a, b)) if a == b => {
+                Said::No(t!("linear-edit.a_cycle_takes_more_than_one").into())
+            }
             Some((a, b)) => Said::Span(name, a, b),
         }
     }
     fn backwards(&self, start: NaiveDate, end: NaiveDate) -> Said {
         let (start, end) = (self.say_day(start), self.say_day(end));
-        Said::No(format!("The end, {end}, is before the start, {start}"))
+        Said::No(t!(
+            "linear-edit.the_end_is_before_the_start",
+            end = end,
+            start = start
+        ))
     }
 
     // ── Writing ────────────────────────────────────────────────────────────
@@ -744,7 +780,7 @@ impl State {
             return;
         }
         let remotes: Vec<_> = sided.iter().map(|i| self.remote(i)).collect();
-        let msg = format!("{} changed to {}", brief(&p.name), to.name());
+        let msg = t!("linear-edit.changed_to", a = brief(&p.name), b = to.name());
         self.change(msg, |db| {
             for id in &sided {
                 if let Some(i) = db.issue_mut(id) {
@@ -804,7 +840,7 @@ impl State {
             }
             (Sheet::Milestone { id, .. }, Said::Named(name, _)) => {
                 if self.milestone(&id).is_some_and(|(_, m)| m.name != name) {
-                    let msg = format!("{} renamed", brief(&name));
+                    let msg = t!("linear-edit.renamed", a = brief(&name));
                     let patch = json!({ "name": name });
                     self.save_milestone(&id, msg, patch, |m| m.name.clone_from(&name));
                 }
@@ -815,7 +851,7 @@ impl State {
             }
             (Sheet::Cycle { id, .. }, Said::Named(name, _)) => {
                 if self.cycle(&id).is_some_and(|c| c.name != name) {
-                    let msg = format!("{} renamed", brief(&name));
+                    let msg = t!("linear-edit.renamed", a = brief(&name));
                     let patch = json!({ "name": name });
                     self.save_cycle(&id, msg, patch, |c| c.name = name);
                 }
@@ -826,7 +862,12 @@ impl State {
                     return;
                 };
                 let days = (self.say_day(a), self.say_day(b));
-                let msg = format!("{} is from {} to {}", brief(&c.name), days.0, days.1);
+                let msg = t!(
+                    "linear-edit.is_from_to",
+                    a = brief(&c.name),
+                    b = days.0,
+                    c = days.1
+                );
                 let patch = json!({"start": a.to_string(), "end": b.to_string()});
                 self.save_cycle(&id, msg, patch, |c| {
                     (c.from, c.to) = (from, to);
@@ -841,18 +882,21 @@ impl State {
             return;
         };
         let now = self.ends(&p);
-        let (now, field, what) = match end {
-            End::Start => (now.0, "start_date", "starts"),
-            End::Target => (now.1, "target_date", "ends"),
+        let (now, field) = match end {
+            End::Start => (now.0, "start_date"),
+            End::Target => (now.1, "target_date"),
         };
         if now == day {
             return;
         }
         let who = brief(&p.name);
         let msg = match (day, end) {
-            (Some(d), _) => format!("{who} {what} {}", self.say_day(d)),
-            (None, End::Start) => format!("{who} has no start"),
-            (None, End::Target) => format!("{who} has no target"),
+            (Some(d), End::Start) => {
+                t!("linear-edit.starts_2", a = who, b = self.say_day(d))
+            }
+            (Some(d), End::Target) => t!("state.ends", name = who, date = self.say_day(d)),
+            (None, End::Start) => t!("linear-edit.has_no_start", who = who),
+            (None, End::Target) => t!("linear-edit.has_no_target", who = who),
         };
         let patch = json!({field: day.map(|d| d.to_string())});
         let at = day.map(|d| self.day_at(d));
@@ -897,8 +941,12 @@ impl State {
             return;
         }
         let msg = match day {
-            Some(d) => format!("{} is due {}", brief(&m.name), self.say_day(d)),
-            None => format!("{} has no day", brief(&m.name)),
+            Some(d) => t!(
+                "linear-edit.is_due_2",
+                a = brief(&m.name),
+                b = self.say_day(d)
+            ),
+            None => t!("linear-edit.has_no_day", a = brief(&m.name)),
         };
         let patch = json!({"due_on": day.map(|d| d.to_string())});
         self.save_milestone(id, msg, patch, |m| {
@@ -950,7 +998,12 @@ impl State {
                     return;
                 };
                 let days = (self.say_day(from), self.say_day(to));
-                let msg = format!("{} is from {} to {}", brief(&p.name), days.0, days.1);
+                let msg = t!(
+                    "linear-edit.is_from_to",
+                    a = brief(&p.name),
+                    b = days.0,
+                    c = days.1
+                );
                 let patch = json!({"start_date": from.to_string(), "target_date": to.to_string()});
                 self.save_project(&p, msg, patch, |p| {
                     (p.started, p.from, p.to) = (true, d.from.unwrap_or(p.from), d.to);
@@ -970,17 +1023,17 @@ impl State {
                 let mut told = vec![];
                 if let Some(d) = from {
                     patch["planned_on"] = json!(d.to_string());
-                    told.push(format!("starts {}", self.say_day(d)));
+                    told.push(t!("linear-edit.starts", a = self.say_day(d)));
                 }
                 if let Some(d) = to {
                     patch["due_on"] = json!(d.to_string());
-                    told.push(format!("is due {}", self.say_day(d)));
+                    told.push(t!("linear-edit.is_due", a = self.say_day(d)));
                 }
                 if told.is_empty() {
                     return;
                 }
                 let (from, to) = (from.map(|d| self.due_on(d)), to.map(|d| self.due_on(d)));
-                let msg = format!("{} {}", i.called(), told.join(" and "));
+                let msg = format!("{} {}", i.called(), told.join(t!("linear-edit.and")));
                 self.change(msg, |db| {
                     if let Some(i) = db.issue_mut(&id) {
                         i.planned = from.or(i.planned.take());
@@ -1026,7 +1079,9 @@ impl State {
         };
         let people = self.db.who.iter().filter(|w| w.human && !w.gone);
         let people = people.map(|w| item(&w.name, &w.id));
-        people.chain([item("No lead", "")]).collect()
+        people
+            .chain([item(t!("linear-edit.no_lead"), "")])
+            .collect()
     }
     fn kinds(&self, id: &str) -> Vec<MenuItem> {
         let Some(p) = self.db.project(id) else {
@@ -1072,9 +1127,9 @@ impl State {
             Do::Goal(id) => self.type_in(id, Typing::Goal),
             Do::LeadMenu(ref id) | Do::KindMenu(ref id) | Do::ColorMenu(ref id) => {
                 let (title, anchor) = match act {
-                    Do::LeadMenu(_) => ("Lead", "plan-lead"),
-                    Do::KindMenu(_) => ("Kind", "plan-kind"),
-                    _ => ("Color", "plan-color"),
+                    Do::LeadMenu(_) => (t!("linear-edit.lead"), "plan-lead"),
+                    Do::KindMenu(_) => (t!("state.kind"), "plan-kind"),
+                    _ => (t!("linear-edit.color"), "plan-color"),
                 };
                 self.visit(id);
                 let items = self.plan_choices(&act);
@@ -1091,8 +1146,8 @@ impl State {
                     return self.warn(NO_PERSON, ToastAct::None);
                 }
                 let msg = match who.as_str() {
-                    "" => format!("{} has no lead", brief(&p.name)),
-                    w => format!("{} leads {}", self.db.name(w), brief(&p.name)),
+                    "" => t!("linear-edit.has_no_lead", a = brief(&p.name)),
+                    w => t!("linear-edit.leads", a = self.db.name(w), b = brief(&p.name)),
                 };
                 self.save_project(&p, msg, json!({ "lead_id": lead }), |p| p.lead = who);
             }
@@ -1111,7 +1166,7 @@ impl State {
                 let Some(p) = self.db.project(&id).filter(|p| p.bead != bead).cloned() else {
                     return;
                 };
-                let msg = format!("Color of {} changed", brief(&p.name));
+                let msg = t!("linear-edit.color_of_changed", a = brief(&p.name));
                 let patch = json!({"color": bead.wire()});
                 self.save_project(&p, msg, patch, |p| p.bead = bead);
             }
@@ -1140,7 +1195,10 @@ impl State {
                 let Some((_, m)) = self.milestone(&id) else {
                     return;
                 };
-                let (remote, msg) = (m.remote.clone(), format!("{} closed", brief(&m.name)));
+                let (remote, msg) = (
+                    m.remote.clone(),
+                    t!("linear-edit.closed", a = brief(&m.name)),
+                );
                 self.change(msg, |db| {
                     if let Some(p) = db.projects.row(|p| p.milestones().any(|m| m.id == id)) {
                         p.ms.retain(|m| m.id != id);
@@ -1193,7 +1251,7 @@ impl State {
                 let Some(c) = self.cycle(&id).cloned() else {
                     return;
                 };
-                self.change(format!("{} closed", brief(&c.name)), |db| {
+                self.change(t!("linear-edit.closed", a = brief(&c.name)), |db| {
                     db.cycles.retain(|c| c.id != id);
                 });
                 self.send("cycle.save", c.remote, json!({"archived": true}));
@@ -1243,5 +1301,6 @@ fn target_words(d: NaiveDate) -> String {
     d.format("%b %-d %Y").to_string()
 }
 fn short_days(a: NaiveDate, b: NaiveDate) -> String {
-    format!("{} to {}", short_day(a), short_day(b))
+    let (a, b) = (short_day(a), short_day(b));
+    t!("linear-edit.to", a = worded(&a), b = worded(&b))
 }

@@ -10,6 +10,7 @@ use crate::state::plan::Do;
 use crate::state::{Act, PTab, Screen, State};
 use crate::table::Row as _;
 use rune::{Cx, El, col, el, row};
+use zack_i18n::worded;
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if let Some(p) = s.proj.as_ref().and_then(|p| s.db.project(p)) {
@@ -32,7 +33,11 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         .map(|(l, v)| (l.to_string(), ptab == v, Act::ProjectTab(v)))
         .collect();
     let (name, key, act) = match ptab {
-        PTab::Cycles => ("New cycle", "new-cycle", Do::NewCycle(String::new()).into()),
+        PTab::Cycles => (
+            t!("linear-edit.new_cycle"),
+            "new-cycle",
+            Do::NewCycle(String::new()).into(),
+        ),
         _ => (t!("actions.new_project"), "new-project", Act::NewProject),
     };
     let new = button(t, Kind::Secondary, Some(&icons::PLUS), name, "", act).key(key);

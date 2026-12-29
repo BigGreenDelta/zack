@@ -18,7 +18,9 @@ pub mod contacts;
 mod drafts;
 pub mod files;
 pub mod history;
+pub mod import;
 pub mod lists;
+pub mod pad;
 pub mod plan;
 pub mod props;
 mod shown;
@@ -256,6 +258,10 @@ pub enum Overlay {
     Plan(plan::Sheet),
     /// A picture of the open issue, large.
     File(zack_proto::Id),
+    /// What is in a file of another program, before anything is made of it.
+    Import(Arc<import::Found>),
+    /// A sheet to draw a picture for the open issue.
+    Pad,
     Theme,
     Conflict(Box<Conflict>),
     Evidence,
@@ -297,10 +303,14 @@ pub enum Act {
     Props(props::Do),
     Plan(plan::Do),
     Files(files::Do),
+    Pad(pad::Do),
     Template(templates::Do),
     /// Choose files for the open issue.
     PickFiles,
     SaveFile(zack_proto::Id),
+    /// Choose a backup of TickTick, and make issues of what is in it.
+    PickImport,
+    Import,
     Status(Vec<String>, St),
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
@@ -630,6 +640,7 @@ pub struct State {
     pub plan: plan::Local,
     pub past: history::Local,
     pub files: files::Local,
+    pub pad: pad::Local,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -841,6 +852,7 @@ impl State {
             plan: plan::Local::default(),
             past: history::Local::default(),
             files: files::Local::default(),
+            pad: pad::Local::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -1655,11 +1667,15 @@ impl State {
         let nothing = String::new;
         if p == Prop::Who && set(|i| &i.who) {
             let act = Act::Assign(ids.to_vec(), nothing());
-            items.push(none(Glyph::Badge(nothing()), "Nobody", act));
+            items.push(none(Glyph::Badge(nothing()), t!("lists.nobody"), act));
         }
         if p == Prop::Project && set(|i| &i.project) {
             let act = Act::Move(ids.to_vec(), nothing());
-            items.push(none(Glyph::Icon(&icons::PROJECT), "No project", act));
+            items.push(none(
+                Glyph::Icon(&icons::PROJECT),
+                t!("lists.no_project"),
+                act,
+            ));
         }
         if p == Prop::Status {
             // What every one of them has already or can become.
@@ -1783,6 +1799,7 @@ impl State {
             Some(Overlay::Question { .. }) => typed(&self.question),
             Some(Overlay::Connect) => typed(&self.server),
             Some(Overlay::Plan(_)) => typed(&self.plan.text),
+            Some(Overlay::Pad) => !self.pad.is_empty(),
             Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
             _ => false,
         }
@@ -2355,6 +2372,7 @@ impl State {
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
             Act::PickFiles | Act::SaveFile(_) => self.file_dialog(&act, tx),
+            Act::PickImport => self.import_dialog(tx),
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -3141,6 +3159,8 @@ impl State {
                 | Act::OpenUrl(_)
                 | Act::Files(_)
                 | Act::SaveFile(_)
+                | Act::Import
+                | Act::Pad(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Language(_)
@@ -3548,9 +3568,9 @@ impl State {
                     i.is_some_and(|i| i.project != p && !i.subs.is_empty())
                 };
                 if let Some(id) = ids.iter().find(family) {
-                    let why = format!(
-                        "{} has sub-issues. Take them out of it first.",
-                        self.db.called(id)
+                    let why = t!(
+                        "linear-edit.has_sub_issues_take_them_out",
+                        a = self.db.called(id)
                     );
                     return self.warn(why, ToastAct::None);
                 }
@@ -4050,7 +4070,7 @@ impl State {
                     })
                 });
                 let items = items.collect();
-                self.menu(About::Nothing, "Due date", "new-Due", items);
+                self.menu(About::Nothing, t!("actions.due_date"), "new-Due", items);
             }
             Act::DraftMenu(p) => {
                 let d = &self.draft;
@@ -4120,7 +4140,12 @@ impl State {
                     act: Act::DraftLabel(l.id.clone()),
                 };
                 let items = self.db.labels.iter().map(label).collect();
-                self.menu(About::Nothing, "Labels", "new-Labels", items);
+                self.menu(
+                    About::Nothing,
+                    t!("linear-edit.labels"),
+                    "new-Labels",
+                    items,
+                );
             }
             Act::DraftLabel(id) => {
                 let had = self.draft.labels.len();
@@ -4204,7 +4229,9 @@ impl State {
                 }
                 self.toast = None;
             }
-            Act::OpenUrl(_) | Act::PickFiles | Act::SaveFile(_) => {}
+            Act::OpenUrl(_) | Act::PickFiles | Act::SaveFile(_) | Act::PickImport => {}
+            Act::Import => self.bring_in(),
+            Act::Pad(a) => self.pad(a),
             Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;

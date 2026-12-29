@@ -287,7 +287,12 @@ pub fn db() -> Db {
                 t!("demo.dec_21_to_jan_3"),
                 [50, 63],
             ),
-            cycle("c-28", "Cycle 28", "Jan 4 to Jan 17", [64, 77]),
+            cycle(
+                "c-28",
+                t!("linear-lists.cycle_28"),
+                t!("linear-edit.jan_4_to_jan_17"),
+                [64, 77],
+            ),
         ]
         .into(),
         // Filled by `derive`.

@@ -34,8 +34,8 @@ impl On {
             On::Issues(ids) if ids.len() > 1 => t!("actions.selected_issues"),
             On::Issues(_) => t!("actions.this_issue"),
             On::Project(_) => t!("actions.this_project"),
-            On::Milestone(_) => t!("linear-lists.this_milestone"),
-            On::Cycle(_) => t!("linear-lists.this_cycle"),
+            On::Milestone(_) => t!("linear-edit.this_milestone"),
+            On::Cycle(_) => t!("linear-edit.this_cycle"),
             On::Page(_) => t!("actions.this_page"),
             On::Contact(_) => t!("actions.this_contact"),
             On::View(_) => t!("linear-lists.this_view"),
@@ -88,7 +88,13 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
             let mut out = vec![row(&icons::PROJECT, t!("actions.open"), "", 0, open)];
             out.extend(plan::rows(s, on));
             let keep = Act::Template(templates::Do::SaveProject(id.clone()));
-            out.push(row(&icons::PAGE, "Save as template", "", 2, keep));
+            out.push(row(
+                &icons::PAGE,
+                t!("linear-edit.save_as_template"),
+                "",
+                2,
+                keep,
+            ));
             out.push(away(
                 t!("actions.archive_project"),
                 Act::ArchiveProject(id.clone()),
@@ -315,7 +321,13 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     {
         let keep = templates::Do::SaveIssue(i.lasting().into());
         let keep = Act::Template(keep);
-        out.push(row(&icons::PAGE, "Save as template", "", 2, keep));
+        out.push(row(
+            &icons::PAGE,
+            t!("linear-edit.save_as_template"),
+            "",
+            2,
+            keep,
+        ));
         out.push(away(
             t!("actions.archive_issue"),
             Act::Archive(i.id.clone()),
@@ -405,8 +417,22 @@ fn app(s: &State) -> Vec<Row> {
             Act::New(String::new()),
         ),
         Row {
-            also: "todo note notiz private",
-            ..c(&icons::BOLT, "Quick capture", "Q", Act::Capture)
+            also: t!("linear-edit.todo_note_notiz_private"),
+            ..c(
+                &icons::BOLT,
+                t!("linear-edit.quick_capture"),
+                "Q",
+                Act::Capture,
+            )
+        },
+        Row {
+            also: t!("linear-edit.ticktick_csv_todo_backup_tasks_importieren"),
+            ..c(
+                &icons::ARROWDOWN,
+                t!("linear-edit.import_from_ticktick"),
+                "",
+                Act::PickImport,
+            )
         },
         go(&icons::INBOX, t!("actions.inbox"), "G I", Inbox),
         go(&icons::USER, t!("actions.my_issues"), "G M", My),
@@ -423,10 +449,10 @@ fn app(s: &State) -> Vec<Row> {
             Act::NewProject,
         ),
         Row {
-            also: "sprint zyklus",
+            also: t!("linear-edit.sprint_zyklus"),
             ..c(
                 &icons::CYCLE,
-                "New cycle",
+                t!("linear-edit.new_cycle"),
                 "",
                 plan::Do::NewCycle(String::new()).into(),
             )
