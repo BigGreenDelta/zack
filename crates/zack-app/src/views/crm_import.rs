@@ -5,8 +5,8 @@ use super::crm::{callout, copy_it, picker};
 use super::widgets::*;
 use crate::icons;
 use crate::state::crm_import::{
-    Do, HOST, RIGHTS, choose, column_key, does, field_name, glyph, kind_name, percent, person_key,
-    why_not,
+    Do, HOST, RIGHTS, Unclear, choose, column_key, does, field_name, glyph, kind_name, percent,
+    person_key, why_not,
 };
 use crate::state::{Act, Screen, State};
 use rune::{El, Tx, col, el, row};
@@ -368,10 +368,11 @@ fn is_here(s: &State, name: &str, under: Vec<String>, more: Option<El>) -> El {
 fn unclear(s: &State, run: &ImportRun) -> Option<El> {
     let t = &s.t;
     let here = &s.crm.import;
-    let shown = |unclear: bool, key: &str| unclear || here.all || here.said.contains(key);
+    let open = |of| here.all.contains(&of);
+    let shown = |of, unclear, key: &str| unclear || open(of) || here.said.contains(key);
     let person = |p: &ImportPerson| {
         let key = person_key(&p.outside);
-        shown(p.is.is_none(), &key).then(|| {
+        shown(Unclear::Owners, p.is.is_none(), &key).then(|| {
             let is = p.is.map(|id| s.db.person_of(Some(id)));
             let is = is.and_then(|id| s.db.person(&id).map(|w| w.name.clone()));
             let is = is.unwrap_or_else(|| t!("crm_bring.nobody").into());
@@ -385,7 +386,7 @@ fn unclear(s: &State, run: &ImportRun) -> Option<El> {
     };
     let column = |c: &ImportColumn| {
         let key = column_key(c.of, &c.column);
-        shown(c.guessed == Some(true), &key).then(|| {
+        shown(Unclear::Fields, c.guessed == Some(true), &key).then(|| {
             let to = field_name(s, c.of, &c.field);
             let label = t!("crm_bring.goes_to", column = c.column, field = to);
             let act = does(Do::PickColumn(c.of, c.column.clone()));
@@ -395,22 +396,48 @@ fn unclear(s: &State, run: &ImportRun) -> Option<El> {
             is_here(s, &c.column, under.collect(), Some(pick))
         })
     };
-    let lines = run.people.iter().filter_map(person);
-    let lines: Vec<El> = lines.chain(run.columns.iter().filter_map(column)).collect();
-    let all = run.people.len() + run.columns.len();
-    let more = (all > lines.len() || here.all).then(|| {
-        let words = match here.all {
-            true => t!("crm_bring.fewer").to_owned(),
-            false => tn!("crm_box.more", all - lines.len()),
-        };
-        row().child(ghost(t, &words, t.ink2, does(Do::All)).key("bring-all"))
-    });
-    let title = match lines.is_empty() {
+    let people: Vec<El> = run.people.iter().filter_map(person).collect();
+    let columns: Vec<El> = run.columns.iter().filter_map(column).collect();
+    let title = match people.is_empty() && columns.is_empty() {
         true => t!("crm_bring.all_clear"),
         false => t!("crm_bring.unclear"),
     };
-    let title = table_title(t, title).px(0.0).child(gap()).children(more);
-    (all > 0).then(|| col().key("bring-unclear").child(title).children(lines))
+    let group = |of, name: &str, all: usize, lines: Vec<El>| {
+        let more = (all > lines.len() || open(of)).then(|| {
+            let words = match open(of) {
+                true => t!("crm_bring.fewer").to_owned(),
+                false if of == Unclear::Owners => {
+                    tn!("crm_box.more_people", all - lines.len())
+                }
+                false => tn!("crm_box.more", all - lines.len()),
+            };
+            ghost(t, &words, t.ink2, does(Do::All(of))).key(format!("bring-all-{of:?}"))
+        });
+        let head = row()
+            .min_h(32.0)
+            .items_center()
+            .child(txt(name, META_M, t.ink3).role("heading"));
+        let head = head.child(gap()).children(more);
+        (all > 0).then(|| col().child(head).children(lines))
+    };
+    let owners = group(
+        Unclear::Owners,
+        t!("crm_bring.owners"),
+        run.people.len(),
+        people,
+    );
+    let fields = group(
+        Unclear::Fields,
+        t!("crm_bring.fields"),
+        run.columns.len(),
+        columns,
+    );
+    let any = owners.is_some() || fields.is_some();
+    any.then(|| {
+        let title = table_title(t, title).px(0.0);
+        let all = col().key("bring-unclear").child(title).children(owners);
+        all.children(fields.map(|e| e.mt(12.0)))
+    })
 }
 /// What did not work, by name.
 fn problems(s: &State, run: &ImportRun) -> Option<El> {

@@ -266,6 +266,7 @@ fn rest(s: &State, what: Adding, all: usize) -> Option<El> {
     let most = most(what);
     let words = match shown {
         true => t!("crm_app.less").to_string(),
+        false if what == Adding::Person => tn!("crm_box.more_people", all.checked_sub(most)?),
         false => tn!("crm_box.more", all.checked_sub(most)?),
     };
     let e = ghost(t, &words, t.ink3, Do::All(what).into());

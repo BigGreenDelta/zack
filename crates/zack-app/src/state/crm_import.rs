@@ -38,6 +38,12 @@ const BYTES: usize = 1_500_000;
 /// Larger than any export of a team, and still read in a moment.
 const SIZE: u64 = 200 * 1024 * 1024;
 
+/// What Zack may not know for sure: who somebody is, and where a column goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unclear {
+    Owners,
+    Fields,
+}
 #[derive(Clone, Debug)]
 pub enum Do {
     /// Back to the first page. What was only looked at is forgotten.
@@ -56,7 +62,7 @@ pub enum Do {
     PickColumn(ImportKind, String),
     Column(ImportKind, String, String),
     /// Also what Zack knew by itself.
-    All,
+    All(Unclear),
     /// Sends what got no answer once more.
     Again,
 }
@@ -105,7 +111,8 @@ pub struct Local {
     /// What the run on screen was made of. More files make a new one of all.
     pub files: Vec<Table>,
     pub over: bool,
-    pub all: bool,
+    /// The groups that show also what Zack knew by itself.
+    pub all: Vec<Unclear>,
     /// What somebody said by hand stays in sight, by the element of its menu.
     pub said: BTreeSet<String>,
     upload: Option<Upload>,
@@ -282,7 +289,8 @@ pub(super) fn act(s: &mut State, act: Do) {
         }
         Do::Show(id) => {
             (here.on, here.start, here.failed) = (Some(id), false, None);
-            (here.unheard, here.all) = (None, false);
+            here.unheard = None;
+            here.all.clear();
             here.said.clear();
             step(s, id, ImportStep::Look, Value::Null);
         }
@@ -339,7 +347,7 @@ pub(super) fn act(s: &mut State, act: Do) {
             let into = json!([{"of": of, "column": column, "field": field}]);
             step(s, id, ImportStep::Look, json!({ "into": into }));
         }
-        Do::All => here.all = !here.all,
+        Do::All(of) => lists::flip(&mut here.all, of),
         Do::Again => {
             here.failed = None;
             if let Some(x) = here.unheard.take() {
@@ -680,7 +688,8 @@ fn heard(s: &mut State, sent: Sent, said: Result<Value, No>) {
         }
         Want::Start(id) => {
             let here = &mut s.crm.import;
-            (here.on, here.start, here.all) = (Some(id), false, false);
+            (here.on, here.start) = (Some(id), false);
+            here.all.clear();
             here.said.clear();
             lines(s);
         }

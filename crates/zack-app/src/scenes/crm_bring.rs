@@ -1,7 +1,7 @@
 //! Bringing customers in and making one of two, with made up answers. For pictures.
 use super::*;
 use crate::model::wire_id;
-use crate::state::crm_import::{Do as Bring, Table};
+use crate::state::crm_import::{Do as Bring, Table, Unclear};
 use crate::state::crm_merge::Do as Merge;
 use serde_json::{Value, json};
 use zack_proto::ImportKind;
@@ -250,7 +250,8 @@ pub(super) fn show(s: &mut State, name: &str) {
         "ready-files" => from_files(s),
         "ready-all" => {
             in_state(s, "ready", 0, json!({}));
-            bring(s, Bring::All);
+            bring(s, Bring::All(Unclear::Owners));
+            bring(s, Bring::All(Unclear::Fields));
         }
         "writing" => in_state(s, "writing", 43, json!({})),
         "elsewhere" => elsewhere(s),

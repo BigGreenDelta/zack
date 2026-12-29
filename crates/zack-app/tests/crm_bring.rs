@@ -179,7 +179,7 @@ fn a_key_leads_through_what_comes_in_to_the_import_and_back() {
         "K-1001",
         "does not fit there",
         "Ada Example",
-        "2 more",
+        "1 more",
     ] {
         assert!(ui.says(words), "{words}");
     }
@@ -187,9 +187,13 @@ fn a_key_leads_through_what_comes_in_to_the_import_and_back() {
     assert!(!ui.says("Nothing in Zack changes yet"));
     // What Zack is sure of stays a press away.
     assert!(!ui.says("Nora Known") && !ui.says("Vorname"));
-    ui.click("bring-all");
-    assert!(ui.says("Nora Known") && ui.says("Vorname"));
-    ui.click("bring-all");
+    ui.click("bring-all-Owners");
+    assert!(ui.says("Nora Known") && !ui.says("Vorname"));
+    ui.click("bring-all-Owners");
+    ui.click("bring-all-Fields");
+    assert!(!ui.says("Nora Known") && ui.says("Vorname"));
+    ui.click("bring-all-Fields");
+    assert!(ui.says("Owners") && ui.says("Fields"));
 
     ui.click("bring-person-41000001");
     let person = ui.s().db.who.iter().find(|w| w.human).unwrap().name.clone();
