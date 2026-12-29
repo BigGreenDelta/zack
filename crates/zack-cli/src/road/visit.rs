@@ -1,6 +1,6 @@
 //! A visit on this computer: the server side of SSH for one visitor. Who it is was proven by the road
 //! before the first byte arrived here, so this asks for no key and no password.
-use super::host::{End, Host, Said, Size, Start, Terminal, Work};
+use super::host::{End, Host, Run, Said, Size, Start, Terminal, Work};
 use russh::{
     Channel, ChannelId, ChannelMsg, ChannelOpenFailure, ChannelReadHalf, ChannelWriteHalf,
     keys::{Algorithm, PrivateKey},
@@ -200,11 +200,11 @@ async fn session(mut channel: Channel<Msg>, host: Arc<dyn Host>, works: Works) {
             }) if passes(&name) && what.env.len() < 32 => what.env.push((name, value)),
             Some(ChannelMsg::RequestShell { .. }) => break,
             Some(ChannelMsg::Exec { command, .. }) => {
-                what.command = Some(String::from_utf8_lossy(&command).into_owned());
+                what.run = Some(Run::read(&String::from_utf8_lossy(&command)));
                 break;
             }
             Some(ChannelMsg::RequestSubsystem { name, .. }) if name == "sftp" => {
-                what.command = host.files();
+                what.run = host.files().map(|program| Run::Words(vec![program]));
                 break;
             }
             Some(ChannelMsg::Close) | None => return,

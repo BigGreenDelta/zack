@@ -489,11 +489,7 @@ pub async fn on(store: &Store, exe: &Path, name: &str, command: &[String]) -> Re
     let config = ssh::write(store, exe)?;
     let line = match command {
         [one] => one.clone(),
-        many => many
-            .iter()
-            .map(|part| quoted(part))
-            .collect::<Vec<_>>()
-            .join(" "),
+        many => host::Run::words(many),
     };
     let mut ssh = tokio::process::Command::new(os::program("ssh"));
     ssh.arg("-F").arg(config).arg(format!("{name}.zack"));
@@ -503,29 +499,4 @@ pub async fn on(store: &Store, exe: &Path, name: &str, command: &[String]) -> Re
     let status = ssh.status().await;
     let status = status.map_err(|e| Error::invalid(format!("ssh does not start: {e}")))?;
     Ok(os::exit_code(status))
-}
-/// One word for the shell over there.
-fn quoted(part: &str) -> String {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_./=:,@%+".contains(&b);
-    match !part.is_empty() && part.bytes().all(plain) {
-        true => part.into(),
-        false => format!("'{}'", part.replace('\'', "'\\''")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn words_stay_words_in_the_other_shell() {
-        for (part, same) in [
-            ("ls", "ls"),
-            ("a b", "'a b'"),
-            ("it's", "'it'\\''s'"),
-            ("", "''"),
-            ("$HOME", "'$HOME'"),
-        ] {
-            assert_eq!(quoted(part), same);
-        }
-    }
 }

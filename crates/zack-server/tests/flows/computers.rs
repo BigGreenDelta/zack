@@ -1,7 +1,11 @@
 //! The computers of a person reach each other: two real listeners in homes of their own, the real
 //! server between them, and the `ssh` of this system. Neither listener has a way but the relay.
 use super::*;
-use std::{collections::BTreeSet, net::IpAddr};
+use std::{
+    collections::BTreeSet,
+    io::{Read, Write},
+    net::IpAddr,
+};
 use tokio::io::{AsyncReadExt, AsyncWrite};
 use zack_cli::road::{net, trust};
 use zack_proto::road::{Belongs, Key};
@@ -18,8 +22,97 @@ struct Computer {
 struct Line {
     code: String,
     key: String,
-    adding: Child,
+    adding: Terminal,
     screen: Log,
+}
+/// A program in a terminal of its own, with a person in front of it.
+struct Terminal {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    keys: Arc<Mutex<Box<dyn Write + Send>>>,
+    _screen: Box<dyn portable_pty::MasterPty + Send>,
+}
+impl Terminal {
+    fn start(command: &Command) -> (Self, Log) {
+        let size = portable_pty::PtySize {
+            rows: 60,
+            cols: 500,
+            ..Default::default()
+        };
+        let pair = portable_pty::native_pty_system().openpty(size).unwrap();
+        let command = command.as_std();
+        let mut line = portable_pty::CommandBuilder::new(command.get_program());
+        line.args(command.get_args());
+        line.env_clear();
+        for (name, value) in command.get_envs() {
+            line.env(name, value.unwrap_or_default());
+        }
+        let child = pair.slave.spawn_command(line).unwrap();
+        drop(pair.slave);
+        let log = Log::default();
+        let keys = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
+        let mut said = pair.master.try_clone_reader().unwrap();
+        std::thread::spawn({
+            let (log, keys) = (log.clone(), keys.clone());
+            move || {
+                let (mut all, mut part, mut answered) = (vec![], [0; 4096], false);
+                while let Ok(n @ 1..) = said.read(&mut part) {
+                    all.extend(&part[..n]);
+                    // Windows asks where the cursor is and says nothing before it knows.
+                    if !answered && all.windows(4).any(|part| part == b"\x1b[6n") {
+                        let _ = keys.lock().unwrap().write_all(b"\x1b[1;1R");
+                        answered = true;
+                    }
+                    *log.lock().unwrap() = plain(&String::from_utf8_lossy(&all));
+                }
+            }
+        });
+        let it = Self {
+            child,
+            keys,
+            _screen: pair.master,
+        };
+        (it, log)
+    }
+    async fn success(&mut self) -> bool {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.success();
+            }
+            assert!(Instant::now() < until, "it does not end");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+/// What a terminal shows, without the signs that move the cursor. Windows moves it over spaces.
+fn plain(said: &str) -> String {
+    let (mut out, mut all) = (String::new(), said.chars());
+    while let Some(c) = all.next() {
+        match c {
+            '\r' => {}
+            '\x1b' => match all.next() {
+                Some('[') => {
+                    all.find(|c| ('@'..='~').contains(c));
+                    out.push(' ');
+                }
+                Some(']') => drop(all.find(|c| *c == '\x07')),
+                _ => {}
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+/// The same in the shell of each system.
+fn either(unix: &str, powershell: &str) -> String {
+    if cfg!(windows) { powershell } else { unix }.to_owned()
+}
+/// Says back what it hears.
+fn echoes() -> String {
+    either(
+        "cat",
+        "[Console]::OpenStandardInput().CopyTo([Console]::OpenStandardOutput())",
+    )
 }
 impl Line {
     fn both(&self) -> String {
@@ -35,14 +128,17 @@ impl Line {
     async fn number(&self) -> String {
         let find = |screen: &str| {
             let rest = &screen[screen.find("show this number:")?..];
-            let number = rest.lines().nth(2)?.trim().to_owned();
+            let mut lines = rest.lines().map(str::trim);
+            let number = lines.find(|line| line.starts_with(|c: char| c.is_ascii_digit()))?;
+            let number = number.to_owned();
             rest.contains("n and Enter: no.").then_some(number)
         };
         seen(&self.screen, "the number", find).await
     }
-    async fn press(&mut self, keys: &str) {
-        let input = self.adding.stdin.as_mut().unwrap();
-        input.write_all(keys.as_bytes()).await.unwrap();
+    fn press(&mut self, keys: &str) {
+        let mut input = self.adding.keys.lock().unwrap();
+        input.write_all(keys.as_bytes()).unwrap();
+        input.flush().unwrap();
     }
 }
 async fn listen(stack: &Stack, cli: &Cli) -> (Child, Log) {
@@ -70,39 +166,17 @@ impl Computer {
     }
     async fn is_up(&self) {
         let until = Instant::now() + Duration::from_secs(30);
-        let folder = self.cli.profile_path().parent().unwrap().to_owned();
-        let id = folder.file_name().unwrap().to_str().unwrap();
-        let socket = self.cli.home.0.join(format!("zack/daemon-{id}.sock"));
-        while tokio::net::UnixStream::connect(&socket).await.is_err() {
-            assert!(Instant::now() < until, "{}", self.log.lock().unwrap());
+        while !self.log.lock().unwrap().contains("Listening for") {
+            assert!(Instant::now() < until, "it does not start");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
     /// Runs `zack` in a terminal of its own.
-    async fn terminal(&self, line: &str) -> Command {
-        let shape = self.cli.command(&[]).await;
-        let mut script = Command::new("script");
-        script.env_clear();
-        for (name, value) in shape.as_std().get_envs() {
-            script.env(name, value.unwrap_or_default());
-        }
-        let line = format!("{} {line}", zack_binary().await.display());
-        script.args(["-qefc", &line, "/dev/null"]);
-        script
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        script.kill_on_drop(true);
-        script
+    async fn terminal(&self, args: &[&str]) -> (Terminal, Log) {
+        Terminal::start(&self.cli.command(args).await)
     }
     async fn line(&self, name: &str) -> Line {
-        let command = self
-            .terminal(&format!("computer add --name {name}"))
-            .await
-            .spawn();
-        let mut adding = command.unwrap();
-        let screen = Log::default();
-        follow(adding.stdout.take().unwrap(), screen.clone());
+        let (adding, screen) = self.terminal(&["computer", "add", "--name", name]).await;
         let find = |screen: &str| {
             let address = after(screen, "curl -fsSL ")?;
             let key = after(screen, "| ZACK_KEY=")?;
@@ -126,7 +200,7 @@ impl Computer {
             log.contains(&number).then_some(())
         })
         .await;
-        line.press(if both { "b\n" } else { "\n" }).await;
+        line.press(if both { "b\r" } else { "\r" });
         let done = joining.wait().await.unwrap();
         assert!(done.success(), "{}", log.lock().unwrap());
         assert!(
@@ -137,7 +211,7 @@ impl Computer {
         let (listener, log) = listen(stack, &cli).await;
         line.shows(&format!("{name} is ready.")).await;
         line.shows(&format!("ssh {name}.zack")).await;
-        assert!(line.adding.wait().await.unwrap().success());
+        assert!(line.adding.success().await);
         let profile = serde_json::from_slice(&fs::read(cli.profile_path()).unwrap()).unwrap();
         Self {
             cli: Cli { profile, ..cli },
@@ -253,21 +327,23 @@ async fn a_line_opens_a_computer_for_ssh() {
     let a = Computer::first(&stack).await;
     let b = a.add(&stack, "b", false).await;
 
-    let run = a.runs(&b, "echo \"$ZACK_HOME\"; echo no >&2; exit 7").await;
+    let line = either(
+        "echo \"$ZACK_HOME\"; echo no >&2; exit 7",
+        "$env:ZACK_HOME; [Console]::Error.WriteLine('no'); exit 7",
+    );
+    let run = a.runs(&b, &line).await;
     assert_eq!(run.status.code(), Some(7), "{}", show(&run.stderr));
     assert_eq!(
         show(&run.stdout).trim(),
         b.cli.home.0.join("zack").to_str().unwrap()
     );
-    assert_eq!(show(&run.stderr), "no\n");
-    // The same without the settings of `ssh`, for agents.
-    let run = a
-        .cli
-        .run(&["on", "b", "--", "printf", "%s", "a  b"], "")
-        .await;
+    assert_eq!(show(&run.stderr).trim(), "no");
+    // The same without the settings of `ssh`, for agents. A word stays a word on every system.
+    let words = ["on", "b", "--", "git", "-c", "x.y=a  'b'", "config", "x.y"];
+    let run = a.cli.run(&words, "").await;
     assert_eq!(
-        (show(&run.stdout), run.status.code()),
-        ("a  b".into(), Some(0)),
+        (show(&run.stdout).trim(), run.status.code()),
+        ("a  'b'", Some(0)),
         "{}",
         show(&run.stderr)
     );
@@ -277,35 +353,23 @@ async fn a_line_opens_a_computer_for_ssh() {
         .flat_map(|_| keys::random::<32>())
         .collect();
     let (here, back) = (a.cli.home.0.join("much"), a.cli.home.0.join("back"));
-    let there = b.cli.home.0.join("much");
+    let there = b.cli.home.0.join("there");
     fs::write(&here, &much).unwrap();
     let began = Instant::now();
+    let to = format!("of={}", there.display());
     let mut up = a
-        .ssh(
-            &[],
-            &b,
-            &format!("cat >{0} && sha256sum <{0}", there.display()),
-        )
+        .cli
+        .command(&["on", "b", "--", "dd", "bs=65536", &to])
         .await;
-    let up = up
-        .stdin(fs::File::open(&here).unwrap())
-        .output()
-        .await
-        .unwrap();
-    assert_eq!(
-        show(&up.stdout).split(' ').next().unwrap(),
-        sum(&much),
-        "{}",
-        show(&up.stderr)
-    );
+    let up = up.stdin(fs::File::open(&here).unwrap()).output();
+    let up = up.await.unwrap();
+    assert!(up.status.success(), "{}", show(&up.stderr));
+    assert_eq!(sum(&fs::read(&there).unwrap()), sum(&much));
     let half = began.elapsed();
-    let mut down = a.ssh(&[], &b, &format!("cat {}", there.display())).await;
-    let down = down
-        .stdout(fs::File::create(&back).unwrap())
-        .status()
-        .await
-        .unwrap();
-    assert!(down.success());
+    let from = there.to_str().unwrap();
+    let mut down = a.cli.command(&["on", "b", "--", "cat", from]).await;
+    let down = down.stdout(fs::File::create(&back).unwrap()).status();
+    assert!(down.await.unwrap().success());
     assert_eq!(sum(&fs::read(&back).unwrap()), sum(&much));
     println!(
         "50 MB there in {half:?}, and back in {:?}",
@@ -313,7 +377,8 @@ async fn a_line_opens_a_computer_for_ssh() {
     );
 
     // `scp`, where the program for it is installed.
-    if Path::new("/usr/lib/openssh/sftp-server").exists() {
+    let places = ["/usr/lib/openssh/sftp-server", "/usr/libexec/sftp-server"];
+    if places.iter().any(|at| Path::new(at).exists()) {
         let config = a.cli.home.0.join(".ssh/config");
         let copy = Command::new("scp")
             .env_clear()
@@ -341,19 +406,20 @@ async fn a_line_opens_a_computer_for_ssh() {
     let page = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = page.local_addr().unwrap().port();
     let served = std::thread::spawn(move || {
-        use std::io::Write;
         page.accept().unwrap().0.write_all(b"page").unwrap();
     });
     let way = format!("127.0.0.1:{port}");
     let page = a.ssh(&["-W", &way], &b, "").await.output().await.unwrap();
     assert_eq!(show(&page.stdout), "page", "{}", show(&page.stderr));
     served.join().unwrap();
-    let other = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
-    other.set_nonblocking(true).unwrap();
-    let way = other.local_addr().unwrap().to_string();
-    let no = a.ssh(&["-W", &way], &b, "").await.output().await.unwrap();
-    assert!(!no.status.success(), "{}", show(&no.stderr));
-    assert!(other.accept().is_err(), "it got around that computer");
+    // A Mac has only one address of its own.
+    if let Ok(other) = std::net::TcpListener::bind("127.0.0.2:0") {
+        other.set_nonblocking(true).unwrap();
+        let way = other.local_addr().unwrap().to_string();
+        let no = a.ssh(&["-W", &way], &b, "").await.output().await.unwrap();
+        assert!(!no.status.success(), "{}", show(&no.stderr));
+        assert!(other.accept().is_err(), "it got around that computer");
+    }
 
     // One way: the new one does not come to the first, until somebody there lets it.
     b.refused(&a, "does not let b in").await;
@@ -362,24 +428,21 @@ async fn a_line_opens_a_computer_for_ssh() {
         show(&no.stderr).contains("Only a person"),
         "an agent opened a computer"
     );
-    let said = a
-        .terminal("computer allow b")
-        .await
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .unwrap();
-    assert!(
-        show(&said.stdout).contains("may come to this computer"),
-        "{}",
-        show(&said.stdout)
-    );
-    assert_eq!(show(&b.runs(&a, "echo in").await.stdout), "in\n");
+    let (mut allow, said) = a.terminal(&["computer", "allow", "b"]).await;
+    assert!(allow.success().await, "{}", said.lock().unwrap());
+    seen(&said, "the yes", |said| {
+        said.contains("may come to this computer").then_some(())
+    })
+    .await;
+    assert_eq!(show(&b.runs(&a, "echo in").await.stdout).trim(), "in");
 
     // The list, the page and the diary say the same.
     let list = a.says(&["computer", "list"]).await;
     let row = list.lines().find(|row| row.starts_with("b "));
-    assert!(row.is_some_and(|row| row.ends_with(" on, Linux")), "{list}");
+    assert!(
+        row.is_some_and(|row| row.ends_with(&format!(" on, {}", zack_cli::road::system()))),
+        "{list}"
+    );
     let page = stack.get("/computers").await.is(200).body;
     assert!(
         page.contains("<b>b</b>") && page.contains("zack computer add"),
@@ -390,7 +453,7 @@ async fn a_line_opens_a_computer_for_ssh() {
         diary.contains(&format!("{}  came here", a.name())),
         "{diary}"
     );
-    assert!(!diary.contains("sha256sum"), "nobody notes what was typed");
+    assert!(!diary.contains("65536"), "nobody notes what was typed");
     // The key of a line and the key of a computer never reach the server.
     assert_eq!(
         stack.stored(text(&b.own()["secret"])).await,
@@ -438,7 +501,7 @@ async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
         .await
         .is(200);
     assert!(script.body.contains("exit 1") && !script.body.contains("CODE="));
-    line.adding.kill().await.unwrap();
+    line.adding.child.kill().unwrap();
 
     // One that is too old.
     let mut line = a.line("b").await;
@@ -453,16 +516,16 @@ async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
         log.contains("too old").then_some(())
     })
     .await;
-    line.adding.kill().await.unwrap();
+    line.adding.child.kill().unwrap();
 
     // A person who sees another number says no.
     let mut line = a.line("b").await;
     let (_home, mut joining, log) = join(&stack, &line.both()).await;
     line.number().await;
-    line.press("n\n").await;
+    line.press("n\r");
     assert!(!joining.wait().await.unwrap().success());
     seen(&log, "the no", |log| log.contains("said no").then_some(())).await;
-    assert!(!line.adding.wait().await.unwrap().success());
+    assert!(!line.adding.success().await);
     // Nothing of these is signed in, and none is in the list.
     let left = "SELECT count(*) FROM connections WHERE workspace_id=$1 AND revoked_at IS NULL AND scopes<>'{}' AND device_label='Test-Host'";
     assert_eq!(stack.count(left).await, 0);
@@ -544,12 +607,15 @@ async fn a_removed_computer_is_out_at_once() {
     let b = a.add(&stack, "b", true).await;
     let c = b.add(&stack, "c", false).await;
     // A signature of one that may go to the others counts at all of them.
-    assert_eq!(show(&a.runs(&c, "echo in").await.stdout), "in\n");
+    assert_eq!(show(&a.runs(&c, "echo in").await.stdout).trim(), "in");
 
     let pid = c.cli.home.0.join("pid");
-    let mut open = b
-        .ssh(&[], &c, &format!("echo $$ >{}; cat", pid.display()))
-        .await;
+    let at = pid.display();
+    let line = either(
+        &format!("echo $$ >{at}; "),
+        &format!("[IO.File]::WriteAllText('{at}', \"$PID\"); "),
+    );
+    let mut open = b.ssh(&[], &c, &(line + &echoes())).await;
     let mut open = open.stdin(Stdio::piped()).spawn().unwrap();
     let (mut input, mut output) = (open.stdin.take().unwrap(), open.stdout.take().unwrap());
     echo(&mut input, &mut output, "one\n").await;
@@ -580,7 +646,17 @@ async fn a_removed_computer_is_out_at_once() {
     );
     println!("the shell ended {:?} after the removal", began.elapsed());
     let pid = fs::read_to_string(&pid).unwrap();
-    let gone = || !Path::new("/proc").join(pid.trim()).exists();
+    let gone = || {
+        let look = match cfg!(windows) {
+            true => std::process::Command::new("tasklist")
+                .args(["/NH", "/FI", &format!("PID eq {}", pid.trim())])
+                .output(),
+            false => std::process::Command::new("ps")
+                .args(["-o", "pid=", "-p", pid.trim()])
+                .output(),
+        };
+        !show(&look.unwrap().stdout).contains(pid.trim())
+    };
     while !gone() {
         assert!(
             began.elapsed() < Duration::from_secs(5),
@@ -592,7 +668,7 @@ async fn a_removed_computer_is_out_at_once() {
     assert!(!again.status.success() && again.stdout.is_empty());
 
     // The others still trust what it added before, and nobody needs a new line.
-    assert_eq!(show(&a.runs(&c, "echo in").await.stdout), "in\n");
+    assert_eq!(show(&a.runs(&c, "echo in").await.stdout).trim(), "in");
     let key = trust::public(&b.key());
     assert!(c.own()["removed"].as_array().unwrap().contains(&json!(key)));
     // An old backup of the server brings it back into the list, and no computer lets it in.
@@ -633,7 +709,7 @@ async fn a_shell_outlasts_a_restart_of_the_server() {
     let a = Computer::first(&stack).await;
     let b = a.add(&stack, "b", false).await;
     let mut open = a
-        .ssh(&[], &b, "cat")
+        .ssh(&[], &b, &echoes())
         .await
         .stdin(Stdio::piped())
         .spawn()
@@ -678,6 +754,14 @@ async fn nobody_else_is_ever_asked() {
     let asked = asked.lock().unwrap().clone();
     assert_eq!(asked, BTreeSet::from(["localhost".to_owned()]));
 
+    #[cfg(target_os = "linux")]
+    no_other_way(&stack, [&a, &b]);
+    // Nobody went through the proxy that all of them were told about.
+    let knocked = stack.proxy.accept().map(|_| ()).unwrap_err();
+    assert_eq!(knocked.kind(), std::io::ErrorKind::WouldBlock);
+}
+#[cfg(target_os = "linux")]
+fn no_other_way(stack: &Stack, computers: [&Computer; 2]) {
     // The listeners themselves: no UDP at all, and no TCP but to the server.
     let port = stack
         .origin
@@ -686,7 +770,7 @@ async fn nobody_else_is_ever_asked() {
         .unwrap()
         .parse::<u16>()
         .unwrap();
-    for computer in [&a, &b] {
+    for computer in computers {
         let pid = computer.listener.id().unwrap();
         let links = fs::read_dir(format!("/proc/{pid}/fd")).unwrap().flatten();
         let links = links.filter_map(|link| fs::read_link(link.path()).ok());
@@ -718,13 +802,13 @@ async fn nobody_else_is_ever_asked() {
             }
         }
     }
-    // Nobody went through the proxy that all of them were told about.
-    let knocked = stack.proxy.accept().map(|_| ()).unwrap_err();
-    assert_eq!(knocked.kind(), std::io::ErrorKind::WouldBlock);
 }
 
+// The whole way of an update needs a program that may be changed. A Mac refuses one without its seal.
 /// Ends what runs from this folder, also the listeners that nobody started here.
+#[cfg(target_os = "linux")]
 struct Ends(PathBuf);
+#[cfg(target_os = "linux")]
 impl Drop for Ends {
     fn drop(&mut self) {
         for entry in fs::read_dir("/proc").unwrap().flatten() {
@@ -736,6 +820,7 @@ impl Drop for Ends {
         }
     }
 }
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_update_that_loses_the_server_goes_back() {
     let stack = Stack::new().await;
@@ -753,7 +838,7 @@ async fn an_update_that_loses_the_server_goes_back() {
     );
     let curl = bin.join("curl");
     fs::write(&curl, format!("#!/bin/sh\ncat <<'END'\n{install}\nEND\n")).unwrap();
-    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    chmod(&curl, 0o755);
     let zack = async |program: &Path, args: &[&str]| {
         let shape = b.cli.command(args).await;
         let mut command = Command::new(program);
@@ -783,7 +868,7 @@ async fn an_update_that_loses_the_server_goes_back() {
 
     let update = async |new: &[u8], said: &str| {
         fs::write(&next, new).unwrap();
-        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
+        chmod(&next, 0o755);
         zack(&program, &["computer", "update"]).await;
         let until = Instant::now() + Duration::from_secs(120);
         loop {
@@ -798,11 +883,11 @@ async fn an_update_that_loses_the_server_goes_back() {
     let good = [&old[..], b"\n"].concat();
     update(&good, "the new version runs").await;
     assert!(fs::read(&program).unwrap() == good);
-    assert_eq!(show(&a.runs(&b, "echo in").await.stdout), "in\n");
+    assert_eq!(show(&a.runs(&b, "echo in").await.stdout).trim(), "in");
 
     update(b"#!/bin/sh\nexit 1\n", "The old one runs again").await;
     assert!(fs::read(&program).unwrap() == good);
-    assert_eq!(show(&a.runs(&b, "echo in").await.stdout), "in\n");
+    assert_eq!(show(&a.runs(&b, "echo in").await.stdout).trim(), "in");
     // The first listener made room.
     assert!(b.listener.wait().await.is_ok());
 }
