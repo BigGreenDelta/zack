@@ -630,6 +630,8 @@ enum Timer {
     Drafts,
     /// Another try to save what is on screen before the workspace closes.
     Close,
+    /// Looks how far an import is.
+    Import,
 }
 
 /// Fields of the New issue and New project dialogs.
@@ -1222,6 +1224,7 @@ impl State {
                     "light-icon" => self.settings.light = true,
                     "lestack" => self.settings.asked = true,
                     "crm-folded" => self.crm.fold = true,
+                    w if w.starts_with("crm-lists:") => self.read_crm_lists(&w[10..]),
                     w => self.read_shape(w),
                 }
             }
@@ -2099,6 +2102,7 @@ impl State {
             Act::Time(TimeAct::More(id)) => self.time_items(id),
             Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
             Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
+            Act::Crm(CrmAct::Lists(act)) => crm_lists::choices(self, act),
             _ => vec![],
         }
     }
@@ -2765,6 +2769,8 @@ impl State {
         word(!language.is_empty(), format!("language:{language}"));
         let lists = self.shape_words();
         word(!lists.is_empty(), lists.trim().into());
+        let lists = self.crm_lists_word();
+        word(lists.is_some(), lists.unwrap_or_default());
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -3044,6 +3050,7 @@ impl State {
             None if self.props.adding.is_some() && self.props.adding == self.open => {
                 Some("sub-title")
             }
+            None if self.crm.lists.cell.is_some() => Some("crm-cell"),
             None => self.plan.typing.as_ref().map(|x| x.1.field()),
             _ => None,
         }
@@ -3621,6 +3628,10 @@ impl State {
 
     fn fire(&mut self, t: Timer) -> bool {
         match t {
+            Timer::Import => {
+                crm_import::tick(self);
+                true
+            }
             Timer::Toast(id) => {
                 let hint = self.hint();
                 let over = |x: &Toast| x.id == id && Some(&*x.text) != hint;

@@ -25,16 +25,30 @@ fn act(act: Do) -> Act {
     Act::Settings(act)
 }
 
-pub fn view(s: &State) -> El {
-    let t = &s.t;
+/// The title and the pages. How customers work is one of them, with a screen of its own.
+pub(super) fn top(s: &State, width: f32) -> El {
+    let customers = s.screen == Screen::CrmSetup;
     let page = s.settings.page;
-    let tab = |name: &str, p| (name.to_string(), page == p, act(Do::Show(p)));
-    let tabs = vec![
+    let tab = |name: &str, p| {
+        let on = page == p && !customers;
+        (name.to_string(), on, act(Do::Show(p)))
+    };
+    let mut tabs = vec![
         tab(t!("company.you"), Page::You),
         tab(t!("company.look"), Page::Look),
         tab(t!("company.this_computer"), Page::Computer),
         tab(t!("overlays.team"), Page::Team),
     ];
+    if s.has_crm() {
+        let name = t!("crm_app.customers").to_string();
+        tabs.push((name, customers, Act::Go(Screen::CrmSetup)));
+    }
+    let title = t!("company.settings");
+    header_in(&s.t, title, tabs, vec![], width - 130.0)
+}
+
+pub fn view(s: &State) -> El {
+    let page = s.settings.page;
     let (outer, inner) = tables("settings");
     let inner = inner.max_w(WIDTH).children(match page {
         Page::You => you(s),
@@ -45,7 +59,7 @@ pub fn view(s: &State) -> El {
     col()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(t, t!("company.settings"), tabs, vec![]))
+        .child(top(s, f32::MAX))
         .child(outer.child(inner))
 }
 
@@ -362,5 +376,21 @@ fn team(s: &State) -> Vec<El> {
         let note = para(note, META, t.ink3).px(8.0).pb(8.0);
         std::iter::once(note).chain(parts).collect()
     }));
+    if s.has_crm() {
+        all.push(group(t, t!("crm_app.customers")));
+        all.push(line(
+            t,
+            "HubSpot",
+            t!("crm_bring.settings_text"),
+            Some(button(
+                t,
+                Kind::Secondary,
+                Some(&icons::ARROWDOWN),
+                t!("crm_bring.import"),
+                "",
+                Act::Go(Screen::CrmImport),
+            )),
+        ));
+    }
     all
 }

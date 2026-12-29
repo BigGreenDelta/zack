@@ -59,7 +59,14 @@ async fn answer(login: Option<Login>, http: &reqwest::Client, ask: &Ask) -> Resu
     let writes = op.kind != zack_proto::Kind::Read;
     let key = writes.then_some(&*ask.key);
     match login.post(http, ask.op, key, None, body).await {
-        Ok(mut reply) => Ok(reply["data"].take()),
+        Ok(mut reply) => {
+            let mut data = reply["data"].take();
+            // What undoes this write, for a screen that offers it.
+            if data.is_object() && reply["event_id"].is_string() {
+                data["event_id"] = reply["event_id"].take();
+            }
+            Ok(data)
+        }
         Err(Fail::No(said)) => Err(No {
             code: said["code"].as_str().unwrap_or("refused").into(),
             text: match said["message"].as_str() {

@@ -103,5 +103,6 @@ pub(super) fn group(
             Screen::Reports,
         ),
     ]);
+    out.extend(crm_import::going(s).filter(|_| !mini));
     out
 }
