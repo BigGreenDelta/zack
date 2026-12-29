@@ -1,0 +1,240 @@
+//! A v1 filing job can be for any document. Only promote chat saves with
+//! a human author or a verified human behind the saving agent.
+use super::*;
+
+/// Keep just the header and a fingerprint in the plan, like file contents.
+/// The rest of the text stays in the read-only snapshot until insert.
+pub(super) async fn read(
+    snapshot: &mut PgConnection,
+    tables: &HashSet<String>,
+) -> Result<Vec<Value>, String> {
+    let meeting = if tables.contains("meeting") {
+        "EXISTS (SELECT FROM meeting m WHERE m.source_id=s.id)"
+    } else {
+        "false"
+    };
+    sqlx::query_scalar(&format!(
+        "SELECT jsonb_build_object('id',id,'created_at',created_at,'kind',kind,
+         'title',title,'created_by',created_by,'meta',meta,'meeting',{meeting},
+         'header',left(text,8192),'length',length(text),
+         'digest',sha256(convert_to(text,'UTF8')))
+         FROM source s ORDER BY id"
+    ))
+    .fetch_all(snapshot)
+    .await
+    .map_err(|e| fail("reading saved chat headers", &e))
+}
+
+#[derive(Default)]
+struct Header<'a> {
+    app: Option<&'a str>,
+    folder: Option<&'a str>,
+    start: Option<Time>,
+    end: Option<Time>,
+}
+
+// The v1 CLI wrote these two lines in the preamble. Never use anything
+// from the conversation to establish identity, session or ownership.
+fn header<'a>(row: &'a Value, session: &str) -> Header<'a> {
+    let mut parsed = Header::default();
+    let mut lines = row["header"]
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .take_while(|l| *l != "---");
+    let Some(from) = lines.find_map(|l| l.strip_prefix("From: ")) else {
+        return parsed;
+    };
+    let Some((app, folder)) = from.split_once(&format!(", session {session}, folder ")) else {
+        return parsed;
+    };
+    parsed.app = Some(app);
+    parsed.folder = Some(folder);
+    let minute = |s| {
+        chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M")
+            .ok()
+            .map(|t| t.and_utc())
+    };
+    if let Some((a, b)) = lines
+        .next()
+        .and_then(|l| l.strip_prefix("Covers: "))
+        .and_then(|l| l.split_once(" UTC, "))
+        .and_then(|(t, _)| t.split_once(" to "))
+    {
+        parsed.start = minute(a);
+        parsed.end = minute(b);
+    }
+    parsed
+}
+
+type Pages = HashMap<Id, BTreeSet<Id>>;
+
+// v1's pagesFrom looks for the UUID in either citation field. Index each
+// citation once, including older labels containing a URL or surrounding text.
+fn pages(source: &Source) -> Pages {
+    let mut index = Pages::new();
+    for entry in source.rows("doc_entry") {
+        if !matches!(entry["review_state"].as_str(), Some("accepted" | "pending")) {
+            continue;
+        }
+        let Some(page) = uuid(entry, "doc_id") else {
+            continue;
+        };
+        for field in ["source", "source_ref"] {
+            let Some(label) = text(entry, field) else {
+                continue;
+            };
+            for token in label.split(|c: char| !c.is_ascii_hexdigit() && c != '-') {
+                if let Ok(id) = token.parse() {
+                    index.entry(id).or_default().insert(page);
+                }
+            }
+        }
+    }
+    index
+}
+
+fn chat(
+    row: &Value,
+    people: &HashMap<Id, Id>,
+    jobs: &HashMap<Id, Option<&Value>>,
+    pages: &Pages,
+) -> Result<Value, &'static str> {
+    let id = uuid(row, "id").ok_or("missing source id")?;
+    let meta = &row["meta"];
+    let job = match jobs.get(&id) {
+        Some(None) => return Err("ambiguous filing owner"),
+        other => other.copied().flatten(),
+    };
+    let actor = uuid(row, "created_by").ok_or("missing creator")?;
+    let owner = people.get(&actor).ok_or("no human owner")?;
+    if job.is_some_and(|j| uuid(&j["subject"], "person") != Some(*owner)) {
+        return Err("filing owner does not match creator");
+    }
+    if row["kind"] != "transcript" || row["meeting"] == true || !meta["meetingId"].is_null() {
+        return Err("document or meeting");
+    }
+    let session = text(meta, "session");
+    if meta["origin"] != "fast-save"
+        && !(job.is_some()
+            && meta["origin"].is_null()
+            && session.is_some()
+            && meta["part"].is_number())
+    {
+        return Err("no chat marker");
+    }
+    // A save from before multipart chats is a session of its own.
+    let single = format!("source:{id}");
+    let session = match session {
+        Some(s) if s.len() <= 720 => s,
+        None if meta["session"].is_null() && meta["part"].is_null() => &single,
+        _ => return Err("invalid session"),
+    };
+    let part = if meta["part"].is_null() {
+        1
+    } else {
+        meta["part"]
+            .as_i64()
+            .and_then(|n| i32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or("invalid part")?
+    };
+    if !matches!(row["length"].as_i64(), Some(1..=2_000_000)) || text(row, "title").is_none() {
+        return Err("invalid transcript or title");
+    }
+    let created = time(row, "created_at").ok_or("missing creation date")?;
+    let h = header(row, session);
+    let started = time(meta, "startedAt").or(h.start);
+    let ended = time(meta, "endedAt")
+        .or_else(|| time(meta, "meetingDate"))
+        .or(h.end);
+    if matches!((started, ended), (Some(a),Some(b)) if a>b) {
+        return Err("reversed chat dates");
+    }
+    let filed = pages.get(&id).cloned().unwrap_or_default();
+    let state = match job.map(|j| &j["state"]) {
+        Some(s) if matches!(s.as_str(), Some("waiting" | "leased" | "answered")) => "waiting",
+        Some(s) if matches!(s.as_str(), Some("failed" | "obsolete")) => "failed",
+        Some(s) if s != "done" => return Err("unknown filing state"),
+        None if meta["awaitingIntake"] == true => "waiting",
+        _ if filed.is_empty() => "skipped",
+        _ => "filed",
+    };
+    let urgent = job
+        .and_then(|j| j["urgent"].as_bool())
+        .unwrap_or(meta["urgent"] == true);
+    Ok(
+        json!({"id":id,"owner_id":owner,"actor_id":actor,"title":row["title"],
+        "app":text(meta,"app").or(h.app).unwrap_or("unknown"),
+        "folder":text(meta,"folder").or(h.folder),"session":session,"part":part,
+        "started_at":started,"ended_at":ended,"note":meta["note"].as_str(),"digest":row["digest"],
+        "created_at":created,"updated_at":job.and_then(|j|time(j,"finished_at")).unwrap_or(created),
+        "urgent":urgent,"state":state,"page_ids":filed,"result":job.and_then(|j|text(j,"reason"))}),
+    )
+}
+
+pub(super) fn map(mapper: &mut Mapper<'_>) {
+    let source = mapper.source;
+    if source.rows("source").is_empty() {
+        return;
+    }
+    // Do not use mapper.human here. It assigns an orphaned bot to the
+    // workspace owner solely to preserve attribution for historical rows.
+    let actors = source.rows("actor");
+    let humans: HashSet<_> = actors
+        .iter()
+        .filter(|a| a["kind"] == "human")
+        .filter_map(|a| uuid(a, "id"))
+        .collect();
+    let people = actors
+        .iter()
+        .filter_map(|a| {
+            let id = uuid(a, "id")?;
+            let person = match a["kind"].as_str()? {
+                "agent" => uuid(a, "owner_id")?,
+                "human" => id,
+                _ => return None,
+            };
+            humans.contains(&person).then_some((id, person))
+        })
+        .collect();
+    let mut jobs = HashMap::new();
+    for job in source.rows("ours_chore") {
+        if job["subject"]["kind"] == "file"
+            && let Some(id) = uuid(&job["subject"], "source")
+        {
+            jobs.entry(id)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(job));
+        }
+    }
+    let pages = pages(source);
+    for row in source.rows("source") {
+        match chat(row, &people, &jobs, &pages) {
+            Ok(saved) => {
+                let id = uuid(row, "id").unwrap();
+                mapper.push("source", row, id, "saved_chats", object("saved", id), saved);
+            }
+            Err(why) => mapper.report.skip("source", why),
+        }
+    }
+}
+
+pub(super) async fn copy(
+    tx: &mut crate::Tx<'_>,
+    snapshot: &mut PgConnection,
+    row: Value,
+) -> Result<(), sqlx::Error> {
+    let transcript: String = sqlx::query_scalar("SELECT text FROM source WHERE id=$1")
+        .bind(uuid(&row, "id"))
+        .fetch_one(snapshot)
+        .await?;
+    sqlx::query(
+        "INSERT INTO saved_chats(workspace_id,id,owner_id,actor_id,app,session,part,digest,title,folder,
+         started_at,ended_at,note,transcript,urgent,state,result,page_ids,created_at,updated_at)
+         SELECT workspace_id,id,owner_id,actor_id,app,session,part,digest,title,folder,
+         started_at,ended_at,note,$2,urgent,state,result,page_ids,created_at,updated_at
+         FROM jsonb_populate_record(NULL::saved_chats,$1)"
+    ).bind(row).bind(transcript).execute(&mut **tx).await?;
+    Ok(())
+}

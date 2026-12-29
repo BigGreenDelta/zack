@@ -9,6 +9,7 @@
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
+mod chats;
 mod extensions;
 mod files;
 mod issue_keys;
@@ -297,6 +298,9 @@ async fn read(
     }
     extensions::prepare(&mut values, report)?;
     let tables: HashSet<String> = tables.into_iter().collect();
+    if tables.contains("source") {
+        values.insert("source", chats::read(connection, &tables).await?);
+    }
     let finished = if tables.contains("event") {
         finished(connection).await?
     } else {
@@ -1736,6 +1740,7 @@ fn map<'a>(
     mapper.contacts()?;
     let actors = extensions::check_access(&mut mapper)?;
     if !contacts_only {
+        chats::map(&mut mapper);
         extensions::map(&mut mapper)?;
     }
     let mut archive = archive::plan(&mapper, source);
@@ -2098,6 +2103,10 @@ async fn put(
         row["workspace_id"] = json!(workspace);
         if item.table == "files" {
             files::copy(tx, snapshot, row)
+                .await
+                .map_err(|e| fail(&what, &e))?;
+        } else if item.table == "saved_chats" {
+            chats::copy(tx, snapshot, row)
                 .await
                 .map_err(|e| fail(&what, &e))?;
         } else if !item.table.is_empty() && item.table != "migration_map" {

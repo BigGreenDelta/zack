@@ -540,6 +540,8 @@ struct Record {
 
 pub(super) struct Plan<'a> {
     pub(super) source: &'a Source,
+    /// Do not copy a chat or its earlier text into the workspace archive.
+    chats: HashSet<Id>,
     /// The accountable human behind each actor.
     owners: HashMap<Id, Id>,
     /// The humans whose private pages, drafts, meetings and so on these are, in v1 or in v2.
@@ -576,6 +578,12 @@ pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
     let people = people.filter(|a| a["kind"] == "human" && a["removed_at"].is_null());
     let mut plan = Plan {
         source,
+        chats: mapper
+            .items
+            .iter()
+            .filter(|i| i.table == "saved_chats")
+            .filter_map(|i| uuid(&i.row, "id"))
+            .collect(),
         owners: mapper.owners.clone(),
         private,
         pages: pages.collect(),
@@ -905,7 +913,11 @@ impl<'c> Blocks<'c> {
         Ok(Self { connection, what })
     }
     async fn next(&mut self) -> Result<Vec<Value>, String> {
-        let rows = sqlx::query("FETCH 200 FROM legacy")
+        let fetch = match self.what {
+            "source" | "event" => "FETCH 4 FROM legacy",
+            _ => "FETCH 200 FROM legacy",
+        };
+        let rows = sqlx::query(fetch)
             .fetch_all(&mut *self.connection)
             .await
             .map_err(|e| fail(self.what, &e))?;
@@ -925,10 +937,16 @@ async fn whole(
     out: &mut Writer<'_>,
 ) -> Result<(), String> {
     // `$1` is always bound, so that one cursor fits every query.
-    let sql = format!(
-        "SELECT to_jsonb(t) FROM \"{table}\" t WHERE cardinality($1::text[])>=0 ORDER BY t.id"
-    );
-    let mut blocks = Blocks::open(snapshot, table, &sql, &[]).await?;
+    let mut names = Vec::new();
+    let filter = if table == "source" {
+        names.extend(plan.chats.iter().map(Id::to_string));
+        "t.id NOT IN (SELECT unnest($1::text[])::uuid)"
+    } else {
+        "cardinality($1::text[])>=0"
+    };
+    let sql = format!("SELECT to_jsonb(t) FROM \"{table}\" t WHERE {filter} ORDER BY t.id");
+    let ids: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut blocks = Blocks::open(snapshot, table, &sql, &ids).await?;
     loop {
         let rows = blocks.next().await?;
         if rows.is_empty() {
@@ -1074,6 +1092,12 @@ fn told(
         return Err(UNKNOWN);
     }
     let own = uuid(&event, "entity_id");
+    let saved = |kind: &str, id: Option<Id>| {
+        kind == "source" && id.is_some_and(|id| plan.chats.contains(&id))
+    };
+    if saved(entity, own) {
+        return Err("saved chat history stays in v1");
+    }
     let mut itself = false;
     for change in changes {
         let (kind, id) = (
@@ -1081,6 +1105,9 @@ fn told(
             uuid(change, "id"),
         );
         itself |= kind == entity && id == own;
+        if saved(kind, id) {
+            return Err("saved chat history stays in v1");
+        }
         let sides = [&change["before"], &change["after"]];
         plan.owners(kind, id, &sides, &mut private)?;
     }
@@ -1173,7 +1200,9 @@ impl Writer<'_> {
         let row = json!({"workspace_id":self.workspace,"id":id,"source_table":r.table,"source_id":r.id,"at":r.at,
             "actor_id":r.actor,"private_to":r.reader,"subject":r.subject,"data":r.data});
         self.waiting.push((row, source, name, digest));
-        if self.waiting.len() >= 200 {
+        if self.waiting.len() >= 200
+            || matches!(r.table, "source" | "event") && self.waiting.len() >= 4
+        {
             self.flush(tx).await?;
         }
         Ok(())
