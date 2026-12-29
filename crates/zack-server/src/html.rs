@@ -2645,7 +2645,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             Some(Input::RequestStop(Box::new(zack_proto::RequestStopInput {
                 id: d.id,
                 expected,
-                reason: "Seen".to_owned().try_into()?,
+                reason: "Seen".into(),
             })))
         }
         (Kind::Ask, "several") if d.several => {

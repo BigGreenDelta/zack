@@ -919,7 +919,6 @@ impl State {
             adding: Adding::default(),
             clips: clips::Clips::default(),
             house: house::Form::default(),
-            adding: Adding::default(),
             speech: voice::Speech::default(),
             vault_tab: false,
             vault_unavailable: false,
