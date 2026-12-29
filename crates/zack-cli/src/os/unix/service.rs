@@ -103,11 +103,16 @@ pub fn linger(on: bool) -> std::result::Result<bool, String> {
     // Nobody can type a password for it here.
     match call("loginctl", &["--no-ask-password", verb, &user]) {
         Ok(()) => Ok(true),
-        Err(_) => Err(format!(
-            "An administrator can change that with: loginctl {verb} {user}"
-        )),
+        Err(_) => Err(linger_advice(verb, &user)),
     }
 }
+fn linger_advice(verb: &str, user: &str) -> String {
+    if verb == "enable-linger" {
+        return zack_i18n::t!("credentials.linger", user = user);
+    }
+    format!("An administrator can change that with: loginctl {verb} {user}")
+}
+
 /// Has the service manager start what `service_file` describes, unless this is a test home.
 /// `changed`: the file is new. `restart`: the one that runs has an older sign-in.
 pub async fn start(
@@ -358,6 +363,14 @@ mod tests {
         },
     };
     use zack_proto::Id;
+
+    #[test]
+    fn enabling_linger_also_needs_a_sign_in_on_file() {
+        let advice = linger_advice("enable-linger", "alex");
+        assert!(advice.contains("loginctl enable-linger alex"));
+        assert!(advice.contains("zack disconnect") && advice.contains("zack computer add"));
+        assert!(!linger_advice("disable-linger", "alex").contains("--store"));
+    }
 
     fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         mutex.lock().unwrap_or_else(PoisonError::into_inner)
