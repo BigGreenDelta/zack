@@ -339,10 +339,10 @@ pub(super) fn choices(s: &State, act: &Do) -> Vec<MenuItem> {
 fn set(s: &mut State, field: &str, ids: &[String], value: Value) {
     if field == "stage" {
         let stage = value.as_str().and_then(|id| s.db.stage(id)).cloned();
-        return match stage {
-            Some(stage) => s.to_stage(ids, &stage),
-            None => {}
-        };
+        if let Some(stage) = stage {
+            s.to_stage(ids, &stage);
+        }
+        return;
     }
     let Some(known) = crm_fields::find(CrmKind::Deal, field, &[]) else {
         return;

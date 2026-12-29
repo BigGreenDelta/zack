@@ -1826,12 +1826,13 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     ui.run(Act::Close);
 
     // Somebody of the whole list without a project comes into this one.
-    let free = ui
-        .s()
-        .db
-        .contacts
-        .iter()
-        .find(|c| c.project.is_empty() && !c.email.is_empty());
+    let db = &ui.s().db;
+    let of = |id: &str| {
+        let row = db.row_of(&RecordId::new(CrmKind::Contact, id)).unwrap();
+        db.customer_at(&row.id).unwrap().project(db)
+    };
+    let mut free = db.contacts.iter();
+    let free = free.find(|c| of(&c.id).is_empty() && !c.email.is_empty());
     let (id, mail) = free.map(|c| (c.id.clone(), c.email.clone())).unwrap();
     ui.click("crm-line");
     ui.keys(&mail);

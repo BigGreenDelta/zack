@@ -851,7 +851,7 @@ pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
                 .radius(6.0),
         );
     }
-    end_row(e, s, (&i.id, &i.number()), said(s, i))
+    end_row(e, s, (&i.id, i.number()), said(s, i))
 }
 /// How long ago something was, at the end of a row.
 pub(super) fn age(t: &Tokens, at: &str) -> El {
@@ -1346,7 +1346,7 @@ fn card(s: &State, i: &Issue, line: f32, height: Option<f32>) -> El {
     if let Some(h) = height {
         e = e.h(h);
     }
-    let e = end_card(e, s, (&i.id, &i.number()), said(s, i));
+    let e = end_card(e, s, (&i.id, i.number()), said(s, i));
     match i.draft {
         true => e.border(1.0, t.draft).border_dash(2.0, 3.0),
         false => e,

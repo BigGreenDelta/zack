@@ -427,7 +427,7 @@ impl Db {
         self.companies.extend(made);
         let deal = id("deal", 900);
         let data = json!({"name": firm, "pipeline": id("pipeline", 0), "stage": id("stage", 2),
-            "cents": 123_456_789_00_i64, "currency": "EUR", "owner": owner, "companies": [company],
+            "cents": 12_345_678_900_i64, "currency": "EUR", "owner": owner, "companies": [company],
             "position": 0.5, "stage_since": ago(200, 9, 0), "created": ago(300, 9, 0)});
         self.deals.extend(row("deal", &deal, data).map(Arc::new));
         let (first, last) = (names(2), names(3));

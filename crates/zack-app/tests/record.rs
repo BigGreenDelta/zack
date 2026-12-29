@@ -401,7 +401,7 @@ fn a_person_and_a_step_are_added_with_one_line() {
         .db
         .contacts
         .iter()
-        .find(|c| !c.email.is_empty() && !c.companies.iter().any(|id| *id == firm));
+        .find(|c| !c.email.is_empty() && !c.companies.contains(&firm));
     let (id, mail) = known.map(|c| (c.id.clone(), c.email.clone())).unwrap();
     let count = ui.s().db.contacts.len();
     ui.act(Do::New(Adding::Person));
