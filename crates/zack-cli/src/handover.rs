@@ -27,6 +27,11 @@ const OTHERS: &str = "this repository uses submodules, Git LFS or another filter
 
 // ---- the folder they come from ----
 
+/// Where the branches of this folder are. All worktrees of one clone have the same place.
+pub async fn clone_of(dir: &Path) -> Option<String> {
+    let ask = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    git(dir, &ask).await.ok()
+}
 /// The folder is one of the repository that a person allowed, and it has no settings of its own that
 /// could run something or read files from elsewhere.
 pub async fn belongs(dir: &Path, repo: &Path) -> Result<()> {
@@ -36,8 +41,8 @@ pub async fn belongs(dir: &Path, repo: &Path) -> Result<()> {
         "core.sparsecheckoutcone",
         "index.sparse",
     ];
-    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-    if git(dir, &common).await? != git(repo, &common).await? {
+    let clone = clone_of(dir).await;
+    if clone.is_none() || clone != clone_of(repo).await {
         return no("it is not the folder you allowed");
     }
     // Scope, then the name and the value of a setting.
@@ -134,6 +139,11 @@ async fn whole(dir: &Path, env: &[(&str, &str)]) -> Result<()> {
     {
         return no(OTHERS);
     }
+    unfiltered(dir, env, &files).await
+}
+/// No rule that counts in this folder gives one of these files to a program, also none that is only
+/// on this computer.
+async fn unfiltered(dir: &Path, env: &[(&str, &str)], files: &[String]) -> Result<()> {
     let input = files.join("\0") + "\0";
     let ask = ["check-attr", "-z", "--stdin", "filter"];
     let said = raw(dir, env, &ask, input.as_bytes()).await?;
@@ -160,9 +170,11 @@ async fn lost(
     // Nothing on Windows says that a file is a program.
     #[cfg(windows)]
     let _ = index;
-    let changed = ["diff-tree", "-r", "-z", "--name-only", "--no-renames"];
-    let changed = names(dir, env, &[&changed[..], &[head, commit]].concat()).await?;
-    let changed: BTreeSet<String> = changed.into_iter().collect();
+    // This computer writes them like that by itself, and a checkout elsewhere does it in its own way.
+    let set = async |name: &str| git(dir, &["config", "--get", name]).await;
+    let own = cfg!(windows)
+        || set("core.autocrlf").await.is_ok_and(|v| v == "true")
+        || set("core.eol").await.is_ok_and(|v| v == "crlf");
     for line in names(dir, env, &["ls-files", "--eol", "-z"]).await? {
         // What the repository has, what the folder has, which rule says so.
         let Some((said, name)) = line.split_once('\t') else {
@@ -170,10 +182,10 @@ async fn lost(
         };
         let mut said = said.split_whitespace();
         let (there, here) = (said.next().unwrap_or("-"), said.next().unwrap_or("-"));
-        let same = there.get(2..) == here.get(2..);
-        // A checkout on Windows gives them back.
-        let back = cfg!(windows) && here == "w/crlf";
-        if !same && !back && changed.contains(name) {
+        // Not in this folder at all, or the same.
+        let same = here == "w/" || there.get(2..) == here.get(2..);
+        let back = here == "w/crlf" && (own || said.any(|rule| rule == "eol=crlf"));
+        if !same && !back {
             lost.insert(format!("the line ends of {name}"));
         }
     }
@@ -221,17 +233,22 @@ async fn lost(
     for name in since.iter().filter(|name| other.contains(name)) {
         lost.insert(format!("the staged version of {name}"));
     }
-    // Somebody told git not to look at these.
-    for line in names(dir, env, &["ls-files", "-v", "-z"]).await? {
-        if let Some((tag, name)) = line.split_once(' ')
-            && (tag == "S" || tag.chars().all(char::is_lowercase))
-            && dir.join(name).exists()
-        {
-            lost.insert(format!("changes in {name}, which git is told to skip"));
-        }
-    }
+    let skipped = skipped(dir, env).await?;
+    lost.extend(skipped.iter().map(|name| skips(name)));
     let is_held = |what: &String| held.iter().any(|name| what.contains(name));
     Ok(lost.into_iter().filter(|what| !is_held(what)).collect())
+}
+/// Somebody told git not to look at these, so to git they are always as they were.
+async fn skipped(dir: &Path, env: &[(&str, &str)]) -> Result<Vec<String>> {
+    let all = names(dir, env, &["ls-files", "-v", "-z"]).await?;
+    let all = all.iter().filter_map(|line| line.split_once(' '));
+    let all = all.filter(|(tag, name)| {
+        (*tag == "S" || tag.chars().all(char::is_lowercase)) && dir.join(name).exists()
+    });
+    Ok(all.map(|(_, name)| name.to_owned()).collect())
+}
+fn skips(name: &str) -> String {
+    format!("changes in {name}, which git is told to skip")
 }
 /// Nothing but folders.
 fn hollow(dir: &Path) -> bool {
@@ -284,11 +301,10 @@ fn is_key(patch: &[u8]) -> bool {
     };
     // Some editors write two bytes for each letter.
     let lines = patch.split(|b| *b == b'\n').filter(added);
-    let text: Vec<u8> = lines
-        .flat_map(|line| line.iter().chain(b"\n"))
-        .copied()
-        .filter(|b| *b != 0)
-        .collect();
+    has_key(lines.flat_map(|line| line.iter().chain(b"\n")).copied())
+}
+fn has_key(text: impl IntoIterator<Item = u8>) -> bool {
+    let text: Vec<u8> = text.into_iter().filter(|b| *b != 0).collect();
     secrets::censor(&String::from_utf8_lossy(&text), "").1 > 0
 }
 /// Puts the commit on `origin`, on top of what is there and never over it. Returns its branch. A
@@ -302,7 +318,9 @@ pub async fn send(dir: &Path, commit: &str, number: i64, run: &str) -> Result<St
         return no(format!("{key} is in a commit and looks like a key"));
     }
     let words = ["log", "--no-show-signature", "--format=%B%n%an%n%ae"];
-    if is_key(&raw(dir, &[], &[&words[..], &new].concat(), b"").await?) {
+    // A line of a message can begin like anything, so this is no patch.
+    let said = raw(dir, &[], &[&words[..], &new].concat(), b"").await?;
+    if has_key(said) {
         return no("the text of a commit has something that looks like a key");
     }
     let branch = format!("zack/z-{number}");
@@ -355,6 +373,9 @@ pub async fn settle(dir: &Path, repo: &Path, branch: &str, commits: bool) -> Res
         // It has all that the index had, so nothing is lost with this.
         git(dir, &["reset", "--quiet", "--mixed", &all.commit]).await?;
     }
+    if let Some(name) = skipped(dir, &[]).await?.first() {
+        return no(format!("nobody knows of {}", skips(name)));
+    }
     // Refuses if something came in between.
     let shown = dir.to_string_lossy();
     git(repo, &["worktree", "remove", &shown]).await.map(drop)
@@ -376,7 +397,8 @@ pub async fn is_still(dir: &Path, repo: &Path, branch: &str, commit: Option<&str
         return Ok(());
     };
     let head = git(dir, &["rev-parse", "HEAD"]).await?;
-    match head == commit && git(dir, &CLEAN).await?.is_empty() {
+    let clean = git(dir, &CLEAN).await?.is_empty() && skipped(dir, &[]).await?.is_empty();
+    match head == commit && clean {
         true => Ok(()),
         false => no("its folder is not what was handed over any more"),
     }
@@ -398,6 +420,11 @@ pub async fn place(repo: &Path, number: i64, handed: Option<&Handed>) -> Result<
             let hex = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
             if !(40..=64).contains(&commit.len()) || !commit.bytes().all(hex) {
                 return no("the server did not name a commit");
+            }
+            if find(commit).await.is_none() {
+                // A clone of one branch or of the last commits gets only its own.
+                let ours = "+refs/heads/zack/*:refs/remotes/origin/zack/*";
+                let _ = git(repo, &[&fetch[..], &[ours]].concat()).await;
             }
             if find(commit).await.is_none() {
                 return no("the files of the other agent are not on origin any more");
@@ -427,6 +454,10 @@ pub async fn place(repo: &Path, number: i64, handed: Option<&Handed>) -> Result<
             (_, true) if same.is_ok() => return Ok((dir, branch)),
             (None, true) => return same.map(|()| (dir, branch)),
             (None, false) => {
+                // The person's own clone ran what `origin/HEAD` names. Anything else came later.
+                if rules(repo, &branch).await? != rules(repo, &start).await? {
+                    carries(repo, &branch).await?;
+                }
                 git(repo, &["worktree", "add", &shown, &branch]).await?;
                 return Ok((dir, branch));
             }
@@ -466,6 +497,15 @@ async fn last(repo: &Path, folders: &Path, first: &str) -> Result<u32> {
     };
     Ok(all.iter().filter_map(number).max().unwrap_or(0))
 }
+/// What says in this commit which programs git runs for its files.
+async fn rules(repo: &Path, commit: &str) -> Result<Vec<String>> {
+    let mut files = names(repo, &[], &["ls-tree", "-r", "-z", commit]).await?;
+    files.retain(|line| {
+        let name = line.rsplit(['/', '\t']).next().unwrap_or(line);
+        line.starts_with("160000 ") || lfs(name) || name.eq_ignore_ascii_case(".gitattributes")
+    });
+    Ok(files)
+}
 /// Whether git can write all of this commit without a program of somebody else.
 async fn carries(repo: &Path, commit: &str) -> Result<()> {
     let files = names(repo, &[], &["ls-tree", "-r", "-z", commit]).await?;
@@ -475,6 +515,8 @@ async fn carries(repo: &Path, commit: &str) -> Result<()> {
     {
         return no(OTHERS);
     }
+    let paths: Vec<String> = files.iter().filter_map(path).collect();
+    unfiltered(repo, &[], &paths).await?;
     for line in &files {
         let Some((said, path)) = line.split_once('\t') else {
             continue;
@@ -746,6 +788,25 @@ mod tests {
         assert_eq!(fs::read(dir.join("changed")).unwrap(), b"more\n");
     }
 
+    /// A message is no patch. Any of its lines counts, however it begins.
+    #[tokio::test]
+    async fn a_key_in_a_message_stays() {
+        let key = |kind: &str| format!("-----{kind} RSA PRIVATE KEY-----");
+        for message in [
+            format!("- zk_{}", "A1b2C3d4E5f6G7h8I9j0"),
+            format!(" - zk_{}", "A1b2C3d4E5f6G7h8I9j0"),
+            format!("@@ zk_{}", "A1b2C3d4E5f6G7h8I9j0"),
+            format!("Fix\n\n{}\nMIIE\n{}", key("BEGIN"), key("END")),
+        ] {
+            let two = Two::new().await;
+            let who = ["-c", "user.name=A", "-c", "user.email=a@example.test"];
+            let commit = ["commit", "-q", "--allow-empty", "-m", &message];
+            git(&two.old, &[&who[..], &commit].concat()).await.unwrap();
+            let why = two.refused().await;
+            assert!(why.contains("the text of a commit"), "{message}: {why}");
+        }
+    }
+
     #[tokio::test]
     async fn what_needs_a_program_stays() {
         let refused = async |two: &Two| {
@@ -830,11 +891,60 @@ mod tests {
         assert!(!mark.exists());
     }
 
+    /// A branch that was sent back runs nothing that the person's own clone did not run already.
+    #[tokio::test]
+    async fn a_branch_from_before_brings_no_program() {
+        let two = Two::new().await;
+        let mark = two.root.join("ran");
+        let runs = format!("touch {}; cat", mark.display());
+        for name in ["clean", "smudge"] {
+            let name = format!("filter.evil.{name}");
+            git(&two.old, &["config", &name, &runs]).await.unwrap();
+        }
+        let (dir, branch) = place(&two.old, 7, None).await.unwrap();
+        fs::write(dir.join("a.dat"), "x").unwrap();
+        run(&dir, "add .").await;
+        run(&dir, "commit -q -m Data").await;
+        settle(&dir, &two.old, &branch, false).await.unwrap();
+        place(&two.old, 7, None).await.unwrap();
+        fs::write(dir.join(".gitattributes"), "*.dat filter=evil\n").unwrap();
+        run(&dir, "add .gitattributes").await;
+        run(&dir, "commit -q -m Rules").await;
+        run(
+            &two.old,
+            &format!("worktree remove --force {}", dir.display()),
+        )
+        .await;
+        let _ = fs::remove_file(&mark);
+        assert!(place(&two.old, 7, None).await.is_err());
+        assert!(!mark.exists() && !dir.exists());
+        // The same rules as on `origin`: that is how this repository is.
+        run(&two.old, &format!("push -q origin {branch}:main")).await;
+        run(&two.old, "remote set-head origin main").await;
+        place(&two.old, 7, None).await.unwrap();
+        assert!(dir.join("a.dat").exists());
+
+        // A rule that is only on this computer counts for what comes from somebody else.
+        let two = Two::new().await;
+        two.write("a.dat", "x");
+        let made = two.moves().await.unwrap().commit;
+        fs::create_dir_all(two.new.join(".git/info")).unwrap();
+        fs::write(two.new.join(".git/info/attributes"), "*.dat filter=evil\n").unwrap();
+        assert!(arrive(&two.new, &made).await.is_err());
+    }
+
     #[tokio::test]
     async fn what_git_cannot_carry_is_named() {
         let two = Two::new().await;
-        two.write(".gitattributes", "*.txt text\n");
+        two.write(".gitattributes", "*.txt text\n*.cmd text eol=crlf\n");
         two.write("a.txt", "one\r\ntwo\n");
+        // In the repository already, and only its line ends are different here.
+        two.write("same.txt", "one\n");
+        run(&two.old, "add .").await;
+        run(&two.old, "commit -q -m Rules").await;
+        two.write("same.txt", "one\r\n");
+        // A rule brings these back anywhere.
+        two.write("sub.cmd", "one\r\n");
         two.write("changed", b"\0\r\n\xff");
         fs::create_dir_all(two.old.join("run/time")).unwrap();
         two.write("kept", "staged");
@@ -845,6 +955,7 @@ mod tests {
             "changes in gone, which git is told to skip",
             "the empty folder run/",
             "the line ends of a.txt",
+            "the line ends of same.txt",
             "the staged version of kept",
         ];
         #[cfg(unix)]
@@ -858,6 +969,52 @@ mod tests {
         }
         all.sort();
         assert_eq!(two.moves().await.unwrap().lost, all);
+        // Where git writes them like that by itself nobody did anything.
+        run(&two.old, "config core.autocrlf true").await;
+        let lost = two.moves().await.unwrap().lost;
+        assert!(!lost.contains(&"the line ends of same.txt".to_owned()));
+    }
+
+    /// To git a file like this is always clean, whatever is in it.
+    #[tokio::test]
+    async fn what_git_is_told_to_skip_is_looked_at() {
+        for flag in ["skip-worktree", "assume-unchanged"] {
+            let two = Two::new().await;
+            // Handed in with nothing else changed.
+            let (dir, branch) = place(&two.old, 7, None).await.unwrap();
+            run(&dir, &format!("update-index --{flag} kept")).await;
+            fs::write(dir.join("kept"), "only here").unwrap();
+            assert_eq!(run(&dir, "status --porcelain").await, "");
+            let why = settle(&dir, &two.old, &branch, true).await.unwrap_err();
+            assert!(why.to_string().contains("changes in kept"), "{why}");
+            assert_eq!(fs::read(dir.join("kept")).unwrap(), b"only here");
+            // Back with the very commit that this folder is on.
+            let head = run(&dir, "rev-parse HEAD").await;
+            let new = arrive(&two.old, &head).await.unwrap();
+            assert!(new != dir && fs::read(new.join("kept")).unwrap() == b"one\n");
+            assert_eq!(fs::read(dir.join("kept")).unwrap(), b"only here");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shallow_clone_gets_it_too() {
+        let two = Two::new().await;
+        let from = format!("file://{}", two.root.join("o").display());
+        run(&two.root, &format!("clone -q --depth=1 {from} low")).await;
+        two.write("changed", "two");
+        let made = two.moves().await.unwrap().commit;
+        // Another one on a branch that got a name of its own.
+        run(&two.old, "commit -q -a -m More").await;
+        two.write("changed", "three");
+        let next = snapshot(&two.old).await.unwrap().commit;
+        push(&two.old, &next, "zack/z-7-from-ab12").await.unwrap();
+        for (commit, text) in [(made, "two"), (next, "three")] {
+            let dir = arrive(&two.root.join("low"), &commit).await.unwrap();
+            assert_eq!(run(&dir, "rev-parse HEAD").await, commit);
+            assert_eq!(fs::read_to_string(dir.join("changed")).unwrap(), text);
+        }
+        let none = "0".repeat(40);
+        assert!(arrive(&two.root.join("low"), &none).await.is_err());
     }
 
     #[tokio::test]

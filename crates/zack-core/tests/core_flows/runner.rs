@@ -494,9 +494,16 @@ impl Shop {
     async fn status(&self, issue: &Value) -> String {
         s(&self.w.get(self.ada, &of(issue)).await["status"]).into()
     }
+    async fn last_run(&self, issue: &Value) -> Id {
+        let last =
+            "SELECT id FROM runs WHERE workspace_id=$1 AND issue_id=$2 ORDER BY seq DESC LIMIT 1";
+        let issue: Id = s(&issue["id"]).parse().unwrap();
+        let last = sqlx::query_scalar(last).bind(self.w.ws).bind(issue);
+        last.fetch_one(&self.w.admin).await.unwrap()
+    }
     /// The pick happened a while ago, and nobody has heard of its computer since.
     async fn silence(&self) {
-        self.w.sql("UPDATE audit_events SET created_at=created_at-interval '2 minutes' WHERE workspace_id=$1").await;
+        self.w.sql("UPDATE audit_events SET created_at=created_at-interval '5 minutes' WHERE workspace_id=$1").await;
     }
 }
 
@@ -594,9 +601,19 @@ async fn a_late_word_after_the_takeover_changes_nothing() {
     let beat = json!({"session_id":id(),"state":"handing_off","listener":true});
     w.ok(w.ada_agent, "session.beat", beat).await;
     assert!(!shop.starts_for(other, &issue).await);
-    w.sql("UPDATE agent_sessions SET last_seen=now()-interval '2 minutes' WHERE workspace_id=$1")
-        .await;
-    assert!(shop.starts_for(other, &issue).await);
+    // Its listener ended, and what it had started may still write for three minutes.
+    let ends = json!({"session_id":w.ada_agent.connection,"state":"idle","listener":false});
+    w.ok(w.ada_agent, "session.beat", ends).await;
+    for (since, free) in [
+        ("3 minutes 50 seconds", false),
+        ("4 minutes 1 second", true),
+    ] {
+        let quiet = format!(
+            "UPDATE agent_sessions SET last_seen=now()-interval '{since}' WHERE workspace_id=$1"
+        );
+        w.sql(&quiet).await;
+        assert_eq!(shop.starts_for(other, &issue).await, free, "{since}");
+    }
     for who in [w.bob_agent, w.ada_agent] {
         assert!(!shop.starts_for(who, &issue).await);
     }
@@ -946,6 +963,15 @@ async fn one_yes_on_the_card_is_the_same_as_the_pick() {
             .await
             .unwrap();
         assert!(shop.starts_for(other, &issue).await);
+        // And back. That yes was the whole answer, so nothing waits for more.
+        let claim = shop.claims(other, &issue).await;
+        shop.arrives(other, &issue, &claim).await.unwrap();
+        shop.moves(other, &issue, w.ada_agent, Some(COMMIT)).await;
+        let handed = shop.handed(w.ada_agent, &issue).await.unwrap();
+        assert!(handed.from == "other" && handed.files.unwrap().commit == COMMIT);
+        shop.claims(w.ada_agent, &issue).await;
+        assert!(!shop.known(w.ada_agent, &issue).await.asked);
+        assert!(!shop.starts_for(other, &issue).await && !shop.starts(&issue).await);
     }
     // Only what it works on itself.
     let issue = shop.given().await;
@@ -1086,6 +1112,39 @@ async fn words_that_change_after_the_pick_wait_for_a_person() {
             assert_eq!(shop.starts_for(other, &issue).await, starts, "{patch}");
         }
     }
+}
+
+/// A run ends when it leaves or when somebody moves the issue. A person who opens it again later goes
+/// on alone, and that brings no older run back.
+#[tokio::test]
+async fn a_run_that_is_over_never_leaves_again() {
+    let shop = Shop::new().await;
+    let (w, other) = (&shop.w, shop.other().await);
+    for away in ["backlog", "todo", "in_review"] {
+        let issue = shop.at_work().await;
+        let run = shop.last_run(&issue).await;
+        w.to(shop.ada, &issue, away).await;
+        w.to(shop.ada, &issue, "in_progress").await;
+        assert!(!shop.known(w.ada_agent, &issue).await.mine, "{away}");
+        shop.give(shop.ada, &issue, other).await;
+        assert!(shop.held(w.ada_agent, &issue).await.is_none(), "{away}");
+        let said = shop.says(w.ada_agent, &issue, &run, Some(COMMIT)).await;
+        assert_eq!(said, Err(InvalidTransition), "{away}");
+        shop.silence().await;
+        assert!(!shop.starts_for(other, &issue).await, "{away}");
+        assert_eq!(shop.status(&issue).await, "in_progress");
+    }
+    // One that left already. What it handed over stays as it was.
+    let issue = shop.at_work().await;
+    let run = shop.last_run(&issue).await;
+    shop.moves(w.ada_agent, &issue, other, Some(COMMIT)).await;
+    let handed = shop.handed(other, &issue).await;
+    w.to(shop.ada, &issue, "in_progress").await;
+    assert!(shop.held(w.ada_agent, &issue).await.is_none());
+    let said = shop.says(w.ada_agent, &issue, &run, None).await;
+    assert_eq!(said, Err(InvalidTransition));
+    w.to(shop.ada, &issue, "todo").await;
+    assert_eq!(shop.handed(other, &issue).await, handed);
 }
 #[path = "resume.rs"]
 mod resume;

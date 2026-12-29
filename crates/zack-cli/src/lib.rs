@@ -347,6 +347,13 @@ pub enum RunnerAction {
     Stop,
     /// What runs and what may start next.
     Status,
+    /// Ends a client when its listener gives no sign any more.
+    #[command(hide = true)]
+    Guard {
+        client: String,
+        mark: String,
+        lease: PathBuf,
+    },
 }
 
 /// The installation that gets access. Default: this one.
@@ -648,12 +655,21 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Runner { .. } if cfg!(windows) => {
             return Err(Error::invalid("The runner works on Mac and Linux for now."));
         }
+        Command::Runner {
+            action:
+                RunnerAction::Guard {
+                    client,
+                    mark,
+                    lease,
+                },
+        } => runner::guard(&client, &mark, &lease).await,
         Command::Runner { action } => {
             let runner = || runner::Runner::open(open()?);
             commands::print_line(&match action {
                 RunnerAction::On { project, client } => runner()?.on(&project, client).await?,
                 RunnerAction::Stop => runner::Runner::stop(&Store::from_env()?).await?,
                 RunnerAction::Status => runner()?.status().await?,
+                RunnerAction::Guard { .. } => return Ok(0),
             })?;
         }
         Command::Answers { which, hours } => {

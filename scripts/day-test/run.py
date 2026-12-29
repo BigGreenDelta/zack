@@ -1372,13 +1372,18 @@ def handover_from_a_closed_laptop(day):
     (old / "new").write_text("x")
     clients = relay.a.clients(relay.number)
     day.a.kill()
-    relay.pick(relay.b)
-    relay.begins(relay.b, 240)
-    relay.says("from the notes only, no files", 1)
+    time.sleep(5)
     if not set(clients) & set(relay.a.clients(relay.number)):
-        raise Wrong("this proves nothing, the old client ended by itself")
+        raise Wrong("this proves nothing, the old client ended with its listener")
+    relay.pick(relay.b)
+    # Never both at once, although nobody is left on the old computer who could end it.
+    while set(clients) & set(relay.a.clients(relay.number)):
+        if relay.b.works(relay.number):
+            raise Wrong("two clients are at work on one issue")
+        time.sleep(0.5)
+    relay.begins(relay.b, 420)
+    relay.says("from the notes only, no files", 1)
     day.a.listen()
-    until("the end of the old client", lambda: not set(clients) & set(relay.a.clients(relay.number)))
     relay.once(relay.b)
     if not (old / "new").exists():
         raise Wrong("a file of the old computer is gone")

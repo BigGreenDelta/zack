@@ -742,8 +742,8 @@ pub struct State {
     pub proof: Option<(Remote, Looked)>,
     /// Where the agents are, and what about.
     places: Vec<zack_proto::runner::Place>,
-    placing: Option<sync::Asked>,
     pub heard: Option<Said>,
+    pub(crate) placing: Option<sync::Asked>,
     pub draft: Draft,
     /// Dialogs somebody closed with text in them, the latest last, as [`drafts`] writes them down.
     laid: Vec<Value>,

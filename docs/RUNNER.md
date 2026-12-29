@@ -43,7 +43,7 @@ was told with `--client`, on macOS and Linux.
 | A stop that does not stop | Stopping waits for a start that is on its way and forbids it. It ends everything the client started, politely first, then hard, also when the client itself is gone, and says so if something still runs. It finds what carries the mark of the session, and the group of each turn as long as its client or something with the mark is in it. | A process that took the mark off and left its group. macOS does not tell what its own programs carry, so there one of them (`sleep`, `tail`) can stay when all others in its group are gone. |
 | Private issues | Only if the person allowed the agent private access when connecting. | None beyond that. |
 | The agent closes its own work | On a computer where an agent starts by itself, everything it finishes is handed in, and a person accepts it. | An agent of the same person on another computer finishes as before. |
-| Work is lost | A worktree goes only when the issue is handed in and all of it is on its own branch. Otherwise it stays and a card says why. The branch always stays. | Files that git ignores go with the worktree. |
+| Work is lost | A worktree goes only when the issue is handed in and all of it is on its own branch, also what git is told to skip. Otherwise it stays and a card says why. The branch always stays. | Files that git ignores go with the worktree. |
 
 ## What happens
 
@@ -57,6 +57,11 @@ One small file on the computer holds the one issue at work. Each step is in it b
   never gets a second one, until a person moves it to `todo` again. The one exception is an account or a
   service that stopped it, see below.
 - **Listener restarts, agent still runs.** The new listener knows it by number and start time.
+- **Nobody hears of the computer.** A small guard, `zack runner guard`, stands beside every client that
+  was started here. When the server heard nothing from this computer for three minutes, because the
+  listener is gone, the network is, or the laptop slept, the guard ends the client and all it started,
+  within 20 seconds. The server gives the issue to nobody else before four minutes are over, so two
+  agents never write at the same time. A card says why it ended.
 - **The agent asks.** Its turn ends. The answer wakes exactly that session, by the same code as every
   other session, but only while the server says that the issue is at work here, in the folder that
   is allowed. Without an answer of the server nobody is woken. Until then the place stays taken, so an open question holds up what comes next.
@@ -70,7 +75,7 @@ One small file on the computer holds the one issue at work. Each step is in it b
 - **Two computers.** An issue that one computer began stays there, because its branch is there.
   Another one takes it once the first is switched off or a person gives it away, and the first one
   hears that it is no longer its own.
-- **Server not reachable.** What runs goes on, nothing new starts. A sign-in that ended stops all, also with
+- **Server not reachable.** What runs goes on for three minutes, nothing new starts. A sign-in that ended stops all, also with
   `zack disconnect` and `zack connect --switch`.
 
 ### OpenCode
@@ -105,20 +110,24 @@ which commit or with its notes only, when, and who said so. Everything below rea
 4. **The issue goes back to `todo`,** in the same step in which the server notes the commit. From here on
    it is an issue that a person gave to the new agent. There is one claim and one start, as above.
 5. **The new computer** fetches, makes a new worktree at exactly that commit, looks at it once more right
-   before the start, and starts its client. Once that is at work, the issue says so.
+   before the start, and starts its client. Once that gave a first sign, a record of its session or ten
+   seconds of life, the issue says so. A program that is broken gets a card instead.
 
 The issue and the prompt say in one line what the new agent started from: whose files and from when, or
 the notes only, and whether the notes are older than the work. An agent that stopped or ended without a
 result still gives its folder away. If a session worked in the main folder of the repository, all changes
 of that folder go along. A session inside another program cannot be told. Its folder goes once it is
 closed. An issue that is in review carries no files, its commits are on the branch. A person who gets
-it finds the name of the branch on the issue. Slack has no list of agents. Its button opens the page of
+it finds the name of the branch on the issue. If something stayed behind, whoever gets it reads "Part of
+the files", with branch and commit. Slack has no list of agents. Its button opens the page of
 the issue, and that has one.
 
 The list in the app and on the phone says where each agent is: *ready* means that this agent on this
 computer may and can take this issue now, by the same question that the runner asks before it starts.
 Otherwise it is *working* on another one, needs an update of Zack, starts by hand because nobody allowed
-it there, or is offline.
+it there, or is offline. When the app cannot ask, it shows the names only. A second clone that was named
+with `zack runner on` counts from the moment the person allows it in the browser. Until then work goes on
+in the first one, on both sides.
 
 ### Who can say yes to it
 
@@ -137,9 +146,9 @@ who agrees to a proposal.
 
 | When | What happens |
 |---|---|
-| The old computer is off or asleep | After 90 seconds without a sign of it the new one takes the issue over with a claim of its own, from the last commit that was handed over. If there is none it has the notes only. The issue and the prompt say whose files these are, from when, and that later work is not in them. |
+| The old computer is off or asleep | After four minutes without a sign of it the new one takes the issue over with a claim of its own, from the last commit that was handed over. If there is none it has the notes only. The issue and the prompt say whose files these are, from when, and that later work is not in them. |
 | The old computer is there and does not finish | After 15 minutes the same. |
-| The old computer or its project is switched off | Nobody waits for it, and nothing starts there. |
+| The old computer or its project is switched off | It ends its client. The new one waits four minutes for that and then goes on. Nothing starts there. |
 | It comes back | The server names the issue as gone. Its client ends, an open window is told to stop, and its folder stays as it is. A run counts only under the very claim that began it, so an earlier one never goes on. |
 | It dies before the push | It begins again after the restart. The Stand is asked for once. |
 | It dies between push and handover, or the answer is lost | The same commit is sent again and the handover follows. |
@@ -147,7 +156,7 @@ who agrees to a proposal.
 | A second pick, before, during or after the departure | The work leaves once, and whoever is picked last gets it, with the same files. Picked back before that: a card says that it stopped. |
 | The new one cannot start | A card says why. The files that wait for it stay the ones that were handed over, also for the next try or for somebody else. |
 | Something looks like a key | Files like `.env`, `*.pem`, `*.key` and `id_rsa`, and text that is formed like a known key, stay out of the commit and are named on a card. If a commit or its message has such a thing already, no file goes over. Taking a key out of a file is no problem. |
-| Git cannot carry something | A file with a `filter`, Git LFS, `.lfsconfig` or a submodule: no file goes over, and nothing of it is read before that is known. Line ends that a rule in `.gitattributes` changes, the mode of a program where git is told not to look, empty folders, and a staged version that is in no file: the rest goes, and a card names them. |
+| Git cannot carry something | A file with a `filter`, Git LFS, `.lfsconfig` or a submodule: no file goes over, and nothing of it is read before that is known. Line ends that a rule in `.gitattributes` changes, the mode of a program where git is told not to look, empty folders, and a staged version that is in no file, and files that git is told to skip: the rest goes, and a card names them. |
 | The branch was moved by somebody else | The commit gets a branch of its own. The new computer never takes a commit that was not handed over. |
 | No remote, no network, no right to push | The Stand goes over, and a card says why and in which folder the files still are. |
 | The commit is hostile | The name has to be the one of a commit. Before git writes a file of it, it is read for filters, `.lfsconfig` and submodules. The branch is content like the issue itself: tests and build scripts run as they do when the person starts the agent. |
