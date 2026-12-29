@@ -1456,9 +1456,10 @@ pub(crate) async fn by_itself(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     viewer: &Viewer,
+    id: Id,
     fields: Fields,
 ) -> Result<(), ErrorCode> {
-    let mut issue = from_fields(tx, viewer, Id::now_v7(), viewer.actor, &fields).await?;
+    let mut issue = from_fields(tx, viewer, id, viewer.actor, &fields).await?;
     issue.status = Status::Todo;
     check(tx, viewer, &issue, None, viewer.owner).await?;
     let saved = insert(tx, viewer, &issue, None).await?;
