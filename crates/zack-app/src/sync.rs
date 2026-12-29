@@ -786,7 +786,7 @@ async fn agents_here(
     let mut last = vec![];
     loop {
         let at = root.clone();
-        let now = tokio::task::spawn_blocking(move || signin::agents_here(&at)).await;
+        let now = tokio::task::spawn_blocking(move || signin::working_here(&at)).await;
         let now = now.unwrap_or_default();
         if now != last {
             last.clone_from(&now);

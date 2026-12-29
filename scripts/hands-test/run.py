@@ -9,6 +9,8 @@ Needs Docker, zack and zack-server in target/debug (or ZACK_BIN_DIR) and, for th
 """
 import json, os, pathlib, re, shlex, shutil, subprocess, sys, tempfile, time, uuid
 
+sys.stdout.reconfigure(line_buffering=True)
+
 HERE = pathlib.Path(__file__).resolve().parent
 BIN = pathlib.Path(os.environ.get("ZACK_BIN_DIR", HERE.parent.parent / "target/debug")).resolve()
 RUN = f"zack-hands-{uuid.uuid4().hex[:8]}"
@@ -110,7 +112,8 @@ def files(where):
 
 
 def runs(where, words):
-    return bool(sh(where, f"pgrep -f {shlex.quote(words)} | grep -v $$; true").strip())
+    # So written, the shell that looks for it does not find itself.
+    return bool(sh(where, f"pgrep -f {shlex.quote(f'[{words[0]}]{words[1:]}')}; true").strip())
 
 
 def line():
@@ -239,7 +242,8 @@ def c_the_time_ends():
     until("it sleeps", lambda: runs(FAR, "sleep 600"))
     socket = line()
     until("the time is over", lambda: "The time is over." in screen(), 20)
-    true("the program is gone", not runs(FAR, "sleep 600") and not runs(FAR, "zack hands"))
+    true("the program is gone", not runs(FAR, "sleep 600"))
+    until("its hands have ended", lambda: not runs(FAR, "zack hands"), 5)
     refused = sh(HOME, f"python3 /t/inside.py ask {socket} '{{\"op\":\"exec\",\"command\":\"id\",\"cwd\":\"/\"}}'")
     true(f"a new call is refused: {refused}", refused.startswith("e ") and '"ended"' in refused)
     before = len(log())
@@ -298,9 +302,9 @@ def g_somebody_over_there_ends_it():
     for end, seconds, why, again in (
         ("zack computer agents off", 5, "far-pc lets no agents in.", allows),
         ("zack computer close", 5, closed, opens),
-        ("pkill -STOP -f '[z]ack daemon'; zack computer close", 5, closed, opens),
-        ("pkill -STOP -f '[z]ack daemon'; zack computer agents off", 5, "far-pc lets no agents in.", allows),
-        ("pkill -TERM -f '[z]ack daemon'", 10, None, None),
+        ("pkill -STOP -f '[z]ack .*daemon --foreground'; zack computer close", 5, closed, opens),
+        ("pkill -STOP -f '[z]ack .*daemon --foreground'; zack computer agents off", 5, "far-pc lets no agents in.", allows),
+        ("pkill -TERM -f '[z]ack .*daemon --foreground'", 10, None, None),
     ):
         visit()
         call("bash", command="setsid sleep 800 >/dev/null 2>&1 & echo started")
@@ -315,7 +319,8 @@ def g_somebody_over_there_ends_it():
         until("home knows that it does not know", lambda: "Nobody can say from here" in " ".join(screen().split()), 60)
         leave()
         if why:
-            same("nobody is here any more", json.loads(sh(FAR, "zack computer here")), [])
+            # What ran has two seconds to tidy up before the visit is over.
+            until("nobody is here any more", lambda: json.loads(sh(FAR, "zack computer here")) == [], 5)
             refused(why)
             person(*again)
     listen(FAR)
@@ -435,7 +440,7 @@ def part(name, keep):
         for case in PARTS[name]:
             began = time.monotonic()
             case()
-            print(f"{name}: {case.__name__} {time.monotonic() - began:.0f} s", flush=True)
+            print(f"{name}: {case.__name__} {time.monotonic() - began:.0f} s")
     except Wrong as wrong:
         print(f"WRONG in {name}: {wrong}")
         sys.exit(1)

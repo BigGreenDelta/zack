@@ -180,7 +180,7 @@ pub struct Visitor {
 }
 /// The agents that work on this computer now. Files of the listener say whether to ask at all, because this is looked
 /// at all the time.
-pub fn agents_here(root: &Path) -> Vec<Visitor> {
+pub fn working_here(root: &Path) -> Vec<Visitor> {
     let profiles = std::fs::read_dir(root.join("profiles"));
     let told = profiles.into_iter().flatten().flatten().any(|dir| {
         let file = std::fs::read(dir.path().join("road-here.json")).ok();
