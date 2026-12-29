@@ -14,7 +14,16 @@ const MOST: usize = 10;
 struct Open {
     slug: String,
     name: String,
+    /// Everybody has a sign-in of their own there.
+    each: bool,
     pass: Pass,
+}
+/// How a service is called where a person decides about it.
+pub fn whose(name: &str, each: bool) -> String {
+    match each {
+        true => format!("the {name} of their own person"),
+        false => name.into(),
+    }
 }
 async fn open(tx: &mut Tx<'_>, workspace: Id, actor: Id) -> Result<Vec<Open>, ErrorCode> {
     let mut passes = passes(tx, workspace, actor, PassKind::Service).await?;
@@ -25,7 +34,7 @@ async fn open(tx: &mut Tx<'_>, workspace: Id, actor: Id) -> Result<Vec<Open>, Er
     }
     let ids: Vec<Id> = passes.iter().map(|pass| pass.object).collect();
     let rows = sqlx::query(
-        "SELECT id,slug,name FROM hub_servers
+        "SELECT id,slug,name,account='each' AS each FROM hub_servers
          WHERE workspace_id=$1 AND id=ANY($2) AND listed_at IS NOT NULL ORDER BY slug",
     )
     .bind(workspace)
@@ -41,22 +50,35 @@ async fn open(tx: &mut Tx<'_>, workspace: Id, actor: Id) -> Result<Vec<Open>, Er
             Some(Open {
                 slug: row.get("slug"),
                 name: row.get("name"),
+                each: row.get("each"),
                 pass: pass.clone(),
             })
         })
         .collect())
 }
 
-/// The service with this short name, if this actor may at least ask for it.
+/// The service with this short name, if this actor may at least ask for it. The last one is whether
+/// anything there can be changed.
 pub(crate) async fn named(
     tx: &mut Tx<'_>,
     workspace: Id,
     actor: Id,
     slug: &str,
-) -> Result<Option<(Id, String)>, ErrorCode> {
+) -> Result<Option<(Id, String, bool)>, ErrorCode> {
     let mut open = open(tx, workspace, actor).await?.into_iter();
-    let found = open.find(|open| open.slug == slug);
-    Ok(found.map(|open| (open.pass.object, open.name)))
+    let Some(found) = open.find(|open| open.slug == slug) else {
+        return Ok(None);
+    };
+    let changes: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM hub_tools WHERE workspace_id=$1 AND server_id=$2 AND NOT read_only AND NOT gone)",
+    )
+    .bind(workspace)
+    .bind(found.pass.object)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let name = whose(&found.name, found.each);
+    Ok(Some((found.pass.object, name, changes)))
 }
 
 /// A tool that this actor may use now.

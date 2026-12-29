@@ -63,7 +63,7 @@ pub(crate) async fn asked(
         if want.kind != PassKind::Service || want.level == Level::Ask {
             return Err(InvalidInput);
         }
-        let (id, name) = services::named(tx, viewer.workspace, viewer.actor, &want.name)
+        let (id, name, changes) = services::named(tx, viewer.workspace, viewer.actor, &want.name)
             .await?
             .ok_or(NotFound)?;
         if open.iter().all(|one| one.id != id) {
@@ -71,7 +71,8 @@ pub(crate) async fn asked(
                 kind: want.kind,
                 id,
                 name,
-                level: want.level,
+                // Nobody has to agree to more than there is.
+                level: if changes { want.level } else { Level::Look },
             });
         }
     }

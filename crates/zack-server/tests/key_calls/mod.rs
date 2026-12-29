@@ -30,7 +30,8 @@ impl Pki {
              [ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\n\
              [leaf]\nbasicConstraints=critical,CA:FALSE\n\
              subjectAltName=DNS:{HOST},DNS:other.test,DNS:inside.test,DNS:mixed.test,\
-             DNS:mcp.railway.com,DNS:backboard.railway.com,DNS:mcp.context7.com\n"
+             DNS:mcp.railway.com,DNS:backboard.railway.com,DNS:mcp.context7.com,\
+             DNS:oauth2.googleapis.com,DNS:gmailmcp.googleapis.com\n"
         );
         std::fs::write(dir.join("c.cnf"), config).unwrap();
         let openssl = |args: &str| {

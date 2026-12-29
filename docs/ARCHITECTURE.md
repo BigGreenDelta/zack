@@ -79,7 +79,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 51 | push_devices | connection_id, actor_id, endpoint unique, public_key, secret, told, due_at. Ends with its connection |
 | 52 | passes | Who may reach what: object_kind (machine, visit, service, shelf, screen), object_id and scope_ref (only this part), to_kind (everyone, role, person with their agents, agent), level (ask, look, work), until, issue_id (ends with the issue), parent_id (given on, never wider), decision (what the person read), given_by, ended_at. Giving needs the browser, ending a person. `zack_core::rights::pass` alone answers. Without a pass it answers as for something that does not exist, and with `ask` that one may ask |
 | 53 | pass_uses | pass_id, actor_id, what (one word), started_at, ended_at. Never content |
-| 54 | hub_servers | A connected service: slug, name, url, account (none, shared, each), connected_by, connected_at, listed_at (when its tools were read, empty while disconnected) |
+| 54 | hub_servers | A connected service: slug, name, url, account (none, shared, each, key), own (an owner or admin entered the address), connected_by, connected_at, listed_at (when its tools were read, empty while disconnected) |
 | 55 | hub_accounts | The sign-in of Zack at a service, sealed as one: tokens and client. signed_in_by, refused (a person has to sign in again) |
 | 56 | hub_sign_ins | A sign-in on its way through a browser: digest of the state, actor, browser session, sealed verifier. Ten minutes, once |
 | 57 | hub_tools | name, about, input, read_only, destructive, fingerprint, state (on, off, waits), gone, words for `tool.find` |

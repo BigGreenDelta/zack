@@ -12,6 +12,13 @@ pub(crate) fn one(name: &str) -> String {
     format!("<i class=\"mk mk-{id}\" aria-hidden=\"true\"></i>")
 }
 
+/// The logo of a service, or nothing for one without.
+pub(super) fn service(name: &str) -> String {
+    mark::of(name).map_or(String::new(), |mark| {
+        format!("<i class=\"mk mk-{}\" aria-hidden=\"true\"></i>", mark.id)
+    })
+}
+
 pub(crate) async fn file(Path(file): Path<String>) -> Response {
     let Some(svg) = file.strip_suffix(".svg").and_then(mark::file) else {
         return StatusCode::NOT_FOUND.into_response();

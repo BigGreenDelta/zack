@@ -1,6 +1,6 @@
 //! The tools of a service, as it listed them last. What it says about them is the word of a stranger:
 //! a tool that turns harmless overnight waits for a person.
-use super::Server;
+use super::{Server, SignsIn};
 use crate::{App, db, keys::sha256};
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -83,8 +83,12 @@ pub async fn store(
     app: &App,
     workspace: Id,
     server: &Server,
-    tools: Vec<Found>,
+    mut tools: Vec<Found>,
 ) -> Result<(), ErrorCode> {
+    // The sign-ins of people only look, so nothing else would work.
+    if matches!(server.signs_in, SignsIn::Each(_)) {
+        tools.retain(|tool| tool.read_only);
+    }
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     // Two lists at once would each compare with what the other replaces.
     sqlx::query("SELECT id FROM hub_servers WHERE workspace_id=$1 AND id=$2 FOR UPDATE")
@@ -116,6 +120,8 @@ pub async fn store(
         }
         let state = match old {
             None if tool.tells_secrets() => "off",
+            // Nobody but the person who entered the address ever looked at what it offers.
+            None if server.own && server.listed_at.is_some() => "waits",
             None => "on",
             Some(old) => {
                 tracing::info!(service = server.slug, tool = tool.name, "a tool changed");
@@ -123,7 +129,7 @@ pub async fn store(
                     || !tool.destructive && old.get::<bool, _>("destructive");
                 match old.get("state") {
                     "off" => "off",
-                    "on" if !milder => "on",
+                    "on" if !milder && !server.own => "on",
                     _ => "waits",
                 }
             }

@@ -10,15 +10,17 @@ CREATE TABLE hub_servers (
     UNIQUE (workspace_id,slug),
     name text NOT NULL CHECK (length(name) BETWEEN 1 AND 60),
     url text NOT NULL CHECK (url ~ '^https://' AND length(url) <= 2000),
-    -- One account for everybody, one for each person, or none at all.
-    account text NOT NULL CHECK (account IN ('none','shared','each')),
+    -- One sign-in for everybody, one for each person, a key, or nothing at all.
+    account text NOT NULL CHECK (account IN ('none','shared','each','key')),
+    -- An owner or admin entered the address. Nobody looked at the service before.
+    own boolean NOT NULL DEFAULT false,
     connected_by uuid NOT NULL,
     FOREIGN KEY (workspace_id,connected_by) REFERENCES actors(workspace_id,id),
     connected_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     -- When its tools were read last. Empty until then, and while it is disconnected.
     listed_at timestamptz
 );
--- The sign-in at a service that everybody shares, sealed as a whole: the tokens and what Zack is known as there.
+-- The sign-in at a service that everybody shares, sealed as a whole: the tokens and what Zack is known as there, or a key.
 CREATE TABLE hub_accounts (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
     id uuid NOT NULL DEFAULT gen_random_uuid(),

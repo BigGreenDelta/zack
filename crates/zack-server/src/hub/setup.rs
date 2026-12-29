@@ -1,6 +1,12 @@
 //! What owners and admins decide about services, from their browser: connect, give, end, switch.
-use super::{Known, Server, account, servers};
-use crate::{App, auth::Caller, db, oauth};
+use super::{Known, Server, SignsIn, account, servers};
+use crate::{
+    App,
+    auth::Caller,
+    db,
+    google::{self, Purpose, SignedIn},
+    oauth,
+};
 use sqlx::Row;
 use zack_core::{
     Principal, Tx,
@@ -19,7 +25,9 @@ pub(crate) async fn administers(tx: &mut Tx<'_>, p: Principal) -> Result<(), Err
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    (may == Some(true)).then_some(()).ok_or(ErrorCode::Forbidden)
+    (may == Some(true))
+        .then_some(())
+        .ok_or(ErrorCode::Forbidden)
 }
 /// The workspace, held still while an owner or admin changes a service.
 pub(crate) struct Change {
@@ -58,20 +66,24 @@ impl Change {
         allowed: Option<&account::Allowed>,
     ) -> Result<Server, ErrorCode> {
         let id: Id = sqlx::query_scalar(
-            "INSERT INTO hub_servers(workspace_id,slug,name,url,account,connected_by)
-             VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(workspace_id,slug) DO UPDATE SET name=EXCLUDED.name,
-               url=EXCLUDED.url,account=EXCLUDED.account,connected_by=EXCLUDED.connected_by,
-               connected_at=clock_timestamp() RETURNING id",
+            "INSERT INTO hub_servers(workspace_id,slug,name,url,account,connected_by,own)
+             VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(workspace_id,slug) DO UPDATE SET name=EXCLUDED.name,
+               url=EXCLUDED.url,account=EXCLUDED.account,own=EXCLUDED.own,connected_by=EXCLUDED.connected_by,
+               connected_at=clock_timestamp()
+             WHERE NOT hub_servers.own OR hub_servers.listed_at IS NULL OR hub_servers.url=EXCLUDED.url RETURNING id",
         )
         .bind(self.workspace)
-        .bind(known.slug)
-        .bind(known.name)
-        .bind(known.url)
-        .bind(known.scopes.map_or("none", |_| "shared"))
+        .bind(&*known.slug)
+        .bind(&*known.name)
+        .bind(&*known.url)
+        .bind(known.signs_in.word())
         .bind(self.me)
-        .fetch_one(&mut *self.tx)
+        .bind(known.own)
+        .fetch_optional(&mut *self.tx)
         .await
-        .map_err(db)?;
+        .map_err(db)?
+        // Somebody else connected another address under this name a moment ago.
+        .ok_or(ErrorCode::InvalidTransition)?;
         if let Some(allowed) = allowed {
             account::keep(&mut self.tx, app, caller, id, allowed).await?;
         }
@@ -80,6 +92,19 @@ impl Change {
         all.into_iter()
             .find(|server| server.id == id)
             .ok_or(ErrorCode::Unavailable)
+    }
+    /// Whether an own service can get this short name. Whatever was left there from an earlier address ends
+    /// first, so no sign-in and no access ever moves to another one.
+    pub async fn free(mut self, app: &App, slug: &str) -> Result<bool, ErrorCode> {
+        let all = servers(&mut self.tx, self.workspace).await?;
+        let Some(old) = all.into_iter().find(|server| server.slug == slug) else {
+            return Ok(super::known(slug).is_none());
+        };
+        if !old.own || old.listed_at.is_some() {
+            return Ok(false);
+        }
+        self.disconnect(app, old.id).await?;
+        Ok(true)
     }
     /// `decision` is what the person read before they pressed.
     pub async fn give(
@@ -129,6 +154,11 @@ impl Change {
     /// tool stays for the next time.
     pub async fn disconnect(mut self, app: &App, server: Id) -> Result<(), ErrorCode> {
         account::forget(&mut self.tx, self.workspace, server).await?;
+        let all = servers(&mut self.tx, self.workspace).await?;
+        let signs_in = all.iter().find(|one| one.id == server);
+        if let Some(SignsIn::Each(purpose)) = signs_in.map(|one| one.signs_in) {
+            google::forget(&mut self.tx, self.workspace, purpose, None).await?;
+        }
         rights::end_passes(&mut self.tx, self.workspace, object(server)).await?;
         sqlx::query("UPDATE hub_servers SET listed_at=NULL WHERE workspace_id=$1 AND id=$2")
             .bind(self.workspace)
@@ -171,6 +201,19 @@ pub(crate) struct Shown {
     pub given: Vec<Given>,
     pub team: Vec<Somebody>,
 }
+/// How far somebody is at Google.
+pub(crate) struct Mine {
+    pub client: Option<String>,
+    pub signed_in: Option<SignedIn>,
+}
+pub(crate) async fn mine(app: &App, caller: &Caller, purpose: Purpose) -> Result<Mine, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    Ok(Mine {
+        client: google::client(&mut tx, p.workspace).await?,
+        signed_in: google::signed_in(&mut tx, p.workspace, p.actor, purpose).await?,
+    })
+}
 pub(crate) async fn show(
     app: &App,
     caller: &Caller,
@@ -182,7 +225,7 @@ pub(crate) async fn show(
     let Some(server) = all.into_iter().find(|server| server.slug == slug) else {
         return Ok(None);
     };
-    let signed_out = server.account
+    let signed_out = matches!(server.signs_in, SignsIn::Shared(_) | SignsIn::Key)
         && !sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT FROM hub_accounts WHERE workspace_id=$1 AND server_id=$2 AND NOT refused)",
         )

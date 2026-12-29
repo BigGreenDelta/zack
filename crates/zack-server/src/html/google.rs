@@ -11,8 +11,7 @@ use crate::{
 use axum::extract::Query;
 
 const PATH: &str = "/google";
-const INTRO: &str =
-    "<h1>Sign in to go on</h1><p>Google is connected from the browser only.</p>";
+const INTRO: &str = "<h1>Sign in to go on</h1><p>Google is connected from the browser only.</p>";
 /// Google's own page for this, with the right kind of entry chosen already.
 const CONSOLE: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&amp;clientType=web&amp;isAgent=true";
 
@@ -136,7 +135,13 @@ pub(super) fn card(
     };
     let first = " class=\"p\"";
     let body = match (signed_in, client, caller.admin) {
-        (Some(SignedIn { email, ended: false }), ..) => format!(
+        (
+            Some(SignedIn {
+                email,
+                ended: false,
+            }),
+            ..,
+        ) => format!(
             "<p>You are signed in as {}. Only you see this.</p>{}",
             cut(email, 120),
             press("", "disconnect", "Sign out of Google")
@@ -186,7 +191,12 @@ async fn one_page(
         mine.as_ref(),
         message,
     );
-    Ok(wide(200, "Google", (purpose.page(), "where you were"), &main))
+    Ok(wide(
+        200,
+        "Google",
+        (purpose.page(), "where you were"),
+        &main,
+    ))
 }
 fn words(trouble: &Trouble) -> &'static str {
     tracing::warn!(trouble = trouble.kind(), "nobody was signed in to Google");

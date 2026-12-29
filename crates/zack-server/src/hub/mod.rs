@@ -13,13 +13,14 @@ use crate::{
     auth::Caller,
     calls::refuse,
     db,
+    google::Purpose,
     outside::{self, Outside, Seat, Seats},
     problem,
 };
 use chrono::{TimeDelta, Utc};
 use serde_json::{Map, Value};
 use sqlx::Row;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::HashMap, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use zack_core::{
     Principal, Tx, rights,
@@ -33,30 +34,92 @@ const LONGEST: Duration = Duration::from_secs(60);
 /// A list of tools that is older is read again before the next call.
 const STALE: TimeDelta = TimeDelta::hours(1);
 
-/// A service that Zack knows how to connect.
-pub(crate) struct Known {
-    pub slug: &'static str,
-    pub name: &'static str,
-    pub about: &'static str,
-    pub url: &'static str,
-    /// What a sign-in asks for. `None` needs no account.
-    pub scopes: Option<&'static [&'static str]>,
+/// Whose sign-in a service takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignsIn {
+    Nobody,
+    /// One person signs in for everybody, for these scopes.
+    Shared(&'static [&'static str]),
+    /// Everybody signs in at Google for themselves. An agent uses the sign-in of its person.
+    Each(Purpose),
+    /// A key that somebody made there.
+    Key,
 }
-pub(crate) const KNOWN: [Known; 2] = [
+impl SignsIn {
+    /// In the database.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Nobody => "none",
+            Self::Shared(_) => "shared",
+            Self::Each(_) => "each",
+            Self::Key => "key",
+        }
+    }
+}
+/// A service that Zack knows how to connect.
+#[derive(Clone)]
+pub(crate) struct Known {
+    pub slug: Cow<'static, str>,
+    pub name: Cow<'static, str>,
+    pub about: Cow<'static, str>,
+    pub url: Cow<'static, str>,
+    pub signs_in: SignsIn,
+    /// An owner or admin entered its address.
+    pub own: bool,
+}
+const fn service(
+    slug: &'static str,
+    name: &'static str,
+    about: &'static str,
+    url: &'static str,
+    signs_in: SignsIn,
+) -> Known {
     Known {
-        slug: "railway",
-        name: "Railway",
-        about: "Projects, deployments and logs",
-        url: "https://mcp.railway.com",
-        scopes: Some(&["workspace:member", "offline_access"]),
-    },
-    Known {
-        slug: "context7",
-        name: "Context7",
-        about: "Current documentation of libraries",
-        url: "https://mcp.context7.com/mcp",
-        scopes: None,
-    },
+        slug: Cow::Borrowed(slug),
+        name: Cow::Borrowed(name),
+        about: Cow::Borrowed(about),
+        url: Cow::Borrowed(url),
+        signs_in,
+        own: false,
+    }
+}
+pub(crate) static KNOWN: [Known; 5] = [
+    service(
+        "railway",
+        "Railway",
+        "Projects, deployments and logs",
+        "https://mcp.railway.com",
+        SignsIn::Shared(&["workspace:member", "offline_access"]),
+    ),
+    service(
+        "vercel",
+        "Vercel",
+        "Projects, deployments and their logs",
+        "https://mcp.vercel.com",
+        SignsIn::Shared(&["openid", "offline_access"]),
+    ),
+    // Ends after 14 days, whatever is renewed. The page then asks for a new sign-in.
+    service(
+        "stripe",
+        "Stripe",
+        "Customers, payments and invoices",
+        "https://mcp.stripe.com",
+        SignsIn::Shared(&["mcp"]),
+    ),
+    service(
+        "gmail",
+        "Gmail",
+        "Everybody's own mail, for their own agents",
+        "https://gmailmcp.googleapis.com/mcp/v1",
+        SignsIn::Each(Purpose::Mail),
+    ),
+    service(
+        "context7",
+        "Context7",
+        "Current documentation of libraries",
+        "https://mcp.context7.com/mcp",
+        SignsIn::Nobody,
+    ),
 ];
 pub(crate) fn known(slug: &str) -> Option<&'static Known> {
     KNOWN.iter().find(|known| known.slug == slug)
@@ -128,6 +191,13 @@ impl Trouble {
         let Server { slug, name, .. } = server;
         let page = format!("{}/tools/{slug}", app.core.public_origin);
         match self {
+            Self::SignIn | Self::Rejected(_) if matches!(server.signs_in, SignsIn::Each(_)) => {
+                refuse(
+                    ErrorCode::Forbidden,
+                    format!("Your person is not signed in to {name}, or the sign-in ended."),
+                    format!("Send your person {page} with request.ask."),
+                )
+            }
             Self::SignIn | Self::Rejected(_) => refuse(
                 ErrorCode::Forbidden,
                 format!("{name} asks for a new sign-in."),
@@ -161,35 +231,66 @@ impl Trouble {
     }
 }
 
-/// A connected service.
+/// A service of this workspace.
 #[derive(Clone)]
 pub(crate) struct Server {
     pub id: Id,
     pub slug: String,
     pub name: String,
     pub url: String,
-    /// Whether calls need the sign-in that everybody shares.
-    pub account: bool,
+    pub signs_in: SignsIn,
+    /// An owner or admin entered its address.
+    pub own: bool,
+    /// Empty while it is not connected.
     pub listed_at: Option<Time>,
+}
+impl Server {
+    pub fn known(&self) -> Known {
+        if !self.own
+            && let Some(known) = known(&self.slug)
+        {
+            return known.clone();
+        }
+        let host = self.url.trim_start_matches("https://");
+        Known {
+            slug: self.slug.clone().into(),
+            name: self.name.clone().into(),
+            about: host.split('/').next().unwrap_or_default().to_owned().into(),
+            url: self.url.clone().into(),
+            signs_in: self.signs_in,
+            own: true,
+        }
+    }
 }
 pub(crate) async fn servers(tx: &mut Tx<'_>, workspace: Id) -> Result<Vec<Server>, ErrorCode> {
     let rows = sqlx::query(
-        "SELECT id,slug,name,url,account<>'none' AS account,listed_at
+        "SELECT id,slug,name,url,account,own,listed_at
          FROM hub_servers WHERE workspace_id=$1 ORDER BY slug",
     )
     .bind(workspace)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let server = |row: &sqlx::postgres::PgRow| Server {
-        id: row.get("id"),
-        slug: row.get("slug"),
-        name: row.get("name"),
-        url: row.get("url"),
-        account: row.get("account"),
-        listed_at: row.get("listed_at"),
+    // One that this version does not know any more is not there.
+    let server = |row: &sqlx::postgres::PgRow| {
+        let (slug, own): (String, bool) = (row.get("slug"), row.get("own"));
+        let signs_in = match (own, row.get("account")) {
+            (false, _) => known(&slug)?.signs_in,
+            (_, "shared") => SignsIn::Shared(&[]),
+            (_, "key") => SignsIn::Key,
+            _ => SignsIn::Nobody,
+        };
+        Some(Server {
+            id: row.get("id"),
+            slug,
+            name: row.get("name"),
+            url: row.get("url"),
+            signs_in,
+            own,
+            listed_at: row.get("listed_at"),
+        })
     };
-    Ok(rows.iter().map(server).collect())
+    Ok(rows.iter().filter_map(server).collect())
 }
 
 fn closed(app: &App, tool: &str, no: &No) -> ApiError {
@@ -369,7 +470,14 @@ async fn attempt(
     noted: &mut Option<Noted>,
 ) -> Result<ToolCallOutput, Stop> {
     let workspace = job.p.workspace;
-    let link = client::connect(app, workspace, server, rejected.as_ref()).await?;
+    let person = match server.signs_in {
+        SignsIn::Each(_) => {
+            let mut tx = app.scoped(workspace, job.p.actor).await?;
+            Some(person(&mut tx, job.p).await?)
+        }
+        _ => None,
+    };
+    let link = client::connect(app, workspace, server, person, rejected.as_ref()).await?;
     if noted.is_none() {
         if server.listed_at.is_none_or(|at| at < Utc::now() - STALE) {
             let tools = link.tools().await?;
@@ -385,6 +493,15 @@ async fn attempt(
         failed,
         content,
     })
+}
+/// The person behind a caller. Nobody else's sign-in is ever used for them.
+async fn person(tx: &mut Tx<'_>, p: Principal) -> Result<Id, ErrorCode> {
+    sqlx::query_scalar("SELECT coalesce(owner_id,id) FROM actors WHERE workspace_id=$1 AND id=$2")
+        .bind(p.workspace)
+        .bind(p.actor)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)
 }
 /// The last check and the note, together. A pass that ended while the call waited counts here.
 async fn note(app: &App, job: &Job) -> Result<Noted, Stop> {
@@ -446,7 +563,8 @@ pub(crate) async fn list(app: &Arc<App>, workspace: Id, server: &Server) -> Resu
     loop {
         let again = rejected.is_some();
         let read = async {
-            let link = client::connect(app, workspace, server, rejected.take().as_ref()).await?;
+            let link =
+                client::connect(app, workspace, server, None, rejected.take().as_ref()).await?;
             link.tools().await
         };
         match read.await {

@@ -423,10 +423,7 @@ pub(crate) async fn token(
             });
         }
     };
-    account.access = answer["access_token"]
-        .as_str()
-        .ok_or(Trouble::Away)?
-        .into();
+    account.access = answer["access_token"].as_str().ok_or(Trouble::Away)?.into();
     account.until = until(&answer);
     // Google sends another one only when it replaces the old one.
     if let Some(refresh) = answer["refresh_token"].as_str() {
