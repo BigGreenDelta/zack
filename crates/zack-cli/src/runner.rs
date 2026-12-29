@@ -901,7 +901,7 @@ pub async fn guard(client: &str, mark: &str, lease: &Path, socket: &Path) {
     let mut missed = 0;
     for look in 0_u64.. {
         // Everybody else is looked at less often, because that costs a process on a Mac.
-        if look % 5 == 0 && !seat::runs(client) && !os::is_left(client, mark) {
+        if (look % 5 == 0 || held.is_some()) && !seat::runs(client) && !os::is_left(client, mark) {
             break;
         }
         // Without the note nobody lets it go on again, and then its time runs out.
