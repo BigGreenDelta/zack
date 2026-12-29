@@ -78,6 +78,9 @@ impl World {
             "page",
             "fact",
             "contact",
+            "company",
+            "deal",
+            "crm_view",
             "note",
             "entry",
             "view",
@@ -123,6 +126,18 @@ impl World {
             (
                 "contact.save",
                 json!({"id":id("contact"),"expected":"0","project":id("project"),"name":hers("contact", ME),"scope":"private"}),
+            ),
+            (
+                "company.save",
+                json!({"id":id("company"),"expected":"0","name":hers("company",ME),"scope":"private"}),
+            ),
+            (
+                "deal.save",
+                json!({"id":id("deal"),"expected":"0","name":hers("deal",ME),"scope":"private"}),
+            ),
+            (
+                "crm.save",
+                json!({"view":{"id":id("crm_view"),"expected":"0","of":"deal","name":hers("crm_view",ME),"visibility":"private"}}),
             ),
             (
                 "note.save",
@@ -391,6 +406,13 @@ impl World {
             "memory_facts",
             "contacts",
             "contact_notes",
+            "companies",
+            "deals",
+            "crm_views",
+            "crm_settings",
+            "crm_fields",
+            "crm_pipelines",
+            "deal_moves",
             "time_entries",
             "saved_views",
             "key_collections",
@@ -489,6 +511,16 @@ fn operations(w: &World) -> Vec<Row> {
             "200 200 200 200 401",
         ),
         ("project.list", "", json!({}), "200 200 200 200 401"),
+        ("company.list", "", json!({}), "200 200 200 200 401"),
+        ("deal.list", "", json!({}), "200 200 200 200 401"),
+        ("crm.setup", "", json!({}), "200 200 200 200 401"),
+        ("crm.report", "", json!({}), "200 200 200 200 401"),
+        (
+            "note.list",
+            "hers",
+            json!({"contact":id("contact")}),
+            "200 200 200 200 401",
+        ),
         ("contact.list", "", json!({}), "200 200 200 200 401"),
         (
             "contact.list",
@@ -625,6 +657,31 @@ fn operations(w: &World) -> Vec<Row> {
         ),
         ("screen.use", "never here", json!({}), "400 400 400 400 401"),
         // Writes
+        (
+            "company.save",
+            "hers",
+            json!({"id":id("company"),"expected":rev("companies","company"),"phone":"123"}),
+            "404 200 404 404 401",
+        ),
+        (
+            "deal.save",
+            "hers",
+            json!({"id":id("deal"),"expected":rev("deals","deal"),"cents":1200}),
+            "404 200 404 404 401",
+        ),
+        (
+            "crm.save",
+            "hers",
+            json!({"view":{"id":id("crm_view"),"expected":rev("crm_views","crm_view"),"position":2.0}}),
+            "404 200 404 404 401",
+        ),
+        (
+            "crm.merge",
+            "missing duplicate",
+            json!({"of":"contact","keep":id("contact"),"expected":rev("contacts","contact"),"gone":Id::new_v4(),"gone_expected":"1"}),
+            "404 404 404 404 401",
+        ),
+        ("crm.import", "runs", json!({}), "200 403 403 403 401"),
         (
             "contact.save",
             "hers",

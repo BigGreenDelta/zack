@@ -6,6 +6,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # Until 1.1 goes to main: its parts are tested where they are written, and once as a whole.
+    branches: [main]
     # Machines are scarce at GitHub. A draft leaves this out, `ready_for_review` runs everything.
     types: [opened, synchronize, reopened, ready_for_review]
     paths:

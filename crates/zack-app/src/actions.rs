@@ -4,6 +4,8 @@ use crate::model::*;
 use crate::platform::context::{self, Entry};
 use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
+use crate::state::crm::CrmAct;
+use crate::state::crm_lists;
 use crate::state::lists::{self, By, Group};
 use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
@@ -24,6 +26,8 @@ pub enum On {
     Cycle(String),
     Page(String),
     Contact(String),
+    /// Contacts, companies and deals, on their page or in a list.
+    Records(Vec<RecordId>),
     /// A saved view.
     View(String),
     Agent(String),
@@ -46,6 +50,15 @@ impl On {
             On::Cycle(_) => t!("linear-edit.this_cycle"),
             On::Page(_) => t!("actions.this_page"),
             On::Contact(_) => t!("actions.this_contact"),
+            On::Records(all) => match &all[..] {
+                [one] => match one.kind {
+                    CrmKind::Contact => t!("actions.this_contact"),
+                    CrmKind::Company => t!("crm_app.this_company"),
+                    CrmKind::Deal => t!("crm_app.this_deal"),
+                    CrmKind::Task => t!("actions.this_issue"),
+                },
+                _ => t!("crm_app.selected"),
+            },
             On::View(_) => t!("linear-lists.this_view"),
             On::Agent(_) => t!("linear-lists.this_agent"),
             On::Person(_) => t!("linear-lists.this_person"),
@@ -124,6 +137,7 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
         On::Milestone(_) | On::Cycle(_) => plan::rows(s, on),
         On::Page(id) => page(s, id),
         On::Contact(id) => contact(s, id),
+        On::Records(all) => records(s, all),
         On::View(id) => view(s, id),
         On::Agent(id) => {
             let mut out = work(s, id);
@@ -502,6 +516,25 @@ fn contact(s: &State, id: &str) -> Vec<Row> {
     out
 }
 
+fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
+    let mut out = vec![];
+    if let [one] = all {
+        if s.crm.on.as_ref() != Some(one) {
+            let open = Act::Crm(CrmAct::Open(one.clone()));
+            out.push(row(&icons::RIGHT, t!("actions.open"), "ret", 0, open));
+        }
+        if s.record() != Some(one) {
+            let peek = Act::Crm(CrmAct::Peek(one.clone()));
+            let name = t!("crm_app.show_beside");
+            out.push(row(&icons::EYE, name, t!("actions.space"), 0, peek));
+        }
+    }
+    out.extend(crm_lists::rows(s, all));
+    let gone = Act::Crm(CrmAct::Archive(all.to_vec()));
+    out.push(away(t!("contacts.remove"), gone));
+    out
+}
+
 /// The page that makes the link is for people alone, so the browser opens it.
 fn help(s: &State, group: u8, contact: &str) -> Option<Row> {
     let act = Act::Help(contact.into());
@@ -599,6 +632,9 @@ fn app(s: &State) -> Vec<Row> {
         let keys = if s.on_contacts() { "N" } else { "" };
         let act = Act::Contact(ContactAct::Start);
         v.push(c(&icons::USERS, t!("actions.add_contact"), keys, act));
+    }
+    if s.has_crm() {
+        v.extend(customers(s));
     }
     let time = Act::Time(TimeAct::New);
     let keys = if s.screen == Time { "N" } else { "" };
@@ -802,6 +838,49 @@ fn app(s: &State) -> Vec<Row> {
     v
 }
 
+/// Everything about customers that needs none of them.
+fn customers(s: &State) -> Vec<Row> {
+    let go = |icon, name: &str, keys, to| {
+        let name = t!("actions.go_to", name = name);
+        row(icon, &name, keys, 0, Act::Go(to))
+    };
+    let new = |icon, name: &str, kind| {
+        let here = s.on_crm() && s.screen == Screen::list_of(kind);
+        let keys = if here { "N" } else { "" };
+        row(icon, name, keys, 0, Act::Crm(CrmAct::New(kind)))
+    };
+    use Screen::*;
+    vec![
+        go(&icons::USERS, t!("crm_app.contacts"), "G C", Contacts),
+        go(&icons::COMPANY, t!("crm_app.companies"), "G O", Companies),
+        go(&icons::DEAL, t!("crm_app.deals"), "G D", Deals),
+        go(&icons::TASK, t!("crm_app.tasks"), "G J", Tasks),
+        go(&icons::REPORT, t!("crm_app.reports"), "G R", Reports),
+        new(&icons::USERS, t!("crm_app.new_contact"), CrmKind::Contact),
+        new(&icons::COMPANY, t!("crm_app.new_company"), CrmKind::Company),
+        new(&icons::DEAL, t!("crm_app.new_deal"), CrmKind::Deal),
+        new(&icons::TASK, t!("crm_app.new_task"), CrmKind::Task),
+        Row {
+            also: t!("crm_app.setup_also"),
+            ..go(&icons::SETTINGS, t!("crm_app.setup"), "", CrmSetup)
+        },
+        Row {
+            also: t!("crm_app.import_also"),
+            ..row(
+                &icons::ARROWDOWN,
+                t!("crm_app.import"),
+                "",
+                0,
+                Act::Go(CrmImport),
+            )
+        },
+        Row {
+            also: t!("crm_app.merge_also"),
+            ..row(&icons::COPY, t!("crm_app.merge"), "", 0, Act::Go(CrmMerge))
+        },
+    ]
+}
+
 pub fn by_key(s: &State, on: &On, keys: &str) -> Option<Act> {
     let row = rows(s, on).into_iter().find(|r| r.keys == keys);
     row.map(|r| r.act)
@@ -809,6 +888,11 @@ pub fn by_key(s: &State, on: &On, keys: &str) -> Option<Act> {
 
 /// The issue or contact that is open or under the cursor.
 pub fn one(s: &State) -> On {
+    if s.open.is_none()
+        && let Some(on) = s.crm_meant()
+    {
+        return on;
+    }
     let id = s.meant();
     if s.open.is_none() && s.on_contacts() {
         On::Contact(id)
@@ -820,6 +904,11 @@ pub fn one(s: &State) -> On {
 pub fn current(s: &State) -> On {
     if s.open.is_none() && s.is_list() && !s.sel.is_empty() {
         return On::Issues(s.sel.iter().cloned().collect());
+    }
+    if s.open.is_none()
+        && let Some(on) = s.crm_meant()
+    {
+        return on;
     }
     if s.open.is_some() || s.on_contacts() || s.is_list() && s.db.issue(&s.cur).is_some() {
         return one(s);

@@ -1429,18 +1429,12 @@ fn fill(db: &mut Db, n: usize) {
         (c.name, c.id) = (id.clone(), id);
         (c.stage, c.project) = (Stage::Lead, "n00".into());
     });
-    if let Some(c) = db.contacts.first_mut().map(Arc::make_mut) {
-        let note = Note {
-            id: String::new(),
-            rev: "1".into(),
-            meeting: false,
-            at: "1d".into(),
-            text: "Called.".into(),
-            with: vec![],
-            who: db.me.clone(),
-        };
-        c.notes = vec![note];
-        copies(&mut c.notes, n, |x, id| x.id = id);
+    if let Some(on) = db.contacts.first().map(|c| c.id.clone()) {
+        let mut note = Note::blank("", db.now());
+        (note.text, note.who) = ("Called.".into(), db.me.clone());
+        note.about = vec![RecordId::new(CrmKind::Contact, on)];
+        db.notes = vec![Arc::new(note)].into();
+        copies(&mut db.notes, n, |x, id| Arc::make_mut(x).id = id);
     }
     db.issues = (0..n)
         .map(|n| {

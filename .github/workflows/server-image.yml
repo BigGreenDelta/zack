@@ -7,6 +7,8 @@ on:
   release:
     types: [published]
   pull_request:
+    # Until 1.1 goes to main: its parts are tested where they are written, and once as a whole.
+    branches: [main]
     paths: [Dockerfile, .dockerignore, "deploy/**", scripts/licenses.py, .github/workflows/server-image.yml]
   # By hand on a tag: once more, or after a prerelease became the latest release.
   workflow_dispatch:

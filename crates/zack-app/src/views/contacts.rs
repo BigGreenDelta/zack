@@ -193,6 +193,24 @@ fn list(s: &State, cx: &mut Cx<State>, lists: [Rows; 5], width: f32) -> El {
         .child(several_lists())
 }
 
+/// Only linked issues have a status ring.
+fn follow_up(s: &State, c: &Contact, style: TextStyle) -> Option<El> {
+    if c.next_step.is_empty() {
+        return None;
+    }
+    let mut line =
+        row()
+            .gap(8.0)
+            .min_w(0.0)
+            .shrink()
+            .items_center()
+            .child(cut(&c.next_step, style, s.t.ink2));
+    if let Some(day) = c.next_on {
+        line = line.child(due_text(s, &s.due_on(day), META));
+    }
+    Some(line)
+}
+
 /// Ring, words and day of the next step. Only a day that has passed is colored.
 fn step(s: &State, c: &Contact, i: &Issue, style: TextStyle) -> El {
     let t = &s.t;
@@ -256,15 +274,20 @@ fn contact_row(s: &State, c: &Contact, next: Option<&Issue>, wide: bool) -> El {
     // The names stand under the name of their stage.
     let mut e = e.child(el().w(16.0)).child(who);
     if wide {
-        e = e
-            .child(half().children(next.map(|i| step(s, c, i, BODY))))
+        let up = s.since(s.db.notes_of(&c.id).first().map(|n| n.at));
+        e =
+            e.child(
+                half().children(
+                    next.map(|i| step(s, c, i, BODY))
+                        .or_else(|| follow_up(s, c, BODY)),
+                ),
+            )
             .child(badge(s, &c.owner))
-            .child(
-                row()
-                    .w(34.0)
-                    .justify_end()
-                    .child(txt(worded(&c.up), num(META), t.ink3)),
-            );
+            .child(row().w(34.0).justify_end().child(txt(
+                worded(&up),
+                num(META),
+                t.ink3,
+            )));
     }
     if cur {
         // Last and with a key, so the rest of the row keeps its place and its identity.
@@ -338,8 +361,11 @@ fn card(s: &State, c: &Contact, next: Option<&Issue>, line: f32) -> El {
     if !c.company.is_empty() {
         e = e.child(row().child(cut(&c.company, META, t.ink3)));
     }
-    if let Some(i) = next {
-        e = e.child(step(s, c, i, META).mt(8.0));
+    if let Some(line) = next
+        .map(|i| step(s, c, i, META))
+        .or_else(|| follow_up(s, c, META))
+    {
+        e = e.child(line.mt(8.0));
     }
     let e = e.border(1.0, if cur { t.accent.mark } else { t.line });
     interactive(lifts(s, e, &c.id), s, c)
@@ -407,6 +433,9 @@ fn contact(s: &State, c: &Contact) -> El {
             &x.company,
             |s| &mut s.contacts.company,
         ))
+        .child(detail(s, t!("contacts.role"), "contact-role", &x.role, |s| {
+            &mut s.contacts.role
+        }))
         .child(detail(
             s,
             t!("contacts.email"),
@@ -420,6 +449,13 @@ fn contact(s: &State, c: &Contact) -> El {
             "contact-phone",
             &x.phone,
             |s| &mut s.contacts.phone,
+        ))
+        .child(detail(
+            s,
+            t!("contacts.website"),
+            "contact-website",
+            &x.website,
+            |s| &mut s.contacts.website,
         ));
     let mut body = scroll(&format!("contact-body-{}", c.id))
         .px(24.0)
@@ -436,11 +472,13 @@ fn contact(s: &State, c: &Contact) -> El {
         )
         .child(details)
         .child(section(s, t!("contacts.next_step"), "").child(next_step(s, c)));
-    if !c.notes.is_empty() {
-        let count = c.notes.len().to_string();
-        let count = if c.notes.len() > 1 { &count } else { "" };
+    let notes = s.db.notes_of(&c.id);
+    if !notes.is_empty() {
+        let count = notes.len().to_string();
+        let count = if notes.len() > 1 { &count } else { "" };
         body = body.child(
-            section(s, t!("contacts.notes"), count).children(c.notes.iter().map(|n| note(s, c, n))),
+            section(s, t!("contacts.notes"), count)
+                .children(notes.into_iter().map(|n| note(s, c, n))),
         );
     }
     drawer(
@@ -479,7 +517,7 @@ fn detail(
         .child(input.grow(1.0).min_w(0.0))
 }
 
-/// The issue that comes next, or the line that makes one.
+/// Enter keeps the step here. Issue creation is a separate, explicit action.
 fn next_step(s: &State, c: &Contact) -> El {
     let t = &s.t;
     if let Some(i) = s.db.next_step(c) {
@@ -494,22 +532,76 @@ fn next_step(s: &State, c: &Contact) -> El {
         return e.child(badge(s, &i.who)).key("contact-next");
     }
     let edit = &s.contacts.step;
+    if !c.next_step.is_empty() && edit.text.is_empty() && !edit.focused {
+        let text = para(&c.next_step, BODY, t.ink).grow(1.0).min_w(0.0);
+        let mut line = row()
+            .gap(8.0)
+            .items_center()
+            .min_w(0.0)
+            .grow(1.0)
+            .child(text);
+        if let Some(day) = c.next_on {
+            line = line.child(due_text(s, &s.due_on(day), BODY));
+        }
+        let edit = focusable(
+            line.key("contact-edit-step")
+                .role("button")
+                .label(t!("contacts.edit"))
+                .on_press(on(act(ContactAct::EditFollowUp))),
+            t,
+        );
+        return row().gap(6.0).items_center().child(edit).child(
+            icon_button(
+                t,
+                &icons::X,
+                t!("contacts.remove"),
+                act(ContactAct::ClearFollowUp),
+            )
+            .key("contact-clear-step"),
+        );
+    }
     let input = text_input(edit, BODY)
         .key("contact-step")
         .label(t!("contacts.next_step"))
         .placeholder(t!("contacts.send_the_offer_on_friday"), t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.contacts.step)
-        .on_submit(|s: &mut State, tx| {
+        .on_submit(move |s: &mut State, tx| {
             tx.instant();
-            s.run(act(ContactAct::SaveStep), tx);
+            s.run(act(ContactAct::SaveFollowUp), tx);
+            tx.blur();
         });
-    // The day that was understood, before anything is created.
+    let field = field(t, input, edit.focused);
+    if edit.text.trim().is_empty() {
+        return field.children(caps(t, "ret", false));
+    }
     let day = read_step(&edit.text, s.today()).1;
     let day = day.map(|d| tag(t, &worded(&d.format("%a, %b %-d").to_string())));
-    field(t, input, edit.focused)
-        .children(day)
-        .children(caps(t, "ret", false))
+    col().gap(6.0).child(field.children(day)).child(
+        row()
+            .items_center()
+            .child(
+                ghost(
+                    t,
+                    t!("overlays.create_issue"),
+                    t.ink2,
+                    act(ContactAct::SaveStep),
+                )
+                .key("contact-create-issue"),
+            )
+            .child(gap())
+            .child(
+                button(
+                    t,
+                    Kind::Secondary,
+                    None,
+                    t!("phone.save"),
+                    "ret",
+                    act(ContactAct::SaveFollowUp),
+                )
+                .key("contact-save-step"),
+            ),
+    )
 }
 
 fn page_chip(s: &State, p: &Page) -> El {
@@ -540,7 +632,7 @@ fn note(s: &State, c: &Contact, n: &Note) -> El {
         .gap(8.0)
         .items_center()
         .child(txt(s.db.name(&n.who), MEDIUM, t.ink))
-        .children(n.meeting.then(|| txt(t!("contacts.meeting"), BODY, t.ink3)));
+        .children((n.kind == NoteKind::Meeting).then(|| txt(t!("contacts.meeting"), BODY, t.ink3)));
     let fixing = s.contacts.fix.as_ref() == Some(&n.id);
     if !fixing && (s.db.is_mine(&n.who) || s.db.keeps(c)) {
         let menu = act(ContactAct::NoteMenu(n.id.clone()));
@@ -606,7 +698,7 @@ fn entry(s: &State, n: &Note, words: El) -> El {
         .hover_group()
         .child(row().h(20.0).items_center().child(badge(s, &n.who)))
         .child(words.grow(1.0).w(0.0).min_w(0.0))
-        .child(txt(worded(&n.at), num(META).lh(20.0), s.t.ink3))
+        .child(txt(worded(&s.day_of(n.at)), num(META).lh(20.0), s.t.ink3))
 }
 
 fn composer(s: &State) -> El {

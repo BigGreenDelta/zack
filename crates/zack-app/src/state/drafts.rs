@@ -215,7 +215,8 @@ impl State {
         let mut fields: Vec<_> = fields.into_iter().flatten().collect();
         fields.extend(self.unfinished.iter().cloned());
         json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply), "begun": self.props.begun, "plans": self.begun_plans(),
-            "dialogs": dialogs, "proofs": proofs, "fields": fields, "house": self.house.unsaved()})
+            "dialogs": dialogs, "proofs": proofs, "fields": fields, "house": self.house.unsaved(),
+            "crm": self.crm_drafts()})
     }
 
     /// What of it a person would lose if the window went now. With a workspace that is nothing: all of
@@ -255,6 +256,7 @@ impl State {
                 (t!("drafts.house_rule"), "house"),
                 ("sub-issue", "begun"),
                 (t!("drafts.change"), "plans"),
+                (t!("drafts.change"), "crm"),
             ] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
                     all.add(kind, &[id, &words.to_string()]);
@@ -402,6 +404,7 @@ impl State {
         }
         self.unfinished = list("fields");
         self.house.bring_back(&d["house"]);
+        self.crm_bring_back(&d["crm"]);
         self.contacts.half.extend(list("contacts"));
         self.contacts.take_half();
         if !typed(&self.contacts.add) {
@@ -877,6 +880,10 @@ mod tests {
             ("phone", contact(None), "+49 30 5550 199", |s, e| {
                 s.contacts.phone = e;
             }),
+            ("role", contact(None), W, |s, e| s.contacts.role = e),
+            ("website", contact(None), "shop.example", |s, e| {
+                s.contacts.website = e
+            }),
             ("step", contact(None), W, |s, e| s.contacts.step = e),
             ("note", contact(None), W, |s, e| s.contacts.note = e),
             (
@@ -1088,8 +1095,7 @@ mod tests {
         s.contacts.fix = Some("mara Dec 9".into());
         s.contacts.words = TextEdit::new("Corrected");
         let mut db = s.db.clone();
-        let notes = &mut db.contact_mut("lena").unwrap().notes;
-        notes.retain(|n| n.id != "mara Dec 9");
+        db.notes.retain(|n| n.id != "mara Dec 9");
         s.replace_db(db.clone());
         assert_eq!(s.contacts.note.text, "Corrected");
         db.contacts.clear();

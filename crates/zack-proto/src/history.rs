@@ -99,7 +99,9 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
         "issue.file" => l.file(),
         "proposal.resolve" => l.resolved(),
         "project.save" | "milestone.save" | "cycle.save" | "label.save" | "view.save"
-        | "contact.save" => l.saved(),
+        | "contact.save" | "company.save" | "deal.save" | "crm.save" => l.saved(),
+        "crm.merge" => l.say("{actor} merged customer records", &[]),
+        "crm.import" => l.say("{actor} imported customer data", &[]),
         "note.save" => l.note(),
         "page.save" => l.page(),
         "fact.record" => l.say("{actor} recorded a fact", &[]),
@@ -862,7 +864,7 @@ impl Line<'_> {
         if self.created("name") {
             return say(match kind {
                 "contact" => "{actor} added {thing}",
-                "saved_view" => "{actor} saved {thing}",
+                "saved_view" | "crm_view" => "{actor} saved {thing}",
                 _ => "{actor} created {thing}",
             });
         }
@@ -915,9 +917,20 @@ impl Line<'_> {
     }
 
     fn note(&self) -> Vec<Part> {
-        let thing = self.thing("contact");
+        let kind = self.event.subjects.iter().find_map(|r| match r {
+            Ref::Object { kind, .. } if matches!(kind.as_str(), "contact" | "company" | "deal") => {
+                Some(kind.as_str())
+            }
+            _ => None,
+        });
+        let thing = self.thing(kind.unwrap_or("contact"));
         let template = if self.created("text") {
-            "{actor} wrote a note about {thing}"
+            match self.after("kind").and_then(Value::as_str) {
+                Some("call") => "{actor} logged a call for {thing}",
+                Some("email") => "{actor} logged an email for {thing}",
+                Some("meeting") => "{actor} logged a meeting for {thing}",
+                _ => "{actor} wrote a note about {thing}",
+            }
         } else if self.after("archived") == Some(&true.into()) {
             "{actor} removed a note from {thing}"
         } else if self.before("archived") == Some(&true.into()) {
@@ -1070,9 +1083,14 @@ fn the(kind: &str) -> &'static str {
         "milestone" => "the milestone",
         "cycle" => "the cycle",
         "label" => "the label",
-        "saved_view" => "the view",
+        "saved_view" | "crm_view" => "the view",
         "page" => "the wiki page",
         "contact" => "the contact",
+        "company" => "the company",
+        "deal" => "the deal",
+        "crm_pipeline" => "the pipeline",
+        "crm_field" => "the field",
+        "crm_settings" => "the CRM configuration",
         "key_collection" => "the key collection",
         _ => "the entry",
     }
@@ -1085,9 +1103,14 @@ fn one_of(kind: &str) -> &'static str {
         "milestone" => "a milestone",
         "cycle" => "a cycle",
         "label" => "a label",
-        "saved_view" => "a view",
+        "saved_view" | "crm_view" => "a view",
         "page" => "a wiki page",
         "contact" => "a contact",
+        "company" => "a company",
+        "deal" => "a deal",
+        "crm_pipeline" => "a pipeline",
+        "crm_field" => "a field",
+        "crm_settings" => "a CRM configuration",
         "key_collection" => "a key collection",
         _ => "an entry",
     }

@@ -7,10 +7,11 @@ use crate::access::{
     rows_by_id, standing_sql, total, visible, wire,
 };
 use crate::backlinks::refresh;
+use crate::crm::links::{self, circle};
 use crate::projects::{guard, projects};
 use crate::rights;
 use crate::sync::{Audience, Frame, bump_epoch, diff};
-use crate::{Call, Tx, contact_visible};
+use crate::{Call, Tx, contact_visible, note_visible};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::HashMap;
 use zack_proto::{ErrorCode::*, *};
@@ -144,9 +145,8 @@ pub(crate) async fn notes(
     ids: &[Id],
 ) -> Result<Vec<ContactNote>, ErrorCode> {
     sqlx::query(concat!(
-        "SELECT n.* FROM contact_notes n JOIN contacts k ON k.workspace_id=n.workspace_id AND k.id=n.contact_id
-         WHERE n.workspace_id=$1 AND n.id=ANY($5) AND ",
-        contact_visible!(),
+        "SELECT n.* FROM contact_notes n WHERE n.workspace_id=$1 AND n.id=ANY($5) AND ",
+        note_visible!(),
         " ORDER BY n.id"
     ))
     .bind(viewer.workspace)
@@ -181,27 +181,26 @@ pub(crate) async fn stored_notes(
     rows.iter().map(note).collect()
 }
 
-/// Everybody, or the human behind whoever created a private contact.
-async fn circle(tx: &mut Tx<'_>, workspace: Id, contact: &Contact) -> Result<Audience, ErrorCode> {
-    Ok(match contact.scope {
-        Scope::Workspace => Audience::workspace(),
-        Scope::Private => {
-            let owner = accountable(tx, workspace, contact.creator).await?;
-            Audience::private(owner, owner)
-        }
-    })
-}
 pub(crate) async fn audience(
     tx: &mut Tx<'_>,
     workspace: Id,
     id: Id,
 ) -> Result<Audience, ErrorCode> {
     match stored(tx, workspace, &[id]).await?.pop() {
-        Some(contact) => circle(tx, workspace, &contact).await,
+        Some(c) => circle(tx, workspace, c.scope, c.creator).await,
         None => Ok(Audience::default()),
     }
 }
-/// The search document and the links of a contact, which cover its whole timeline.
+/// Whoever sees everything the note is about.
+pub(crate) async fn note_audience(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    note: &ContactNote,
+) -> Result<Audience, ErrorCode> {
+    let about = note.about.clone().unwrap_or_default();
+    links::audience(tx, workspace, &about).await
+}
+/// The search document and links of the contact itself.
 pub(crate) async fn indexed(tx: &mut Tx<'_>, call: Call<'_>, id: Id) -> Result<(), ErrorCode> {
     refresh(tx, call.auth.into(), EntityKind::Contact, id).await
 }
@@ -210,6 +209,7 @@ pub async fn contact_list(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     input: ContactListInput,
+    crm: bool,
 ) -> Result<ContactListOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let limit = page_size(input.limit)?;
@@ -226,7 +226,7 @@ pub async fn contact_list(
     let archived = input.archived.or(input.id.is_none().then_some(false));
     let rows = sqlx::query(&format!(
         "WITH found AS (SELECT k.*,{},lower(k.name) AS place,count(*) OVER () AS total FROM contacts k WHERE k.workspace_id=$1 AND {}
-           AND ($5::uuid IS NULL OR k.project_id=$5) AND ($6::uuid IS NULL OR k.id=$6) AND ($7::text IS NULL OR k.stage=$7)
+           AND ($12 OR k.project_id IS NOT NULL) AND ($5::uuid IS NULL OR k.project_id=$5) AND ($6::uuid IS NULL OR k.id=$6) AND ($7::text IS NULL OR k.stage=$7)
            AND ($8::boolean IS NULL OR (k.archived_at IS NOT NULL OR $5 IS NULL AND EXISTS(SELECT FROM projects o
              WHERE o.workspace_id=$1 AND o.id=k.project_id AND o.archived_at IS NOT NULL))=$8))
          SELECT * FROM found WHERE $9::text IS NULL OR (place,id)>($9,$10::uuid) ORDER BY place,id LIMIT $11",
@@ -244,13 +244,14 @@ pub async fn contact_list(
     .bind(after.as_ref().map(|a| &a.0))
     .bind(after.as_ref().map(|a| a.1))
     .bind(limit + 1)
+    .bind(crm)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
     let total_count = total(&rows)?;
     let page = &rows[..rows.len().min(limit as usize)];
     let ids: Vec<Id> = page.iter().map(|r| r.get("id")).collect();
-    let mut said = timeline(tx, &viewer, &ids, older, input.id.map(|_| limit)).await?;
+    let mut said = timeline(tx, &viewer, &ids, older, input.id.map(|_| limit), crm).await?;
     let mut cursor = match page.last() {
         Some(last) if rows.len() > page.len() => {
             Some(cursors.write(&(last.get::<String, _>("place"), last.get::<Id, _>("id")))?)
@@ -291,19 +292,25 @@ async fn timeline(
     ids: &[Id],
     older: Option<(Time, Id)>,
     page: Option<i64>,
+    crm: bool,
 ) -> Result<HashMap<Id, (Vec<ContactNote>, u32)>, ErrorCode> {
-    let rows = sqlx::query(
+    let rows = sqlx::query(concat!(
         "SELECT * FROM (SELECT c.*,row_number() OVER (PARTITION BY contact_id ORDER BY at DESC,id DESC) AS place
              FROM (SELECT n.*,count(*) OVER (PARTITION BY contact_id) AS total FROM contact_notes n
-                 WHERE workspace_id=$1 AND contact_id=ANY($2) AND archived_at IS NULL) c
-             WHERE $3::timestamptz IS NULL OR (at,id)<($3,$4::uuid)) t
-         WHERE place<=$5 ORDER BY contact_id,place",
-    )
+                 WHERE workspace_id=$1 AND contact_id=ANY($5) AND archived_at IS NULL
+                   AND ($9 OR kind IN ('note','meeting')) AND ", note_visible!(), ") c
+             WHERE $6::timestamptz IS NULL OR (at,id)<($6,$7::uuid)) t
+         WHERE place<=$8 ORDER BY contact_id,place"
+    ))
     .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
     .bind(ids)
     .bind(older.map(|o| o.0))
     .bind(older.map(|o| o.1))
     .bind(page.map_or(1, |n| n + 1))
+    .bind(crm)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -352,7 +359,9 @@ pub async fn contact_save(
     let role = input.role.unwrap_or_else(|| kept(|c| &c.role));
     let website = input.website.unwrap_or_else(|| kept(|c| &c.website));
     let next_step = filled(input.next_step.unwrap_or_else(|| kept(|c| &c.next_step)));
-    let next_on = input.next_on.unwrap_or_else(|| next_step.as_ref().and_then(|_| old?.next_on));
+    let next_on = input
+        .next_on
+        .unwrap_or_else(|| next_step.as_ref().and_then(|_| old?.next_on));
     if let Some(old) = old {
         if !rights::keeps(tx, &viewer, old).await? {
             return Err(Forbidden);
@@ -470,7 +479,7 @@ pub async fn contact_save(
         Some(b) if b.scope == Scope::Private => b,
         _ => &saved,
     };
-    let audience = circle(tx, workspace, strict).await?;
+    let audience = circle(tx, workspace, strict.scope, strict.creator).await?;
     let subject = object("contact", saved.id);
     let old = before.as_ref().map(json).transpose()?;
     let changes = diff(&subject, old.as_ref(), Some(&json(&saved)?));
@@ -601,7 +610,7 @@ pub async fn note_save(
     let subject = object("contact_note", saved.id);
     let old = before.as_ref().map(json).transpose()?;
     let changes = diff(&subject, old.as_ref(), Some(&json(&saved)?));
-    let audience = circle(tx, workspace, &on).await?;
+    let audience = note_audience(tx, workspace, &saved).await?;
     if before
         .as_ref()
         .is_some_and(|b| b.archived != saved.archived)
@@ -624,6 +633,5 @@ pub async fn note_save(
         frame.remove("contact_note", saved.id, saved.rev, audience);
     }
     frame.stage(tx, call.auth).await?;
-    indexed(tx, call, on.id).await?;
     Ok(saved)
 }

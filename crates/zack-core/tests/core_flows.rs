@@ -4572,7 +4572,9 @@ fn contact(project: &str, name: &str, extra: Value) -> Value {
 fn changed(contact: &Value, extra: Value) -> Value {
     let mut input = contact.clone();
     let fields = input.as_object_mut().unwrap();
-    fields.remove("creator");
+    for read_only in ["creator", "created", "last", "contacted", "source"] {
+        fields.remove(read_only);
+    }
     let rev = fields.remove("rev").unwrap();
     fields.insert("expected".into(), rev);
     for (k, v) in extra.as_object().unwrap() {
@@ -4586,6 +4588,74 @@ fn noted(contact: &Value, text: &str, extra: Value) -> Value {
         input[k] = v.clone();
     }
     input
+}
+
+#[tokio::test]
+async fn a_contact_can_have_a_dated_follow_up_without_an_issue() {
+    let w = World::new().await;
+    let (project, c) = customer(&w, w.ada).await;
+    let mut all = Followers::new(&w, &[w.ada, w.bob, w.ada_agent]).await;
+    for invalid in [
+        json!({"next_on":"2027-01-08"}),
+        json!({"next_step":"Call", "next_on":"2027-02-29"}),
+        json!({"next_step":"a".repeat(501)}),
+        json!({"role":"r".repeat(161)}),
+        json!({"website":"w".repeat(2049)}),
+    ] {
+        assert_eq!(
+            w.err(w.ada, "contact.save", changed(&c, invalid)).await,
+            InvalidInput
+        );
+    }
+    let input = changed(
+        &c,
+        json!({"role":" Buyer ", "website":" example.org ",
+        "next_step":" Send quote ", "next_on":"2027-01-08"}),
+    );
+    let saved = w.ok(w.ada_agent, "contact.save", input).await;
+    assert_eq!(saved["role"], "Buyer");
+    assert_eq!(saved["website"], "example.org");
+    assert_eq!(saved["next_step"], "Send quote");
+    assert_eq!(saved["next_on"], "2027-01-08");
+    assert!(saved.get("next").is_none());
+    let list = w.ok(w.bob, "contact.list", json!({"id":c["id"]})).await;
+    assert_eq!(list["items"][0]["contact"], saved);
+    all.follow("dated contact step").await;
+
+    let issue = w
+        .issue_with(w.ada, json!({"title":"Call", "project":project}))
+        .await;
+    let both = changed(&saved, json!({"next":issue["id"]}));
+    assert_eq!(w.err(w.ada, "contact.save", both).await, InvalidInput);
+    let linked = w
+        .ok(
+            w.ada,
+            "contact.save",
+            json!({"id":c["id"], "expected":saved["rev"],
+        "next_step":null,"next":issue["id"],"role":null,"website":"  "}),
+        )
+        .await;
+    assert_eq!(linked["next"], issue["id"]);
+    for key in ["role", "website", "next_step", "next_on"] {
+        assert!(linked.get(key).is_none());
+    }
+    let event = w.last_event(w.ada, "contact.save").await;
+    w.undo(w.ada, &event).await.unwrap();
+    let list = w.ok(w.ada, "contact.list", json!({"id":c["id"]})).await;
+    let restored = &list["items"][0]["contact"];
+    assert_eq!(restored["next_step"], "Send quote");
+    assert_eq!(restored["next_on"], "2027-01-08");
+    assert!(restored.get("next").is_none());
+    let undated = w
+        .ok(
+            w.ada,
+            "contact.save",
+            changed(restored, json!({"next_on":null})),
+        )
+        .await;
+    assert_eq!(undated["next_step"], "Send quote");
+    assert!(undated.get("next_on").is_none());
+    all.follow("date removed").await;
 }
 
 #[tokio::test]
@@ -4663,7 +4733,7 @@ async fn contacts_keep_who_what_and_next() {
     let known = format!(
         "SELECT count(*) FROM memory_edges e JOIN memory_entities a ON a.id=e.from_id JOIN memory_entities b ON b.id=e.to_id
          WHERE e.workspace_id=$1 AND a.object_id='{}' AND b.object_id='{}'",
-        s(&anna["id"]),
+        s(&call["id"]),
         s(&offer["id"])
     );
     assert_eq!(w.count(&known).await, 1);
@@ -4902,13 +4972,9 @@ async fn a_save_changes_only_what_it_names() {
     let w = World::new().await;
     let (project, _) = customer(&w, w.ada).await;
     let mut all = Followers::new(&w, &[w.ada, w.ada_agent, w.bob, w.bob_agent]).await;
-    // A new contact needs a place and a name. The rest has a plain start.
-    for lacks in [
-        json!({"id":id(),"expected":"0","name":"Anna"}),
-        json!({"id":id(),"expected":"0","project":project}),
-    ] {
-        assert_eq!(w.err(w.ada, "contact.save", lacks).await, InvalidInput);
-    }
+    // A new contact needs a name. The rest has a plain start.
+    let lacks = json!({"id":id(),"expected":"0","project":project});
+    assert_eq!(w.err(w.ada, "contact.save", lacks).await, InvalidInput);
     let anna = json!({"id":id(),"expected":"0","project":project,"name":"Anna",
         "company":null,"email":"anna@example.com","phone":"+49 30 123456","owner":w.ada.actor});
     let anna = w.ok(w.ada, "contact.save", anna).await;
@@ -4931,7 +4997,7 @@ async fn a_save_changes_only_what_it_names() {
     assert!(after.get("phone").is_none() && after.get("owner").is_none());
     assert_eq!(after["email"], "anna@example.com");
     // What every contact has cannot be cleared.
-    for field in ["name", "project", "stage", "scope", "archived"] {
+    for field in ["name", "stage", "scope", "archived"] {
         let input = json!({"id":anna["id"],"expected":"3",(field):null});
         assert_eq!(w.err(w.ada, "contact.save", input).await, InvalidInput);
     }
@@ -5025,9 +5091,10 @@ async fn what_rests_on_a_contact_hides_with_it() {
         )
         .await;
     let at_anna = format!("contact:{}", s(&anna["id"]));
+    let on_note = format!("contact_note:{}", s(&said["id"]));
     let page = id();
     let mut prices = text(&page, "0", "prices", "Text", "workspace");
-    prices["evidence"] = json!({"source_ref":at_anna,"note":"Zirconium","quote":"Quagmire budget"});
+    prices["evidence"] = json!({"source_ref":on_note,"note":"Zirconium","quote":"Quagmire budget"});
     w.ok(w.ada, "page.save", prices).await;
     let fact = async |source: &str, words: &str| {
         let fact = json!({"id":id(),"page":page,"kind":"fact","text":words,"source_ref":source,"valid_from":"2026-12-01T00:00:00Z"});
@@ -5038,15 +5105,8 @@ async fn what_rests_on_a_contact_hides_with_it() {
     let second = fact(&format!("fact:{first}"), "Vermilion therefore too").await;
     let at_page = format!("page:{page}");
     w.draw([&at_anna, &at_page, &at_anna], None).await;
-    // Notes cannot be cited by a fact today. An import or a later version may still bring one.
-    let third = fact(&at_anna, "Celadon was imported").await;
-    let on_note = format!("contact_note:{}", s(&said["id"]));
-    sqlx::query("UPDATE memory_facts SET source_ref=$2 WHERE id=$1")
-        .bind(third.parse::<Id>().unwrap())
-        .bind(&on_note)
-        .execute(&w.admin)
-        .await
-        .unwrap();
+    // A reference to the note itself follows the same visibility as its parent.
+    let third = fact(&on_note, "Celadon was imported").await;
     let words = ["Obsidian", "Vermilion", "Celadon", "Zirconium", "Quagmire"];
     let mut all = Followers::new(&w, &[w.ada, w.ada_agent, w.bob, w.bob_agent]).await;
     for who in [w.ada, w.bob, w.bob_agent] {
