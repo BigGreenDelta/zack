@@ -3,7 +3,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use zack_app::actions::{self, On};
 use zack_app::model::*;
 use zack_app::state::lists::{By, Group, When};
-use zack_app::state::{Act, Overlay, Screen, State};
+use zack_app::state::{Act, Overlay, Prop, Screen, State};
 use zack_app::{keys, views};
 
 struct Ui(Runtime<State>);
@@ -121,11 +121,11 @@ fn another_date_goes_to_everything_selected_while_one_of_it_is_open() {
     let ids = vec!["Z-38".to_string(), "Z-42".to_string()];
     ui.act(Act::Open(ids[0].clone()));
     ids.iter().for_each(|id| ui.act(Act::Pick(id.clone())));
-    ui.act(Act::OtherDay(ids.clone()));
+    ui.act(Act::OtherDay(Prop::Due, ids.clone()));
     ui.keys("fridai");
     ui.key(Key::Enter);
     assert!(matches!(ui.s().ov, Some(Overlay::Palette { .. })));
-    ui.act(Act::OtherDay(ids.clone()));
+    ui.act(Act::OtherDay(Prop::Due, ids.clone()));
     ui.keys("jan 8");
     ui.key(Key::Enter);
     for id in &ids {
@@ -271,4 +271,42 @@ fn a_project_in_the_sidebar_answers_a_right_click_like_its_row() {
     };
     assert_eq!(claim("nav-project-checkout"), "app");
     assert_ne!(claim("nav-Views"), "app");
+}
+
+#[test]
+fn planning_keeps_the_deadline_and_can_be_cleared() {
+    let mut ui = Ui::new();
+    let id = ui.s().cur.clone();
+    let today = ui.s().db.timeline.today;
+    ui.keys("d2t1");
+    assert_eq!(ui.issue(&id).planned.as_ref().unwrap().day, today);
+    ui.keys("t5");
+    ui.keys("jan 8");
+    ui.key(Key::Enter);
+    assert_eq!(ui.issue(&id).planned.as_ref().unwrap().day, today + 12);
+    ui.keys("t6");
+    assert!(ui.issue(&id).planned.is_none());
+    assert_eq!(ui.issue(&id).due.as_ref().unwrap().day, today + 1);
+    ui.keys("gt");
+    assert_eq!(ui.s().screen, Screen::Today);
+}
+
+#[test]
+fn plan_can_start_an_issue_title_in_cmd_k() {
+    let mut ui = Ui::new();
+    let offers_new = |ui: &Ui| {
+        ui.s()
+            .results()
+            .iter()
+            .flatten()
+            .any(|i| matches!(i.act, Act::New(_)))
+    };
+    ui.act(Act::Palette);
+    ui.keys("plan ");
+    assert!(!offers_new(&ui));
+    ui.keys("the offsite");
+    assert!(offers_new(&ui));
+    ui.act(Act::OtherDay(Prop::Plan, vec![ui.s().cur.clone()]));
+    ui.keys("jan 8");
+    assert!(!offers_new(&ui));
 }

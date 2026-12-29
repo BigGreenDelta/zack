@@ -14,7 +14,8 @@ use std::rc::Rc;
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let t = &s.t;
-    let my = s.screen == Screen::My;
+    let today = s.screen == Screen::Today;
+    let my = today || s.screen == Screen::My;
     let mut tabs = if my {
         vec![]
     } else {
@@ -48,7 +49,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         );
     }
     // In little room Cmd K groups and sorts.
-    tools.extend((!tight).then(|| arrange(s)));
+    tools.extend((!tight && !today).then(|| arrange(s)));
     let part = |i, name: &str, board| {
         let c = if s.board == board { t.ink } else { t.ink3 };
         (
@@ -62,8 +63,14 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         part(&icons::LIST, "List", false),
         part(&icons::BOARD, "Board", true),
     ];
-    tools.extend(layouts(s, tight, parts));
-    let title = if my { "My Issues" } else { "All Issues" };
+    if !today {
+        tools.extend(layouts(s, tight, parts));
+    }
+    let title = match s.screen {
+        Screen::Today => "Today",
+        Screen::My => "My Issues",
+        _ => "All Issues",
+    };
     // Beside the views stand the title, a divider, the tools and the space between them.
     let beside = match (tight, s.open.is_some()) {
         (false, _) => 426.0,
@@ -108,7 +115,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
             });
         e = e.child(bar);
     }
-    let list = if s.board {
+    let list = if s.is_board() {
         board(s, room.list()).mr(room.covered)
     } else {
         scroll("issues")
@@ -170,6 +177,12 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     if groups.iter().all(|(_, list)| list.is_empty()) {
         let clear = link(t, "Clear filters", t.ink2, Act::ClearFilter);
         return match (s.screen, &s.proj) {
+            (Screen::Today, _) => empty(
+                t,
+                "Nothing planned or due",
+                "Press T on an issue to plan it.",
+                None,
+            ),
             (Screen::My, _) => empty(t, "Nothing assigned to you", "Press C to add one.", None),
             (Screen::Projects, _) => empty(t, "No issues yet", "Press C to add one.", None),
             _ => empty(t, "No issue matches", "", Some(clear)),
@@ -231,7 +244,9 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
                 None => ic(&icons::PROJECT, 14.0, t.ink3),
             },
             Group::Due(When::Overdue) => ic(&icons::CALENDAR, 14.0, t.needs.ink),
-            Group::Due(_) => ic(&icons::CALENDAR, 14.0, t.ink3),
+            Group::Deadline | Group::Planned | Group::Carried | Group::Due(_) => {
+                ic(&icons::CALENDAR, 14.0, t.ink3)
+            }
         },
         name: s.group_name(&g),
         count,
@@ -778,6 +793,7 @@ pub fn capsule(s: &State) -> El {
         .child(b("Status", Prop::Status))
         .child(b("Assign", Prop::Who))
         .child(b("Priority", Prop::Priority))
+        .child(b("Plan", Prop::Plan))
         .child(b("Due", Prop::Due))
         .child(b("Project", Prop::Project))
         .child(icon_button(

@@ -1167,6 +1167,7 @@ impl Worker {
         // Subscribe before the first pull, so nothing falls in between.
         tokio::spawn(stream(self.logins.subscribe(), self.http.clone(), hint));
         let mut wait = 1;
+        let mut day = Local::now().date_naive();
         loop {
             self.unconfirmed = false;
             let seen = self.seen;
@@ -1198,7 +1199,10 @@ impl Worker {
             }
             // A round that failed has shown nothing of what was done meanwhile, here or in another
             // window, and the next one may fail as well.
-            if self.written_elsewhere() || (!ok && self.seen != seen) {
+            // A date can change even when there was no edit and the server is offline.
+            let today = Local::now().date_naive();
+            if self.written_elsewhere() || (!ok && self.seen != seen) || day != today {
+                day = today;
                 self.publish();
             }
             // An edit may have arrived after the last flush, during the pull.
@@ -2924,6 +2928,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .unwrap_or(0) as u8;
         i.who = person(&d["assignee"]);
         i.due = due(&d["due_on"]);
+        i.planned = due(&d["planned_on"]);
         i.private = d["scope"] == "private";
         i.side = if d["side"] == "sales" {
             Side::Sales

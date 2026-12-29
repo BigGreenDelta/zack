@@ -48,6 +48,20 @@ macro_rules! issue_columns {
     };
 }
 
+// Starting an issue and recommending it must agree on what still blocks it.
+macro_rules! blocked_issues {
+    () => {
+        concat!(
+            "SELECT r.to_id FROM issue_relations r JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.from_id
+             WHERE r.workspace_id=$1 AND r.relation='blocks' AND i.status NOT IN ('done','canceled') AND ",
+            issue_live!(),
+            " AND ",
+            issue_visible!()
+        )
+    };
+}
+pub(crate) mod plan;
+
 /// A locked issue with the facts its guards need.
 pub(crate) struct Loaded {
     pub issue: Issue,
@@ -1495,13 +1509,9 @@ pub async fn issue_transition(
         (_, to) => Event::Move(to),
     };
     let blocked = sqlx::query_scalar(concat!(
-        "SELECT EXISTS(SELECT FROM issue_relations r JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.from_id
-          WHERE r.workspace_id=$1 AND r.to_id=$5 AND r.relation='blocks'
-            AND i.status NOT IN ('done','canceled') AND ",
-        issue_live!(),
-        " AND ",
-        issue_visible!(),
-        ")"
+        "SELECT EXISTS(",
+        blocked_issues!(),
+        " AND r.to_id=$5)"
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)

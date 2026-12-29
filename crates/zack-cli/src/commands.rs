@@ -636,6 +636,16 @@ mod tests {
     }
     #[test]
     fn flags_follow_the_schema() {
+        assert_eq!(input("issue.next", &[]).unwrap(), json!({}));
+        assert_eq!(
+            input(
+                "issue.today",
+                &["--zone", "Pacific/Auckland", "--limit", "2"]
+            )
+            .unwrap(),
+            json!({"zone":"Pacific/Auckland","limit":2})
+        );
+        assert!(input("issue.next", &["--assignee", "someone"]).is_err());
         let id = "320ef76a-f682-42ec-b075-1f391ba74d90";
         assert_eq!(
             input(

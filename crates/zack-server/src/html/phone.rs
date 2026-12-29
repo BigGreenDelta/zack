@@ -10,6 +10,8 @@ use zack_proto::{
     IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status,
 };
 
+mod today;
+const TODAY: &str = "/today";
 const FIND: &str = "/find";
 const NEW: &str = "/issues/new";
 const TITLE: usize = 180;
@@ -17,6 +19,7 @@ const TEXT: usize = 4_000;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
+        .route(TODAY, routing::get(today::show).post(today::sign_in))
         .route(FIND, routing::get(find).post(find_post))
         .route(NEW, routing::get(blank).post(create))
         .route("/issues/{id}", routing::get(issue).post(issue_post))
@@ -25,7 +28,13 @@ pub(super) fn routes() -> Router<Arc<App>> {
 /// A page with the bar at the bottom. `here` is the tab it belongs to, `extra` the bytes it may
 /// have beyond the limit, because somebody typed them or asked for all of a text.
 pub(super) fn shell(status: u16, title: &str, here: &str, extra: usize, main: &str) -> Response {
-    let tabs = [("/", "Inbox"), (FIND, "Find"), (NEW, "New issue")].map(|(path, name)| {
+    let tabs = [
+        ("/", "Inbox"),
+        (TODAY, "Today"),
+        (FIND, "Find"),
+        (NEW, "New issue"),
+    ]
+    .map(|(path, name)| {
         let on = if path == here {
             " aria-current=\"page\""
         } else {
@@ -209,9 +218,17 @@ async fn fields(tx: &mut Tx<'_>, viewer: &Viewer, form: &Form) -> Result<String,
         .zip(&names)
         .map(|(code, name)| ((*code).to_owned(), name.as_str()))
         .collect();
+    let date = |label: &str, name: &str, value: &Option<String>| {
+        let value = tagless(value.as_deref().unwrap_or_default());
+        format!(
+            r#"<label class="f">{label}<input class="t" type="date" name="{name}" value="{value}"></label>"#
+        )
+    };
     Ok(select("Assignee", "assignee", &form.assignee, &people)
         + &select("Project", "project", &form.project, &projects)
-        + &select("Priority", "priority", &form.priority, &priorities))
+        + &select("Priority", "priority", &form.priority, &priorities)
+        + &date("Planned for", "planned_on", &form.planned_on)
+        + &date("Due date", "due_on", &form.due_on))
 }
 fn opening(app: &App, caller: &Caller, path: &str) -> String {
     format!(
@@ -255,6 +272,12 @@ pub(super) async fn forms(
         assignee: text("assignee_id").unwrap_or_default(),
         project: text("project_id").unwrap_or_default(),
         priority: row.get("priority"),
+        planned_on: row
+            .get::<Option<zack_proto::Date>, _>("planned_on")
+            .map(|d| d.to_string()),
+        due_on: row
+            .get::<Option<zack_proto::Date>, _>("due_on")
+            .map(|d| d.to_string()),
         ..Form::default()
     };
     let moves = ["todo", "in_progress", "in_review", "backlog", "canceled"];
@@ -274,6 +297,7 @@ pub(super) async fn forms(
 impl Form {
     /// What somebody typed, for a form that comes back.
     pub(super) fn kept(&self) -> String {
+        let empty = String::new();
         let fields = [
             ("title", &self.title),
             ("text", &self.text),
@@ -281,6 +305,8 @@ impl Form {
             ("assignee", &self.assignee),
             ("project", &self.project),
             ("priority", &self.priority),
+            ("planned_on", self.planned_on.as_ref().unwrap_or(&empty)),
+            ("due_on", self.due_on.as_ref().unwrap_or(&empty)),
             ("by", &self.by),
         ];
         let fields = fields.into_iter().filter(|(_, value)| !value.is_empty());
@@ -407,12 +433,7 @@ async fn issue_post(State(app): AppRef, Path(id): Path<String>, request: Request
             "save" => Input::IssueUpdate(Box::new(IssueUpdateInput {
                 id,
                 expected: expected?,
-                patch: serde_json::from_value(json!({
-                    "project": form.project.parse::<Id>().ok(),
-                    "assignee": form.assignee.parse::<Id>().ok(),
-                    "priority": form.priority()?,
-                }))
-                .map_err(|_| ErrorCode::InvalidInput)?,
+                patch: form.patch()?,
                 evidence: None,
             })),
             action => {
@@ -543,8 +564,8 @@ async fn create(State(app): AppRef, request: Request) -> Response {
                 cycle: None,
                 scope: None,
                 stand: None,
-                due_on: None,
-                planned_on: None,
+                due_on: day(&form.due_on)?,
+                planned_on: day(&form.planned_on)?,
             },
             mode: Mode::Commit,
             evidence: None,
@@ -561,7 +582,30 @@ async fn create(State(app): AppRef, request: Request) -> Response {
     };
     run.await.unwrap_or_else(failed)
 }
+fn day(value: &Option<String>) -> Result<Option<zack_proto::Date>, ErrorCode> {
+    value
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.parse().map_err(|_| ErrorCode::InvalidInput))
+        .transpose()
+}
+
 impl Form {
+    fn patch(&self) -> Result<zack_proto::Patch, ErrorCode> {
+        let mut patch = json!({
+            "project": self.project.parse::<Id>().ok(),
+            "assignee": self.assignee.parse::<Id>().ok(),
+            "priority": self.priority()?,
+        });
+        // A form from an earlier version leaves the dates alone. Clearing a field sends null.
+        for (name, value) in [("planned_on", &self.planned_on), ("due_on", &self.due_on)] {
+            if value.is_some() {
+                patch[name] = json!(day(value)?);
+            }
+        }
+        serde_json::from_value(patch).map_err(|_| ErrorCode::InvalidInput)
+    }
+
     fn priority(&self) -> Result<Priority, ErrorCode> {
         let code = Some(self.priority.as_str()).filter(|p| !p.is_empty());
         access::unwire(code.unwrap_or("none")).map_err(|_| ErrorCode::InvalidInput)

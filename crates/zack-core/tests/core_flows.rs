@@ -5318,3 +5318,209 @@ async fn a_next_step_belongs_to_the_project_and_may_be_gone() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn today_counts_my_open_assignments_once_and_next_skips_a_blocked_one() {
+    let w = World::new().await;
+    let hold = w.issue(w.bob, "A prerequisite").await;
+    let urgent = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Delivery","assignee":w.ada.actor,
+        "priority":"urgent","planned_on":"2000-01-01","due_on":"2000-01-02"}),
+        )
+        .await;
+    let carried = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Labels","assignee":w.ada.actor,
+        "planned_on":"2000-01-01"}),
+        )
+        .await;
+    w.issue_with(
+        w.ada,
+        json!({"title":"Later","assignee":w.ada.actor,
+        "priority":"urgent","planned_on":"2099-01-01"}),
+    )
+    .await;
+    w.ok(
+        w.bob,
+        "issue.relate",
+        json!({"id":hold["id"],"expected":"1",
+        "to":urgent["id"],"relation":"blocks","remove":false}),
+    )
+    .await;
+    let head = w.head().await;
+    let page = w.ok(w.ada, "issue.today", json!({"limit":1})).await;
+    assert_eq!(page["total_count"], 2);
+    assert_eq!(page["items"][0]["id"], urgent["id"]);
+    let cursor = json!({"cursor":page["cursor"]});
+    assert_eq!(
+        w.err(w.bob, "issue.today", cursor.clone()).await,
+        CursorExpired
+    );
+    let rest = w.ok(w.ada, "issue.today", cursor).await;
+    assert_eq!(rest["items"][0]["id"], carried["id"]);
+    assert!(rest.get("cursor").is_none());
+    let next = w.ok(w.ada, "issue.next", json!({})).await;
+    assert_eq!(next["issue"]["id"], carried["id"]);
+    assert_eq!(next["reason"], "Carried over");
+    assert_eq!(w.head().await, head);
+    w.ok(
+        w.bob,
+        "issue.transition",
+        json!({"id":hold["id"],"expected":"2","status":"done"}),
+    )
+    .await;
+    let next = w.ok(w.ada, "issue.next", json!({})).await;
+    assert_eq!(next["issue"]["id"], urgent["id"]);
+    assert_eq!(next["reason"], "Overdue");
+    w.ok(
+        w.ada,
+        "issue.transition",
+        json!({"id":urgent["id"],"expected":"1","status":"canceled"}),
+    )
+    .await;
+    assert_eq!(
+        w.ok(w.ada, "issue.today", json!({})).await["total_count"],
+        1
+    );
+    assert_eq!(
+        w.ok(w.ada, "issue.next", json!({})).await["issue"]["id"],
+        carried["id"]
+    );
+}
+
+#[tokio::test]
+async fn today_and_next_only_use_the_callers_own_grant() {
+    let w = World::new().await;
+    let agent = w.ada_agent;
+    w.trust(agent, true).await;
+    let secret = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Private sample","scope":"private",
+        "assignee":agent.actor,"due_on":"2000-01-01"}),
+        )
+        .await;
+    w.trust(agent, false).await;
+    let patch = json!({"id":secret["id"],"expected":"1","patch":{"planned_on":"2000-01-02"}});
+    for caller in [w.bob, w.bob_agent, agent] {
+        let today = w.ok(caller, "issue.today", json!({})).await;
+        assert_eq!(today["total_count"], 0);
+        let next = w.ok(caller, "issue.next", json!({})).await;
+        assert!(next.get("issue").is_none() && next["reason"].is_string());
+        assert_eq!(w.err(caller, "issue.update", patch.clone()).await, NotFound);
+    }
+    w.trust(agent, true).await;
+    assert_eq!(
+        w.ok(agent, "issue.today", json!({})).await["total_count"],
+        1
+    );
+    assert_eq!(
+        w.ok(agent, "issue.next", json!({})).await["issue"]["id"],
+        secret["id"]
+    );
+    assert_eq!(
+        w.ok(w.ada, "issue.today", json!({})).await["total_count"],
+        0
+    );
+    w.trust(agent, false).await;
+    assert!(
+        w.ok(agent, "issue.next", json!({}))
+            .await
+            .get("issue")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn today_and_next_follow_the_person_across_the_date_line() {
+    let w = World::new().await;
+    w.sql(
+        "UPDATE actors SET slack_zone='Pacific/Kiritimati' WHERE workspace_id=$1 AND kind='human'",
+    )
+    .await;
+    let who = w.ada_agent;
+    let west = json!({"zone":"Pacific/Honolulu"});
+    let page = w.ok(who, "issue.today", json!({})).await;
+    let day: Date = serde_json::from_value(page["day"].clone()).unwrap();
+    assert_eq!(
+        w.ok(w.ada, "issue.today", json!({})).await["day"],
+        page["day"]
+    );
+    let before = w.ok(who, "issue.today", west.clone()).await;
+    assert_eq!(before["day"], json!(day.pred_opt().unwrap()));
+    for title in ["Ink", "Paper"] {
+        w.issue_with(
+            w.ada,
+            json!({"title":title,"assignee":who.actor,"planned_on":day}),
+        )
+        .await;
+    }
+    let first = w.ok(who, "issue.today", json!({"limit":1})).await;
+    assert_eq!(first["total_count"], 2);
+    assert_eq!(
+        w.ok(who, "issue.today", west.clone()).await["total_count"],
+        0
+    );
+    assert_eq!(
+        w.ok(who, "issue.next", json!({})).await["reason"],
+        "Planned for today"
+    );
+    assert!(
+        w.ok(who, "issue.next", west).await["reason"]
+            .as_str()
+            .unwrap()
+            .contains("later")
+    );
+    let stale = json!({"zone":"Pacific/Honolulu","cursor":first["cursor"]});
+    assert_eq!(w.err(who, "issue.today", stale).await, CursorExpired);
+    for op in ["issue.today", "issue.next"] {
+        assert_eq!(
+            w.err(who, op, json!({"zone":"Not/AZone"})).await,
+            InvalidInput
+        );
+    }
+}
+
+#[tokio::test]
+async fn next_skips_work_an_agent_handed_in_for_review() {
+    let w = World::new().await;
+    let agent = w.bob_agent;
+    w.policy(agent, json!({"complete":false})).await;
+    let assigned = |title: &str, priority: &str| {
+        w.issue_with(
+            w.bob,
+            json!({"title":title,"priority":priority,"assignee":agent.actor}),
+        )
+    };
+    w.issue(w.bob, "Test results").await;
+    let first = assigned("Handed in", "high").await;
+    let free = assigned("Free work", "medium").await;
+    let finish = |rev: &str| {
+        json!({"id":first["id"],"expected":rev,"status":"done",
+            "evidence":{"note":"See","source_ref":"Z-1","quote":"Test results"}})
+    };
+    assert_eq!(
+        w.ok(agent, "issue.transition", finish("1")).await["status"],
+        "in_review"
+    );
+    assert_eq!(
+        w.err(agent, "issue.transition", finish("2")).await,
+        Forbidden
+    );
+    assert_eq!(
+        w.ok(agent, "issue.next", json!({})).await["issue"]["id"],
+        free["id"]
+    );
+    w.ok(
+        w.bob,
+        "issue.update",
+        json!({"id":first["id"],"expected":"2","patch":{"assignee":w.bob.actor}}),
+    )
+    .await;
+    let review = w.ok(w.bob, "issue.next", json!({})).await;
+    assert_eq!(review["issue"]["id"], first["id"]);
+    assert_eq!(review["issue"]["status"], "in_review");
+}

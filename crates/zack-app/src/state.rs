@@ -29,6 +29,7 @@ use target::About;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Inbox,
+    Today,
     My,
     Issues,
     Projects,
@@ -48,6 +49,7 @@ pub enum Prop {
     Status,
     Priority,
     Who,
+    Plan,
     Due,
     Project,
     Lead,
@@ -285,8 +287,9 @@ pub enum Act {
     Assign(Vec<String>, String),
     Move(Vec<String>, String),
     Due(Vec<String>, Option<chrono::NaiveDate>),
+    Plan(Vec<String>, Option<chrono::NaiveDate>),
     /// Type the day into Cmd K.
-    OtherDay(Vec<String>),
+    OtherDay(Prop, Vec<String>),
     Cancel(Vec<String>),
     Archive(String),
     ArchiveProject(String),
@@ -912,6 +915,7 @@ impl State {
     pub fn shows(&self, i: &Issue) -> bool {
         let d = &self.db;
         match (self.screen, &self.proj) {
+            (Screen::Today, _) => self.today_group(i).is_some(),
             (Screen::My, _) => {
                 !d.me.is_empty() && (i.who == d.me || d.inbox.iter().any(|a| a.issue == i.id))
             }
@@ -963,7 +967,7 @@ impl State {
         self.span = to;
     }
     pub fn is_list(&self) -> bool {
-        matches!(self.screen, Screen::Issues | Screen::My)
+        matches!(self.screen, Screen::Issues | Screen::My | Screen::Today)
             || (self.screen == Screen::Projects
                 && !self.on_contacts()
                 && (self.proj.is_some() || self.ptab == PTab::Cycles))
@@ -1480,7 +1484,7 @@ impl State {
                     .map(|p| item(Glyph::Bead(p.bead), &p.name, &p.id))
                     .collect(),
             ),
-            Prop::Lead | Prop::Due => (
+            Prop::Lead | Prop::Due | Prop::Plan => (
                 "Lead",
                 d.who
                     .iter()
@@ -1531,11 +1535,13 @@ impl State {
             [one] => self.db.issue(one),
             _ => None,
         };
-        if p == Prop::Due {
-            let now = one
-                .and_then(|i| i.due.as_ref())
-                .map(|d| self.db.timeline.date(d.day));
-            return ("Due date", self.due_items(ids, now));
+        if matches!(p, Prop::Due | Prop::Plan) {
+            let (title, day) = if p == Prop::Plan {
+                ("Plan for", one.and_then(|i| i.planned.as_ref()))
+            } else {
+                ("Due date", one.and_then(|i| i.due.as_ref()))
+            };
+            return (title, self.day_items(ids, p, day.map(|d| d.day)));
         }
         let now = one.map(|i| match p {
             Prop::Status => i.st.name().into(),
@@ -1691,7 +1697,8 @@ impl State {
             Act::Assign(i, v) => Act::Assign(all(i), v),
             Act::Move(i, v) => Act::Move(all(i), project(v)),
             Act::Due(i, v) => Act::Due(all(i), v),
-            Act::OtherDay(i) => Act::OtherDay(all(i)),
+            Act::Plan(i, v) => Act::Plan(all(i), v),
+            Act::OtherDay(p, i) => Act::OtherDay(p, all(i)),
             Act::Cancel(i) => Act::Cancel(all(i)),
             Act::Archive(i) => Act::Archive(id(i)),
             Act::ArchiveProject(p) => Act::ArchiveProject(project(p)),
@@ -3240,7 +3247,8 @@ impl State {
                 self.menu(About::Issues(p, ids), &title, &anchor, items);
             }
             Act::Due(ids, to) => self.set_due(ids, to),
-            Act::OtherDay(ids) => {
+            Act::Plan(ids, to) => self.set_plan(ids, to),
+            Act::OtherDay(p, ids) => {
                 // Cmd K acts on what is open, selected or under the cursor.
                 if ids.len() != 1 || self.open.as_ref() != ids.first() {
                     self.apply(Act::Close);
@@ -3250,7 +3258,7 @@ impl State {
                         _ => self.sel.extend(ids),
                     }
                 }
-                self.query = TextEdit::new("due ");
+                self.query = TextEdit::new(if p == Prop::Plan { "plan " } else { "due " });
                 self.pick_first();
             }
             Act::Cancel(ids) => self.store_status(ids, Stored::Canceled, "Canceled", St::Done),
@@ -4356,14 +4364,19 @@ impl State {
         };
         let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
         let ids: Vec<_> = ids.into_iter().filter(ready).collect();
-        let d = contacts::day(q.strip_prefix("due ")?, self.today()).filter(|_| !ids.is_empty())?;
+        let (day, label, act) = if let Some(day) = q.strip_prefix("plan ") {
+            (day, "Plan for", Act::Plan as fn(_, _) -> Act)
+        } else {
+            (q.strip_prefix("due ")?, "Due", Act::Due as fn(_, _) -> Act)
+        };
+        let d = contacts::day(day, self.today()).filter(|_| !ids.is_empty())?;
         Some(PalItem {
             glyph: Glyph::Icon(&icons::CALENDAR),
-            text: d.format("Due %A, %b %-d %Y").to_string(),
+            text: format!("{label} {}", d.format("%A, %b %-d %Y")),
             number: String::new(),
             draft: false,
             keys: "",
-            act: Act::Due(ids, Some(d)),
+            act: act(ids, Some(d)),
         })
     }
     /// The text of the palette changed. The rows we know come at once, the server's follow.
@@ -4446,10 +4459,13 @@ impl State {
             return out;
         }
         cmds.truncate(7);
-        if q == "due" && !here.is_empty() {
+        if matches!(q.as_str(), "due" | "plan") && !here.is_empty() {
             this = "Type a day: friday, jan 8, in 2 weeks";
         }
-        here.splice(0..0, self.due_typed(&q));
+        let typed = self.due_typed(&q);
+        let planning = q.starts_with("plan ") && typed.is_some()
+            || q == "plan" && self.query.text.ends_with(' ');
+        here.splice(0..0, typed);
         group(this, here);
         // `z42` and `Z 42` mean the issue as well.
         let number = zack_proto::Ref::typed_issue(raw).map(|n| format!("Z-{n}"));
@@ -4521,9 +4537,9 @@ impl State {
                 .map(|a| plain(Glyph::Badge(a.id.clone()), &a.id, Act::Go(Screen::Agents)))
                 .collect(),
         );
-        // "Other date…" starts with this word, and a mistyped day is no title.
-        let day =
-            raw.starts_with("due ") && matches!(actions::current(self), actions::On::Issues(_));
+        // A phrase like "plan the offsite" can also be an issue title.
+        let day = (raw.starts_with("due ") || planning)
+            && matches!(actions::current(self), actions::On::Issues(_));
         if !day {
             let (name, new) = (format!("New issue “{raw}”"), Act::New(raw.into()));
             group("Create", vec![plain(Glyph::Icon(&icons::PLUS), &name, new)]);
