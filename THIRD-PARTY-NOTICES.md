@@ -49,6 +49,8 @@ The other icons of the app (`crates/zack-app/src/icons.rs`) are Lucide too, unde
 | `crates/zack-server/src/folders/link.rs`: how the page of a shared Drive folder is read | The way of [wkentaro/gdown](https://github.com/wkentaro/gdown). No code is copied | MIT |
 | `crates/zack-server/src/mail.html` | The tables, the hidden preview line and the button of [resend/react-email](https://github.com/resend/react-email) | MIT |
 | `crates/zack-speech/src/audio.rs`: the settings that bring sound to 16 kHz, how the app takes speech, and the key that is held | Follow [cjpais/Handy](https://github.com/cjpais/Handy) | MIT |
+| `crates/zack-core/src/crm/deals.rs`: the order of the cards of a stage. `crates/zack-core/src/crm/setup.rs`: the test cases of own fields | Ported from `backend/common/kanban.py` and `backend/common/tests/test_custom_fields.py` of [Django-CRM/Django-CRM](https://github.com/Django-CRM/Django-CRM), commit `79119dac3e37507c5632ff4526a1fd009be78c6f` | MIT |
+| `crates/zack-core/src/crm/deals.rs`: closing and reopening. `crates/zack-core/src/crm/report.rs`: the way through the stages and the days until a deal is won | Ported from `src/features/deals/statusTransition.ts`, `src/features/stats/stageConversion.ts` and `src/features/stats/wonDealStats.ts` of [sneg55/warpdrive](https://github.com/sneg55/warpdrive), commit `0040c18f78f40b6bb09566ea3f6507b433445760`, and changed | MIT |
 | `crates/zack-app/tests/papers/` | Test files of [firecrawl/anydoc](https://github.com/firecrawl/anydoc), commit `6feb6c2aedd69b97fa8af112ffeb187dcf79986e`, under other names | MIT |
 | `crates/zack-proto/src/same.rs` and `same/legal_forms.txt`: the name of a company without its legal form | Ported from `cleanco/clean.py`, `cleanco/termdata.py` and `tests/test_cleanname.py` of [psolin/cleanco](https://github.com/psolin/cleanco), commit `0c10684c62cff9b51472ba30153f27e17415a654`, with more German forms | MIT |
 | `crates/zack-proto/src/same.rs`: the domain of a website, and "The" before a name | Ported from `backend/common/duplicate_detection.py` of [Django-CRM/Django-CRM](https://github.com/Django-CRM/Django-CRM), commit `79119dac3e37507c5632ff4526a1fd009be78c6f` | MIT |
@@ -83,6 +85,9 @@ gdown:            Copyright (c) 2015 Kentaro Wada
 React Email:      Copyright 2024 Plus Five Five, Inc
 Handy:            Copyright (c) 2025 CJ Pais
 anydoc:           Copyright (c) 2026 Sideguide Technologies Inc.
+Django-CRM:       Copyright (c) 2017 MicroPyramid
+                  Copyright (c) 2026 RunCode Inc.
+warpdrive:        Copyright (c) 2026 Nikita Sawinyh
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

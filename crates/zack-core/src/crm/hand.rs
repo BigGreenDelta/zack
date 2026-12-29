@@ -95,6 +95,8 @@ pub(crate) async fn by_hand<T: serde::Serialize>(
     if told || replaced.is_empty() || undoing(tx).await? {
         return Ok(held);
     }
+    // Companies and deals always had `by_hand`. What only followed from a save is in their history as
+    // well, and it is nobody's word.
     let old = match kind {
         "contact" => spoken(tx, viewer.workspace, &object(kind, id), &replaced).await?,
         _ => vec![],

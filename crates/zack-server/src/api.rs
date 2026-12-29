@@ -346,6 +346,10 @@ pub(crate) async fn failure(
         return error;
     }
     let mut error = problem(code, None);
+    if let Some(said) = said() {
+        (error.message, error.next_step) = (said.message, said.next);
+        return error;
+    }
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (

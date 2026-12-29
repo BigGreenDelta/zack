@@ -1464,6 +1464,21 @@ pub async fn issue_create(
     })
 }
 
+/// A task that a stage of a pipeline makes when a deal comes in. An admin decided that, so it needs
+/// nobody's yes and waits for no triage, whoever moved the deal.
+pub(crate) async fn by_itself(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    viewer: &Viewer,
+    fields: Fields,
+) -> Result<(), ErrorCode> {
+    let mut issue = from_fields(tx, viewer, Id::now_v7(), viewer.actor, &fields).await?;
+    issue.status = Status::Todo;
+    check(tx, viewer, &issue, None, viewer.owner).await?;
+    let saved = insert(tx, viewer, &issue, None).await?;
+    record(tx, call, "issue.create", None, &saved).await
+}
+
 /// The issue after a partial change. An explicit null clears, an absent field stays.
 ///
 /// A suggestion goes through this as well, before anybody sees it: nobody should be asked for a yes

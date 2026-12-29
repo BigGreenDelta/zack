@@ -336,6 +336,7 @@ pub async fn event_undo(
         }
         "page" => undo_page(tx, call, &viewer, id, changes, created("version")).await?,
         "contact_note" => undo_save(tx, call, &viewer, kind, id, changes, created("text")).await?,
+        "deal" => crate::crm::deals::undo(tx, call, &viewer, id, changes).await?,
         "time_entry" => crate::time::undo(tx, call, &viewer, &original).await?,
         "time_project" => undo_worth(tx, call, &viewer, id, changes).await?,
         _ => undo_save(tx, call, &viewer, kind, id, changes, created("name")).await?,
