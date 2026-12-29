@@ -125,6 +125,19 @@ impl Bead {
         Bead::Slate,
         Bead::Pine,
     ];
+    /// The name the server keeps.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Bead::Tide => "tide",
+            Bead::Clay => "clay",
+            Bead::Moss => "moss",
+            Bead::Plum => "plum",
+            Bead::Ochre => "ochre",
+            Bead::Rose => "rose",
+            Bead::Slate => "slate",
+            Bead::Pine => "pine",
+        }
+    }
 }
 
 /// One status meaning: glyph (3:1), text (4.5:1) and fill under white text.

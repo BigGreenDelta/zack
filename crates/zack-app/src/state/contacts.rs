@@ -1038,12 +1038,8 @@ impl State {
             ProjectMenu => {
                 let mut items = vec![row(Glyph::Icon(&icons::USERS), "Add contact", false, Start)];
                 if let Some(id) = &self.proj {
-                    items.push(MenuItem {
-                        glyph: Glyph::Icon(&icons::ARCHIVE),
-                        text: "Archive".into(),
-                        on: false,
-                        act: Act::ArchiveProject(self.db.lasting_project(id)),
-                    });
+                    let on = actions::On::Project(self.db.lasting_project(id));
+                    items.extend(self.action_items(&on, 2));
                 }
                 self.menu(About::Nothing, "", "project-menu", items);
             }

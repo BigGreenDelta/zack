@@ -929,9 +929,9 @@ impl Span {
         from: 0.0,
         days: 151.0,
     };
-    /// From one week to eight quarters. What stands at `at`, a share of the width, stays there.
+    /// From five days to ten years. What stands at `at`, a share of the width, stays there.
     pub fn zoom(self, by: f32, at: f32) -> Self {
-        let days = (self.days / by.max(0.1)).clamp(7.0, 731.0);
+        let days = (self.days / by.max(0.001)).clamp(5.0, 3653.0);
         let from = self.from + (self.days - days) * at;
         Self { from, days }
     }

@@ -532,6 +532,17 @@ async fn undo_save(
         }
         _ => return Err(InvalidTransition),
     };
+    // Taking the closing back has to find what was closed.
+    let closed = changes.iter().any(|c| c.field == "archived");
+    let current = match (current, kind) {
+        (None, "milestone") if closed => projects::named_milestone(tx, workspace, id, true)
+            .await?
+            .map(|m| json(&m)),
+        (None, "cycle") if closed => projects::named_cycle(tx, workspace, id, true)
+            .await?
+            .map(|c| json(&c)),
+        (other, _) => other,
+    };
     let current = current.ok_or(StaleRevision)??;
     let mut value = reverted(current.clone(), changes)?;
     let rev = current["rev"].clone();
@@ -603,6 +614,13 @@ async fn undo_save(
         }
     }
     fields.insert("expected".into(), rev);
+    // A save keeps the color it does not name, and without the flag a record is there.
+    if kind == "project" {
+        fields.entry("color").or_insert(serde_json::Value::Null);
+    }
+    if closed && matches!(kind, "milestone" | "cycle") {
+        fields.entry("archived").or_insert(false.into());
+    }
     match kind {
         "project" => drop(
             projects::project_save(tx, call, unjson(value)?)

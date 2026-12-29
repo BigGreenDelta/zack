@@ -285,6 +285,7 @@ const PROJECT: Fields = &[
     ("start_date", "Start date", Text),
     ("target_date", "Target date", Text),
     ("archived", "Archived", Flag),
+    ("color", "Color", Text),
     ("goal", "Goal", Text),
 ];
 const LABEL: Fields = &[("name", "Name", Text), ("color", "Color", Text)];
