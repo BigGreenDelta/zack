@@ -1658,9 +1658,9 @@ struct Server {
 }
 /// The program with the settings of a server, and nothing else from around it.
 fn program(admin: &str, database: &str) -> tokio::process::Command {
-    let options = admin.parse::<PgConnectOptions>().unwrap();
-    let old = options.get_database().unwrap().to_owned();
-    let url = admin.replacen(&format!("/{old}"), &format!("/{database}"), 1);
+    let mut url = reqwest::Url::parse(admin).unwrap();
+    url.set_path(database);
+    let url = url.as_str();
     let mark = if url.contains('?') { '&' } else { '?' };
     let mut program = tokio::process::Command::new(env!("CARGO_BIN_EXE_zack-server"));
     program
@@ -1669,7 +1669,7 @@ fn program(admin: &str, database: &str) -> tokio::process::Command {
             "DATABASE_URL",
             format!("{url}{mark}options[role]=zack_runtime"),
         )
-        .env("MIGRATION_DATABASE_URL", &url)
+        .env("MIGRATION_DATABASE_URL", url)
         .env(
             "ZACK_REQUEST_SECRET_KEY",
             "KioqKioqKioqKioqKioqKioqKioqKioqKioqKioqKio=",

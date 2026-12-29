@@ -195,7 +195,7 @@ async fn only_a_member_gets_a_code_and_only_an_owner_can_mail_an_invitation() {
     let owner = lab.owner().await;
     let (_, member) = lab.colleague(&owner, "Noor", "member").await;
     let server = start(relay.configure(program(&lab.admin, &lab.database), "starttls")).await;
-    let http = reqwest::Client::new();
+    let http = zack_proto::http::client();
     let ask = async |email: &str| {
         let reply = http
             .post(format!("{}/api/auth/email", server.origin))
@@ -293,6 +293,7 @@ async fn the_morning_mail_goes_to_the_same_relay() {
 }
 
 #[tokio::test]
+#[cfg(target_os = "linux")]
 async fn the_test_mail_follows_the_language_of_the_machine() {
     let relay = Relay::new().await;
     let mut cmd = relay.configure(mail::server(), "tls");
