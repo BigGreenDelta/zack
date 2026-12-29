@@ -83,11 +83,19 @@ async fn editor(app: Arc<App>, issue: Id, comment: Option<Id>, request: Request)
         };
         let draw = async |caller: &Caller, status, message: &str| {
             let (title, body, rev): (Option<String>, String, i64) = load(caller).await?;
-            let draft = if post { &text } else { &body };
+            let draft = if post && (comment.is_some() || !form.unchanged("text", &text)) {
+                &text
+            } else {
+                &body
+            };
             let mut current = String::new();
             let mut title_field = String::new();
             if let Some(title) = title {
-                let typed = if post { &form.title } else { &title };
+                let typed = if post && !form.unchanged("title", &form.title) {
+                    &form.title
+                } else {
+                    &title
+                };
                 if typed != &title {
                     let _ = write!(current, "<h2>Current title</h2><p>{}</p>", tagless(&title));
                 }

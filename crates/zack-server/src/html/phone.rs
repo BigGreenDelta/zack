@@ -322,7 +322,19 @@ impl Form {
             ("by", &self.by),
         ];
         let fields = fields.into_iter().filter(|(_, value)| !value.is_empty());
-        let fields = fields.chain(task::kept(self));
+        let bases = [
+            "base_title",
+            "base_text",
+            "base_goal",
+            "base_done",
+            "base_next",
+            "base_where",
+            "base_open",
+        ];
+        let bases = bases
+            .into_iter()
+            .filter_map(|key| self.ticks.get(key).map(|v| (key, v)));
+        let fields = fields.chain(task::kept(self)).chain(bases);
         fields.fold(String::new(), |out, (name, value)| {
             out + &format!(
                 "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",

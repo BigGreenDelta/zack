@@ -62,7 +62,12 @@ pub(super) async fn edit(
                     .as_ref()
                     .and_then(|s| s[field].as_str())
                     .unwrap_or_default();
-                let text = form.ticks.get(field).map_or(current, String::as_str);
+                let text = form
+                    .ticks
+                    .get(field)
+                    .filter(|value| !form.unchanged(field, value))
+                    .map_or(current, String::as_str);
+                main.push_str(&original(field, current));
                 let _ = write!(
                     main,
                     r#"<label class="f">{label}<textarea class="t" rows="2" name="{field}">

@@ -491,3 +491,66 @@ async fn renaming_an_imported_issue_preserves_long_details_verbatim() {
     ];
     lab.submit(&path, &cookie, &fields).await.is(303);
 }
+
+#[tokio::test]
+async fn stale_handover_keeps_new_values_for_untouched_fields() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let id = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let path = format!("/issues/{id}/edit");
+    let page = lab.get(&path, &cookie).await.is(200);
+    lab.exec(r#"UPDATE issues SET rev=rev+1,stand='{"goal":"New goal","done":"Printed","next":"","where":"","open":""}' WHERE workspace_id=$1"#)
+        .await;
+    let save = async |page: &Res, done: &str| {
+        let fields = [
+            ("csrf", page.hidden("csrf")),
+            ("rev", page.hidden("rev")),
+            ("action", "handover".into()),
+            ("goal", "My goal".into()),
+            ("done", done.into()),
+            ("next", String::new()),
+            ("where", String::new()),
+            ("open", String::new()),
+            ("base_goal", page.hidden("base_goal")),
+            ("base_done", page.hidden("base_done")),
+        ];
+        let fields: Vec<_> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        lab.submit(&path, &cookie, &fields).await
+    };
+    let stale = save(&page, "").await.is(409);
+    assert!(stale.body.contains("My goal</textarea>"));
+    assert!(stale.body.contains("Current text: New goal"));
+    assert!(stale.body.contains("Printed</textarea>"));
+    save(&stale, "Printed").await.is(303);
+    let stand: Value = sqlx::query_scalar("SELECT stand FROM issues WHERE id=$1")
+        .bind(id)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    assert_eq!(stand["goal"], "My goal");
+    assert_eq!(stand["done"], "Printed");
+}
+
+#[tokio::test]
+async fn stale_title_edit_uses_the_current_details() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let id = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let path = format!("/issues/{id}/details");
+    let page = lab.get(&path, &cookie).await.is(200);
+    lab.exec("UPDATE issues SET rev=rev+1,body='New details' WHERE workspace_id=$1")
+        .await;
+    let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("rev", &rev),
+        ("title", "Paper"),
+        ("text", "Body of Ink"),
+        ("base_title", &page.hidden("base_title")),
+        ("base_text", &page.hidden("base_text")),
+    ];
+    let stale = lab.submit(&path, &cookie, &fields).await.is(409);
+    assert!(stale.body.contains("value=\"Paper\""));
+    assert!(stale.body.contains("New details</textarea>"));
+    assert!(!stale.body.contains("Body of Ink"));
+}
