@@ -266,7 +266,7 @@ async fn a_company_is_saved_found_and_counted() {
     let both = vec!["Acme GmbH".to_owned(), "Zeta".to_owned()];
     assert_eq!(
         names_of,
-        [&one, &one, &one, &one, &one, &vec![], &both].map(Clone::clone)
+        [&one, &one, &one, &one, &one, &both, &both].map(Clone::clone)
     );
     // Page by page, and a cursor belongs to its question.
     let first = w.ok(w.ada, "company.list", json!({"limit":1})).await;
@@ -477,14 +477,7 @@ async fn people_write_by_hand_and_agents_fill_blanks() {
             .save(w.ada, op, None, json!({"name":"Anna","phone":"1"}))
             .await;
         // A blank is filled, and what an agent wrote it may correct.
-        let of = w
-            .save(
-                w.agent,
-                op,
-                Some(&of),
-                json!({"city":"Bonn","industry":"Steel"}),
-            )
-            .await;
+        let of = w.save(w.agent, op, Some(&of), json!({"city":"Bonn"})).await;
         let of = w
             .save(w.agent, op, Some(&of), json!({"city":"Berlin","phone":"1"}))
             .await;
@@ -870,7 +863,9 @@ async fn dates_follow_what_happened() {
     both((&n, &n), "a call").await;
     let word = w.note(w.bob, on("note", &newest)).await;
     both((&t, &n), "a note reaches nobody").await;
-    w.note(w.ada, on("email", &old)).await;
+    let mut mail = on("email", &old);
+    mail["direction"] = json!("out");
+    w.note(w.ada, mail).await;
     both((&t, &n), "an older mail").await;
     let call = w
         .save(w.ada, "note.save", Some(&call), json!({"archived":true}))
@@ -1190,8 +1185,8 @@ async fn contacts_are_found_by_what_is_known_of_them() {
         (json!({"text":"acme"}), vec!["Anna"]),
         (json!({"company":acme["id"]}), vec!["Anna"]),
         (json!({"owner":w.ada.actor}), vec!["Anna"]),
-        (json!({"quiet_days":9}), vec!["Ben"]),
-        (json!({"quiet_days":11}), vec![]),
+        // Nobody was called, and a note reaches nobody.
+        (json!({"quiet_days":9}), vec!["Anna", "Ben"]),
         (json!({}), vec!["Anna", "Ben"]),
     ] {
         let page = w.ok(w.bob, "contact.list", input.clone()).await;

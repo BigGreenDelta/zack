@@ -2541,7 +2541,7 @@ use zack_proto::Frame as WireFrame;
 
 /// How long a started listing may be continued.
 const PAGING: Duration = Duration::from_secs(15 * 60);
-/// Unfinished snapshots one connection may hold. A restarted client leaves its last one behind.
+/// Snapshots one connection may hold. A restarted client leaves its last one behind.
 const SNAPSHOTS_PER_CONNECTION: usize = 2;
 const SNAPSHOTS: usize = 64;
 const SNAPSHOT_ROWS: usize = 500_000;
@@ -2550,7 +2550,7 @@ const SNAPSHOT_ROWS: usize = 500_000;
 // installation can use the copy already being built. A weak reference
 // keeps this rendezvous alive only while callers actually overlap.
 static BUILDERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-type Building = tokio::sync::Mutex<Option<(Viewer, Id)>>;
+type Building = tokio::sync::Mutex<()>;
 fn building(connection: Id) -> Arc<Building> {
     use std::sync::{LazyLock, Weak};
     static ACTIVE: LazyLock<Mutex<HashMap<Id, Weak<Building>>>> = LazyLock::new(Mutex::default);
@@ -2566,75 +2566,104 @@ fn building(connection: Id) -> Arc<Building> {
 
 /// One authorized view of the workspace, frozen with its high-water mark until it was handed out.
 struct Snapshot {
-    connection: Id,
-    started: Instant,
+    viewer: Viewer,
     high_water: Seq,
     rows: Vec<ReplicaRow>,
     // A child's page need not contain its parent.
     unbound: HashSet<Id>,
 }
+/// A row in the order of a snapshot: the place of its kind in [`KINDS`], and its id.
+type Place = (usize, Id);
+fn place(row: &ReplicaRow) -> Place {
+    let kind = KINDS.iter().position(|(kind, _)| *kind == row.kind);
+    (kind.unwrap_or(KINDS.len()), row.id)
+}
 struct Held {
     id: Id,
+    started: Instant,
     last_read: Instant,
+    /// Somebody has read all of it. Another reader of the same copy may still be on the way.
+    done: bool,
     snapshot: Arc<Snapshot>,
 }
-static STORE: Mutex<Vec<Held>> = Mutex::new(vec![]);
+/// The snapshots of this process. Nobody has to say that they gave up: a connection that starts again
+/// takes the place of its own copy that waited longest, and a reader of that one goes on in the newer
+/// copy. So a start is refused only while other connections are loading, and what is held is bounded.
+struct Copies(Vec<Held>);
+static STORE: Mutex<Copies> = Mutex::new(Copies(vec![]));
+/// How long a copy counts as being read, and how old one may be that a new start shares.
 const READING: Duration = Duration::from_secs(60);
 static RELEASED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+fn copies() -> std::sync::MutexGuard<'static, Copies> {
+    STORE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
-fn keep(snapshot: Arc<Snapshot>) -> Result<Id, ErrorCode> {
-    let mut store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    store.retain(|s| s.snapshot.started.elapsed() < PAGING);
-    // Drop idle copies only when space is needed, least recently read first.
-    // The limit counts rows, not readers of a shared copy.
-    loop {
-        let own = store
-            .iter()
-            .filter(|s| s.snapshot.connection == snapshot.connection)
-            .count();
-        let same = own >= SNAPSHOTS_PER_CONNECTION;
-        let mut counted = HashSet::new();
-        let rows: usize = store
-            .iter()
-            .map(|s| &s.snapshot)
-            .chain([&snapshot])
-            .filter(|s| counted.insert(Arc::as_ptr(s)))
-            .map(|s| s.rows.len())
-            .sum();
-        if !same && store.len() < SNAPSHOTS && (rows <= SNAPSHOT_ROWS || counted.len() == 1) {
-            break;
+impl Copies {
+    fn keep(&mut self, snapshot: Arc<Snapshot>) -> Result<Id, ErrorCode> {
+        let mine = snapshot.viewer.connection;
+        self.0.retain(|c| {
+            let limit = if c.done { READING } else { PAGING };
+            c.last_read.elapsed() < limit
+        });
+        loop {
+            let own = |c: &&Held| c.snapshot.viewer.connection == mine;
+            let full = self.0.iter().filter(own).count() >= SNAPSHOTS_PER_CONNECTION;
+            let rows: usize = self.0.iter().map(|c| c.snapshot.rows.len()).sum();
+            let fits = rows + snapshot.rows.len() <= SNAPSHOT_ROWS || self.0.is_empty();
+            if !full && fits && self.0.len() < SNAPSHOTS {
+                break;
+            }
+            let goes = |c: &Held| own(&c) || !full && (c.done || c.last_read.elapsed() >= READING);
+            let all = self.0.iter().enumerate().filter(|(_, c)| goes(c));
+            let first = all.min_by_key(|(_, c)| (!c.done, c.last_read));
+            let (first, _) = first.ok_or(RateLimited)?;
+            self.0.swap_remove(first);
         }
-        let idle = store
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| !same || s.snapshot.connection == snapshot.connection)
-            .filter(|(_, s)| s.last_read.elapsed() >= READING)
-            .min_by_key(|(_, s)| s.last_read)
-            .map(|(i, _)| i)
-            .ok_or(RateLimited)?;
-        store.swap_remove(idle);
+        let (id, now) = (Id::new_v4(), Instant::now());
+        self.0.push(Held {
+            id,
+            started: now,
+            last_read: now,
+            done: false,
+            snapshot,
+        });
+        Ok(id)
     }
-    let id = Id::new_v4();
-    store.push(Held {
-        id,
-        last_read: Instant::now(),
-        snapshot,
-    });
-    Ok(id)
-}
-fn kept(id: Id, connection: Id) -> Option<Arc<Snapshot>> {
-    let mut store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    let held = store.iter_mut().find(|s| {
-        s.id == id && s.snapshot.connection == connection && s.snapshot.started.elapsed() < PAGING
-    })?;
-    held.last_read = Instant::now();
-    Some(held.snapshot.clone())
-}
-
-fn finish(id: Id) {
-    let mut store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    store.retain(|s| s.id != id);
-    RELEASED.notify_waiters();
+    /// The copy a cursor names. If a newer start took its place, the newest copy with the same rights:
+    /// it has what is still to come at least as new, and the frames from the `high_water` of the
+    /// cursor on settle the rest.
+    fn read(&mut self, id: Id, viewer: &Viewer) -> Option<(Id, Arc<Snapshot>)> {
+        let same = |s: &Snapshot| {
+            let now = Viewer {
+                head: viewer.head,
+                retained_from: viewer.retained_from,
+                ..s.viewer.clone()
+            };
+            now == *viewer
+        };
+        let mine = self.0.iter_mut().filter(|c| {
+            c.last_read.elapsed() < PAGING && c.snapshot.viewer.connection == viewer.connection
+        });
+        let held = mine
+            .filter(|c| c.id == id || same(&c.snapshot))
+            .max_by_key(|c| (c.id == id, c.snapshot.high_water))?;
+        (held.last_read, held.done) = (Instant::now(), false);
+        Some((held.id, held.snapshot.clone()))
+    }
+    /// What this viewer would get now is in a copy that somebody began just before.
+    fn shared(&mut self, viewer: &Viewer) -> Option<(Id, Arc<Snapshot>)> {
+        let held = self
+            .0
+            .iter_mut()
+            .find(|c| !c.done && c.started.elapsed() < READING && c.snapshot.viewer == *viewer)?;
+        held.last_read = Instant::now();
+        Some((held.id, held.snapshot.clone()))
+    }
+    fn done(&mut self, id: Id) {
+        if let Some(held) = self.0.iter_mut().find(|c| c.id == id) {
+            held.done = true;
+        }
+    }
 }
 
 /// Where a listing continues. The client carries it, signed and unchanged.
@@ -2643,8 +2672,8 @@ struct Position {
     /// The `since` that the next call has to repeat.
     since: Seq,
     high_water: Seq,
-    /// The frozen snapshot and the rows already sent. Deltas have none.
-    snapshot: Option<(Id, usize)>,
+    /// The frozen snapshot and the last row that was sent. Deltas have none.
+    snapshot: Option<(Id, Place)>,
     expires: Time,
 }
 /// Snapshots live in this process and so does the key. After a restart every client starts over.
@@ -2742,13 +2771,13 @@ async fn page_once(
         n @ 1..=500 => n as usize,
         _ => return Err(InvalidInput),
     };
-    let (mut first, _permit) = if since == Seq::ZERO && cursor.is_none() {
+    let _building = if since == Seq::ZERO && cursor.is_none() {
         let first = building(auth.connection).lock_owned().await;
         let permit = BUILDERS.acquire().await.map_err(|_| Unavailable)?;
         boundary(pool, auth).await?;
-        (Some(first), Some(permit))
+        Some((first, permit))
     } else {
-        (None, None)
+        None
     };
     let mut tx = pool.begin().await.map_err(db)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ,READ ONLY")
@@ -2777,21 +2806,11 @@ async fn page_once(
     };
     let mut finished = None;
     let page = if since == Seq::ZERO {
-        let (held, start) = match position.as_ref().and_then(|p| p.snapshot) {
-            Some((id, start)) => {
-                let snapshot = kept(id, viewer.connection).ok_or(CursorExpired)?;
-                (Some((id, snapshot)), start)
-            }
-            None => {
-                // Reload authorization, policy, epoch and head in each caller's
-                // own transaction. Never share across a change or an eviction.
-                let shared = first
-                    .as_deref()
-                    .and_then(Option::as_ref)
-                    .filter(|(prior, _)| prior == &viewer)
-                    .and_then(|(_, id)| kept(*id, viewer.connection).map(|copy| (*id, copy)));
-                (shared, 0)
-            }
+        let after = position.as_ref().and_then(|p| p.snapshot);
+        // Authorization, policy, epoch and head are those of each caller's own transaction.
+        let held = match after {
+            Some((id, _)) => Some(copies().read(id, &viewer).ok_or(CursorExpired)?),
+            None => copies().shared(&viewer),
         };
         let (id, snapshot) = match held {
             Some((id, snapshot)) => (Some(id), snapshot),
@@ -2804,25 +2823,25 @@ async fn page_once(
                         _ => None,
                     })
                     .collect();
-                (
-                    None,
-                    Arc::new(Snapshot {
-                        connection: viewer.connection,
-                        started: Instant::now(),
-                        high_water: viewer.head,
-                        unbound,
-                        rows,
-                    }),
-                )
+                let snapshot = Snapshot {
+                    viewer: viewer.clone(),
+                    high_water: viewer.head,
+                    unbound,
+                    rows,
+                };
+                (None, Arc::new(snapshot))
             }
         };
-        let through = snapshot.high_water;
+        let through = position.map_or(snapshot.high_water, |p| p.high_water);
         if through < viewer.retained_from {
             return Err(CursorExpired);
         }
+        let start = after.map_or(0, |(_, last)| {
+            snapshot.rows.partition_point(|row| place(row) <= last)
+        });
         let end = snapshot.rows.len().min(start + limit);
         let more = end < snapshot.rows.len();
-        let mut objects = snapshot.rows[start.min(end)..end].to_vec();
+        let mut objects = snapshot.rows[start..end].to_vec();
         if !crm {
             objects.retain(|row| !matches!(&row.data,PublicDto::ContactNote(n) if n.contact.is_none_or(|id|snapshot.unbound.contains(&id))));
         }
@@ -2830,25 +2849,20 @@ async fn page_once(
             still_open(&mut tx, &viewer, &mut objects).await?;
         }
         let cursor = if more {
-            // Overlapping starts may share rows but each reader owns its cursor.
+            let last = place(&snapshot.rows[end - 1]);
             let id = match id {
-                Some(id) if cursor.is_some() => id,
-                _ => keep(snapshot)?,
+                Some(id) => id,
+                None => copies().keep(snapshot)?,
             };
-            if let Some(slot) = first.as_deref_mut() {
-                *slot = Some((viewer.clone(), id));
-            }
             let next = Position {
                 since,
                 high_water: through,
-                snapshot: Some((id, end)),
+                snapshot: Some((id, last)),
                 expires,
             };
             Some(next.write(&viewer)?)
         } else {
-            if cursor.is_some() {
-                finished = id;
-            }
+            finished = id;
             None
         };
         SyncPage {
@@ -2927,7 +2941,8 @@ async fn page_once(
     };
     tx.commit().await.map_err(db)?;
     if let Some(id) = finished {
-        finish(id);
+        copies().done(id);
+        RELEASED.notify_waiters();
     }
     Ok(page)
 }
@@ -2959,7 +2974,10 @@ async fn everything(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<ReplicaRow>,
             _ => 500,
         };
         for ids in ids.chunks(batch) {
+            let start = out.len();
             out.extend(rows(tx, viewer, name, ids).await?);
+            // A cursor names the last row it got.
+            out[start..].sort_unstable_by_key(|row| row.id);
         }
     }
     Ok(out)
@@ -3302,4 +3320,96 @@ pub fn ops(
             .transpose()?,
         total_count: u32::try_from(found.len()).map_err(|_| Unavailable)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn copy(connection: Id, head: i64, rows: usize) -> Arc<Snapshot> {
+        let row = ReplicaRow {
+            kind: "label".into(),
+            id: Id::nil(),
+            rev: Rev::from(1),
+            data: PublicDto::Label(Box::new(Label {
+                id: Id::nil(),
+                rev: Rev::from(1),
+                name: "a".into(),
+                color: "red".into(),
+            })),
+        };
+        Arc::new(Snapshot {
+            viewer: Viewer {
+                workspace: Id::nil(),
+                actor: Id::nil(),
+                connection,
+                human: true,
+                owner: Id::nil(),
+                admin: false,
+                delegated: true,
+                capabilities: vec![],
+                policy: serde_json::Value::Null,
+                head: Seq::new(head).unwrap(),
+                epoch: Seq::from(1),
+                retained_from: Seq::ZERO,
+            },
+            high_water: Seq::new(head).unwrap(),
+            rows: vec![row; rows],
+            unbound: HashSet::new(),
+        })
+    }
+    /// Whoever starts again and again is never refused, no reader loses its place, and two copies are
+    /// all that is held.
+    #[test]
+    fn a_start_takes_the_place_of_an_older_one_of_its_connection() {
+        let mut all = Copies(vec![]);
+        let (one, other) = (Id::new_v4(), Id::new_v4());
+        let theirs = all.keep(copy(other, 1, 3)).unwrap();
+        let ids: Vec<Id> = (1..=20)
+            .map(|n| all.keep(copy(one, n, 3)).unwrap())
+            .collect();
+        assert_eq!(all.0.len(), 1 + SNAPSHOTS_PER_CONNECTION);
+        let now = copy(one, 30, 0).viewer.clone();
+        for (n, id) in ids.iter().enumerate() {
+            let (_, held) = all.read(*id, &now).unwrap();
+            let want = if n == 18 { 19 } else { 20 };
+            assert_eq!(held.high_water.get(), want, "{n}");
+        }
+        // Nobody goes on with other rights than those the copy was made with.
+        for turned in [
+            Viewer {
+                epoch: Seq::from(2),
+                ..now.clone()
+            },
+            Viewer {
+                delegated: false,
+                ..now.clone()
+            },
+            Viewer {
+                connection: other,
+                delegated: false,
+                ..now
+            },
+        ] {
+            assert!(all.read(ids[0], &turned).is_none());
+        }
+        assert!(all.0.iter().any(|c| c.id == theirs));
+    }
+    #[test]
+    fn a_large_copy_waits_only_for_others() {
+        let half = SNAPSHOT_ROWS / 2;
+        let mut all = Copies(vec![]);
+        let (one, other) = (Id::new_v4(), Id::new_v4());
+        let theirs = all.keep(copy(other, 1, half)).unwrap();
+        all.keep(copy(one, 1, half)).unwrap();
+        // Its own older one makes room.
+        all.keep(copy(one, 2, half)).unwrap();
+        assert_eq!(all.0.len(), 2);
+        // Somebody else reads theirs right now, and is through in a moment.
+        assert_eq!(all.keep(copy(one, 3, half + 1)), Err(RateLimited));
+        all.done(theirs);
+        all.keep(copy(one, 3, half + 1)).unwrap();
+        assert!(all.0.iter().all(|c| c.id != theirs));
+        let rows: usize = all.0.iter().map(|c| c.snapshot.rows.len()).sum();
+        assert!(rows <= SNAPSHOT_ROWS);
+    }
 }

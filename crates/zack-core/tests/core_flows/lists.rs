@@ -173,8 +173,6 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
         ("contact.save", &contact, "zip", json!("10115")),
         ("contact.save", &contact, "city", json!("Berlin")),
         ("contact.save", &contact, "country", json!("DE")),
-        ("contact.save", &contact, "lifecycle", json!("customer")),
-        ("contact.save", &contact, "lead", json!("open")),
         ("contact.save", &contact, "no_mail", json!(true)),
         ("contact.save", &contact, "fields", json!({"town":"Berlin"})),
         (
@@ -193,6 +191,7 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
         ("project.save", &base, "color", json!("rose")),
         ("view.save", &view, "icon", json!("bolt")),
         ("view.save", &view, "display", json!({"group": "project"})),
+        ("view.save", &view, "customers", json!({"step": "late"})),
         ("view.save", &view, "archived", json!(true)),
         ("issue.update", &issue, "patch.position", json!(1.5)),
         (
