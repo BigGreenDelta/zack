@@ -168,8 +168,10 @@ link="zack://connect?url=http%3A%2F%2F127.0.0.1%3A$port"
 python3 "$here/signin-server.py" "$port" "$work/server.log" /connect/AB-CD 2> "$work/server.err" & server=$!
 terminals() { { pgrep -xi 'terminal|iterm2?|ghostty|warp|kitty|alacritty|wezterm-gui'; desk terminals; } | sort; }
 below() { # below <pid>: the names of all programs that it started, and that those started
+  # ps puts the name of a program that is just ending in brackets.
   ps -axo pid=,ppid=,pgid=,comm= | awk -v top="$1" '
-    { p = $1; up[p] = $2; group[p] = $3; $1 = $2 = $3 = ""; sub(/^ +/, ""); sub(/.*\//, ""); name[p] = $0 }
+    { p = $1; up[p] = $2; group[p] = $3; $1 = $2 = $3 = ""; sub(/^ +/, ""); sub(/.*\//, "")
+      if (/^\(.*\)$/) $0 = substr($0, 2, length($0) - 2); name[p] = $0 }
     END { for (p in name) if (p != top) {
       for (q = p; q in up && q != top && q + 0 > 1; ) q = up[q]
       if (q == top || group[p] == top) print name[p]

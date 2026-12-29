@@ -2002,6 +2002,7 @@ async fn apply(
         tx.commit()
             .await
             .map_err(|e| fail("recording the import", &e))?;
+        crate::analyze(pool).await;
     }
     report.applied = true;
     report.rest.applied = true;

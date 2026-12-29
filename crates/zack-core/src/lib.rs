@@ -30,7 +30,7 @@ pub mod sweep;
 pub mod sync;
 pub mod time;
 use sqlx::{
-    PgPool,
+    PgConnection, PgPool,
     migrate::{MigrateError, Migrator},
 };
 use std::path::Path;
@@ -90,6 +90,28 @@ pub enum MigrationFailure {
     Busy(#[source] MigrateError),
 }
 
+/// How many migrations this database has. None before the first one.
+async fn applied(conn: &mut PgConnection) -> i64 {
+    let sql = "SELECT count(*) FROM _sqlx_migrations";
+    sqlx::query_scalar(sql).fetch_one(conn).await.unwrap_or(0)
+}
+/// A database that was just restored has every migration and no numbers about its tables.
+async fn unknown(conn: &mut PgConnection) -> bool {
+    let sql = "SELECT EXISTS(SELECT FROM pg_class WHERE oid=to_regclass('search_postings') AND reltuples<0)";
+    sqlx::query_scalar(sql)
+        .fetch_one(conn)
+        .await
+        .unwrap_or(false)
+}
+/// Postgres plans with numbers about its tables. Old ones can lead a search through a way that
+/// takes a hundred times as long. It collects them anew some time after much was written. This
+/// does not wait for that. Nobody needs it to succeed.
+pub(crate) async fn analyze(on: impl sqlx::PgExecutor<'_>) {
+    if let Err(error) = sqlx::query("ANALYZE").execute(on).await {
+        tracing::warn!(%error, "the numbers about the tables are not collected yet");
+    }
+}
+
 pub async fn run_migrations(pool: &PgPool, path: &Path) -> Result<(), MigrationFailure> {
     let migrator = Migrator::new(path).await?;
     let mut attempts = 0;
@@ -104,7 +126,12 @@ pub async fn run_migrations(pool: &PgPool, path: &Path) -> Result<(), MigrationF
                 .execute(&mut *conn)
                 .await
                 .map_err(MigrateError::from)?;
-            migrator.run_direct(&mut *conn).await
+            let before = applied(&mut conn).await;
+            let result = migrator.run_direct(&mut *conn).await;
+            if result.is_ok() && (applied(&mut conn).await != before || unknown(&mut conn).await) {
+                analyze(&mut *conn).await;
+            }
+            result
         };
         match result {
             Ok(()) => return Ok(()),

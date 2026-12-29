@@ -825,6 +825,7 @@ pub async fn migrate_v1_rest(
         tx.commit()
             .await
             .map_err(|e| fail("recording the import", &e))?;
+        crate::analyze(pool).await;
     }
     report.applied = true;
     Ok(report)
