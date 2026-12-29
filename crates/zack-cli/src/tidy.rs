@@ -231,9 +231,9 @@ impl<'a> Tidy<'a> {
             _ if self.is_open(at) => return Err(open()),
             _ => return Ok(true),
         };
-        let at = at.display();
+        let (at, mv) = (at.display(), if cfg!(windows) { "mv" } else { "mv -i" });
         Err(Error::invalid(format!(
-            "{at} {why}, so nothing was installed. Move it away, then run this again:\n  mv '{at}' '{at}-old'"
+            "{at} {why}, so nothing was installed. Move it away, then run this again:\n  {mv} '{at}' '{at}-old'"
         )))
     }
     /// Puts something new in a place. The old one goes to the trash in one step right before that, and
@@ -317,8 +317,11 @@ impl<'a> Tidy<'a> {
     fn commands(&self, but: &Path) -> BTreeSet<PathBuf> {
         let path = env::var_os("PATH").unwrap_or_default();
         let dirs = env::split_paths(&path).filter(|dir| dir.is_absolute());
+        let dirs = dirs.chain(["/usr/local/bin".into()]);
+        // A test has a home of its own. The commands of this computer are none of its business.
+        let dirs = dirs.filter(|_| !cfg!(test));
         let usual = [".local/bin", "bin", ".cargo/bin"].map(|dir| self.home.join(dir));
-        let dirs = dirs.chain(usual).chain(["/usr/local/bin".into()]);
+        let dirs = dirs.chain(usual);
         let dirs = dirs.filter(|dir| !self.is_elsewhere(dir));
         let all = dirs.map(|dir| place(&dir.join(COMMAND)));
         all.filter(|at| *at != place(but) && !self.is_source(at) && is_zack(at))

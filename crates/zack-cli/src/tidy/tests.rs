@@ -355,7 +355,7 @@ fn a_command_of_somebody_else_stops_the_install() {
         "{why}"
     );
     let at = pc.at(BIN).display().to_string();
-    assert!(why.ends_with(&format!("\n  mv '{at}' '{at}-old'")), "{why}");
+    assert!(why.ends_with(&format!(" '{at}' '{at}-old'")), "{why}");
     assert!(pc.read(BIN).contains("X-Zack-Proof"));
 }
 
