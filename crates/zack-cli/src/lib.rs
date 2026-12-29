@@ -504,6 +504,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Doctor => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
+            store.show_stores()?;
             let id = store.select(profile.as_deref())?;
             let home = homes.home.clone();
             let options = connect::Options {

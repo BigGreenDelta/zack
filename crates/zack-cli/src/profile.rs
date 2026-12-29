@@ -1,4 +1,6 @@
 //! Private profile files and the lock shared by the CLI, daemon and stdio MCP processes.
+mod credentials;
+
 use crate::{
     dir::{Access, Accounts, Dir},
     door::own,
@@ -185,12 +187,13 @@ fn load(dir: &Dir, id: &str) -> Result<Profile> {
     serde_json::from_value(value).map_err(|_| invalid())
 }
 fn save(dir: &Dir, profile: &Profile, file: bool) -> Result<()> {
+    let replacing = profile.credential_store.is_none();
     let profile =
         zack_credentials::seal(serde_json::json!(profile), file).map_err(Error::invalid)?;
     // Sized up front, so growth leaves no stray copy of a token behind.
     let mut bytes = Zeroizing::new(Vec::with_capacity(16 * 1024));
     serde_json::to_writer(&mut *bytes, &profile).map_err(|_| Error::invalid("profile encoding"))?;
-    own::write(dir, PROFILE, &bytes)
+    credentials::publish(dir, &profile, &bytes, replacing)
 }
 
 /// A path from the environment, if there is one in it.

@@ -459,27 +459,29 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
             commands::print_line(&text)?;
         }
     }
-    let mut profiles: Vec<Profile> = store
-        .list()?
-        .iter()
-        .filter_map(|id| store.load(id).ok())
-        .collect();
-    let app = store.home().child(APP_DIR).ok();
-    let own = app.and_then(|dir| dir.read_private("profile.json").ok());
-    profiles.extend(own.and_then(|bytes| serde_json::from_slice(&bytes).ok()));
-    for profile in &profiles {
-        match revoke(profile).await {
-            Err(e) => commands::print_line(&format!(
+    let mut profiles = store.list()?;
+    if let Ok(app) = store.home().child(APP_DIR)
+        && app.entry("profile.json").is_ok()
+    {
+        profiles.push(APP_DIR.into());
+    }
+    for id in profiles {
+        let (lock, profile) = if id == APP_DIR {
+            let lock = store.app_lock().await?;
+            let profile = lock.load_app()?;
+            (lock, profile)
+        } else {
+            let lock = store.lock(&id).await?;
+            let profile = lock.load()?;
+            (lock, profile)
+        };
+        if let Err(e) = revoke(&profile).await {
+            commands::print_line(&format!(
                 "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
                 profile.origin
-            ))?,
-            // The profile stays until its listener is gone, but not what it signs in with.
-            Ok(()) if left.listener && store.load(&profile.profile_id).is_ok() => {
-                let id = &profile.profile_id;
-                store.update(id, Profile::clear_credentials).await?;
-            }
-            Ok(()) => {}
+            ))?;
         }
+        lock.forget(profile, left.listener)?;
     }
     for gone in adapters::remove_clients(receipt)? {
         left.stays |= gone.stays;
@@ -727,11 +729,11 @@ async fn end_listener(
     Ok(stays)
 }
 async fn revoke(profile: &Profile) -> Result<()> {
-    let http = http_client(&profile.origin)?;
-    let key = ProofKey::from_b64(&profile.proof_private_key_b64)?;
     let Some(token) = profile.last_token() else {
         return Ok(());
     };
+    let http = http_client(&profile.origin)?;
+    let key = ProofKey::from_b64(&profile.proof_private_key_b64)?;
     let pairs = [("client_id", CLIENT_ID), ("token", token)];
     match post_oauth::<Value>(&http, &profile.origin, "/oauth/revoke", &pairs, &key, token).await? {
         Posted::Ok(_) => Ok(()),
