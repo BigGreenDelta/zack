@@ -9,7 +9,7 @@ pub use zack_proto::Soon;
 use zack_proto::card::{Base, Card, Offer};
 
 /// The six states a person sees. Derived, never stored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum St {
     Needs,
     Working,
@@ -170,7 +170,7 @@ impl PrState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Side {
     Sales,
     #[default]
@@ -234,6 +234,16 @@ pub struct Issue {
     pub position: f64,
 }
 impl Issue {
+    /// Takes a field away that belongs to the project it leaves.
+    pub fn leave(&mut self, field: &str) {
+        match field {
+            "milestone" => self.milestone.clear(),
+            "cycle" => self.cycle.clear(),
+            "parent" => self.parent.clear(),
+            "side" => (self.sided, self.side) = (false, Side::Product),
+            _ => {}
+        }
+    }
     /// Sorts by the last change, newest first. The server says a time, the sample says "2h".
     pub fn quiet(&self) -> (u32, std::cmp::Reverse<&str>) {
         let up = self.up.trim();
@@ -672,7 +682,7 @@ pub struct Collection {
 
 /// What a list shows. The parts combine: an issue has to fit all of them. Inside one part any of
 /// the named values is enough, only labels have to be there together.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Filter {
     pub st: Vec<St>,
     pub project: Vec<String>,
@@ -686,6 +696,10 @@ pub struct Filter {
     pub due: Option<Soon>,
     pub private: bool,
     pub draft: bool,
+    /// What somebody could start now, or the rest. An agent can ask for this and the next two.
+    pub ready: Option<bool>,
+    pub side: Option<Side>,
+    pub parent: Option<String>,
 }
 impl Filter {
     pub const HIGH: [u8; 2] = [4, 3];
@@ -729,7 +743,7 @@ impl Default for Shape {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedView {
     pub id: String,
     pub name: String,
@@ -740,7 +754,17 @@ pub struct SavedView {
     pub owner: String,
     pub filter: Filter,
     pub shape: Shape,
+    pub kept: Option<KeptView>,
     pub remote: Option<Remote>,
+}
+/// A view the way the server has it, and what was read from it. An agent can save more than the
+/// window shows, such as a table. That stays as long as nobody changes it here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptView {
+    pub filter: serde_json::Value,
+    pub layout: serde_json::Value,
+    pub display: serde_json::Value,
+    pub read: (Filter, Shape),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1109,6 +1133,22 @@ impl Db {
         matches!(a.kind, AskKind::Single | AskKind::Multi | AskKind::Review)
             .then(|| t!("model.readers", issue = i.id))
     }
+    /// Many of them at once, in the order of `ids`. One look at each issue, not one for each ID.
+    pub fn many<'a>(&'a self, ids: &[String]) -> Vec<Option<&'a Issue>> {
+        if let [id] = ids {
+            return vec![self.issue(id)];
+        }
+        let mut out = vec![None; ids.len()];
+        let at: HashMap<&str, usize> = (ids.iter().enumerate()).map(|(n, id)| (&**id, n)).collect();
+        for i in self.issues.iter() {
+            let lasting = i.remote.as_ref().map(|r| &*r.id);
+            let names = [Some(&*i.id), lasting, i.draft.then_some(&*i.becomes)];
+            if let Some(n) = names.into_iter().flatten().find_map(|id| at.get(id)) {
+                out[*n] = Some(&**i);
+            }
+        }
+        out
+    }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
         self.issues.row(|i| i.is(id)).map(Arc::make_mut)
     }
@@ -1368,6 +1408,19 @@ impl Db {
             && f.due.is_none_or(|soon| self.is_due(i, soon))
             && (!f.draft || i.draft)
             && (!f.private || i.private)
+            && f.side.is_none_or(|side| i.sided && i.side == side)
+            && same(&f.parent, &i.parent)
+            && f.ready.is_none_or(|yes| yes == self.ready(i))
+    }
+    /// Somebody could start it now, as the server says it: nothing blocks it and no open issue
+    /// stands below it.
+    fn ready(&self, i: &Issue) -> bool {
+        let blocked = i.held || i.st == St::Blocked && !i.unmet;
+        let open = |id: &String| {
+            let sub = self.issue(id);
+            sub.is_some_and(|x| x.stored.plain() != St::Done)
+        };
+        i.stored == Stored::Todo && !i.draft && !blocked && !i.subs.iter().any(open)
     }
     /// Open work whose day is over, or comes in the next seven.
     fn is_due(&self, i: &Issue, soon: Soon) -> bool {

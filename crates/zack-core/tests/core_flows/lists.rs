@@ -96,7 +96,18 @@ async fn a_view_keeps_its_picture_and_its_look_until_it_is_put_away() {
         w.err(w.ada_agent, "view.save", gone.clone()).await,
         Forbidden
     );
+    w.issue(w.ada, "Seen").await;
+    let list = json!({"view": id});
+    for who in [w.ada, w.bob] {
+        let seen = w.ok(who, "issue.list", list.clone()).await;
+        assert_eq!(seen["items"].as_array().unwrap().len(), 1);
+    }
     assert_eq!(w.ok(w.ada, "view.save", gone).await["archived"], true);
+    for who in [w.ada, w.bob] {
+        assert_eq!(w.err(who, "issue.list", list.clone()).await, NotFound);
+    }
     let back = w.ok(w.ada, "view.save", save("3", json!({}))).await;
     assert!(back.get("archived").is_none());
+    let seen = w.ok(w.bob, "issue.list", list).await;
+    assert_eq!(seen["items"].as_array().unwrap().len(), 1);
 }

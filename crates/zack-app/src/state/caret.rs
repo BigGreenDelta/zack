@@ -142,6 +142,7 @@ impl State {
             Some(Overlay::Connect) => any(&[&self.server]),
             Some(Overlay::Props(_)) => any(&[&self.props.find]),
             Some(Overlay::Plan(_)) => any(&[&self.plan.text, &self.plan.days]),
+            Some(Overlay::ViewForm) => any(&[&self.lists.form.name]),
             Some(_) => false,
             None => self.place_below().is_some(),
         }

@@ -113,7 +113,11 @@ impl Ui {
         self.settle();
     }
     fn at(&self, key: &str) -> (f32, f32) {
-        self.0.find(key).unwrap_or_else(|| panic!("no {key}"))
+        self.0.find(key).unwrap_or_else(|| {
+            let all = self.0.elements();
+            let all: Vec<_> = all.iter().filter_map(|e| e.key.as_deref()).collect();
+            panic!("no {key} in {all:?}")
+        })
     }
     /// Takes `from` and holds it over the upper or lower quarter of `to`.
     fn hold(&mut self, from: &str, to: &str, low: bool) -> (f32, f32) {
@@ -262,6 +266,25 @@ fn the_keys_move_everything_that_is_marked() {
     assert!(ui.s().toast.as_ref().unwrap().text.contains("manual order"));
 }
 
+#[test]
+fn the_keys_move_what_is_marked_in_every_group() {
+    let mut s = plain(4);
+    for id in ["Z-3", "Z-4"] {
+        s.db.issue_mut(id).unwrap().prio = 4;
+    }
+    s.apply(Act::GroupBy(By::Priority));
+    let mut ui = Ui::new(s);
+    let before = ["Z-3", "Z-4", "Z-1", "Z-2"];
+    assert_eq!(ids(ui.s()), before);
+    for id in ["Z-4", "Z-2"] {
+        ui.run(Act::Pick(id.into()));
+    }
+    ui.press(Key::Up, true);
+    assert_eq!(ids(ui.s()), ["Z-4", "Z-3", "Z-2", "Z-1"]);
+    ui.run(Act::Undo { sure: false });
+    assert_eq!(ids(ui.s()), before);
+}
+
 // ── Dragging between groups ────────────────────────────────────────────────
 
 #[test]
@@ -346,8 +369,28 @@ fn a_place_that_refuses_does_not_light_up() {
 #[test]
 fn an_issue_can_be_dropped_on_a_project_in_the_sidebar() {
     let mut ui = Ui::new(plain(3));
-    ui.drop("row-Z-1", "nav-project-import", false);
-    assert_eq!(ui.issue("Z-1").project, "import");
+    ui.drop("row-Z-1", "nav-project-importer", false);
+    assert_eq!(ui.issue("Z-1").project, "importer");
+}
+
+/// A side and a closed milestone belong to the project it leaves, by drag as by menu.
+#[test]
+fn what_belongs_to_the_old_project_stays_there() {
+    let mut s = plain(2);
+    for id in ["Z-1", "Z-2"] {
+        let i = s.db.issue_mut(id).unwrap();
+        (i.sided, i.side) = (true, Side::Sales);
+        i.milestone = "closed long ago".into();
+    }
+    let to = vec![Group::Project("infra".into())];
+    assert!(!s.db.project("infra").unwrap().product);
+    s.apply(Do::Put(vec!["Z-1".into()], to, None).into());
+    s.apply(Act::Move(vec!["Z-2".into()], "infra".into()));
+    for id in ["Z-1", "Z-2"] {
+        let i = s.db.issue(id).unwrap();
+        assert_eq!(i.project, "infra", "{id}");
+        assert!(!i.sided && i.milestone.is_empty(), "{id}");
+    }
 }
 
 // ── The board ──────────────────────────────────────────────────────────────
@@ -361,7 +404,8 @@ fn a_board_has_rows_and_a_card_changes_both_at_once() {
     s.apply(Act::Board(true));
     s.apply(Do::Lanes(By::Who).into());
     let mut ui = Ui::new(s);
-    assert!(ui.has("lane-Who(\"leo\")") && ui.has("lane-Who(\"mara\")"));
+    ui.at("group-Who(\"leo\")");
+    ui.at("group-Who(\"mara\")");
     assert!(ui.has("row-Z-1") && ui.has("row-Z-4"));
     // To Working of Mara: the cell under the column, beside the card that is there.
     let (x, _) = ui.at("row-Z-3");
@@ -467,6 +511,72 @@ fn a_view_has_a_name_a_picture_and_its_own_look() {
     assert!(ui.s().db.views.iter().any(|x| x.id == v.id));
 }
 
+/// Somebody else took the view back for themselves and gave it a new filter while the form was open.
+#[test]
+fn the_form_of_a_view_changes_only_what_was_changed_in_it() {
+    let mut ui = Ui::new(workspace(60));
+    let id = ui.s().db.views[0].id.clone();
+    let theirs = |ui: &mut Ui, name: &str| {
+        let (id, name) = (id.clone(), name.to_string());
+        ui.0.update(move |s, _| {
+            let v = s.db.views.iter_mut().find(|v| v.id == id).unwrap();
+            (v.name, v.private, v.filter.prio) = (name, true, vec![1]);
+        });
+    };
+    let now = |ui: &Ui| {
+        ui.s()
+            .db
+            .views
+            .iter()
+            .find(|v| v.id == id)
+            .cloned()
+            .unwrap()
+    };
+    assert!(!now(&ui).private);
+
+    ui.run(Do::Form(Some(id.clone())));
+    theirs(&mut ui, "Theirs");
+    ui.run(Do::Icon("bolt"));
+    ui.press(Key::Enter, false);
+    let v = now(&ui);
+    assert_eq!((&*v.name, &*v.icon, v.private), ("Theirs", "bolt", true));
+    assert_eq!(v.filter.prio, [1]);
+
+    ui.run(Do::Form(Some(id.clone())));
+    ui.0.update(|s, _| s.lists.form.name = rune::TextEdit::new("Mine"));
+    theirs(&mut ui, "Theirs again");
+    ui.press(Key::Enter, false);
+    assert!(ui.s().ov.is_some());
+    assert_eq!(now(&ui).name, "Theirs again");
+    ui.press(Key::Enter, false);
+    let v = now(&ui);
+    assert_eq!((&*v.name, v.private), ("Mine", true));
+}
+
+#[test]
+fn the_form_of_a_view_comes_back_as_it_was_left() {
+    let mut ui = Ui::new(workspace(60));
+    ui.run(Act::FilterBy(5));
+    ui.run(Do::Form(None));
+    ui.0.update(|s, _| s.lists.form.name = rune::TextEdit::new("Hot"));
+    ui.run(Do::Private(true));
+    ui.run(Act::Palette);
+    ui.run(Act::CloseOverlay);
+    // Another list is another view.
+    let first = ui.s().filter.clone();
+    ui.run(Act::ClearFilter);
+    ui.run(Do::Form(None));
+    assert_ne!(ui.s().lists.form.name.text, "Hot");
+    ui.run(Act::CloseOverlay);
+    ui.run(Act::SetFilter(first.clone()));
+    ui.run(Do::Form(None));
+    let form = &ui.s().lists.form;
+    assert_eq!((&*form.name.text, form.private), ("Hot", true));
+    ui.press(Key::Enter, false);
+    let v = ui.s().saved().unwrap();
+    assert_eq!((&*v.name, v.private, &v.filter), ("Hot", true, &first));
+}
+
 #[test]
 fn what_is_active_can_be_kept_as_a_view() {
     let mut s = workspace(100);
@@ -535,6 +645,31 @@ fn a_right_click_has_actions_on_everything() {
 }
 
 #[test]
+fn all_of_a_group_inside_a_group_leaves_the_other_groups_alone() {
+    let mut s = workspace(100);
+    s.apply(Act::GroupBy(By::Project));
+    s.apply(Do::Lanes(By::Who).into());
+    let in_both = |s: &State, p: &str| {
+        let all = s.ordered().into_iter();
+        let all = all.filter(|i| i.project == p && i.who == "mara" && !i.draft);
+        all.map(|i| i.id.clone()).collect::<Vec<_>>()
+    };
+    let (here, there) = (in_both(&s, "checkout"), in_both(&s, "importer"));
+    assert!(!here.is_empty() && !there.is_empty());
+    let cell = On::Cell(Group::Project("checkout".into()), Group::Who("mara".into()));
+    let all = actions::rows(&s, &cell).into_iter();
+    let mut all = all.filter(|r| r.name == "Select all here");
+    s.apply(all.next().unwrap().act);
+    let mut marked: Vec<_> = s.sel.iter().cloned().collect();
+    let mut want = here.clone();
+    (marked.sort(), want.sort());
+    assert_eq!(marked, want);
+    s.apply(Do::Archive(marked).into());
+    assert!(in_both(&s, "checkout").is_empty());
+    assert_eq!(in_both(&s, "importer"), there);
+}
+
+#[test]
 fn many_issues_are_archived_as_one_step() {
     let mut ui = Ui::new(plain(4));
     let two = vec!["Z-1".to_string(), "Z-2".to_string()];
@@ -542,6 +677,46 @@ fn many_issues_are_archived_as_one_step() {
     assert_eq!(ids(ui.s()), ["Z-3", "Z-4"]);
     ui.run(Act::Undo { sure: false });
     assert_eq!(ids(ui.s()), ["Z-1", "Z-2", "Z-3", "Z-4"]);
+}
+
+/// What an agent can ask for and no menu here offers is shown, and counts.
+#[test]
+fn a_filter_of_an_agent_is_shown_and_applied() {
+    let mut s = plain(5);
+    s.db.issue_mut("Z-1").unwrap().blocks = vec!["Z-2".into()];
+    s.db.issue_mut("Z-3").unwrap().subs = vec!["Z-4".into()];
+    s.db.issue_mut("Z-4").unwrap().parent = "Z-3".into();
+    s.db.issue_mut("Z-5").unwrap().sided = true;
+    s.db.derive();
+    let mut show = |f: Filter| {
+        s.apply(Act::SetFilter(f));
+        assert_eq!(s.filter_parts().len(), 1);
+        ids(&s).join(" ")
+    };
+    let f = Filter::default;
+    assert_eq!(
+        show(Filter {
+            ready: Some(true),
+            ..f()
+        }),
+        "Z-1 Z-4 Z-5"
+    );
+    assert_eq!(
+        show(Filter {
+            ready: Some(false),
+            ..f()
+        }),
+        "Z-2 Z-3"
+    );
+    assert_eq!(
+        show(Filter {
+            parent: Some("Z-3".into()),
+            ..f()
+        }),
+        "Z-4"
+    );
+    let side = Some(Side::Product);
+    assert_eq!(show(Filter { side, ..f() }), "Z-5");
 }
 
 // ── What it costs ──────────────────────────────────────────────────────────
@@ -590,4 +765,29 @@ fn five_thousand_issues_draw_what_fifty_do() {
     }
     eprintln!("{table}");
     assert!(worst.is_empty(), "{worst:?}\n{table}");
+}
+
+/// A letter in the window of the labels, with everything marked. It takes far less than looking each
+/// of them up in the whole list.
+#[test]
+fn a_letter_costs_one_look_at_each_marked_issue() {
+    use zack_app::state::props::{Do as Prop, Kind};
+    let mut s = workspace(5000);
+    let all: Vec<_> = s.order();
+    s.sel = all.iter().cloned().collect();
+    s.apply(Prop::Open(Kind::Labels, all.clone()).into());
+    let Some(Overlay::Props(x)) = s.ov.clone() else {
+        panic!("no window")
+    };
+    s.props.find = rune::TextEdit::new("e");
+    let time = |work: &dyn Fn() -> usize| {
+        let start = std::time::Instant::now();
+        assert!(work() > 0);
+        start.elapsed().as_secs_f64() * 1000.0
+    };
+    let rows = (0..9).map(|_| time(&|| s.sheet_rows(&x).len()));
+    let rows = rows.fold(f64::MAX, f64::min);
+    let each = time(&|| all.iter().filter_map(|id| s.db.issue(id)).count());
+    eprintln!("labels of 5000 issues: {rows:.2} ms, one search for each: {each:.2} ms");
+    assert!(rows * 3.0 < each, "{rows} ms, {each} ms");
 }

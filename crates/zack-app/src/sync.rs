@@ -2707,12 +2707,35 @@ pub fn view_input(v: &SavedView, db: &Db) -> Value {
     if f.draft {
         q["include_drafts"] = json!(true);
     }
+    if let Some(ready) = f.ready {
+        q["ready"] = json!(ready);
+    }
+    if let Some(side) = f.side {
+        q["side"] = json!(if side == Side::Sales {
+            "sales"
+        } else {
+            "product"
+        });
+    }
+    if let Some(up) = &f.parent {
+        let i = db.issue(up).and_then(|i| i.remote.as_ref());
+        q["parent"] = json!(i.map_or(up, |r| &r.id));
+    }
     let mut input = json!({"id": v.id, "expected": "0", "name": v.name, "filter": q,
         "layout": if v.shape.board { "board" } else { "list" },
         "visibility": if v.private { "private" } else { "workspace" },
         "display": v.shape.wire()});
     if !v.icon.is_empty() {
         input["icon"] = json!(v.icon);
+    }
+    if let Some(k) = &v.kept {
+        if k.read.0 == v.filter {
+            input["filter"] = k.filter.clone();
+        }
+        if k.read.1 == v.shape {
+            input["layout"] = k.layout.clone();
+            input["display"] = k.display.clone();
+        }
     }
     input
 }
@@ -2773,9 +2796,19 @@ fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView 
         due: serde_json::from_value(f["due"].clone()).ok(),
         private: f["scope"] == "private",
         draft: f["include_drafts"] == true,
+        ready: f["ready"].as_bool(),
+        side: f["side"].as_str().map(|s| match s {
+            "sales" => Side::Sales,
+            _ => Side::Product,
+        }),
+        parent: f["parent"].as_str().map(|id| {
+            let up = db.issue(id);
+            up.map_or(id, |i| &i.id).into()
+        }),
     };
     let text = |k: &str| r.data[k].as_str().unwrap_or_default().to_string();
     let display = serde_json::from_value(r.data["display"].clone()).unwrap_or_default();
+    let shape = Shape::read(display, r.data["layout"] == "board");
     SavedView {
         id: r.id.clone(),
         name: text("name"),
@@ -2784,8 +2817,14 @@ fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView 
         owner: db
             .person(&text("owner"))
             .map_or(String::new(), |w| w.id.clone()),
+        kept: Some(KeptView {
+            filter: f.clone(),
+            layout: r.data["layout"].clone(),
+            display: r.data["display"].clone(),
+            read: (filter.clone(), shape.clone()),
+        }),
         filter,
-        shape: Shape::read(display, r.data["layout"] == "board"),
+        shape,
         remote: Some(Remote {
             id: r.id.clone(),
             rev: r.rev.clone(),

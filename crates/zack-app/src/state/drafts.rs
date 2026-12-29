@@ -91,6 +91,8 @@ pub(super) fn name(d: &Value) -> String {
             let words: Vec<_> = words.into_iter().filter(|w| !w.is_empty()).collect();
             (t!("drafts.evidence"), [words.join(", "), String::new()])
         }
+        Some("plan") => (t!("drafts.change"), [of("text"), of("days")]),
+        Some("view") => (t!("linear-lists.view"), [of("text"), String::new()]),
         _ => (t!("drafts.new_issue"), [of("title"), of("body")]),
     };
     let [first, second] = words;
@@ -227,7 +229,8 @@ impl State {
                 let kind = match d["kind"].as_str() {
                     Some("project") => t!("drafts.new_project"),
                     Some("question") => t!("drafts.question"),
-                    Some("evidence") => t!("drafts.change"),
+                    Some("evidence" | "plan") => t!("drafts.change"),
+                    Some("view") => t!("linear-lists.view"),
                     _ => t!("drafts.new_issue"),
                 };
                 all.add(kind, &[&d.to_string()]);
@@ -542,6 +545,11 @@ impl State {
                         "source_ref": self.source_ref.text, "changes": self.changes()})
                 })
             }
+            Overlay::Plan(x) => self.plan.touched(x).then(|| self.plan_written(x)),
+            Overlay::ViewForm => {
+                let form = &self.lists.form;
+                form.touched().then(|| form.written())
+            }
             _ => None,
         }
     }
@@ -708,6 +716,13 @@ impl State {
     }
     /// Opens it again with every word, the caret behind the last one.
     pub(super) fn resume(&mut self, d: Value) {
+        if d["kind"] == "plan" {
+            if let Some(form) = self.plan_resumed(&d) {
+                self.brought = true;
+                self.ov = Some(form);
+            }
+            return;
+        }
         self.brought = true;
         self.ov = Some(match d["kind"].as_str() {
             Some("question") => {
@@ -727,6 +742,10 @@ impl State {
                     .map(|(p, seen)| (p.op, p.base_rev, p.input, Some(seen)))
                     .collect();
                 Overlay::Evidence
+            }
+            Some("view") => {
+                self.lists.form = self.view_form(&d);
+                Overlay::ViewForm
             }
             Some("project") => {
                 self.draft = self.draft_of(&d);
@@ -889,6 +908,18 @@ mod tests {
             ("name of a new project", vec![Act::NewProject], W, |s, e| {
                 s.draft.title = e;
             }),
+            (
+                "new milestone",
+                vec![Act::Plan(plan::Do::NewMilestone("checkout".into()))],
+                W,
+                |s, e| s.plan.text = e,
+            ),
+            (
+                "name of a view",
+                vec![Act::Go(Screen::Issues), lists::Do::Form(None).into()],
+                W,
+                |s, e| s.lists.form.name = e,
+            ),
             (
                 "question",
                 vec![Act::Status(vec!["Z-58".into()], St::Needs)],

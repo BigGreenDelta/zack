@@ -241,6 +241,7 @@ const EMPTY: &str = "empty";
 enum Sort {
     Text,
     Flag,
+    Number,
     /// The id of one record of this kind.
     One(&'static str),
     /// Many of them, in no order.
@@ -248,7 +249,7 @@ enum Sort {
     /// An instruction, which has no current value.
     Order,
 }
-use Sort::{Flag, Many, One, Order, Text};
+use Sort::{Flag, Many, Number, One, Order, Text};
 /// The path of a value in the record, what a person calls it, and how to read it.
 type Fields = &'static [(&'static str, &'static str, Sort)];
 
@@ -267,6 +268,7 @@ const ISSUE: Fields = &[
     ("planned_on", "Planned", Text),
     ("renew_backlog", "Renew backlog", Order),
     ("archived", "Archived", Flag),
+    ("position", "Place in the order set by hand", Number),
     ("body", "Description", Text),
     ("stand.goal", "Goal", Text),
     ("stand.done", "Done", Text),
@@ -485,6 +487,7 @@ impl Sort {
             (_, Value::Null) => Some(EMPTY.into()),
             (Text, Value::String(s)) => Some(text(s)),
             (Flag, v) => v.as_bool().map(yes),
+            (Number, v) => v.is_number().then(|| v.to_string()),
             (One(kind), Value::String(id)) => tell(names, kind, id),
             (Many(kind), Value::Array(all)) => {
                 let ids = all

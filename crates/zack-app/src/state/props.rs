@@ -52,7 +52,7 @@ pub enum Do {
     /// The row of the open window with this `id`.
     Run(String),
     /// Gives the label to all, or takes it away when all have it.
-    Label(Vec<String>, String),
+    Label(Arc<[String]>, String),
     NewLabel(Vec<String>, String),
     Rename(String, String),
     /// Empty takes it away, here and in the next two.
@@ -78,10 +78,15 @@ impl Do {
     /// See `State::named`.
     pub(super) fn named(self, db: &Db) -> Self {
         let one = |id: String| db.issue(&id).map_or(id, |i| i.id.clone());
-        let all = |ids: Vec<String>| ids.into_iter().map(one).collect();
+        let all = |ids: Vec<String>| -> Vec<String> {
+            let found = db.many(&ids);
+            let both = ids.iter().zip(found);
+            both.map(|(id, i)| i.map_or(id, |i| &i.id).clone())
+                .collect()
+        };
         match self {
             Do::Open(k, i) => Do::Open(k, all(i)),
-            Do::Label(i, v) => Do::Label(all(i), v),
+            Do::Label(i, v) => Do::Label(all(i.to_vec()).into(), v),
             Do::NewLabel(i, v) => Do::NewLabel(all(i), v),
             Do::Milestone(i, v) => Do::Milestone(all(i), v),
             Do::Cycle(i, v) => Do::Cycle(all(i), v),
@@ -117,6 +122,8 @@ impl From<Do> for Act {
 pub struct Local {
     /// Text of the field in the window.
     pub find: TextEdit,
+    /// The name of the label when its form opened.
+    was: String,
     pub sub: TextEdit,
     /// The issue whose line for a new sub-issue is open.
     pub adding: Option<String>,
@@ -463,7 +470,7 @@ impl State {
     }
     /// The issues of `ids` that have properties. A draft waits for a yes or a no first.
     fn settable(&self, ids: &[String]) -> Vec<&Issue> {
-        let all = ids.iter().filter_map(|i| self.db.issue(i));
+        let all = self.db.many(ids).into_iter().flatten();
         all.filter(|i| !i.draft).collect()
     }
     /// Days until it is canceled, once that is worth a word.
@@ -624,11 +631,12 @@ impl State {
             Kind::All => self.every(ids, &list),
             Kind::Planned => self.start_days(ids, &list, find),
             Kind::Labels => {
+                let all: Arc<[String]> = ids.into();
                 let found = |l: &&Label| l.name.to_lowercase().contains(&low);
                 let labels = self.db.labels.iter().filter(found);
                 let mut out: Vec<Choice> = labels
                     .map(|l| {
-                        let act = Do::Label(ids.to_vec(), l.id.clone());
+                        let act = Do::Label(all.clone(), l.id.clone());
                         Choice {
                             has: count(&|i| i.labels.contains(&l.name)),
                             ..Choice::new(&l.id, Mark::Tick, &l.name, act)
@@ -968,7 +976,7 @@ impl State {
         match act {
             Do::Open(kind, ids) => self.open_sheet(kind, ids),
             Do::Run(id) => self.run_choice(&id),
-            Do::Label(ids, id) => self.set_label(ids, &id),
+            Do::Label(ids, id) => self.set_label(ids.to_vec(), &id),
             Do::NewLabel(ids, name) => self.new_label(ids, name),
             Do::Rename(id, name) => self.rename_label(&id, name),
             Do::Milestone(ids, to) => {
@@ -1043,7 +1051,8 @@ impl State {
     }
     /// The issues a change is about: no drafts, and none that has it already.
     fn those(&self, mut ids: Vec<String>, f: impl Fn(&Issue) -> bool) -> Vec<String> {
-        ids.retain(|x| self.db.issue(x).is_some_and(|i| !i.draft && f(i)));
+        let mut all = self.db.many(&ids).into_iter();
+        ids.retain(|_| all.next().flatten().is_some_and(|i| !i.draft && f(i)));
         ids
     }
     /// One change of all these issues, as one undo step, and what the server is told about each.
@@ -1104,7 +1113,8 @@ impl State {
             Kind::Rename(id) => self.db.labels.iter().find(|l| l.id == *id),
             _ => None,
         };
-        self.props.find = TextEdit::new(label.map_or("", |l| &l.name));
+        self.props.was = label.map_or(String::new(), |l| l.name.clone());
+        self.props.find = TextEdit::new(&self.props.was);
         let ids = ids.iter().map(|id| self.db.lasting_issue(id)).collect();
         self.ov = Some(Overlay::Props(Sheet {
             kind,
@@ -1318,6 +1328,17 @@ impl State {
         if !self.fits(&name, t!("linear-edit.a_label")) || self.taken(&name, id) {
             return;
         }
+        let form = matches!(&self.ov, Some(Overlay::Props(x)) if x.kind == Kind::Rename(id.into()));
+        let was = if form { &self.props.was } else { &old.name };
+        let was = was.clone();
+        // Nobody typed, or it is called that already.
+        if name == was || name == old.name {
+            return self.back_to_labels(id);
+        }
+        if self.asks(&was, &old.name, &name) {
+            self.props.was = old.name;
+            return;
+        }
         self.change(
             t!("linear-edit.renamed_to", a = old.name, name = name),
             |db| {
@@ -1335,7 +1356,10 @@ impl State {
             },
         );
         self.send("label.save", old.remote, json!({ "name": name }));
-        // Back to the list it was opened from.
+        self.back_to_labels(id);
+    }
+    /// Back to the list the form was opened from.
+    fn back_to_labels(&mut self, id: &str) {
         if let Some(Overlay::Props(x)) = &self.ov {
             self.open_sheet(Kind::Labels, x.ids.clone());
             if let Some(Overlay::Props(x)) = &mut self.ov {
