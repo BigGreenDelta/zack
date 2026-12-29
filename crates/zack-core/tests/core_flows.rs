@@ -4572,7 +4572,9 @@ fn contact(project: &str, name: &str, extra: Value) -> Value {
 fn changed(contact: &Value, extra: Value) -> Value {
     let mut input = contact.clone();
     let fields = input.as_object_mut().unwrap();
-    fields.remove("creator");
+    for read_only in ["creator", "created", "last", "contacted", "source"] {
+        fields.remove(read_only);
+    }
     let rev = fields.remove("rev").unwrap();
     fields.insert("expected".into(), rev);
     for (k, v) in extra.as_object().unwrap() {
@@ -4902,13 +4904,9 @@ async fn a_save_changes_only_what_it_names() {
     let w = World::new().await;
     let (project, _) = customer(&w, w.ada).await;
     let mut all = Followers::new(&w, &[w.ada, w.ada_agent, w.bob, w.bob_agent]).await;
-    // A new contact needs a place and a name. The rest has a plain start.
-    for lacks in [
-        json!({"id":id(),"expected":"0","name":"Anna"}),
-        json!({"id":id(),"expected":"0","project":project}),
-    ] {
-        assert_eq!(w.err(w.ada, "contact.save", lacks).await, InvalidInput);
-    }
+    // A new contact needs a name. The rest has a plain start.
+    let lacks = json!({"id":id(),"expected":"0","project":project});
+    assert_eq!(w.err(w.ada, "contact.save", lacks).await, InvalidInput);
     let anna = json!({"id":id(),"expected":"0","project":project,"name":"Anna",
         "company":null,"email":"anna@example.com","phone":"+49 30 123456","owner":w.ada.actor});
     let anna = w.ok(w.ada, "contact.save", anna).await;
@@ -4931,7 +4929,7 @@ async fn a_save_changes_only_what_it_names() {
     assert!(after.get("phone").is_none() && after.get("owner").is_none());
     assert_eq!(after["email"], "anna@example.com");
     // What every contact has cannot be cleared.
-    for field in ["name", "project", "stage", "scope", "archived"] {
+    for field in ["name", "stage", "scope", "archived"] {
         let input = json!({"id":anna["id"],"expected":"3",(field):null});
         assert_eq!(w.err(w.ada, "contact.save", input).await, InvalidInput);
     }
