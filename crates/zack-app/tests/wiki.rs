@@ -448,11 +448,7 @@ fn a_diagram_that_does_not_parse_says_so() {
 #[test]
 fn a_page_moves_by_dragging_it_in_the_tree() {
     let mut ui = Ui::of("x\n");
-    let pages: Vec<String> = ui.0.state.db.pages.iter().map(|p| p.id.clone()).collect();
-    let other = pages
-        .iter()
-        .find(|p| *p != "payments" && !p.contains('/'))
-        .unwrap();
+    let other = "import";
     let (from, to) = (
         ui.middle("page-payments"),
         ui.middle(&format!("page-{other}")),
@@ -527,29 +523,162 @@ fn cut_and_paste_of_a_whole_page_changes_nothing() {
 }
 
 #[test]
-fn picked_blocks_are_replaced_by_what_is_typed_or_pasted() {
+fn picked_blocks_are_replaced_by_what_is_pasted() {
     let md = "one\n\ntwo\n\nthree\n";
-    for pasted in [false, true] {
-        let mut ui = Ui::of(md);
-        let board = ui.board();
-        board.set_text("Friday");
+    let mut ui = Ui::of(md);
+    let board = ui.board();
+    board.set_text("Friday");
+    ui.enter(0);
+    ui.key(Key::Escape);
+    ui.shift(Key::Down);
+    ui.cmd('v');
+    assert_eq!(ui.md(), "Friday\n\nthree\n");
+    ui.write("!");
+    assert_eq!(ui.md(), "Friday!\n\nthree\n");
+    ui.cmd('z');
+    ui.cmd('z');
+    assert_eq!(ui.md(), md);
+}
+
+const LETTERS: &str =
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZäöüß漢 1234567890.,-+=[]/?#";
+
+type Place = (String, Box<dyn Fn(&mut Ui)>);
+/// Every place somebody can be in on the page: each block, a cell, several blocks, the title, none.
+fn places(ui: &Ui) -> Vec<Place> {
+    let mut all: Vec<Place> = vec![];
+    for (n, b) in ui.0.state.wiki.ed.doc.blocks.iter().enumerate() {
+        let id = b.id;
+        let write = move |ui: &mut Ui| {
+            ui.0.update(|s, tx| s.run(Act::Wiki(Do::Write(id)), tx));
+            ui.frames();
+        };
+        let name = format!("block {n}, {:?}", b.kind);
+        all.push((name.clone(), Box::new(write)));
+        all.push((
+            format!("{name}, picked"),
+            Box::new(move |ui| {
+                ui.0.update(|s, tx| s.run(Act::Wiki(Do::Pick(id)), tx));
+                ui.frames();
+            }),
+        ));
+        for up in [false, true] {
+            all.push((
+                format!("{name} and its neighbour, up: {up}"),
+                Box::new(move |ui| {
+                    write(ui);
+                    ui.key(Key::Escape);
+                    ui.shift(if up { Key::Up } else { Key::Down });
+                }),
+            ));
+        }
+    }
+    all.push(("all of it".into(), Box::new(Ui::pick_all)));
+    all.push(("the title".into(), Box::new(|ui| ui.click("wiki-title"))));
+    all.push(("nowhere".into(), Box::new(|_| {})));
+    all
+}
+
+/// Esc leaves the text. No letter after it is a word in the page, wherever somebody was. Each place gets
+/// other letters, and all of them come up several times.
+#[test]
+fn letters_after_esc_change_no_text() {
+    let count = places(&Ui::of(ALL)).len();
+    assert!(count > 40, "{count}");
+    let mut letters = LETTERS.chars().cycle();
+    for n in 0..count {
+        for escs in [1, 2] {
+            let mut ui = Ui::of(ALL);
+            let (name, go) = places(&ui).swap_remove(n);
+            go(&mut ui);
+            for _ in 0..escs {
+                ui.key(Key::Escape);
+            }
+            let word: String = letters.by_ref().take(3).collect();
+            ui.write(&word);
+            ui.0.state.wiki_save();
+            let p = ui.0.state.db.page("payments").unwrap();
+            assert_eq!(p.md, ALL, "{name}, {escs} times Esc, {word}");
+            assert_eq!(p.name, "Payments", "{name}, {escs} times Esc, {word}");
+        }
+    }
+}
+
+/// All blocks picked with Cmd A and no caret anywhere.
+#[test]
+fn letters_after_everything_is_picked_change_no_text() {
+    for word in ["x", "gi", "c", "zz", "Weg damit"] {
+        let mut ui = Ui::of(ALL);
+        ui.pick_all();
+        ui.write(word);
+        ui.0.state.wiki_save();
+        assert_eq!(ui.0.state.db.page("payments").unwrap().md, ALL, "{word}");
+    }
+}
+
+/// With a block picked the keys do what they do everywhere: Z undoes and leaves no caret behind, C
+/// opens a new issue. Enter, Delete and Backspace still mean the block.
+#[test]
+fn keys_mean_the_same_with_a_block_picked() {
+    use zack_app::state::Overlay;
+    for escs in [1, 2] {
+        let mut ui = Ui::of("one\n\ntwo\n");
+        ui.enter(0);
+        ui.write("word");
+        for _ in 0..escs {
+            ui.key(Key::Escape);
+        }
+        assert_eq!(ui.md(), "oneword\n\ntwo\n");
+        ui.write("z");
+        assert_eq!(ui.md(), "one\n\ntwo\n");
+        assert_eq!(ui.0.state.wiki.ed.picked.is_some(), escs == 1);
+        ui.write("c");
+        assert!(matches!(ui.0.state.ov, Some(Overlay::NewIssue)));
+        assert_eq!(ui.md(), "one\n\ntwo\n");
+    }
+    let picked = || {
+        let mut ui = Ui::of("one\n\ntwo\n");
         ui.enter(0);
         ui.key(Key::Escape);
-        ui.shift(Key::Down);
-        if pasted {
-            ui.cmd('v');
-        } else {
-            ui.write("Friday");
-        }
-        assert_eq!(ui.md(), "Friday\n\nthree\n", "pasted: {pasted}");
-        ui.write("!");
-        assert_eq!(ui.md(), "Friday!\n\nthree\n", "pasted: {pasted}");
-        ui.cmd('z');
-        if pasted {
-            ui.cmd('z');
-        }
-        assert_eq!(ui.md(), md, "pasted: {pasted}");
+        ui
+    };
+    let mut ui = picked();
+    ui.write("c");
+    assert!(matches!(ui.0.state.ov, Some(Overlay::NewIssue)));
+    for key in [Key::Backspace, Key::Delete] {
+        let mut ui = picked();
+        ui.key(key);
+        assert_eq!(ui.md(), "two\n");
     }
+    let mut ui = picked();
+    ui.key(Key::Enter);
+    ui.write("!");
+    assert_eq!(ui.md(), "one!\n\ntwo\n");
+}
+
+/// The tree shows the way to the open page and what is below it. Everything else is folded.
+#[test]
+fn the_tree_unfolds_on_the_way_to_the_open_page() {
+    let mut ui = Ui::of("x\n");
+    let rows = |ui: &Ui| -> Vec<String> {
+        let pages = ui.0.state.db.pages.iter();
+        let there = pages.filter(|p| ui.0.find(&format!("page-{}", p.id)).is_some());
+        there.map(|p| p.id.clone()).collect()
+    };
+    let top = ["payments", "import", "regions", "release"];
+    let all = [
+        "payments", "webhooks", "refunds", "import", "regions", "release",
+    ];
+    assert_eq!(rows(&ui), all);
+    ui.open("import");
+    assert_eq!(rows(&ui), top);
+    ui.open("refunds");
+    assert_eq!(rows(&ui), all);
+    // A page never goes below one that stands below it.
+    let into = Some("refunds".to_string());
+    ui.0.state
+        .apply(Act::Wiki(Do::Move("payments".into(), into)));
+    assert_eq!(ui.0.state.db.page("payments").unwrap().parent, None);
 }
 
 #[test]
