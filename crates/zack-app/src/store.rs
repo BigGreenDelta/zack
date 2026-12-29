@@ -1284,8 +1284,8 @@ impl Store {
                 let later = rows
                     .iter()
                     .filter(|r| r.0 != key && r.1["id"] == input["id"]);
-                let said = later.filter_map(|r| Some((r.0.clone(), time(&r.1["start"])?)));
-                let Some((said, began)) = said.last().filter(|said| said.1 <= now) else {
+                let mut said = later.filter_map(|r| Some((r.0.clone(), time(&r.1["start"])?)));
+                let Some((said, began)) = said.next_back().filter(|said| said.1 <= now) else {
                     let new = input["asks"] != true;
                     if new {
                         input["asks"] = true.into();
