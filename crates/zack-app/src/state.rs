@@ -269,6 +269,8 @@ pub enum Overlay {
 #[derive(Clone, Debug)]
 pub enum Act {
     Go(Screen),
+    /// Documents, transcripts and recordings on their way into the wiki.
+    Adding(Add),
     OpenProject(String),
     OpenPage(String),
     Item(String),
