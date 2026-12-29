@@ -162,6 +162,14 @@ macro_rules! counter {
 counter!(Seq);
 counter!(Rev);
 
+/// Only a well-formed key can become part of a file name or branch.
+pub fn issue_key(number: i64, key: Option<&str>) -> String {
+    match key.and_then(|s| s.parse().ok()) {
+        Some(Ref::IssueKey(key)) => key,
+        _ => format!("Z-{number}"),
+    }
+}
+
 /// A project prefix after folding to uppercase. Z and ZCK name workspace issues.
 pub fn valid_issue_prefix(prefix: &str) -> bool {
     (2..=10).contains(&prefix.len())

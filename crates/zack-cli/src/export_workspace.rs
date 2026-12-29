@@ -957,6 +957,7 @@ mod tests {
     fn links_change_outside_code_only() {
         let link = |inner: &str| (inner != "gone").then(|| format!("<{inner}>"));
         for (text, expected) in [
+            ("[[MAR-1]] and {B2-7}", "<MAR-1> and <B2-7>"),
             ("see [[a|b]] and {Z-12}.", "see <a|b> and <Z-12>."),
             ("`[[a]]` ``{Z-1} ` `` [[b]]", "`[[a]]` ``{Z-1} ` `` <b>"),
             ("\\[[a]] [[gone]] {x}", "\\[[a]] [[gone]] {x}"),

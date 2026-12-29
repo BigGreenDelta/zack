@@ -956,7 +956,7 @@ macro_rules! issues {
         }
         impl Issue {
             pub fn display_key(&self) -> String {
-                self.key.clone().unwrap_or_else(|| format!("Z-{}", self.number))
+                crate::issue_key(self.number.into(), self.key.as_deref())
             }
         }
         impl IssueDetail {

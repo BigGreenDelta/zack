@@ -192,7 +192,7 @@ pub(super) fn proof(rows: &[Arc<Row>], v: &Value) -> Option<Proof> {
         }),
         "wiki" => find("page", &|r| r.data["slug"] == key).and_then(|r| named(&by, &r.id)),
         "issue" => find(kind, &|r| {
-            let n = key.strip_prefix("Z-").and_then(|n| n.parse::<u64>().ok());
+            let n = zack_proto::Ref::typed_issue(key).map(u64::from);
             r.id == key
                 || (n.is_some() && r.data["number"].as_u64() == n)
                 || r.data["aliases"]

@@ -69,3 +69,52 @@ async fn project_keys_follow_the_issue_and_its_audience() {
         json!(["ALPHA-1", "B2-1", "BETA-1"])
     );
 }
+
+#[tokio::test]
+async fn project_keys_keep_reservations_even_without_a_row() {
+    let w = World::new().await;
+    let project = id();
+    let save = |rev: &str| {
+        json!({"id":project,"expected":rev,"name":"App","slug":"app",
+            "tier":"firma","health":"unknown","archived":false})
+    };
+    w.ok(w.ada, "project.save", save("0")).await;
+    let draft = id();
+    sqlx::query("INSERT INTO issue_keys VALUES ($1,$2,$3,15), ($1,$2,gen_random_uuid(),16)")
+        .bind(w.ws)
+        .bind(project.parse::<Id>().unwrap())
+        .bind(draft.parse::<Id>().unwrap())
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    let mut set = save("1");
+    set["prefix"] = json!("MAR");
+    w.ok(w.ada, "project.save", set).await;
+    assert_eq!(
+        w.ok(w.ada, "project.save", save("2")).await["prefix"],
+        "MAR"
+    );
+    let fields = json!({"title":"Now","project":project});
+    let issue = w.issue_with(w.ada, fields.clone()).await;
+    assert_eq!(issue["key"], "MAR-17");
+    for key in ["MAR-15", "MAR-16"] {
+        assert_eq!(
+            w.err(w.ada, "issue.get", json!({"ref":key})).await,
+            NotFound
+        );
+    }
+    let create = json!({"mode":"commit","fields":fields,"id":draft});
+    assert_eq!(
+        w.ok(w.ada, "issue.create", create).await["value"]["key"],
+        "MAR-15"
+    );
+    let mut clear = save("3");
+    clear["prefix"] = Value::Null;
+    w.ok(w.ada, "project.save", clear).await;
+    assert!(w.get(w.ada, "MAR-15").await.get("key").is_none());
+    w.sql("INSERT INTO project_prefixes VALUES($1,'OLD',gen_random_uuid())")
+        .await;
+    let mut take = save("4");
+    take["prefix"] = json!("OLD");
+    assert_eq!(w.err(w.ada, "project.save", take).await, InvalidInput);
+}

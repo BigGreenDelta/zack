@@ -540,10 +540,8 @@ pub fn suggestion(
     }
     // Left out of a patch means unchanged.
     for (k, v) in now.and_then(Value::as_object).into_iter().flatten() {
-        if !framed(k)
-            && (sent.contains_key(k)
-                || whole && !KEPT.contains(&k.as_str()) && !(op == "project.save" && k == "prefix"))
-        {
+        let kept = KEPT.contains(&k.as_str()) || (op == "project.save" && k == "prefix");
+        if !framed(k) && (sent.contains_key(k) || whole && !kept) {
             leaves(v, &mut vec![k.clone()], &mut old);
         }
     }

@@ -361,8 +361,10 @@ pub fn release_says(who: &str, host: Option<&Host>) -> String {
 
 /// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
+/// Project prefixes and the issue keys derived from them.
+pub const ISSUE_KEYS: &str = "issue-keys";
 /// The newest addition. A server that does not name it is older than this version.
-pub const NEWEST: &str = "2026-12";
+pub const NEWEST: &str = ISSUE_KEYS;
 /// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
 /// of record. A field is its name, or `parent.name` where the name alone means something else too. The
 /// parent of what a suggestion holds in `input` is its operation, as in `project.save.color`.
@@ -399,7 +401,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
         ],
     ),
     (
-        NEWEST,
+        "2026-12",
         &[
             (
                 &["directory", "session.", "row.actor", "row.agent_session"],
@@ -456,6 +458,14 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                     "body.at_most",
                 ],
             ),
+        ],
+    ),
+    (
+        NEWEST,
+        &[
+            (&["issue.", "row.issue"], &["key", "aliases"]),
+            (&["project.", "row.project"], &["prefix"]),
+            (&["proposal.", "row.proposal"], &["project.save.prefix"]),
         ],
     ),
 ];

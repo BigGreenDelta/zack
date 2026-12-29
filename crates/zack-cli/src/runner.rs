@@ -38,7 +38,7 @@ use tokio::{
     task::JoinHandle,
 };
 use zack_proto::{
-    ErrorCode, Id, Presence, Time,
+    ErrorCode, Id, Presence, Time, issue_key,
     runner::{
         Account, Arrived, Halted, Handed, Known, Leaving, Left, Paused, Said, Talk, Task, Work,
     },
@@ -123,13 +123,6 @@ impl Consent {
     }
     fn gives(&self, left: &Leaving) -> Option<&PathBuf> {
         self.here(left.project?, left.folder.as_deref()?)
-    }
-}
-// A server-supplied name becomes part of a path and a branch. Only use a valid issue key.
-fn issue_key(number: i64, key: Option<&str>) -> String {
-    match key.and_then(|s| s.parse().ok()) {
-        Some(zack_proto::Ref::IssueKey(key)) => key,
-        _ => format!("Z-{number}"),
     }
 }
 impl Run {
@@ -1648,6 +1641,15 @@ mod tests {
         }
     }
 
+    #[test]
+    fn project_keys_name_work_without_changing_its_identity() {
+        let mut run = at_work("one");
+        assert!(prompt(&run).contains("issue Z-5 (issue:"));
+        run.key = Some("MAR-1".into());
+        assert!(prompt(&run).contains("issue MAR-1 (issue:"));
+        run.key = Some("../other".into());
+        assert_eq!(run.key(), "Z-5");
+    }
     #[test]
     fn nothing_is_held_for_ever() {
         let short = KEPT - Duration::from_secs(1);

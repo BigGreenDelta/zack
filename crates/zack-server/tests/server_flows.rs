@@ -6026,6 +6026,61 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
 }
 
 #[tokio::test]
+async fn an_older_app_cannot_approve_an_issue_prefix_it_cannot_show() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let device = lab.connect(&cookie, "Desktop", "zack-app").await;
+    let (_, email) = lab.human("noor", "member").await;
+    let agent = lab
+        .connect(&lab.sign_in(&email).await, "Helper", "zack-cli")
+        .await;
+    lab.put_issue(owner, 1, "Project plan", "workspace").await;
+    let project = Id::new_v4();
+    let mut input = json!({"id":project,"expected":"0","name":"Web","slug":"web",
+        "tier":"firma","health":"unknown","archived":false,"lead_id":owner});
+    device
+        .op(&lab, "project.save", input.clone(), "create-project-001")
+        .await
+        .is(200);
+    input["expected"] = json!("1");
+    input["prefix"] = json!("WEB");
+    input["evidence"] = json!({"source_ref":"Z-1","note":"Use the short name"});
+    let card = agent
+        .op(&lab, "project.save", input, "suggest-prefix-001")
+        .await
+        .is(202)
+        .json()["data"]
+        .take();
+    let yes = json!({"id":card["id"],"expected":card["rev"],"decision":"approve"});
+    let bearer = device.bearer();
+    let extra = [
+        ("authorization", bearer.as_str()),
+        ("idempotency-key", "older-prefix-00001"),
+        (zack_proto::KNOWS, "key-call,2026-12"),
+    ];
+    lab.proven(
+        &device.key,
+        "POST",
+        "/api/v1/op/proposal.resolve",
+        "application/json",
+        yes.to_string(),
+        device.text("access_token"),
+        &extra,
+    )
+    .await
+    .is(403);
+    device
+        .op(&lab, "proposal.resolve", yes, "current-prefix-001")
+        .await
+        .is(200);
+    assert_eq!(
+        lab.count("SELECT count(*) FROM projects WHERE workspace_id=$1 AND prefix='WEB'")
+            .await,
+        1
+    );
+}
+
+#[tokio::test]
 async fn issue_keys_and_old_bookmarks_respect_visibility() {
     let lab = Lab::new().await;
     let (owner, cookie) = lab.owner().await;

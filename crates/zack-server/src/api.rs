@@ -799,6 +799,32 @@ async fn op(
         let known = text(&parts.headers, KNOWS).unwrap_or_default();
         keep_filter(&app, &caller, known, view).await?;
     }
+    // The old app draws suggestions from its replica, which leaves out the prefix.
+    // It may reject one, but cannot approve a change it did not show.
+    if let Input::ProposalResolve(answer) = &input
+        && answer.decision == zack_proto::Review::Approve
+        && caller.meets(Needs::Person)
+        && !zack_proto::names(
+            text(&parts.headers, KNOWS).unwrap_or_default(),
+            zack_proto::ISSUE_KEYS,
+        )
+    {
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let hidden: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM proposals WHERE workspace_id=$1 AND id=$2
+             AND reviewer_id=$3 AND state='pending' AND op='project.save' AND frozen_input ? 'prefix')",
+        )
+        .bind(p.workspace)
+        .bind(answer.id)
+        .bind(p.actor)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        if hidden {
+            return Err(ErrorCode::Forbidden.into());
+        }
+    }
     if let Input::ToolCall(input) = input {
         let key = key.unwrap_or_default();
         let call = crate::hub::call(&app, &caller, *input, &key);

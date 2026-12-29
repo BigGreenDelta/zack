@@ -820,6 +820,15 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn project_keys_name_new_worktrees_and_branches() {
+        let two = Two::new().await;
+        let (dir, branch) = place(&two.old, "MAR-1", None).await.unwrap();
+        assert!(dir.ends_with("old.zack/mar-1"));
+        assert_eq!(branch, "zack/mar-1");
+        assert_eq!(place(&two.old, "MAR-1", None).await.unwrap(), (dir, branch));
+    }
+
+    #[tokio::test]
     async fn the_folder_arrives_byte_for_byte() {
         let two = Two::new().await;
         let bytes: Vec<u8> = (0..=255).cycle().take(5000).collect();
