@@ -10,6 +10,7 @@ pub mod origin;
 pub mod place;
 pub mod proof;
 pub mod registry;
+pub mod road;
 pub mod runner;
 pub mod scrub;
 pub mod types;

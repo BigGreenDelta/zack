@@ -51,6 +51,30 @@ fn interrupted(s: &mut State, t: Theme) {
     s.replace_db(db);
     s.after_news(before, false);
 }
+/// Every state that the list of computers knows, one after the other.
+fn computers(s: &mut State) {
+    let some = [
+        ("studio", "macOS", true, false, false, "no"),
+        ("web-2", "Linux", true, false, false, "done"),
+        ("laptop", "Windows", false, false, false, "no"),
+        ("build", "Linux", true, true, false, "done"),
+        ("old-server", "Linux", false, false, false, "asked"),
+        ("lost-laptop", "macOS", false, false, true, "asked"),
+    ];
+    let all = some.iter().zip(1..).map(|(c, n)| {
+        let (name, system, online, closed, removed, stop) = c;
+        let (id, key) = (format!("{n:032x}"), format!("{n:064x}"));
+        let signed = json!({"by": key, "at": 0, "reaches": n == 1, "signature": ""});
+        json!({
+            "id": id, "key": key, "name": name, "system": system, "root": *name == "web-2",
+            "closed": closed, "online": online, "removed": removed, "stop": stop, "asked": 0,
+            "signed": signed,
+        })
+    });
+    let all = serde_json::from_value(all.collect()).expect("computers");
+    s.computers = Some(all);
+    at(s, [Act::Go(Screen::Agents)]);
+}
 /// One question alone in the Inbox.
 fn card(s: &mut State, id: &str, f: impl FnOnce(&mut Db, &mut Ask)) {
     let mut db = s.db.clone();
@@ -242,6 +266,11 @@ pub static SCENES: &[Scene] = &[
     ("agents-connected", |s| {
         at(s, [Act::Go(Screen::Agents), Act::CopyPrompt]);
         s.connect_studio();
+    }),
+    ("agents-computers", computers),
+    ("agents-computers-light", |s| {
+        at(s, [Act::Theme(Theme::Light)]);
+        computers(s);
     }),
     ("projects-overview", |s| projects(s, PTab::Overview)),
     ("projects-roadmap", |s| projects(s, PTab::Roadmap)),

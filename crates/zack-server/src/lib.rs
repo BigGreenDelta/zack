@@ -13,6 +13,7 @@ pub mod oauth;
 pub mod people;
 pub mod pool;
 pub mod private;
+pub mod road;
 mod runner;
 mod slack;
 pub mod stream;
@@ -120,6 +121,9 @@ pub struct App {
     pub(crate) calls: calls::Desk,
     slack: slack::Api,
     pub(crate) push: webpush::Post,
+    pub(crate) relay: Arc<road::relay::Relay>,
+    /// Counts the changes of the list of computers.
+    pub(crate) computers: tokio::sync::watch::Sender<u64>,
     home: OnceLock<Id>,
 }
 pub(crate) type AppRef = axum::extract::State<Arc<App>>;
@@ -387,7 +391,12 @@ pub(crate) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
+    let address = format!("{}/{}", core.public_origin, zack_proto::road::RELAY);
+    let relay = road::relay::Relay::new(core.pool.clone(), config.workspace, &address)
+        .expect("a public origin is an address");
     let app = Arc::new(App {
+        relay: relay.clone(),
+        computers: tokio::sync::watch::Sender::new(0),
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
         taps: auth::Taps::default(),
@@ -411,6 +420,8 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(health::routes())
         .merge(html::routes())
         .merge(mcp::routes())
+        .merge(road::routes())
+        .nest_service("/road", road::relay::router(relay))
         .merge(runner::routes())
         .merge(stream::routes())
         .merge(sync::routes())
