@@ -37,17 +37,37 @@ pub(crate) struct Mail<'a> {
 pub(crate) fn ready(app: &App) -> bool {
     app.config.resend_api_key.is_some() && app.config.mail_from.is_some()
 }
-/// Sends in the background. Waiting here would reveal who is a member.
+/// A mail as it goes out.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Ready {
+    pub to: String,
+    pub subject: String,
+    pub text: String,
+    pub html: String,
+}
+impl Ready {
+    pub(crate) fn new(origin: &str, to: &str, mail: &Mail<'_>) -> Self {
+        Self {
+            to: to.into(),
+            subject: mail.subject.into(),
+            text: text(origin, mail),
+            html: html(origin, mail),
+        }
+    }
+}
 pub(crate) fn send(app: &App, id: Id, to: &str, mail: &Mail<'_>) {
+    post(app, id, &Ready::new(&app.core.public_origin, to, mail));
+}
+/// Sends in the background. Waiting here would reveal who is a member.
+pub(crate) fn post(app: &App, id: Id, ready: &Ready) {
     let config = &app.config;
     let (Some(key), Some(from)) = (config.resend_api_key.clone(), &config.mail_from) else {
         return;
     };
-    let origin = &app.core.public_origin;
     let body = serde_json::json!({
-        "from": from, "to": [to], "subject": mail.subject,
-        "text": text(origin, mail),
-        "html": html(origin, mail),
+        "from": from, "to": [ready.to], "subject": ready.subject,
+        "text": ready.text, "html": ready.html,
     });
     tokio::spawn(async move {
         let sent = async {
@@ -182,7 +202,7 @@ pub(crate) mod tests {
             ]),
             button: "Open Zack",
             link: ORIGIN,
-            foot: "You switched this mail on. Turn it off in Zack: Settings, Notifications.",
+            foot: "You switched this mail on. You can turn it off in the Settings of Zack.",
             ..invitation
         };
         [

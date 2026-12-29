@@ -29,7 +29,8 @@ const HELD: [(&str, &[Fate]); 7] = [
     ("request", &[Private]),
 ];
 /// The others have no text that one person can keep from another, or are shown by who takes part.
-const SHARED: [&str; 13] = [
+const SHARED: [&str; 14] = [
+    "workspace_parts",
     "actor",
     "agent_session",
     "label",

@@ -3,13 +3,14 @@
 //! not at all on a morning without anything to say.
 use super::home::{chip, needs, place, question};
 use super::*;
+pub use crate::mail::Ready;
 use crate::mail::{self, Body, Item, Mail};
+use crate::set_scope;
 use chrono::NaiveDate;
 use sqlx::postgres::PgRow;
 use std::time::Duration;
 use tokio::sync::watch;
-use zack_core::Principal;
-use zack_core::issue_live;
+use zack_core::{Core, Principal, issue_live};
 
 /// Rows per list. Below it the mail says how many more there are.
 const ROWS: usize = 6;
@@ -63,7 +64,17 @@ struct Letter {
     lists: Vec<(&'static str, Vec<Item>)>,
 }
 async fn write(app: &App, workspace: Id, actor: Id) -> Result<(), ErrorCode> {
-    let mut tx = app.scoped(workspace, actor).await?;
+    if let Some(ready) = today(&app.core, workspace, actor).await? {
+        mail::post(app, Id::new_v4(), &ready);
+    }
+    Ok(())
+}
+/// The mail of today for this person, at most once a day. Without the clock, which only [`run`]
+/// looks at.
+#[doc(hidden)]
+pub async fn today(core: &Core, workspace: Id, actor: Id) -> Result<Option<Ready>, ErrorCode> {
+    let mut tx = core.pool.begin().await.map_err(db)?;
+    set_scope(&mut tx, workspace, actor).await?;
     // Whoever changes the day sends the mail, so two servers never send it twice.
     let row = sqlx::query(
         "UPDATE actors a SET digest_day=(now() AT TIME ZONE digest_zone)::date
@@ -78,7 +89,7 @@ async fn write(app: &App, workspace: Id, actor: Id) -> Result<(), ErrorCode> {
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
-    let Some(row) = row else { return Ok(()) };
+    let Some(row) = row else { return Ok(None) };
     // Signed out everywhere: nobody is there to read for.
     let letter = match row.get::<Option<Id>, _>("connection") {
         Some(connection) => {
@@ -93,19 +104,18 @@ async fn write(app: &App, workspace: Id, actor: Id) -> Result<(), ErrorCode> {
         None => None,
     };
     tx.commit().await.map_err(db)?;
-    if let Some(l) = letter {
+    Ok(letter.map(|l| {
         let mail = Mail {
             subject: &l.line,
             title: &l.title,
             line: &l.line,
             body: Body::Lists(l.lists),
             button: "Open Zack",
-            link: &app.core.public_origin,
-            foot: "You switched this mail on. Turn it off in Zack: Settings, Notifications.",
+            link: &core.public_origin,
+            foot: "You switched this mail on. You can turn it off in the Settings of Zack.",
         };
-        mail::send(app, Id::new_v4(), &l.to, &mail);
-    }
-    Ok(())
+        Ready::new(&core.public_origin, &l.to, &mail)
+    }))
 }
 
 async fn letter(tx: &mut Tx<'_>, p: Principal, who: &PgRow) -> Result<Option<Letter>, ErrorCode> {

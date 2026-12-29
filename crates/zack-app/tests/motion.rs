@@ -3,7 +3,7 @@
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::collections::HashMap;
 use zack_app::model::{St, Stage};
-use zack_app::state::{Screen, State};
+use zack_app::state::{Act, Screen, State};
 use zack_app::{keys, views};
 
 const DT: f64 = 1.0 / 60.0;
