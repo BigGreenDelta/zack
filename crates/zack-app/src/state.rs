@@ -520,6 +520,7 @@ type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
+    pub(crate) files: crate::files::Files,
     pub t: Look,
     pub screen: Screen,
     /// Selected inbox entry.
@@ -790,6 +791,7 @@ impl State {
             inspector_of: None,
             title_edit: TextEdit::default(),
             desc_edit: TextEdit::default(),
+            files: Default::default(),
             question: TextEdit::default(),
             source_ref: TextEdit::default(),
             evidence: TextEdit::default(),

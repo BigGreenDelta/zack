@@ -85,7 +85,21 @@ pub fn view(s: &State) -> El {
     if let Some(e) = proof(s, i) {
         body = body.child(e.mt(16.0));
     }
-    body = body.child(
+    let description = if !s.desc_edit.focused
+        && let Some(preview) = super::files::body(s, &s.desc_edit.text, CONTEXT)
+    {
+        preview.child(button_press(
+            t,
+            Kind::Quiet,
+            None,
+            "Edit details",
+            "",
+            |s, tx| {
+                s.desc_edit.focused = true;
+                tx.focus_when_shown("issue-desc", false);
+            },
+        ))
+    } else {
         text_input(&s.desc_edit, CONTEXT)
             .key("issue-desc")
             .label("Description")
@@ -94,8 +108,8 @@ pub fn view(s: &State) -> El {
             .wrap()
             .return_inserts_newline(true)
             .on_edit(|s: &mut State| &mut s.desc_edit)
-            .mt(18.0),
-    );
+    };
+    body = body.child(description.mt(18.0));
     let subs: Vec<&Issue> = i.subs.iter().filter_map(|x| s.db.issue(x)).collect();
     if !subs.is_empty() {
         let done = subs.iter().filter(|x| x.st == St::Done).count();
@@ -391,9 +405,10 @@ fn activity(s: &State, i: &Issue) -> El {
         let name = s.db.name(&a.who).to_string();
         let ink = if a.undone { t.ink3 } else { t.ink2 };
         let words = if a.say {
-            col()
-                .child(txt(&name, MEDIUM, t.ink))
-                .child(para(&a.text, BODY, t.ink).selectable(true))
+            col().child(txt(&name, MEDIUM, t.ink)).child(
+                super::files::body(s, &a.text, BODY)
+                    .unwrap_or_else(|| para(&a.text, BODY, t.ink).selectable(true)),
+            )
         } else {
             let all = format!("{name} {}", a.text);
             let who = rune::Span::new(0, name.len())

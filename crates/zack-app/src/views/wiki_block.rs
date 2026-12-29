@@ -375,6 +375,9 @@ pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
                 .on_press(on(act(Do::Write(id))))
                 .children(chips)
         }
+        _ if !here && let Some(preview) = super::super::files::body(s, &b.text, READ) => {
+            preview.child(line().child(ghost(t, "Edit text", t.ink3, act(Do::Write(id)))))
+        }
         _ => match inline::image(&b.text).filter(|_| !here) {
             Some((url, alt)) => image(s, b, &url, &alt),
             None => {
@@ -512,7 +515,7 @@ fn rule(s: &State, id: u64) -> El {
         .on_press(on(act(Do::Pick(id))))
 }
 
-/// Images are only named: loading one tells its server who reads this page and when.
+/// Outside images are only named: loading one tells its server who reads this page and when.
 fn image(s: &State, b: &Block, url: &str, alt: &str) -> El {
     let t = &s.t;
     let id = b.id;
