@@ -86,6 +86,8 @@ impl Names for Named<'_> {
                 let c = db.contacts.iter().find(|c| is(&c.remote));
                 c.map(|c| c.name.clone())
             }
+            "company" => db.company(&id).map(|c| c.name.clone()),
+            "deal" => db.deal(&id).map(|d| d.name.clone()),
             _ => None,
         }
     }

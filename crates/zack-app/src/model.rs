@@ -12,6 +12,7 @@ use zack_proto::runner::Halted;
 use zack_proto::{LockState, phrase};
 
 mod crm;
+mod customer;
 pub use crm::*;
 
 /// The six states a person sees. Derived, never stored.
@@ -869,6 +870,11 @@ pub struct Filter {
     pub ready: Option<bool>,
     pub side: Option<Side>,
     pub parent: Option<String>,
+    /// Whether it has a customer, and whether it is one of these firms and people.
+    #[serde(default)]
+    pub customer: Option<bool>,
+    #[serde(default)]
+    pub customers: Vec<String>,
 }
 impl Filter {
     pub const HIGH: [u8; 2] = [4, 3];
@@ -1783,6 +1789,9 @@ impl Db {
             && f.side.is_none_or(|side| i.sided && i.side == side)
             && same(&f.parent, &i.parent)
             && f.ready.is_none_or(|yes| yes == self.ready(i))
+            && f.customer
+                .is_none_or(|yes| yes == self.customer_of(i).is_some())
+            && (f.customers.is_empty() || self.is_about(i, &f.customers))
     }
     /// Somebody could start it now, as the server says it: nothing blocks it and no open issue
     /// stands below it.

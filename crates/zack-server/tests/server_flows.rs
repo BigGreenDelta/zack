@@ -3357,9 +3357,14 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     let (view, who) = (Id::new_v4(), device.text("actor_id"));
+    let firm = Id::new_v4();
+    let new = json!({"id": firm, "expected": "0", "name": "Flowers"});
+    let new = device.op(&lab, "company.save", new, "older-firm-0000001");
+    new.await.is(200);
     let mut input = json!({"id": view, "expected": "0", "name": "Mine", "layout": "list",
-        "visibility": "workspace", "filter": {"assignees": [who], "due": "week", "ready": true},
-        "display": {"sort": "manual"}, "icon": "bolt"});
+        "visibility": "workspace", "filter": {"assignees": [who], "due": "week", "ready": true,
+            "customer": true, "customers": [firm]},
+        "display": {"sort": "manual", "group": "customer"}, "icon": "bolt"});
     let made = device.op(&lab, "view.save", input.clone(), "older-view-0000001");
     assert_eq!(made.await.is(200).json()["data"]["icon"], "bolt");
 
@@ -3400,13 +3405,17 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     let new = row(device.read(&lab, sync).await.is(200).json());
     assert_eq!(
         new["filter"],
-        json!({"status": ["todo"], "assignees": [who], "due": "week", "ready": true})
+        json!({"status": ["todo"], "assignees": [who], "due": "week", "ready": true,
+            "customer": true, "customers": [firm]})
     );
     assert_eq!(
         (&new["name"], &new["icon"]),
         (&json!("Renamed"), &json!("bolt"))
     );
-    assert_eq!(new["display"], json!({"sort": "manual"}));
+    assert_eq!(
+        new["display"],
+        json!({"sort": "manual", "group": "customer"})
+    );
 }
 
 #[tokio::test]

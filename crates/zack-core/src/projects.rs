@@ -8,8 +8,9 @@ use crate::backlinks::Around;
 use crate::issues::{Draft, propose};
 use crate::rights::{self, Saved};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
-use crate::{Call, Tx};
+use crate::{Call, Tx, company_visible, contact_visible, deal_visible};
 use sqlx::{Row, postgres::PgRow};
+use std::collections::BTreeSet;
 use zack_proto::{ErrorCode::*, *};
 
 fn project(row: &PgRow) -> Result<Project, ErrorCode> {
@@ -721,6 +722,48 @@ pub async fn label_save(
     Ok(Saved::Done(saved))
 }
 
+/// A shared view names no private customer, and nobody learns here that there is one: it is refused
+/// like one that never was. What the view named for the same readers before stays.
+async fn named(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    input: &ViewSaveInput,
+    old: Option<&View>,
+) -> Result<(), ErrorCode> {
+    let held = old.filter(|v| v.visibility == input.visibility);
+    let held = held.and_then(|v| v.filter.customers.as_ref());
+    let new: BTreeSet<Id> = input.filter.customers.iter().flatten().copied().collect();
+    let new: Vec<Id> = new
+        .into_iter()
+        .filter(|id| !held.is_some_and(|h| h.contains(id)))
+        .collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let there: i64 = sqlx::query_scalar(concat!(
+        "SELECT (SELECT count(*) FROM contacts k WHERE k.workspace_id=$1 AND k.id=ANY($5) AND (k.scope='workspace' OR $6 AND ",
+        contact_visible!(),
+        "))+(SELECT count(*) FROM companies c WHERE c.workspace_id=$1 AND c.id=ANY($5) AND (c.scope='workspace' OR $6 AND ",
+        company_visible!(),
+        "))+(SELECT count(*) FROM deals d WHERE d.workspace_id=$1 AND d.id=ANY($5) AND (d.scope='workspace' OR $6 AND ",
+        deal_visible!(),
+        "))"
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(&new)
+    .bind(input.visibility == Scope::Private)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if there != new.len() as i64 {
+        return Err(wrong("filter"));
+    }
+    Ok(())
+}
+
 pub async fn view_save(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -766,6 +809,7 @@ pub async fn view_save(
         }
     }
     let kept = before.as_ref();
+    named(tx, &viewer, &input, kept).await?;
     let icon = input
         .icon
         .unwrap_or_else(|| kept.and_then(|v| v.icon.clone()));

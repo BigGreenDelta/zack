@@ -563,7 +563,7 @@ pub struct View {
     pub display: Option<Display>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
-    /// Then it shows customers and no issues, and `filter` is empty.
+    /// Shows customers, not issues. Leave `filter` empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub customers: Option<Customers>,
 }
@@ -578,6 +578,7 @@ pub enum By {
     Priority,
     Assignee,
     Project,
+    Customer,
     Milestone,
     Cycle,
     Label,
@@ -890,6 +891,10 @@ record! {
         pub assignees: Option<Vec<Id>>,
         /// Open work past its day, or due within seven days.
         pub due: Option<Soon>,
+        /// Whether it has a customer.
+        pub customer: Option<bool>,
+        // Any of these firms, people or deals. A firm finds the issues of its people and deals too.
+        pub customers: Option<Vec<Id>>,
     }
 }
 impl Filter {
@@ -2278,7 +2283,7 @@ pub struct ViewSaveInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = never_null)]
     pub archived: Option<bool>,
-    /// Then it shows customers and no issues, and `filter` is empty.
+    /// Shows customers, not issues. Leave `filter` empty.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

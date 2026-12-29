@@ -435,7 +435,11 @@ fn told(run: &ImportRun) -> String {
     if run.problems_count > told {
         let _ = writeln!(out, "- and {} more", run.problems_count - told);
     }
-    if run.state == ImportState::Ready && run.problems.iter().any(|p| p.why == Some(ImportWhy::AdminOnly))
+    if run.state == ImportState::Ready
+        && run
+            .problems
+            .iter()
+            .any(|p| p.why == Some(ImportWhy::AdminOnly))
     {
         let _ = writeln!(
             out,

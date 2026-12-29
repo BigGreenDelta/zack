@@ -517,7 +517,10 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                 ],
                 &["about", "task", "due_time"],
             ),
-            (&["view.", "row.saved_view"], &["customers"]),
+            (
+                &["view.", "row.saved_view"],
+                &["customers", "filter.customer", "filter.customers"],
+            ),
         ],
     ),
 ];
@@ -616,6 +619,23 @@ pub fn leave_out(place: &str, known: &str, answer: &mut serde_json::Value) {
     let fields = unknown_fields(place, known);
     if !fields.is_empty() {
         strip(answer, "", &fields);
+    }
+    if (place.starts_with("view.") || place == "row.saved_view") && !names(known, NEWEST) {
+        without_customer(answer);
+    }
+}
+/// A view grouped by customer is one without groups for a program that does not know the word. It
+/// could not read the view at all otherwise.
+fn without_customer(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(all) => {
+            if let Some(display) = all.get_mut("display").and_then(|d| d.as_object_mut()) {
+                display.retain(|_, by| *by != "customer");
+            }
+            all.values_mut().for_each(without_customer);
+        }
+        serde_json::Value::Array(all) => all.iter_mut().for_each(without_customer),
+        _ => {}
     }
 }
 /// The same for every record of a sync page.

@@ -11,7 +11,8 @@ use crate::crm::links;
 use crate::rights::{self, Saved};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
 use crate::{
-    Call, Tx, human_of, index, issue_blocked, issue_live, issue_ready, issue_visible, ready,
+    Call, Tx, company_visible, contact_visible, deal_visible, human_of, index, issue_blocked,
+    issue_live, issue_ready, issue_visible, ready,
 };
 use sqlx::{Row, postgres::PgRow};
 use zack_proto::{ErrorCode::*, fsm, *};
@@ -549,6 +550,14 @@ macro_rules! filter_matches {
              AND (",$f,"->>'due' IS NULL OR status NOT IN ('done','canceled')
                    AND CASE ",$f,"->>'due' WHEN 'overdue' THEN due_on<current_date ELSE due_on BETWEEN current_date AND current_date+6 END)
              AND (",$f,"->'priority' IS NULL OR ",$f,"->'priority' ? priority)
+             AND (",$f,"->'customers' IS NULL OR EXISTS(SELECT FROM (SELECT ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(",$f,"->'customers') x) AS wanted) w
+                   WHERE about_contacts && wanted OR about_companies && wanted OR about_deals && wanted
+                     OR EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.id=ANY(about_contacts) AND k.companies && wanted)
+                     OR EXISTS(SELECT FROM deals d WHERE d.workspace_id=$1 AND d.id=ANY(about_deals) AND (d.companies && wanted OR d.contacts && wanted))))
+             AND (",$f,"->'customer' IS NULL OR (",$f,"->>'customer')::boolean=(
+                   EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.id=ANY(about_contacts) AND k.archived_at IS NULL)
+                   OR EXISTS(SELECT FROM companies c WHERE c.workspace_id=$1 AND c.id=ANY(about_companies) AND c.archived_at IS NULL)
+                   OR EXISTS(SELECT FROM deals d WHERE d.workspace_id=$1 AND d.id=ANY(about_deals) AND d.archived_at IS NULL)))
              AND (",$f,"->'labels' IS NULL OR labels @> ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(",$f,"->'labels') x))"
         )
     };
@@ -574,13 +583,17 @@ const LIST: &str = concat!(
     "WITH everything AS (
        SELECT ", issue_columns!(), " FROM issues i WHERE i.workspace_id=$1 AND ", issue_live!(), " AND ", issue_visible!(), "
        UNION ALL
-       -- A pending draft has fields but no number and no revision yet.
+       -- A pending draft has fields but no number and no revision yet. It may name a customer whom
+       -- its reader may not see, and then no filter tells them about it.
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
          f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,0::float8,
-         ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'about'->'contacts','[]')) x),
-         ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'about'->'companies','[]')) x),
-         ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'about'->'deals','[]')) x),f->>'task',NULLIF(f->>'due_time',''),
+         ARRAY(SELECT k.id FROM jsonb_array_elements_text(COALESCE(f->'about'->'contacts','[]')) x JOIN contacts k ON k.workspace_id=$1 AND k.id=x::uuid
+           WHERE ", contact_visible!(), "),
+         ARRAY(SELECT c.id FROM jsonb_array_elements_text(COALESCE(f->'about'->'companies','[]')) x JOIN companies c ON c.workspace_id=$1 AND c.id=x::uuid
+           WHERE ", company_visible!(), "),
+         ARRAY(SELECT d.id FROM jsonb_array_elements_text(COALESCE(f->'about'->'deals','[]')) x JOIN deals d ON d.workspace_id=$1 AND d.id=x::uuid
+           WHERE ", deal_visible!(), "),f->>'task',NULLIF(f->>'due_time',''),
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x),false,false
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()

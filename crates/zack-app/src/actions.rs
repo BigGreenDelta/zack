@@ -686,15 +686,16 @@ fn app(s: &State) -> Vec<Row> {
         } else {
             t!("linear-lists.then_group_by")
         };
+        let groups = s.divisions();
         let lane: To = |by| lists::Do::Lanes(by).into();
         for (icon, verb, all, act) in [
             (
                 &icons::LIST,
                 t!("issues.group_by"),
-                &By::GROUPS[..],
+                &groups[..],
                 Act::GroupBy as To,
             ),
-            (&icons::LIST, lanes, &By::GROUPS[..], lane),
+            (&icons::LIST, lanes, &groups[..], lane),
             (
                 &icons::ARROWDOWN,
                 t!("issues.sort_by"),

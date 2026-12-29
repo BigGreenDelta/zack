@@ -3,8 +3,11 @@
 use super::contacts::{Window, until, window};
 use super::*;
 use chrono::{Days, Local, NaiveDate};
+use rune::TextEdit;
+use zack_app::model::{CrmKind, Filter, RecordId};
+use zack_app::state::lists::{self, By};
 use zack_app::state::plan::{Do, End, Part, Said, Sheet, Tier};
-use zack_app::state::{Act, Overlay, State, props};
+use zack_app::state::{Act, Overlay, Screen, State, props};
 use zack_app::theme::Bead;
 
 fn plan(ui: &mut Window, act: Do) {
@@ -526,4 +529,87 @@ fn shown(s: &State, event: Id) -> Option<(bool, bool)> {
     let lines = s.past_lines(&[]).into_iter();
     let mut lines = lines.filter(|l| l.key == event.to_string() && l.fold.is_none());
     lines.next().map(|l| (l.undone, l.undo.is_some()))
+}
+
+/// A customer of an issue, set without a connection, made by its name, and changed while somebody
+/// else changes the same issue.
+#[tokio::test]
+async fn the_customer_of_an_issue_is_a_property_like_its_project() {
+    let stack = Stack::new().await;
+    let homes = [Temp::new(), Temp::new()];
+    // The first question about customers makes the stages.
+    stack.op("crm.setup", json!({})).await;
+    let firm = Id::new_v4();
+    let input = json!({"id": firm, "expected": "0", "name": "Flowers"});
+    stack.op("company.save", input).await;
+    let shop = project(&stack, "shop", "firma").await;
+    for title in ["One", "Two"] {
+        let fields = json!({"title": title});
+        let input = json!({"id": Id::new_v4(), "mode": "commit", "fields": fields});
+        stack.op("issue.create", input).await;
+    }
+    let mut a = window(&stack, &homes[0]).await;
+    let mut b = window(&stack, &homes[1]).await;
+    let here = async |s: &State| {
+        s.db.issues.len() == 2 && s.has_crm() && s.db.companies.len() == 1 && !s.db.me.is_empty()
+    };
+    until(&mut a, "all of it", here).await;
+    until(&mut b, "all of it", here).await;
+    let name = |s: &State, id: &str| -> Option<String> {
+        s.customer_name(s.db.issue(id)?).map(str::to_owned)
+    };
+    let set = |id: &str, to: Option<Id>| {
+        let to = to.map(|id| RecordId::new(CrmKind::Company, id.to_string()));
+        Act::Props(props::Do::Customer(vec![id.into()], to))
+    };
+
+    // The customer in one window and the project in the other, in the same moment.
+    a.state.apply(set("Z-1", Some(firm)));
+    let project = b.state.db.project("shop").unwrap().id.clone();
+    b.state.apply(Act::Move(vec!["Z-1".into()], project));
+    let sql = format!(
+        "issues WHERE workspace_id=$1 AND number=1 AND about_companies='{{{firm}}}' AND project_id='{shop}'"
+    );
+    stored(&stack, &mut a, "both", &sql).await;
+    until(&mut b, "the name in the other window", async |s| {
+        name(s, "Z-1").as_deref() == Some("Flowers")
+    })
+    .await;
+
+    // A new one by its name: the firm, its place in the first stage, and the issue.
+    let new = props::Do::NewCustomer(vec!["Z-2".into()], "Books".into());
+    a.state.apply(Act::Props(new));
+    assert_eq!(name(&a.state, "Z-2").as_deref(), Some("Books"));
+    let sql = "issues i JOIN companies c ON c.id=ANY(i.about_companies) WHERE i.workspace_id=$1 \
+         AND number=2 AND c.name='Books' AND EXISTS(SELECT FROM deals d WHERE c.id=ANY(d.companies))";
+    stored(&stack, &mut a, "the new customer", sql).await;
+    until(&mut b, "it in the other window", async |s| {
+        name(s, "Z-2").as_deref() == Some("Books")
+    })
+    .await;
+    until(&mut a, "all sent", async |s| s.queued == 0).await;
+    a.state.apply(set("Z-2", None));
+    let sql = "issues WHERE workspace_id=$1 AND number=2 AND about_companies='{}'";
+    stored(&stack, &mut a, "taken away", sql).await;
+    until(&mut a, "all sent", async |s| s.queued == 0).await;
+    a.state.apply(Act::Undo { sure: false });
+    let sql = "issues WHERE workspace_id=$1 AND number=2 AND about_companies<>'{}'";
+    stored(&stack, &mut a, "and back with one undo", sql).await;
+
+    // A view that asks for it reads the same in the other window.
+    let filter = Filter {
+        customers: vec![firm.to_string()],
+        ..Filter::default()
+    };
+    a.state.apply(Act::Go(Screen::Issues));
+    a.state.apply(Act::SetFilter(filter.clone()));
+    a.state.apply(Act::GroupBy(By::Customer));
+    a.state.apply(lists::Do::Form(None).into());
+    a.state.lists.form.name = TextEdit::new("Flowers");
+    a.state.apply(lists::Do::Named.into());
+    until(&mut b, "the view", async |s| {
+        let mut all = s.db.views.iter();
+        all.any(|v| v.name == "Flowers" && v.filter == filter && v.shape.group == By::Customer)
+    })
+    .await;
 }

@@ -9,13 +9,15 @@
 
 ## Lists and boards
 
-Group and sort by status, priority, person, project, milestone, cycle, label, parent or due date. Divide once more, and a board gets rows. Drag issues between groups, or sort by hand with **Manual order**. Several issues at once count as one step to undo.
+Group and sort by status, priority, person, project, customer, milestone, cycle, label, parent or due date. Divide once more, and a board gets rows. Drag issues between groups, or sort by hand with **Manual order**. Several issues at once count as one step to undo.
 
 Filters combine. Save what you see as a view, with a name, for you or for everyone.
 
 Right-click works on issues, projects, agents, people, pages and views. <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> finds every action.
 
 ## Plan
+
+**Customer** stands beside the project in every issue: a company or a person you have, or a new one by its name. Its name is in grey behind the title, and a click on it in the open issue goes to the customer.
 
 Projects have a lead, dates, a color, goals, milestones and cycles. You change them where they stand. The timeline goes from years down to days. Drag a bar or its ends to move the days.
 

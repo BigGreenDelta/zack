@@ -76,7 +76,7 @@ words! {
     pub enum Me {
         Me,
     }
-    /// The next open issue of a customer: there is none, or its day is over.
+    // The next open issue of a customer: there is none, or its day is over.
     pub enum NextStep {
         None,
         Late,
@@ -395,7 +395,7 @@ record! {
     }
 
     #[derive(Default)]
-    /// Every part has to fit, and of its values one.
+    // Every part has to fit, and of its values one.
     pub struct Customers {
         pub stages: Option<Vec<Id>>,
         /// Ids or `me`.
@@ -403,7 +403,7 @@ record! {
         pub owners: Option<Vec<Whose>>,
         pub projects: Option<Vec<Id>>,
         pub labels: Option<Vec<Id>>,
-        /// Values by the id of an own field.
+        /// By the id of an own field.
         #[schemars(with = "Option<BTreeMap<String, Vec<serde_json::Value>>>")]
         pub fields: Option<BTreeMap<Id, Vec<FieldValue>>>,
         pub step: Option<NextStep>,
