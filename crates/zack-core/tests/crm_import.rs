@@ -1211,6 +1211,62 @@ async fn what_only_names_a_deal_is_about_its_company_too() {
     assert_eq!(now[4], is("e", json!([]), json!(["Ida"])));
 }
 
+/// A task that comes over is in the project of its customer, like one that somebody writes here. One
+/// that is here already stays where it is.
+#[tokio::test]
+async fn a_task_that_comes_over_is_in_the_project_of_its_customer() {
+    let w = World::new().await;
+    let deals = "Record ID|Deal name|Associated Company IDs\n901|Halle 4|501\n902|Halle 5|502";
+    let firms = "Record ID|Company name\n501|Nord\n502|Lund";
+    let first = [("company", firms), ("deal", deals)];
+    let look = w.files(w.ada, json!({}), &first).await;
+    w.write(w.ada, &look).await;
+    w.sql("WITH p AS (INSERT INTO projects(workspace_id,name,slug,tier) VALUES($1,'Halls','halls','firma') RETURNING id)
+        UPDATE deals SET project_id=p.id FROM p WHERE workspace_id=$1 AND name='Halle 4'").await;
+    let before = w.all().await;
+    let tasks = |title: &str| {
+        format!(
+            "Record ID|Task title|Associated Deal IDs|Associated Company IDs\n1|Call|901|\n2|Write||501\n3|{title}|902|"
+        )
+    };
+    let where_to = "SELECT i.title,p.name FROM issues i LEFT JOIN projects p ON p.workspace_id=$1 AND p.id=i.project_id
+        WHERE i.workspace_id=$1 AND i.archived_at IS NULL ORDER BY i.title";
+    let is = |title: &str, name: Value| json!({"title": title, "name": name});
+    let look = w
+        .files(w.ada, json!({}), &[("task", &tasks("Visit"))])
+        .await;
+    let run = w.write(w.ada, &look).await;
+    let there = [
+        is("Call", json!("Halls")),
+        is("Visit", Value::Null),
+        is("Write", json!("Halls")),
+    ];
+    assert_eq!(w.rows(where_to).await, there);
+
+    // Somebody took one out of its project, and a deal got one. The tasks follow neither.
+    w.sql("UPDATE issues SET project_id=NULL WHERE workspace_id=$1 AND title='Call'")
+        .await;
+    w.sql("UPDATE deals SET project_id=(SELECT id FROM projects WHERE workspace_id=$1) WHERE workspace_id=$1")
+        .await;
+    let look = w
+        .files(w.ada, json!({}), &[("task", &tasks("Visit them"))])
+        .await;
+    assert_eq!(count(&look, "task"), [3, 0, 1, 2, 0]);
+    let later = w.write(w.ada, &look).await;
+    let there = [
+        is("Call", Value::Null),
+        is("Visit them", Value::Null),
+        is("Write", json!("Halls")),
+    ];
+    assert_eq!(w.rows(where_to).await, there);
+    w.sql("UPDATE deals SET project_id=NULL WHERE workspace_id=$1 AND name='Halle 5'")
+        .await;
+    w.undo(w.ada, &later).await;
+    let undone = w.undo(w.ada, &run).await;
+    assert_eq!(whys(&undone), []);
+    alike(&w.all().await, &before);
+}
+
 /// Every account counts its records from one. Which account a file is from only its lines can say.
 #[tokio::test]
 async fn the_same_id_in_two_accounts_is_two_records() {

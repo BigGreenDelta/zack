@@ -962,7 +962,8 @@ record! {
         #[schemars(with = "String")]
         #[schemars(length(max = 4000))]
         pub body: Option<String>,
-        pub project: Option<Id>,
+        // Null is for none. Work with a customer goes to the project of its deal otherwise.
+        pub project: Option<Option<Id>>,
         pub side: Option<Side>,
         pub priority: Option<Priority>,
         #[schemars(with = "Option<Somebody>")]

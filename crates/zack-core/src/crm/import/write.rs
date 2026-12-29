@@ -3,7 +3,7 @@
 //! The look before a run and the run itself go through [`records`]. The look keeps in the rows what it
 //! found out (`is_id`, `does`, `plan`) and writes no record. The run takes the same ids and does the
 //! same, so its numbers are the ones that somebody said yes to.
-use super::super::{hand, notes};
+use super::super::{hand, home, notes};
 use super::blend::{Here, blend, columns, word};
 use super::links::{Link, Links, accounts, link, source};
 use super::shape::{self, Shaped, To};
@@ -974,6 +974,18 @@ fn unflatten(of: ImportKind, id: Id, flat: &Map<String, Value>) -> Map<String, V
     row.insert("id".into(), json!(id));
     row
 }
+/// The customers that a task names.
+fn about(flat: &Map<String, Value>) -> About {
+    let ids = |column: &str| {
+        let ids = flat.get(column).cloned().unwrap_or_default();
+        serde_json::from_value(ids).ok()
+    };
+    About {
+        contacts: ids("about_contacts"),
+        companies: ids("about_companies"),
+        deals: ids("about_deals"),
+    }
+}
 /// The columns that a save writes.
 fn written(of: ImportKind) -> Vec<&'static str> {
     let mut all = columns(of).to_vec();
@@ -1048,12 +1060,25 @@ async fn save(
         names.extend(["workspace_id", "id", "created_at", "updated_at", "rev"]);
         names.extend(match of {
             ImportKind::Note => &["source"][..],
-            ImportKind::Task => &["creator_id", "scope", "number"],
+            ImportKind::Task => &["creator_id", "scope", "number", "project_id"],
             _ => &["creator_id", "scope", "source"],
         });
+        let abouts: Vec<(Id, About)> = match of {
+            ImportKind::Task => new.iter().map(|(id, s)| (*id, about(&s.flat))).collect(),
+            _ => vec![],
+        };
+        let shared = run.scope == Scope::Workspace;
+        let abouts = abouts.iter().map(|(id, about)| home::New {
+            id: *id,
+            about,
+            shared,
+        });
+        let abouts: Vec<_> = abouts.collect();
+        let projects = home::projects(tx, workspace, viewer.owner, &abouts).await?;
         let mut rows = vec![];
         for (n, (id, state)) in new.iter().enumerate() {
             let mut row = unflatten(of, *id, &state.flat);
+            row.insert("project_id".into(), json!(projects.get(id)));
             row.entry("author_id").or_insert(json!(viewer.actor));
             let book = json!({"workspace_id": workspace, "created_at": state.created.unwrap_or(now).min(now), "updated_at": now, "rev": 1,
                 "creator_id": viewer.actor, "scope": run.scope, "source": source, "number": number + n as i64});

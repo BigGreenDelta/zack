@@ -989,7 +989,7 @@ async fn keep(app: &App, caller: &Caller, form: &Form, id: Id) -> Result<Respons
                 fields: Fields {
                     title: format!("{}: {}", short(&who, 40), short(first(&marked), 120)),
                     body: Some(text),
-                    project: Some(project),
+                    project: Some(Some(project)),
                     priority: None,
                     assignee: None,
                     side: None,
