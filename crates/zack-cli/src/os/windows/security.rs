@@ -172,7 +172,7 @@ impl Descriptor {
     /// The same for a pipe. If an administrator listens there, no process with fewer rights says
     /// anything to it, also not one of the same user.
     pub fn private_pipe() -> io::Result<Self> {
-        Self::parse(&pipe_words(&me()?, is_elevated()))
+        Self::parse(&pipe_words(me()?, is_elevated()))
     }
     /// That of an open thing.
     fn of(handle: RawHandle, kind: SE_OBJECT_TYPE) -> io::Result<(Self, Sid, *mut ACL)> {

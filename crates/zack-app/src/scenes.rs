@@ -75,7 +75,7 @@ fn computers(s: &mut State) {
         json!({
             "id": id, "key": key, "name": name, "system": system, "root": *name == "web-2",
             "closed": closed, "online": online, "removed": removed, "stop": stop, "asked": 0,
-            "signed": signed,
+            "signed": signed, "agents_allowed": *name == "studio",
         })
     });
     let all = serde_json::from_value(all.collect()).expect("computers");
@@ -301,8 +301,8 @@ pub static SCENES: &[Scene] = &[
     ("welcome-approve", |s| welcome(s, approve())),
     ("welcome-agents", |s| welcome(s, agents(None))),
     ("welcome-agents-switched", |s| {
-        let note = "Your agents act for you now, no longer for Mara.";
-        welcome(s, agents(Some(note)));
+        let note = t!("signin.your_agents_act_for_you", name = "Mara");
+        welcome(s, agents(Some(&note)));
     }),
     ("welcome-failed", |s| {
         let why = "The code expired before it was approved.";

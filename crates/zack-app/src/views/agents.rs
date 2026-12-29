@@ -16,8 +16,11 @@ pub fn view(s: &State) -> El {
         .min_h(0.0)
         .child(header(
             t,
-            "Agents & Vault",
-            vec![tab("Agents", false), tab("Vault", true)],
+            t!("actions.agents_vault"),
+            vec![
+                tab(t!("state.agents"), false),
+                tab(t!("agents.vault"), true),
+            ],
             vec![],
         ))
         .child(if s.vault_tab { vault(s) } else { agents(s) })
@@ -39,14 +42,19 @@ fn revoke(s: &State, id: String, what: &str, act: Act) -> Vec<El> {
     let t = &s.t;
     if s.sure.as_ref() == Some(&id) {
         vec![
-            edged(t, "Revoke now", t.needs.ink, act).key("revoke-now"),
-            edged(t, "Keep", t.ink2, Act::Sure(None)).key("keep"),
+            edged(t, t!("agents.revoke_now"), t.needs.ink, act).key("revoke-now"),
+            edged(t, t!("sync.keep"), t.ink2, Act::Sure(None)).key("keep"),
         ]
     } else {
         vec![
-            edged(t, "Revoke", t.ink2, Act::Sure(Some(id.clone())))
-                .label(format!("Revoke {what}"))
-                .key(format!("revoke-{id}")),
+            edged(
+                t,
+                t!("agents.revoke_2"),
+                t.ink2,
+                Act::Sure(Some(id.clone())),
+            )
+            .label(t!("agents.revoke", what = what))
+            .key(format!("revoke-{id}")),
         ]
     }
 }
@@ -60,34 +68,34 @@ fn agents(s: &State) -> El {
     let t = &s.t;
     let live = s.live.is_some();
     let note = match s.conn {
-        0 => "Paste one prompt into Claude Code, Codex, OpenCode or Hermes. It connects itself.",
+        0 => t!("agents.paste_one_prompt_into_claude"),
         1 if live => {
-            "Copied. Your agent runs zack connect and asks you once in the browser to approve."
+            t!("agents.copied_your_agent_runs_zack")
         }
         1 => {
-            "Copied. Paste it into your agent, it appears below. The code works once, for 10 minutes."
+            t!("agents.copied_paste_it_into_your")
         }
-        _ => "claude-studio connected in 14 seconds.",
+        _ => t!("agents.claude_studio_connected_in_14"),
     };
     let copy =
         |k, l: &str| button(t, k, Some(&icons::COPY), l, "", Act::CopyPrompt).key("copy-prompt");
     // One line above the roster, not a panel: the agents below are the page.
-    let connect = table_title(t, "Connect an agent")
+    let connect = table_title(t, t!("agents.connect_an_agent"))
         .key("connect")
         .min_h(44.0)
         .py(6.0)
         .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
         .child(if s.conn == 1 {
-            copy(Kind::Secondary, "Copy again")
+            copy(Kind::Secondary, t!("agents.copy_again"))
         } else {
-            copy(Kind::Primary, "Copy connect prompt")
+            copy(Kind::Primary, t!("actions.copy_connect_prompt"))
         });
     let heads = [
-        ("Agent", 0.25),
-        ("State", 0.27),
-        ("Machine", 0.15),
-        ("Wake", 0.16),
-        ("Access", 0.17),
+        (t!("agents.agent"), 0.25),
+        (t!("agents.state"), 0.27),
+        (t!("agents.machine"), 0.15),
+        (t!("agents.wake"), 0.16),
+        (t!("agents.access"), 0.17),
         ("", 126.0),
     ];
     let rows = s.agents().into_iter().map(|a| {
@@ -102,7 +110,7 @@ fn agents(s: &State) -> El {
             state = state.child(link(t, &a.on, t.ink2, Act::Open(a.on.clone())));
         }
         let what = if live {
-            format!("all key access of {}", a.id)
+            t!("agents.all_key_access_of", id = a.id)
         } else {
             a.id.clone()
         };
@@ -133,7 +141,7 @@ fn agents(s: &State) -> El {
         .children(rows);
     if s.db.agents.is_empty() {
         inner = inner.child(
-            txt("No agent is connected yet.", BODY, t.ink3)
+            txt(t!("agents.no_agent_is_connected_yet"), BODY, t.ink3)
                 .px(8.0)
                 .py(12.0),
         );
@@ -146,12 +154,12 @@ fn agents(s: &State) -> El {
 /// What is true now, and what was only asked for.
 fn state_of(c: &Computer) -> &'static str {
     match (c.stop, c.removed) {
-        (Stop::Asked, false) => "Asked to close, has not looked since",
-        (Stop::Asked, true) => "Removed, has not looked since",
-        _ if c.closed => "Closed",
-        _ if c.online && c.agents_allowed => "On, agents may work there",
-        _ if c.online => "On, no agents",
-        _ => "Off",
+        (Stop::Asked, false) => t!("road.asked_to_close_short"),
+        (Stop::Asked, true) => t!("road.removed_short"),
+        _ if c.closed => t!("road.closed"),
+        _ if c.online && c.agents_allowed => t!("road.on_agents"),
+        _ if c.online => t!("road.on_no_agents"),
+        _ => t!("road.off"),
     }
 }
 /// The computers that reach each other. One is added in a terminal of one of them, and opened there.
@@ -164,30 +172,26 @@ fn computers(s: &State) -> Option<El> {
         .collect();
     shown.sort_by_key(|c| c.removed);
     let note = match shown.is_empty() {
-        true => {
-            "Your computers can reach each other with ssh. Add one, and a terminal shows the line for it."
-        }
-        false => {
-            "They reach each other through your Zack server, which cannot read it. To let agents work on one, run zack computer agents on there."
-        }
+        true => t!("road.none_app").to_owned(),
+        false => t!("road.note_app", command = "zack computer agents on"),
     };
     let add = button(
         t,
         Kind::Secondary,
         Some(&icons::PLUS),
-        "Add a computer",
+        t!("road.add_a_computer"),
         "",
         Act::AddComputer,
     );
-    let title = table_title(t, "Computers")
+    let title = table_title(t, t!("road.computers"))
         .min_h(44.0)
         .py(6.0)
         .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
         .child(add.key("add-computer"));
     let heads = [
-        ("Name", 0.25),
-        ("State", 0.42),
-        ("System", 0.33),
+        (t!("road.name"), 0.25),
+        (t!("road.state"), 0.42),
+        (t!("road.system"), 0.33),
         ("", COMPUTER_W),
     ];
     let rows = shown.iter().map(|c| {
@@ -198,39 +202,49 @@ fn computers(s: &State) -> Option<El> {
             false => el().size(8.0, 8.0).radius(4.0).border(1.5, t.idle),
         };
         let system = match c.root {
-            true => format!("{}, as administrator", c.system),
+            true => t!("road.as_administrator", system = c.system),
             false => c.system.clone(),
         };
         let mut does = vec![];
         let sure = format!("c:{id}");
         if s.sure.as_ref() == Some(&sure) {
             let remove = Act::Take(Take::Remove, id.clone());
-            does.push(ghost(t, "Remove now", t.needs.ink, remove).key("remove-now"));
-            does.push(ghost(t, "Keep", t.ink2, Act::Sure(None)).key("keep"));
+            does.push(ghost(t, t!("road.remove_now"), t.needs.ink, remove).key("remove-now"));
+            does.push(ghost(t, t!("sync.keep"), t.ink2, Act::Sure(None)).key("keep"));
         } else if !c.removed {
             if live {
-                let open = ghost(t, "Open", t.ink2, Act::VisitComputer(c.name.clone()));
-                let label = format!("Open a terminal on {}", c.name);
+                let open = ghost(
+                    t,
+                    t!("road.open"),
+                    t.ink2,
+                    Act::VisitComputer(c.name.clone()),
+                );
+                let label = t!("road.open_on", name = c.name);
                 does.push(open.label(label).key(format!("open-{id}")));
             }
             if !c.closed && c.stop != Stop::Asked {
-                let close = ghost(t, "Close", t.ink2, Act::Take(Take::Close, id.clone()));
+                let close = ghost(
+                    t,
+                    t!("road.close"),
+                    t.ink2,
+                    Act::Take(Take::Close, id.clone()),
+                );
                 does.push(
                     close
-                        .label(format!("Close {}", c.name))
+                        .label(t!("road.close_name", name = c.name))
                         .key(format!("close-{id}")),
                 );
             }
             if c.agents_allowed && c.agents_asked == 0 {
                 let out = Act::Take(Take::Agents, id.clone());
-                let label = format!("Let no agents work on {}", c.name);
-                let out = ghost(t, "No agents", t.ink2, out).label(label);
+                let label = t!("road.no_agents_on", name = c.name);
+                let out = ghost(t, t!("road.no_agents"), t.ink2, out).label(label);
                 does.push(out.key(format!("agents-{id}")));
             }
-            let remove = ghost(t, "Remove", t.ink2, Act::Sure(Some(sure)));
+            let remove = ghost(t, t!("road.remove"), t.ink2, Act::Sure(Some(sure)));
             does.push(
                 remove
-                    .label(format!("Remove {}", c.name))
+                    .label(t!("road.remove_name", name = c.name))
                     .key(format!("remove-{id}")),
             );
         }
@@ -256,7 +270,7 @@ fn computers(s: &State) -> Option<El> {
 /// Only Claude Code tells that it waits in its own window. Silence about the others would look like
 /// good news.
 fn window_note(t: &Tokens) -> El {
-    let note = "When Claude Code waits for you in its own window, the Inbox says so. Other agents do not tell Zack, so look there yourself.";
+    let note = t!("agents.when_claude_code_waits");
     para(note, BODY, t.ink3).px(8.0).py(12.0)
 }
 
@@ -302,16 +316,16 @@ fn about(t: &Tokens, words: &str) -> [El; 2] {
 fn vault(s: &State) -> El {
     let t = &s.t;
     let heads = [
-        ("Key", KEY_W),
-        ("Agent", AGENT_W),
-        ("Machine", WHERE_W),
-        ("Ends in", ENDS_W),
+        (t!("agents.key"), KEY_W),
+        (t!("agents.agent"), AGENT_W),
+        (t!("agents.machine"), WHERE_W),
+        (t!("agents.ends_in"), ENDS_W),
         ("", ACTS_W),
     ];
     let rows = s.db.leases.iter().map(|l| {
         let id = format!("l:{}", l.id);
         let place = if l.all {
-            format!("{}, all agents", l.machine)
+            t!("agents.all_agents", machine = l.machine)
         } else {
             l.machine.clone()
         };
@@ -330,20 +344,20 @@ fn vault(s: &State) -> El {
             .child(acts(ACTS_W).children(revoke(
                 s,
                 id,
-                &format!("{} for {}", l.key, l.who),
+                &t!("agents.for", key = l.key, who = l.who),
                 Act::Revoke(l.id.clone()),
             )))
     });
     let mut access = col()
-        .child(table_title(t, "Active access"))
+        .child(table_title(t, t!("agents.active_access")))
         .child(table_head(t, &heads))
         .children(rows);
     if s.db.leases.is_empty() {
         access = access.child(table_row(t).child(txt(
             if s.vault_unavailable {
-                "Access unavailable. Reopen the Vault to retry."
+                t!("agents.access_unavailable_reopen_the_vault")
             } else {
-                "No agent can read a key right now."
+                t!("agents.no_agent_can_read_a")
             },
             BODY,
             t.ink3,
@@ -353,9 +367,9 @@ fn vault(s: &State) -> El {
         let open = s.cols.contains(&c.name);
         let n = c.keys.len();
         let used = if c.last.is_empty() {
-            "Never used".to_string()
+            t!("agents.never_used").to_string()
         } else {
-            format!("Last used by {}", c.last)
+            t!("agents.last_used_by", last = c.last)
         };
         let name = named()
             .child(ic(
@@ -364,15 +378,7 @@ fn vault(s: &State) -> El {
                 t.ink3,
             ))
             .child(cut(&c.name, MEDIUM, t.ink))
-            .child(txt(
-                if n == 1 {
-                    "1 key".into()
-                } else {
-                    format!("{n} keys")
-                },
-                num(BODY),
-                t.ink3,
-            ));
+            .child(txt(tn!("agents.keys", n), num(BODY), t.ink3));
         let mut head = row()
             .h(44.0)
             .px(8.0)
@@ -384,7 +390,7 @@ fn vault(s: &State) -> El {
         }
         let head = head
             .role("button")
-            .label(format!("{}, {n} keys", c.name))
+            .label(t!("agents.keys", name = c.name, n = n))
             .expanded(open);
         let mut e = col()
             .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
@@ -416,12 +422,12 @@ fn vault(s: &State) -> El {
     let cols = col()
         .mt(28.0)
         .child(
-            table_title(t, "Collections").child(gap()).child(
+            table_title(t, t!("agents.collections")).child(gap()).child(
                 button(
                     t,
                     Kind::Secondary,
                     Some(&icons::PLUS),
-                    "Add key in browser",
+                    t!("agents.add_key_in_browser"),
                     "",
                     Act::AddKey,
                 )

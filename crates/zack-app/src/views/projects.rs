@@ -9,19 +9,23 @@ use crate::state::{Act, PTab, Screen, State};
 use crate::table::Row as _;
 use chrono::{Datelike, NaiveDate, Weekday};
 use rune::{Cx, El, Phase, col, el, row};
+use zack_i18n::worded;
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if let Some(p) = s.proj.as_ref().and_then(|p| s.db.project(p)) {
         return page(s, p, cx, room);
     }
     let t = &s.t;
-    let mut tabs = vec![("Overview", PTab::Overview), ("Roadmap", PTab::Roadmap)];
+    let mut tabs = vec![
+        (t!("projects.overview"), PTab::Overview),
+        (t!("projects.roadmap"), PTab::Roadmap),
+    ];
     if s.db.cycle.is_some() {
-        tabs.push(("Cycles", PTab::Cycles));
+        tabs.push((t!("projects.cycles"), PTab::Cycles));
     }
     let mut ptab = s.ptab;
     if !s.db.archived.is_empty() {
-        tabs.push(("Archive", PTab::Archive));
+        tabs.push((t!("projects.archive"), PTab::Archive));
     } else if ptab == PTab::Archive {
         ptab = PTab::Overview;
     }
@@ -33,7 +37,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         t,
         Kind::Secondary,
         Some(&icons::PLUS),
-        "New project",
+        t!("actions.new_project"),
         "",
         Act::NewProject,
     );
@@ -47,7 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if tight {
         tabs.retain(|x: &(String, bool, Act)| x.1);
     }
-    let head = header(t, "Projects", tabs, new.into_iter().collect());
+    let head = header(t, t!("actions.projects"), tabs, new.into_iter().collect());
     col()
         .grow(1.0)
         .min_h(0.0)
@@ -65,53 +69,53 @@ fn overview(s: &State) -> El {
     let t = &s.t;
     let today = s.db.timeline.today;
     let heads = [
-        ("Project", 0.3),
-        ("Health", 0.17),
-        ("Progress", 0.16),
-        ("Next milestone", 0.37),
-        ("Lead", 130.0),
-        ("Target", 70.0),
+        (t!("actions.project"), 0.23),
+        (t!("projects.health"), 0.16),
+        (t!("projects.progress"), 0.18),
+        (t!("projects.next_milestone"), 0.43),
+        (t!("model.lead"), 130.0),
+        (t!("projects.target_2"), 70.0),
     ];
     let rows = s.db.projects.iter().map(|p| {
         let (d, n) = s.db.progress(&p.id);
         let next = p.ms.iter().find(|m| m.day >= today).or(p.ms.last());
         let next = match next {
-            Some(m) => {
-                row()
-                    .child(cut(&m.name, BODY, t.ink))
-                    .child(txt(&m.date, num(BODY), t.ink3))
-            }
-            None => row().child(txt("None yet", BODY, t.ink3)),
+            Some(m) => row().child(cut(&m.name, BODY, t.ink)).child(txt(
+                worded(&m.date),
+                num(BODY),
+                t.ink3,
+            )),
+            None => row().child(txt(t!("projects.none_yet"), BODY, t.ink3)),
         };
         let target = match (p.target.as_str(), p.health) {
-            ("", _) => txt("No date", BODY, t.ink3),
-            (d, Health::Off) => txt(d, num(BODY), t.needs.ink),
-            (d, _) => txt(d, num(BODY), t.ink2),
+            ("", _) => txt(t!("state.no_date"), BODY, t.ink3),
+            (d, Health::Off) => txt(worded(d), num(BODY), t.needs.ink),
+            (d, _) => txt(worded(d), num(BODY), t.ink2),
         };
         let e = table_row(t)
             .hover_fill(t.hover)
             .held(t.pressed)
             .child(cell(
-                0.3,
+                0.23,
                 row()
                     .child(bead(t, p.bead))
                     .child(cut(&p.name, MEDIUM, t.ink)),
             ))
             .child(cell(
-                0.17,
+                0.16,
                 row()
                     .child(health_dot(t, p.health))
                     .child(txt(p.health.name(), BODY, t.ink)),
             ))
             .child(cell(
-                0.16,
+                0.18,
                 row().child(progress_ring(t, d, n)).child(txt(
-                    format!("{d} of {n}"),
+                    t!("inspector.of", done = d, subs = n),
                     num(BODY),
                     t.ink,
                 )),
             ))
-            .child(cell(0.37, next))
+            .child(cell(0.43, next))
             .child(cell(
                 130.0,
                 row()
@@ -140,7 +144,7 @@ fn archive(s: &State) -> El {
             (None, i) => i.map(|i| issue_ring(t, i)),
         };
         let back = Act::BringBack(a.id().into());
-        let back = button(t, Kind::Quiet, None, "Bring back", "", back);
+        let back = button(t, Kind::Quiet, None, t!("projects.bring_back"), "", back);
         // What was archived before its project waits for the project.
         let waits = a.project.is_none()
             && a.issues.iter().any(|i| {
@@ -183,7 +187,7 @@ fn mark(d: NaiveDate, day_w: f32) -> Option<String> {
         _ if d.month() == 1 => (d.day() == 1, "%Y"),
         _ => (d.day() == 1 && d.month0().is_multiple_of(3), "Q%q"),
     };
-    here.then(|| d.format(name).to_string())
+    here.then(|| worded(&d.format(name).to_string()).into())
 }
 
 /// Stretches of a project from today on in which nothing is due.
@@ -204,29 +208,30 @@ fn next_milestone(s: &State, p: &Project, next: Option<&Milestone>) -> El {
     let e = col().w(NEXT_W).pr(12.0);
     let Some(m) = next else {
         let words = match p.target.as_str() {
-            "" => "No target date".to_string(),
-            d => format!("Target {d}"),
+            "" => t!("projects.no_target_date").to_string(),
+            d => t!("projects.target", d = worded(d)),
         };
         return e.child(cut(words, BODY, t.ink3));
     };
-    let mut date = row().gap(6.0).child(txt(&m.date, num(META), t.ink3));
+    let mut date = row()
+        .gap(6.0)
+        .child(txt(worded(&m.date), num(META), t.ink3));
     let late = s.db.timeline.today - m.day;
     if late > 0 {
-        let days = if late == 1 { "day" } else { "days" };
-        date = date.child(txt(format!("{late} {days} late"), num(META_M), t.needs.ink));
+        date = date.child(txt(tn!("projects.late", late), num(META_M), t.needs.ink));
     }
     e.child(cut(&m.name, BODY, t.ink)).child(date)
 }
 
 fn share(done: usize, all: usize) -> String {
-    format!("{done} of {all} done")
+    t!("projects.of_done", d = done, n = all)
 }
 fn roadmap(s: &State, width: f32) -> El {
     let t = &s.t;
     let tl = &s.db.timeline;
     let span = s.span;
     let x = move |d: i32| (d as f32 - span.from) / span.days;
-    let short = |d: i32| tl.date(d).format("%b %-d").to_string();
+    let short = |d: i32| worded(&tl.date(d).format("%b %-d").to_string()).into_owned();
     let hit = |p: &Project, m: &Milestone| m.day < tl.today && p.health != Health::Off;
 
     let title = |w: f32, l: &str| txt(l, META, t.ink3).w(w);
@@ -236,9 +241,9 @@ fn roadmap(s: &State, width: f32) -> El {
                 .h(32.0)
                 .pt(6.0)
                 .items_start()
-                .child(title(PROJECT_W, "Project"))
-                .child(title(HEALTH_W, "Health"))
-                .child(title(NEXT_W, "Next milestone")),
+                .child(title(PROJECT_W, t!("actions.project")))
+                .child(title(HEALTH_W, t!("projects.health")))
+                .child(title(NEXT_W, t!("projects.next_milestone"))),
         )
         .children(s.db.projects.iter().map(|p| {
             let (d, n) = s.db.progress(&p.id);
@@ -394,13 +399,14 @@ fn roadmap(s: &State, width: f32) -> El {
             });
             let widest: Vec<(i32, i32)> = widest.copied().collect();
             let holes = holes.into_iter().map(|(a, b)| {
-                let words = format!("Nothing due, {} to {}", short(a), short(b));
+                let words = t!("projects.nothing_due_to", a = short(a), b = short(b));
                 let (from, room) = sight((a, b));
-                let need = rune::text::measure("Nothing due", &[], META, None).0 + 2.0 * MARK;
+                let need =
+                    rune::text::measure(t!("projects.nothing_due"), &[], META, None).0 + 2.0 * MARK;
                 let says = (need <= room && widest.contains(&(a, b))).then(|| {
                     let e = row().pin(Some(from - x(a) * wide), Some(0.0), None, Some(0.0));
                     let e = e.w(room).items_center().justify_center();
-                    e.child(txt("Nothing due", META, t.ink3))
+                    e.child(txt(t!("projects.nothing_due"), META, t.ink3))
                 });
                 el().key(format!("gap-{a}"))
                     .pin(None, Some(1.0), None, Some(1.0))
@@ -463,7 +469,7 @@ fn roadmap(s: &State, width: f32) -> El {
                 .pin(None, Some(top + (ROW_H - MARK) / 2.0), None, None)
                 .left_frac(x(m.day))
                 .ml(-MARK / 2.0);
-            let name = format!("{}, {}", m.name, m.date);
+            let name = format!("{}, {}", m.name, worded(&m.date));
             chart = chart.child(e.role("image").label(&*name).help(name));
         }
         // Issues whose dots would touch share one, which asks for one of them.
@@ -480,14 +486,14 @@ fn roadmap(s: &State, width: f32) -> El {
             let end = group.last().map_or(d, |o| o.0);
             let mut name = short(d);
             if end > d {
-                name = format!("{name} to {}", short(end));
+                name = t!("sync.to", at = name, at2 = short(end));
             }
             let (w, act) = if group.len() == 1 {
                 name = format!("{}, {}, {name}", one.number(), one.title);
                 (6.0, Act::Open(one.id.clone()))
             } else {
                 let ids = group.iter().map(|o| o.1.lasting().into()).collect();
-                name = format!("{} issues, {name}", group.len());
+                name = t!("projects.issues", group = group.len(), name = name);
                 (12.0, Act::DueMenu(name.clone(), key.clone(), ids))
             };
             let late = d < tl.today;
@@ -558,11 +564,14 @@ fn roadmap(s: &State, width: f32) -> El {
                 .px(16.0)
                 .pb(24.0)
                 .gap(16.0)
-                .child(key(diamond(t, true, 10.0), "Milestone reached"))
-                .child(key(diamond(t, false, 10.0), "Open milestone"))
+                .child(key(
+                    diamond(t, true, 10.0),
+                    t!("projects.milestone_reached"),
+                ))
+                .child(key(diamond(t, false, 10.0), t!("projects.open_milestone")))
                 .child(key(
                     el().size(6.0, 6.0).radius(3.0).fill(t.ink2),
-                    "Issue due",
+                    t!("projects.issue_due"),
                 )),
         )
 }
@@ -572,7 +581,7 @@ fn roadmap(s: &State, width: f32) -> El {
 fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let t = &s.t;
     let Some(c) = &s.db.cycle else {
-        return empty(t, "No cycle is running", "", None);
+        return empty(t, t!("projects.no_cycle_is_running"), "", None);
     };
     let pool: Vec<_> = s.db.issues.iter().filter(|i| s.shows(i)).collect();
     let n = |st: St| pool.iter().filter(|i| i.st == st).count() as f32;
@@ -594,7 +603,7 @@ fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
                 .children(days)
                 .child(gap())
                 .child(txt(
-                    format!("{} of {} done", done as usize, pool.len()),
+                    t!("projects.of_done", d = done as usize, n = pool.len()),
                     num(BODY),
                     t.ink2,
                 )),
@@ -619,14 +628,11 @@ fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
         .child(head)
         .child(groups(s, cx, room.list()));
     if !s.db.earlier.is_empty() {
-        e = e.child(
-            row()
-                .h(32.0)
-                .mt(12.0)
-                .px(16.0)
-                .items_center()
-                .child(txt("Earlier", MEDIUM, t.ink2)),
-        );
+        e = e.child(row().h(32.0).mt(12.0).px(16.0).items_center().child(txt(
+            t!("projects.earlier"),
+            MEDIUM,
+            t.ink2,
+        )));
     }
     e.children(s.db.earlier.iter().map(|c| {
         row()
@@ -661,7 +667,12 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         })
         .to_vec();
     let top = head(t)
-        .child(link(t, "Projects", t.ink2, Act::Go(Screen::Projects)))
+        .child(link(
+            t,
+            t!("actions.projects"),
+            t.ink2,
+            Act::Go(Screen::Projects),
+        ))
         .child(txt("/", BODY, t.ink3))
         .child(bead(t, p.bead))
         .child(cut(&p.name, BOLD, t.ink));
@@ -680,13 +691,13 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         .gap(20.0)
         .mt(20.0)
         .items_center()
-        .child(segments(t, "Health", health))
+        .child(segments(t, t!("projects.health"), health))
         .child(
             row()
                 .gap(8.0)
                 .items_center()
                 .child(progress_ring(t, d, n))
-                .child(txt(format!("{d} of {n} done"), num(BODY), t.ink)),
+                .child(txt(t!("projects.of_done", d = d, n = n), num(BODY), t.ink)),
         )
         .child(
             row()
@@ -702,10 +713,9 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
                 .items_center()
                 .child(ic(&icons::CALENDAR, 14.0, t.ink2))
                 .child(txt(
-                    if p.target.is_empty() {
-                        "No date"
-                    } else {
-                        &p.target
+                    match &*p.target {
+                        "" => t!("state.no_date").into(),
+                        date => worded(date),
                     },
                     num(BODY),
                     t.ink2,
@@ -725,14 +735,18 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         inner = inner.child(
             col()
                 .mt(24.0)
-                .child(txt("Milestones", BOLD, t.ink).mb(8.0))
+                .child(txt(t!("projects.milestones"), BOLD, t.ink).mb(8.0))
                 .children(p.ms.iter().map(|m| {
                     let past = m.day < today;
                     let late = past && p.health == Health::Off;
                     let date = if late {
-                        format!("{}, {} days late", m.date, today - m.day)
+                        t!(
+                            "projects.days_late",
+                            date = worded(&m.date),
+                            day = today - m.day
+                        )
                     } else {
-                        m.date.clone()
+                        worded(&m.date).into()
                     };
                     row()
                         .h(32.0)
@@ -757,8 +771,11 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         let part = |x: Side, l: &str| (None, l.to_string(), s.side == x, Act::Side(x));
         inner = inner.child(row().mt(28.0).child(segment(
             t,
-            "Side",
-            vec![part(Side::Sales, "Sales"), part(Side::Product, "Product")],
+            t!("overlays.side"),
+            vec![
+                part(Side::Sales, t!("projects.sales")),
+                part(Side::Product, t!("model.product")),
+            ],
         )));
     }
     col()
@@ -809,13 +826,20 @@ pub fn saved_views(s: &State) -> El {
         )
     });
     let (outer, inner) = tables("views");
-    let head = table_head(t, &[("View", 240.0), ("Shows", 0.0), ("Issues", 60.0)]);
-    let hint = txt("Filter any issue list, then press Save view.", META, t.ink3)
+    let head = table_head(
+        t,
+        &[
+            (t!("menu.view"), 240.0),
+            (t!("projects.shows"), 0.0),
+            (t!("state.issues"), 60.0),
+        ],
+    );
+    let hint = txt(t!("projects.filter_any_issue_list_then"), META, t.ink3)
         .px(8.0)
         .mt(14.0);
     col()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(t, "Views", vec![], vec![]))
+        .child(header(t, t!("actions.views"), vec![], vec![]))
         .child(outer.child(inner.child(head).children(rows).child(hint)))
 }
