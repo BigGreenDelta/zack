@@ -493,7 +493,8 @@ async fn a_client_waits_when_its_computer_gives_no_sign() {
         until("the end", || !zack_cli::seat::runs(&client)).await;
         until("the end of the run", || run().is_none()).await;
         child.kill().await.unwrap();
-        assert!(!writes().await && !held.exists());
+        until("the end of the guard", || !held.exists()).await;
+        assert!(!writes().await);
         let cards = shop.cards();
         assert_eq!(cards.len(), usize::from(!there), "{cards:?}");
         assert!(
