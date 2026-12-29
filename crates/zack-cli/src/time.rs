@@ -59,6 +59,7 @@ async fn stop(client: &Client) -> Result<()> {
 }
 
 async fn save(client: &Client, text: &str, add: bool) -> Result<()> {
+    use zack_proto::ErrorCode::{InvalidInput, NotFound};
     let now = Local::now();
     let mut said =
         phrase::read(text, now.date_naive()).map_err(|why| Error::invalid(why.text()))?;
@@ -83,7 +84,7 @@ async fn save(client: &Client, text: &str, add: bool) -> Result<()> {
     }
     let on = match place(client, &said, &mut entry).await {
         Err(e)
-            if e.api_code() == Some(zack_proto::ErrorCode::NotFound)
+            if matches!(e.api_code(), Some(NotFound | InvalidInput))
                 && said
                     .issue
                     .as_deref()
