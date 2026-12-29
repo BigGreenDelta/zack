@@ -462,6 +462,9 @@ impl Road {
         // A shell waits for whoever lost the connection. What moves on a screen ends with it, and a new one asks anew.
         if what == For::Work {
             held(&self.again).insert(visit.clone(), (who, again));
+        } else {
+            // While it lives, the end waits for somebody who comes back.
+            drop(again);
         }
         // Before anything can run for it, and until nothing does. A screen has a card of its own.
         let came = || self.here.came(id, name.clone(), agent, crate::now());

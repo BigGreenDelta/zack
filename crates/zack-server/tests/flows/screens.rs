@@ -128,6 +128,7 @@ impl Computer {
     async fn with_screen(&mut self, stack: &Stack, env: &[(&str, &str)]) {
         // It may be gone already.
         let _ = self.listener.kill().await;
+        self.log.lock().unwrap().clear();
         let mut command = self.cli.command(&["daemon", "--foreground"]).await;
         let proxy = stack.env.iter().find(|(name, _)| *name == "HTTPS_PROXY");
         let (name, value) = proxy.unwrap();
@@ -479,6 +480,11 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     let started = all.lines().rfind(|line| line.contains("\"pid\"")).unwrap();
     let started: Value = serde_json::from_str(started).unwrap();
     let process = format!("/proc/{}/stat", started["pid"]);
+    // `zack mcp` starts one again only where one ran. That one would not find the stand-in.
+    let ran = files_below(&a.cli.home.0);
+    for lock in ran.iter().filter(|file| file.ends_with("daemon.lock")) {
+        fs::remove_file(lock).unwrap();
+    }
     a.listener.kill().await.unwrap();
     let until = Instant::now() + Duration::from_secs(12);
     while fs::read_to_string(&process).is_ok_and(|s| !s.contains(") Z")) {
