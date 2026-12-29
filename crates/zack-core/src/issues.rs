@@ -2277,6 +2277,7 @@ pub async fn comment_edit(
     let changes = diff(&subject, Some(&before), Some(&json(&saved)?));
     let mut frame = Frame::default();
     frame.upsert("comment", saved.id, saved.rev);
+    crate::requests::correct_mentions(tx, viewer.workspace, &mut frame, &saved).await?;
     frame.event(
         "comment.edit",
         vec![subject, object("issue", saved.issue)],

@@ -1,6 +1,32 @@
 use super::*;
 
 #[tokio::test]
+async fn a_correction_reaches_only_open_mentions() {
+    let w = World::new().await;
+    let issue = w.issue(w.ada, "Review").await;
+    let comment = id();
+    let said = json!({"id":comment,"issue":issue["id"],"body":"@bob Monday"});
+    w.ok(w.ada, "issue.comment", said).await;
+    let card = w.inbox(w.bob).await.remove(0);
+    let before = snapshot(&w, w.bob, 100).await;
+    let edit = |rev, body| json!({"id":comment,"expected":rev,"body":body});
+    w.ok(w.ada, "comment.edit", edit("1", "Tuesday")).await;
+    let cards = w.inbox(w.bob).await;
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["id"], card["id"]);
+    assert_eq!(cards[0]["summary"], "Tuesday");
+    assert_eq!(cards[0]["rev"], "2");
+    let after = delta(&w, w.bob, &before).await.unwrap();
+    assert_eq!(after.rows, snapshot(&w, w.bob, 100).await.rows);
+    let stop = json!({"id":card["id"],"expected":"2","reason":"Seen"});
+    w.ok(w.bob, "request.stop", stop).await;
+    w.ok(w.ada, "comment.edit", edit("2", "@bob Wednesday"))
+        .await;
+    assert!(w.inbox(w.bob).await.is_empty());
+    assert_eq!(w.request(w.bob, &card).await["body"]["question"], "Tuesday");
+}
+
+#[tokio::test]
 async fn one_writer_wins_and_readers_keep_the_history() {
     let w = World::new().await;
     let issue = w.issue(w.ada, "Proofread").await;
