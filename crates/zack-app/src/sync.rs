@@ -138,6 +138,15 @@ impl Frame {
         self.rows.iter().find(|r| r.is(kind, id))
     }
 }
+/// Our last saves of one thing that nobody else changed in between.
+#[derive(Default)]
+struct Own {
+    /// What a window can still show.
+    from: Vec<String>,
+    to: String,
+    /// All that the last one said, of a save that replaces the whole.
+    said: Option<Value>,
+}
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Seen {
     row: Option<Arc<Row>>,
@@ -792,7 +801,7 @@ struct Worker {
     /// See [`Db::clock`].
     clock: Option<(DateTime<Utc>, Instant)>,
     // A second command can arrive while the first is already in flight.
-    own_revs: HashMap<(String, String), (Vec<String>, String)>,
+    own_revs: HashMap<(String, String), Own>,
     // Live metadata from key.list. Never persisted in the replica.
     leases: HashMap<String, Value>,
     /// The inbox as the server puts it together: who has to accept finished work and what holds up
@@ -1458,24 +1467,43 @@ impl Worker {
         let given = p.input.clone();
         let whole = !store::full_fields(&p.op).is_empty();
         let mut old = seen.row.clone();
-        if old.is_none() && whole {
+        if whole {
             let (Ok(rows), Ok(queue)) = (self.store.rows(), self.store.pending()) else {
                 return false;
             };
-            old = rows.into_iter().find(|r| r.is(p.kind(), p.subject()));
-            // Made a moment ago, so only the queue knows what else it says.
-            let mine = |q: &&Pending| q.op == p.op && q.subject() == p.subject();
-            let made = queue.iter().rfind(mine).filter(|_| !pages::is_save(p));
-            old = old.or_else(|| {
-                made.map(|q| {
-                    Arc::new(Row {
-                        kind: q.kind().into(),
-                        id: q.subject().into(),
-                        rev: q.base_rev.clone(),
-                        data: q.input.clone(),
-                    })
+            old = old.or_else(|| rows.into_iter().find(|r| r.is(p.kind(), p.subject())));
+            // Changed a moment ago, so only the queue knows what else it says. The window can still
+            // have shown the row before that, and this save would put it back.
+            let mine = |q: &Pending| q.op == p.op && q.subject() == p.subject();
+            let last = queue.iter().rposition(mine);
+            let last = last.filter(|_| !pages::is_save(p));
+            let count = |rev: &str| rev.parse::<u64>().unwrap_or(0);
+            let made = last.filter(|&n| {
+                old.as_ref().is_none_or(|r| {
+                    !seen.waited
+                        && replaces.is_none()
+                        && count(&queue[n].base_rev) >= count(&r.rev)
+                        && queue[n..].iter().all(|q| q.op != "event.undo")
                 })
             });
+            // The answer can be here before the window shows it.
+            let own = self.own_revs.get(&(p.kind().into(), p.subject().into()));
+            let own = own.filter(|own| {
+                let shown = old.as_ref().map_or(&p.base_rev, |r| &r.rev);
+                !seen.waited && replaces.is_none() && own.from.contains(shown)
+            });
+            let said = match made.map(|n| &queue[n]) {
+                Some(q) => Some((&q.base_rev, &q.input)),
+                None => own.and_then(|own| Some((&own.to, own.said.as_ref()?))),
+            };
+            if let Some((rev, data)) = said {
+                old = Some(Arc::new(Row {
+                    kind: p.kind().into(),
+                    id: p.subject().into(),
+                    rev: rev.clone(),
+                    data: data.clone(),
+                }));
+            }
         }
         let old = old.as_deref().filter(|r| r.is(p.kind(), p.subject()));
         complete(p, old);
@@ -1490,11 +1518,11 @@ impl Worker {
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
             && let Some(id) = p.input["id"].as_str()
-            && let Some((from, to)) = self.own_revs.get(&(p.kind().into(), id.into()))
-            && from.iter().any(|rev| p.input["expected"] == *rev)
+            && let Some(own) = self.own_revs.get(&(p.kind().into(), id.into()))
+            && own.from.iter().any(|rev| p.input["expected"] == *rev)
         {
-            p.input["expected"] = json!(to);
-            p.base_rev = to.clone();
+            p.input["expected"] = json!(own.to);
+            p.base_rev = own.to.clone();
         }
         let (restores, row) = (seen.restores.as_deref(), seen.row.as_deref());
         let push = self.store.push_seen(p, replaces.as_deref(), restores, row);
@@ -1752,11 +1780,13 @@ impl Worker {
                         // writes. A gap means somebody else's change intervened.
                         let own = (p.kind().into(), id.into());
                         let own = self.own_revs.entry(own).or_default();
-                        if own.1 != p.base_rev {
-                            own.0.clear();
+                        if own.to != p.base_rev {
+                            own.from.clear();
                         }
-                        own.0.push(p.base_rev.clone());
-                        own.1 = to;
+                        own.from.push(p.base_rev.clone());
+                        own.to = to;
+                        let whole = !store::full_fields(&p.op).is_empty();
+                        own.said = whole.then(|| p.input.clone());
                     }
                     if inverse && event.is_none() {
                         self.tell(News::Warn(t!("sync.no_undo_available_check_the").into()));
