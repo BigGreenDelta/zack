@@ -7,6 +7,8 @@ SET LOCAL statement_timeout = '5min';
 CREATE TABLE mail_boxes (
     workspace_id uuid PRIMARY KEY REFERENCES workspaces(id),
     key text NOT NULL CHECK (key ~ '^[0-9a-f]{32}$'),
+    -- The address as the settings show it. None while the server cannot receive mail.
+    address text CHECK (length(address) <= 320),
     made_at timestamptz NOT NULL DEFAULT now()
 );
 

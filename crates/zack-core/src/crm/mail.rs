@@ -5,12 +5,13 @@
 //! who sent it. So rights, history, sync and the company from a mail address are those of a person
 //! who typed it.
 
-use crate::access::{db, scope_tx};
+use crate::access::{Get, db, refuse, scope_tx};
+use crate::sync::{Frame, Origin, hint, next_seq};
 use crate::{Core, Envelope, HOLD, Tx, contact_visible, parts};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use zack_proto::{ErrorCode, Hint, Id, Input, parts::Part};
+use zack_proto::{ErrorCode, ErrorCode::InvalidInput, Hint, Id, Input, parts::Part};
 
 /// The most people of one mail, which is what a note can be about.
 const PEOPLE: usize = 50;
@@ -64,41 +65,106 @@ pub enum Landed {
     Dropped,
 }
 
-/// The address that mails go to, made when somebody asks first. None when the server cannot
-/// receive mail.
+/// The address that mails go to: made when somebody asks first, gone when the server cannot
+/// receive mail any more. It is kept beside the key, so the settings of the CRM carry it to every
+/// computer. A transaction of its own, because whoever asks is often only reading.
 pub async fn address(core: &Core, workspace: Id) -> Result<Option<String>, ErrorCode> {
-    let Some(domain) = &core.mail_domain else {
-        return Ok(None);
-    };
-    // A transaction of its own: whoever asks is often reading only.
+    let domain = core.mail_domain.as_deref();
+    let written = |key: &str| domain.map(|domain| format!("crm-{key}@{domain}"));
     let mut tx = core.pool.begin().await.map_err(db)?;
     scope_tx(&mut tx, workspace, None).await?;
+    let same = |held: &Option<(String, Option<String>)>| match held {
+        Some((key, address)) => *address == written(key),
+        None => domain.is_none(),
+    };
+    let held = boxed(&mut tx, workspace).await?;
+    if same(&held) {
+        return Ok(held.and_then(|(_, address)| address));
+    }
+    sqlx::query(HOLD)
+        .bind(workspace)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    let held = boxed(&mut tx, workspace).await?;
+    if same(&held) {
+        return Ok(held.and_then(|(_, address)| address));
+    }
+    let key = held.map_or_else(secret, |(key, _)| key);
+    let address = written(&key);
     sqlx::query(
-        "INSERT INTO mail_boxes(workspace_id,key) VALUES($1,$2) ON CONFLICT (workspace_id) DO NOTHING",
+        "INSERT INTO mail_boxes(workspace_id,key,address) VALUES($1,$2,$3)
+         ON CONFLICT (workspace_id) DO UPDATE SET address=excluded.address",
     )
     .bind(workspace)
-    .bind(secret())
+    .bind(&key)
+    .bind(&address)
     .execute(&mut *tx)
     .await
     .map_err(db)?;
-    let key: String = sqlx::query_scalar("SELECT key FROM mail_boxes WHERE workspace_id=$1")
-        .bind(workspace)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
+    // Settings that nobody has yet are read with the address when they are made.
+    let row = sqlx::query(
+        "UPDATE crm_settings SET rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$1 RETURNING rev",
+    )
+    .bind(workspace)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let Some(row) = row else {
+        tx.commit().await.map_err(db)?;
+        return Ok(address);
+    };
+    let mut frame = Frame::default();
+    frame.upsert("crm_settings", workspace, row.rev_of("rev")?);
+    // Nobody did this, the server only says where its mail goes.
+    let origin = Origin {
+        workspace,
+        actor: Id::nil(),
+        connection: None,
+    };
+    frame.stage_any(&mut tx, origin).await?;
+    let seq = next_seq(&mut tx, workspace).await?;
+    let hint = hint(&mut tx, workspace, seq).await?;
     tx.commit().await.map_err(db)?;
-    Ok(Some(format!("crm-{key}@{domain}")))
+    core.publish_hint(hint);
+    Ok(address)
+}
+
+/// The key of the workspace and the address as the settings show it.
+async fn boxed(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+) -> Result<Option<(String, Option<String>)>, ErrorCode> {
+    sqlx::query_as("SELECT key,address FROM mail_boxes WHERE workspace_id=$1")
+        .bind(workspace)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)
+}
+
+/// What `settings.mail` says.
+pub(crate) async fn stored(tx: &mut Tx<'_>, workspace: Id) -> Result<Option<String>, ErrorCode> {
+    Ok(boxed(tx, workspace).await?.and_then(|(_, address)| address))
 }
 
 /// Another address. What is sent to the old one is dropped from now on. The caller decides who
 /// may ask for this.
-pub async fn replace(tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
+pub(crate) async fn replace(core: &Core, tx: &mut Tx<'_>, workspace: Id) -> Result<(), ErrorCode> {
+    let Some(domain) = &core.mail_domain else {
+        return Err(refuse(
+            InvalidInput,
+            "This server cannot receive mail, so there is no address to replace.".into(),
+            "Whoever runs the server switches it on, see docs/mail-in.md.",
+        ));
+    };
+    let key = secret();
     sqlx::query(
-        "INSERT INTO mail_boxes(workspace_id,key) VALUES($1,$2)
-         ON CONFLICT (workspace_id) DO UPDATE SET key=excluded.key,made_at=now()",
+        "INSERT INTO mail_boxes(workspace_id,key,address) VALUES($1,$2,$3)
+         ON CONFLICT (workspace_id) DO UPDATE SET key=excluded.key,address=excluded.address,made_at=now()",
     )
     .bind(workspace)
-    .bind(secret())
+    .bind(&key)
+    .bind(format!("crm-{key}@{domain}"))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -498,11 +564,11 @@ mod tests {
         let to = [
             "ADA@example.com",
             "jon@example.test",
-            "crm-0@in.example",
+            "crm-0@example.net",
             "ada@example.com",
             "not an address",
         ];
-        let filed = filing(mail(&to, Inside::Own), &team(), Some("in.example"));
+        let filed = filing(mail(&to, Inside::Own), &team(), Some("example.net"));
         assert_eq!(addresses(&filed.people), ["ada@example.com"]);
         assert_eq!(filed.from, "mara@example.test");
         assert_eq!(filed.title, "Offer for you");
@@ -551,11 +617,11 @@ mod tests {
         let named = |name: &str| {
             super::name(&Person {
                 name: Some(name.into()),
-                address: "ada.lane@example.com".into(),
+                address: "ada-lane@example.com".into(),
             })
         };
         assert_eq!(named(" Ada\tLane "), "Ada Lane");
-        assert_eq!(named("ada.lane@example.com"), "ada.lane");
+        assert_eq!(named("ada-lane@example.com"), "ada-lane");
         assert_eq!(super::name(&person("ada@example.com")), "ada");
         assert_eq!(cut("äöü", 2), "äö");
     }

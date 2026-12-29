@@ -130,6 +130,10 @@ async fn serve() -> Result<(), String> {
     zack_server::help::sweep(&core, workspace)
         .await
         .map_err(|error| error.to_string())?;
+    // The settings of the CRM say from the start whether there is an address for mail.
+    zack_core::crm::mail::address(&core, workspace)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
     let (stopping, mut stopped) = tokio::sync::watch::channel(false);
     let config = ServerConfig {
         workspace: Some(workspace),

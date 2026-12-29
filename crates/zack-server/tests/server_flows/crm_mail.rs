@@ -17,6 +17,8 @@ fn webhook_secret() -> String {
 
 struct Post {
     lab: Lab,
+    /// The browser of the owner.
+    cookie: String,
     address: String,
     /// What the stand-in for Resend knows, by id.
     received: Arc<Mutex<HashMap<String, Value>>>,
@@ -49,7 +51,7 @@ async fn resend_stand_in(received: Arc<Mutex<HashMap<String, Value>>>) -> String
 impl Post {
     async fn new() -> Self {
         let base = Lab::new().await;
-        let (mara, _) = base.owner().await;
+        let (mara, cookie) = base.owner().await;
         let (jon, _) = base.human("jon", "member").await;
         let received = Arc::default();
         let key = Ed25519Key::generate_pkcs8().unwrap();
@@ -76,6 +78,7 @@ impl Post {
         let address = mail::address(&lab.core, lab.ws).await.unwrap().unwrap();
         Self {
             lab,
+            cookie,
             address,
             received,
             key,
@@ -135,6 +138,19 @@ impl Post {
     async fn raw(&self, raw: &str) -> String {
         let reply = self.hand_over(HOOK_SECRET, &self.address, raw).await;
         reply.is(200).json()["status"].as_str().unwrap().into()
+    }
+
+    async fn settings(&self) -> Value {
+        let nothing = json!({});
+        let asked = self.lab.browser_op(&self.cookie, "crm.setup", &nothing);
+        asked.await.is(200).json()["data"]["settings"].clone()
+    }
+    /// What `crm.save` answers to whoever wants another address.
+    async fn new_address(&self) -> Value {
+        let rev = self.settings().await["rev"].clone();
+        let input = json!({"settings": {"expected": rev, "new_mail": true}});
+        let saved = self.lab.browser_op(&self.cookie, "crm.save", &input);
+        saved.await.is(200).json()
     }
 
     async fn texts(&self, sql: &str) -> Vec<String> {
@@ -401,17 +417,41 @@ async fn nothing_lands_without_the_crm_or_on_an_old_address() {
     post.lab
         .exec("UPDATE workspace_parts SET off='{}' WHERE workspace_id=$1")
         .await;
-    let mut tx = post.lab.pool.begin().await.unwrap();
-    mail::replace(&mut tx, post.lab.ws).await.unwrap();
-    tx.commit().await.unwrap();
+    post.new_address().await;
     assert_eq!(post.deliver(&offer()).await, "ignored", "the old address");
-    let now = mail::address(&post.lab.core, post.lab.ws)
-        .await
-        .unwrap()
-        .unwrap();
+    assert!(post.contacts().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_settings_say_where_mail_goes_and_a_new_address_ends_the_old() {
+    let post = Post::new().await;
+    assert_eq!(post.settings().await["mail"], post.address.as_str());
+
+    let saved = post.new_address().await;
+    let now = saved["data"]["settings"]["mail"].as_str().unwrap();
     assert!(
         now != post.address && now.ends_with("@in.example.test"),
         "{now}"
     );
-    assert!(post.contacts().await.is_empty());
+    assert_eq!(post.settings().await["mail"], now);
+    // Undo does not bring back an address that was thrown away.
+    let undo = json!({"event_id": saved["event_id"]});
+    let refused = post.lab.browser_op(&post.cookie, "event.undo", &undo).await;
+    assert!(!refused.status.is_success(), "{}", refused.json());
+    assert_eq!(post.settings().await["mail"], now);
+
+    // A server that cannot receive mail any more shows none, and every computer hears of it.
+    let rev = post.settings().await["rev"].clone();
+    let mut without = Core::new(post.lab.core.pool.clone(), Some(root()));
+    without.public_origin = ORIGIN.into();
+    assert_eq!(mail::address(&without, post.lab.ws).await.unwrap(), None);
+    let stored = "SELECT count(*) FROM mail_boxes WHERE address IS NULL";
+    assert_eq!(post.lab.count(stored).await, 1);
+    let bumped = format!(
+        "SELECT count(*) FROM crm_settings WHERE rev>{}",
+        rev.as_str().unwrap()
+    );
+    assert_eq!(post.lab.count(&bumped).await, 1);
+    // With the domain back, it is the same address again.
+    assert_eq!(post.settings().await["mail"], now);
 }
