@@ -793,6 +793,21 @@ fn change(s: &mut State, of: CrmKind, f: impl FnOnce(&mut Rules)) {
     remember(s, of);
     edit(s, of, f);
 }
+/// A rule from somewhere else in a list, like a chip on a card: into every group, or out of all of
+/// them if it is there already.
+pub(super) fn flip(s: &mut State, of: CrmKind, rule: &Rule) {
+    change(s, of, |r| {
+        if r.any.is_empty() {
+            r.any.push(RuleGroup { all: vec![] });
+        }
+        let there = r.any.iter().all(|g| g.all.contains(rule));
+        for g in &mut r.any {
+            g.all.retain(|x| x != rule);
+            g.all.extend((!there).then(|| rule.clone()));
+        }
+        r.any.retain(|g| !g.all.is_empty());
+    });
+}
 fn remember(s: &mut State, of: CrmKind) {
     let list = s.crm.rules.lists.entry(of).or_default();
     let now = holding(&list.now).unwrap_or_default();
@@ -1024,8 +1039,11 @@ pub(super) fn act(s: &mut State, act: Do) {
             };
             let rules = now(s, of).cloned();
             let msg = t!("crm_rules.view_updated");
-            s.save_setup(msg, SetUp::View, &id, json!({ "rules": rules }));
-            fixed(s, of, Some(id));
+            let mut view = crm_lists::shape(s, of);
+            view["rules"] = json!(rules);
+            s.save_setup(msg, SetUp::View, &id, view);
+            fixed(s, of, Some(id.clone()));
+            crm_lists::kept(s, of, &id);
         }
         Do::Row(_) | Do::Not | Do::OrEmpty => {}
     }

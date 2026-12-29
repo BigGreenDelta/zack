@@ -941,6 +941,7 @@ pub fn menu(e: El, on: On) -> El {
             On::Issues(ids) if ids.iter().all(marked) => {
                 entries(s, &On::Issues(s.sel.iter().cloned().collect()))
             }
+            On::Records(all) if let Some(all) = crm_lists::along(s, all) => entries(s, &all),
             // How the list is divided stands on the head of each group as well.
             On::Group(_) | On::Cell(..) => {
                 let mut all = entries(s, &on);
