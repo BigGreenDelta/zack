@@ -65,6 +65,7 @@ pub(super) fn plain(html: &str) -> String {
                     let said = out.text.get(from..).unwrap_or_default().trim();
                     // Whoever wrote the address itself does not need it twice.
                     let bare = to.trim_start_matches("mailto:").trim_end_matches('/');
+                    let bare = bare.split_once("://").map_or(bare, |(_, rest)| rest);
                     if !said.is_empty() && !said.contains(bare) && !to.starts_with('#') {
                         out.words(&format!(" ({})", to.trim_start_matches("mailto:")));
                     }

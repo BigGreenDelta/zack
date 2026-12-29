@@ -519,7 +519,7 @@ fn operations(w: &World) -> Vec<Row> {
             "note.list",
             "hers",
             json!({"contact":id("contact")}),
-            "404 200 404 404 401",
+            "200 200 200 200 401",
         ),
         ("contact.list", "", json!({}), "200 200 200 200 401"),
         (

@@ -41,6 +41,8 @@ pub(crate) async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
         .build()
         .expect("HTTP client");
     let mut later: HashMap<Id, (Instant, u32)> = HashMap::new();
+    // When HubSpot was asked last, whichever step or run did it.
+    let mut asked: Option<Instant> = None;
     let mut tidied: Option<Instant> = None;
     let mut busy = false;
     loop {
@@ -73,7 +75,7 @@ pub(crate) async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
             }
             let done = tokio::select! {
                 _ = stop.changed() => return,
-                done = step(&app, &http, workspace, id) => done,
+                done = step(&app, &http, &mut asked, workspace, id) => done,
             };
             match done {
                 Ok(more) => {
@@ -114,6 +116,7 @@ impl From<ErrorCode> for Trouble {
 async fn step(
     app: &Arc<App>,
     http: &reqwest::Client,
+    asked: &mut Option<Instant>,
     workspace: Id,
     id: Id,
 ) -> Result<bool, Trouble> {
@@ -136,7 +139,7 @@ async fn step(
         http,
         reading,
         place,
-        last: None,
+        asked,
         out: Batch::default(),
     };
     match reader.read().await {
@@ -308,7 +311,7 @@ struct Reader<'a> {
     http: &'a reqwest::Client,
     reading: Reading,
     place: Place,
-    last: Option<Instant>,
+    asked: &'a mut Option<Instant>,
     out: Batch,
 }
 
@@ -856,10 +859,10 @@ impl Reader<'_> {
         }
         let mut failed = 0;
         loop {
-            if let Some(last) = self.last {
+            if let Some(last) = *self.asked {
                 tokio::time::sleep_until(last + GAP).await;
             }
-            self.last = Some(Instant::now());
+            *self.asked = Some(Instant::now());
             let answer = self
                 .send(method.clone(), url.clone(), body.as_ref())
                 .await?;

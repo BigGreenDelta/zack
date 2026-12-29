@@ -1066,17 +1066,21 @@ async fn a_half_export_never_takes_the_final_name() {
     assert_eq!(beside(&home), Vec::<String>::new());
 }
 
-/// Files come in with a look before, go out with the export, and come in elsewhere from there.
 /// The own field and the pipeline of the files below.
 async fn customers_have_a_place(admin: &Person) {
     let field = json!({"id": Id::new_v4(), "expected": "0", "of": "company", "key": "kundennummer", "name": "Kundennummer", "type": "text"});
     admin.op("crm.save", json!({"field": field})).await;
-    let stages = [("Offer", "open"), ("Won", "won"), ("Lost", "lost")];
-    let stages = stages.map(|(name, kind)| json!({"id": Id::new_v4(), "name": name, "kind": kind}));
+    let stages = [
+        ("Offer", "open", 40),
+        ("Won", "won", 100),
+        ("Lost", "lost", 0),
+    ];
+    let stages = stages.map(|(name, kind, sure)| json!({"id": Id::new_v4(), "name": name, "kind": kind, "probability": sure}));
     let pipeline =
         json!({"id": Id::new_v4(), "expected": "0", "name": "Sales Pipeline", "stages": stages});
     admin.op("crm.save", json!({"pipeline": pipeline})).await;
 }
+/// Files come in with a look before, go out with the export, and come in elsewhere from there.
 #[tokio::test]
 async fn customers_come_in_from_files_and_go_out_again() {
     let stack = Stack::new().await;
@@ -1104,6 +1108,13 @@ async fn customers_come_in_from_files_and_go_out_again() {
     let deals = "Record ID,Deal Name,Amount,Currency,Pipeline,Deal Stage,Close Date,Associated Company IDs,Associated Contact IDs\n901,Halle 4,\"12,500.50\",EUR,Sales Pipeline,Offer,2027-01-31,501,1;2\n";
     fs::write(home.join("deals.csv"), deals).unwrap();
     fs::write(home.join("nothing.csv"), "a,b\n1,2\n").unwrap();
+    // More of them than one page of an answer has.
+    let mut calls =
+        "Record ID,Activity type,Activity date,Note body,Associated Contact IDs\n".to_owned();
+    for n in 0..130 {
+        calls += &format!("{},Call,2022-02-01 08:00,They said no {n}.,1\n", 5000 + n);
+    }
+    fs::write(home.join("calls.csv"), calls).unwrap();
 
     let refused = cli
         .run(&["crm", "import", "contacts.csv", "nothing.csv"])
@@ -1120,6 +1131,7 @@ async fn customers_come_in_from_files_and_go_out_again() {
         "contacts.csv",
         "deals.csv",
         "companies.csv",
+        "calls.csv",
     ])
     .await;
     for line in [
@@ -1138,6 +1150,7 @@ async fn customers_come_in_from_files_and_go_out_again() {
         "contacts.csv",
         "deals.csv",
         "companies.csv",
+        "calls.csv",
     ])
     .await;
     assert!(!look.contains("Only an admin"), "{look}");
@@ -1180,6 +1193,7 @@ async fn customers_come_in_from_files_and_go_out_again() {
         "contacts.csv",
         "deals.csv",
         "companies.csv",
+        "calls.csv",
         "--yes",
     ])
     .await;
@@ -1207,6 +1221,13 @@ async fn customers_come_in_from_files_and_go_out_again() {
         deals.contains("12500.50") && deals.contains("Offer") && deals.contains("Ida Holm;Jon"),
         "{deals}"
     );
+    let said = fs::read_to_string(out.join("activities.csv")).unwrap();
+    for n in 0..130 {
+        assert!(
+            said.contains(&format!("They said no {n}.")),
+            "call {n} is missing"
+        );
+    }
     let setup = fs::read_to_string(out.join("README.md")).unwrap();
     assert!(
         setup.contains("Pipeline ") && setup.contains("Kundennummer"),
@@ -1258,4 +1279,195 @@ async fn customers_come_in_from_files_and_go_out_again() {
         ),
         (0, 0, 0)
     );
+}
+
+/// A team moves in from another program, and most of its people are in Zack already. Whoever is there
+/// is found by the address, and a company by its name. Blanks are filled, nothing that a person wrote
+/// is replaced, the look says what the run does, and all of it can be taken back.
+#[tokio::test]
+async fn a_team_moves_in_where_most_of_its_people_are_already() {
+    const FIRMS: usize = 80;
+    const PEOPLE: usize = 140;
+    const DEALS: usize = 70;
+    const TASKS: usize = 140;
+    // Of these so many are there: 60 companies, and 120 people.
+    const FIRMS_HERE: usize = 60;
+    const PEOPLE_HERE: usize = 120;
+
+    let stack = Stack::new().await;
+    let mara = stack.sign_in(OWNER).await;
+    let cli = stack.cli(&mara, "Mara's MacBook", true).await;
+    let home = &cli.home.0;
+    customers_have_a_place(&mara).await;
+    let mut firms = vec![];
+    for n in 0..FIRMS_HERE {
+        let id = Id::new_v4();
+        let mut firm = json!({"id": id, "expected": "0", "name": format!("Werk Nr {n}")});
+        // Every second one has a city that somebody wrote.
+        if n % 2 == 0 {
+            firm["city"] = "Husum".into();
+        }
+        mara.op("company.save", firm).await;
+        firms.push(id);
+    }
+    for n in 0..PEOPLE_HERE {
+        let mut person = json!({"id": Id::new_v4(), "expected": "0", "name": format!("P. Nr {n}"),
+            "email": format!("person{n}@example.test"), "companies": [firms[n % FIRMS_HERE]], "scope": "workspace"});
+        // Every third one has a number that somebody wrote.
+        if n % 3 == 0 {
+            person["phone"] = format!("+49 1 {n}").into();
+        }
+        mara.op("contact.save", person).await;
+    }
+
+    let mut companies = "Datensatz-ID;Unternehmensname;Ort;Kundennummer\r\n".to_owned();
+    for n in 0..FIRMS {
+        companies += &format!("{};Werk Nr {n} GmbH;Kiel;K-{n}\r\n", 1000 + n);
+    }
+    let mut people =
+        "Datensatz-ID;Vorname;Nachname;E-Mail;Telefonnummer;Associated Company IDs\r\n".to_owned();
+    for n in 0..PEOPLE {
+        let firm = 1000
+            + if n < PEOPLE_HERE {
+                n % FIRMS_HERE
+            } else {
+                n - 60
+            };
+        people += &format!(
+            "{};Person;Nr {n};Person{n}@Example.test;+49 2 {n};{firm}\r\n",
+            2000 + n
+        );
+    }
+    let mut deals = "Datensatz-ID;Dealname;Betrag;Pipeline;Deal-Phase;Abschlussdatum;Associated Company IDs;Associated Contact IDs\r\n".to_owned();
+    for n in 0..DEALS {
+        let phase = if n % 7 == 0 { "Won" } else { "Offer" };
+        deals += &format!(
+            "{};Auftrag {n};1.{:03},50;Sales Pipeline;{phase};31.01.2027;{};{}\r\n",
+            3000 + n,
+            n,
+            1000 + n,
+            2000 + n
+        );
+    }
+    let mut tasks = "Datensatz-ID;Titel der Aufgabe;F\u{e4}lligkeitsdatum;Aufgabenstatus;Associated Contact IDs;Associated Deal IDs\r\n".to_owned();
+    for n in 0..TASKS {
+        tasks += &format!(
+            "{};Anruf {n};15.02.2027;NOT_STARTED;{};{}\r\n",
+            4000 + n,
+            2000 + n,
+            3000 + n % DEALS
+        );
+    }
+    let all = [
+        ("companies.csv", &companies),
+        ("contacts.csv", &people),
+        ("deals.csv", &deals),
+        ("tasks.csv", &tasks),
+    ];
+    for (name, table) in all {
+        // As Excel in Germany writes it.
+        let old: Vec<u8> = table
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)).unwrap())
+            .collect();
+        fs::write(home.join(name), old).unwrap();
+    }
+
+    let zack = async |args: &[&str]| {
+        let output = cli.run(args).await;
+        let (said, wrong) = (text(&output.stdout), text(&output.stderr));
+        assert!(output.status.success(), "{args:?}: {wrong}");
+        said
+    };
+    // Everything that somebody can see of what is not archived, whatever its revision is.
+    let state = async || -> Vec<Value> {
+        let mut all = vec![];
+        for table in ["companies", "contacts", "deals", "issues"] {
+            let sql = format!(
+                "SELECT to_jsonb(k)-'{{rev,updated_at,position,number}}'::text[] FROM {table} k WHERE workspace_id=$1 AND archived_at IS NULL ORDER BY id"
+            );
+            let rows: Vec<Value> = sqlx::query_scalar(&sql)
+                .bind(stack.ws)
+                .fetch_all(&stack.pool)
+                .await
+                .unwrap();
+            all.extend(rows);
+        }
+        all
+    };
+    let one = async |sql: &str| -> i64 {
+        let found = sqlx::query_scalar(sql).bind(stack.ws);
+        found.fetch_one(&stack.pool).await.unwrap()
+    };
+    let before = state().await;
+    assert_eq!(before.len(), FIRMS_HERE + PEOPLE_HERE);
+
+    let files = ["tasks.csv", "deals.csv", "contacts.csv", "companies.csv"];
+    let look = zack(&[&["crm", "import"][..], &files].concat()).await;
+    // The numbers of a report, one line for each kind.
+    let numbers = |said: &str| -> BTreeMap<String, String> {
+        let kinds = ["companies", "contacts", "deals", "tasks"];
+        let lines = said.lines().filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let (all, kind) = (words.next()?, words.next()?);
+            let rest = words.collect::<Vec<_>>().join(" ");
+            kinds
+                .contains(&kind)
+                .then(|| (kind.to_owned(), format!("{all}: {rest}")))
+        });
+        lines.collect()
+    };
+    let expected = [
+        // Every company here gets its number, and every second one a city.
+        ("companies", "80: 20 new, 60 changed"),
+        // Two of three get a phone number.
+        ("contacts", "140: 20 new, 80 changed, 40 as they are"),
+        ("deals", "70: 70 new"),
+        ("tasks", "140: 140 new"),
+    ];
+    let expected = expected.map(|(kind, says)| (kind.to_owned(), says.to_owned()));
+    assert_eq!(numbers(&look), BTreeMap::from(expected), "{look}");
+    assert!(look.contains("Nothing is written yet"), "{look}");
+    assert_eq!(state().await, before, "a look writes nothing");
+
+    let run = after(&look, "zack crm import --go ").expect("the way on");
+    let done = zack(&["crm", "import", "--go", &run, "--yes"]).await;
+    assert!(done.contains("Done."), "{done}");
+    assert_eq!(
+        numbers(&done),
+        numbers(&look),
+        "the run does what the look said"
+    );
+    let there = state().await;
+    assert_eq!(
+        there.len(),
+        FIRMS + PEOPLE + DEALS + TASKS,
+        "nobody is there twice"
+    );
+    for (what, sql, n) in [
+        ("a name that a person wrote stays", "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND name LIKE 'P. Nr %'", 120),
+        ("so does a number", "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND phone LIKE '+49 1 %'", 40),
+        ("a missing number is filled", "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND phone LIKE '+49 2 %'", 100),
+        ("the name of a company stays", "SELECT count(*) FROM companies WHERE workspace_id=$1 AND name NOT LIKE '%GmbH'", 60),
+        ("so does its city", "SELECT count(*) FROM companies WHERE workspace_id=$1 AND city='Husum'", 30),
+        ("a missing city is filled", "SELECT count(*) FROM companies WHERE workspace_id=$1 AND city='Kiel'", 50),
+        ("own fields come along", "SELECT count(*) FROM companies WHERE workspace_id=$1 AND fields->>'kundennummer' LIKE 'K-%'", 80),
+        ("everybody has one company", "SELECT count(*) FROM contacts k JOIN companies c ON c.workspace_id=$1 AND k.companies=ARRAY[c.id]", 140),
+        ("a deal knows whose it is", "SELECT count(*) FROM deals d JOIN companies c ON c.workspace_id=$1 AND d.companies=ARRAY[c.id] JOIN contacts k ON k.workspace_id=$1 AND d.contacts=ARRAY[k.id]
+            WHERE split_part(d.name,' ',2)=split_part(c.name,' ',3) AND split_part(d.name,' ',2)=split_part(k.name,' ',3)", 70),
+        ("a won one is won", "SELECT count(*) FROM deals WHERE workspace_id=$1 AND state='won'", 10),
+        ("cents are read as they are written there", "SELECT sum(cents)::bigint FROM deals WHERE workspace_id=$1", 70 * 100_050 + 100 * (69 * 70 / 2)),
+        ("a task knows its person and its deal", "SELECT count(*) FROM issues i JOIN contacts k ON k.workspace_id=$1 AND i.about_contacts=ARRAY[k.id] JOIN deals d ON d.workspace_id=$1 AND i.about_deals=ARRAY[d.id]
+            WHERE split_part(i.title,' ',2)=split_part(k.name,' ',3) AND i.due_on='2027-02-15'", 140),
+    ] {
+        assert_eq!(one(sql).await, n, "{what}");
+    }
+
+    let again = zack(&[&["crm", "import", "--yes"][..], &files].concat()).await;
+    assert!(again.contains("Everything is here already."), "{again}");
+    assert_eq!(state().await, there, "nothing comes twice");
+
+    let undone = zack(&["crm", "import", "--undo", &run]).await;
+    assert!(undone.contains("taken back"), "{undone}");
+    assert_eq!(state().await, before, "as if it had never been");
 }
