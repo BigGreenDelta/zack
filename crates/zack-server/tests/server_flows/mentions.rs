@@ -111,10 +111,22 @@ async fn a_mention_reaches_the_person_it_names() {
         let soon = chrono::Utc::now() + chrono::Duration::hours(1);
         let ask = json!({ "id": id, "to": mara, "question": "Look at your laptop", "notice": notice, "deadline": soon });
         op(&lab, &member, "request.ask", ask).await.is(200);
+        // The page has the same button for it, and none for a question.
+        let path = format!("/approve/{id}");
+        let page = lab.get(&path, &mara_cookie).await.is(200);
+        assert_eq!(page.body.contains("value=\"seen\""), notice, "{}", page.body);
+        if notice {
+            let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
+            let fields = [("csrf", &*csrf), ("rev", &*rev), ("action", "seen")];
+            let done = lab.submit(&path, &mara_cookie, &fields).await;
+            assert!(done.status.is_redirection(), "{}", done.body);
+            let page = lab.get(&path, &mara_cookie).await.is(200).body;
+            assert!(page.contains("You have read this."), "{page}");
+            continue;
+        }
         let end = json!({ "id": id, "expected": rev_of(&lab, id).await, "reason": "Seen" });
         let ended = op(&lab, &owner, "request.stop", end).await;
-        assert_eq!(ended.status.is_success(), notice, "{}", ended.body);
-        assert!(notice || ended.body.contains("forbidden"), "{}", ended.body);
+        assert!(ended.body.contains("forbidden"), "{}", ended.body);
     }
     assert_ne!(ines, noor);
 

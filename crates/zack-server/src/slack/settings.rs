@@ -60,8 +60,23 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         })
         .unwrap_or_default();
     let logo = html::mark::one("Slack");
+    let current: Option<(Id, i64)> = sqlx::query_as(
+        "SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL",
+    )
+    .bind(p.workspace)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    // Everything below it means nothing before this was pressed.
+    let connect = match caller.admin && current.is_none() {
+        true => format!(
+            "<a class=\"b\" href=\"/api/slack/install\">{logo}{}</a>",
+            t!("settings.connect_slack")
+        ),
+        false => String::new(),
+    };
     let mut body = format!(
-        r#"<h1>{logo}Slack</h1><p>{status} {due}</p>{warning}
+        r#"<h1>{logo}Slack</h1><p>{status} {due}</p>{warning}{connect}
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
         <label class="c"><input name="muted" type="checkbox" {checked}> {mute}</label>
         <h2>{quiet}</h2><p>{wait}</p>
@@ -89,10 +104,8 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
             words::your_id(&id)
         ));
     }
-    body.push_str(&channels(&mut tx, p.workspace, &csrf, caller.admin).await?);
+    body.push_str(&channels(&mut tx, p.workspace, &csrf, caller.admin, current.is_some()).await?);
     if caller.admin {
-        let current:Option<(Id,i64)>=sqlx::query_as("SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL")
-            .bind(p.workspace).fetch_optional(&mut *tx).await.map_err(db)?;
         if let Some((id, rev)) = current {
             body.push_str(&format!(r#"<h2>{w0}</h2><form method="post">
                 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{id}">
@@ -102,11 +115,6 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
                 <button name="action" value="disconnect">{w2}</button></form>"#,
                 more = words::again_why(), again = words::connect_again(),
                 w0 = t!("settings.workspace"), w1 = t!("settings.disconnecting_revokes_the_bot"), w2 = t!("settings.disconnect_slack")));
-        } else {
-            body.push_str(&format!(
-                "<a class=\"b\" href=\"/api/slack/install\">{logo}{w0}</a>",
-                w0 = t!("settings.connect_slack")
-            ));
         }
         let failed:Vec<(String,i64)>=sqlx::query_as("SELECT reason,count(*) FROM notification_outbox
             WHERE workspace_id=$1 AND status='parked' AND reason IS NOT NULL GROUP BY reason ORDER BY 2 DESC LIMIT 10")
@@ -127,7 +135,13 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
 }
 
 /// What everybody may know: which channel belongs to which project, since when and by whom.
-async fn channels(tx: &mut Tx<'_>, ws: Id, csrf: &str, admin: bool) -> Result<String, ErrorCode> {
+async fn channels(
+    tx: &mut Tx<'_>,
+    ws: Id,
+    csrf: &str,
+    admin: bool,
+    connected: bool,
+) -> Result<String, ErrorCode> {
     let ties = sqlx::query(
         "SELECT s.id,s.name,p.name AS project,a.name AS person,to_char(s.created_at,'YYYY-MM-DD') AS since
          FROM slack_channels s JOIN projects p ON p.workspace_id=s.workspace_id AND p.id=s.project_id
@@ -138,6 +152,9 @@ async fn channels(tx: &mut Tx<'_>, ws: Id, csrf: &str, admin: bool) -> Result<St
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
+    if ties.is_empty() && !connected {
+        return Ok(String::new());
+    }
     let mut page = format!("<h2>{}</h2>", words::channels());
     if ties.is_empty() {
         page += &format!("<p>{}</p>", words::no_channels());

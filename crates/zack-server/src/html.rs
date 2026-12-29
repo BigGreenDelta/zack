@@ -2365,7 +2365,7 @@ fn card(
         if !whole && !full && !matches!(offer, Offer::Never(_)) {
             out.push_str(&all);
         }
-        if d.mention {
+        if d.notice {
             let _ = write!(
                 out,
                 "<p class=\"ok\" role=\"status\">{w0}</p>{BACK}",
@@ -2385,7 +2385,8 @@ fn card(
         );
         return finish(out);
     }
-    if d.mention {
+    // What only tells somebody something is put away once it was read.
+    if d.notice {
         let _ = write!(
             out,
             "<form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"rev\" value=\"{}\"><button class=\"p\" name=\"action\" value=\"seen\">{w0}</button></form>",
@@ -2393,8 +2394,6 @@ fn card(
             d.rev,
             w0 = t!("first-morning.done")
         );
-    }
-    if d.notice {
         let _ = write!(out, "{BACK}");
         return finish(out);
     }
@@ -2654,7 +2653,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
         (Kind::Ask, "no") if d.calls || !d.opens.is_empty() => {
             Some(answer(Reply::Answer { text: "No".into() }))
         }
-        (Kind::Ask, "seen") if d.mention => {
+        (Kind::Ask, "seen") if d.notice => {
             Some(Input::RequestStop(Box::new(zack_proto::RequestStopInput {
                 id: d.id,
                 expected,
