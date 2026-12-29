@@ -3,7 +3,8 @@
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use zack_app::model::*;
-use zack_app::state::{Act, Overlay, Screen, State};
+use zack_app::state::contacts::ContactAct;
+use zack_app::state::{Act, Overlay, State};
 use zack_app::{keys, views};
 
 #[global_allocator]
@@ -478,7 +479,8 @@ fn nothing_done_to_a_board_ends_the_app() {
                     (c.id, c.stage) = (format!("more-{k}"), Stage::ALL[k % Stage::ALL.len()]);
                     s.db.contacts.push(c.into());
                 }
-                (s.screen, s.proj, s.contacts.on) = (Screen::Projects, Some(one.project), true);
+                s.run(Act::OpenProject(one.project), tx);
+                s.run(Act::Contact(ContactAct::Tab(true)), tx);
             });
             ui.0.frame(DT);
         }
@@ -600,7 +602,7 @@ fn the_marks_of_all_rows_stand_in_straight_columns() {
             assert_eq!(at, &seen[0].1, "{key} beside {}", seen[0].0);
         }
         assert!(names.iter().all(|x| *x == names[0]), "{names:?}");
-        assert_eq!(names.is_empty(), prefix == "contact-");
+        assert_eq!(names.is_empty(), prefix == "crm-");
     };
     for size in [SIZE, (960.0, 600.0)] {
         ui.0.set_viewport(size, 1.0);
@@ -610,10 +612,10 @@ fn the_marks_of_all_rows_stand_in_straight_columns() {
         let project = ui.s().db.contacts[0].project.clone();
         ui.0.update(|s, tx| {
             s.run(Act::OpenProject(project), tx);
-            s.contacts.on = true;
+            s.run(Act::Contact(ContactAct::Tab(true)), tx);
         });
         ui.settle();
-        check(&ui, "contact-", 1);
+        check(&ui, "crm-", 1);
     }
 }
 

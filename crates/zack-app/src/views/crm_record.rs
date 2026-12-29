@@ -3,6 +3,7 @@
 use super::crm::{copy_button, stage_ring};
 use super::inspector::{DRAWER, drawer, prop_chip};
 use super::overlays::{dialog, foot, leave};
+use super::voice::mic;
 use super::widgets::*;
 use super::{Room, motion};
 use crate::actions::{self, On};
@@ -10,6 +11,7 @@ use crate::icons;
 use crate::model::{
     CrmKind, DealStage, Direction, Issue, Note, NoteKind, RecordId, StageKind, TaskKind,
 };
+use crate::state::voice::Place;
 use crate::state::crm::CrmAct;
 use crate::state::crm_field::{self as field, kind_icon, kind_name, read_moment};
 use crate::state::crm_record::{
@@ -635,6 +637,7 @@ fn composer(s: &State, width: f32) -> El {
     let task = x.write == Write::Task;
     let note = if task { note } else { lines(note, 200.0) };
     let mut box_ = field(t, note, x.note.focused).py(7.0);
+    box_ = box_.children(mic(s, Place::Note));
     if !x.writing {
         box_ = box_.children(caps(t, "N", false));
     } else if task {
@@ -1017,7 +1020,7 @@ fn entry(s: &State, r: &RecordId, n: &Note, width: f32) -> El {
         .py(6.0)
         .hover_group()
         .child(words.grow(1.0).w(0.0).min_w(0.0).mt(4.0));
-    if mine && may_change(s, r, n) {
+    if mine {
         let menu = act(Do::More(id.clone()));
         let more = icon_button(t, &icons::MORE, t!("crm_app.entry_menu"), menu)
             .size(28.0, 28.0)
@@ -1026,11 +1029,6 @@ fn entry(s: &State, r: &RecordId, n: &Note, width: f32) -> El {
         line = line.child(more);
     }
     line.child(when(s, n.at))
-}
-/// Whoever wrote it, and whoever keeps the person it is about.
-fn may_change(s: &State, r: &RecordId, n: &Note) -> bool {
-    let keeps = s.db.contact(&r.id).is_some_and(|c| s.db.keeps(c));
-    s.db.is_mine(&n.who) || keeps
 }
 
 // ── What belongs to it ─────────────────────────────────────────────────────

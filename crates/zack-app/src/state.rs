@@ -2102,8 +2102,6 @@ impl State {
             Act::PropMenu(p, ids) => self.issue_items(*p, ids).1,
             Act::Plan(act) => self.plan_choices(act),
             Act::Time(TimeAct::More(id)) => self.time_items(id),
-            Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
-            Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
             Act::Crm(CrmAct::Lists(act)) => crm_lists::choices(self, act),
             _ => vec![],
         }
@@ -2111,7 +2109,6 @@ impl State {
 
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
-        self.commit_contact();
         self.commit_project();
         self.crm_commit();
         let Some(edit) = self.edited_issue() else {
@@ -2626,7 +2623,6 @@ impl State {
             self.cur = self.first();
         }
         self.follow_inspector();
-        self.repair_contacts();
         self.crm_follow();
         self.props_tidy();
         self.files_tidy();
@@ -2957,7 +2953,7 @@ impl State {
         self.back_to_map(asked);
         self.landed();
         let field = self.field();
-        if let Some(key) = self.contacts.focus.take().or(self.time.focus.take()) {
+        if let Some(key) = self.time.focus.take() {
             tx.focus_when_shown(key, false);
         } else if let Some(key) = self.crm.focus.take() {
             tx.focus_when_shown(key, false);
@@ -4024,7 +4020,7 @@ impl State {
                 self.wiki.lost = None;
                 self.screen = v;
                 self.proj = None;
-                self.contacts.leave();
+                self.contacts.on = false;
                 self.open = None;
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
@@ -4041,7 +4037,7 @@ impl State {
                 self.screen = Screen::Projects;
                 self.proj = Some(p);
                 self.follow_worth();
-                self.contacts.leave();
+                self.contacts.on = false;
                 self.open = None;
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
@@ -5503,7 +5499,7 @@ impl State {
                 use Act::*;
                 matches!(
                     a,
-                    Open(_) | OpenProject(_) | OpenPage(_) | Contact(ContactAct::Open(_))
+                    Open(_) | OpenProject(_) | OpenPage(_)
                 )
             };
             let rows = rows.filter(|r| !opens(&r.act) && hit(&format!("{} {}", r.name, r.also)));

@@ -251,7 +251,7 @@ fn record_menu(s: &mut State) {
 fn typed(s: &mut State) {
     doubled(s);
     contacts(s, []);
-    s.contacts.add = TextEdit::new("Alex Sample, alex.sample@example.com");
+    s.crm.lists.add = TextEdit::new("Alex Sample, alex.sample@example.com");
 }
 
 pub(super) fn show(s: &mut State, name: &str) {

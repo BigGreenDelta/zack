@@ -452,18 +452,18 @@ pub(super) fn act(s: &mut State, act: Do) {
                 act: act.into(),
             };
             // What an import brought stays as it came.
-            let items = match here {
+            let mut items = match here {
                 true => vec![
-                    item(&icons::PEN, t!("contacts.edit"), Do::Fix(id.clone())),
                     item(&icons::VIEWS, pin, Do::Pin(id.clone(), !pinned)),
-                    item(
-                        &icons::ARCHIVE,
-                        t!("contacts.remove"),
-                        Do::Forget(id.clone()),
-                    ),
                 ],
                 false => return,
             };
+            let remove = item(&icons::ARCHIVE, t!("contacts.remove"), Do::Forget(id.clone()));
+            items.extend(s.may_forget(&r, &n).then_some(remove));
+            // The words are of whoever wrote them. The server refuses them from anybody else.
+            if s.db.is_mine(&n.who) {
+                items.insert(0, item(&icons::PEN, t!("contacts.edit"), Do::Fix(id.clone())));
+            }
             s.menu(About::Nothing, "", &format!("entry-more-{id}"), items);
         }
         Do::Fix(id) => {
@@ -901,6 +901,17 @@ pub(super) fn draft(s: &State) -> Value {
         json!(all)
     }
 }
+/// The same from a window before 1.1, where only the contacts of a project had it.
+pub(super) fn from_before(v: &Value, today: NaiveDate) -> Value {
+    let id = v["contact"].as_str().unwrap_or_default();
+    let write = if v["meeting"] == true { Write::Meeting } else { Write::Note };
+    let write = Write::ALL.iter().position(|w| *w == write);
+    let ago = v["day"].as_u64().filter(|n| *n > 0);
+    let when = ago.map(|n| (today - chrono::Days::new(n)).to_string());
+    let half = json!({"write": write, "note": v["note"], "with": v["with"], "when": when,
+        "then": v["step"], "fix": v["fix"]});
+    json!({ name_of(&RecordId::new(CrmKind::Contact, id)): half })
+}
 /// The same text in the next window.
 pub(super) fn bring_back(s: &mut State, all: Value) {
     let all = all.as_object().into_iter().flatten();
@@ -940,6 +951,17 @@ pub(super) fn answered(s: &mut State, key: &str, said: Result<Value, No>) {
 }
 
 impl State {
+    /// Whoever wrote it takes it away, and whoever looks after the record it is about.
+    fn may_forget(&self, r: &RecordId, n: &Note) -> bool {
+        let keeps = match r.kind {
+            CrmKind::Contact => self.db.contact(&r.id).is_some_and(|c| self.db.keeps(c)),
+            _ => {
+                let data = self.record_data(r).unwrap_or_default();
+                self.db.is_mine(&self.db.person_called(&data["owner"]))
+            }
+        };
+        keeps || self.db.is_mine(&n.who)
+    }
     /// The record on screen is a deal.
     pub fn on_deal(&self) -> bool {
         self.record().is_some_and(|r| r.kind == CrmKind::Deal)

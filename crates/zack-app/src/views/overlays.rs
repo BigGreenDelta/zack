@@ -1849,7 +1849,7 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
     let app = actions::rows(s, &On::App);
     let any = s.db.issues.iter().find(|i| !i.draft);
     let issue = match actions::current(s) {
-        on @ (On::Issues(_) | On::Contact(_) | On::Records(_)) => on,
+        on @ (On::Issues(_) | On::Records(_)) => on,
         _ => On::Issues(any.map(|i| i.id.clone()).into_iter().collect()),
     };
     let here = actions::rows(s, &issue);
@@ -2151,15 +2151,9 @@ pub fn toast(s: &State) -> Option<El> {
     // What it says is said once, so it wraps and is never cut.
     let words = para(spelled(&worded(&x.text)), MEDIUM, t.ink).py(6.0);
     let e = message(s, x, words).min_h(44.0).max_w(520.0).py(6.0);
-    // Above the field for a comment or a note, and above the selection bar.
+    // Above the field for a comment, and above the selection bar.
     let bar = !s.sel.is_empty() && s.is_list() && !s.is_board();
-    let up = match s.on_contacts() && s.contacts.open.is_some() {
-        _ if s.open.is_some() => 84.0,
-        // The field grows with the note, so its height is measured.
-        true => s.contacts.foot + 18.0,
-        false if bar => 84.0,
-        false => 20.0,
-    };
+    let up = if s.open.is_some() || bar { 84.0 } else { 20.0 };
     // The shell has a name of its own, or the next toast would grow out of this one. A press on it is
     // none outside the dialog below, so it closes nothing.
     let mut e = overlay(t, col().child(motion::rise(s.pointer, e)))

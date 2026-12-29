@@ -74,28 +74,6 @@ impl State {
                 all.push(("sub", id, self.props.sub.focused));
             }
         }
-        let c = &self.contacts;
-        if self.on_contacts() {
-            all.push(("add", "", c.add.focused));
-            if let Some(on) = c.open.as_ref().and_then(|id| self.db.contact(id)) {
-                all.push(("note", &on.id, c.note.focused));
-                all.extend(
-                    crate::store::CONTACT_FIELDS
-                        .into_iter()
-                        .zip(c.details())
-                        .map(|(n, e)| (n, &*on.id, e.focused)),
-                );
-                if c.meeting {
-                    all.push(("with", &on.id, c.with.focused));
-                }
-                if let Some(note) = &c.fix {
-                    all.push(("fix", note, c.words.focused));
-                }
-                if self.db.next_step(on).is_none() {
-                    all.push(("step", &on.id, c.step.focused));
-                }
-            }
-        }
         if let Some((id, _)) = &self.plan.typing
             && self.proj.as_ref() == Some(id)
         {

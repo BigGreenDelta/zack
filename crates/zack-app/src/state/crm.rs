@@ -88,6 +88,8 @@ pub struct Crm {
     pub on: Option<RecordId>,
     /// The screen that page was opened from.
     from: Option<Screen>,
+    /// The project, when it was opened from the contacts of one.
+    from_project: Option<String>,
     /// The field that gets the caret after this step, by its key.
     pub focus: Option<String>,
     asked: HashMap<String, Asker>,
@@ -156,13 +158,25 @@ impl State {
     pub fn has_crm(&self) -> bool {
         self.db.crm && !self.off(Part::Contacts)
     }
+    /// The screen about customers that is shown. The contacts of a project are the list of contacts.
+    pub fn crm_screen(&self) -> Screen {
+        match self.on_contacts() && self.has_crm() {
+            true => Screen::Contacts,
+            false => self.screen,
+        }
+    }
+    /// The project whose contacts are on screen.
+    pub fn crm_project(&self) -> Option<&str> {
+        let on = self.on_contacts() && self.has_crm();
+        self.proj.as_deref().filter(|_| on)
+    }
     pub fn on_crm(&self) -> bool {
-        self.screen.crm() && !self.team && !self.wall
+        self.crm_screen().crm() && !self.team && !self.wall
     }
     /// The record beside the list, if a list is on screen.
     pub fn peeked(&self) -> Option<&RecordId> {
         let peek = self.crm.peek.as_ref()?;
-        (self.on_crm() && self.screen.kind().is_some()).then_some(peek)
+        (self.on_crm() && self.crm_screen().kind().is_some()).then_some(peek)
     }
     /// The record on screen that a command is about: the one on its page, or beside the list.
     pub fn record(&self) -> Option<&RecordId> {
@@ -174,10 +188,10 @@ impl State {
     /// A screen opened, by whatever way.
     pub(super) fn crm_went(&mut self) {
         if self.screen != Screen::Record {
-            (self.crm.on, self.crm.from) = (None, None);
+            (self.crm.on, self.crm.from, self.crm.from_project) = (None, None, None);
         }
         self.crm.peek = None;
-        match self.screen {
+        match self.crm_screen() {
             Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::opened(self),
             Screen::Tasks => crm_tasks::opened(self),
             Screen::Reports => crm_report::opened(self),
@@ -220,8 +234,12 @@ impl State {
             }
             CrmAct::New(kind) => {
                 let to = Screen::list_of(kind);
-                if self.screen != to {
+                if self.crm_screen() != to {
                     self.apply(Act::Go(to));
+                }
+                // The part is off, or the server does not know it.
+                if self.crm_screen() != to {
+                    return;
                 }
                 match kind {
                     CrmKind::Task => crm_tasks::add(self),
@@ -241,6 +259,7 @@ impl State {
                 // From one page to the next it still goes back to the list.
                 if self.screen != Screen::Record {
                     self.crm.from = Some(self.screen);
+                    self.crm.from_project = self.crm_project().map(String::from);
                 }
                 self.crm.on = Some(r);
                 self.apply(Act::Go(Screen::Record));
@@ -258,7 +277,14 @@ impl State {
                 if self.screen == Screen::Record {
                     let on = self.crm.on.clone();
                     let list = on.map_or(Screen::Contacts, |r| Screen::list_of(r.kind));
-                    self.apply(Act::Go(self.crm.from.unwrap_or(list)));
+                    let (from, project) = (self.crm.from, self.crm.from_project.take());
+                    match project.filter(|p| self.db.project(p).is_some()) {
+                        Some(p) => {
+                            self.apply(Act::OpenProject(p));
+                            self.contact(ContactAct::Tab(true));
+                        }
+                        None => self.apply(Act::Go(from.unwrap_or(list))),
+                    }
                 } else {
                     self.crm.peek = None;
                 }
@@ -304,7 +330,7 @@ impl State {
         if crm_rules::key(self, e, typing, tx) {
             return true;
         }
-        match self.screen {
+        match self.crm_screen() {
             Screen::Contacts | Screen::Companies | Screen::Deals => {
                 crm_lists::key(self, e, typing, tx)
             }
@@ -339,7 +365,7 @@ impl State {
             None => vec![],
         };
         all.extend(crm_rules::fields(self));
-        all.extend(match self.screen {
+        all.extend(match self.crm_screen() {
             Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::fields(self),
             Screen::Tasks => crm_tasks::fields(self),
             Screen::Reports => crm_report::fields(self),
@@ -374,7 +400,7 @@ impl State {
     }
     /// The key of the row under the cursor.
     pub(super) fn crm_row(&self) -> Option<String> {
-        match self.screen {
+        match self.crm_screen() {
             _ if !self.on_crm() => None,
             Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::row(self),
             Screen::Tasks => crm_tasks::row(self),
@@ -386,7 +412,7 @@ impl State {
         if let Some(r) = self.record() {
             return Some(On::Records(vec![r.clone()]));
         }
-        match self.screen {
+        match self.crm_screen() {
             Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::meant(self),
             Screen::Tasks => crm_tasks::meant(self),
             _ => None,
@@ -394,7 +420,7 @@ impl State {
     }
     /// The scroll panes around that row, from the outside in.
     pub(super) fn crm_panes(&self) -> Vec<String> {
-        match self.screen {
+        match self.crm_screen() {
             Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::panes(self),
             Screen::Tasks => crm_tasks::panes(self),
             _ => vec![],

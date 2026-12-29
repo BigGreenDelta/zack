@@ -39,12 +39,9 @@ pub fn view(s: &State, room: Room) -> El {
     let list = s.crm_list();
     let width = room.list();
     let board = s.crm_board();
-    let all = match list.of {
-        CrmKind::Contact => s.db.contacts.len(),
-        CrmKind::Company => s.db.companies.len(),
-        _ => s.db.deals.len(),
-    };
-    let body = if all == 0 {
+    // A project has a header of its own, with the same tools at its end.
+    let own = s.crm_project().is_none();
+    let body = if list.all == 0 {
         scroll("crm-table").child(nothing_yet(s, list.of))
     } else if board && !list.columns.is_empty() {
         crm_board::view(s, width, &list)
@@ -56,7 +53,7 @@ pub fn view(s: &State, room: Room) -> El {
     col()
         .grow(1.0)
         .min_h(0.0)
-        .child(top(s, width, &list).mr(room.covered))
+        .children(own.then(|| top(s, width, &list).mr(room.covered)))
         .child(tabs(s, width).mr(room.covered))
         .children(crm_rules::bar(s, room))
         .child(add_line(s, width).mr(room.covered))
@@ -87,6 +84,22 @@ fn top(s: &State, width: f32, list: &List) -> El {
         }
         said = more;
     }
+    head(t)
+        .pr(16.0)
+        .border_sides([0.0; 4], t.line)
+        .child(txt(kind_names(list.of), BOLD, t.ink).role("heading"))
+        .child(
+            cut(said, num(META), t.ink3)
+                .key("crm-sums")
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(gap())
+        .children(find_and_new(s, width))
+}
+/// The end of the header: the words to look for, and the button for a new one.
+pub(super) fn find_and_new(s: &State, width: f32) -> [El; 2] {
+    let (t, of) = (&s.t, s.crm_kind());
     let find = text_input(&s.crm.lists.find, BODY)
         .key("crm-find")
         .label(t!("phone.search"))
@@ -106,31 +119,19 @@ fn top(s: &State, width: f32, list: &List) -> El {
         .border(1.0, if on { t.accent.mark } else { t.line2 })
         .child(ic(&icons::SEARCH, 14.0, t.ink3))
         .child(find.grow(1.0).min_w(0.0));
-    let new = act_new(list.of);
+    let new = Act::Crm(CrmAct::New(of));
     let new = match width < 640.0 {
-        true => icon_button(t, &icons::PLUS, &format!("{}, N", new_words(list.of)), new),
+        true => icon_button(t, &icons::PLUS, &format!("{}, N", new_words(of)), new),
         false => button(
             t,
             Kind::Primary,
             Some(&icons::PLUS),
-            new_words(list.of),
+            new_words(of),
             "N",
             new,
         ),
     };
-    head(t)
-        .pr(16.0)
-        .border_sides([0.0; 4], t.line)
-        .child(txt(kind_names(list.of), BOLD, t.ink).role("heading"))
-        .child(
-            cut(said, num(META), t.ink3)
-                .key("crm-sums")
-                .min_w(0.0)
-                .shrink(),
-        )
-        .child(gap())
-        .child(find)
-        .child(new.key("crm-new"))
+    [find, new.key("crm-new")]
 }
 fn act_new(of: CrmKind) -> Act {
     Act::Crm(CrmAct::New(of))

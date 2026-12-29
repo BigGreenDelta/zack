@@ -190,7 +190,7 @@ pub fn hits(s: &State, of: CrmKind) -> (usize, usize) {
 }
 /// The list on screen, if it is one that can be filtered.
 pub fn on(s: &State) -> Option<CrmKind> {
-    s.screen.kind().filter(|_| s.on_crm())
+    s.crm_screen().kind().filter(|_| s.on_crm())
 }
 /// The panel stands at the right of the list.
 pub fn open(s: &State) -> bool {

@@ -130,10 +130,8 @@ impl Room {
         let side = if rail(s, width) { f.rail } else { SIDEBAR };
         // The panel's margin on the right, and its border.
         let inner = width - side - 8.0 - 2.0;
-        let contact = s.contacts.open.as_ref().filter(|_| s.on_contacts());
-        let contact = contact.is_some_and(|id| s.db.contact(id).is_some());
         // With less left than this no list can be read beside the panel, so it stays whole below it.
-        let beside = s.open.is_some() || contact || s.peeked().is_some();
+        let beside = s.open.is_some() || s.peeked().is_some();
         // Filters stand there while nothing else does.
         let drawer = match beside {
             true => inspector::DRAWER,

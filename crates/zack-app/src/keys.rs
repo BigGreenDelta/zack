@@ -3,7 +3,6 @@ use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
 use crate::state::adding::Add;
-use crate::state::contacts::ContactAct;
 use crate::state::crm::CrmAct;
 use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
@@ -306,8 +305,6 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 Act::Team
             } else if s.open.is_some() {
                 Act::Close
-            } else if s.on_contacts() && s.contacts.open.is_some() {
-                Act::Contact(ContactAct::Close)
             } else if s.on_crm() && s.record().is_some() {
                 Act::Crm(CrmAct::Close)
             } else if !s.sel.is_empty() {
@@ -336,9 +333,6 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return false;
         }
         return inbox(s, &k, tx);
-    }
-    if s.on_contacts() && s.open.is_none() {
-        return contacts(s, &k, tx);
     }
     if s.on_time() && s.open.is_none() {
         let by = match k {
@@ -401,8 +395,7 @@ fn thing(s: &mut State, k: &K, tx: &mut Tx) -> bool {
     let Some(act) = actions::by_key(s, &on, &key) else {
         return false;
     };
-    let open = s.open.is_some() || s.on_contacts() && s.contacts.open.is_some();
-    let open = open || s.on_crm() && s.record().is_some();
+    let open = s.open.is_some() || s.on_crm() && s.record().is_some();
     // A menu looks for itself whether anybody can see what it hangs on.
     if open || !s.choices(&act).is_empty() {
         s.pointer = false;
@@ -631,51 +624,6 @@ fn inbox(s: &mut State, k: &K, tx: &mut Tx) -> bool {
             None => false,
         },
     }
-}
-
-/// The same keys as in an issue list, as far as they mean something here.
-fn contacts(s: &mut State, k: &K, tx: &mut Tx) -> bool {
-    let mut go = |s: &mut State, a: ContactAct| {
-        s.pointer = false;
-        tx.instant();
-        s.run(Act::Contact(a), tx);
-        true
-    };
-    let cur = s.meant();
-    let to = if step(k) != 0 {
-        let order = s.contact_rows();
-        let at = order.iter().position(|x| *x == cur);
-        let next = at.map_or(0, |n| n as i32 + step(k));
-        usize::try_from(next)
-            .ok()
-            .and_then(|n| order.get(n).map(|id| id.to_string()))
-    } else if s.contacts.board && matches!(k, K::Left | K::Right) {
-        let lists = s.stage_lists();
-        let at = lists.iter().position(|l| l.iter().any(|c| c.id == cur));
-        let folded = |n: &usize| *n == 4 && s.contacts.fold.contains(&Stage::Lost);
-        let first = |n: usize| (!folded(&n)).then(|| lists[n].first()).flatten();
-        let at = at.unwrap_or(0);
-        if matches!(k, K::Right) {
-            (at + 1..lists.len()).find_map(first)
-        } else {
-            (0..at).rev().find_map(first)
-        }
-        .map(|c| c.id.clone())
-    } else {
-        return thing(s, k, tx);
-    };
-    if let Some(id) = to {
-        let row = format!("contact-{id}");
-        if s.contacts.open.is_some() {
-            go(s, ContactAct::Open(id));
-        } else {
-            s.pointer = false;
-            s.contacts.cur = id;
-            tx.instant();
-        }
-        tx.scroll_into_view(row);
-    }
-    true
 }
 
 fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {

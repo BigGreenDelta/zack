@@ -298,6 +298,17 @@ fn an_entry_can_be_corrected_pinned_and_removed() {
     assert!(note(&ui).is_none());
     ui.undo();
     assert!(note(&ui).is_some());
+    // Whoever only looks after the person removes the words of a colleague and never rewrites them.
+    ui.0.update(|s, _| {
+        s.db.me = "mara".into();
+        s.db.contact_mut(&r.id).unwrap().owner = "mara".into();
+    });
+    ui.act(Do::More(id.clone()));
+    let Some(Overlay::Menu(m)) = &ui.s().ov else {
+        panic!("no menu")
+    };
+    let all: Vec<_> = m.items.iter().map(|i| &*i.text).collect();
+    assert!(!all.contains(&"Edit") && all.contains(&"Remove"), "{all:?}");
 }
 
 #[test]

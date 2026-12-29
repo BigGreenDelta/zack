@@ -3,8 +3,11 @@
 use rune::{Env, Runtime};
 use zack_app::model::*;
 use zack_app::state::contacts::ContactAct;
+use zack_app::state::crm::CrmAct;
+use zack_app::state::crm_lists::Do as List;
 use zack_app::state::{Act, PTab, Screen, State};
 use zack_app::views;
+use zack_proto::CrmLayout;
 
 const SIZES: [(f32, f32); 3] = [(960.0, 600.0), (1280.0, 800.0), (1440.0, 900.0)];
 /// The same and what is left of it at 160 %.
@@ -67,19 +70,25 @@ fn free(rt: &Runtime<State>) -> f32 {
     over.map_or(end(by_key(rt, "panel")), |e| e.rect[0])
 }
 
-fn contacts(acts: impl IntoIterator<Item = ContactAct>) -> Vec<Act> {
-    let tab = [ContactAct::Tab(true)].into_iter().chain(acts);
+fn contacts(acts: impl IntoIterator<Item = CrmAct>) -> Vec<Act> {
     let project = Act::OpenProject("checkout".into());
-    std::iter::once(project)
-        .chain(tab.map(Act::Contact))
-        .collect()
+    let tab = Act::Contact(ContactAct::Tab(true));
+    let acts = acts.into_iter().map(Act::Crm);
+    [project, tab].into_iter().chain(acts).collect()
+}
+fn peek(id: &str) -> CrmAct {
+    CrmAct::Peek(RecordId::new(CrmKind::Contact, id))
+}
+fn board(on: bool) -> CrmAct {
+    let to = if on { CrmLayout::Board } else { CrmLayout::List };
+    CrmAct::Lists(List::Layout(to))
 }
 
 /// The panel lies over the right side. Whatever is a list below it ends there and keeps its names.
 #[test]
 fn a_list_ends_where_the_panel_over_it_begins() {
     let issue = || Act::Open("Z-42".into());
-    let lena = || ContactAct::Open("lena".into());
+    let lena = || peek("lena");
     let all = || Act::Go(Screen::Issues);
     let project = || Act::OpenProject("checkout".into());
     let cycle = [
@@ -89,12 +98,12 @@ fn a_list_ends_where_the_panel_over_it_begins() {
     ];
     // What is open, the panel over it, and what scrolls below.
     let screens = [
-        ("contacts", contacts([lena()]), "contact", "contacts"),
+        ("contacts", contacts([lena()]), "record", "crm-table"),
         (
             "contact board",
-            contacts([ContactAct::Board(true), lena()]),
-            "contact",
-            "contact-board",
+            contacts([board(true), lena()]),
+            "record",
+            "crm-board",
         ),
         ("all issues", vec![all(), issue()], "inspector", "issues"),
         (
@@ -564,7 +573,7 @@ fn a_list_alone_can_always_become_a_board() {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(0.1);
-            let on = rt.state.is_board() || rt.state.contacts.board;
+            let on = rt.state.is_board() || rt.state.crm_board();
             assert!(on, "{what}: a press does nothing");
         }
     }
@@ -615,16 +624,13 @@ fn every_filter_can_be_reached_beside_an_open_issue() {
 #[test]
 fn the_header_of_contacts_ends_at_an_open_issue() {
     for size in SIZES {
-        for board in [false, true] {
+        for on in [false, true] {
             let rt = ui(size, |s| {
-                go(contacts([
-                    ContactAct::Board(board),
-                    ContactAct::Open("lena".into()),
-                ]))(s);
+                go(contacts([board(on), peek("lena")]))(s);
                 s.apply(Act::Open("Z-58".into()));
             });
             let free = free(&rt);
-            let what = format!("{size:?} board {board}");
+            let what = format!("{size:?} board {on}");
             let all = rt.elements();
             let tabs: Vec<_> = all.iter().filter(|e| e.role == "tab").collect();
             assert!(!tabs.is_empty(), "{what}");
@@ -840,9 +846,9 @@ fn the_row_of_an_opened_contact_is_in_sight() {
         });
         rt.update(|s, tx| {
             s.pointer = by_hand;
-            s.run(Act::Contact(ContactAct::Open("more-39".into())), tx);
+            s.run(Act::Crm(peek("more-39")), tx);
         });
-        frames(&mut rt, "contact", 0.0);
-        seen(&rt, "contacts", "contact-more-39", "a contact");
+        frames(&mut rt, "record", 0.0);
+        seen(&rt, "crm-table", "crm-more-39", "a contact");
     }
 }

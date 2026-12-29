@@ -318,7 +318,7 @@ fn both(s: &State, keep: &RecordId, gone: &RecordId, narrow: bool) -> Vec<El> {
     for line in lines {
         let value = |v: &str, ink| {
             let v = match v.is_empty() {
-                true => "—",
+                true => t!("contacts.empty"),
                 false => v,
             };
             cell_of(v, BODY, ink)
