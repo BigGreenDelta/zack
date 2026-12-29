@@ -20,14 +20,24 @@ async fn an_edit_during_a_refused_pull_reaches_disk_without_publishing_rows() {
     let gate = Arc::new(Notify::new());
     rules.lock().unwrap().hold_pull = Some(gate.clone());
     edit_title(&mut ui, "Z-1", "Accepted");
+    let title = async || stack.op("issue.get", json!({"ref":"Z-1"})).await["title"].take();
     until(&mut ui, "pull after write", |_| {
         rules.lock().unwrap().waiting > 0
     })
     .await;
-    assert_eq!(
-        stack.op("issue.get", json!({"ref":"Z-1"})).await["title"],
-        "Accepted"
-    );
+    // The open issue asks for its history, so a pull can start before the write does.
+    if title().await != "Accepted" {
+        gate.notify_one();
+        until(&mut ui, "pull after write", |_| {
+            rules.lock().unwrap().waiting > 1
+        })
+        .await;
+        // What that pull brought is no news any more.
+        ui.update(|s, tx| {
+            s.poll(0., tx);
+        });
+    }
+    assert_eq!(title().await, "Accepted");
     let revoked = sqlx::query(
         "UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND client_id='zack-app'",
     )
