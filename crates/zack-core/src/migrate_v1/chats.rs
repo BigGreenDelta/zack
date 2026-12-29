@@ -228,10 +228,12 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
             Ok(saved) => {
                 let id = uuid(row, "id").unwrap();
                 // Never print a free-form transcript line or path as a report key.
-                let app = match saved["app"].as_str() {
-                    Some(app @ ("Claude Code" | "Codex" | "Claude" | "Orca" | "unknown")) => app,
-                    _ => "other",
-                };
+                let app = saved["app"]
+                    .as_str()
+                    .filter(|s| {
+                        matches!(*s, "Claude Code" | "Codex" | "Claude" | "Orca" | "unknown")
+                    })
+                    .unwrap_or("other");
                 *report.by_app.entry(app.into()).or_default() += 1;
                 *report
                     .by_state
