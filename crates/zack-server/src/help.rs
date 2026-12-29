@@ -28,7 +28,6 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     collections::HashMap,
-    convert::Infallible,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -567,16 +566,16 @@ async fn keep(app: Arc<App>, visit: Arc<Visit>, _place: OwnedSemaphorePermit) {
     // The process waits for this lock before it closes the database.
     let _open = app.config.visits.clone().read_owned().await;
     let mut now = visit.now.subscribe();
-    let over = async {
-        let over = now.wait_for(|now| matches!(now.stage, Stage::Ended(_)));
-        over.await.expect("the visit is here").clone()
-    };
     // Side by side: a database that does not answer never holds up the clock.
-    let state = tokio::select! {
-        state = over => state,
-        never = clock(&visit) => match never {},
-        never = allowed(&app, &visit) => match never {},
+    let by = tokio::select! {
+        _ = now.wait_for(|now| matches!(now.stage, Stage::Ended(_))) => None,
+        by = clock(&visit) => Some(by),
+        by = allowed(&app, &visit) => Some(by),
     };
+    if let Some(by) = by {
+        visit.end(by);
+    }
+    let state = now.borrow().clone();
     let Stage::Ended(by) = state.stage else {
         return;
     };
@@ -585,14 +584,14 @@ async fn keep(app: Arc<App>, visit: Arc<Visit>, _place: OwnedSemaphorePermit) {
         tracing::warn!(?code, "the end of a visit is not on its contact");
     }
 }
-/// Ends the visit when its time is over or their page is gone.
-async fn clock(visit: &Visit) -> Infallible {
+/// Returns when the time is over or their page is gone.
+async fn clock(visit: &Visit) -> By {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         tick.tick().await;
         let over = visit.now.borrow().over(Instant::now());
         if let Some(by) = over {
-            visit.end(by);
+            return by;
         }
         visit.now.send_if_modified(|now| {
             let silent = !now.away && now.heard.elapsed() > SILENT;
@@ -601,9 +600,9 @@ async fn clock(visit: &Visit) -> Infallible {
         });
     }
 }
-/// Ends the visit when whoever helps signed out, is no longer one of us, or the database does not
-/// say for too long that they still are.
-async fn allowed(app: &Arc<App>, visit: &Visit) -> Infallible {
+/// Asks again and again whether whoever helps still may. [`still_ours`] ends the visit when they
+/// signed out. This returns when the server stops or nobody could say it for too long.
+async fn allowed(app: &Arc<App>, visit: &Visit) -> By {
     let mut sure = Instant::now();
     loop {
         let mut feed = Feed::new(app.clone(), visit.caller.clone(), None, false);
@@ -615,8 +614,7 @@ async fn allowed(app: &Arc<App>, visit: &Visit) -> Infallible {
         }
         let stopping = app.config.stopping.as_ref().is_some_and(|s| *s.borrow());
         if stopping || sure.elapsed() >= UNSURE {
-            visit.end(By::Server);
-            return std::future::pending().await;
+            return By::Server;
         }
         let asked = tokio::time::timeout_at((sure + UNSURE).into(), still_ours(app, visit));
         match asked.await {
