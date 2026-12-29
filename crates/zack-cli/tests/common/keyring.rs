@@ -93,6 +93,31 @@ async fn server() -> Mock {
 }
 
 #[tokio::test]
+async fn connect_remembers_file_without_a_refresh_or_cursor_change() {
+    let bench = Bench::new();
+    let mock = server().await;
+    bench.sign_in(&mock.origin, 900);
+    let path = bench.store.dir(PROFILE).unwrap().join("profile.json");
+    let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    old.as_object_mut().unwrap().remove("credential_store");
+    old["briefing_seq"] = json!(Seq::from(41));
+    fs::write(path, old.to_string()).unwrap();
+    let result = bench
+        .command(&["connect", "--store", "file", "--no-daemon"])
+        .env_remove("ZACK_CREDENTIAL_STORE")
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/no-such-test-bus")
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success(), "{}", err(&result));
+    assert!(mock.to("/oauth/token").is_empty());
+    assert!(
+        bench.store.load(PROFILE).unwrap().credential_store
+            == Some(zack_credentials::Storage::File)
+    );
+}
+
+#[tokio::test]
 async fn absent_bus_requires_explicit_file_storage() {
     let bench = Bench::new();
     let mock = server().await;
@@ -175,6 +200,12 @@ async fn doctor_names_each_store_and_disconnect_removes_the_entry() {
     let id = bench.store.select(None).unwrap();
     let path = bench.store.dir(&id).unwrap().join("profile.json");
     let mut saved = metadata(&path);
+    let kept = bench
+        .zack(&["connect", "--store", "file", "--no-daemon"], "")
+        .await;
+    assert!(kept.status.success(), "{}", err(&kept));
+    assert!(out(&kept).contains("stays in the system keyring"));
+    assert_eq!(saved, metadata(&path));
     let mut person = json!(bench.store.load(&id).unwrap());
     person["profile_id"] = "app".into();
     person.as_object_mut().unwrap().remove("credential_store");

@@ -143,6 +143,19 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         known => known,
     };
     let id = match known {
+        Some(id) if store.file_store && options.mode == Mode::Connect => {
+            let lock = store.lock(&id).await?;
+            let profile = lock.load()?;
+            match profile.credential_store {
+                None => lock.save(&profile)?,
+                Some(zack_credentials::Storage::Keyring(_)) => {
+                    let text = "This sign-in stays in the system keyring. Use zack connect --switch --store file for a new plaintext sign-in.";
+                    say(json!({"event":"cleaned","text":text}), text.into())?;
+                }
+                Some(zack_credentials::Storage::File) => {}
+            }
+            id
+        }
         Some(id) => id,
         None if options.mode == Mode::Repair => return Err(Error::Reconnect(origin)),
         None => sign_in(store, &origin, &options)
