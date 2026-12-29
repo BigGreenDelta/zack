@@ -111,6 +111,8 @@ fn show(s: &State, a: &Ask, count: usize) -> Shown {
         && question.iter().chain(&context).chain(&answers).all(short);
     if whole {
         said.extend(question.into_iter().chain(context));
+        // The answer becomes a comment only where the person has read this.
+        said.extend(s.db.readers(a));
     } else {
         said.extend(question.into_iter().take(2).map(|l| clip(&l)));
     }
