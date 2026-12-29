@@ -1769,6 +1769,32 @@ async fn a_table_with_our_ids_goes_onto_the_customers_of_1_0() {
     assert_eq!(w.one(secret).await, json!({"phone": null}));
 }
 
+/// Taking a run back says what stays, but not how somebody calls what only they see now.
+#[tokio::test]
+async fn a_name_that_somebody_hid_is_told_to_nobody() {
+    let w = World::new().await;
+    for name in ["Kai", "Mia"] {
+        let mail = json!({"email": format!("{}@example.test", name.to_lowercase())});
+        w.save(w.bob, name, mail).await.unwrap();
+    }
+    let text = "Record ID|First name|Email|Phone Number\n901|Kai|kai@example.test|5\n902|Mia|mia@example.test|6";
+    let look = w.files(w.ada, json!({}), &[("contact", text)]).await;
+    let run = w.write(w.ada, &look).await;
+    let hide = json!({"scope": "private", "name": "Hidden Kai"});
+    w.save(w.bob, "Kai", hide).await.unwrap();
+    w.save(w.bob, "Mia", json!({"phone": "7"})).await.unwrap();
+    let undone = w.undo(w.ada, &run).await;
+    let names: Vec<&Value> = undone["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| &p["name"])
+        .collect();
+    assert_eq!(names.len(), 2, "{undone}");
+    assert!(names.contains(&&json!("Mia")), "{undone}");
+    assert!(!undone.to_string().contains("Hidden"), "{undone}");
+}
+
 /// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.
 #[tokio::test]
 #[ignore = "measures a run of 25,000 records"]

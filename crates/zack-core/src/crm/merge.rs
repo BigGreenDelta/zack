@@ -6,7 +6,7 @@
 use super::{companies, deals, links};
 use crate::access::{Viewer, accountable, cited, db, json, object, refuse, unjson, visible, wrong};
 use crate::sync::{Audience, Frame, bump_epoch, diff};
-use crate::{Call, Tx, contacts, projects::guard};
+use crate::{Call, Tx, contacts, human_of, projects::guard};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -767,14 +767,16 @@ pub(crate) async fn undo(tx: &mut Tx<'_>, call: Call<'_>, event: &Event) -> Resu
         let theirs: Vec<String> = theirs.iter().filter_map(low).collect();
         let other: Option<String> = sqlx::query_scalar(&format!(
             "SELECT name FROM {} k WHERE workspace_id=$1 AND id<>$2 AND id<>$3 AND archived_at IS NULL AND scope=$4
-               AND (lower({main})=ANY($5) OR EXISTS(SELECT FROM unnest({more}) m WHERE lower(m)=ANY($5))) LIMIT 1",
-            pair.table
+               AND (scope='workspace' OR {}=$6) AND (lower({main})=ANY($5) OR EXISTS(SELECT FROM unnest({more}) m WHERE lower(m)=ANY($5))) LIMIT 1",
+            pair.table,
+            human_of!("k.workspace_id", "k.creator_id"),
         ))
         .bind(workspace)
         .bind(keep)
         .bind(gone)
         .bind(text(&pair.gone, "scope"))
         .bind(theirs)
+        .bind(viewer.owner)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?;

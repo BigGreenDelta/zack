@@ -641,6 +641,31 @@ async fn an_address_is_on_one_contact_after_a_merge_is_taken_back() {
     assert!(w.row("contacts", gone).await["archived_at"].is_string());
 }
 
+/// What only Bob sees has the same address. Ada takes her merge back all the same, and learns nothing.
+#[tokio::test]
+async fn a_private_record_of_somebody_else_says_nothing_to_a_merge() {
+    let w = World::new().await;
+    let mine = |more: Value| {
+        let mut all = person("Ida", json!({"scope": "private"}));
+        all.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        all
+    };
+    let keep = w
+        .add("contacts", mine(json!({"email": "ida@example.test"})))
+        .await;
+    let gone = w
+        .add("contacts", mine(json!({"email": "holm@example.test"})))
+        .await;
+    w.merge(w.ada, "contact", keep, gone).await.unwrap();
+    let event = w.event().await;
+    let his = json!({"name": "Secret", "email": "holm@example.test", "creator_id": w.bob.actor});
+    w.add("contacts", mine(his)).await;
+    w.undo(w.ada, event).await.unwrap();
+    assert_eq!(w.row("contacts", gone).await["archived_at"], Value::Null);
+}
+
 /// Ids stand inside of views and suggestions as well. After a merge nothing but the history and the
 /// record itself names the one that is gone.
 #[tokio::test]

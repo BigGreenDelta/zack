@@ -142,7 +142,11 @@ pub(super) async fn advance(
                 },
             };
             match why {
-                Some(why) => run.problem(of, (None, row.name()), why, None),
+                Some(why) => {
+                    // What only one person sees by now has no name for anybody else who reads this.
+                    let name = row.name().filter(|_| seen.get(&row.id) == Some(&true));
+                    run.problem(of, (None, name), why, None);
+                }
                 None => undone.push(row.id),
             }
         }
