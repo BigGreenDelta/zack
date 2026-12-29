@@ -377,8 +377,12 @@ pub(crate) async fn heard(
             return Ok("ignored");
         }
         News::New(_) => {}
-        News::Changed(_) => drop(mark(&mut tx, ws, connector, &passed("changed")).await?),
-        News::Gone(_) => drop(mark(&mut tx, ws, connector, &passed("gone")).await?),
+        News::Changed(_) => {
+            mark(&mut tx, ws, connector, &passed("changed")).await?;
+        }
+        News::Gone(_) => {
+            mark(&mut tx, ws, connector, &passed("gone")).await?;
+        }
     }
     sources::gone(&mut tx, ws, SourceOf::Slack, &external).await?;
     if let Some((message, said)) = said
@@ -389,7 +393,7 @@ pub(crate) async fn heard(
         let place = tie.get::<&str, _>("place");
         let link = link(place, ts, message["thread_ts"].as_str());
         let room = message["subtype"] == "huddle_thread";
-        let mut line = Said {
+        let line = Said {
             project: tie.get("project_id"),
             source: SourceOf::Slack,
             kind: if room {
@@ -421,14 +425,18 @@ pub(crate) async fn heard(
                 .find(|n| !n.is_empty())
                 .unwrap_or(words::A_FILE);
             let external = format!("{external}/{id}");
-            line.kind = if huddle(name) {
+            let kind = if huddle(name) {
                 SourceKind::Huddle
             } else {
                 SourceKind::File
             };
-            line.external = &external;
-            line.title = name;
-            line.link = file["permalink"].as_str().or(link.as_deref());
+            let line = Said {
+                kind,
+                external: &external,
+                title: name,
+                link: file["permalink"].as_str().or(link.as_deref()),
+                ..line.clone()
+            };
             sources::put(&mut tx, ws, &line).await?;
         }
     }

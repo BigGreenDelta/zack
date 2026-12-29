@@ -163,7 +163,7 @@ RequestState = pending | open | pending_release | released | fallback | answered
   | approved | rejected | expired | withdrawn | revoked
 Request = Row + {kind:ask|handoff|takeover|approval|key,state:RequestState,from:Id,
   to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,late_at?:Time,url:str,
-  key_batch_id?:Id,snoozed_until?:Time}
+  key_batch_id?:Id,snoozed_until?:Time,files?:Attachment[]}
 RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str,several?:bool)
   | handoff(target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form)
   | takeover(parent:Id,instruction:str,where:str) | approval(changes:Change[]) | key(batch_id:Id)
