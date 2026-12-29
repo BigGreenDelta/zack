@@ -134,6 +134,26 @@ fn window(a: &mut Ask, q: &str, answers: [&str; 3]) {
     a.q = q.into();
     a.opts = answers.map(|label| Opt::new(label, Does::Answer)).collect();
 }
+/// A picture and a film came with the question, and one more picture goes along with the answer.
+fn files(s: &mut State) {
+    let shot = uuid::Uuid::from_u128(1);
+    card(s, "i2", |_, a| {
+        let file = |id, name: &str, mime: &str, size| model::Hung {
+            id: uuid::Uuid::from_u128(id),
+            name: name.into(),
+            mime: mime.into(),
+            size,
+            by: a.from.clone(),
+        };
+        a.files = vec![
+            file(1, "settings.png", "image/png", 214_000),
+            file(2, "walkthrough.mp4", "video/mp4", 8_400_000),
+        ];
+    });
+    let picture = include_bytes!("../assets/icon/dmg.png");
+    s.sample_picture(shot, picture.to_vec());
+    s.sample_held("i2", "wanted.png");
+}
 /// An agent of this person that said nothing for six minutes.
 fn quiet(s: &mut State) {
     let now = chrono::Utc::now();
@@ -243,6 +263,7 @@ pub static SCENES: &[Scene] = &[
             a.opts.iter_mut().skip(1).for_each(|o| o.on = false);
         });
     }),
+    ("card-files", files),
     ("card-window-command", |s| card(s, "i2", window_command)),
     ("card-window-plan", |s| card(s, "i2", window_plan)),
     ("card-refused-always", |s| {

@@ -101,6 +101,8 @@ enum Cmd {
     Undo(Vec<String>),
     /// The proof of an issue is not part of the replica.
     Look(String),
+    /// Something changed on the server that was no write of ours.
+    Pull,
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -243,7 +245,12 @@ impl Handle {
     fn submit(&mut self, cmd: Cmd) {
         let urgent = matches!(
             &cmd,
-            Cmd::Write(..) | Cmd::Retry(..) | Cmd::Keep(..) | Cmd::Undo(..) | Cmd::Page(..)
+            Cmd::Write(..)
+                | Cmd::Retry(..)
+                | Cmd::Keep(..)
+                | Cmd::Undo(..)
+                | Cmd::Page(..)
+                | Cmd::Pull
         );
         if self.tx.send(cmd).is_ok() {
             self.frame.confirmed = false;
@@ -265,6 +272,10 @@ impl Handle {
         self.hurry.notify_one();
         done.recv_timeout(SETTLE)
             .unwrap_or_else(|_| Err("Zack is still saving your last change.".into()))
+    }
+    /// Asks the server now, without waiting for its hint.
+    pub fn pull(&mut self) {
+        self.submit(Cmd::Pull);
     }
     /// Not a write: nobody but this disk hears of it.
     pub fn drafts(&mut self, drafts: Option<Value>) {
@@ -1534,6 +1545,8 @@ impl Worker {
             }
             // That asks the server, and the end of the round does.
             Cmd::Look(issue) => self.looks.push(issue),
+            // The same goes for this.
+            Cmd::Pull => {}
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();

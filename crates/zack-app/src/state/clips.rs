@@ -11,9 +11,9 @@ use zack_proto::{Id, original};
 /// Nobody answers one question with more than this on purpose.
 const MOST: usize = 10;
 /// What the server takes here, by the ending of the name.
-const ENDS: [&str; 15] = [
-    "png", "jpg", "jpeg", "gif", "webp", "mp4", "webm", "mov", "pdf", "txt", "log", "md", "csv",
-    "json", "zip",
+const ENDS: [&str; 18] = [
+    "png", "jpg", "jpeg", "gif", "webp", "mp4", "webm", "mov", "m4a", "mp3", "pdf", "txt", "log",
+    "md", "csv", "json", "zip", "diff",
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,6 +218,10 @@ impl State {
             self.clips.held.remove(&ask.id);
             return false;
         }
+        if self.clips.going(&ask.id) {
+            // The first answer counts.
+            return true;
+        }
         if self.offline {
             self.warn("Offline. Files need the server.", ToastAct::None);
             return true;
@@ -239,8 +243,8 @@ impl State {
         });
         true
     }
-    /// The answer goes as soon as the card itself says that its files are there. The server counts
-    /// every file as a change of the question, and an answer is to the question as it is now.
+    /// The answer goes as soon as the card itself says that its files are there, so it is an answer to
+    /// the question as the server has it now.
     pub(super) fn clips_there(&mut self) -> bool {
         let Some(going) = self.clips.going.take() else {
             return false;
@@ -275,7 +279,12 @@ impl State {
                 self.clips.seen.insert(id, seen);
                 None
             }
-            Moved::Hung(Ok(())) => None,
+            Moved::Hung(Ok(())) => {
+                if let Some(live) = &mut self.live {
+                    live.pull();
+                }
+                None
+            }
             Moved::Hung(Err(why)) => {
                 for h in self.clips.held.values_mut().flatten() {
                     h.sent &= h.id != id;
@@ -307,5 +316,9 @@ impl State {
     #[cfg(any(test, feature = "tooling"))]
     pub fn sample_picture(&mut self, id: Id, bytes: Vec<u8>) {
         self.clip_moved(id, Moved::Seen(Ok(bytes)));
+    }
+    #[cfg(any(test, feature = "tooling"))]
+    pub fn sample_held(&mut self, ask: &str, name: &str) {
+        self.clip_add(ask, name, vec![0]);
     }
 }

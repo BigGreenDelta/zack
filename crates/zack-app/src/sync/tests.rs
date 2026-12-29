@@ -1236,6 +1236,30 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     } else if line.contains(SYNC) && !f.pages.is_empty() {
         let at = line.split_once("&cursor=").map_or("0", |(_, at)| at);
         f.pages[at.parse::<usize>().unwrap()].clone()
+    } else if let Some(at) = line.strip_prefix("PUT /attachments/") {
+        // The question comes again with the file on it, and with the revision it had.
+        let (id, query) = at.split_once('?').unwrap();
+        assert!(
+            query.contains(&format!("subject=request&id={Q1}")),
+            "{query}"
+        );
+        let name = query.rsplit_once("name=").unwrap().1;
+        let mut question = match f.more.iter().position(|r| r.id == Q1) {
+            Some(n) => f.more.remove(n),
+            None => rows().into_iter().find(|r| r.id == Q1).unwrap(),
+        };
+        let mut files = question.data["files"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        files.push(
+            json!({"id": id, "name": name, "mime": "image/png", "size": body.len(),
+            "by": actor, "at": AT}),
+        );
+        question.data["files"] = files.into();
+        f.more.push(question);
+        f.rev += 1;
+        (200, json!({"id": id, "name": name}))
     } else if line.contains("since=0") {
         let objects: Vec<Value> = rows()
             .iter()
@@ -5186,6 +5210,62 @@ fn a_no_with_a_reason_can_become_a_house_rule() {
     // The same words twice are one rule.
     s.run(Act::Always("Never on a Friday.".into()), &mut tx);
     assert_eq!(s.house_box(true).text.text, "Never on a Friday.");
+}
+
+/// The answer goes out after its files, and only once.
+#[test]
+fn files_reach_the_question_before_the_answer_does() {
+    use crate::state::clips::Clip;
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "the question", |s| s.ask(Q1).is_some());
+    let folder = std::env::temp_dir().join(format!("zack-clips-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&folder).unwrap();
+    let paths = ["one.png", "two.png", "run.exe"].map(|name| folder.join(name));
+    for p in &paths {
+        std::fs::write(p, p.to_string_lossy().as_bytes()).unwrap();
+    }
+    ui.update(|s, tx| {
+        s.item = Some(Q1.into());
+        s.run(Act::Clip(Clip::Add(Q1.into(), paths.to_vec())), tx);
+        let held: Vec<_> = s
+            .clips
+            .held(Q1)
+            .iter()
+            .map(|h| (h.id, h.name.clone()))
+            .collect();
+        // No program goes along, and what is taken off again does not either.
+        assert_eq!(
+            held.iter().map(|h| &*h.1).collect::<Vec<_>>(),
+            ["one.png", "two.png"]
+        );
+        s.run(Act::Clip(Clip::Leave(Q1.into(), held[1].0)), tx);
+        s.run(Act::Choose(Q1.into(), 0), tx);
+        assert!(s.clips.going(Q1) && s.ask(Q1).is_some());
+        // Pressing it again is no second answer.
+        s.run(Act::Choose(Q1.into(), 1), tx);
+    });
+    wait(&mut ui, "the answer", |s| s.ask(Q1).is_none());
+    let sent = |f: &Mutex<Fake>| -> Vec<String> {
+        let f = f.lock().unwrap();
+        let all = f.seen.iter().map(|s| s.line.clone());
+        all.filter(|l| l.contains("/attachments/") || l.contains("request.answer"))
+            .collect()
+    };
+    wait(&mut ui, "both at the server", |_| sent(&fake).len() > 1);
+    let sent = sent(&fake);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].starts_with("PUT /attachments/") && sent[0].ends_with("name=one.png"));
+    let f = fake.lock().unwrap();
+    let answer = f
+        .seen
+        .iter()
+        .find(|s| s.line.contains("request.answer"))
+        .unwrap();
+    assert_eq!(answer.body["reply"]["text"], "Germany");
+    assert!(ui.state.clips.held(Q1).is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 /// An agent at work whose computer sends signs all the time, but which said nothing since then.

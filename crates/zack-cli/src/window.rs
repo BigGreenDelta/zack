@@ -257,13 +257,43 @@ fn call(tool: &str, input: &Map<String, Value>) -> (String, String) {
     }
     (what, lines.join("\n"))
 }
+/// An answer, and the files that came with it.
+#[derive(Clone, Debug)]
+struct Said {
+    text: String,
+    files: Vec<(Id, String)>,
+}
+impl Said {
+    fn of(request: &Value) -> Option<Self> {
+        let file = |f: &Value| {
+            let id = f["id"].as_str()?.parse().ok()?;
+            Some((id, f["name"].as_str()?.to_owned()))
+        };
+        // This program hangs none on a question, so they are all from the person.
+        let files = request["files"].as_array().into_iter().flatten();
+        Some(Self {
+            text: request["outcome"]["text"].as_str()?.to_owned(),
+            files: files.filter_map(file).collect(),
+        })
+    }
+    /// The words for the session. A file is fetched by its ID, under a name of the session's choice:
+    /// its own name is somebody's text and belongs in no command.
+    fn words(&self) -> String {
+        let mut text = self.text.clone();
+        for (id, name) in &self.files {
+            text += &format!("\nWith the file “{name}”. Save it with: zack file {id} --to <path>");
+        }
+        text
+    }
+}
 /// What Claude Code gets for the answers, or nothing if the window decides after all.
-fn output(kind: Kind, input: &Value, cards: &[Card], said: &[String]) -> Option<Value> {
-    let first = said.first()?.as_str();
+fn output(kind: Kind, input: &Value, cards: &[Card], said: &[Said]) -> Option<Value> {
+    let words = said.first()?.words();
+    let first = said.first()?.text.as_str();
     let decision = match kind {
         Kind::Questions => {
             let answers = cards.iter().zip(said);
-            let answers = answers.map(|(card, said)| (card.question.clone(), said.clone().into()));
+            let answers = answers.map(|(card, said)| (card.question.clone(), said.words().into()));
             let mut input = input.clone();
             input["answers"] = Value::Object(answers.collect());
             json!({"behavior":"allow","updatedInput":input})
@@ -276,7 +306,7 @@ fn output(kind: Kind, input: &Value, cards: &[Card], said: &[String]) -> Option<
         Kind::Command if first == REFUSE => json!({"behavior":"deny","message":"No."}),
         Kind::Command if first == LEAVE => return None,
         // Own words are never a yes.
-        Kind::Plan | Kind::Command => json!({"behavior":"deny","message":first}),
+        Kind::Plan | Kind::Command => json!({"behavior":"deny","message":words}),
     };
     Some(json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":decision}}))
 }
@@ -408,7 +438,7 @@ async fn ask(store: Store, profile: &str, hook: &Hook) -> Result<()> {
         }
         return said.map(drop);
     };
-    if kind == Kind::Command && said.first().is_some_and(|s| s == LEAVE) {
+    if kind == Kind::Command && said.first().is_some_and(|s| s.text == LEAVE) {
         let which = Which::Questions;
         Consent { which, until: None }.save(&store, profile)?;
     }
@@ -478,8 +508,8 @@ async fn wait(
     ids: &[Id],
     watch: &mut Watch,
     above: Option<&str>,
-) -> Result<Option<Vec<String>>> {
-    let mut said: Vec<Option<String>> = vec![None; ids.len()];
+) -> Result<Option<Vec<Said>>> {
+    let mut said: Vec<Option<Said>> = vec![None; ids.len()];
     let mut asked = Instant::now();
     loop {
         // After a look at the window, so that an answer there always wins.
@@ -499,7 +529,7 @@ async fn wait(
             let Ok(reply) = reply else { continue };
             let found = &reply.data()["items"][0];
             match found["state"].as_str() {
-                Some("answered") => *said = found["outcome"]["text"].as_str().map(str::to_owned),
+                Some("answered") => *said = Said::of(found),
                 Some("pending") => {}
                 // Withdrawn, or nobody decided.
                 _ => return Ok(None),
@@ -552,13 +582,28 @@ mod tests {
             cards.iter().map(|c| c.several).collect::<Vec<_>>(),
             [false, true]
         );
-        let said = ["Vue".to_owned(), "EU, US".to_owned()];
+        let said = [only("Vue"), only("EU, US")];
         let out = output(kind, &input, &cards, &said).unwrap();
         let decision = &out["hookSpecificOutput"]["decision"];
         assert_eq!(decision["behavior"], "allow");
         assert_eq!(decision["updatedInput"]["questions"], input["questions"]);
         let answers = json!({"Which framework?":"Vue","Which regions?":"EU, US"});
         assert_eq!(decision["updatedInput"]["answers"], answers);
+    }
+    fn only(text: &str) -> Said {
+        Said {
+            text: text.into(),
+            files: vec![],
+        }
+    }
+    #[test]
+    fn a_file_of_the_person_comes_along_with_the_answer() {
+        let id = Id::new_v4();
+        let said = Said::of(&json!({"outcome":{"text":"Like this"},
+            "files":[{"id":id,"name":"wanted.png"}]}));
+        let words = said.unwrap().words();
+        assert!(words.starts_with("Like this\nWith the file “wanted.png”"));
+        assert!(words.contains(&format!("zack file {id} --to")));
     }
     #[test]
     fn a_command_is_shown_whole_or_not_at_all() {
@@ -568,7 +613,7 @@ mod tests {
             all[0].detail,
             "rm -rf build\ndescription: Clean\ntimeout: 5"
         );
-        let says = |said: &str| output(kind, &input, &all, &[said.to_owned()]);
+        let says = |said: &str| output(kind, &input, &all, &[only(said)]);
         let decision = |said: &str| says(said).unwrap()["hookSpecificOutput"]["decision"].clone();
         assert_eq!(decision(RUN), json!({"behavior":"allow"}));
         assert_eq!(decision(REFUSE)["behavior"], "deny");
@@ -588,7 +633,7 @@ mod tests {
     fn a_plan_goes_on_only_with_the_button() {
         let input = json!({"plan":"# Plan\n1. Do it","planFilePath":"/p.md"});
         let (kind, all) = cards("ExitPlanMode", &input).unwrap();
-        let says = |said: &str| output(kind, &input, &all, &[said.to_owned()]).unwrap();
+        let says = |said: &str| output(kind, &input, &all, &[only(said)]).unwrap();
         let of = |said: &str| says(said)["hookSpecificOutput"]["decision"].clone();
         assert_eq!(of(GO), json!({"behavior":"allow","updatedInput":input}));
         assert_eq!(of("Add tests")["message"], "Add tests");

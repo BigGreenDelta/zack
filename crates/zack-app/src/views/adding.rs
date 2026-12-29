@@ -5,6 +5,7 @@ use crate::icons;
 use crate::papers;
 use crate::state::adding::{Add, Item, Stage};
 use crate::state::{Act, State};
+use crate::theme::Tokens;
 use rune::{El, col, el, row};
 use std::path::PathBuf;
 
@@ -34,6 +35,10 @@ pub fn target(s: &State, e: El, project: Option<&str>) -> El {
         Some(p) => format!("Add to {}", p.name),
         None => "Add to the wiki".into(),
     };
+    drop_here(t, e, &icons::PAGE, place)
+}
+/// While files are over `e`, it says what will happen to them.
+pub fn drop_here(t: &Tokens, e: El, icon: &'static rune::Icon, place: String) -> El {
     let note = overlay(
         t,
         row()
@@ -41,7 +46,7 @@ pub fn target(s: &State, e: El, project: Option<&str>) -> El {
             .h(40.0)
             .gap(8.0)
             .items_center()
-            .child(ic(&icons::PAGE, 16.0, t.ink2))
+            .child(ic(icon, 16.0, t.ink2))
             .child(cut(place, MEDIUM, t.ink)),
     );
     // Drawn inside the edge, so nothing moves while a file is over it.

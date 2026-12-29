@@ -3,6 +3,7 @@ use super::Room;
 use super::widgets::*;
 use crate::icons;
 use crate::model::*;
+use crate::state::clips::{self, Clip};
 use crate::state::{ACCESS, Act, FADE, Screen, Sheet, State, access_label};
 use crate::theme::Tokens;
 use rune::text::{RichLayoutOptions, measure, measure_with};
@@ -21,6 +22,8 @@ const LOW: f32 = 790.0;
 const BAR: f32 = 36.0;
 /// So high an answer in own words gets in a low window: three lines.
 const SAID: f32 = 60.0;
+/// How high a picture on a card gets. Pressing it opens it as large as it is.
+const PICTURE: f32 = 280.0;
 /// Below the card or the list, always: for what Enter does while there is more to read, and for what
 /// Zack has to say. So a message covers nothing, and nothing moves when it comes or goes.
 const FOOT: f32 = 48.0;
@@ -96,10 +99,19 @@ impl Fit {
                     true => measure("Send back", &[], MEDIUM, None).0 + 34.0,
                     false => 0.0,
                 };
-                let text = measure(said, &[], BODY, Some(card - 90.0 - send)).1;
-                let least = if review { 28.0 } else { 20.0 };
+                // The button for a file is as high as the one that sends work back.
+                let clip = if clips::takes(a.kind) { 36.0 } else { 0.0 };
+                let text = measure(said, &[], BODY, Some(card - 90.0 - send - clip)).1;
+                let held = if s.clips.held(&a.id).is_empty() {
+                    0.0
+                } else {
+                    36.0
+                };
+                let least = if review || clip > 0.0 { 28.0 } else { 20.0 };
                 let readers = s.db.readers(a).filter(|_| comments(a, said));
-                28.0 + text.clamp(least, SAID) + readers.map_or(0.0, |l| high(&l, META, card) + 6.0)
+                28.0 + held
+                    + text.clamp(least, SAID)
+                    + readers.map_or(0.0, |l| high(&l, META, card) + 6.0)
             }
             _ => 0.0,
         };
@@ -341,7 +353,7 @@ pub fn view(s: &State, room: Room) -> El {
         .child(body);
     // Always the same place in the tree, so nothing on the card starts anew when the line goes.
     // Named, or the drawer of the next page would pass for it and slide in from here.
-    let side = col()
+    let side = takes_files(s, col())
         .key("beside-list")
         .on_wheel(|s: &mut State, e, tx| s.flick(&e, tx))
         .grow(1.0)
@@ -654,7 +666,8 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         Some(x) => Some(changes(upper, x, room)),
         None if a.cx.is_empty() => None,
         None => Some(upper.text("context", &whole(s, &a.cx), CONTEXT, t.ink2)),
-    });
+    })
+    .children(hung(s, a, room, low));
     let mut time = None;
     top = match a.kind {
         AskKind::Handoff if low => {
@@ -764,11 +777,16 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             } else {
                 row().key("reply-key").children(caps(t, key, false))
             };
+            let clip = clips::takes(a.kind).then(|| {
+                let act = Act::Clip(Clip::Choose(a.id.clone()));
+                icon_button(t, &icons::CLIP, "Add a file", act).key("add-file")
+            });
             field(t, lines(input, if low { SAID } else { 160.0 }), focused)
-                .py(7.0)
+                .py(if clip.is_some() { 3.0 } else { 7.0 })
+                .children(clip)
                 .child(send)
         });
-        body = body.child(input.mt(12.0));
+        body = body.child(input.mt(12.0)).children(held_files(s, a));
         if comment {
             body = body.children(s.db.readers(a).map(|l| para(l, META, t.ink3).mt(6.0)));
         }
@@ -813,6 +831,116 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         foot = foot.flex_wrap().child(what.px(10.0));
     }
     sheen(t, card(body).child(foot))
+}
+
+/// What hangs on the question: a picture as it is, anything else by its name. In a low window every
+/// file has only its name, because the answers need the room.
+fn hung(s: &State, a: &Ask, room: f32, low: bool) -> Option<El> {
+    let t = &s.t;
+    // What goes along with the answer stands at the answer.
+    let own = |id| s.clips.held(&a.id).iter().any(|h| h.id == id);
+    let files: Vec<&Hung> = a.files.iter().filter(|f| !own(f.id)).collect();
+    if files.is_empty() {
+        return None;
+    }
+    let mut e = col().key("hung").gap(8.0).mt(12.0).items_start();
+    for f in files {
+        let open = on(Act::Clip(Clip::Open(f.id)));
+        let name = spelled(&f.name).into_owned();
+        let label = format!("Open {name}");
+        let shown = s.clips.picture(f.id).filter(|_| !low);
+        let one = match shown {
+            Some((image, [w, h])) => {
+                let (w, h) = (w.max(1) as f32, h.max(1) as f32);
+                let scale = (room / w).min(PICTURE / h).min(1.0);
+                el().size((w * scale).max(24.0), (h * scale).max(24.0))
+                    .radius(8.0)
+                    .border(1.0, t.line)
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
+                    .radius(8.0)
+                    .help(name)
+            }
+            None => row()
+                .h(32.0)
+                .max_w(room)
+                .px(10.0)
+                .gap(8.0)
+                .items_center()
+                .radius(8.0)
+                .border(1.0, t.line)
+                .hover_fill(t.hover)
+                .held(t.pressed)
+                .child(ic(&icons::CLIP, 14.0, t.ink3))
+                .child(cut(name, MEDIUM, t.ink))
+                .child(txt(crate::papers::size(f.size), num(META), t.ink3)),
+        };
+        let one = one
+            .key(format!("file-{}", f.id))
+            .role("button")
+            .label(label);
+        e = e.child(focusable(one.on_press(open), t));
+    }
+    Some(e)
+}
+/// What goes along with the answer, on one line.
+fn held_files(s: &State, a: &Ask) -> Option<El> {
+    let t = &s.t;
+    let held = s.clips.held(&a.id);
+    if held.is_empty() {
+        return None;
+    }
+    let going = s.clips.going(&a.id);
+    let mut e = row().key("held").h(28.0).mt(8.0).gap(6.0).items_center();
+    if going {
+        e = e.child(txt("Sending", META_M, t.ink3).role("status"));
+    }
+    for h in held {
+        let name = spelled(&h.name).into_owned();
+        let mut one = row()
+            .key(format!("held-{}", h.id))
+            .h(28.0)
+            .min_w(0.0)
+            .shrink()
+            .pl(8.0)
+            .pr(if going { 8.0 } else { 0.0 })
+            .gap(6.0)
+            .items_center()
+            .radius(6.0)
+            .fill(t.selected)
+            .child(ic(&icons::CLIP, 12.0, t.ink3))
+            .child(cut(&name, META_M, t.ink2));
+        if !going {
+            let leave = Act::Clip(Clip::Leave(a.id.clone(), h.id));
+            let label = format!("Leave out {name}");
+            one = one.child(icon_button(t, &icons::X, &label, leave));
+        }
+        e = e.child(one);
+    }
+    Some(e)
+}
+/// Lets files be dropped beside the list, for the answer to the open question.
+fn takes_files(s: &State, e: El) -> El {
+    let ask = s.item.as_ref().and_then(|id| s.ask(id));
+    let Some(a) = ask.filter(|a| clips::takes(a.kind) && !s.clips.going(&a.id)) else {
+        return e;
+    };
+    let id = a.id.clone();
+    let e = e
+        .on_drop_files(
+            move |s: &mut State, files: &[std::path::PathBuf], tx: &mut Tx| {
+                tx.instant();
+                s.pointer = true;
+                s.run(Act::Clip(Clip::Add(id.clone(), files.to_vec())), tx);
+            },
+        )
+        .on_drop_hover(|s: &mut State, over, tx| {
+            tx.instant();
+            s.clips.over = over;
+        });
+    match s.clips.over && s.ov.is_none() {
+        true => super::adding::drop_here(&s.t, e, &icons::CLIP, "Add to your answer".into()),
+        false => e,
+    }
 }
 
 /// Every change with what it replaces, each on its own, so no text can pass for another field. Then

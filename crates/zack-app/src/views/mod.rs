@@ -232,6 +232,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             }
         });
     }
+    if s.screen == Screen::Inbox && s.ov.is_none() && s.locked.is_none() {
+        // A picture from the clipboard goes along with the answer.
+        root = root.on_paste_content(|s: &mut State, c, tx| {
+            if s.clip_paste(c) {
+                tx.instant();
+            }
+        });
+    }
     if let Some(m) = crate::platform::context::view(s, size) {
         root = root.child(m);
     }
