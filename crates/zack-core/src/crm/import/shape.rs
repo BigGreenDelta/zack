@@ -48,6 +48,8 @@ pub(super) struct Shaped {
     pub refs: Vec<(&'static str, ImportKind, Vec<To>)>,
     /// The stage of a deal with everything that follows from it.
     pub stage: Map<String, Value>,
+    /// Columns that nobody said there. They only fill what is empty here.
+    pub weak: Vec<&'static str>,
     /// What says who it is: `m:` an address, `d:` a domain, `n:` a name.
     pub keys: Vec<String>,
     /// Other ids there that became this one.
@@ -69,7 +71,10 @@ impl Cells<'_> {
     }
     /// Text with at most so many characters. Only a long one tells that it was cut.
     fn text(&mut self, field: &str, most: usize) -> Option<String> {
-        let (text, short) = values::cut(values::clean(self.has(field)?), most);
+        let cell = values::clean(self.has(field)?);
+        // A name stands in one line, so that it is found again by it.
+        let line = (field == "name").then(|| cell.split_whitespace().collect::<Vec<_>>().join(" "));
+        let (text, short) = values::cut(line.as_deref().unwrap_or(cell), most);
         if short && most >= 1000 {
             self.problems.push((ImportWhy::Cut, None));
         }
@@ -122,7 +127,7 @@ pub(super) fn shape(sense: &Sense, of: ImportKind, data: &Map<String, Value>) ->
     };
     let mut out = match of {
         ImportKind::Contact => contact(sense, &mut cells),
-        ImportKind::Company => company(sense, &mut cells),
+        ImportKind::Company => company(sense, &mut cells, data),
         ImportKind::Deal => deal(sense, &mut cells),
         ImportKind::Note => note(sense, &mut cells),
         ImportKind::Task => task(sense, &mut cells),
@@ -172,6 +177,9 @@ fn contact(sense: &Sense, cells: &mut Cells) -> Shaped {
     }
     let both: Vec<String> = ["first_name", "last_name"].iter().filter_map(|f| cells.text(f, 90)).collect();
     let name = Some(both.join(" ")).filter(|n| !n.is_empty()).or_else(|| cells.text("name", 180));
+    if name.is_none() {
+        out.weak.push("name");
+    }
     let before_at = || Some(mails.first()?.split('@').next()?.chars().take(180).collect());
     let name = name.or_else(before_at).or_else(|| cells.text("company", 160));
     if name.is_none() {
@@ -197,14 +205,22 @@ fn contact(sense: &Sense, cells: &mut Cells) -> Shaped {
     out.refs.push(("companies", ImportKind::Company, companies));
     out
 }
-fn company(sense: &Sense, cells: &mut Cells) -> Shaped {
+fn company(sense: &Sense, cells: &mut Cells, data: &Map<String, Value>) -> Shaped {
     let mut out = Shaped::default();
     let site = cells.has("domain").or_else(|| cells.has("website"));
     let domain = site.and_then(values::domain);
     let mut domains: Vec<String> = cells.list("domains").iter().filter_map(|d| values::domain(d)).collect();
     domains.retain(|d| Some(d) != domain.as_ref());
     domains.truncate(20);
-    let name = cells.text("name", 180).or_else(|| domain.clone().map(|d| d.chars().take(180).collect()));
+    let name = cells.text("name", 180);
+    if name.is_none() {
+        out.weak.push("name");
+    }
+    // Only a guess from the address of somebody who works there.
+    if data.contains_key("=domain") {
+        out.weak.push("domain");
+    }
+    let name = name.or_else(|| domain.clone().map(|d| d.chars().take(180).collect()));
     if name.is_none() {
         out.out = Some(ImportWhy::NoName);
     }
@@ -245,6 +261,9 @@ fn deal(sense: &Sense, cells: &mut Cells) -> Shaped {
     put(&mut out.cols, "name", name);
     put(&mut out.cols, "cents", cells.read("amount", |c, w, _| values::cents(c, w)));
     let currency = cells.has("currency").map(|c| c.trim().to_uppercase()).filter(|c| is_currency(c));
+    if currency.is_none() {
+        out.weak.push("currency");
+    }
     out.cols.insert("currency".into(), currency.unwrap_or_else(|| sense.currency.clone()).into());
     put(&mut out.cols, "owner_id", owner(sense, cells, "owner"));
     let close: Option<Time> = cells.read("close_on", values::moment);

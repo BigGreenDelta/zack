@@ -60,6 +60,8 @@ words! {
         Cut,
         /// `with` is not among what comes over.
         Missing,
+        /// There is no room for `with`: Zack has as many as it can hold.
+        TooMany,
         /// Files stay in the other program.
         Files,
         /// Somebody changed it since, so it stays.
@@ -208,6 +210,7 @@ impl ImportWhy {
             Self::BadValue => format!("The value for {with} does not fit there."),
             Self::Cut => "The text was too long and is cut.".into(),
             Self::Missing => format!("It points at {with}, which does not come over."),
+            Self::TooMany => format!("There are too many already, so {with} stays there."),
             Self::Files => format!("{with} files stay in HubSpot."),
             Self::ChangedSince => "Somebody changed it since, so it stays.".into(),
             Self::UsedSince => "Something else needs it since, so it stays.".into(),

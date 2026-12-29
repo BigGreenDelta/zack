@@ -14,7 +14,9 @@ use sqlx::{Row, postgres::PgRow};
 use std::collections::BTreeMap;
 use zack_proto::{ErrorCode::*, *};
 
+mod blend;
 mod settle;
+mod setup;
 mod shape;
 mod undo;
 mod values;
@@ -295,6 +297,8 @@ async fn start(tx: &mut Tx<'_>, call: Call<'_>, input: ImportStart) -> Result<Ru
     if !known {
         return Err(wrong("zone"));
     }
+    // A deal needs a pipeline and a currency, and what a run would do is counted against them.
+    super::setup::first_use(tx, auth.workspace).await?;
     let scope = input.scope.unwrap_or(Scope::Workspace);
     let made = sqlx::query(
         "INSERT INTO crm_imports(workspace_id,id,actor_id,connection_id,private,source,account,key,mails,zone,scope)
@@ -726,16 +730,18 @@ pub struct Batch {
     pub people: Vec<(String, String, Option<String>)>,
     pub columns: Vec<Known>,
     pub problems: Vec<(ImportKind, ImportWhy, Option<String>)>,
+    /// Where the reader stood before, and where it stands now.
+    pub from: Value,
     pub place: Value,
     /// Nothing more comes.
     pub last: bool,
 }
-/// False if somebody stopped the run meanwhile.
+/// False if somebody stopped the run meanwhile, or another server was faster.
 pub async fn take(core: &Core, workspace: Id, id: Id, batch: Batch) -> Result<bool, ErrorCode> {
     let mut tx = core.pool.begin().await.map_err(db)?;
     crate::access::scope_tx(&mut tx, workspace, None).await?;
     let mut run = Run::load(&mut tx, workspace, id).await?.ok_or(NotFound)?;
-    if run.state != ImportState::Reading || run.place.read {
+    if run.state != ImportState::Reading || run.place.read || run.place.reader != batch.from {
         return Ok(false);
     }
     if let Some(name) = batch.account {
@@ -763,6 +769,17 @@ pub async fn take(core: &Core, workspace: Id, id: Id, batch: Batch) -> Result<bo
     run.save(&mut tx).await?;
     tx.commit().await.map_err(db)?;
     Ok(true)
+}
+/// Something went wrong again and again. A person can say that it goes on.
+pub async fn broke(core: &Core, workspace: Id, id: Id) -> Result<(), ErrorCode> {
+    let mut tx = core.pool.begin().await.map_err(db)?;
+    crate::access::scope_tx(&mut tx, workspace, None).await?;
+    let mut run = Run::load(&mut tx, workspace, id).await?.ok_or(NotFound)?;
+    if matches!(run.state, ImportState::Reading | ImportState::Writing | ImportState::Undoing) {
+        run.stop(ImportState::Failed);
+        run.save(&mut tx).await?;
+    }
+    tx.commit().await.map_err(db)
 }
 /// The reader cannot go on. With `by_itself` it tries again later, else a person has to do something.
 pub async fn halt(core: &Core, workspace: Id, id: Id, why: ImportWhy, with: Option<String>, by_itself: bool) -> Result<(), ErrorCode> {

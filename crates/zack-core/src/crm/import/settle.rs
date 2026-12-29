@@ -46,6 +46,16 @@ pub(super) fn print(data: &Map<String, Value>) -> String {
 }
 
 pub(super) async fn settle(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
+    // An earlier look planned something else.
+    sqlx::query(
+        "UPDATE import_rows SET is_id=NULL,does=NULL,plan=NULL,keys='{}'
+         WHERE workspace_id=$1 AND run_id=$2 AND (does IS NOT NULL OR keys<>'{}')",
+    )
+    .bind(run.auth.workspace)
+    .bind(run.id)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     look(tx, run).await?;
     people(tx, run).await?;
     fields(tx, run).await?;
@@ -231,7 +241,7 @@ async fn companies(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
     drop_derived(tx, run, ImportKind::Company, "name:").await?;
     let there = cells(tx, run, ImportKind::Company, ["name"]).await?;
     let there: HashSet<String> = there.into_iter().filter_map(|[name]| Some(values::name_key(&name?))).collect();
-    let mut named: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
+    let mut named: BTreeMap<String, (BTreeMap<String, u32>, BTreeSet<String>)> = BTreeMap::new();
     let mut found = cells(tx, run, ImportKind::Contact, ["company", "email", "companies", "main_company"]).await?;
     found.extend(cells(tx, run, ImportKind::Deal, ["company", "", "companies", "main_company"]).await?);
     for [name, mail, ids, main] in found {
@@ -242,13 +252,16 @@ async fn companies(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
         if key.is_empty() || there.contains(&key) {
             continue;
         }
-        let one = named.entry(key).or_insert_with(|| (name, BTreeSet::new()));
+        let one = named.entry(key).or_default();
+        *one.0.entry(name).or_default() += 1;
         let mail = mail.as_deref().and_then(|m| values::mail(values::parts(m).next()?));
         let domain = mail.as_deref().and_then(values::domain);
         one.1.extend(domain.filter(|d| !free_mail(d)));
     }
-    let all = named.into_iter().map(|(key, (name, domains))| {
+    let all = named.into_iter().map(|(key, (names, domains))| {
         let mut data = Map::new();
+        // As most of them write it.
+        let name = names.into_iter().max_by_key(|(_, n)| *n).map(|(name, _)| name);
         data.insert("=name".into(), name.into());
         // Two addresses that end differently do not say which one is theirs.
         if let (1, Some(domain)) = (domains.len(), domains.into_iter().next()) {
