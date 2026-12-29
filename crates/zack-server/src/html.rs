@@ -2,6 +2,7 @@
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod access;
 mod agents;
+mod crm;
 pub mod digest;
 mod folders;
 pub(crate) mod github;
@@ -90,8 +91,9 @@ const CARD: usize = PAGE_LIMIT - FRAME;
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
-    let [css, now] = [CSS, now::CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
-    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}' 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+    let [css, now, crm] =
+        [CSS, now::CSS, crm::CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
+    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}' 'sha256-{crm}' 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         .parse()
         .expect("policy characters")
 });
@@ -147,6 +149,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(files())
         .merge(help::routes())
         .merge(phone::routes())
+        .merge(crm::routes())
         .merge(now::routes())
         .merge(push::routes())
         .route("/marks.css", routing::get(mark::sheet))
@@ -173,6 +176,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/install", routing::get(install))
         .route("/install.sh", routing::get(install))
         .route("/install.ps1", routing::get(install_windows))
+        .layer(axum::middleware::from_fn(crm::remember))
         .layer(axum::middleware::from_fn(crate::lang::speak))
         .layer(tower_http::compression::CompressionLayer::new())
 }
@@ -497,7 +501,10 @@ impl Form {
 /// The signed-in person. Agents and API tokens have no business on these pages.
 async fn person(app: &App, parts: &Parts) -> Result<Option<Caller>, ErrorCode> {
     match auth::authenticate(app, parts, &[]).await {
-        Ok(caller) if caller.human && caller.via == Via::Cookie => Ok(Some(caller)),
+        Ok(caller) if caller.human && caller.via == Via::Cookie => {
+            crm::learn(app, &caller).await;
+            Ok(Some(caller))
+        }
         Ok(_) | Err(ErrorCode::Unauthenticated) => Ok(None),
         Err(code) => Err(code),
     }
