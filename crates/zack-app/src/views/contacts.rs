@@ -40,7 +40,7 @@ pub fn header_end(s: &State, head: El, width: f32) -> El {
         tabs.retain(|x| x.1);
     }
     let head = head.children(tab_strip(t, tabs, f32::MAX)).child(gap());
-    let tools = (on && s.has_crm()).then(|| crm::tools(s, width >= NAMED));
+    let tools = (on && s.has_crm()).then(|| crm::tools(s, false, width >= NAMED));
     head.children(tools.flatten()).child(menu)
 }
 

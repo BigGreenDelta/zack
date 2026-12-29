@@ -45,16 +45,18 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
         tabs.retain(|x| x.1);
     }
     // The tools give up their words before a tab leaves the strip.
-    let words = room.list() >= ROOMY && tabs_fit(&tabs, room.list() - WORDS);
+    let tight = room.list() < ROOMY;
+    let words = !tight && tabs_fit(&tabs, room.list() - WORDS);
     let mut end = vec![];
     if !away {
         end.push(filter_button(s, words));
-        end.extend(tools(s, words));
+        end.extend(tools(s, tight, words));
     }
     let more = icon_button(t, &icons::MORE, t!("contacts.more"), Do::More.into());
     end.push(more.key("crm-more"));
     let beside = match (words, room.covered > 0.0) {
         (true, _) => WORDS,
+        (_, true) if tight => 200.0,
         (_, true) => 250.0,
         _ => 300.0,
     };
@@ -94,7 +96,7 @@ fn archive(s: &State) -> El {
     outer.child(inner.children(rows))
 }
 /// What stands at the end of the header, here and in a project. `words`: there is room for them.
-pub(super) fn tools(s: &State, words: bool) -> Option<El> {
+pub(super) fn tools(s: &State, tight: bool, words: bool) -> Option<El> {
     let part = |i, name: &str, board| {
         let now = s.is_board() == board;
         let ink = if now { s.t.ink } else { s.t.ink3 };
@@ -109,14 +111,17 @@ pub(super) fn tools(s: &State, words: bool) -> Option<El> {
         part(&icons::LIST, t!("contacts.list"), false),
         part(&icons::BOARD, t!("contacts.board"), true),
     ];
-    layouts(s, false, words, parts)
+    layouts(s, tight, words, parts)
 }
 /// The line that adds one, and everybody below it. A project shows the same with only its own.
 pub(super) fn list(s: &State, cx: &mut Cx<State>, room: Room) -> Vec<El> {
     if !s.has_customers() {
-        return vec![add_line(s).mr(room.covered), nothing(s).mr(room.covered)];
+        return vec![
+            add_line(s, room).mr(room.covered),
+            nothing(s).mr(room.covered),
+        ];
     }
-    let line = (!s.is_board()).then(|| add_line(s).mr(room.covered));
+    let line = (!s.is_board()).then(|| add_line(s, room).mr(room.covered));
     let list = scroll("issues").role("listbox");
     let list = list.label(t!("crm_app.customers"));
     line.into_iter()
@@ -125,24 +130,29 @@ pub(super) fn list(s: &State, cx: &mut Cx<State>, room: Room) -> Vec<El> {
 }
 
 /// One line of typing adds one, several pasted ones add one each.
-fn add_line(s: &State) -> El {
+fn add_line(s: &State, room: Room) -> El {
     let e = row().min_h(ROW).py(4.0).px(16.0).gap(10.0).items_center();
     let e = e.border_sides([0.0, 0.0, 1.0, 0.0], s.t.line);
-    adding(s, e.child(ic(&icons::PLUS, 14.0, s.t.ink3)))
+    adding(s, room.list(), e.child(ic(&icons::PLUS, 14.0, s.t.ink3)))
 }
 /// The same as the first card of a column, as long as somebody types in it.
 pub(super) fn add_card(s: &State) -> Option<El> {
     let on = s.crm.lists.adding || !s.crm.lists.add.text.trim().is_empty();
     let e = blank_card(&s.t).border(1.0, s.t.accent.mark);
-    on.then(|| adding(s, e.gap(6.0)))
+    on.then(|| adding(s, ROOMY, e.gap(6.0)))
 }
-fn adding(s: &State, e: El) -> El {
+fn adding(s: &State, room: f32, e: El) -> El {
     let t = &s.t;
+    // Beside an open customer it stays one line.
+    let hint = match room < TIGHT {
+        true => t!("crm_app.new_customer"),
+        false => t!("crm_table.add_hint"),
+    };
     let local = &s.crm.lists;
     let input = text_input(&local.add, BODY)
         .key("crm-line")
         .label(t!("crm_app.new_customer"))
-        .placeholder(t!("crm_table.add_hint"), t.ink3)
+        .placeholder(hint, t.ink3)
         .color(t.ink)
         .wrap()
         .max_h(160.0)
@@ -285,8 +295,7 @@ pub(super) fn line(s: &State, c: &Customer, width: f32) -> El {
         let owner = c.owner(&s.db);
         let owner = (!owner.is_empty()).then(|| badge(s, &owner));
         e = e.child(row().w(18.0).children(owner));
-        let last = c.contacted().map(|at| at.to_rfc3339());
-        e = e.child(age(t, &last.unwrap_or_default()));
+        e = e.child(age(t, &s.since(c.contacted())));
     }
     let name = c.name();
     let e = end_row(e, s, (&main.id, name), label(s, c, &steps));
@@ -332,7 +341,7 @@ pub(super) fn card(s: &State, c: &Customer, room: f32) -> El {
     let last = c
         .contacted()
         .filter(|at| (s.now() - *at).num_days() >= LONG);
-    let last = last.map(|at| zack_i18n::worded(&ago(&at.to_rfc3339())).into_owned());
+    let last = last.map(|at| worded(&s.since(Some(at))).into_owned());
     let last = last.map(|at| t!("crm_table.last_contact", at = at));
     let e = blank_card(t)
         .child(first)

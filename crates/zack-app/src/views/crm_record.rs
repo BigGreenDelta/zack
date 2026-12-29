@@ -489,7 +489,7 @@ fn history(s: &State, c: &Customer) -> El {
             t.ink2,
         );
         let at = d.stage_since;
-        let e = entry(s, stage_ring(s, Some(x)), words, None, &at.to_rfc3339());
+        let e = entry(s, stage_ring(s, Some(x)), words, None, &s.since(Some(at)));
         all.push((Some(at), e));
     }
     all.sort_by_key(|x| (x.0.is_some(), std::cmp::Reverse(x.0)));
@@ -562,8 +562,8 @@ fn note(s: &State, n: &Note) -> El {
             .group_opacity(0.0, 1.0)
             .key(format!("entry-more-{}", n.id))
     });
-    let at = n.at.to_rfc3339();
-    let label = format!("{kind} {}", worded(&ago(&at)));
+    let at = s.since(Some(n.at));
+    let label = format!("{kind} {}", worded(&at));
     let e = entry(s, mark, words, more, &at).hover_group();
     e.key(format!("entry-{}", n.id))
         .role("article")

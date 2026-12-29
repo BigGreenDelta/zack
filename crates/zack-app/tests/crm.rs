@@ -2,6 +2,7 @@
 //! pointer and a keyboard, and that all of it is gone where a team does not use it.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use zack_app::model::*;
+use zack_app::state::contacts::ContactAct;
 use zack_app::state::crm::CrmAct;
 use zack_app::state::crm_lists::{Do, Tab};
 use zack_app::state::lists::Group;
@@ -428,6 +429,39 @@ fn cmd_k_finds_people_companies_and_deals() {
     s.apply(first.act);
     let on = RecordId::new(CrmKind::Contact, &*person.id);
     assert_eq!(s.record(), s.db.row_of(&on));
+}
+
+/// A company has one deal in one project, and its people can work on another one.
+#[test]
+fn a_project_shows_whose_deal_or_person_it_has() {
+    let mut ui = Ui::customers(false);
+    let here = |s: &State, id: &str| {
+        let deck = s.crm_deck();
+        let mut rows = deck.groups.iter().flat_map(|g| &g.1);
+        rows.any(|n| deck.id(&s.db, *n) == Some(id))
+    };
+    let s = ui.s();
+    let other = |c: &Customer| {
+        let at = c.project(&s.db);
+        !at.is_empty() && at != "import" && c.people.iter().all(|p| p.project != "import")
+    };
+    let mut all = s.db.deals.iter().filter_map(|d| s.db.customer_at(&d.id));
+    let one = all.find(|c| !c.people.is_empty() && other(c)).unwrap();
+    let (deal, person) = (one.main().id.to_string(), one.people[0].id.clone());
+    let open = |ui: &mut Ui| {
+        ui.run(Act::OpenProject("import".into()));
+        ui.run(Act::Contact(ContactAct::Tab(true)));
+        assert_eq!(ui.s().crm_project(), Some("import"));
+    };
+    open(&mut ui);
+    assert!(!here(ui.s(), &deal));
+    ui.0.update(|s, _| {
+        let mut all = s.db.contacts.iter_mut();
+        let one = all.find(|c| c.id == person).unwrap();
+        std::sync::Arc::make_mut(one).project = "import".into();
+    });
+    ui.settle();
+    assert!(here(ui.s(), &deal));
 }
 
 /// The sample is what somebody sees first, and the pictures are taken of it.
