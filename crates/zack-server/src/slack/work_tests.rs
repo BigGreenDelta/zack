@@ -89,9 +89,11 @@ impl Lab {
             .unwrap()
             .id
     }
+    // An issue from Slack has the same ID in every workspace of these tests, so the workspace is named.
     async fn moved(&self, issue: Id, status: &str) {
-        let rev: i64 = sqlx::query_scalar("SELECT rev FROM issues WHERE id=$1")
+        let rev: i64 = sqlx::query_scalar("SELECT rev FROM issues WHERE id=$1 AND workspace_id=$2")
             .bind(issue)
+            .bind(self.ws)
             .fetch_one(&self.db)
             .await
             .unwrap();
@@ -262,8 +264,9 @@ async fn pictures_and_films_come_into_the_same_message() {
         assert!(!text.contains("file_ids"), "{text}");
     }
     // Once it is private, no copy stays.
-    let rev: i64 = sqlx::query_scalar("SELECT rev FROM issues WHERE id=$1")
+    let rev: i64 = sqlx::query_scalar("SELECT rev FROM issues WHERE id=$1 AND workspace_id=$2")
         .bind(issue)
+        .bind(l.ws)
         .fetch_one(&l.db)
         .await
         .unwrap();
@@ -612,9 +615,10 @@ async fn only_a_full_member_is_somebody_in_zack() {
         assert_eq!(told["text"], words::stranger(), "{kind}");
     }
     assert!(l.issues().await.is_empty() && l.ties().await.is_empty());
-    let f = l.fake.lock().unwrap();
-    assert!(f.views.is_empty() && f.posts.is_empty());
-    drop(f);
+    {
+        let f = l.fake.lock().unwrap();
+        assert!(f.views.is_empty() && f.posts.is_empty());
+    }
     assert!(l.typed("UA", "real", "Fix it").await.starts_with("Made Z-"));
 }
 
