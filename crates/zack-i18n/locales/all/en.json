@@ -702,6 +702,8 @@
   "crm_first.pipeline": "Sales",
   "crm_first.talking": "Talking",
   "crm_first.won": "Won",
+  "crm_mail.more_receivers": "More receivers who are not shown here: {n}.",
+  "crm_mail.too_long": "The text of this mail was too long to keep all of it.",
   "crm_phone.add": "Add",
   "crm_phone.call_name": "Call {{name}}",
   "crm_phone.changed": "This changed while the page was open. Nothing was saved.",

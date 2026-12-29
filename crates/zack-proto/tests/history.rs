@@ -1045,10 +1045,11 @@ fn recorded() -> BTreeSet<String> {
         // Fields of customers, as the rules of a list name them.
         "about",
         "fields",
-        // Words of the phone pages and of the first pipeline.
+        // Words of the phone pages, of the first pipeline and under a mail.
         "contacts",
         "crm_app",
         "crm_first",
+        "crm_mail",
     ];
     const FILES: [&str; 13] = [
         "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html", "txt", "png", "mp4",

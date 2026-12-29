@@ -153,7 +153,7 @@ fn first(language: Option<&str>) -> (&'static str, [&'static str; 5]) {
     (name, FIRST.map(|(key, _)| word(key)))
 }
 /// The language of the person behind this member, if they ever said it.
-async fn language(tx: &mut Tx<'_>, p: AuthContext) -> Result<Option<String>, ErrorCode> {
+pub(super) async fn language(tx: &mut Tx<'_>, p: AuthContext) -> Result<Option<String>, ErrorCode> {
     sqlx::query_scalar(
         "SELECT h.digest_language FROM actors a JOIN actors h ON h.workspace_id=$1 AND h.id=coalesce(a.owner_id,a.id)
          WHERE a.workspace_id=$1 AND a.id=$2",
