@@ -60,6 +60,8 @@ const NAMES: &[&str] = &[
     "All",
     "Active",
     "Untitled",
+    "{} KB",
+    "{}.{} MB",
     // Marks in a text: `[!NOTE]`.
     "Note",
     "Tip",

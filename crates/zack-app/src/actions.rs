@@ -188,7 +188,7 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
 fn outside(s: &State, name: &str, on: &On) -> Option<Row> {
     s.outside_page(on)?;
     Some(Row {
-        also: "guest customer external share link question",
+        also: t!("rooms.also"),
         ..row(&icons::USERS, name, "", 2, Act::Outside(on.clone()))
     })
 }

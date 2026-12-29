@@ -74,6 +74,7 @@ impl Asked {
             ("company", "Northwind"),
             ("days", "7"),
         ];
+        fields.retain(|(name, _)| !more.iter().any(|(other, _)| other == name));
         fields.extend(more);
         let made = lab
             .submit(&path, cookie, &fields)
@@ -404,10 +405,14 @@ async fn the_host_hears_of_an_answer_once_and_no_agent_reads_it() {
     a.write(&a.link, "Use ISO 8601\nDone, says Mara")
         .await
         .is(200);
-    a.press(&a.cookie, &[("action", "keep"), ("rev", "4")])
-        .await
-        .is(303);
-    let input = json!({ "ref": format!("issue:{}", a.issue["id"].as_str().unwrap()) });
+    let kept = a
+        .press(&a.cookie, &[("action", "keep"), ("rev", "4")])
+        .await;
+    // To the comment, so nobody presses a second time.
+    let id = a.issue["id"].as_str().unwrap();
+    let there = format!("/issues/{id}#comments");
+    assert_eq!(kept.is(303).header("location"), there);
+    let input = json!({ "ref": format!("issue:{id}") });
     let detail = op(&a.lab, &agent, "issue.get", input).await;
     let body = detail["comments"]["items"][0]["body"].as_str().unwrap();
     assert!(
@@ -589,7 +594,11 @@ async fn a_customer_sees_how_far_their_project_is_and_no_issue() {
     // One press makes an issue of it.
     let csrf = lab.get(&path, &cookie).await.is(200).hidden("csrf");
     let press = [("csrf", csrf.as_str()), ("action", "keep"), ("rev", "1")];
-    lab.submit(&path, &cookie, &press).await.is(303);
+    let kept = lab.submit(&path, &cookie, &press).await.is(303);
+    let there = kept.header("location").to_owned();
+    assert!(there.starts_with("/issues/"), "{there}");
+    let page = lab.get(&there, &cookie).await.is(200);
+    assert!(page.body.contains("The basket is empty"));
     let made = "SELECT count(*) FROM issues WHERE workspace_id=$1 AND title='Acme GmbH: The basket is empty'";
     assert_eq!(lab.count(made).await, 1);
     lab.exec("UPDATE projects SET archived_at=now() WHERE workspace_id=$1")
@@ -638,4 +647,92 @@ async fn a_room_has_an_end_in_length_too() {
     a.write(&a.link, "one more").await.is(409);
     let (text, id) = (a.read(&a.link).await.is(200).body, a.host);
     assert!(text.contains("Message 200") && !text.contains(&id.to_string()));
+}
+
+#[tokio::test]
+async fn two_guests_with_one_name_are_not_each_other() {
+    let a = Asked::new().await;
+    a.press(&a.cookie, &[("action", "invite"), ("name", "Acme GmbH")])
+        .await
+        .is(303);
+    let page = a.lab.get(&a.path, &a.cookie).await.is(200);
+    let second = links(&page).into_iter().find(|l| *l != a.link).unwrap();
+    a.write(&a.link, "Friday").await.is(200);
+    a.write(&second, "Monday").await.is(200);
+    for (link, theirs) in [(&a.link, 1), (&second, 2)] {
+        let text = a.read(link).await.is(200).body;
+        let own = format!("Message {theirs} · Acme GmbH, your side");
+        assert_eq!(text.matches(", your side").count(), 1, "{text}");
+        assert!(text.contains(&own), "{text}");
+        let page = a.browse(link, "en").await.is(200).body;
+        assert_eq!(page.matches("<b>You</b>").count(), 1);
+        let said = page.split(&format!("id=\"m{theirs}\"")).nth(1).unwrap();
+        assert!(said.starts_with("><p class=\"fine\"><b>You</b>"), "{said}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_keeps_the_company_it_was_sent_with() {
+    let a = Asked::new().await;
+    let about = format!("issue/{}", a.issue["id"].as_str().unwrap());
+    let (_, second) = Asked::ask(&a.lab, &a.cookie, &about, &[("company", "Southwind")]).await;
+    for (link, own, other) in [
+        (&a.link, "Northwind", "Southwind"),
+        (&second, "Southwind", "Northwind"),
+    ] {
+        for text in [
+            a.read(link).await.is(200).body,
+            a.browse(link, "en").await.is(200).body,
+        ] {
+            assert!(text.contains(own) && !text.contains(other), "{text}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_copy_for_a_chat_ends_with_the_last_message() {
+    let mut a = Asked::new().await;
+    let about = format!("issue/{}", a.issue["id"].as_str().unwrap());
+    let long = "x".repeat(16_000);
+    let more = [("text", long.as_str())];
+    (a.path, a.link) = Asked::ask(&a.lab, &a.cookie, &about, &more).await;
+    let once = Id::new_v4().to_string();
+    let say = [
+        ("action", "say"),
+        ("challenge", once.as_str()),
+        ("text", "Correction: Monday, please."),
+    ];
+    a.press(&a.cookie, &say).await.is(303);
+    let page = a.browse(&a.link, "en").await.is(200).body;
+    let copy = page.split("<div data-live=\"paste\">").nth(1).unwrap();
+    let copy = copy.split("</pre>").next().unwrap();
+    assert!(copy.contains(&long) && copy.ends_with("Correction: Monday, please."));
+}
+
+#[tokio::test]
+async fn whoever_answers_too_late_gets_their_text_back() {
+    let a = Asked::new().await;
+    let page = a.browse(&a.link, "en").await.is(200);
+    // What the script needs to leave a draft alone.
+    for part in ["data-live=\"said\"", "data-last=\"0\"", "data-unsent=\""] {
+        assert!(page.body.contains(part), "{part}");
+    }
+    let (cookie, csrf) = (page.cookie(), page.hidden("csrf"));
+    let once = page.hidden("challenge");
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("challenge", &once),
+        ("action", "say"),
+        ("text", "Written for <b>an hour</b>"),
+    ];
+    a.press(&a.cookie, &[("action", "end")]).await.is(303);
+    let late = a.lab.submit(&a.link, &cookie, &fields).await.is(404);
+    assert!(
+        late.body.contains("Written for &lt;b&gt;an hour&lt;/b&gt;"),
+        "{}",
+        late.body
+    );
+    // An address that never was one says the same.
+    let never = a.lab.submit("/ask/x", &cookie, &fields).await.is(404);
+    assert_eq!(never.body, late.body);
 }

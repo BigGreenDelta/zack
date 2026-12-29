@@ -1,6 +1,6 @@
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '5s';
--- How this team calls itself towards people outside. 0088 adds it too, whichever comes first.
+-- How this team calls itself towards people outside, as a proposal for the next page. 0088 adds it too, whichever comes first.
 ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS company text;
 -- What somebody outside may see and answer: one question about an issue, or the page of a project for
 -- a customer. Who is outside never becomes an actor, so nothing here goes through `passes` or `rights`.
@@ -17,7 +17,8 @@ CREATE TABLE rooms (
     -- Whoever asked. They read along, and it ends when they leave.
     host_id uuid NOT NULL,
     FOREIGN KEY (workspace_id,host_id) REFERENCES actors(workspace_id,id),
-    -- As the host released it. A later change of the issue does not get out.
+    -- As the host released it. A later change of the issue or of the company's name does not get out.
+    company text NOT NULL CHECK (length(btrim(company)) BETWEEN 1 AND 80),
     title text NOT NULL CHECK (length(btrim(title)) BETWEEN 1 AND 180),
     body text NOT NULL CHECK (length(body) <= 16000),
     -- The customer sees how much of the project is done, and its milestones.

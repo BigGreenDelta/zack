@@ -63,8 +63,8 @@ pub struct Room {
     pub about: About,
     pub host: Id,
     pub host_name: String,
-    /// How the team calls itself towards people outside.
-    pub company: Option<String>,
+    /// How the team called itself when the room was opened.
+    pub company: String,
     pub title: String,
     pub body: String,
     pub progress: bool,
@@ -84,6 +84,8 @@ pub struct Grant {
 #[derive(Clone, Debug)]
 pub struct Message {
     pub n: i32,
+    /// The link it came over. Two of them can have the same name.
+    pub link: Option<Id>,
     /// The name on the link, or the host.
     pub who: String,
     /// Empty for the host themself.
@@ -117,12 +119,11 @@ pub struct Milestone {
     pub done: bool,
 }
 
-/// `r` is the room, `h` its host, `w` the workspace.
+/// `r` is the room, `h` its host.
 const ROOM: &str = "SELECT r.id,r.issue_id,r.project_id,r.host_id,r.title,r.body,r.progress,r.until,
-      zack_room_open(r) AS open,h.name AS host,w.company,
+      zack_room_open(r) AS open,h.name AS host,r.company,
       coalesce((SELECT max(m.n) FROM room_messages m WHERE m.workspace_id=r.workspace_id AND m.room_id=r.id),0) AS last
-    FROM rooms r JOIN actors h ON h.workspace_id=r.workspace_id AND h.id=r.host_id
-    JOIN workspaces w ON w.id=r.workspace_id";
+    FROM rooms r JOIN actors h ON h.workspace_id=r.workspace_id AND h.id=r.host_id";
 fn room(row: &PgRow) -> Result<Room, ErrorCode> {
     let about = match (row.get("issue_id"), row.get("project_id")) {
         (Some(issue), None) => About::Issue(issue),
@@ -195,7 +196,7 @@ pub async fn messages(
     after: i32,
 ) -> Result<Vec<Message>, ErrorCode> {
     sqlx::query(
-        "SELECT m.n,m.program,m.text,m.created_at,g.role,coalesce(g.name,a.name) AS who FROM room_messages m
+        "SELECT m.n,m.grant_id,m.program,m.text,m.created_at,g.role,coalesce(g.name,a.name) AS who FROM room_messages m
          LEFT JOIN room_grants g ON g.workspace_id=m.workspace_id AND g.id=m.grant_id
          LEFT JOIN actors a ON a.workspace_id=m.workspace_id AND a.id=m.actor_id
          WHERE m.workspace_id=$1 AND m.room_id=$2 AND m.n>$3 ORDER BY m.n",
@@ -211,6 +212,7 @@ pub async fn messages(
         let role: Option<&str> = row.get("role");
         Ok(Message {
             n: row.get("n"),
+            link: row.get("grant_id"),
             who: row.get("who"),
             role: role.map(Role::of).transpose()?,
             program: row.get("program"),
@@ -466,15 +468,18 @@ impl Core {
         if closed {
             return Err(InvalidTransition);
         }
-        sqlx::query("UPDATE workspaces SET company=$2 WHERE id=$1 AND company IS DISTINCT FROM $2")
-            .bind(viewer.workspace)
-            .bind(new.company.trim())
-            .execute(&mut *tx)
-            .await
-            .map_err(db)?;
+        // The first one is proposed from then on. Every room keeps its own.
+        sqlx::query(
+            "UPDATE workspaces SET company=$2 WHERE id=$1 AND coalesce(btrim(company),'')=''",
+        )
+        .bind(viewer.workspace)
+        .bind(new.company.trim())
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
         let made = sqlx::query(
-            "INSERT INTO rooms(workspace_id,id,issue_id,project_id,host_id,title,body,progress,until)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+make_interval(days=>$9))
+            "INSERT INTO rooms(workspace_id,id,issue_id,project_id,host_id,title,body,progress,until,company)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+make_interval(days=>$9),$10)
              ON CONFLICT(workspace_id,id) DO NOTHING",
         )
         .bind(viewer.workspace)
@@ -486,6 +491,7 @@ impl Core {
         .bind(new.body.trim())
         .bind(new.progress && project.is_some())
         .bind(new.days)
+        .bind(new.company.trim())
         .execute(&mut *tx)
         .await
         .map_err(db)?;

@@ -207,7 +207,7 @@ fn talk(said: &[Message], head: impl Fn(&Message) -> (String, String)) -> String
 /// A page that notices new messages by itself. It may be as long as what was said.
 fn live(status: u16, title: &str, attributes: &str, typed: &str, main: &str) -> Response {
     let limit = PAGE_LIMIT + 6 * typed.len() + main.len();
-    let main = format!("{main}<script>{SCRIPT}</script>");
+    let main = format!("{main}<script data-room=\"\">{SCRIPT}</script>");
     let mut reply = sized(limit + SCRIPT.len(), status, title, attributes, "", &main);
     let policy = policy_with(SCRIPT);
     let policy = policy.to_str().expect("policy characters");
@@ -584,10 +584,9 @@ async fn room_page(
     main += "</article>";
     let _ = write!(
         main,
-        "<section class=\"card\" data-last=\"{}\"><h2>{w1}</h2><p class=\"note\" data-new hidden><a href=\"{path}\">{w0}</a></p>",
+        "<section class=\"card\" data-last=\"{}\"><h2>{w0}</h2><div data-live=\"said\">",
         room.last,
-        w0 = t!("rooms.new_message"),
-        w1 = t!("rooms.messages")
+        w0 = t!("rooms.messages")
     );
     if said.is_empty() {
         main += &format!("<p>{w0}</p>", w0 = t!("rooms.nobody_yet"));
@@ -619,6 +618,7 @@ async fn room_page(
         };
         (format!("{who} · {}", moment(one.at)), more)
     });
+    main += "</div>";
     if room.open {
         main += &form(&format!(
             "<input type=\"hidden\" name=\"challenge\" value=\"{}\"><textarea class=\"t\" name=\"text\" rows=\"3\" required maxlength=\"{}\" aria-label=\"{a0}\" placeholder=\"{w0}\">\n{}</textarea><button name=\"action\" value=\"say\">{a1}</button>",
@@ -760,12 +760,7 @@ async fn one(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respon
     run.await.unwrap_or_else(home::unread)
 }
 /// Hands one message on to the agents here, by the hand of the host. It says whose words they are.
-async fn keep(
-    app: &App,
-    caller: &Caller,
-    form: &Form,
-    id: Id,
-) -> Result<Option<Response>, ErrorCode> {
+async fn keep(app: &App, caller: &Caller, form: &Form, id: Id) -> Result<Response, ErrorCode> {
     let n = form.rev.ok_or(ErrorCode::InvalidInput)?.get();
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
@@ -851,7 +846,7 @@ async fn keep(
         ),
     };
     phone::write(app, caller, form, input).await?;
-    Ok(Some(redirect(&to)))
+    Ok(redirect(&to))
 }
 fn first(text: &str) -> &str {
     text.lines()
@@ -882,7 +877,11 @@ async fn one_post(State(app): AppRef, Path(id): Path<Id>, request: Request) -> R
                     .await
                     .map(|_| ())
             }
-            "keep" => keep(&app, &caller, &form, id).await.map(|_| ()),
+            "keep" => match keep(&app, &caller, &form, id).await {
+                // To what came of it, so nobody presses twice.
+                Ok(there) => return Ok(there),
+                Err(code) => Err(code),
+            },
             "end" => core.room_end(p, id).await,
             "longer" => {
                 core.room_prolong(p, id, form.days.ok_or(ErrorCode::InvalidInput)?)

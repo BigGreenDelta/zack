@@ -14,7 +14,7 @@ A page for a customer works the same way. Choose **Page for a customer** on a pr
 
 ## What the other side does
 
-The link is one address. A browser shows a page. A program gets plain text.
+The link is one address. A browser shows a page, in English or German like the browser. A program gets plain text.
 
 | They use | What works |
 | --- | --- |

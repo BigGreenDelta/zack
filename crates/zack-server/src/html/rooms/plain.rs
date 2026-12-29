@@ -71,12 +71,7 @@ fn named(name: &str) -> String {
     short(&shown, 80)
 }
 fn host(room: &Room) -> String {
-    let company = room.company.as_deref().unwrap_or_default();
-    if company.is_empty() {
-        named(&room.host_name)
-    } else {
-        format!("{}, {}", named(&room.host_name), named(company))
-    }
+    format!("{}, {}", named(&room.host_name), named(&room.company))
 }
 pub(super) async fn show(
     app: &App,
@@ -164,7 +159,7 @@ pub(super) async fn show(
     let mut left = PLAIN;
     let mut more = false;
     for one in &said {
-        let mine = one.role == Some(grant.role) && one.who == grant.name;
+        let mine = one.link == Some(grant.id);
         let who = match (mine, one.program) {
             (true, _) => format!("{}, your side", named(&one.who)),
             (false, true) => format!("{}, written by an agent", named(&one.who)),

@@ -23,21 +23,30 @@ fn page_wanted(parts: &Parts) -> bool {
     let at = |kind| accept.find(kind).unwrap_or(usize::MAX);
     at("text/html") < at("text/markdown").min(at("text/plain"))
 }
-/// The one answer to every address that opens nothing.
-fn gone(parts: &Parts) -> Response {
+/// The one answer to every address that opens nothing. Whoever sends a text to one gets it back.
+fn gone(parts: &Parts, typed: &str) -> Response {
     if !page_wanted(parts) {
         return gone_plain();
     }
     let title = t!("rooms.link_dead");
     let body = format!(
-        "<article class=\"card\"><h1>{title}</h1><p>{}</p></article>",
-        t!("rooms.link_dead_why")
+        "<article class=\"card\"><h1>{title}</h1><p>{}</p>{}</article>",
+        t!("rooms.link_dead_why"),
+        if typed.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<label class=\"f\">{}<textarea class=\"t\" rows=\"8\" readonly>\n{}</textarea></label>",
+                t!("rooms.unsent"),
+                tagless(typed)
+            )
+        }
     );
-    layout(404, title, WIDE, &body)
+    sized(PAGE_LIMIT + 6 * typed.len(), 404, title, WIDE, "", &body)
 }
 fn trouble(parts: &Parts, code: ErrorCode) -> Response {
     match code {
-        ErrorCode::NotFound | ErrorCode::Expired => gone(parts),
+        ErrorCode::NotFound | ErrorCode::Expired => gone(parts, ""),
         _ if page_wanted(parts) => failed(code),
         _ => trouble_plain(code),
     }
@@ -96,14 +105,13 @@ async fn page(
     let pre = pre_cookie(app, parts).map_or_else(|| b64(&random::<16>()), str::to_owned);
     let path = parts.uri.path();
     let address = address(app, workspace, grant.id);
-    let company = room.company.as_deref().unwrap_or(&room.host_name);
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     let said = rooms::messages(&mut tx, workspace, room.id, 0).await?;
     let mut main = format!(
         "<article class=\"card\">{}<div class=\"top\"><b>{}</b><span>{}</span></div><h1>{}</h1>",
         note(message),
         cut(&room.host_name, 80),
-        cut(room.company.as_deref().unwrap_or_default(), 80),
+        cut(&room.company, 80),
         cut(&room.title, 180)
     );
     main += &shown(
@@ -118,9 +126,11 @@ async fn page(
     let _ = write!(
         main,
         "<p class=\"fine\">{} {}</p></article>",
-        t!("rooms.guest_note", company = cut(company, 80)),
+        t!("rooms.guest_note", company = cut(&room.company, 80)),
         t!("rooms.open_until_guest", when = moment(room.until))
     );
+    // The script puts new messages in here, and leaves what somebody types alone.
+    main += "<div data-live=\"said\">";
     if !said.is_empty() {
         let _ = write!(
             main,
@@ -128,7 +138,7 @@ async fn page(
             t!("rooms.so_far")
         );
         main += &talk(&said, |one| {
-            let mine = one.role == Some(grant.role) && one.who == grant.name;
+            let mine = one.link == Some(grant.id);
             let who = if mine {
                 t!("rooms.you").into()
             } else {
@@ -146,11 +156,11 @@ async fn page(
         });
         main += "</section>";
     }
+    main += "</div>";
     let _ = write!(
         main,
-        "<section class=\"card\" data-last=\"{}\"><p class=\"note\" data-new hidden><a href=\"{path}\">{}</a></p><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"challenge\" value=\"{}\"><label class=\"f\">{}<textarea class=\"t\" name=\"text\" rows=\"5\" required maxlength=\"{}\">\n{}</textarea></label><button class=\"p\" name=\"action\" value=\"say\">{}</button></form></section>",
+        "<section class=\"card\" data-last=\"{}\"><form method=\"post\" action=\"{path}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"challenge\" value=\"{}\"><label class=\"f\">{}<textarea class=\"t\" name=\"text\" rows=\"5\" data-unsent=\"{}\" required maxlength=\"{}\">\n{}</textarea></label><button class=\"p\" name=\"action\" value=\"say\">{}</button></form></section>",
         room.last,
-        t!("rooms.new_message"),
         csrf(app, &pre, path),
         Id::new_v4(),
         if grant.role == Role::Guest && said.is_empty() {
@@ -158,6 +168,7 @@ async fn page(
         } else {
             t!("rooms.your_message")
         },
+        t!("rooms.unsent"),
         rooms::TEXT,
         tagless(typed),
         t!("rooms.send_to", name = cut(&room.host_name, 80))
@@ -181,11 +192,11 @@ async fn page(
     };
     let _ = write!(
         main,
-        "<section class=\"card\"><details><summary>{}</summary><h3>{}</h3><p>{}</p>{}<h3>{}</h3><p>{}</p>{}</details></section>",
+        "<section class=\"card\"><details><summary>{}</summary><h3>{}</h3><p>{}</p><div data-live=\"paste\">{}</div><h3>{}</h3><p>{}</p>{}</details></section>",
         t!("rooms.let_ai"),
         t!("rooms.chat_in_browser"),
         t!("rooms.chat_how"),
-        copy(&fit(&paste, 14_000).0),
+        copy(&esc(&paste)),
         t!("rooms.agent_on_computer"),
         t!("rooms.agent_how"),
         copy(&esc(&line))
@@ -247,7 +258,13 @@ pub(super) async fn answer(
     let (parts, body) = request.into_parts();
     let request = Request::from_parts(parts.clone(), body);
     let run = async {
-        let (workspace, room, grant) = entered(&app, &parts, &token).await?;
+        let (workspace, room, grant) = match entered(&app, &parts, &token).await {
+            Err(ErrorCode::NotFound) if from_page(&parts) => {
+                let (parts, form) = submitted(&app, request).await?;
+                return Ok(gone(&parts, &form.text));
+            }
+            other => other?,
+        };
         if !from_page(&parts) {
             let (parts, body) = crate::read(request).await.map_err(|p| p.0.code)?;
             let n = send(&app, workspace, grant.id, &received(&parts, &body)?, None).await?;
@@ -291,6 +308,8 @@ pub(super) async fn answer(
                 let message = t!("rooms.guest_many");
                 again(429, message).await
             }
+            // It ended a moment ago.
+            Err(ErrorCode::NotFound) => Ok(gone(&parts, &typed)),
             Err(code) => Err(code),
         }
     };
