@@ -6,6 +6,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use std::ops::Deref;
 use std::sync::LazyLock;
+use zack_proto::rules::Zone;
 pub use zack_proto::{
     About, Company, CrmKind, CrmSettings, CrmView, Deal, DealStage, Direction, Field, FieldPatch,
     FieldValue, FieldValues, Id, LeadStatus, Lifecycle, NoteKind, Pipeline, StageKind, TaskKind,
@@ -127,9 +128,28 @@ pub fn merge(data: &mut Value, patch: &Value) {
     }
 }
 
+/// Where the days of the person begin and end, for everything that the server counts too: the rules
+/// of a view, and the day a deal closes. It is the zone in their profile. Without one, from an older
+/// server or in the sample, it is the one of this computer.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DaysOf(pub Option<chrono_tz::Tz>);
+impl Zone for DaysOf {
+    fn day(&self, at: DateTime<Utc>) -> NaiveDate {
+        match self.0 {
+            Some(zone) => zone.day(at),
+            None => chrono::Local.day(at),
+        }
+    }
+    fn start(&self, day: NaiveDate) -> DateTime<Utc> {
+        match self.0 {
+            Some(zone) => zone.start(day),
+            None => chrono::Local.start(day),
+        }
+    }
+}
 /// A deal came to another stage by this save: `ends` is `open`, `won` or `lost`. The server does the
 /// same. The end has a day, and opening it again takes that away.
-pub fn moved(deal: &mut Value, ends: Option<&str>, by: &Value, now: DateTime<Utc>) {
+pub fn moved(deal: &mut Value, ends: Option<&str>, by: &Value, now: DateTime<Utc>, days: DaysOf) {
     deal["stage_since"] = json!(now);
     match ends {
         Some("won" | "lost") => {
@@ -137,7 +157,7 @@ pub fn moved(deal: &mut Value, ends: Option<&str>, by: &Value, now: DateTime<Utc
                 deal["closed"] = json!(now);
             }
             // It closed on the day somebody named, if that is not still to come.
-            let today = now.with_timezone(&chrono::Local).date_naive();
+            let today = days.day(now);
             let day = known::<NaiveDate>(&deal["close_on"]);
             if day.is_none_or(|day| day > today) {
                 deal["close_on"] = json!(today);

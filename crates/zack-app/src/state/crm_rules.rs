@@ -13,10 +13,11 @@ use super::*;
 use crate::table::Memo;
 use rune::{Key, KeyEvent, Mods};
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use zack_i18n::{I18N, KEYS};
 use zack_proto::crm_fields::{self, Holds, Known, Points};
-use zack_proto::rules::{fold, takes_nothing};
-use zack_proto::{Is, Rule, RuleGroup, RuleValue, Rules, Short};
+use zack_proto::rules::{Zone, fold, takes_nothing};
+use zack_proto::{Is, Rule, RuleGroup, RuleValue, Rules, Scope, Short};
 
 mod typed;
 use typed::Days;
@@ -94,6 +95,8 @@ pub struct Local {
     lists: BTreeMap<CrmKind, List>,
     turn: u64,
     hits: Memo<(usize, usize)>,
+    /// The rows of the open menu.
+    rows: Memo<Vec<Choice>>,
     /// The text field of the open menu.
     pub text: TextEdit,
     /// The marked row, where several can be chosen.
@@ -102,6 +105,8 @@ pub struct Local {
     was: Option<(Is, Option<RuleValue>)>,
     pub name: TextEdit,
     pub private: bool,
+    /// The title that the rules made. Another one is the person's own.
+    titled: String,
 }
 
 /// One row of a menu.
@@ -143,10 +148,13 @@ impl Choice {
 /// A view comes on screen: the list shows what these rules let through. `view` is its ID if it is a
 /// saved one. What somebody changed there before is gone.
 pub fn show(s: &mut State, of: CrmKind, view: Option<&str>, rules: Option<&Rules>) {
+    // What held until now stays for the comparison, or nobody hears that the last rule is gone.
+    let old = s.crm.rules.lists.remove(&of);
     let list = List {
         view: view.map(String::from),
         base: rules.cloned().unwrap_or_default(),
         now: rules.cloned().unwrap_or_default(),
+        holds: old.and_then(|l| l.holds),
         ..List::default()
     };
     s.crm.rules.lists.insert(of, list);
@@ -164,6 +172,10 @@ pub fn now(s: &State, of: CrmKind) -> Option<&Rules> {
 pub fn turn(s: &State) -> u64 {
     s.crm.rules.turn
 }
+/// Days begin at another moment now, so "today" finds others.
+pub(super) fn days_moved(s: &mut State) {
+    s.crm.rules.turn += 1;
+}
 /// Somebody changed what the view says.
 pub fn strayed(s: &State, of: CrmKind) -> bool {
     let list = s.crm.rules.lists.get(&of);
@@ -176,7 +188,7 @@ pub fn from_view(s: &State, of: CrmKind) -> bool {
 }
 /// How many fit, and how many there are.
 pub fn hits(s: &State, of: CrmKind) -> (usize, usize) {
-    let day = s.today();
+    let day = s.db.days.day(s.now());
     let mut key = [0; 12];
     key[..9].copy_from_slice(&s.db.found_turns());
     key[9] = turn(s);
@@ -408,6 +420,57 @@ impl State {
             colon: plain && !matches!(rule.is, Is::Empty | Is::Filled),
         }
     }
+    /// Some rules as the title of a view.
+    pub(super) fn rules_title(&self, of: CrmKind, groups: &[RuleGroup]) -> String {
+        let all = groups.iter().flat_map(|g| &g.all);
+        let all: Vec<String> = all.map(|r| self.rule_said(of, r).whole()).collect();
+        all.join(", ").chars().take(60).collect()
+    }
+    /// The rules without anything that only some people see. A view for everybody would tell its
+    /// name, and the server refuses it.
+    pub(super) fn shared_rules(&self, of: CrmKind, rules: &Rules) -> Rules {
+        let fields = self.rule_fields();
+        let clean = |rule: &Rule| {
+            let field = crm_fields::find(of, &rule.field, &fields);
+            let kind = match field.map(|f| f.holds()) {
+                Some(Holds::One(what) | Holds::Many(what)) => match what {
+                    Points::Contact => CrmKind::Contact,
+                    Points::Company => CrmKind::Company,
+                    Points::Deal => CrmKind::Deal,
+                    _ => return Some(rule.clone()),
+                },
+                _ => return Some(rule.clone()),
+            };
+            let shared = |v: &&RuleValue| match v {
+                RuleValue::Text(id) => !self.is_private(&RecordId::new(kind, &**id)),
+                _ => true,
+            };
+            let all = listed(rule.value.as_ref());
+            let left: Vec<RuleValue> = all.iter().filter(shared).cloned().collect();
+            if left.len() == all.len() {
+                return Some(rule.clone());
+            }
+            let value = match &rule.value {
+                Some(RuleValue::Many(_)) if !left.is_empty() => Some(RuleValue::Many(left)),
+                _ => None,
+            };
+            value.is_some().then(|| Rule {
+                value,
+                ..rule.clone()
+            })
+        };
+        let groups = rules.any.iter().map(|g| RuleGroup {
+            all: g.all.iter().filter_map(clean).collect(),
+        });
+        Rules {
+            any: groups.filter(|g| !g.all.is_empty()).collect(),
+        }
+    }
+    /// The view that is about to be saved for everybody leaves something out.
+    pub fn rules_kept_back(&self, of: CrmKind) -> bool {
+        let rules = now(self, of).filter(|_| !self.crm.rules.private);
+        rules.is_some_and(|r| self.shared_rules(of, r) != *r)
+    }
     /// The groups as the bar and the panel draw them.
     pub fn rule_groups(&self, of: CrmKind) -> &[RuleGroup] {
         self.crm
@@ -494,6 +557,21 @@ impl State {
         let Some(of) = on(self) else {
             return vec![];
         };
+        // Drawing asks for them, and so does each key. Every record is looked at once for a text.
+        let x = &self.crm.rules;
+        let rule = match sheet {
+            Sheet::Rule { group, rule, .. } => self.rule_at(of, *group, *rule),
+            _ => None,
+        };
+        let mut asked = DefaultHasher::new();
+        let words = (&x.text.text, zack_i18n::now(), self.today());
+        format!("{of:?} {sheet:?} {rule:?} {:?} {words:?}", x.was).hash(&mut asked);
+        let mut key = [asked.finish(); 10];
+        key[..9].copy_from_slice(&self.db.found_turns());
+        let rows = x.rows.get(key, || self.look_for_rows(of, sheet));
+        rows.to_vec()
+    }
+    fn look_for_rows(&self, of: CrmKind, sheet: &Sheet) -> Vec<Choice> {
         match sheet {
             Sheet::Field { .. } => self.field_rows(of),
             Sheet::Rule { group, rule, .. } => {
@@ -1022,22 +1100,37 @@ pub(super) fn act(s: &mut State, act: Do) {
             }
         }
         Do::Save => {
-            let mut said: Vec<String> = vec![];
-            for g in s.rule_groups(of) {
-                said.extend(g.all.iter().map(|r| s.rule_said(of, r).whole()));
-            }
-            let name: String = said.join(", ").chars().take(60).collect();
-            s.crm.rules.name = TextEdit::new(name);
-            s.crm.rules.private = true;
+            let title = s.rules_title(of, s.rule_groups(of));
+            let x = &mut s.crm.rules;
+            (x.name, x.titled, x.private) = (TextEdit::new(title.clone()), title, true);
             show_sheet(s, Sheet::Save);
         }
-        Do::Private(private) => s.crm.rules.private = private,
+        Do::Private(private) => {
+            let all = Rules {
+                any: s.rule_groups(of).to_vec(),
+            };
+            let title = match private {
+                true => s.rules_title(of, &all.any),
+                false => s.rules_title(of, &s.shared_rules(of, &all).any),
+            };
+            let x = &mut s.crm.rules;
+            x.private = private;
+            if x.name.text == x.titled {
+                (x.name, x.titled) = (TextEdit::new(title.clone()), title);
+            }
+        }
         Do::Named => named(s, of),
         Do::Update => {
             let Some(id) = s.rules_view(of).map(String::from) else {
                 return;
             };
             let rules = now(s, of).cloned();
+            let view = s.db.crm_views.by_id(&id);
+            let shared = view.is_some_and(|v| v.visibility == Scope::Workspace);
+            if shared && rules.as_ref().is_some_and(|r| s.shared_rules(of, r) != *r) {
+                // Without that rule everybody would get another view than the one on screen.
+                return s.warn(t!("crm_rules.names_private"), ToastAct::None);
+            }
             let msg = t!("crm_rules.view_updated");
             let mut view = crm_lists::shape(s, of);
             view["rules"] = json!(rules);
@@ -1114,8 +1207,12 @@ fn named(s: &mut State, of: CrmKind) {
         true => "private",
         false => "workspace",
     };
+    let mut rules = now(s, of).cloned();
+    if !s.crm.rules.private {
+        rules = rules.and_then(|r| holding(&s.shared_rules(of, &r)));
+    }
     let mut view = json!({"of": of, "name": name, "visibility": scope, "position": position,
-        "rules": now(s, of)});
+        "rules": rules});
     // What the list has besides: its columns, how it is sorted, list or board.
     if let (Some(view), Value::Object(more)) = (view.as_object_mut(), crm_lists::shape(s, of)) {
         view.extend(more);
@@ -1125,6 +1222,10 @@ fn named(s: &mut State, of: CrmKind) {
     let id = uuid::Uuid::new_v4().to_string();
     let msg = t!("crm_rules.view_saved", name = name);
     s.save_setup(msg, SetUp::View, &id, view);
+    // The list shows the view as everybody gets it.
+    if rules != now(s, of).cloned() {
+        change(s, of, |now| *now = rules.unwrap_or_default());
+    }
     fixed(s, of, Some(id.clone()));
     crm_lists::kept(s, of, &id);
 }

@@ -193,6 +193,8 @@ impl Store {
             fix_old_queue(&tx)?;
             tx.execute(
                 "UPDATE checkpoint SET proven=CASE WHEN connection_id=?1 THEN proven END,
+                 knows=CASE WHEN connection_id=?1 THEN knows END,
+                 zone=CASE WHEN connection_id=?1 THEN zone END,
                  connection_id=?1,imports=?2 WHERE workspace=?3",
                 params![who.connection_id, json!(sources).to_string(), MAIN],
             )?;

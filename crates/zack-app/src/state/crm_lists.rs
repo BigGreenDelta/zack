@@ -151,6 +151,8 @@ pub struct Move {
     places: Vec<f64>,
     /// By hand, which is heard.
     dropped: bool,
+    /// The deals as they were before the form asked for something, so it writes over nobody.
+    seen: Vec<Option<sync::Seen>>,
 }
 pub struct Form {
     pub what: For,
@@ -494,11 +496,11 @@ impl State {
         })
     }
     /// Whoever looks, for the rules of the protocol.
-    pub fn crm_seen<'a>(&self, ground: &'a Ground, others: &'a Look<'a>) -> rules::Seen<'a> {
+    pub fn crm_seen<'a>(&'a self, ground: &'a Ground, others: &'a Look<'a>) -> rules::Seen<'a> {
         rules::Seen {
             me: self.me_id().unwrap_or_default(),
             now: self.now(),
-            zone: &chrono::Local,
+            zone: &self.db.days,
             fields: &ground.fields,
             pipelines: &ground.pipelines,
             others,
@@ -752,7 +754,24 @@ pub(super) fn act(s: &mut State, act: Do) {
             };
             s.ov = Some(Overlay::Crm(crm::Sheet::Lists(Sheet::View)));
         }
-        Do::ViewPrivate(private) => s.crm.lists.naming.private = private,
+        Do::ViewPrivate(private) => {
+            // A title that the rules made says no name of somebody that only some people see.
+            let naming = &s.crm.lists.naming;
+            let view = s.db.crm_views.by_id(&naming.of);
+            let title = view.and_then(|v| {
+                let rules = v.is.rules.as_ref()?;
+                let titles = [
+                    s.rules_title(v.of, &rules.any),
+                    s.rules_title(v.of, &s.shared_rules(v.of, rules).any),
+                ];
+                let made = titles.contains(&naming.name.text);
+                made.then(|| titles[usize::from(!private)].clone())
+            });
+            if let Some(title) = title.filter(|t| !t.is_empty()) {
+                s.crm.lists.naming.name = TextEdit::new(title);
+            }
+            s.crm.lists.naming.private = private;
+        }
         Do::ViewNamed => view_named(s),
         Do::ResetView => {
             let key = s.changed_key();
@@ -970,7 +989,16 @@ fn view_named(s: &mut State) {
     let id = naming.of.clone();
     s.ov = None;
     let msg = t!("crm_table.view_saved", name = name);
-    let data = json!({"name": name, "visibility": who});
+    let mut data = json!({"name": name, "visibility": who});
+    if who == Scope::Workspace
+        && let Some(view) = s.db.crm_views.by_id(&id)
+        && let Some(rules) = &view.is.rules
+    {
+        let shared = s.shared_rules(view.of, rules);
+        if shared != *rules {
+            data["rules"] = json!((!shared.any.is_empty()).then_some(shared));
+        }
+    }
     s.save_setup(msg, crm::SetUp::View, &id, data);
 }
 fn sort_menu(s: &mut State) {
@@ -1875,6 +1903,10 @@ fn to_stage(s: &mut State, mut ids: Vec<String>, stage: &str, places: Option<Vec
         dropped: places.is_some(),
         places: places.unwrap_or_else(|| places_in(s, &ids, stage, &None)),
         stage: stage.into(),
+        seen: ids
+            .iter()
+            .map(|id| s.record_seen(&RecordId::new(CrmKind::Deal, &**id)))
+            .collect(),
         ids,
     };
     let others = Look(&s.db);
@@ -1926,7 +1958,7 @@ fn move_to(s: &mut State, go: &Move, more: &Value) {
         (n, _) => tn!("crm_table.moved_many", n, stage = &*to.name),
     };
     let mut all = vec![];
-    for (id, place) in ids.iter().zip(places) {
+    for ((id, place), seen) in ids.iter().zip(places).zip(&go.seen) {
         let mut patch = json!({"position": place});
         if came(id) {
             patch["stage"] = json!(to.id);
@@ -1935,9 +1967,9 @@ fn move_to(s: &mut State, go: &Move, more: &Value) {
                 patch[key] = value.clone();
             }
         }
-        all.push((RecordId::new(CrmKind::Deal, id), patch));
+        all.push((RecordId::new(CrmKind::Deal, id), patch, seen.clone()));
     }
-    s.save_records(msg, all);
+    s.save_all(msg, all);
     if new > 0 && to.kind == StageKind::Won {
         s.sound(Sound::Won);
     } else if new > 0 && go.dropped {

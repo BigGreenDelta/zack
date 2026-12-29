@@ -12,7 +12,7 @@
 //! The aliases are `k` for contacts, `c` for companies, `d` for deals and `i` for issues. What the
 //! viewer may not see is already left out, archived records are not. `$1` to `$4` are the workspace,
 //! the actor, the owning human and whether private records are readable, as in `access`.
-use crate::access::{Viewer, db, total, unjson, unwire, wrong};
+use crate::access::{Viewer, db, scope_tx, total, unjson, unwire, wrong};
 use crate::{Tx, human_of};
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgArguments, PgRow};
@@ -31,14 +31,39 @@ pub struct Setup {
     pub zone: String,
     offset: chrono::FixedOffset,
 }
+/// The time zone of a person, as Postgres names it. People say where they are for their morning mail
+/// or for Slack. `$1` is the workspace, `$2` the person.
+const ZONE: &str =
+    "coalesce((SELECT CASE WHEN digest_zone<>'UTC' THEN digest_zone ELSE slack_zone END
+    FROM actors WHERE workspace_id=$1 AND id=$2),'UTC')";
+/// In which zone the days of whoever asks begin. A window that is told so finds the same records by
+/// "today" as [`Query`].
+pub async fn zone(pool: &sqlx::PgPool, who: &zack_proto::AuthContext) -> Result<String, ErrorCode> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    scope_tx(&mut tx, who.workspace, Some(who.actor)).await?;
+    // An agent has the days of the person it works for.
+    let person = "SELECT coalesce(owner_id,id) FROM actors WHERE workspace_id=$1 AND id=$2";
+    let person: Option<Id> = sqlx::query_scalar(person)
+        .bind(who.workspace)
+        .bind(who.actor)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?;
+    let zone = sqlx::query_scalar(&format!("SELECT {ZONE}"))
+        .bind(who.workspace)
+        .bind(person)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+    tx.commit().await.map_err(db)?;
+    Ok(zone)
+}
 impl Setup {
     pub async fn load(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Self, ErrorCode> {
-        // People say where they are for their morning mail or for Slack.
-        let clock = sqlx::query(
+        let clock = sqlx::query(&format!(
             "SELECT now,zone,extract(epoch FROM (now AT TIME ZONE zone)-(now AT TIME ZONE 'UTC'))::int AS ahead
-             FROM (SELECT clock_timestamp() AS now,coalesce((SELECT CASE WHEN digest_zone<>'UTC' THEN digest_zone ELSE slack_zone END
-                 FROM actors WHERE workspace_id=$1 AND id=$2),'UTC') AS zone) o",
-        )
+             FROM (SELECT clock_timestamp() AS now,{ZONE} AS zone) o",
+        ))
         .bind(viewer.workspace)
         .bind(viewer.owner)
         .fetch_one(&mut **tx)

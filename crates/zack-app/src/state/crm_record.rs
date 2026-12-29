@@ -4,11 +4,14 @@ use super::contacts::{brief, read_line, read_step};
 use super::crm::{Asker, CrmAct, Field};
 use super::crm_field::{self as field, read_moment, read_time};
 use super::*;
-use crate::model::{self, Contact, Direction, Id, Names, Note, NoteKind, StageKind, TaskKind};
+use crate::model::{self, Direction, Id, Names, Note, NoteKind, StageKind, TaskKind};
 use crate::sync::{No, Seen};
+use crate::table::Memo;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use rune::{Key, KeyEvent};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use zack_proto::Scope;
 use zack_proto::crm_fields::{self, Holds, Known, Points};
 
 /// What the line of everything that happened shows.
@@ -97,7 +100,7 @@ pub enum Part {
     Links,
 }
 /// What somebody looks for by typing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Seek {
     /// Something that belongs to the record.
     Of(CrmKind),
@@ -182,6 +185,9 @@ pub struct Moving {
     pub needs: Vec<String>,
     /// What was filled in for it.
     pub patch: Value,
+    /// The deal as it was when the dialog opened. Whoever fills in the same thing meanwhile is not
+    /// written over.
+    seen: Option<Seen>,
 }
 /// The field somebody types in.
 struct Open {
@@ -209,6 +215,9 @@ pub struct Local {
     /// The records of the list that somebody came from, in its order. The list sets it when it opens
     /// one, and the arrows on the page go through it.
     pub around: Vec<RecordId>,
+    /// All records of a kind by their names, and what the open search found.
+    sorted: Memo<Vec<RecordId>>,
+    found: Memo<Vec<Hit>>,
     /// The record that everything below belongs to.
     of: Option<RecordId>,
     pub part: Part,
@@ -539,10 +548,10 @@ pub(super) fn act(s: &mut State, act: Do) {
         }
         Do::Unlink(on) => s.tie(&r, &on, false),
         Do::Main(on) => {
-            let mut all = s.linked(&r, on.kind);
-            all.retain(|x| *x != on);
-            all.insert(0, on.clone());
-            let ids: Vec<Id> = all.iter().map(|x| model::wire_id(&x.id)).collect();
+            let mut ids = s.held(&r, on.kind);
+            let first = model::wire_id(&on.id);
+            ids.retain(|x| *x != first);
+            ids.insert(0, first);
             let name = brief(s.db.record_name(&on).unwrap_or_default());
             s.save_record(
                 t!("crm_app.is_main", name = name),
@@ -1145,6 +1154,7 @@ impl State {
             stage,
             needs,
             patch: json!({}),
+            seen: self.record_seen(r),
         });
         self.ov = Some(Overlay::Crm(crm::Sheet::Record(Sheet::Stage)));
         self.next_need();
@@ -1199,7 +1209,7 @@ impl State {
         );
         let mut patch = m.patch;
         patch["stage"] = json!(m.stage);
-        self.save_record(msg, &r, patch, None);
+        self.save_record(msg, &r, patch, m.seen);
     }
 
     // ── What happened ──────────────────────────────────────────────────────
@@ -1269,7 +1279,8 @@ impl State {
             .join(", ")
     }
     /// Everybody and everything that something is about which happens here: with a person also their
-    /// company and their open deals, as the server does it.
+    /// company and their open deals, as the server does it. Of what everybody sees nothing private is
+    /// named: a note would be hidden from the others, and the server refuses a task.
     fn concerns(&self, r: &RecordId) -> Vec<RecordId> {
         let mut all = vec![r.clone()];
         let open = |d: &RecordId| {
@@ -1288,6 +1299,7 @@ impl State {
             }
             _ => {}
         }
+        all.retain(|x| self.may_name(r, x));
         all.sort();
         all
     }
@@ -1455,6 +1467,64 @@ impl State {
         let found = found.into_iter().filter_map(here);
         found.map(|id| RecordId::new(kind, id)).collect()
     }
+    /// What a record itself says it belongs to, in its order. Those that were archived since are among
+    /// them, and stay when another one comes or goes.
+    fn held(&self, holder: &RecordId, kind: CrmKind) -> Vec<Id> {
+        let (db, id) = (&self.db, &holder.id);
+        let of_deal = |of: fn(&model::Deal) -> &Option<Vec<Id>>| {
+            let all = db.deal(id).and_then(|d| of(&d.is).clone());
+            all.unwrap_or_default()
+        };
+        match (holder.kind, kind) {
+            (CrmKind::Contact, CrmKind::Company) => {
+                let all = db.contact(id).into_iter().flat_map(|c| &c.companies);
+                all.map(|id| model::wire_id(id)).collect()
+            }
+            (CrmKind::Deal, CrmKind::Company) => of_deal(|d| &d.companies),
+            (CrmKind::Deal, CrmKind::Contact) => of_deal(|d| &d.contacts),
+            _ => vec![],
+        }
+    }
+    /// Only some people see it.
+    pub(crate) fn is_private(&self, r: &RecordId) -> bool {
+        let (db, id) = (&self.db, &r.id);
+        match r.kind {
+            CrmKind::Contact => db.contact(id).is_some_and(|c| c.private),
+            CrmKind::Company => db.company(id).is_some_and(|c| c.scope == Scope::Private),
+            CrmKind::Deal => db.deal(id).is_some_and(|d| d.scope == Scope::Private),
+            CrmKind::Task => db.issue(id).is_some_and(|i| i.private),
+        }
+    }
+    /// Whether the server lets the first one point at the second one. What everybody sees names
+    /// nothing private.
+    fn may_name(&self, holder: &RecordId, held: &RecordId) -> bool {
+        self.is_private(holder) || !self.is_private(held)
+    }
+    /// Whether this company is the other one or stands anywhere above it.
+    fn is_above(&self, up: &RecordId, company: &RecordId) -> bool {
+        let top = model::wire_id(&up.id);
+        let mut at = Some(model::wire_id(&company.id));
+        // Nobody has more levels than this, and a circle of somebody else ends here too.
+        for _ in 0..100 {
+            match at {
+                Some(id) if id == top => return true,
+                Some(id) => at = self.db.company(&id.to_string()).and_then(|c| c.parent),
+                None => return false,
+            }
+        }
+        false
+    }
+    /// Whether what was found can belong to the open record.
+    fn may_tie(&self, r: &RecordId, seek: Seek, on: &RecordId) -> bool {
+        match (seek, r.kind, on.kind) {
+            (Seek::Parent, ..) => self.may_name(r, on) && !self.is_above(r, on),
+            (_, CrmKind::Company, CrmKind::Company) => {
+                self.may_name(on, r) && !self.is_above(on, r)
+            }
+            _ if self.has_main(r, on.kind) => self.may_name(r, on),
+            _ => self.may_name(on, r),
+        }
+    }
     /// The record itself holds them, in an order that somebody chose.
     pub fn has_main(&self, r: &RecordId, kind: CrmKind) -> bool {
         matches!(
@@ -1476,12 +1546,10 @@ impl State {
             _ if self.has_main(r, on.kind) => (r, on),
             _ => (on, r),
         };
-        let mut all = self.linked(holder, held.kind);
-        all.retain(|x| x != held);
-        if together {
-            all.push(held.clone());
-        }
-        let ids: Vec<Id> = all.iter().map(|x| model::wire_id(&x.id)).collect();
+        let mut ids = self.held(holder, held.kind);
+        let one = model::wire_id(&held.id);
+        ids.retain(|x| *x != one);
+        ids.extend(together.then_some(one));
         let name = self.brief_name(on, &json!({}));
         let msg = match together {
             true => t!("crm_app.linked", name = name),
@@ -1495,19 +1563,33 @@ impl State {
         let (Some(seek), Some(r)) = (x.seek, self.record()) else {
             return vec![];
         };
+        let mut asked = DefaultHasher::new();
+        (seek, r, x.find.text.trim()).hash(&mut asked);
+        let db = &self.db;
+        let turns = [db.contacts.turn(), db.companies.turn(), db.deals.turn()];
+        let [a, b, c] = turns;
+        // Drawing asks again, and so does each key. Every record is looked at once for a text.
+        x.found
+            .get([asked.finish(), a, b, c], || self.look_for(r, seek))
+            .to_vec()
+    }
+    fn look_for(&self, r: &RecordId, seek: Seek) -> Vec<Hit> {
+        let x = &self.crm.record;
         let (kind, typed) = (seek.kind(), x.find.text.trim());
         let q = zack_proto::rules::fold(typed);
         let mut not = self.linked(r, kind);
         not.push(r.clone());
         let db = &self.db;
         let near = self.linked(r, CrmKind::Company);
+        // What was linked and then archived cannot be found, and what cannot be linked is not offered.
         let mut found: Vec<(bool, bool, String, RecordId)> = vec![];
         let mut take = |id: &str, name: &str, more: &str, close: bool| {
             let folded = zack_proto::rules::fold(name);
             let hit = folded.contains(&q) || !q.is_empty() && more.to_lowercase().contains(&q);
             let on = RecordId::new(kind, id);
             // Without a word only what is close by helps.
-            if hit && (!q.is_empty() || close) && !not.contains(&on) {
+            let wanted = hit && (!q.is_empty() || close) && !not.contains(&on);
+            if wanted && self.may_tie(r, seek, &on) {
                 found.push((!close, !folded.starts_with(&q), folded, on));
             }
         };
@@ -1544,7 +1626,7 @@ impl State {
         found.chain(new).collect()
     }
     fn found(&mut self, r: &RecordId, n: usize) {
-        let Some(hit) = self.hits().into_iter().nth(n) else {
+        let Some(hit) = self.hits().get(n).cloned() else {
             return;
         };
         let Some(seek) = self.crm.record.seek.take() else {
@@ -1627,31 +1709,45 @@ impl State {
         self.new_records(msg, vec![(kind, data)]).pop()
     }
     /// The records that the arrows go through: the list somebody came from, else all by name.
-    pub fn around(&self, r: &RecordId) -> Vec<RecordId> {
-        let list = &self.crm.record.around;
-        if list.contains(r) {
-            return list.clone();
+    pub fn around(&self, r: &RecordId) -> Around<'_> {
+        let x = &self.crm.record;
+        if x.around.contains(r) {
+            return Around::List(&x.around);
         }
-        let mut all: Vec<(String, String)> = match r.kind {
-            CrmKind::Contact => {
-                let all = self.db.contacts.iter();
-                all.map(|c: &Arc<Contact>| (c.name.to_lowercase(), c.id.clone()))
-                    .collect()
-            }
-            CrmKind::Company => {
-                let all = self.db.companies.iter();
-                all.map(|c| (c.name.to_lowercase(), c.id.clone())).collect()
-            }
-            CrmKind::Deal => {
-                let all = self.db.deals.iter();
-                all.map(|d| (d.name.to_lowercase(), d.id.clone())).collect()
-            }
-            CrmKind::Task => vec![],
+        let (db, kind) = (&self.db, r.kind);
+        let turn = match kind {
+            CrmKind::Contact => db.contacts.turn(),
+            CrmKind::Company => db.companies.turn(),
+            CrmKind::Deal => db.deals.turn(),
+            CrmKind::Task => 0,
         };
-        all.sort_unstable();
-        all.into_iter()
-            .map(|(_, id)| RecordId::new(r.kind, id))
-            .collect()
+        // The head asks for them each time it is drawn.
+        Around::All(x.sorted.get([kind as u64, turn], || {
+            let one = |name: &str, id: &String| (name.to_lowercase(), id.clone());
+            let mut all: Vec<(String, String)> = match kind {
+                CrmKind::Contact => db.contacts.iter().map(|c| one(&c.name, &c.id)).collect(),
+                CrmKind::Company => db.companies.iter().map(|c| one(&c.name, &c.id)).collect(),
+                CrmKind::Deal => db.deals.iter().map(|d| one(&d.name, &d.id)).collect(),
+                CrmKind::Task => vec![],
+            };
+            all.sort_unstable();
+            let all = all.into_iter();
+            all.map(|(_, id)| RecordId::new(kind, id)).collect()
+        }))
+    }
+}
+/// The records before and after one, in their order.
+pub enum Around<'a> {
+    List(&'a [RecordId]),
+    All(Arc<Vec<RecordId>>),
+}
+impl std::ops::Deref for Around<'_> {
+    type Target = [RecordId];
+    fn deref(&self) -> &[RecordId] {
+        match self {
+            Self::List(all) => all,
+            Self::All(all) => all,
+        }
     }
 }
 /// What to do, on which day and when: "Send the offer on Friday 14:00", "Am Freitag anrufen".

@@ -4,7 +4,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
 use zack_app::model::*;
 use zack_app::state::crm::CrmAct;
-use zack_app::state::crm_record::{Do, Seek, Tab, Write};
+use zack_app::state::crm_record::{Do, Hit, Seek, Tab, Write};
 use zack_app::state::{Act, Overlay, Screen, State};
 use zack_app::{keys, views};
 
@@ -334,6 +334,170 @@ fn people_companies_and_deals_are_linked_by_typing() {
     let deals = ui.s().db.deals_of(&r.id);
     let new = deals.iter().find(|d| d.name == "Two terminals").unwrap();
     assert!(new.companies.iter().flatten().count() == 1 && new.owner.is_some());
+}
+
+/// A contact that somebody archived is still in the deal: a link more or less takes nobody else out.
+#[test]
+fn a_link_leaves_the_archived_ones_where_they_are() {
+    let r = deal(&State::mock(), true);
+    let mut ui = Ui::on(&r);
+    let people = |ui: &Ui| -> Vec<String> {
+        let d = ui.s().db.deal(&r.id).unwrap();
+        d.contacts.iter().flatten().map(|c| c.to_string()).collect()
+    };
+    let wire = |ui: &Ui, n| wire_id(&contact(ui.s(), n).id).to_string();
+    let all = [wire(&ui, 0), wire(&ui, 1), wire(&ui, 2)];
+    ui.0.update(|s, _| s.save_record("Set", &r, json!({ "contacts": all }), None));
+    let away = contact(ui.s(), 1);
+    ui.0.update(|s, _| s.save_record("Gone", &away, json!({"archived": true}), None));
+    let new = contact(ui.s(), 5);
+    ui.act(Do::Seek(Seek::Of(CrmKind::Contact)));
+    let name = ui.s().db.contact(&new.id).unwrap().name.clone();
+    ui.keys(&name);
+    ui.key(Key::Enter);
+    let new = wire_id(&new.id).to_string();
+    let [a, b, c] = all;
+    assert_eq!(people(&ui), [&*a, &b, &c, &new]);
+    let third = contact(ui.s(), 1);
+    assert_eq!(wire_id(&third.id).to_string(), c);
+    ui.act(Do::Main(third.clone()));
+    assert_eq!(people(&ui), [&*c, &a, &b, &new]);
+    ui.act(Do::Unlink(third));
+    assert_eq!(people(&ui), [&*a, &b, &new]);
+}
+
+/// The server refuses a shared record that points at a private one, and a company above itself. So
+/// neither is offered.
+#[test]
+fn only_what_can_be_linked_is_offered() {
+    let mut ui = Ui::on(&deal(&State::mock(), true));
+    let r = ui.s().record().unwrap().clone();
+    let scope = |ui: &mut Ui, r: &RecordId, scope: &str| {
+        let scope = json!({ "scope": scope });
+        ui.0.update(|s, _| s.save_record("Seen by", r, scope, None));
+    };
+    let offers = |ui: &mut Ui, on: &RecordId, seek: Seek, name: &str| {
+        ui.open(on);
+        ui.act(Do::Seek(seek));
+        ui.keys(name);
+        let found = ui
+            .s()
+            .hits()
+            .contains(&Hit::Record(find(ui.s(), seek, name)));
+        ui.act(Do::Seek(seek));
+        found
+    };
+    fn find(s: &State, seek: Seek, name: &str) -> RecordId {
+        let kind = seek.kind();
+        let id = match kind {
+            CrmKind::Contact => s.db.contacts.iter().find(|c| c.name == name).map(|c| &c.id),
+            CrmKind::Company => {
+                s.db.companies
+                    .iter()
+                    .find(|c| c.name == name)
+                    .map(|c| &c.id)
+            }
+            _ => s.db.deals.iter().find(|d| d.name == name).map(|d| &d.id),
+        };
+        RecordId::new(kind, &**id.unwrap())
+    }
+    let linked = ui.s().linked(&r, CrmKind::Contact);
+    let person = (0..).map(|n| contact(ui.s(), n));
+    let person = person.into_iter().find(|c| !linked.contains(c)).unwrap();
+    let name = ui.s().db.contact(&person.id).unwrap().name.clone();
+    let title = ui.s().db.deal(&r.id).unwrap().name.clone();
+    let people = Seek::Of(CrmKind::Contact);
+    assert!(offers(&mut ui, &r, people, &name));
+    scope(&mut ui, &person, "private");
+    assert!(!offers(&mut ui, &r, people, &name));
+    // From the other side the deal is what would point at the person.
+    assert!(!offers(&mut ui, &person, Seek::Of(CrmKind::Deal), &title));
+    scope(&mut ui, &r, "private");
+    assert!(offers(&mut ui, &r, people, &name));
+    assert!(offers(&mut ui, &person, Seek::Of(CrmKind::Deal), &title));
+
+    let firm = |ui: &Ui, n: usize| {
+        let c = &ui.s().db.companies[n];
+        (RecordId::new(CrmKind::Company, &*c.id), c.name.clone())
+    };
+    let ((a, name_a), (b, name_b)) = (firm(&ui, 0), firm(&ui, 1));
+    assert!(offers(&mut ui, &a, Seek::Parent, &name_b));
+    let up = json!({"parent": a.id});
+    ui.0.update(|s, _| s.save_record("Under", &b, up, None));
+    assert!(!offers(&mut ui, &a, Seek::Parent, &name_b), "a circle");
+    assert!(
+        !offers(&mut ui, &b, Seek::Of(CrmKind::Company), &name_a),
+        "a circle"
+    );
+    let (c, name_c) = firm(&ui, 2);
+    scope(&mut ui, &c, "private");
+    assert!(!offers(&mut ui, &a, Seek::Parent, &name_c));
+}
+
+/// A note about a shared deal that names a private person is hidden from everybody else, and the
+/// server refuses such a task. So both name only the deal.
+#[test]
+fn what_everybody_reads_names_nobody_private() {
+    let named = |hidden: &[CrmKind]| {
+        let mut s = State::mock();
+        let (r, person) = (deal(&s, true), contact(&s, 0));
+        let link = json!({"contacts": [wire_id(&person.id).to_string()]});
+        s.save_record("Set", &r, link, None);
+        for x in [&r, &person] {
+            if hidden.contains(&x.kind) {
+                s.save_record("Hidden", x, json!({"scope": "private"}), None);
+            }
+        }
+        let mut ui = Ui::sized(s, (1440.0, 900.0));
+        ui.open(&r);
+        ui.act(Do::Write(Write::Call));
+        ui.keys("Likes it");
+        ui.click("record-then");
+        ui.keys("Send the offer");
+        ui.send();
+        let db = &ui.s().db;
+        let note = db.notes_of(&r.id);
+        let note = note.iter().find(|n| n.text == "Likes it").unwrap();
+        let task = db.issues.iter().find(|i| i.title == "Send the offer");
+        [&note.about, &task.unwrap().about].map(|all| all.contains(&person))
+    };
+    use CrmKind::{Contact, Deal};
+    assert_eq!(named(&[]), [true, true]);
+    assert_eq!(named(&[Contact]), [false, false]);
+    assert_eq!(named(&[Contact, Deal]), [true, true]);
+}
+
+/// Drawing a page or a search again asks no record again.
+#[test]
+fn a_long_list_is_sorted_and_searched_once() {
+    let mut s = State::mock();
+    let one = s.db.contacts[0].clone();
+    let many = (0..20_000).map(|n| {
+        let mut c = (*one).clone();
+        c.id = uuid::Uuid::from_u128(n + 1).to_string();
+        c.name = format!("Person {n}");
+        std::sync::Arc::new(c)
+    });
+    s.db.contacts.extend(many);
+    let r = RecordId::new(CrmKind::Contact, &*one.id);
+    s.apply(Act::Crm(CrmAct::Open(r.clone())));
+    let once_each = |what: &str, ask: &dyn Fn()| {
+        let first = std::time::Instant::now();
+        ask();
+        let first = first.elapsed();
+        let again = std::time::Instant::now();
+        (0..50).for_each(|_| ask());
+        let again = again.elapsed();
+        assert!(again < first * 10, "{what}: {first:?}, then {again:?}");
+    };
+    once_each("the arrows", &|| drop(s.around(&r)));
+    let on = deal(&s, true);
+    s.apply(Act::Crm(CrmAct::Open(on)));
+    s.apply(Act::Crm(CrmAct::Record(Do::Seek(Seek::Of(
+        CrmKind::Contact,
+    )))));
+    s.crm.record.find = rune::TextEdit::new("Person 12");
+    once_each("the search for a link", &|| drop(s.hits()));
 }
 
 #[test]
