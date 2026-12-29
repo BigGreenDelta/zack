@@ -42,22 +42,22 @@ pub async fn review(
         PageAction::Fix => review.fixed = true,
         PageAction::Unfix => review.fixed = false,
     }
-    let number = sqlx::query_scalar(
-        "UPDATE pages SET review=$3,author_id=$4,rev=rev+1,updated_at=now()
-         WHERE workspace_id=$1 AND id=$2 RETURNING rev",
+    // The audit event records the review. Only saves advance the text revision
+    // that pending suggestions and Undo refer to.
+    sqlx::query(
+        "UPDATE pages SET review=$3,author_id=$4,updated_at=now()
+         WHERE workspace_id=$1 AND id=$2",
     )
     .bind(viewer.workspace)
     .bind(input.id)
     .bind(Json(&review))
     .bind(viewer.actor)
-    .fetch_one(&mut **tx)
+    .execute(&mut **tx)
     .await
     .map_err(db)?;
-    snapshot(tx, viewer, input.id, None).await?;
-    index::refresh(tx, viewer.workspace, EntityKind::Page, input.id).await?;
     Ok(PageReviewOutput {
         id: input.id,
-        rev: rev(number)?,
+        rev: input.expected,
         review,
     })
 }

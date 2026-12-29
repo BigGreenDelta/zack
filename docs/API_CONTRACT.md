@@ -77,7 +77,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 Use `zack page due` or `page.due` to list visible pages that need checking. Archived pages stay out of the list.
 
-A person can run `zack page review wiki:guide --expected 3 --action check` to check the version they read. The server supplies the date and person. A change to the title or text makes a checked page due again. The action `due` requests another review. The actions `fix` and `unfix` set or remove a reminder that agents can only suggest edits. Removing it grants no new rights. Each action makes a page version. Read the state in `page.get` or `page.history`. A person can also call `page.review` through `zack_write`.
+A person can run `zack page review wiki:guide --expected 3 --action check` to check the version they read. The server supplies the date and person. A change to the title or text makes a checked page due again. The action `due` requests another review. The actions `fix` and `unfix` set or remove a reminder that agents can only suggest edits. Removing it grants no new rights. Each action writes an audit event and leaves the text revision unchanged. Read the current state in `page.get` and the state at each save in `page.history`. A person can also call `page.review` through `zack_write`.
 
 A fact needs a readable source reference. The optional source label takes up to 400 characters and defaults to the title at recording time. A quote must occur in that source. The label and quote stay with the fact when it is superseded and disappear with it when access to its source ends.
 

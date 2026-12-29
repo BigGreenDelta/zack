@@ -5732,8 +5732,8 @@ async fn wiki_review_uses_the_revision_and_person_of_the_form() {
     post(&form.hidden("csrf"), "1", "check").await.is(303);
     let form = lab.get(&path, &p.cookie).await.is(200);
     assert!(form.body.contains("Last checked"));
-    post(&form.hidden("csrf"), "1", "due").await.is(409);
-    post(&form.hidden("csrf"), "2", "due").await.is(303);
+    post(&form.hidden("csrf"), "2", "due").await.is(409);
+    post(&form.hidden("csrf"), "1", "due").await.is(303);
     let page = lab.get(&path, &p.cookie).await.is(200);
     assert!(page.body.contains("Due for review"));
     let list = lab.get("/find?show=review", &p.cookie).await.is(200);

@@ -2263,10 +2263,7 @@ async fn only_a_person_can_review_a_visible_version() {
         write!(w, w.agent, pages::save, suggestion),
         Ok(PageOrProposal::Proposal { .. })
     ));
-    assert_eq!(
-        write!(w, w.ada, pages::review, change(page.rev, PageAction::Check)),
-        Err(ErrorCode::StaleRevision)
-    );
+    assert_eq!(fixed.rev, page.rev);
     let checked = write!(
         w,
         w.bob,
@@ -2289,10 +2286,13 @@ async fn only_a_person_can_review_a_visible_version() {
         .await;
     assert!(changed.review.as_ref().unwrap().due);
     let history = read!(w, w.bob, pages::history, past(&page)).unwrap();
-    assert_eq!(history.items.len(), 4);
-    assert_eq!(history.items[1].review, Some(checked.review));
-    assert_eq!(history.items[2].review, Some(fixed.review));
-    assert_eq!(history.items[3].review, None);
+    assert_eq!(history.items.len(), 2);
+    assert_eq!(history.items[0].review, changed.review);
+    assert_eq!(history.items[1].review, None);
+    assert_eq!(
+        write!(w, w.ada, pages::review, change(page.rev, PageAction::Check)),
+        Err(ErrorCode::StaleRevision)
+    );
     let original = read!(w, w.bob, pages::get, version(&page, page.rev)).unwrap();
     assert_eq!(original.review, None);
     let unpublished = w.save(w.ada, rescope(&changed, Scope::Private)).await;
