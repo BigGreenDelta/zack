@@ -1,6 +1,6 @@
 use super::*;
 use zack_app::{
-    state::{Act, Overlay, Screen, State, ToastAct, wiki::Do},
+    state::{Act, Overlay, Screen, State, ToastAct, plan, wiki::Do},
     sync, views,
 };
 
@@ -257,7 +257,11 @@ async fn desktop_writes() {
     let ends = ui.state.db.project("billing").unwrap().to.unwrap();
     for (act, day) in [
         (
-            Act::Target("billing".into(), ends + 9),
+            Act::Plan(plan::Do::Put(plan::Drag {
+                of: plan::Bar::Project("billing".into()),
+                from: None,
+                to: Some(ends + 9),
+            })),
             date + chrono::Duration::days(9),
         ),
         (Act::Undo { sure: false }, date),

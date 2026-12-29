@@ -1271,7 +1271,7 @@ impl State {
             });
         }
         if !f.label.is_empty() {
-            let name = f.label.join(" and ");
+            let name = f.label.join(&format!(" {} ", t!("linear-lists.and")));
             add(3, t!("linear-lists.filter_label", name = name), &|f| {
                 f.label.clear()
             });

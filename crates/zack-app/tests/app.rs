@@ -1043,6 +1043,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::NewProject,
         Overlay::Keys,
         Overlay::Connect,
+        Overlay::ViewForm,
         Overlay::Question { issue },
     ];
     let enter = || (Key::Enter, Mods::default());
@@ -1053,6 +1054,13 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::Palette { .. } | Overlay::Peek { .. } | Overlay::Menu(_) | Overlay::Connect => {
             vec![enter()]
         }
+        Overlay::ViewForm => vec![enter()],
+        // These need an issue, a project or a file, and have their own tests.
+        Overlay::Props(_)
+        | Overlay::Plan(_)
+        | Overlay::File(_)
+        | Overlay::Import(_)
+        | Overlay::Pad => vec![],
         Overlay::Evidence | Overlay::Question { .. } => vec![send()],
         Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys => vec![],
     };
@@ -1064,6 +1072,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
                 &mut s.draft.desc,
                 &mut s.question,
                 &mut s.evidence,
+                &mut s.lists.form.name,
             ] {
                 field.text = "Something typed".into();
             }
@@ -1128,7 +1137,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
             sent += 1;
         }
     }
-    assert_eq!(sent, 9);
+    assert_eq!(sent, 10);
     // The main button of each dialog that holds something, so that none is overlooked.
     for main in [
         "Conflict, Copy draft",
@@ -1137,6 +1146,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         "NewIssue, Create",
         "NewProject, Create",
         "Connect, Sign in",
+        "ViewForm, Save view",
         "Question, Ask",
     ] {
         let found = pressed.iter().any(|p| p.starts_with(main));

@@ -177,12 +177,14 @@ pub(crate) async fn named_cycle(
     Ok(found.filter(|c| named || c.archived.is_none()))
 }
 
+/// A table, and how a row of it is read.
+type Kept<T> = (&'static str, fn(&PgRow) -> Result<T, ErrorCode>);
 /// The record a save is about. Only a person closes one or brings it back, and until then a closed
 /// one is not there for anybody else.
 async fn held<T>(
     tx: &mut Tx<'_>,
     call: Call<'_>,
-    (table, read): (&str, fn(&PgRow) -> Result<T, ErrorCode>),
+    (table, read): Kept<T>,
     id: Id,
     archived: Option<bool>,
 ) -> Result<Option<T>, ErrorCode> {
@@ -551,10 +553,7 @@ pub async fn milestone_save(
     if projects(tx, workspace, &[input.project]).await?.is_empty() {
         return Err(NotFound);
     }
-    let table = (
-        "milestones",
-        milestone as fn(&PgRow) -> Result<Milestone, ErrorCode>,
-    );
+    let table: Kept<Milestone> = ("milestones", milestone);
     let before = held(tx, call, table, input.id, input.archived).await?;
     guard(input.expected, before.as_ref().map(|m| m.rev))?;
     // Issues point at (project, milestone) together, so a used milestone cannot change project.
@@ -603,7 +602,7 @@ pub async fn cycle_save(
     {
         return Err(NotFound);
     }
-    let table = ("cycles", cycle as fn(&PgRow) -> Result<Cycle, ErrorCode>);
+    let table: Kept<Cycle> = ("cycles", cycle);
     let before = held(tx, call, table, input.id, input.archived).await?;
     guard(input.expected, before.as_ref().map(|c| c.rev))?;
     let row = sqlx::query(

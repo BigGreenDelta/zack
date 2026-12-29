@@ -931,7 +931,7 @@ fn grip(s: &State, e: El, i: &Issue, label: bool) -> El {
 
 /// What a column of `n` gets in this room. `rails` of them are folded to their edge.
 fn share(width: f32, n: usize, rails: usize) -> f32 {
-    let inner = width - 24.0 - 8.0 * (n as f32 - 1.0) - 44.0 * rails as f32;
+    let inner = width - 24.0 - 8.0 * (n as f32 - 1.0) - RAIL * rails as f32;
     (inner / n.saturating_sub(rails).max(1) as f32).max(216.0)
 }
 /// Why the lifted card cannot go to this column. It says so before it is dropped.
@@ -1005,14 +1005,14 @@ fn laned(s: &State, width: f32, groups: Vec<(Group, Vec<usize>)>) -> El {
         .collect();
     let total: f32 = columns_
         .iter()
-        .map(|c| if c.1 { 44.0 } else { wide } + 8.0)
+        .map(|c| if c.1 { RAIL } else { wide } + 8.0)
         .sum::<f32>()
         - 8.0;
     let heads = groups.iter().map(|(g, list)| {
         let folded = s.folded(g);
         let e = row()
             .key(format!("col-{}", g.key()))
-            .w(if folded { 44.0 } else { wide })
+            .w(if folded { RAIL } else { wide })
             .h(32.0)
             .px(8.0)
             .gap(10.0)
@@ -1086,7 +1086,7 @@ fn laned(s: &State, width: f32, groups: Vec<(Group, Vec<usize>)>) -> El {
             let lane = &build[*at].0;
             let all = columns_.iter().enumerate().map(|(c, (g, folded))| {
                 if *folded {
-                    return el().w(44.0);
+                    return el().w(RAIL);
                 }
                 let e = col().w(wide).h(CELL);
                 let e = if aimed(s, g, Some(lane)) {
