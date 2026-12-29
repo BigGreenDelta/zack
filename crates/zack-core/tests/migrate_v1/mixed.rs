@@ -96,3 +96,36 @@ async fn a_large_import_keeps_reviews_and_private_citations_across_a_repeat() {
         }
     }).await;
 }
+
+#[tokio::test]
+async fn a_wiki_check_can_quote_a_private_chat_without_naming_it_in_its_subject() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        sqlx::raw_sql(include_str!("../fixtures/v1_chats.sql"))
+            .execute(&v1)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"INSERT INTO ours_chore(subject,state,request,answer)
+            VALUES('{"kind":"wiki","job":"fact_check"}','answered',
+            '{"data":"{\"sources\":[{\"label\":\"Private diary\"}]}"}','{"quote":"Exact text"}')"#,
+        )
+        .execute(&v1)
+        .await
+        .unwrap();
+        let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None)
+            .await
+            .unwrap();
+        assert!(report.applied, "{:?}", report.blockers);
+        assert_eq!(
+            count(
+                &v2,
+                "SELECT count(*) FROM legacy_records WHERE source_table='ours_chore'
+            AND data::text ~ 'Exact text|Private diary'"
+            )
+            .await,
+            0
+        );
+    })
+    .await;
+}

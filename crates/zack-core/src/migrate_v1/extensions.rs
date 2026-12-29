@@ -601,13 +601,16 @@ pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
                 })
                 .transpose()?;
             let mut data = row.clone();
-            // A pending request or answer can copy a private transcript.
-            // Keep only the job details in the workspace archive.
+            // Wiki jobs name only pages. Their serialized prompts and answers can
+            // include private evidence without any reference back to the chat.
             if table == "ours_chore"
-                && uuid(&row["subject"], "source").is_some_and(|id| chats.contains(&id))
+                && !chats.is_empty()
+                && (row["subject"]["kind"] == "wiki"
+                    || uuid(&row["subject"], "source").is_some_and(|id| chats.contains(&id)))
             {
                 data["request"] = Value::Null;
                 data["answer"] = Value::Null;
+                data["reason"] = Value::Null;
             }
             mapper.report.rest.removed_secrets += archive::scrub(&mut data);
             let record = json!({"id":id,"source_table":table,"source_id":name,
