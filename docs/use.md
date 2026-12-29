@@ -40,6 +40,8 @@ What somebody waits for stands first in the Inbox, suggestions and notices below
 
 While something waits for you, Zack has an icon in the menu bar of a Mac or in the tray. It shows the newest question, and one press answers it. A question that does not fit there opens in the app. On GNOME, the tray needs an extension.
 
+An agent can put pictures and files on its question. A picture stands on the card, everything else opens with a press. To send a file with your answer, press the paperclip beside the field, drop the file on the card, or paste a picture. Up to 10 files of 25 MB each. The answer goes out once all of them are there. On the phone page and in Slack you do not see them yet.
+
 If you answer in your own words instead of picking an option, or send work back, press **Always so** in the message at the bottom. Zack puts your words into **How we work** for your agents. It counts once you save it.
 
 If one of your agents has said nothing for five minutes, the open issue shows how long, with **Ask it** and **Stop**. The agent reads it at its next step. A program that hangs does not read, so stop that one in its window.
@@ -72,7 +74,7 @@ Whether Claude Code may run a command is decided in its window. If it has waited
 zack answers all
 ```
 
-It asks for a yes in the terminal, so no agent turns it on by the way. It ends by itself after 12 hours, or sooner with **Stop asking here** on a card or `zack answers questions`. Only you can answer. The card shows the whole command, or it stays in the window. There is no "always allow", and an answer in your own words is a no. `zack answers off` leaves everything in the window.
+It asks for a yes in the terminal, so no agent turns it on by the way. It ends by itself after 12 hours, or sooner with **Stop asking here** on a card or `zack answers questions`. Only you can answer. The card shows the whole command, or it stays in the window. There is no "always allow", and an answer in your own words is a no. An agent that can move your mouse could press Allow too, so do not turn this on where one can. `zack answers off` leaves everything in the window.
 
 Codex and OpenCode ask in their own window, and Zack does not see it.
 

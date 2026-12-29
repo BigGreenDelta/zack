@@ -2097,6 +2097,8 @@ record! {
 pub type RequestListOutput = List<Request>;
 record! {
     pub struct RequestAskInput {
+        /// Hang pictures or files on it afterwards: `zack attach request:<id> shot.png`. Files of the
+        /// answer are in `files`: `zack file <id> --to <path>`.
         pub id: Id,
         pub to: Id,
         pub issue: Option<Id>,
