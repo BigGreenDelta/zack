@@ -249,10 +249,12 @@ async fn only_a_member_gets_a_code_and_only_an_owner_can_mail_an_invitation() {
 async fn a_relay_without_starttls_gets_neither_login_nor_mail() {
     let relay = Relay::new().await;
     let mut cmd = relay.configure(mail::server(), "starttls");
-    cmd.args(mail::TEST);
+    cmd.env("ZACK_PUBLIC_ORIGIN", "https://board.example.test:8443")
+        .args(mail::TEST);
     let plain = async {
         let (mut socket, _) = relay.accept().await;
-        expect(&mut socket, "220 ready", "EHLO ").await;
+        let hello = expect(&mut socket, "220 ready", "EHLO ").await;
+        assert_eq!(hello.trim(), "EHLO board.example.test");
         socket
             .write_all(b"250-relay\r\n250 AUTH PLAIN\r\n")
             .await

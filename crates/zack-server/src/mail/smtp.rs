@@ -2,7 +2,7 @@
 use lettre::{
     Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
     message::{Mailbox, MultiPart},
-    transport::smtp::{Error, authentication::Credentials},
+    transport::smtp::{Error, authentication::Credentials, extension::ClientId},
 };
 use std::{error::Error as _, io, time::Duration};
 use zack_proto::Id;
@@ -62,6 +62,11 @@ pub(super) fn settings(
     }
     .map_err(|_| t!("mail.setup"))?
     .port(port);
+    if let Some(origin) = get("ZACK_PUBLIC_ORIGIN").and_then(|s| reqwest::Url::parse(&s).ok())
+        && let Some(domain) = origin.domain()
+    {
+        client = client.hello_name(ClientId::Domain(domain.to_owned()));
+    }
     match (get("SMTP_USER"), get("SMTP_PASSWORD")) {
         (None, None) => {}
         (Some(user), Some(password)) => {
