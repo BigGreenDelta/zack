@@ -41,7 +41,8 @@ use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_i18n::worded;
 use zack_proto::{
     ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, PageGetInput, Proof,
-    ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
+    ProposalResolveInput, Ref, Reply, RequestAnswerInput, RequestStopInput, Rev, Review, Target,
+    Time,
     card::{self, Base, Card, Named, Offer},
     operation,
 };
@@ -2354,7 +2355,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
         (Kind::Ask, "seen") if d.mention => Some(Input::RequestStop(Box::new(RequestStopInput {
             id: d.id,
             expected,
-            reason: "Seen".to_owned().try_into()?,
+            reason: "Seen".into(),
         }))),
         (Kind::Ask, "several") if d.several => {
             let on = |(n, _): &(usize, &String)| form.ticks.contains_key(&format!("on{n}"));
