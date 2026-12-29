@@ -1079,6 +1079,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         Overlay::NewIssue,
         Overlay::NewProject,
         Overlay::Keys,
+        Overlay::Adding,
         Overlay::Connect,
         Overlay::ViewForm,
         Overlay::Question { issue },
@@ -1099,9 +1100,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         | Overlay::Import(_)
         | Overlay::Pad => vec![],
         Overlay::Evidence | Overlay::Question { .. } => vec![send()],
-        Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys => vec![],
-        // Nothing to add before a file is chosen.
-        Overlay::Adding => vec![],
+        Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys | Overlay::Adding => vec![],
     };
     let open = |ov: &Overlay| {
         let mut ui = Ui::new();
