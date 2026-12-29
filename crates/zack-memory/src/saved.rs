@@ -45,11 +45,16 @@ pub(crate) async fn verify(
     viewer: &Viewer,
     chat: Id,
     quote: Option<&str>,
-) -> Result<(String, Option<String>), ErrorCode> {
+) -> Result<(Ref, String, Option<String>), ErrorCode> {
     scope(tx, viewer.connection).await?;
-    let (date, text): (Time, String) = sqlx::query_as(
-        "SELECT coalesce(started_at,created_at),transcript FROM saved_chats
-         WHERE workspace_id=$1 AND owner_id=$2 AND id=$3",
+    // An identical v1 upload may have a second address. Store the live id so
+    // later reads, redactions and deletions all refer to the same chat.
+    let (id, date, text): (Id, Time, String) = sqlx::query_as(
+        "SELECT id,coalesce(started_at,created_at),transcript FROM saved_chats
+         WHERE workspace_id=$1 AND owner_id=$2 AND id=coalesce((
+            SELECT split_part(target_ref,':',2)::uuid FROM migration_map
+            WHERE workspace_id=$1 AND source_instance=$1::uuid::text AND source_table='source'
+              AND source_id=$3::uuid::text AND target_ref LIKE 'saved:%'),$3)",
     )
     .bind(viewer.workspace)
     .bind(viewer.reader)
@@ -76,6 +81,7 @@ pub(crate) async fn verify(
         None
     };
     Ok((
+        object_ref("saved", id),
         format!("Saved chat, {}", date.format("%-d %b %Y")),
         location,
     ))

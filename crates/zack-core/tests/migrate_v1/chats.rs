@@ -147,7 +147,54 @@ async fn move_chats(source: String, target: String) {
     let changed = call(ada, "saved.get", get.clone()).await.unwrap();
     assert_eq!(changed["result"], "Reviewed in v2");
     assert_eq!(changed["chat"]["rev"], "2");
-    call(ada, "saved.delete", json!({"id":first,"expected":"2"}))
+
+    // A late copy of the original still names the same part after redaction.
+    let duplicate = async || {
+        sqlx::query_scalar::<_, Id>(
+            "INSERT INTO source(id,created_by,kind,title,text,meta)
+             SELECT gen_random_uuid(),created_by,kind,title,text,meta FROM source WHERE id=$1
+             RETURNING id",
+        )
+        .bind(first)
+        .fetch_one(&v1)
+        .await
+        .unwrap()
+    };
+    let alias = duplicate().await;
+    assert!(run(false).await.applied);
+    let page = "40000000-0000-4000-8000-000000000001";
+    for address in [first, alias] {
+        let fact = json!({"id":Id::new_v4(),"page":page,"kind":"decision","text":"Keep the plan",
+            "source_ref":format!("saved:{address}"),"quote":"Exact text","valid_from":"2025-02-03T00:00:00Z"});
+        for who in [bob, limited] {
+            assert_eq!(
+                call(who, "fact.record", fact.clone()).await,
+                Err(ErrorCode::NotFound)
+            );
+        }
+        let made = call(ada, "fact.record", fact).await.unwrap();
+        assert_eq!(made["source_ref"], format!("saved:{first}"));
+        assert_eq!(made["quote"], "Exact text");
+    }
+    call(
+        ada,
+        "saved.redact",
+        json!({"id":first,"expected":"2","passages":["Exact text","Keep this","Save 1"]}),
+    )
+    .await
+    .unwrap();
+    duplicate().await;
+    for dry in [true, false, false] {
+        let repeated = run(dry).await;
+        assert!(repeated.blockers.is_empty(), "{:?}", repeated.blockers);
+        assert_eq!(repeated.saved_chats.unwrap().duplicate_addresses, 2);
+        let part = call(ada, "saved.get", get.clone()).await.unwrap();
+        assert_eq!(part["text"], original.replace("Exact text", "[removed]"));
+        assert_eq!(part["chat"]["title"], "[removed]");
+        assert_eq!(part["note"], "[removed]");
+        assert_eq!(count(&v2, "SELECT count(*) FROM saved_chats").await, 1500);
+    }
+    call(ada, "saved.delete", json!({"id":first,"expected":"3"}))
         .await
         .unwrap();
 
@@ -158,7 +205,7 @@ async fn move_chats(source: String, target: String) {
     for dry in [true, false, false] {
         let after = run(dry).await;
         assert!(after.blockers.is_empty(), "{:?}", after.blockers);
-        assert_eq!(after.saved_chats.unwrap().deleted_in_v2, 3);
+        assert_eq!(after.saved_chats.unwrap().deleted_in_v2, 5);
         assert_eq!(after.tables["source"].imported, 0);
         assert_eq!(after.tables["source"].unchanged, 1498);
         assert_eq!(

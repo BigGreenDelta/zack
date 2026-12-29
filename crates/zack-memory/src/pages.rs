@@ -275,9 +275,10 @@ pub async fn save(
             },
         ) if kind == "saved" => {
             nonblank(&evidence.note)?;
-            let (_, quote) =
+            let (source_ref, _, quote) =
                 crate::saved::verify(tx, viewer, *id, evidence.quote.as_deref()).await?;
             Some(Proof {
+                source_ref,
                 quote,
                 ..evidence.clone()
             })

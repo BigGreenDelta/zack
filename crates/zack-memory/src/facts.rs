@@ -165,11 +165,11 @@ pub async fn record_for_log(
         }
     }
     let (reference, label, quote) = if let Some(chat) = saved::id(&input.source_ref) {
-        let (label, quote) = saved::verify(tx, viewer, chat, input.quote.as_deref()).await?;
+        let verified = saved::verify(tx, viewer, chat, input.quote.as_deref()).await?;
         if caller.kind == ActorKind::Agent {
             crate::pages::direct(tx, viewer, &caller, input.page).await?;
         }
-        (input.source_ref, label, quote)
+        verified
     } else {
         let source = scope::resolve(tx, viewer, &input.source_ref).await?;
         if !private && scope::is_private(tx, viewer.workspace, &source).await? {
