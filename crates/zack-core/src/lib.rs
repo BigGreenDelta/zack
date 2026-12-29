@@ -326,7 +326,9 @@ impl Core {
                     brief
                 })
             }
-            Input::Ops(v) => serde_json::to_value(sync::ops(auth, &v, false)?),
+            Input::Ops(v) => {
+                serde_json::to_value(sync::ops(auth, &v, zack_proto::WebAccess::None)?)
+            }
             Input::Search(v) => {
                 serde_json::to_value(zack_memory::search::search(tx, auth, *v, question).await?)
             }

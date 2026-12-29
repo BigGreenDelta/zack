@@ -116,6 +116,7 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(home::wiki).post(home::wiki_post),
         )
         .route("/agents", routing::get(agents::show).post(agents::save))
+        .route("/agents/browser/{id}", routing::get(agents::picture))
         .route("/runner", routing::get(runner::show).post(runner::save))
         // The address of v1.
         .route(
@@ -403,6 +404,8 @@ struct Form {
     key: String,
     secret: String,
     agent: Option<Id>,
+    /// The browser of an agent.
+    browser: Option<Id>,
     /// Sent by the full view of a change only.
     all: Option<String>,
     /// Sent by a page that says who reads the answer.

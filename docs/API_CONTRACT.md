@@ -220,20 +220,24 @@ A key version can carry the one host it is for and its place in a request. Both 
 
 ## The web
 
-Only a server with `ZACK_WEB_URL` has these two. Without it they are in no list, and a call answers `invalid_input`. They are not in the registry above, because nothing of them is in the database. Over MCP they are in `zack_read`, over HTTP `POST /api/v1/op/web.search` and `/web.read`, in a shell `zack web search "axum release"` and `zack web read https://example.com`. `ops` tells about them like about an operation.
+Only a server with `ZACK_WEB_URL` has these, and only one with `ZACK_WEB_BROWSER=1` has `web.browse`. Without it they are in no list, and a call answers `invalid_input`. They are not in the registry above, because nothing of them is in the database. Over MCP the first two are in `zack_read` and `web.browse` is in `zack_write`, over HTTP `POST /api/v1/op/web.search` and `/web.read`, in a shell `zack web search "axum release"` and `zack web read https://example.com`. `ops` tells about them like about an operation.
 
 | Operation | Input fields | Output |
 |---|---|---|
 | `web.search` | `query:str,limit?:uint(1..20),domains?:str[],time_range?:day\|week\|month\|year,topic?:general\|news` | `{text:str}` |
 | `web.read` | `url:str` | `{text:str}` |
+| `web.browse` | `act:open\|click\|type\|choose\|press\|scroll\|back\|look\|close,session?:Id,url?:str,element?:str,text?:str` | `{session:Id,text:str}` |
 
 - `text` starts with a line that begins with `UNTRUSTED`. Everything below was written by strangers. It is never part of a tool list, an instruction or a log.
 - `web.search` returns 8 hits if `limit` is missing, each with title, address and an excerpt, and names the search engines that failed.
 - `web.read` takes an http or https address without a user and password. `forbidden` are other ports than 80 for http and 443 for https, addresses that are not public, names without a dot, `localhost`, and names that end in `.localhost`, `.local` or `.internal`. Zack refuses these itself. Sonde looks a name up and refuses one that leads to an address that is not public. A name that leads nowhere is `unavailable`. The text has at most 1 MiB. If the site turned the server away, wants a sign-in or needs a browser, a line above the text says so.
-- The query goes to public search engines, and a site sees the whole address. Neither is a place for a secret. A client that allows `zack_read` once for good allows these two with it.
-- In a minute 60 calls of a person or agent and 240 of a workspace, both operations together. At once 2 of a person or agent, 8 of a workspace and 16 in total, 60 seconds each. More answer `rate_limited`.
+- The query goes to public search engines, and a site sees the whole address. Neither is a place for a secret. A client that allows `zack_read` once for good allows the first two with it.
+- In a minute 60 calls of a person or agent and 240 of a workspace, all three operations together. At once 2 of a person or agent, 8 of a workspace and 16 in total, 60 seconds each. More answer `rate_limited`.
+- `web.browse` uses a browser at Sonde that nobody is signed in with. `open` starts one, or goes to another address with `session`. Every other act needs `session`: `click` an `element`, `type` a `text` into it, `choose` an option of it by its text, `press` a key, `scroll` down or with the text `up`, go `back`, `look` at the whole page, `close`. The answer to `open` and `look` is the page, to every other act what changed on it, each with elements like `[e7 button "Go"]`. An act with a field that is not its own is `invalid_input`. Uploads, scripts, sign-ins from Zack and keys from the Vault do not exist here.
+- The same rules hold for its addresses. Where a click or a redirect leads to an address that is not public, the browser ends. What the page loads by itself goes through the same check of Sonde.
+- A repeated `web.browse` with the same idempotency key gets the last answer again and clicks nothing. A session belongs to the person or agent that opened it and is `not_found` for everybody else. It ends after 15 minutes without use, after an hour, with `close`, with **Stop** of its person on `/agents`, and when the server stops. At once 2 of a person or agent, 4 of a workspace, 6 in total. Zack keeps the last picture in memory for that page only.
 - The log gets actor, operation, host of the page and outcome. Never a query, a path or text of a page.
-- `meta.web` in `/api/health` is `true` where it is on. `zack mcp` reads it once before it answers `tools/list`.
+- `meta.web` in `/api/health` is `true` where it is on, `meta.browser` where `web.browse` is. `zack mcp` reads it once before it answers `tools/list`.
 
 ## Newer fields
 

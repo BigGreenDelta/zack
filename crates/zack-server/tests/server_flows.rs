@@ -572,7 +572,7 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null, "web": false,
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null, "web": false, "browser": false,
         "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
@@ -622,7 +622,7 @@ async fn health_tells_the_truth() {
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
     let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": false,
-        "search_model": null, "web": false, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
+        "search_model": null, "web": false, "browser": false, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -1575,8 +1575,11 @@ async fn what_an_agent_reads_stays_small() {
     let version = json!({ "protocolVersion": "2025-03-26" });
     let hello = agent.rpc(&lab, "/mcp", "initialize", version).await;
     let sent = hello["result"]["instructions"].as_str().unwrap().len();
-    // With the web the list has two words more.
-    let tools = list["result"].to_string().len().max(tools_list(true).len());
+    // With the web and its browser the list has three words more.
+    let tools = list["result"]
+        .to_string()
+        .len()
+        .max(tools_list(zack_proto::WebAccess::Browses).len());
     let instruction = sent.max(instructions(true).len());
     let skill = BASE_SKILL_MD.len();
     assert!(BASE_SKILL_MD.contains("`zack keys call "));

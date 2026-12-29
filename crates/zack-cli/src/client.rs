@@ -11,7 +11,9 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
-use zack_proto::{ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, origin};
+use zack_proto::{
+    ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, WebAccess, origin,
+};
 use zeroize::{Zeroize, Zeroizing};
 
 pub const CLIENT_ID: &str = "zack-cli";
@@ -752,17 +754,18 @@ impl Client {
         };
         Ok(self.fetch(&request).await?.1)
     }
-    /// Whether this server searches and reads the web. `None` if it did not say so in time.
+    /// What this server has of the web. `None` if it did not say so in time.
     /// Asked without the sign-in, so a session that only starts renews no token.
-    pub async fn web(&self) -> Option<bool> {
+    pub async fn web(&self) -> Option<WebAccess> {
         let request = self.http.get(format!("{}/api/health", self.origin));
         let response = request.timeout(Duration::from_secs(2)).send().await.ok()?;
         let bytes = read_body(response, &self.origin).await.ok()?;
         let health: Value = serde_json::from_slice(&bytes).ok()?;
         // An older server does not name it.
+        let on = |name: &str| health["meta"][name] == true;
         health["meta"]
             .is_object()
-            .then(|| health["meta"]["web"] == true)
+            .then(|| WebAccess::told(on("web"), on("browser")))
     }
     pub async fn get_ops(
         &self,

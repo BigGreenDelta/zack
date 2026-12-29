@@ -119,9 +119,9 @@ pub(crate) async fn run(
     };
     if let Input::Ops(input) = &input {
         let told = if mcp {
-            ops_for_agents(input, app.web.is_some()).ok_or(ErrorCode::NotFound)?
+            ops_for_agents(input, web::Web::access(app.web.as_ref())).ok_or(ErrorCode::NotFound)?
         } else {
-            let page = sync::ops(caller.principal, input, app.web.is_some())?;
+            let page = sync::ops(caller.principal, input, web::Web::access(app.web.as_ref()))?;
             serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?
         };
         return Ok(Reply {
@@ -168,7 +168,7 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
             "Use name, kind, output, limit and cursor.",
         )
     })?;
-    let page = sync::ops(caller.principal, &input, app.web.is_some())?;
+    let page = sync::ops(caller.principal, &input, web::Web::access(app.web.as_ref()))?;
     let reply = ApiReply::Success {
         data: page,
         seq: head(&app, &caller).await?,
@@ -567,9 +567,15 @@ async fn op(
     let caller = auth::authenticate(&app, &parts, &body).await?;
     if let Some(op) = web_operation(&name) {
         let reply = ApiReply::Success {
-            data: web::answer(&app, &caller, op, &body)
-                .await
-                .map_err(Problem)?,
+            data: web::answer(
+                &app,
+                &caller,
+                op,
+                &body,
+                text(&parts.headers, "idempotency-key"),
+            )
+            .await
+            .map_err(Problem)?,
             seq: head(&app, &caller).await?,
             event_id: None,
         };

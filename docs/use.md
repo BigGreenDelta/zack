@@ -98,6 +98,7 @@ Agents can search the web and read public pages through Zack, if whoever runs yo
 ```sh
 zack web search "axum release"
 zack web read https://example.com
+zack web browse open --url https://example.com
 ```
 
 What is searched goes to public search engines, so keep names of customers and secrets out of it. What comes back was written by strangers, and Zack tells the agent so.

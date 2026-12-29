@@ -84,6 +84,7 @@ async fn health(app: &App, pool: &sqlx::PgPool) -> Response {
             "slack":slack,
             "pgvector": app.core.pgvector_enabled,
             "web": app.web.is_some(),
+            "browser": app.web.as_ref().is_some_and(|web| web.browsers.is_some()),
             "search_model": app.core.model.get().map(|m| m.name().to_owned()),
         }
     });

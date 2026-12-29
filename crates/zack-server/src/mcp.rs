@@ -30,8 +30,8 @@ use zack_core::{
     rights,
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, Operation, Ref, WEB_READ, WEB_SEARCH,
-    instructions, offered, tools_list, web_operation,
+    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, Operation, Ref, WEB_BROWSE, WEB_READ,
+    WEB_SEARCH, WebAccess, instructions, offered, tools_list, web_operation,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -348,7 +348,7 @@ async fn handle(
         "initialize" if batch => Err(RpcError::new(-32600, "Send initialize on its own.")),
         "initialize" => initialize(app, peer, params, opened),
         "ping" => Ok("{}".into()),
-        "tools/list" => Ok(tools_list(app.web.is_some()).into_owned()),
+        "tools/list" => Ok(tools_list(web::Web::access(app.web.as_ref())).into_owned()),
         "tools/call" => call(app, peer, id, params).await,
         "resources/list" => Ok(r#"{"resources":[]}"#.into()),
         "resources/templates/list" => Ok(r#"{"resourceTemplates":[{"uriTemplate":"zack://results/{id}{?cursor,limit}","name":"result","description":"A large tool result, private to its caller for 15 minutes.","mimeType":"application/json"}]}"#.into()),
@@ -479,7 +479,7 @@ impl Named {
         let mut named = Self::default();
         let row = match answer.op {
             // The words of another service or page name no records of this one.
-            KEY_CALL | WEB_SEARCH | WEB_READ => return named,
+            KEY_CALL | WEB_SEARCH | WEB_READ | WEB_BROWSE => return named,
             "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
                 Some("issue")
             }
@@ -828,7 +828,7 @@ fn typed(
     name: &str,
     input: &str,
     tool: &str,
-    web: bool,
+    web: WebAccess,
 ) -> Result<(&'static Operation, Input), ApiError> {
     let op = offered(web)
         .find(|op| op.name == name)
@@ -905,14 +905,15 @@ async fn run(
             op: KEY_CALL,
         });
     }
-    if let ("zack_read", Some(op)) = (tool, web_operation(&args.op)) {
-        let data = web::answer(app, caller, op, raw.as_bytes()).await?;
+    if let Some(op) = web_operation(&args.op).filter(|op| op.tool() == Some(tool)) {
+        let key = args.idempotency_key.as_deref();
+        let data = web::answer(app, caller, op, raw.as_bytes(), key).await?;
         return Ok(Answer {
             value: json!({ "data": data }),
             op: op.name,
         });
     }
-    let (op, input) = typed(&args.op, raw, tool, app.web.is_some())?;
+    let (op, input) = typed(&args.op, raw, tool, web::Web::access(app.web.as_ref()))?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
     }

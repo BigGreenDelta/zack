@@ -1193,8 +1193,13 @@ async fn verify(launch: &Launch, store: &Store) -> Result<()> {
         let hello: Value = serde_json::from_str(&first).unwrap_or_default();
         let second = lines.next_line().await.at("stdout")?.unwrap_or_default();
         let named = hello["result"]["serverInfo"]["name"] == "zack";
+        use zack_proto::WebAccess;
         let listed = |web| second.contains(&*zack_proto::tools_list(web));
-        if named && (listed(false) || listed(true)) {
+        if named
+            && [WebAccess::None, WebAccess::Reads, WebAccess::Browses]
+                .into_iter()
+                .any(listed)
+        {
             Ok(())
         } else {
             Err(failed())

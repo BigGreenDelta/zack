@@ -1,5 +1,6 @@
 # Zack, its Postgres and, on a server, Caddy for the certificate. The profile `web` adds Sonde and
-# SearXNG, with which Zack searches and reads the web for agents. They publish no port.
+# SearXNG, with which Zack searches and reads the web for agents. The profile `browser` has a Sonde
+# with a browser instead. They publish no port.
 # Start it with up.sh, which writes .env once.
 name: ${ZACK_NAME:?run up.sh first}
 services:
@@ -49,11 +50,11 @@ services:
     ports: ["80:80", "443:443"]
     volumes:
       - caddy:/data
-  web:
+  web: &sonde
     profiles: [web]
     image: ghcr.io/duozokker/sonde:v0.3.1-engine
     restart: unless-stopped
-    environment:
+    environment: &sonde-environment
       # Without a token it does not start.
       SONDE_API_TOKEN: ${ZACK_WEB_TOKEN:-}
       SONDE_PUBLIC_URL: http://web:7317
@@ -76,9 +77,29 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+  # The same with Chromium, for ZACK_WEB_BROWSER=1. It answers under the same name.
+  browser:
+    <<: *sonde
+    profiles: [browser]
+    image: ghcr.io/duozokker/sonde:v0.3.1-browser
+    environment:
+      <<: *sonde-environment
+      # Zack opens 6 at most, and one waits to be used.
+      SONDE_MAX_SESSIONS: 7
+    networks:
+      web:
+        aliases: [web]
+    tmpfs:
+      - /tmp:mode=1777,size=256m
+      - /data:uid=10001,gid=10001,mode=0700,size=512m
+    # The profile lets Chromium build its own sandbox, for which it otherwise needs more rights.
+    security_opt: ["no-new-privileges:true", "seccomp=./seccomp-chromium.json"]
+    shm_size: 1g
+    mem_limit: 2g
+    pids_limit: 2048
   # Unchanged and only asked over HTTP, because it has another license (AGPL-3.0).
   searxng:
-    profiles: [web]
+    profiles: [web, browser]
     image: searxng/searxng:2026.12.26-34c191342
     restart: unless-stopped
     environment:

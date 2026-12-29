@@ -84,8 +84,10 @@ pub struct ServerConfig {
     pub release_notarized: bool,
     pub commit: Option<String>,
     /// The Sonde that searches and reads the web, and its token. Without them Zack does neither.
+    /// `web_browser` says that this Sonde runs a browser and agents may use it.
     pub web_url: Option<String>,
     pub web_token: Option<String>,
+    pub web_browser: bool,
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
     pub stopping: Option<tokio::sync::watch::Receiver<bool>>,
@@ -114,6 +116,7 @@ impl ServerConfig {
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
             web_url: get("ZACK_WEB_URL"),
             web_token: get("ZACK_WEB_TOKEN"),
+            web_browser: get("ZACK_WEB_BROWSER").is_some_and(|on| on.trim() == "1"),
             stopping: None,
             outside: None,
         }
@@ -128,7 +131,7 @@ pub struct App {
     pub(crate) taps: auth::Taps,
     pub(crate) mcp: mcp::Hub,
     pub(crate) calls: calls::Desk,
-    pub(crate) web: Option<web::Web>,
+    pub(crate) web: Option<Arc<web::Web>>,
     slack: slack::Api,
     pub(crate) push: webpush::Post,
     home: OnceLock<Id>,
@@ -404,7 +407,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
         calls: calls::Desk::new(config.outside.as_ref()),
-        web: web::Web::new(&config),
+        web: web::Web::new(&config).map(Arc::new),
         slack: slack::Api::new(),
         push: webpush::Post::new(),
         home: OnceLock::new(),

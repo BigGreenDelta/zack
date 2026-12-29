@@ -178,11 +178,14 @@ pub fn operation(name: &str) -> Option<&'static Operation> {
 }
 /// Everything `ops` tells about on every server: the operations, and `key.call` beside them.
 pub fn described() -> impl Iterator<Item = &'static Operation> + Clone {
-    offered(false)
+    offered(WebAccess::None)
 }
-/// The same, with the two for the web where the server has a Sonde.
-pub fn offered(web: bool) -> impl Iterator<Item = &'static Operation> + Clone {
-    let web = WEB.iter().filter(move |_| web);
+/// The same, with those for the web that the server has.
+pub fn offered(web: WebAccess) -> impl Iterator<Item = &'static Operation> + Clone {
+    let web = WEB.iter().filter(move |op| match op.name {
+        WEB_BROWSE => web >= WebAccess::Browses,
+        _ => web >= WebAccess::Reads,
+    });
     OPERATIONS.iter().chain([&CALLED]).chain(web)
 }
 /// What `/api/v1/op/<name>` takes.
@@ -193,7 +196,7 @@ pub fn web_operation(name: &str) -> Option<&'static Operation> {
     WEB.iter().find(|op| op.name == name)
 }
 /// Their answers come from strangers and touch no record, so no `Input` holds them either.
-static WEB: [Operation; 2] = [
+static WEB: [Operation; 3] = [
     Operation {
         name: WEB_SEARCH,
         kind: Kind::Read,
@@ -202,7 +205,7 @@ static WEB: [Operation; 2] = [
         input: schema::<WebSearchInput>,
         output: schema::<WebOutput>,
         decode: |_| Err(ErrorCode::InvalidInput),
-        accepts_reply: web_reply,
+        accepts_reply: web_reply::<WebOutput>,
     },
     Operation {
         name: WEB_READ,
@@ -212,11 +215,22 @@ static WEB: [Operation; 2] = [
         input: schema::<WebReadInput>,
         output: schema::<WebOutput>,
         decode: |_| Err(ErrorCode::InvalidInput),
-        accepts_reply: web_reply,
+        accepts_reply: web_reply::<WebOutput>,
+    },
+    // It can send a form, so it is a write, and a repeated one must not click twice.
+    Operation {
+        name: WEB_BROWSE,
+        kind: Kind::Write,
+        channel: OpChannel::Public,
+        listed: true,
+        input: schema::<WebBrowseInput>,
+        output: schema::<WebBrowseOutput>,
+        decode: |_| Err(ErrorCode::InvalidInput),
+        accepts_reply: web_reply::<WebBrowseOutput>,
     },
 ];
-fn web_reply(value: &Value) -> bool {
-    let reply = <ApiReply<WebOutput> as serde::Deserialize>::deserialize(value);
+fn web_reply<T: serde::de::DeserializeOwned>(value: &Value) -> bool {
+    let reply = <ApiReply<T> as serde::Deserialize>::deserialize(value);
     matches!(reply, Ok(ApiReply::Success { .. }))
 }
 /// Its answer is a stream from somebody else and not a record, so no `Input` holds it.
@@ -231,7 +245,7 @@ static CALLED: Operation = Operation {
     accepts_reply: |_| false,
 };
 /// The answer of `ops` to an agent: the names, or what one operation takes.
-pub fn ops_for_agents(input: &OpsInput, web: bool) -> Option<Value> {
+pub fn ops_for_agents(input: &OpsInput, web: WebAccess) -> Option<Value> {
     let Some(name) = &input.name else {
         let names: Vec<_> = offered(web)
             .filter(|op| op.listed && input.kind.is_none_or(|kind| kind == op.kind))

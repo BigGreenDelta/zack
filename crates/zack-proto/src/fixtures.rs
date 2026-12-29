@@ -1,17 +1,24 @@
 //! Everything an agent is told before it asks. The limits stand in `what_an_agent_reads_stays_small`.
+use crate::WebAccess;
 use std::borrow::Cow;
 
 pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
 
-/// The `tools/list` result of a server, with or without the two operations for the web. Nothing
+/// The `tools/list` result of a server, with the operations for the web that it has. Nothing
 /// else ever changes in it.
-pub fn tools_list(web: bool) -> Cow<'static, str> {
+pub fn tools_list(web: WebAccess) -> Cow<'static, str> {
     const LAST: &str = r#""connector.list"]"#;
+    const LAST_WRITE: &str = r#""key.call"]"#;
+    if web == WebAccess::None {
+        return MCP_TOOLS_LIST_JSON.into();
+    }
+    let reads =
+        MCP_TOOLS_LIST_JSON.replacen(LAST, r#""connector.list","web.search","web.read"]"#, 1);
     match web {
-        true => MCP_TOOLS_LIST_JSON
-            .replacen(LAST, r#""connector.list","web.search","web.read"]"#, 1)
+        WebAccess::Browses => reads
+            .replacen(LAST_WRITE, r#""key.call","web.browse"]"#, 1)
             .into(),
-        false => MCP_TOOLS_LIST_JSON.into(),
+        _ => reads.into(),
     }
 }
 
@@ -64,7 +71,7 @@ mod tests {
     /// A client may allow `zack_read` once for good, so nothing that writes may stand there.
     #[test]
     fn the_tools_hold_the_registry() {
-        for web in [false, true] {
+        for web in [WebAccess::None, WebAccess::Reads, WebAccess::Browses] {
             let list: Value = serde_json::from_str(&tools_list(web)).unwrap();
             let tools = list["tools"].as_array().unwrap();
             let names = |tool: &Value| -> Vec<String> {
@@ -84,7 +91,7 @@ mod tests {
                 assert_eq!(tool["annotations"]["destructiveHint"] == false, reads);
             }
         }
-        assert_eq!(tools_list(false), MCP_TOOLS_LIST_JSON);
+        assert_eq!(tools_list(WebAccess::None), MCP_TOOLS_LIST_JSON);
         assert!(!MCP_TOOLS_LIST_JSON.contains("web."));
     }
 }

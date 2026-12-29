@@ -619,10 +619,15 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 false => {
                     let asked = name.is_none_or(|n| zack_proto::web_operation(n).is_some());
                     let web = match open() {
-                        Ok(client) if asked => client.web().await == Some(true),
-                        _ => false,
+                        Ok(client) if asked => client.web().await,
+                        _ => None,
                     };
-                    commands::local_ops(name, kind, output, web)?
+                    commands::local_ops(
+                        name,
+                        kind,
+                        output,
+                        web.unwrap_or(zack_proto::WebAccess::None),
+                    )?
                 }
             }
         }

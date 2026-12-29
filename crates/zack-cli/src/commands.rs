@@ -9,7 +9,8 @@ use serde_json::{Map, Value, json};
 use std::io::{IsTerminal, Read, Write};
 use zack_proto::{
     Brief, Delivery, Id, KEY_CALL, Kind, OPERATIONS, Operation, Proof, Ref, RequestDeliverInput,
-    Rev, Seq, WEB_READ, WEB_SEARCH, callable, card::spelled_json, offered, web_operation,
+    Rev, Seq, WEB_BROWSE, WEB_READ, WEB_SEARCH, WebAccess, callable, card::spelled_json, offered,
+    web_operation,
 };
 
 /// Prime output stays strictly below this many bytes, line break included.
@@ -244,7 +245,12 @@ fn name_table<'a>(rows: impl Iterator<Item = &'a Operation>) -> String {
 }
 /// `zack ops` from this binary's own registry. The names for the web only where the server
 /// has it.
-pub fn local_ops(name: Option<&str>, kind: Option<Kind>, output: bool, web: bool) -> Result<()> {
+pub fn local_ops(
+    name: Option<&str>,
+    kind: Option<Kind>,
+    output: bool,
+    web: WebAccess,
+) -> Result<()> {
     if let Some(name) = name {
         let op = offered(web).find(|op| op.name == name);
         let op = op.ok_or_else(|| unknown(name))?;
@@ -267,7 +273,8 @@ pub fn asks_help(arg: &str) -> bool {
     matches!(arg, "--help" | "-h" | "help")
 }
 fn verbs(noun: &str) -> impl Iterator<Item = (&'static str, &'static zack_proto::Operation)> {
-    let web = [WEB_SEARCH, WEB_READ].into_iter().filter_map(web_operation);
+    let web = [WEB_SEARCH, WEB_READ, WEB_BROWSE];
+    let web = web.into_iter().filter_map(web_operation);
     OPERATIONS
         .iter()
         .chain(web)
@@ -489,7 +496,7 @@ fn parse_words(op: &Operation, args: &[String]) -> Result<Parsed> {
         }
     }
     if let Some(raw) = positional {
-        let name = ["ref", "query", "url", "id", "page", "parent"]
+        let name = ["act", "ref", "query", "url", "id", "page", "parent"]
             .into_iter()
             .find(|n| fields.property(n).is_some())
             .ok_or_else(|| Error::invalid(format!("Unexpected argument {raw:?}.")))?;
@@ -707,7 +714,7 @@ mod tests {
     }
     #[test]
     fn usage_covers_every_operation() {
-        for op in offered(true) {
+        for op in offered(WebAccess::Browses) {
             assert!(usage(op).contains("--json"), "{}", op.name);
         }
     }

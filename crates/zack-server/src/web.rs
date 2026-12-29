@@ -1,4 +1,4 @@
-//! `web.search` and `web.read`: a Sonde beside this server does the work, and Zack holds its
+//! `web.search`, `web.read` and `web.browse`: a Sonde beside this server does the work, and Zack holds its
 //! token. Its API can do far more, such as drive a browser somebody is signed in with, so every
 //! request is built here and nothing of a caller goes through as it is.
 use crate::{
@@ -9,14 +9,17 @@ use crate::{
     problem,
 };
 use axum::http::{HeaderValue, header};
-use reqwest::Url;
+use reqwest::{Method, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{fmt::Write, time::Duration};
+use std::{borrow::Cow, fmt::Write, sync::Arc, time::Duration};
 use zack_proto::{
-    ApiError, ErrorCode, Id, Operation, UNTRUSTED, WEB_SEARCH, WebOutput, WebReadInput,
-    WebSearchInput,
+    ApiError, ErrorCode, Id, Kind, Operation, UNTRUSTED, WEB_BROWSE, WEB_SEARCH, WebAccess,
+    WebBrowseInput, WebOutput, WebReadInput, WebSearchInput,
 };
+
+mod browse;
+pub(crate) use browse::{Browsers, Shown};
 
 /// Longer than Sonde itself takes, so its reason arrives.
 const LONGEST: Duration = Duration::from_secs(60);
@@ -35,8 +38,10 @@ pub(crate) struct Web {
     http: reqwest::Client,
     search: Url,
     scrape: Url,
+    sessions: Url,
     token: HeaderValue,
     open: Open,
+    pub browsers: Option<Browsers>,
 }
 impl Web {
     /// `None` without an address. A wrong setting is said once in the log and turns it off.
@@ -51,9 +56,10 @@ impl Web {
         if let Some(bearer) = &mut bearer {
             bearer.set_sensitive(true);
         }
-        let (Some(search), Some(scrape), Some(token), false) = (
+        let (Some(search), Some(scrape), Some(sessions), Some(token), false) = (
             at("/api/search"),
             at("/api/scrape"),
+            at("/api/sessions"),
             bearer,
             token.is_empty(),
         ) else {
@@ -75,24 +81,44 @@ impl Web {
             http,
             search,
             scrape,
+            sessions,
             token,
             open: Open::new(AT_ONCE),
+            browsers: config
+                .web_browser
+                .then(|| Browsers::new(config.stopping.clone())),
         })
+    }
+    /// What agents hear of it.
+    pub fn access(web: Option<&Arc<Self>>) -> WebAccess {
+        WebAccess::told(web.is_some(), web.is_some_and(|web| web.browsers.is_some()))
     }
 
     async fn ask<T: DeserializeOwned>(&self, url: &Url, body: &Value) -> Result<T, Refused> {
-        let sent = self
+        self.send(Method::POST, url.clone(), Some(body), LARGEST)
+            .await
+    }
+    async fn send<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        url: Url,
+        body: Option<&Value>,
+        largest: usize,
+    ) -> Result<T, Refused> {
+        let mut sent = self
             .http
-            .post(url.clone())
-            .header(header::AUTHORIZATION, self.token.clone())
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(body.to_string())
-            .send();
-        let mut response = sent.await.map_err(|e| Refused::silent(&e))?;
+            .request(method, url)
+            .header(header::AUTHORIZATION, self.token.clone());
+        if let Some(body) = body {
+            sent = sent
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(body.to_string());
+        }
+        let mut response = sent.send().await.map_err(|e| Refused::silent(&e))?;
         let status = response.status();
         let mut bytes = Vec::new();
         while let Some(piece) = response.chunk().await.map_err(|e| Refused::silent(&e))? {
-            if bytes.len() + piece.len() > LARGEST {
+            if bytes.len() + piece.len() > largest {
                 return Err(Refused::new("payload_too_large"));
             }
             bytes.extend_from_slice(&piece);
@@ -276,16 +302,27 @@ impl Read {
         }
         text.push('\n');
         let body = self.page.markdown.as_deref().unwrap_or_default().trim();
-        match body.char_indices().find(|(at, _)| *at >= LARGEST_TEXT) {
-            Some((at, _)) => {
-                text += &body[..at];
-                text += "\n\n(Cut here by Zack. The page is longer.)";
-            }
-            None if body.is_empty() => text += "The page has no text.",
-            None => text += body,
+        if body.is_empty() {
+            return text + "The page has no text.";
         }
-        text
+        text + &cut(body, LARGEST_TEXT)
     }
+}
+/// What an agent gets of a long page.
+fn cut(body: &str, most: usize) -> Cow<'_, str> {
+    match body.char_indices().find(|(at, _)| *at >= most) {
+        Some((at, _)) => {
+            format!("{}\n\n(Cut here by Zack. The page is longer.)", &body[..at]).into()
+        }
+        None => body.into(),
+    }
+}
+fn no_page() -> ApiError {
+    refuse(
+        ErrorCode::InvalidInput,
+        "This is not the address of a page.",
+        "Use a whole http or https address without a user and password.",
+    )
 }
 
 /// The address of a page without a user and password, which the site would get as a sign-in.
@@ -316,7 +353,7 @@ fn on_the_web(url: &Url) -> bool {
     name.contains('.') && !inside.iter().any(|end| name.ends_with(end))
 }
 
-/// Search engines turn a server away that asks too much, and then nobody can search. So both
+/// Search engines turn a server away that asks too much, and then nobody can search. So all
 /// operations count together, for a person or agent and for their workspace.
 fn in_time(limiter: &Limiter, workspace: Id, actor: Id) -> Result<(), ApiError> {
     const MINUTE: Duration = Duration::from_secs(60);
@@ -332,14 +369,15 @@ fn in_time(limiter: &Limiter, workspace: Id, actor: Id) -> Result<(), ApiError> 
         })
 }
 
-/// Runs one of the two. The log gets who, what and the host of a page, never a query, the rest
+/// Runs one of them. `key` is there for a write. The log gets who, what and the host of a page, never a query, the rest
 /// of an address or anything that came back.
 pub(crate) async fn answer(
     app: &App,
     caller: &Caller,
     op: &Operation,
     input: &[u8],
-) -> Result<WebOutput, ApiError> {
+    key: Option<&str>,
+) -> Result<Value, ApiError> {
     let web = app.web.as_ref().ok_or_else(|| {
         refuse(
             ErrorCode::InvalidInput,
@@ -356,7 +394,20 @@ pub(crate) async fn answer(
         return Err(wrong());
     }
     let p = caller.principal;
+    if op.kind != Kind::Read {
+        crate::mcp::check_key(key)?;
+    }
     in_time(&app.limiter, p.workspace, p.actor)?;
+    if op.name == WEB_BROWSE {
+        let input: WebBrowseInput = serde_json::from_slice(input).map_err(|_| wrong())?;
+        input.validate().map_err(|_| wrong())?;
+        let _seat = web.open.enter(p.workspace, p.actor)?;
+        let who = (p.workspace, p.actor);
+        let (host, done) = web.browse(who, input, key.unwrap_or_default()).await;
+        let code = done.as_ref().err().map_or("ok", |(code, _)| code);
+        tracing::info!(actor = %p.actor, op = op.name, host, code, "web");
+        return done.map(|done| json!(done)).map_err(|(_, error)| error);
+    }
     let (host, outcome) = if op.name == WEB_SEARCH {
         let input: WebSearchInput = serde_json::from_slice(input).map_err(|_| wrong())?;
         input.validate().map_err(|_| wrong())?;
@@ -376,13 +427,7 @@ pub(crate) async fn answer(
         (None, found.map(|found| found.text()))
     } else {
         let input: WebReadInput = serde_json::from_slice(input).map_err(|_| wrong())?;
-        let url = page(&input.url).ok_or_else(|| {
-            refuse(
-                ErrorCode::InvalidInput,
-                "This is not the address of a page.",
-                "Use a whole http or https address without a user and password.",
-            )
-        })?;
+        let url = page(&input.url).ok_or_else(no_page)?;
         let read = if on_the_web(&url) {
             let _seat = web.open.enter(p.workspace, p.actor)?;
             let body =
@@ -397,7 +442,7 @@ pub(crate) async fn answer(
     let code = outcome.as_ref().err().map_or("ok", |why| &why.code);
     tracing::info!(actor = %p.actor, op = op.name, host, code, "web");
     match outcome {
-        Ok(text) => Ok(WebOutput { text }),
+        Ok(text) => Ok(json!(WebOutput { text })),
         Err(why) => Err(why.told()),
     }
 }

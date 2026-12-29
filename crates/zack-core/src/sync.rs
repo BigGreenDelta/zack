@@ -2768,7 +2768,7 @@ async fn in_project(
 
 /// The operations by name, with those for the web where this server has them. What one takes
 /// comes with its name, what it answers when asked for.
-pub fn ops(auth: AuthContext, input: &OpsInput, web: bool) -> Result<OpsOutput, ErrorCode> {
+pub fn ops(auth: AuthContext, input: &OpsInput, web: WebAccess) -> Result<OpsOutput, ErrorCode> {
     let limit = crate::access::page_size(input.limit)? as usize;
     let cursors = Cursor::new(auth, &("ops", &input.name, input.kind))?;
     let skip = cursors.read::<usize>(input.cursor.as_deref())?.unwrap_or(0);
