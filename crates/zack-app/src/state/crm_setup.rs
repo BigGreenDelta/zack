@@ -500,7 +500,7 @@ pub(super) fn act(s: &mut State, act: Do) {
             let all = s.stage_needs().into_iter();
             let one = |(name, words, _): (String, String, Holds)| {
                 let on = f.needs.contains(&name);
-                item(Glyph::Tick(on), &words, false, Do::Need(name))
+                item(Glyph::None, &words, on, Do::Need(name))
             };
             let items = all.map(one).collect();
             s.menu(About::Nothing, t!("crm_day.needed"), "stage-need", items);
@@ -509,7 +509,13 @@ pub(super) fn act(s: &mut State, act: Do) {
             let needs = &mut s.crm.setup.stage.needs;
             match needs.iter().position(|n| *n == name) {
                 Some(n) => drop(needs.remove(n)),
-                None => needs.push(name),
+                None => needs.push(name.clone()),
+            }
+            // Often there are several, so the menu stays, on the same line.
+            let at = s.stage_needs().iter().position(|f| f.0 == name);
+            self::act(s, Do::NeedMenu);
+            if let (Some(Overlay::Menu(m)), Some(at)) = (&mut s.ov, at) {
+                m.sel = at;
             }
         }
         Do::ActionMenu => {
@@ -1167,7 +1173,7 @@ fn without_stage(s: &mut State) {
 pub fn order(s: &State) -> Vec<String> {
     let x = &s.crm.setup;
     match x.tab {
-        Tab::Fields => own_fields(s).map(|f| format!("field-{}", f.id)).collect(),
+        Tab::Fields => own_fields(s).filter(|f| !f.archived).map(|f| format!("field-{}", f.id)).collect(),
         Tab::Pipelines => {
             let all = s.setup_pipeline().map(|p| p.stages.iter());
             let all = all.into_iter().flatten();
@@ -1176,9 +1182,10 @@ pub fn order(s: &State) -> Vec<String> {
         Tab::General => vec![],
     }
 }
-/// The own fields of the kind on the page, in their order.
+/// The own fields of the kind on the page, in their order, those that are switched off too.
 pub fn own_fields(s: &State) -> impl Iterator<Item = &Rec<zack_proto::Field>> {
-    let mut all: Vec<_> = s.db.own_fields(s.crm.setup.of()).collect();
+    let of = s.crm.setup.of();
+    let mut all: Vec<_> = s.db.fields.iter().filter(|f| f.of == of).collect();
     all.sort_by(|a, b| a.position.total_cmp(&b.position));
     all.into_iter()
 }

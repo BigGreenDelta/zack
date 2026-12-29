@@ -40,7 +40,7 @@ fn paint(t: &Tokens) -> Paint {
 // ── Amounts ────────────────────────────────────────────────────────────────
 
 /// Whole units with the signs of the language: "1.240 EUR".
-fn whole(cents: i64, currency: &str) -> String {
+pub(super) fn whole(cents: i64, currency: &str) -> String {
     let point = if zack_i18n::now() == 0 { ',' } else { '.' };
     let digits = ((cents.abs() + 50) / 100).to_string();
     let mut text = String::from(if cents < 0 { "−" } else { "" });
