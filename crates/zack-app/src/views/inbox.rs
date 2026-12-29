@@ -485,9 +485,11 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let (room, tight, low) = (fit.room, fit.tight, fit.above.is_some());
     // In a low window what is above the answers scrolls by itself.
     let (sheet, upper) = (&s.sheet(a, false), &s.sheet(a, low));
+    let review = a.kind == AskKind::Review;
     let verb = match a.kind {
         AskKind::Handoff => t!("inbox.hands_over"),
         AskKind::Keys => t!("inbox.asks_for_keys"),
+        AskKind::Review => t!("inbox.finished"),
         AskKind::Proposal => t!("inbox.suggests"),
         AskKind::Notice => t!("inbox.waits_in_its_own_window"),
         AskKind::Backlog => t!("inbox.has_it_in_the_backlog"),
@@ -529,9 +531,10 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     } else {
         col().child(head).child(question.mt(14.0))
     }
-    .child(match &a.suggested {
-        Some(x) => changes(upper, x, room),
-        None => upper.text("context", &whole(s, &a.cx), CONTEXT, t.ink2),
+    .children(match &a.suggested {
+        Some(x) => Some(changes(upper, x, room)),
+        None if review => None,
+        None => Some(upper.text("context", &whole(s, &a.cx), CONTEXT, t.ink2)),
     });
     top = match a.kind {
         AskKind::Handoff => top
@@ -540,6 +543,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         AskKind::Keys => top
             .child(keys(upper, a, room))
             .child(access(upper, a, true, tight)),
+        AskKind::Review => top.children(facts(upper, a, room, true)),
         _ => top,
     };
     if let Some(h) = fit.above {
@@ -571,7 +575,14 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     let input = text_input(edit, BODY)
         .key("reply")
         .label(t!("inbox.answer_in_your_own_words"))
-        .placeholder(t!("inbox.or_answer_in_your_own"), t.ink3)
+        .placeholder(
+            if review {
+                t!("inbox.or_say_what_is_missing")
+            } else {
+                t!("inbox.or_answer_in_your_own")
+            },
+            t.ink3,
+        )
         .color(t.ink)
         .on_edit(move |s: &mut State| s.write(&card))
         .on_submit(move |s: &mut State, tx| {
@@ -614,38 +625,51 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
             return card(body);
         }
     } else {
+        // These words become a comment on the issue. Whoever writes them has to know who reads that.
+        let comment = line.is_none() && (!review || !edit.text.trim().is_empty());
         let input = line.unwrap_or_else(|| {
             let key = if focused { "cmd ret" } else { "R" };
-            field(t, lines(input, if low { SAID } else { 160.0 }), focused)
+            let answer = field(t, lines(input, if low { SAID } else { 160.0 }), focused)
                 .py(7.0)
-                .children(caps(t, key))
+                .children(caps(t, key));
+            answer.children(review.then(|| {
+                let act = Act::Reply(a.id.clone());
+                button(t, Kind::Quiet, None, t!("inbox.send_back"), "", act).key("send-back")
+            }))
         });
         body = body.child(input.mt(12.0));
+        if comment {
+            body = body.children(s.db.readers(a).map(|l| para(l, META, t.ink3).mt(6.0)));
+        }
     }
     if low && a.kind == AskKind::Handoff {
         body = body.children(progress(sheet, a));
     }
-    let mut foot = footer(s)
-        .child(
-            button(
+    let mut foot = footer(s);
+    // Finished work stays until it is accepted or sent back.
+    if !review {
+        foot = foot
+            .child(
+                button(
+                    t,
+                    Kind::Quiet,
+                    Some(&icons::CLOCK),
+                    t!("inbox.snooze"),
+                    "H",
+                    Act::SnoozeMenu(a.id.clone()),
+                )
+                .key("snooze"),
+            )
+            .child(button(
                 t,
                 Kind::Quiet,
-                Some(&icons::CLOCK),
-                t!("inbox.snooze"),
-                "H",
-                Act::SnoozeMenu(a.id.clone()),
-            )
-            .key("snooze"),
-        )
-        .child(button(
-            t,
-            Kind::Quiet,
-            Some(&icons::X),
-            t!("inbox.dismiss"),
-            "E",
-            Act::Dismiss(a.id.clone()),
-        ))
-        .child(gap());
+                Some(&icons::X),
+                t!("inbox.dismiss"),
+                "E",
+                Act::Dismiss(a.id.clone()),
+            ));
+    }
+    foot = foot.child(gap());
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
         let what = t!("inbox.unblocks", join = i.blocks.join(", "));
         let what = para(what, META, t.ink3).wrap_anywhere().shrink();
@@ -872,6 +896,21 @@ fn facts(sheet: &Sheet, a: &Ask, room: f32, all: bool) -> Option<El> {
     if all {
         rows.extend(stand(sheet, a));
     }
+    for (n, (name, value, more)) in a.facts.iter().enumerate() {
+        let slot = format!("fact-{n}");
+        let fact = if more.starts_with("https://") {
+            let open = Act::OpenUrl(more.clone());
+            let open = button(t, Kind::Secondary, None, value, "", open);
+            row().child(open.key(format!("open-work-{n}")))
+        } else {
+            let more = (!more.is_empty())
+                .then(|| sheet.text(&format!("{slot}-more"), &whole(s, more), META, t.ink3));
+            col()
+                .child(sheet.text(&slot, value, BODY, t.ink))
+                .children(more)
+        };
+        rows.push((name, fact));
+    }
     (!rows.is_empty()).then(|| table(t, rows))
 }
 /// What the agent did and what comes next.
@@ -891,6 +930,8 @@ fn progress(sheet: &Sheet, a: &Ask) -> Option<El> {
     (!rows.is_empty()).then(|| table(&sheet.s.t, rows))
 }
 fn table(t: &Tokens, rows: Vec<(&str, El)>) -> El {
+    let long = rows.iter().any(|(k, _)| k.len() > 10);
+    let names = if long { 92.0 } else { 76.0 };
     col()
         .mt(16.0)
         .radius(8.0)
@@ -898,7 +939,7 @@ fn table(t: &Tokens, rows: Vec<(&str, El)>) -> El {
         .children(rows.into_iter().enumerate().map(|(n, (k, v))| {
             let e = row().px(12.0).py(9.5).child(
                 row()
-                    .w(76.0)
+                    .w(names)
                     .h(if k == t!("agents.access") { 28.0 } else { 20.0 })
                     .items_center()
                     .child(txt(k, BODY, t.ink3)),

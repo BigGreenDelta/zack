@@ -927,6 +927,7 @@ fn issues() -> Vec<Issue> {
 fn inbox() -> Vec<Ask> {
     vec![
         Ask {
+            facts: vec![],
             minutes: None,
             id: s("i1"),
             issue: s("Z-42"),
@@ -966,6 +967,7 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            facts: vec![],
             minutes: None,
             id: s("i2"),
             issue: s("Z-38"),
@@ -1001,6 +1003,7 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            facts: vec![],
             minutes: None,
             id: s("i3"),
             issue: s("Z-49"),
@@ -1039,6 +1042,7 @@ fn inbox() -> Vec<Ask> {
             target: None,
         },
         Ask {
+            facts: vec![],
             minutes: None,
             id: s("i4"),
             issue: s("Z-61"),

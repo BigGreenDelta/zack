@@ -7,6 +7,7 @@ use crate::{
     mcp_stdio::purge_expired,
     os::{self, Listener as Door, service},
     profile::Store,
+    runner::Runner,
     terms,
     wake::Waker,
 };
@@ -95,6 +96,15 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
             let _ = daemon.fatal.send(error);
         }
     });
+    let runner = Arc::new(Runner::new(daemon.client.clone(), daemon.waker.clone())?);
+    // On Windows nothing could end what it starts.
+    if !cfg!(windows) {
+        let (daemon, runner) = (daemon.clone(), runner.clone());
+        tasks.spawn(async move {
+            let error = runner.run(daemon.wake.subscribe()).await;
+            let _ = daemon.fatal.send(error);
+        });
+    }
     let mut stops = os::Stops::new(false)?;
     let result = tokio::select! {
         Some(error) = failed.recv() => Err(error),
@@ -107,6 +117,9 @@ pub async fn run(store: &Store, id: &str, socket: Option<PathBuf>) -> Result<()>
     };
     tasks.shutdown().await;
     os::unbind(&socket);
+    if result.as_ref().is_err_and(Error::is_final) {
+        runner.close().await;
+    }
     if result.is_ok() {
         // Tells people the truth right away instead of after the 90 s staleness limit.
         let _ = tokio::time::timeout(Duration::from_secs(3), daemon.waker.goodbye()).await;

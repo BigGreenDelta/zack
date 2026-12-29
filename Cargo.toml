@@ -49,6 +49,10 @@ tear-pbt = { git = "https://github.com/anomalyco/tear", tag = "v0.4.0" }
 [profile.release]
 strip = true
 
+# A backtrace still names file and line. All else makes a build folder of 70 GB.
+[profile.dev]
+debug = "line-tables-only"
+
 # The search model runs in the tests too, where unoptimized arithmetic takes minutes.
 [profile.dev.package.rten]
 opt-level = 3

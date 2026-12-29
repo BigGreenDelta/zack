@@ -293,6 +293,18 @@ impl Handle {
     pub(crate) fn send_seen(
         &mut self,
         op: &str,
+        base_rev: String,
+        input: Value,
+        replaces: Option<String>,
+        seen: Option<Seen>,
+    ) -> String {
+        let key = uuid::Uuid::new_v4().to_string();
+        self.send_as(key, op, base_rev, input, replaces, seen)
+    }
+    fn send_as(
+        &mut self,
+        key: String,
+        op: &str,
         mut base_rev: String,
         mut input: Value,
         replaces: Option<String>,
@@ -308,7 +320,6 @@ impl Handle {
             base_rev.clone_from(&row.rev);
             input["expected"] = json!(base_rev);
         }
-        let key = uuid::Uuid::new_v4().to_string();
         let write = Pending {
             key: key.clone(),
             op: op.into(),
@@ -327,6 +338,25 @@ impl Handle {
         }
         self.submit(Cmd::Write(write, replaces, seen));
         key
+    }
+    /// Send work back: the sentence first, then the move. If the sentence is refused, the move is
+    /// dropped with it, so nobody starts again without knowing why. `replaces` is the refused
+    /// sentence this one stands for. Returns both keys.
+    pub fn send_back(
+        &mut self,
+        Remote { id, rev }: &Remote,
+        text: &str,
+        replaces: Option<String>,
+    ) -> [String; 2] {
+        let comment = json!(uuid::Uuid::new_v4());
+        let key = after_comment(&comment).unwrap_or_default();
+        let input = json!({"id": comment, "issue": id, "body": text});
+        let first = self.send_replacing("issue.comment", "0".into(), input, replaces);
+        let input = json!({"id": id, "expected": rev, "status": "todo"});
+        [
+            first,
+            self.send_as(key, "issue.transition", rev.clone(), input, None, None),
+        ]
     }
     pub fn retry(&mut self, key: String) -> String {
         self.retry_reviewed(key, None)
@@ -392,6 +422,14 @@ pub const MISMATCH: &str =
     "Credentials do not match this workspace identity — reconnect or restart Zack";
 pub const SIGNED_OUT: &str = "Your sign-in has ended. What you changed waits on this device.";
 pub const UNCONFIRMED: &str = "The server did not confirm this sign-in.";
+
+/// The kind of a server card among the rows of a workspace. No replica row has it.
+const CARD: &str = "inbox_card";
+
+/// The key of the move that sends work back, made from the sentence it must never leave without.
+fn after_comment(comment: &Value) -> Option<String> {
+    Some(format!("send-back-{}", comment.as_str()?))
+}
 
 /// What a proof in the store stands for: whoami named exactly this workspace, actor and connection,
 /// and a complete, checked snapshot replaced whatever rows were there before.
@@ -725,6 +763,10 @@ struct Worker {
     own_revs: HashMap<(String, String), (Vec<String>, String)>,
     // Live metadata from key.list. Never persisted in the replica.
     leases: HashMap<String, Value>,
+    /// The inbox as the server puts it together: who has to accept finished work and what holds up
+    /// the most are rules it alone knows. Never persisted.
+    cards: Vec<Value>,
+    cards_dirty: bool,
     vault_open: bool,
     leases_dirty: bool,
     offline: bool,
@@ -747,6 +789,8 @@ struct Worker {
     seen_drafts: Option<Value>,
     /// Why an edit that went back to the person is in no queue.
     unsaved: Option<String>,
+    /// The move whose sentence went back to the person.
+    alone: Option<String>,
     /// The last flush changed something the window has not been told yet.
     stale: bool,
     /// `Store::others` when the window was last told.
@@ -807,6 +851,7 @@ impl Worker {
             undrafted: None,
             seen_drafts: None,
             unsaved: None,
+            alone: None,
             seen: 0,
             cmds,
             looks: Vec::new(),
@@ -821,6 +866,8 @@ impl Worker {
             clock: None,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
+            cards: vec![],
+            cards_dirty: true,
             vault_open: false,
             leases_dirty: true,
             offline: false,
@@ -1077,6 +1124,14 @@ impl Worker {
                 Arc::make_mut(r).data["leases"] = leases.clone();
             }
         }
+        rows.extend(self.cards.iter().filter_map(|c| {
+            Some(Arc::new(Row {
+                kind: CARD.into(),
+                id: c["id"].as_str()?.into(),
+                rev: c["rev"].as_str()?.into(),
+                data: c.clone(),
+            }))
+        }));
         let mut rows = overlay(rows, &pending);
         let today = Local::now().date_naive();
         let mut db = project_rows(&rows, today, self.actor, &mut self.built);
@@ -1292,6 +1347,15 @@ impl Worker {
                 self.stale |= self.leases != leases;
                 self.leases = leases;
             }
+            self.cards_dirty |= changed;
+            // Without an answer the last known cards stay, and the next round asks again.
+            if self.cards_dirty
+                && let Ok(cards) = self.live_cards().await
+            {
+                self.cards_dirty = false;
+                self.stale |= self.cards != cards;
+                self.cards = cards;
+            }
             // Locked by a command since `admit`: this round may not open the window again.
             if !self.proven || !self.owned() {
                 return false;
@@ -1390,6 +1454,9 @@ impl Worker {
         self.unsent.insert(p.key.clone())
     }
     fn write_down(&mut self, p: Pending, replaces: Option<String>, seen: Seen) {
+        if self.alone.take_if(|key| *key == p.key).is_some() {
+            return;
+        }
         // Text from a dialog goes back into it. Everything else waits here for the disk.
         let returns = matches!(p.op.as_str(), "issue.create" | "issue.comment")
             || p.input.get("evidence").is_some() && !pages::is_save(&p);
@@ -1401,6 +1468,7 @@ impl Worker {
             }
         } else if !self.enqueue(&mut one) {
             self.unsaved = Some(UNSAVED.into());
+            self.alone = after_comment(&one.0.input["id"]);
             self.tell(News::Rejected {
                 write: one.0,
                 before: None,
@@ -1730,6 +1798,12 @@ impl Worker {
                                 .unwrap_or(t!("sync.the_server_refused_it"))
                         ),
                     };
+                    if p.op == "issue.comment"
+                        && let Some(key) = after_comment(&p.input["id"])
+                    {
+                        self.unstored.retain(|w| w.0.key != key);
+                        self.store.forget(&key).map_err(sql)?;
+                    }
                     let before = self.store.conflict(&p, &e).map_err(sql)?;
                     self.uncertain.remove(&p.key);
                     if self.shown {
@@ -1827,6 +1901,32 @@ impl Worker {
         }
         Ok(first)
     }
+    async fn live_cards(&mut self) -> Res<Vec<Value>> {
+        let mut cards = vec![];
+        // Only finished work and blockers need more than the replica knows.
+        let wanted = self.store.rows().map_err(sql)?.iter().any(|r| {
+            r.kind == "issue" && r.data["status"] == "in_review"
+                || r.kind == "issue_relation" && r.data["relation"] == "blocks"
+        });
+        if !wanted {
+            return Ok(cards);
+        }
+        let mut input = json!({"limit": 100});
+        loop {
+            let body = input.to_string().into_bytes();
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self
+                .receiving(login.post(&http, "inbox.list", None, None, body))
+                .await?;
+            let data = &reply["data"];
+            cards.extend(data["items"].as_array().into_iter().flatten().cloned());
+            match data["cursor"].as_str() {
+                Some(c) if input["cursor"] != c => input["cursor"] = json!(c),
+                _ => return Ok(cards),
+            }
+        }
+    }
+
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
         let input = &p.input;
         let body = input.to_string().into_bytes();
@@ -3024,6 +3124,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 .unwrap_or(Stored::Triage),
         );
         i.up = s(&d["updated_at"]);
+        i.held = d["blocked"] == true;
         fill(d, &mut i);
         i.remote = remote(r);
         (i.subs, i.blocks) = (subs, blocks);
@@ -3374,6 +3475,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             opts,
             suggested: None,
             keys,
+            facts: vec![],
             remote: remote(r),
             target: card.get("target").filter(|t| t.is_object()).cloned(),
         };
@@ -3382,6 +3484,16 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     for r in all("proposal") {
         if let Some(ask) = suggestion::card(r, &by, actor, person) {
             asks.push((s(&r.data["expires_at"]), ask, false));
+        }
+    }
+    for r in all(CARD).filter(|r| r.data["kind"] == "review") {
+        // A local move out of review counts at once.
+        let id = number(&json!(r.id));
+        if let Some(i) = db.issue(&id).filter(|i| i.stored == Stored::InReview) {
+            let mut ask = finished(&r.data, i, &person);
+            // The revision that was read, whatever the row of the issue says by now.
+            ask.remote = remote(r);
+            asks.push((String::new(), ask, false));
         }
     }
     for r in all("issue").filter(|r| r.data["status"] == "backlog") {
@@ -3413,14 +3525,25 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 .into(),
             suggested: None,
             keys: vec![],
+            facts: vec![],
             minutes: None,
             remote: remote(r),
             target: None,
         };
         asks.push((s(&d["expires_at"]), ask, false));
     }
-    // Nearest deadline first, open-ended questions last.
-    asks.sort_by(|a, b| (a.0.is_empty(), &a.0).cmp(&(b.0.is_empty(), &b.0)));
+    let waiting: HashMap<&str, u64> = all(CARD)
+        .filter_map(|r| Some((r.id.as_str(), r.data["waiting"].as_u64()?)))
+        .collect();
+    // What holds up the most first, then the nearest deadline, open-ended questions last.
+    asks.sort_by_key(|(deadline, a, _)| {
+        let waiting = waiting.get(a.id.as_str()).copied().unwrap_or(0);
+        (
+            std::cmp::Reverse(waiting),
+            deadline.is_empty(),
+            deadline.clone(),
+        )
+    });
     for (_, a, snoozed) in asks {
         if snoozed {
             db.snoozed.push(a)
@@ -3627,6 +3750,79 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     let done = done.filter_map(|i| Some((made[&*i.remote.as_ref()?.id], i.clone())));
     (built.issues, built.rows) = (done.collect(), rows.to_vec());
     db
+}
+
+/// The card of finished work: what the agent left, its proof with whose word that is, and where the
+/// work can be looked at.
+fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let changes = || card["changes"].as_array().into_iter().flatten();
+    let field = |name: &str| {
+        changes()
+            .find(|c| c["field"] == name)
+            .map_or(&Value::Null, |c| &c["after"])
+    };
+    let mut facts = vec![];
+    let proof = field("proof");
+    facts.push(match proof["note"].as_str() {
+        Some(note) => {
+            let quote = proof["quote"]
+                .as_str()
+                .map(|q| t!("sync.quoted", quote = q));
+            // An agent that cites a person is still an agent. What it cites stands beside its word.
+            let cites = proof["cites"].as_str().map(zack_proto::card::drawn);
+            let cites = cites.map_or_else(|| ".".into(), |c| t!("sync.citing", source = c));
+            let by = match proof["by"].as_str() {
+                Some("pull_request") => t!("sync.github_reported_the_pull").into(),
+                Some("person") => t!("sync.a_person_says_so", cites = cites),
+                _ => t!("sync.only_the_agent_says_so", cites = cites),
+            };
+            (
+                t!("inspector.proof"),
+                format!("{note}{}", quote.unwrap_or_default()),
+                by,
+            )
+        }
+        None => (
+            t!("inspector.proof"),
+            t!("sync.none_was_given").into(),
+            String::new(),
+        ),
+    });
+    let place = text(&field("stand")["where"]);
+    if !place.is_empty() {
+        facts.push((t!("agents.where"), place, String::new()));
+    }
+    for pr in changes().filter(|c| c["field"] == "pr") {
+        let pr = &pr["after"];
+        let label = format!("#{}, {}", pr["number"], worded(&text(&pr["state"])));
+        facts.push((t!("sync.pull_request"), label, text(&pr["url"])));
+    }
+    Ask {
+        id: text(&card["id"]),
+        issue: i.id.clone(),
+        kind: AskKind::Review,
+        from: person(&card["requester"]),
+        to: String::new(),
+        asked: person(&card["recipient"]),
+        at: ago(&i.up),
+        q: text(&card["summary"]),
+        cx: String::new(),
+        key: String::new(),
+        collection: String::new(),
+        opts: vec![Opt {
+            label: t!("sync.accept").into(),
+            note: t!("sync.closes", issue = i.id),
+            on: false,
+            does: Does::Answer,
+        }],
+        suggested: None,
+        keys: vec![],
+        facts,
+        minutes: None,
+        remote: None,
+        target: None,
+    }
 }
 
 #[cfg(test)]

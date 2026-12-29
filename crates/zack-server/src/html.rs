@@ -7,6 +7,7 @@ pub(crate) mod mark;
 mod people;
 mod phone;
 pub(crate) mod push;
+mod runner;
 
 use crate::{
     App, AppRef, Problem,
@@ -115,6 +116,7 @@ pub fn routes() -> Router<Arc<App>> {
             routing::get(home::wiki).post(home::wiki_post),
         )
         .route("/agents", routing::get(agents::show).post(agents::save))
+        .route("/runner", routing::get(runner::show).post(runner::save))
         // The address of v1.
         .route(
             "/desktop-app",
@@ -403,12 +405,16 @@ struct Form {
     agent: Option<Id>,
     /// Sent by the full view of a change only.
     all: Option<String>,
+    /// Sent by a page that says who reads the answer.
+    told: Option<String>,
     /// What the other computer shows.
     code: String,
     collection: String,
     name: String,
     role: String,
     value: Option<zack_proto::Secret>,
+    connection: Option<Id>,
+    folder: String,
     /// Where Zack may use the key itself, how it is sent, and the user or header for that.
     host: String,
     place: String,
@@ -759,7 +765,7 @@ fn device_intro(device: &Device) -> String {
         "<dt>{w0}</dt><dd>{acts}</dd><dt>{w1}</dt><dd>{}</dd></dl>",
         scopes.join("<br>"),
         w0 = t!("html.acts_as"),
-        w1 = t!("model.may")
+        w1 = t!("people.may")
     );
     if p.with.is_some() {
         out.push_str(&format!(
@@ -808,7 +814,7 @@ fn device_closed(device: &Device) -> Option<Response> {
 fn code_form(status: u16, wrong: Option<&str>) -> Response {
     let body = format!(
         "{LOGO}{}<h1>{w0}</h1><p>{w1}</p><form method=\"post\" action=\"/connect\"><label class=\"f\">{w2}<input class=\"t code\" name=\"code\" autocomplete=\"off\" autocapitalize=\"characters\" spellcheck=\"false\" maxlength=\"12\" placeholder=\"{w3}\" value=\"{}\" required autofocus></label><button class=\"p\">{w4}</button></form><p class=\"more\"><a href=\"/download\">{w5}</a></p>",
-        note(wrong.map(|_| "There is no request with this code. Check it on the other device.")),
+        note(wrong.map(|_| t!("html.there_is_no_request_with"))),
         cut(wrong.unwrap_or_default(), 12),
         w0 = t!("html.connect_a_device"),
         w1 = t!("html.zack_shows_a_code_while"),
@@ -1110,6 +1116,7 @@ struct Issue {
     number: i64,
     title: String,
     stand: Option<Value>,
+    private: bool,
 }
 struct Decision {
     id: Id,
@@ -1699,7 +1706,7 @@ async fn visible_issue(
     id: Id,
 ) -> Result<Option<Issue>, ErrorCode> {
     let row = sqlx::query(&format!(
-        "SELECT i.number,i.title,i.stand FROM issues i
+        "SELECT i.number,i.title,i.stand,i.scope='private' AS private FROM issues i
          WHERE i.workspace_id=$1 AND i.id=$5 AND i.archived_at IS NULL AND {open}",
         open = open_sql("'issue'", "i.id")
     ))
@@ -1716,6 +1723,7 @@ async fn visible_issue(
         number: r.get("number"),
         title: r.get("title"),
         stand: r.get("stand"),
+        private: r.get("private"),
     }))
 }
 /// A read through Core, which decides what this person may see.
@@ -2173,6 +2181,16 @@ fn card(
             out.push_str(&button("", "reject", t!("model.reject")));
         }
         Kind::Ask if agreed => {
+            // The answer becomes a comment on the issue, that of a button as well.
+            let mut told = "";
+            if let Some(issue) = d.issue.as_ref().filter(|i| !i.private) {
+                told = "<input type=\"hidden\" name=\"told\" value=\"1\">";
+                let _ = write!(
+                    out,
+                    "<p class=\"fine\">{}</p>{told}",
+                    t!("model.readers", issue = format!("Z-{}", issue.number))
+                );
+            }
             for (n, option) in d.options.iter().enumerate() {
                 if d.several {
                     let _ = write!(
@@ -2190,7 +2208,7 @@ fn card(
                 out.push_str(&button("p", "several", t!("html.send_answer")));
             }
             // Its own form: Enter in the field must not press the first option.
-            let _ = write!(out, "</form>{form}");
+            let _ = write!(out, "</form>{form}{told}");
             let _ = write!(
                 out,
                 "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">{w0}<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>",
@@ -2267,6 +2285,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             id: d.id,
             expected,
             reply,
+            told: form.told.is_some(),
         }))
     };
     let review = match action {

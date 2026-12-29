@@ -728,6 +728,17 @@ fn where_macos_would_ask_nothing_is_touched() {
     assert_eq!(super::home::tree(&life.home.join("Downloads")), before);
 }
 
+/// Its helper can end after the old app has moved. Then nobody may say that it stays.
+#[test]
+fn a_helper_of_macos_that_dies_too_late_changes_nothing() {
+    let mut life = Life::new("Darwin", &earlier("Darwin").0);
+    fs::write(life.home.join("dies"), "").unwrap();
+    let said = life.ok(&[]);
+    assert!(!said.contains("stays"), "{said}");
+    assert!(life.home.join(".Trash/Zack.app").exists(), "{said}");
+    assert!(life.home.join(APP).exists(), "{said}");
+}
+
 /// Somebody else looks after this computer. Nothing is different, or the old ones stay beside the
 /// new one, and the next run tries it again.
 #[test]

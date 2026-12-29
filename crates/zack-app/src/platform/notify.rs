@@ -168,8 +168,8 @@ pub(super) fn target(click: &Click) -> Option<Link> {
 fn words(s: &State, a: &Ask) -> (String, String) {
     let from = s.db.who.iter().find(|w| w.id == a.from);
     let title = match from {
-        Some(w) => format!("{} needs you", w.name),
-        None => "Zack needs you".into(),
+        Some(w) => t!("push.needs_you", name = w.name),
+        None => t!("push.needs_you", name = "Zack"),
     };
     let body = match s.db.issue(&a.issue) {
         Some(i) => format!("{}\n{}", a.q, i.title),

@@ -240,6 +240,11 @@ pub async fn keep(root: &Path, id: &str) -> Result<()> {
     let exe = std::env::current_exe().at("zack binary")?;
     let mut wait = 5;
     loop {
+        // Right before every start, also the first: Windows starts at sign-in what was in the Run
+        // key a moment ago, and nobody may get back what they just disconnected.
+        if known(&store, id).is_err() {
+            return Ok(());
+        }
         let began = Instant::now();
         let mut command = tokio::process::Command::new(&exe);
         command
@@ -266,11 +271,10 @@ pub async fn keep(root: &Path, id: &str) -> Result<()> {
             return Ok(());
         }
         for _ in 0..wait {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            // Last thing before the next start, or one comes back after it was ended.
             if known(&store, id).is_err() {
-                return Ok(());
+                break;
             }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 }

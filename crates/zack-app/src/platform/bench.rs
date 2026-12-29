@@ -108,11 +108,20 @@ fn files(dir: &Path) -> Option<Files> {
 fn list(base: &Path, ready: &str) -> PathBuf {
     base.join(format!("{ready}.files"))
 }
-/// Whether that version is there exactly as it was when [`note`] saw it.
+/// Whether no file is left below `dir`.
+fn emptied(dir: &Path) -> bool {
+    let empty = |rel| fs::read_dir(dir.join(rel)).is_ok_and(|mut all| all.next().is_none());
+    owned::leaves(dir).into_iter().all(empty)
+}
+/// Whether that version is there exactly as it was when [`note`] saw it, or gone: on a Mac the updater
+/// takes one that did not start out of its folder, and its note about that is beside it.
 fn noted(base: &Path, ready: &Path, name: &str) -> bool {
     let known = fs::read(list(base, name)).ok();
     let known = known.and_then(|text| serde_json::from_slice::<Files>(&text).ok());
     known.is_some_and(|known| {
+        if emptied(ready) {
+            return true;
+        }
         files(ready).is_some_and(|mut now| {
             if cfg!(windows) {
                 // The updater and Zack add their notes right before the swap, which may not happen.
@@ -515,6 +524,11 @@ mod tests {
         assert_eq!(lab.taken(), "work-1");
         lab.put(&format!("work-1/{ready}/app/bin/zack-app"), "changed");
         assert_eq!(lab.taken(), "work-2");
+        // It did not start, and the updater removed it.
+        fs::remove_dir_all(work.join(&ready).join("app")).unwrap();
+        fs::create_dir(work.join(&ready).join("app")).unwrap();
+        lab.put("work-1/apply-error.json", "{}");
+        assert_eq!(lab.taken(), "work-1");
         // Nor does it note what another process left there.
         lab.put("work-3/ready-photos/mine.txt", "mine");
         note(&lab.0, &lab.0.join("work-3"), "");

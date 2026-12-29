@@ -273,6 +273,7 @@ $behind | Stop-Process -Force
 $asked = "$Out\asked.txt"; Set-Content $asked $null
 $page = '/connect/AB%26CD%25%20J%C3%B6rg%25PATH%25'
 $server = Start-Process python -ArgumentList "$PSScriptRoot\signin-server.py", '47822', $asked, $page -WindowStyle Hidden -PassThru
+[void](Soon { try { [Net.Sockets.TcpClient]::new('127.0.0.1', 47822).Close(); $true } catch { $false } } 60)
 $p = Start-Process $exe -PassThru
 $h = Window $p
 [void][Desk]::SetForegroundWindow($h)

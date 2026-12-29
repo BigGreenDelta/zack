@@ -3,7 +3,7 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_core::rights;
+use zack_core::{issue_acceptor, issue_live, rights};
 use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
 
 /// Rows per list.
@@ -271,9 +271,20 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
-<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
+<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
-{GET_ZACK}", cut(&caller.name, 80), mark::one("slack"), csrf(app, &holder(caller), "/logout"), w0 = t!("model.needs_you"), w1 = t!("home.signed_in_as"), w2 = t!("home.notifications"), w3 = t!("state.people"), w4 = t!("state.agents"), w5 = t!("home.sign_out"), w6 = t!("home.signed_in_as_you")
+{GET_ZACK}",
+        cut(&caller.name, 80),
+        mark::one("slack"),
+        csrf(app, &holder(caller), "/logout"),
+        w0 = t!("model.needs_you"),
+        w1 = t!("home.signed_in_as"),
+        w2 = t!("home.notifications"),
+        w3 = t!("state.people"),
+        w4 = t!("state.agents"),
+        w5 = t!("home.sign_out"),
+        w6 = t!("home.signed_in_as_you"),
+        w7 = t!("runner.automatic_start")
     );
     Ok(phone::shell(200, t!("actions.inbox"), "/", 0, &main))
 }
@@ -501,9 +512,17 @@ pub(super) async fn needs(
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
              WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
              AND p.state='pending' AND p.expires_at>now()
+           UNION ALL
+           SELECT i.id,'review',i.review_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
+                  i.title,NULL FROM issues i
+           JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=coalesce(i.assignee_id,i.creator_id)
+           WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND {live} AND {open} AND {acceptor}=$2
          ) waiting ORDER BY at DESC,id LIMIT $5",
         // What was asked about an issue outlives it. Only an issue that is not for them closes it.
-        known = format!("{}<2", standing_sql("'issue'", "i.id"))
+        known = format!("{}<2", standing_sql("'issue'", "i.id")),
+        open = open_sql("'issue'", "i.id"),
+        live = issue_live!(),
+        acceptor = issue_acceptor!()
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)
@@ -514,6 +533,14 @@ pub(super) async fn needs(
     .await
     .map_err(db)
 }
+/// Where a person decides about a row of `needs`. The page of an issue shows finished work.
+pub(super) fn place(row: &PgRow) -> String {
+    let page = match row.get("kind") {
+        "review" => "issues",
+        _ => "approve",
+    };
+    format!("/{page}/{}", row.get::<Id, _>("id"))
+}
 /// What a row of `needs` is, in one word.
 pub(super) fn chip(kind: &str) -> &'static str {
     match kind {
@@ -521,6 +548,7 @@ pub(super) fn chip(kind: &str) -> &'static str {
         "handoff" => t!("home.handoff"),
         "ask" => t!("overlays.question"),
         "approval" => t!("home.approval"),
+        "review" => t!("home.finished_work"),
         _ => t!("home.proposal"),
     }
 }
@@ -538,13 +566,13 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
         let title = match kind {
             "key" => key_question(&receiver, keys),
             "handoff" => release_question(&receiver),
-            "ask" => title,
+            "ask" | "review" => title,
             "approval" => approval_question(),
             op => proposal_question(op, &title, Some(&title)),
         };
         let number = row.get::<Option<i64>, _>("number");
         Item {
-            href: format!("/approve/{}", row.get::<Id, _>("id")),
+            href: place(row),
             title,
             detail: joined(&[
                 text("requester").map(|name| t!("home.from", name = name)),

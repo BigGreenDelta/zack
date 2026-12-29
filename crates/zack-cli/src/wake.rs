@@ -12,6 +12,8 @@ use crate::{
     door::own,
     error::{Error, Result},
     os,
+    profile::Store,
+    runner,
     seat::{self, Host, Look, Mark, Proof, Seat},
     terms::{self, Allowed},
 };
@@ -143,6 +145,9 @@ struct Desk {
     /// anything, so without it nothing was started.
     #[serde(default)]
     runner: Option<String>,
+    /// Each one that was started for the runner. What an earlier one left is still in its group.
+    #[serde(default)]
+    groups: Vec<String>,
 }
 impl Desk {
     fn new(seat: Seat) -> Self {
@@ -160,6 +165,7 @@ impl Desk {
             shut: vec![],
             stood: false,
             runner: None,
+            groups: vec![],
         }
     }
     fn tired(&self, now: Time) -> bool {
@@ -1117,6 +1123,9 @@ impl Waker {
         if requests.is_empty() {
             return Ok(5 * CHECK);
         }
+        if route == Route::Resume && !runner::wakes(&self.client, &desk.seat).await? {
+            return Ok(5 * CHECK);
+        }
         let wake = Wake::new(text(&requests), requests, route, mark);
         desk.log.push(wake.at);
         let excess = desk.log.len().saturating_sub(ROW);
@@ -1203,41 +1212,37 @@ impl Waker {
             args.push("--");
         }
         args.push(text);
-        let mut command = allowed.command(os::GATE)?;
-        command
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        use crate::error::Context;
-        // Waits until its number is on the disk. If this listener dies before that, it ends. From
-        // then on it outlives this listener.
-        let (mut child, mut gate) = os::Paused::start(&mut command).at(seat.host.command())?;
-        let runner = child.id().and_then(seat::born);
         let nudge = self.nudge.clone();
-        tokio::spawn(async move {
-            let _ = child.wait().await;
-            nudge.notify_one();
+        let ended = move || nudge.notify_one();
+        let ours = runner::started(&self.client, &seat)?.is_some();
+        let mark = ours.then_some(&*seat.session);
+        desk.groups.retain(|c| os::is_left(c, &seat.session));
+        let posted = launch(mark, &allowed, &args, ended, |runner| {
+            // Only the runner ends what an earlier turn left.
+            desk.groups.extend(ours.then(|| runner.clone()));
+            desk.runner = Some(runner);
+            self.save(desk)?;
+            let mut asked = desk.wake.iter().flat_map(|wake| &wake.requests);
+            Ok(!opened() && asked.any(|id| matches!(self.asks.get(*id), Ok(Some(_)))))
         });
-        let Some(runner) = runner else {
-            return Err(Error::invalid("it ended at once"));
-        };
-        desk.runner = Some(runner);
-        if let Err(e) = self.save(desk) {
+        let posted = posted.await;
+        if !matches!(posted, Ok(Posted::Done | Posted::Unknown)) {
             desk.runner = None;
-            return Err(e);
         }
-        if opened() {
-            desk.runner = None;
-            return Ok(Posted::Gone);
+        posted
+    }
+    /// Whether a session goes on with an answer right now, still waits for one, or neither.
+    pub fn state(&self, seat: &Seat) -> Result<Presence> {
+        let desk = self.desks()?.into_iter().find(|d| d.seat.same(seat));
+        if desk.is_some_and(|d| !self.free(&d)) {
+            return Ok(Presence::Working);
         }
-        let go = gate.go().await;
-        // Whatever became of it, `follow` finds out.
-        Ok(match go {
-            Ok(()) => Posted::Done,
-            Err(_) => Posted::Unknown,
+        let waits = |a: &Ask| a.role.waits() && a.seat.same(seat);
+        Ok(match self.asks.list()?.iter().any(waits) {
+            true => Presence::WaitingForHuman,
+            false => Presence::Idle,
         })
     }
-
     // ---- What people see ----
 
     /// Returns whether something is still owed.
@@ -1272,18 +1277,8 @@ impl Waker {
         days: i64,
         mut card: Value,
     ) -> Result<()> {
-        let me = self.client.profile().actor_id;
-        let reply = self
-            .client
-            .call_op("directory", &json!({"actor":me}), None)
-            .await?;
-        let owner = &reply.data()["items"][0]["owner"];
         card["id"] = json!(id);
-        card["to"] = if owner.is_null() {
-            json!(me)
-        } else {
-            owner.clone()
-        };
+        card["to"] = json!(owner(&self.client).await?);
         card["deadline"] = json!(crate::now() + chrono::Duration::days(days));
         self.asks.begin(id, role, true, seat.clone())?;
         match self.client.call_op("request.ask", &card, None).await {
@@ -1504,6 +1499,14 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
         Err(e) => std::panic::resume_unwind(e.into_panic()),
     }
 }
+/// The person of the agent that is signed in here.
+pub(crate) async fn owner(client: &Client) -> Result<Id> {
+    let me = client.profile().actor_id;
+    let input = json!({"actor":me});
+    let reply = client.call_op("directory", &input, None).await?;
+    let owner = reply.data()["items"][0]["owner"].clone();
+    Ok(serde_json::from_value(owner).unwrap_or(me))
+}
 /// Ends a client that was started here, with everything it started.
 async fn stop(runner: &str, hard: bool) {
     if !seat::runs(runner) {
@@ -1512,6 +1515,56 @@ async fn stop(runner: &str, hard: bool) {
     if let Some(pid) = runner.split(' ').next().and_then(|pid| pid.parse().ok()) {
         os::end(pid, hard).await;
     }
+}
+/// Ends the open questions of a session, so no answer starts it again. Then names every client that
+/// an answer started. In this order: `resume` notes its client first and looks for the question after.
+pub(crate) fn halt(store: &Store, profile: &str, seat: &Seat) -> Result<Vec<String>> {
+    let asks = Asks::open(store, profile)?;
+    for ask in asks.list()?.iter().filter(|a| a.seat.same(seat)) {
+        asks.done(ask.request);
+    }
+    let desks = store.profile_dir(profile)?.private_child("wakes")?;
+    match desks.read_private(Waker::key(seat)) {
+        Ok(bytes) => Ok(parse(&bytes).map(|desk| desk.groups).unwrap_or_default()),
+        Err(e) if e.is_not_found() => Ok(vec![]),
+        Err(e) => Err(e),
+    }
+}
+/// Starts a client that waits until `note` has its number on the disk and says that it may go on. If
+/// this process dies before that, it ends. From then on it outlives this process. Everything it
+/// starts inherits the mark, if it gets one.
+pub(crate) async fn launch(
+    mark: Option<&str>,
+    allowed: &Allowed,
+    args: &[&str],
+    ended: impl FnOnce() + Send + 'static,
+    note: impl FnOnce(String) -> Result<bool>,
+) -> Result<Posted> {
+    use crate::error::Context;
+    let mut command = allowed.command(os::GATE)?;
+    command
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(mark) = mark {
+        command.env(os::MARK, mark);
+    }
+    let (mut child, mut gate) = os::Paused::start(&mut command).at("the agent client")?;
+    let runner = child.id().and_then(seat::born);
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+        ended();
+    });
+    let runner = runner.ok_or_else(|| Error::invalid("it ended at once"))?;
+    if !note(runner)? {
+        return Ok(Posted::Gone);
+    }
+    let go = gate.go().await;
+    // Whatever became of it, the caller finds out.
+    Ok(match go {
+        Ok(()) => Posted::Done,
+        Err(_) => Posted::Unknown,
+    })
 }
 async fn command(seat: &Seat, wake: &Wake, allowed: &Allowed) -> Result<Posted> {
     let mut command = allowed.command(None)?;

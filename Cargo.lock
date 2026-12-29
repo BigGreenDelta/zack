@@ -4235,6 +4235,7 @@ dependencies = [
  "rune-mermaid",
  "rune-notify",
  "rune-update",
+ "rune-x11",
  "rusqlite",
  "serde",
  "serde_json",

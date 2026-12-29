@@ -40,6 +40,10 @@ rune-mermaid = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a
 rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Where the keyboard has its Z. Rune registers a key by its place and tells nobody the letter.
+rune-x11     = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+
 [target.'cfg(windows)'.dependencies]
 # The registry. Rune writes there itself, but does not tell apart who wrote what.
 rune-core    = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
