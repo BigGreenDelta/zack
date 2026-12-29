@@ -1,0 +1,30 @@
+# An agent uses a screen
+
+For programs that only have a window. An agent sees the screen of one of your computers, clicks and types there, also from [another computer](computers.md). This is off until you turn it on.
+
+## Start
+
+1. At the computer with the program, turn on **My agents may use this computer** in the app under **Agents & Vault**, or run `zack screen on`. The first time, this downloads [cua-driver](https://github.com/trycua/cua), the program that sees the screen. A Mac then asks for two switches, both for **CuaDriver**.
+2. For an agent on another computer, also run `zack computer agents on` there.
+3. Tell the agent what to do. A card shows which agent asks and for which job. Choose **Look only** or **Look and act**, for 1 hour or 8 hours.
+
+The agent sees everything that is open on that screen, and its pictures usually go to the maker of its model. Close what is private first.
+
+## Stop
+
+Press Escape twice at that computer, or press **Stop** in the app or on your server. It also ends when the time is over or the connection breaks. What the agent opened stays open.
+
+While an agent acts on a computer, Zack takes no approval from there, because the agent could click it. Use your phone or another computer for that.
+
+## What works where
+
+| | |
+| --- | --- |
+| Windows | Not in programs that run as administrator |
+| macOS | After the two switches, Accessibility and Screen Recording |
+| Linux with X11 | Yes |
+| Linux with Wayland | Only some programs. Escape may not reach Zack there, **Stop** does |
+
+Pictures and typed words are not stored by Zack. Both computers note who asked, looked, acted and stopped, and when.
+
+[What can go wrong, and what answers it](SCREENS.md)
