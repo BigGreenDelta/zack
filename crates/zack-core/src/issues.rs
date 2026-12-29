@@ -677,8 +677,10 @@ pub async fn issue_get(
     let relations = relations.into_iter().map(|r| r.1).collect();
     let prs = prs.into_iter().map(|p| p.2).collect();
     let proof = rights::vouched(tx, &viewer, id).await?;
+    let on = crate::attachments::Subject::Issue(id);
+    let files = crate::attachments::of(tx, viewer.workspace, on).await?;
     Ok(IssueDetail::new(
-        i, relations, comments, children, prs, proof,
+        i, relations, comments, children, prs, proof, files,
     ))
 }
 

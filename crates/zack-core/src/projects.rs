@@ -215,8 +215,17 @@ pub async fn project_list(
 ) -> Result<ProjectListOutput, ErrorCode> {
     let workspace = call.auth.workspace;
     let limit = page_size(input.limit)?;
-    let cursors = Cursor::new(call.auth, &("project.list", input.id, input.archived))?;
-    let after: Option<Id> = cursors.read(input.cursor.as_deref())?;
+    let said = input.sources == Some(true);
+    if said && input.id.is_none() {
+        return Err(wrong("sources"));
+    }
+    let query = (input.id, input.archived, said);
+    let cursors = Cursor::new(call.auth, &("project.list", query))?;
+    // With the sources of one project the cursor stands among them, otherwise in the list.
+    let after: Option<Id> = match said {
+        true => None,
+        false => cursors.read(input.cursor.as_deref())?,
+    };
     // Naming a project finds it either way. A plain list shows active work.
     let archived = input.archived.or(input.id.is_none().then_some(false));
     let rows = sqlx::query(
@@ -240,6 +249,13 @@ pub async fn project_list(
         .map(project)
         .collect::<Result<Vec<_>, _>>()?;
     let ids: Vec<Id> = found.iter().map(|p| p.id).collect();
+    let mut sources = match ids[..] {
+        [id] if said => {
+            let cursor = input.cursor.as_deref();
+            Some(crate::sources::lines(tx, workspace, id, &cursors, cursor, limit).await?)
+        }
+        _ => None,
+    };
     let (milestones, cycles) = (
         milestones(tx, workspace, &[], &ids).await?,
         cycles(tx, workspace, &[], &ids).await?,
@@ -270,6 +286,7 @@ pub async fn project_list(
                 side: p.side,
                 health: p.health,
                 archived: p.archived,
+                sources: sources.take(),
             })
             .collect(),
         total_count,

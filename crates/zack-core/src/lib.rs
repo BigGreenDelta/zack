@@ -1,4 +1,5 @@
 pub mod access;
+pub mod attachments;
 pub mod audit;
 pub mod auth;
 mod backlinks;
@@ -14,6 +15,7 @@ pub mod ready;
 pub mod requests;
 pub mod rights;
 pub mod runner;
+pub mod sources;
 pub mod sweep;
 pub mod sync;
 use sqlx::{
@@ -205,8 +207,24 @@ impl Core {
         Ok(done.output)
     }
 
+    /// Run one write in the transaction of the caller, who holds the workspace lock and commits. The
+    /// hint is for afterwards.
+    pub async fn within(
+        &self,
+        tx: &mut Tx<'_>,
+        p: Principal,
+        envelope: Envelope,
+    ) -> Result<(Output, Option<Hint>), ErrorCode> {
+        permitted(p, &envelope.input)?;
+        let key = envelope.idempotency_key.ok_or(ErrorCode::InvalidInput)?;
+        well_formed(&key)?;
+        let done = self.execute(tx, p, envelope.input, key, false).await?;
+        let hint = finish(tx, p, &done).await?;
+        Ok((done.output, hint))
+    }
+
     /// A transaction that holds the workspace lock to its end.
-    async fn write(&self, p: Principal) -> Result<(Tx<'static>, i64), ErrorCode> {
+    pub(crate) async fn write(&self, p: Principal) -> Result<(Tx<'static>, i64), ErrorCode> {
         let mut tx = self.pool.begin().await.map_err(access::db)?;
         access::scope_tx(&mut tx, p.workspace, Some(p.actor)).await?;
         let restores = sqlx::query_scalar("SELECT restores FROM workspaces WHERE id=$1 FOR UPDATE")
