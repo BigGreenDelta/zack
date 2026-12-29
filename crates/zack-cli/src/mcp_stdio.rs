@@ -133,7 +133,7 @@ impl Server {
         let Ok(client) = self.client() else {
             return vec![];
         };
-        let ask = client.route(reqwest::Method::GET, "/api/v1/settings");
+        let ask = client.route(reqwest::Method::GET, "/api/v1/settings", b"");
         let told = tokio::time::timeout(std::time::Duration::from_secs(3), ask).await;
         let told = told.ok().and_then(Result::ok).unwrap_or_default();
         let off = told["off"].as_array().or(told["data"]["off"].as_array());

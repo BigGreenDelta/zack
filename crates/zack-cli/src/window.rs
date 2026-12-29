@@ -455,7 +455,7 @@ async fn ask(store: Store, profile: &str, hook: &Hook) -> Result<()> {
     if reply.is_some() {
         let receipt = |id: &Id| Receipt::new(*id, What::Working, &seat);
         let mut receipts: Vec<Receipt> = sent.iter().map(receipt).collect();
-        let told = asks::report(&client, seat.id(), "working", true, &mut receipts);
+        let told = asks::report(&client, seat.id(), asks.on(seat.id()), "working", true, &mut receipts);
         let _ = tokio::time::timeout(Duration::from_secs(2), told).await;
     }
     Ok(())

@@ -2063,7 +2063,7 @@ impl Waker {
             return;
         }
         // A server from before this has no such page, and without a network the next look asks again.
-        let Ok(said) = self.client.route(Method::POST, "/api/v1/nudges").await else {
+        let Ok(said) = self.client.route(Method::POST, "/api/v1/nudges", b"").await else {
             return;
         };
         let taken: Taken = serde_json::from_value(said).unwrap_or_default();

@@ -94,6 +94,9 @@ pub struct Ask {
     /// How often the session got the news and could not read it, because its account was at a limit.
     #[serde(default)]
     pub rested: u32,
+    /// The process that brings the answer into the client's window, see `window` and `seat::born`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leaves {
@@ -115,9 +118,6 @@ pub struct Out {
     pub branch: Option<String>,
     /// What stays here, for the person.
     pub words: Option<String>,
-    /// The process that brings the answer into the client's window, see `window` and `seat::born`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hook: Option<String>,
 }
 impl Ask {
     /// The session can still get the news. An answer that is dated later waits for that time.
