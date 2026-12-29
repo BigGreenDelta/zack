@@ -137,6 +137,8 @@ pub(crate) struct Run {
     number: i64,
     #[serde(default)]
     key: Option<String>,
+    #[serde(default)]
+    aliases: Vec<String>,
     repo: PathBuf,
     /// The session and the worktree it works in.
     seat: Seat,
@@ -442,6 +444,7 @@ impl Runner {
             issue: task.id,
             number: task.number,
             key: task.key.clone(),
+            aliases: task.aliases.clone(),
             mark: Some(session.clone()),
             // The worktree comes after the claim.
             seat: Seat {
@@ -565,8 +568,13 @@ impl Runner {
             (Some(why), _) => Err(Error::invalid(why)),
             (None, true) => self.launch(&mut run).await,
             (None, false) => {
-                let key = run.key();
-                let place = handover::place(&run.repo, &key, run.handed.as_ref());
+                let place = handover::place(
+                    &run.repo,
+                    run.number,
+                    run.key.as_deref(),
+                    &run.aliases,
+                    run.handed.as_ref(),
+                );
                 place.await.map(|(dir, branch)| {
                     (run.seat.dir, run.branch) = (dir, Some(branch));
                     run.prepared = true;
@@ -1623,6 +1631,7 @@ mod tests {
             issue: Id::from_u128(5),
             number: 5,
             key: None,
+            aliases: vec![],
             repo: "/work".into(),
             seat: Seat::claude("s".into(), "/work.zack/z-5".into(), None, None),
             prepared: true,

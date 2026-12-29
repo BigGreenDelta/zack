@@ -410,6 +410,7 @@ pub(crate) async fn tasks(
 ) -> Result<Vec<(Task, bool)>, ErrorCode> {
     let rows = asked!(viewer,
         "SELECT i.id,i.number,nullif(zack_issue_key(i),'Z-'||i.number) AS key,i.rev,i.project_id,own.folder,i.status='in_progress' AS orphan,
+           ARRAY(SELECT a.key FROM issue_aliases a WHERE a.workspace_id=i.workspace_id AND a.issue_id=i.id ORDER BY a.key) AS aliases,
            COALESCE(run.left_at IS NULL AND run.arrived_at IS NOT NULL AND run.actor_id=$2 AND run.connection_id=$5,false) AS mine,
            at_work.name AS from_name,at_work.id=source.id AND source.noted AS noted,
            source.commit,source.left_at,source.name AS files_name,
@@ -474,6 +475,7 @@ pub(crate) async fn tasks(
             id: row.get("id"),
             number: row.get("number"),
             key: row.get("key"),
+            aliases: row.get("aliases"),
             rev: row.get::<i64, _>("rev").to_string(),
             project: row.get("project_id"),
             folder: row.get("folder"),

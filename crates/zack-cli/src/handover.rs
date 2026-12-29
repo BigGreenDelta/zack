@@ -459,7 +459,14 @@ pub async fn is_still(dir: &Path, repo: &Path, branch: &str, commit: Option<&str
 }
 /// The folder and the branch for an issue. What this agent had goes on where it is. What comes from
 /// somebody else gets a new folder, unless the last one is exactly that.
-pub async fn place(repo: &Path, key: &str, handed: Option<&Handed>) -> Result<(PathBuf, String)> {
+pub async fn place(
+    repo: &Path,
+    number: i64,
+    key: Option<&str>,
+    aliases: &[String],
+    handed: Option<&Handed>,
+) -> Result<(PathBuf, String)> {
+    let key = zack_proto::issue_key(number, key);
     let fetch = ["fetch", "--quiet", "--recurse-submodules=no", "origin"];
     let _ = git(repo, &fetch).await;
     let find = async |name: &str| {
@@ -492,13 +499,20 @@ pub async fn place(repo: &Path, key: &str, handed: Option<&Handed>) -> Result<(P
         },
     };
     git(repo, &["worktree", "prune"]).await?;
-    let name = |n: u32| match n {
-        0 | 1 => key.to_ascii_lowercase(),
-        n => format!("{}-{n}", key.to_ascii_lowercase()),
-    };
     let folders = repo.file_name().unwrap_or_default().to_string_lossy();
     let folders = repo.with_file_name(format!("{folders}.zack"));
-    let last = last(repo, &folders, &name(1)).await?;
+    let workspace = format!("Z-{number}");
+    let earlier = aliases
+        .iter()
+        .filter(|s| matches!(s.parse(), Ok(zack_proto::Ref::IssueKey(_))));
+    let keys = std::iter::once(&key).chain(earlier).chain([&workspace]);
+    let (first, last) = last(repo, &folders, keys)
+        .await?
+        .unwrap_or_else(|| (key.to_ascii_lowercase(), 0));
+    let name = |n: u32| match n {
+        0 | 1 => first.clone(),
+        n => format!("{first}-{n}"),
+    };
     let (dir, branch) = (folders.join(name(last)), format!("zack/{}", name(last)));
     let shown = dir.to_string_lossy();
     if last > 0 {
@@ -535,21 +549,28 @@ pub async fn place(repo: &Path, key: &str, handed: Option<&Handed>) -> Result<(P
     git(repo, &add).await?;
     Ok((dir, branch))
 }
-/// The newest one that there is, as a folder or as a branch. Without one it is 0.
-async fn last(repo: &Path, folders: &Path, first: &str) -> Result<u32> {
-    let (one, more) = (
-        format!("refs/heads/zack/{first}"),
-        format!("refs/heads/zack/{first}-*"),
-    );
-    let ask = ["for-each-ref", "--format=%(refname:lstrip=3)", &one, &more];
+/// The newest folder or local branch under the first name that has one.
+async fn last<'a>(
+    repo: &Path,
+    folders: &Path,
+    mut keys: impl Iterator<Item = &'a String>,
+) -> Result<Option<(String, u32)>> {
+    let ask = [
+        "for-each-ref",
+        "--format=%(refname:lstrip=3)",
+        "refs/heads/zack/",
+    ];
     let mut all: Vec<String> = git(repo, &ask).await?.lines().map(String::from).collect();
     let here = std::fs::read_dir(folders).into_iter().flatten().flatten();
     all.extend(here.filter_map(|one| one.file_name().into_string().ok()));
-    let number = |name: &String| match name.strip_prefix(first)? {
-        "" => Some(1),
-        more => more.strip_prefix('-')?.parse().ok(),
-    };
-    Ok(all.iter().filter_map(number).max().unwrap_or(0))
+    Ok(keys.find_map(|key| {
+        let first = key.to_ascii_lowercase();
+        let number = |name: &String| match name.strip_prefix(&first)? {
+            "" => Some(1),
+            more => more.strip_prefix('-')?.parse().ok(),
+        };
+        all.iter().filter_map(number).max().map(|n| (first, n))
+    }))
 }
 /// What says in this commit which programs git runs for its files.
 async fn rules(repo: &Path, commit: &str) -> Result<Vec<String>> {
@@ -669,6 +690,9 @@ mod tests {
             noted: true,
             files,
         }
+    }
+    async fn place(repo: &Path, key: &str, handed: Option<&Handed>) -> Result<(PathBuf, String)> {
+        super::place(repo, 7, Some(key), &[], handed).await
     }
     async fn arrive(repo: &Path, commit: &str) -> Result<PathBuf> {
         let place = place(repo, "Z-7", Some(&handed(Some(commit)))).await;
@@ -826,6 +850,52 @@ mod tests {
         assert!(dir.ends_with("old.zack/mar-1"));
         assert_eq!(branch, "zack/mar-1");
         assert_eq!(place(&two.old, "MAR-1", None).await.unwrap(), (dir, branch));
+    }
+
+    #[tokio::test]
+    async fn sent_back_work_keeps_the_branch_it_started_on() {
+        for (before, now) in [
+            ("Z-7", "Z-7"),
+            ("Z-7", "MAR-1"),
+            ("MAR-1", "APR-1"),
+            ("MAR-1", "Z-7"),
+        ] {
+            let two = Two::new().await;
+            let (dir, branch) = place(&two.old, before, None).await.unwrap();
+            fs::write(dir.join("changed"), "two").unwrap();
+            run(&dir, "commit -q -m Changed changed").await;
+            let commit = run(&dir, "rev-parse HEAD").await;
+            settle(&dir, &two.old, &branch, false).await.unwrap();
+            let aliases = ["APR-1".into(), "MAR-1".into()];
+            let again = super::place(&two.old, 7, Some(now), &aliases, None)
+                .await
+                .unwrap();
+            assert_eq!(again, (dir.clone(), branch), "{before} to {now}");
+            assert_eq!(run(&dir, "rev-parse HEAD").await, commit);
+            assert_eq!(fs::read(dir.join("changed")).unwrap(), b"two");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_renamed_issue_finds_the_handover_on_the_other_computer() {
+        let two = Two::new().await;
+        let (dir, branch) = place(&two.new, "MAR-1", None).await.unwrap();
+        let original = fs::read(dir.join("changed")).unwrap();
+        two.write("changed", "two");
+        let made = snapshot(&two.old).await.unwrap();
+        send(&two.old, &made.commit, "MAR-1", "run").await.unwrap();
+        let sent = handed(Some(&made.commit));
+        let aliases = ["MAR-1".into()];
+        let next = super::place(&two.new, 7, Some("APR-1"), &aliases, Some(&sent))
+            .await
+            .unwrap();
+        assert_eq!(next.1, format!("{branch}-2"));
+        assert_eq!(fs::read(dir.join("changed")).unwrap(), original);
+        assert_eq!(run(&next.0, "rev-parse HEAD").await, made.commit);
+        let back = super::place(&two.new, 7, Some("APR-1"), &aliases, None)
+            .await
+            .unwrap();
+        assert_eq!(back, next);
     }
 
     #[tokio::test]

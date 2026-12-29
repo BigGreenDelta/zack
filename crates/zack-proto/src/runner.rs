@@ -106,6 +106,8 @@ pub struct Task {
     pub number: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     pub rev: String,
     pub project: Id,
     /// Where a person allowed it.
