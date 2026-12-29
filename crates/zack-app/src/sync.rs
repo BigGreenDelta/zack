@@ -111,8 +111,8 @@ pub enum News {
     Moved(Id, Moved),
     /// Who is signed in and what the team has turned off, or why the server did not change it.
     Settings(Result<Value, String>),
-    /// What was said elsewhere about the project with this id: the newest lines and how many there
-    /// are. None if it could not be asked for.
+    /// What was said elsewhere about the project with this id: the newest lines, as many pages of them
+    /// as were asked for, and how many there are. None if it could not be asked for.
     Heard(String, Option<(Vec<Heard>, u32)>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
@@ -142,7 +142,7 @@ enum Cmd {
     /// What the Settings show, after this change if there is one.
     Settings(Option<Value>),
     /// Nor is what was said about a project elsewhere.
-    Listen(String),
+    Listen(String, usize),
     /// Something changed on the server that was no write of ours.
     Pull,
     Page(PageCmd),
@@ -460,8 +460,8 @@ impl Handle {
         self.files.send(ask).is_ok()
     }
     /// Answered by [`News::Heard`].
-    pub fn listen(&mut self, project: String) {
-        self.submit(Cmd::Listen(project));
+    pub fn listen(&mut self, project: String, pages: usize) {
+        self.submit(Cmd::Listen(project, pages));
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -880,7 +880,7 @@ struct Worker {
     traces: Vec<(String, usize)>,
     /// Questions about the settings and changes of them, in their order.
     settings: Vec<Option<Value>>,
-    listens: Vec<String>,
+    listens: Vec<(String, usize)>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -1456,8 +1456,11 @@ impl Worker {
                 };
                 self.tell(News::Settings(said));
             }
-            for project in std::mem::take(&mut self.listens) {
-                let found = if ok { self.heard(&project).await } else { None };
+            for (project, pages) in std::mem::take(&mut self.listens) {
+                let found = match ok {
+                    true => self.heard(&project, pages).await,
+                    false => None,
+                };
                 self.tell(News::Heard(project, found));
             }
             // What was asked during a round that went well is answered in the next one, right below.
@@ -1735,10 +1738,9 @@ impl Worker {
                 self.traces.push((issue, pages));
             }
             Cmd::Settings(change) => self.settings.push(change),
-            Cmd::Listen(project) => {
-                if !self.listens.contains(&project) {
-                    self.listens.push(project);
-                }
+            Cmd::Listen(project, pages) => {
+                self.listens.retain(|l| l.0 != project);
+                self.listens.push((project, pages));
             }
             // The same goes for this.
             Cmd::Pull => {}
@@ -2139,31 +2141,49 @@ impl Worker {
         })
     }
 
-    async fn heard(&mut self, project: &str) -> Option<(Vec<Heard>, u32)> {
-        let body = json!({"id": project, "sources": true, "limit": 100});
-        let body = body.to_string().into_bytes();
-        let (login, http) = (self.login.clone(), self.http.clone());
-        let reply = self.receiving(login.post(&http, "project.list", None, None, body));
-        let mut reply = reply.await.ok()?;
-        if !self.shown {
-            return None;
+    async fn heard(&mut self, project: &str, pages: usize) -> Option<(Vec<Heard>, u32)> {
+        let mut lines: Vec<Heard> = vec![];
+        let (mut total, mut cursor) = (0, None);
+        for _ in 0..pages {
+            let mut body = json!({"id": project, "sources": true, "limit": 100});
+            if let Some(cursor) = cursor.take() {
+                body["cursor"] = Value::String(cursor);
+            }
+            let body = body.to_string().into_bytes();
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self.receiving(login.post(&http, "project.list", None, None, body));
+            let mut reply = reply.await.ok()?;
+            if !self.shown {
+                return None;
+            }
+            let said = reply["data"]["items"][0]["sources"].take();
+            // An older server knows nothing of this, and then there is nothing to show.
+            if said.is_null() {
+                break;
+            }
+            let said: zack_proto::Lines = serde_json::from_value(said).ok()?;
+            (total, cursor) = (said.total_count, said.cursor);
+            for l in said.items {
+                let id = l.id.to_string();
+                // A line that came in between moves the others by one.
+                if lines.iter().any(|x| x.id == id) {
+                    continue;
+                }
+                lines.push(Heard {
+                    id,
+                    source: l.source,
+                    kind: l.kind,
+                    at: ago(&l.at.to_rfc3339()),
+                    author: l.author.unwrap_or_default(),
+                    title: l.title,
+                    link: l.link,
+                });
+            }
+            if cursor.is_none() {
+                break;
+            }
         }
-        let said = reply["data"]["items"][0]["sources"].take();
-        // An older server knows nothing of this, and then there is nothing to show.
-        if said.is_null() {
-            return Some((vec![], 0));
-        }
-        let said: zack_proto::Lines = serde_json::from_value(said).ok()?;
-        let lines = said.items.into_iter().map(|l| Heard {
-            id: l.id.to_string(),
-            source: l.source,
-            kind: l.kind,
-            at: ago(&l.at.to_rfc3339()),
-            author: l.author.unwrap_or_default(),
-            title: l.title,
-            link: l.link,
-        });
-        Some((lines.collect(), said.total_count))
+        Some((lines, total))
     }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {

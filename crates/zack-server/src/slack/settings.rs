@@ -81,6 +81,10 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         zone = t!("settings.time_zone"),
         save = t!("phone.save")
     );
+    if !enabled_for(&app, p.actor) {
+        let id = format!("<code>{}</code>", p.actor);
+        body.push_str(&format!("<p>{}</p>", words::your_id(&id)));
+    }
     body.push_str(&channels(&mut tx, p.workspace, &csrf, caller.admin).await?);
     if caller.admin {
         let current:Option<(Id,i64)>=sqlx::query_as("SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL")

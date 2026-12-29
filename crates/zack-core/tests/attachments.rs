@@ -172,7 +172,13 @@ async fn lines_from_elsewhere_are_paged_changed_and_ended() {
         assert!(sources::put(&mut tx, ws, &line).await.unwrap());
     }
     tx.commit().await.unwrap();
-    let page = |cursor: Value| json!({"id":project,"sources":true,"limit":3,"cursor":cursor});
+    let page = |cursor: Value| {
+        let mut input = json!({"id":project,"sources":true,"limit":3});
+        if !cursor.is_null() {
+            input["cursor"] = cursor;
+        }
+        input
+    };
     let first = w
         .call(w.bob, "project.list", page(Value::Null))
         .await

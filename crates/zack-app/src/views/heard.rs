@@ -102,26 +102,28 @@ pub fn section(s: &State, p: &Project) -> Option<El> {
         return None;
     }
     let shown = if said.all { lines.len() } else { FEW };
+    let more = *total as usize > lines.len();
     let rest = row().h(32.0).gap(12.0).items_center();
     let rest = match (lines.len() > FEW, said.all) {
         (false, _) => None,
-        (true, false) => Some(rest.child(link(
-            t,
-            &t!("slack.show_all", count = total),
-            t.ink2,
-            Act::AllHeard(true),
-        ))),
+        (true, false) => {
+            let label = match more {
+                true => t!("slack.show_newest", shown = lines.len(), count = total),
+                false => t!("slack.show_all", count = lines.len()),
+            };
+            Some(rest.child(link(t, &label, t.ink2, Act::AllHeard(true))))
+        }
         (true, true) => {
-            let more = *total as usize > lines.len();
-            let more = more.then(|| {
+            let newest = more.then(|| {
                 txt(
                     t!("slack.newest", shown = lines.len(), count = total),
                     META,
                     t.ink3,
                 )
             });
+            let older = more.then(|| link(t, t!("slack.show_older"), t.ink2, Act::OlderHeard));
             let fewer = link(t, t!("slack.show_fewer"), t.ink2, Act::AllHeard(false));
-            Some(rest.child(fewer).children(more))
+            Some(rest.children(older).child(fewer).children(newest))
         }
     };
     let lines = lines.iter().take(shown).map(|x| line(s, x));

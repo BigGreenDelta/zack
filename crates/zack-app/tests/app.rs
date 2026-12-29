@@ -939,6 +939,10 @@ fn a_project_shows_what_was_said_elsewhere() {
         let keys = all.iter().filter_map(|e| e.key.clone());
         keys.filter(|k| k.starts_with("heard-")).count()
     };
+    let reads = |ui: &Ui, words: &str| {
+        let all = ui.0.elements();
+        all.iter().any(|e| e.text.as_deref() == Some(words))
+    };
     assert_eq!(lines(&ui), 5);
     let first = ui.label("heard-0");
     assert!(first.ends_with(", Mara, Slack, 4m"), "{first}");
@@ -946,6 +950,15 @@ fn a_project_shows_what_was_said_elsewhere() {
     ui.0.frame(0.0);
     ui.0.frame(0.0);
     assert_eq!(lines(&ui), 7);
+    assert!(reads(&ui, "Show fewer") && !reads(&ui, "Show older"));
+    // While older ones are missing, nothing says that these are all.
+    ui.0.update(|s, _| s.heard = s.heard.take().map(|h| h.out_of(101)));
+    ui.0.frame(0.0);
+    assert!(reads(&ui, "Show older") && reads(&ui, "The newest 7 of 101"));
+    ui.0.update(|s, _| s.apply(Act::AllHeard(false)));
+    ui.0.frame(0.0);
+    ui.0.frame(0.0);
+    assert!(reads(&ui, "Show the newest 7 of 101") && !reads(&ui, "Show all 101"));
     // Another project has said nothing, and then nothing stands there.
     ui.0.update(|s, _| {
         let other = s.db.projects.iter().find(|p| p.id != "checkout");

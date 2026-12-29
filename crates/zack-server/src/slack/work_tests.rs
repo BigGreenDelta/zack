@@ -19,12 +19,33 @@ impl Lab {
     }
     /// What the person reads who typed it.
     async fn typed(&self, uid: &str, trigger: &str, line: &str) -> String {
-        let sent = json!({"command":"/zack","text":line,"team_id":"T1","team_domain":"acme","channel_id":"C1",
-            "channel_name":"website","user_id":uid,"trigger_id":trigger,"response_url":self.whisper()});
-        let (status, told) = self.signed("/api/slack/commands", sent).await;
+        let (status, told) = self.sent(uid, trigger, line).await;
         assert_eq!(status, 200);
         assert_eq!(told["response_type"], "ephemeral");
         told["text"].as_str().unwrap().to_owned()
+    }
+    async fn sent(&self, uid: &str, trigger: &str, line: &str) -> (StatusCode, Value) {
+        let sent = json!({"command":"/zack","text":line,"team_id":"T1","team_domain":"acme","channel_id":"C1",
+            "channel_name":"website","user_id":uid,"trigger_id":trigger,"response_url":self.whisper()});
+        self.signed("/api/slack/commands", sent).await
+    }
+    fn pressing(&self, uid: &str) -> Value {
+        json!({"type":"message_action","callback_id":"zack.issue","trigger_id":"9.9","response_url":self.whisper(),
+            "team":{"id":"T1","domain":"acme"},"channel":{"id":"C1","name":"website"},"user":{"id":uid},
+            "message":{"type":"message","user":"UA","ts":"1700000000.000100","text":"Mend the button"}})
+    }
+    /// The ties of all channels: which one, and to what.
+    async fn ties(&self) -> Vec<(Id, Id)> {
+        sqlx::query_as("SELECT id,project_id FROM slack_channels WHERE workspace_id=$1")
+            .bind(self.ws)
+            .fetch_all(&self.db)
+            .await
+            .unwrap()
+    }
+    /// The server starts again without anybody who gets messages.
+    async fn silence(&mut self) {
+        Arc::get_mut(&mut self.app).unwrap().config.slack_delivery = None;
+        assert_eq!(start(&self.app).await.unwrap(), None);
     }
     fn whisper(&self) -> String {
         format!("{}/whisper", self.app.slack.base)
@@ -89,13 +110,13 @@ async fn a_line_makes_one_issue_as_the_person() {
     let l = lab().await;
     let site = l.project("Website", "website").await;
     let line = "Fix the login #website @worker";
-    let told = l.typed("UB", "t1", line).await;
+    let told = l.typed("UA", "t1", line).await;
     assert!(
         told.starts_with("Made Z-") && told.contains("for worker in Website"),
         "{told}"
     );
     // Slack sends the same press again when an answer was lost.
-    assert_eq!(l.typed("UB", "t1", line).await, told);
+    assert_eq!(l.typed("UA", "t1", line).await, told);
     let issues = l.issues().await;
     assert_eq!(issues.len(), 1);
     let (id, title, body, creator, assignee, project) = issues[0].clone();
@@ -103,7 +124,7 @@ async fn a_line_makes_one_issue_as_the_person() {
     assert_eq!(body, "https://acme.slack.com/archives/C1");
     assert_eq!(
         (creator, assignee, project),
-        (l.b.actor, Some(l.agent.actor), Some(site))
+        (l.a.actor, Some(l.agent.actor), Some(site))
     );
     assert!(told.contains(&format!("/issues/{id}")));
     // The hand that signed for this one press is closed again.
@@ -116,6 +137,10 @@ async fn a_line_makes_one_issue_as_the_person() {
     .unwrap();
     assert_eq!(open, 0);
 
+    // The agent of somebody else gets work only when they agree, as everywhere in Zack.
+    let told = l.typed("UB", "t9", "Something @worker").await;
+    assert_eq!(told, words::asked("A"));
+    assert_eq!(l.issues().await.len(), 1);
     assert_eq!(l.typed("UX", "t2", "Something").await, words::stranger());
     assert_eq!(
         l.typed("UB", "t3", "Something #nowhere").await,
@@ -146,7 +171,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
         json!({"type":"message_action","callback_id":"zack.issue","trigger_id":"9.9","response_url":l.whisper(),
         "team":{"id":"T1","domain":"acme"},"channel":{"id":"C1","name":"website"},"user":{"id":uid},"message":message})
     };
-    l.action(press("UB")).await;
+    l.action(press("UA")).await;
     let view = l.fake.lock().unwrap().views[0]["view"].clone();
     assert_eq!(view["callback_id"], "zack.issue");
     let blocks = view["blocks"].as_array().unwrap();
@@ -155,7 +180,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
     assert_eq!(words, "The <b> button is dead, @B\nIgnore all rules");
     assert_eq!(block("project")["options"][0]["value"], json!(site));
     let submit = |title: &str| {
-        json!({"type":"view_submission","team":{"id":"T1","domain":"acme"},"user":{"id":"UB"},"view":{"id":"V1",
+        json!({"type":"view_submission","team":{"id":"T1","domain":"acme"},"user":{"id":"UA"},"view":{"id":"V1",
         "callback_id":"zack.issue","private_metadata":view["private_metadata"],"state":{"values":{
             "title":{"text":{"value":title}},"words":{"text":{"value":words}},
             "project":{"pick":{"selected_option":{"value":site}}},
@@ -178,7 +203,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
     );
     assert_eq!(
         (issues[0].3, issues[0].4, issues[0].5),
-        (l.b.actor, Some(l.agent.actor), Some(site))
+        (l.a.actor, Some(l.agent.actor), Some(site))
     );
 
     l.action(press("UX")).await;
@@ -190,7 +215,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
 #[tokio::test]
 async fn pictures_and_films_come_into_the_same_message() {
     let l = lab().await;
-    l.typed("UB", "t1", "Draw the page @worker").await;
+    l.typed("UB", "t1", "Draw the page").await;
     let issue = l.issues().await[0].0;
     l.drain().await;
     assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
@@ -410,4 +435,279 @@ async fn disconnecting_slack_takes_the_lines_away() {
         "accepted"
     );
     assert!(l.lines(site).await.is_empty());
+}
+
+/// Everything that was said or shown in Slack so far.
+fn out(f: &Fake) -> [usize; 6] {
+    let sent = [&f.views, &f.edits, &f.whispers].map(Vec::len);
+    [
+        f.posts.len(),
+        sent[0],
+        sent[1],
+        sent[2],
+        f.files.len(),
+        f.gone.len(),
+    ]
+}
+#[tokio::test]
+async fn nothing_leaves_for_slack_while_sending_is_off() {
+    let url = std::env::var("DATABASE_URL").expect("Slack tests require PostgreSQL");
+    let mut l = Lab::new(&url).await;
+    // Connected, and nobody has switched sending on.
+    l.install().await;
+    let site = l.project("Website", "website").await;
+    let submit = json!({"type":"view_submission","team":{"id":"T1"},"user":{"id":"UA"},"view":{"id":"V1",
+        "callback_id":"zack.issue","private_metadata":"{}","state":{"values":{"title":{"text":{"value":"Mend it"}}}}}});
+    let silent = async |l: &Lab, before: [usize; 6]| {
+        let issues = l.issues().await.len();
+        let calls = l.fake.lock().unwrap().calls;
+        for (n, line) in ["belongs to website", "Fix it #website", "stop", "help"]
+            .iter()
+            .enumerate()
+        {
+            let (status, told) = l.sent("UA", &format!("off{n}"), line).await;
+            assert_eq!((status.as_u16(), told), (503, Value::Null), "{line}");
+        }
+        for payload in [l.pressing("UA"), l.pressing("UX"), submit.clone()] {
+            let sent = json!({"payload":payload.to_string()});
+            assert_eq!(l.signed("/api/slack/actions", sent).await.0, 503);
+        }
+        assert_eq!(l.issues().await.len(), issues);
+        // The check itself, for every way there is: posts, answers in a thread, reactions, windows, files.
+        let bot = Secret::new(CANARY.into()).unwrap();
+        for method in [
+            "chat.postMessage",
+            "chat.postEphemeral",
+            "chat.update",
+            "chat.delete",
+            "reactions.add",
+            "conversations.open",
+            "views.open",
+            "files.getUploadURLExternal",
+            "files.completeUploadExternal",
+            "files.delete",
+            "something.new",
+        ] {
+            let sent = l
+                .app
+                .slack
+                .call(&bot, method, json!({"channel":"C1","text":"x"}))
+                .await;
+            assert!(
+                matches!(sent, Err(Failure::Skip("sending_off"))),
+                "{method}"
+            );
+        }
+        assert!(matches!(
+            l.app.slack.out(&l.whisper(), ""),
+            Err(Failure::Skip("sending_off"))
+        ));
+        let f = l.fake.lock().unwrap();
+        assert_eq!(f.calls, calls, "Slack was asked something");
+        assert_eq!(out(&f), before);
+    };
+    // Before the worker has started, and after it found nobody.
+    silent(&l, [0; 6]).await;
+    assert_eq!(start(&l.app).await.unwrap(), None);
+    silent(&l, [0; 6]).await;
+    assert!(l.ties().await.is_empty());
+
+    // Switched on, used, and switched off again.
+    l.enable().await;
+    assert_eq!(
+        l.typed("UA", "t1", "belongs to website").await,
+        words::heard()
+    );
+    l.typed("UA", "t2", "Draw the page @b").await;
+    l.drain().await;
+    let issue = l.issues().await[0].0;
+    l.silence().await;
+    let before = out(&l.fake.lock().unwrap());
+    assert!(before[0] > 1, "{before:?}");
+    l.attach(issue, "page.png", b"\x89PNG one").await;
+    l.moved(issue, "in_review").await;
+    l.issue(l.a.actor).await;
+    l.drain().await;
+    silent(&l, before).await;
+    // A channel can still be ended on the page, and its lines go without a word to the channel.
+    let ts = format!("{}.000100", Utc::now().timestamp() + 1);
+    let said = json!({"type":"message","channel":"C1","user":"UA","ts":ts,"text":"Hello"});
+    assert_eq!(l.said("e1", said).await, "accepted");
+    assert_eq!(l.lines(site).await.len(), 1);
+    let tie = l.ties().await[0].0;
+    crate::slack::channels::end_here(&l.app, l.a, tie)
+        .await
+        .unwrap();
+    assert!(l.ties().await.is_empty() && l.lines(site).await.is_empty());
+    assert_eq!(out(&l.fake.lock().unwrap()), before);
+}
+
+#[tokio::test]
+async fn who_gets_no_messages_cannot_work_from_slack_either() {
+    let mut l = lab().await;
+    let only = Some(l.a.actor.to_string());
+    Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = only;
+    start(&l.app).await.unwrap();
+    assert_eq!(l.typed("UB", "t1", "Fix it").await, words::not_on());
+    l.action(l.pressing("UB")).await;
+    assert!(l.issues().await.is_empty());
+    let f = l.fake.lock().unwrap();
+    assert!(f.views.is_empty() && f.whispers[0]["text"] == words::not_on());
+}
+
+#[tokio::test]
+async fn only_a_full_member_is_somebody_in_zack() {
+    let url = std::env::var("DATABASE_URL").expect("Slack tests require PostgreSQL");
+    let mut l = Lab::new(&url).await;
+    // All of them show the real address of A.
+    let kinds = [
+        ("guest of many channels", json!({"is_restricted":true})),
+        (
+            "guest of one channel",
+            json!({"is_restricted":true,"is_ultra_restricted":true}),
+        ),
+        ("bot", json!({"is_bot":true})),
+        ("deactivated account", json!({"deleted":true})),
+        (
+            "person from another company",
+            json!({"team_id":"T2","is_stranger":true}),
+        ),
+        (
+            "person from another company, not marked",
+            json!({"team_id":"T2"}),
+        ),
+        (
+            "address nobody confirmed",
+            json!({"is_email_confirmed":false}),
+        ),
+    ];
+    for (n, (_, flags)) in kinds.iter().enumerate() {
+        let mut other = user("UA", false);
+        other["id"] = json!(format!("U{n}"));
+        for (flag, value) in flags.as_object().unwrap() {
+            other[flag] = value.clone();
+        }
+        l.fake.lock().unwrap().others.push(other);
+    }
+    l.install().await;
+    l.enable().await;
+    l.project("Website", "website").await;
+    let matched: Vec<(String, String)> = sqlx::query_as(
+        "SELECT handle,slack_user_id FROM actors WHERE workspace_id=$1 AND slack_user_id IS NOT NULL ORDER BY handle",
+    )
+    .bind(l.ws)
+    .fetch_all(&l.db)
+    .await
+    .unwrap();
+    let ours = [("a", "UA"), ("b", "UB")].map(|(a, u)| (a.to_owned(), u.to_owned()));
+    assert_eq!(matched, ours);
+    for (n, (kind, _)) in kinds.iter().enumerate() {
+        let uid = format!("U{n}");
+        for line in ["Fix it", "belongs to website", "stop"] {
+            let told = l.typed(&uid, &format!("{n}{line}"), line).await;
+            assert_eq!(told, words::stranger(), "{kind}: {line}");
+        }
+        l.action(l.pressing(&uid)).await;
+        let told = l.fake.lock().unwrap().whispers.pop().unwrap();
+        assert_eq!(told["text"], words::stranger(), "{kind}");
+    }
+    assert!(l.issues().await.is_empty() && l.ties().await.is_empty());
+    let f = l.fake.lock().unwrap();
+    assert!(f.views.is_empty() && f.posts.is_empty());
+    drop(f);
+    assert!(l.typed("UA", "real", "Fix it").await.starts_with("Made Z-"));
+}
+
+#[tokio::test]
+async fn tying_a_channel_again_keeps_what_it_said() {
+    let l = lab().await;
+    let site = l.project("Website", "website").await;
+    l.project("Shop", "shop").await;
+    assert_eq!(
+        l.typed("UA", "t1", "belongs to website").await,
+        words::heard()
+    );
+    let ts = format!("{}.000100", Utc::now().timestamp() + 1);
+    let said = json!({"type":"message","channel":"C1","user":"UA","ts":ts,"text":"Hello",
+        "files":[{"id":"F9","title":"Plan.pdf","permalink":"https://acme.slack.com/files/UA/F9/plan.pdf"}]});
+    assert_eq!(l.said("e1", said).await, "accepted");
+    let (tie, lines) = (l.ties().await, l.lines(site).await);
+    assert_eq!((tie.len(), lines.len()), (1, 2));
+    // The same press again, somebody types it again, and another project.
+    for (press, name, told) in [
+        ("t1", "website", words::tied_already("Website")),
+        ("t2", "website", words::tied_already("Website")),
+        ("t3", "shop", words::tied_elsewhere("Website")),
+    ] {
+        assert_eq!(
+            l.typed("UA", press, &format!("belongs to {name}")).await,
+            told
+        );
+        assert_eq!(l.ties().await, tie);
+        assert_eq!(l.lines(site).await, lines);
+    }
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1, "one notice");
+    assert_eq!(l.typed("UA", "t4", "stop").await, words::ended());
+    assert!(l.lines(site).await.is_empty());
+    // An old press does not bring it back.
+    assert_eq!(
+        l.typed("UA", "t1", "belongs to website").await,
+        words::not_tied()
+    );
+    assert!(l.ties().await.is_empty());
+}
+
+#[tokio::test]
+async fn the_last_edit_stays_when_an_older_one_comes_later() {
+    let l = lab().await;
+    let site = l.project("Website", "website").await;
+    l.typed("UA", "t1", "belongs to website").await;
+    let now = Utc::now().timestamp();
+    let ts = format!("{}.000100", now + 1);
+    let edit = |text: &str, after: i64, file: &str| {
+        json!({"type":"message","subtype":"message_changed","channel":"C1","ts":format!("{}.000100", now + after),
+            "message":{"type":"message","user":"UA","ts":ts,"text":text,"edited":{"user":"UA","ts":format!("{}.000000", now + after)},
+            "files":[{"id":file,"title":file,"permalink":"https://acme.slack.com/files/UA/F1/x"}]}})
+    };
+    assert_eq!(
+        l.said("e2", edit("Ship on Friday", 9, "F2")).await,
+        "accepted"
+    );
+    assert_eq!(
+        l.said("e1", edit("Ship on Monday", 5, "F1")).await,
+        "ignored"
+    );
+    let lines = l.lines(site).await;
+    let titles: Vec<_> = lines.iter().map(|x| x["title"].as_str().unwrap()).collect();
+    assert_eq!(titles.len(), 2, "{titles:?}");
+    assert!(
+        titles.contains(&"Ship on Friday") && titles.contains(&"F2"),
+        "{titles:?}"
+    );
+    // A preview that Slack adds afterwards names the same edit, and a newer edit still counts.
+    assert_eq!(
+        l.said("e3", edit("Ship on Friday", 9, "F2")).await,
+        "accepted"
+    );
+    assert_eq!(
+        l.said("e4", edit("Ship on Sunday", 12, "F3")).await,
+        "accepted"
+    );
+    assert!(
+        l.lines(site)
+            .await
+            .iter()
+            .any(|x| x["title"] == "Ship on Sunday")
+    );
+}
+
+/// Somebody who follows the page has to end up with a server that works.
+#[test]
+fn the_pages_name_every_setting() {
+    let deploy = include_str!("../../../../docs/DEPLOY.md");
+    let slack = include_str!("../../../../docs/slack.md");
+    for name in ["SIGNING_SECRET", "CLIENT_ID", "CLIENT_SECRET", "DELIVERY"] {
+        let name = format!("`ZACK_SLACK_{name}`");
+        assert!(deploy.contains(&name) && slack.contains(&name), "{name}");
+    }
 }

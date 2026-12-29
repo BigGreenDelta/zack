@@ -94,6 +94,7 @@ pub(super) async fn tie(
     called: &str,
     place: Option<String>,
     wanted: &str,
+    press: &str,
 ) -> Result<String, String> {
     let late = |e| busy(e).to_owned();
     if person.role != "owner" {
@@ -118,6 +119,40 @@ pub(super) async fn tie(
         }
         Err(_) => return Err(words::busy().into()),
     }
+    let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
+    // Two owners at the same moment: the second one tries again and then reads whose it is.
+    let first: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended('slack-tie/'||$1::text||'/'||$2,0))",
+    )
+    .bind(person.connector)
+    .bind(channel)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| late(db(e)))?;
+    if !first {
+        return Err(words::busy().into());
+    }
+    let tied: Option<(Id, String)> = sqlx::query_as(
+        "SELECT p.id,p.name FROM slack_channels s JOIN projects p ON p.workspace_id=s.workspace_id AND p.id=s.project_id
+         WHERE s.workspace_id=$1 AND s.connector_id=$2 AND s.channel=$3",
+    )
+    .bind(person.ws)
+    .bind(person.connector)
+    .bind(channel)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| late(db(e)))?;
+    // What stands in a project goes only when somebody says stop.
+    if let Some((id, name)) = tied {
+        let name = work::literal(&name);
+        return match id == project {
+            true => Ok(words::tied_already(&name)),
+            false => Err(words::tied_elsewhere(&name)),
+        };
+    }
+    if !pressed(&mut tx, person, press).await.map_err(late)? {
+        return Err(words::not_tied().into());
+    }
     say(app, person, channel, &words::tied(&work::literal(&shown)))
         .await
         .map_err(late)?;
@@ -125,15 +160,11 @@ pub(super) async fn tie(
         "" | "privategroup" => UNNAMED,
         name => name,
     };
-    let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
     lock(&mut tx, person.ws).await.map_err(late)?;
-    // What the channel said before under another project belongs to nobody now.
-    untie(&mut tx, person.ws, person.connector, channel)
-        .await
-        .map_err(late)?;
+    // It counts from here, not from before the notice.
     sqlx::query(
-        "INSERT INTO slack_channels(workspace_id,connector_id,project_id,creator_id,channel,name,place)
-         VALUES($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO slack_channels(workspace_id,connector_id,project_id,creator_id,channel,name,place,created_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp())",
     )
     .bind(person.ws)
     .bind(person.connector)
@@ -152,6 +183,11 @@ pub(super) async fn tie(
     tx.commit().await.map_err(|e| late(db(e)))?;
     app.core.publish_hint(hint);
     Ok(words::heard().into())
+}
+/// False if this press of the command was obeyed before.
+async fn pressed(tx: &mut Tx<'_>, person: &Person, press: &str) -> Result<bool, ErrorCode> {
+    let name = format!("command:{press}");
+    Ok(press.is_empty() || mark(tx, person.ws, person.connector, &name).await?)
 }
 /// Takes the tie and, through its trigger, every line away. Says which project it was.
 async fn untie(
@@ -178,11 +214,21 @@ async fn say(app: &App, person: &Person, channel: &str, text: &str) -> Result<()
         .await;
     sent.map(drop).map_err(|_| Unavailable)
 }
-pub(super) async fn stop(app: &App, person: &Person, channel: &str) -> Result<String, String> {
+pub(super) async fn stop(
+    app: &App,
+    person: &Person,
+    channel: &str,
+    press: &str,
+) -> Result<String, String> {
     let late = |e| busy(e).to_owned();
     if !matches!(person.role.as_str(), "owner" | "admin") {
         return Err(words::admins_stop().into());
     }
+    let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
+    if !pressed(&mut tx, person, press).await.map_err(late)? {
+        return Err(words::not_tied().into());
+    }
+    tx.commit().await.map_err(|e| late(db(e)))?;
     let project = end(
         app,
         person.ws,
@@ -366,6 +412,15 @@ pub(crate) async fn heard(
         return Ok("duplicate");
     }
     let external = format!("{channel}/{ts}");
+    // One after the other for the same message, whatever order Slack delivers in.
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('slack-line/'||$1::text||'/'||$2,0))",
+    )
+    .bind(connector)
+    .bind(&external)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     // Slack sends again what it could not deliver, so an old text can come after its end.
     let passed = |what: &str| format!("{what}:{external}");
     match &news {
@@ -378,8 +433,12 @@ pub(crate) async fn heard(
             return Ok("ignored");
         }
         News::New(_) => {}
-        News::Changed(_) => {
-            mark(&mut tx, ws, connector, &passed("changed")).await?;
+        News::Changed(m) => {
+            let edited = m["edited"]["ts"].as_str().unwrap_or(ts);
+            if !newest(&mut tx, ws, connector, &passed("changed"), edited).await? {
+                tx.commit().await.map_err(db)?;
+                return Ok("ignored");
+            }
         }
         News::Gone(_) => {
             mark(&mut tx, ws, connector, &passed("gone")).await?;
@@ -457,6 +516,31 @@ async fn mark(tx: &mut Tx<'_>, ws: Id, connector: Id, name: &str) -> Result<bool
     .bind(connector)
     .bind(name)
     .bind(sha256(name.as_bytes()).as_slice())
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(new.rows_affected() == 1)
+}
+/// Remembers when a message was last edited. False if something newer is known.
+async fn newest(
+    tx: &mut Tx<'_>,
+    ws: Id,
+    connector: Id,
+    name: &str,
+    edited: &str,
+) -> Result<bool, ErrorCode> {
+    let at = moment(edited).ok_or(InvalidInput)?.timestamp_micros();
+    let new = sqlx::query(
+        "INSERT INTO connector_deliveries AS d(workspace_id,connector_id,delivery_id,body_digest,safe_payload,attempts,state)
+         VALUES($1,$2,$3,$4,jsonb_build_object('type','message','edited',$5::bigint),1,'processed')
+         ON CONFLICT(workspace_id,connector_id,delivery_id) DO UPDATE SET safe_payload=excluded.safe_payload
+         WHERE coalesce((d.safe_payload->>'edited')::bigint,0)<=$5",
+    )
+    .bind(ws)
+    .bind(connector)
+    .bind(name)
+    .bind(sha256(name.as_bytes()).as_slice())
+    .bind(at)
     .execute(&mut **tx)
     .await
     .map_err(db)?;

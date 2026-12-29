@@ -119,14 +119,10 @@ async fn upload(app: &App, j: &Job, bot: &Secret, file: &Attachment) -> Result<(
     let (Some(url), Some(id)) = (url, id) else {
         return Err(Retry("malformed_response", 0));
     };
-    if !app.slack.own(url, "https://files.slack.com/") {
-        return Err(Permanent("foreign_address"));
-    }
     // The address is the permission. The token stays out of it.
     let sent = app
         .slack
-        .http
-        .post(url)
+        .out(url, "https://files.slack.com/")?
         .timeout(Duration::from_secs(120))
         .header("content-type", "application/octet-stream")
         .body(data)
@@ -227,9 +223,9 @@ pub(super) async fn update(
     if shown.is_empty() {
         return app.slack.call(bot, "chat.update", message).await;
     }
-    let films = shown.iter().any(|f| !f.picture);
+    let has_films = shown.iter().any(|f| !f.picture);
     let mut last = Err(Permanent("slack_rejected"));
-    for films in [true, false].into_iter().filter(|with| films || !with) {
+    for films in [true, false].into_iter().filter(|with| has_films || !with) {
         last = app
             .slack
             .call(bot, "chat.update", dressed(&message, shown, films))
@@ -237,9 +233,10 @@ pub(super) async fn update(
         if !matches!(last, Err(Permanent("slack_rejected" | "no_file"))) {
             return last;
         }
-    }
-    if j.attempt < TRIES {
-        return Err(Retry("picture_not_ready", 2));
+        // The refusal does not say which file it means, so nothing is left out before the last try.
+        if j.attempt < TRIES {
+            return Err(Retry("picture_not_ready", 2));
+        }
     }
     tracing::warn!("Slack refuses the pictures of a message, so it goes without them");
     let bare = app.slack.call(bot, "chat.update", message).await;

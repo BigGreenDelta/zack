@@ -87,6 +87,7 @@ impl From<ErrorCode> for WorkerError {
 
 async fn start(app: &App) -> Result<Option<Id>, WorkerError> {
     let on = audience(app).is_some();
+    app.slack.open(on);
     if invalid_audience(app) {
         tracing::warn!(
             "Invalid ZACK_SLACK_DELIVERY. Expected comma-separated actor UUIDs. Slack delivery is disabled."

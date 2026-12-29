@@ -13,11 +13,13 @@ Zack sends questions and assignments as direct messages. In Slack itself you can
 
 Zack answers in the language a person set in Slack, German or English. In German, `gehört zu` works like `belongs to`.
 
-Everybody has the same rights as in Zack. Zack finds them by the address of their Slack account. Whoever it does not know gets one sentence about it and nothing else.
+Everybody has the same rights as in Zack. Zack finds them by the address of their Slack account, and only full members of your Slack count. Guests, bots, deactivated accounts and people from other companies in a shared channel are strangers, also with an address that Zack knows. A stranger gets one sentence about it and nothing else.
 
 When an issue is handed in with pictures or films, they appear in the message that already announced it. That message changes, no second one comes. An agent adds a file with `zack attach Z-12 page.png`. If the issue becomes private or the file is taken away, Zack deletes its copy in Slack.
 
 ## A channel of a project
+
+A channel belongs to one project. To move it, end it first with `/zack stop`.
 
 The channel reads a notice before the first line is kept, and every person in Zack can read the lines. A private channel is named only as "a private channel", but its lines are readable like all others.
 
@@ -94,4 +96,14 @@ Make an app at `api.slack.com/apps` **from a manifest** and put your address in 
 | `files:write` | Pictures and films in a message, and deleting them |
 | `channels:history`, `groups:history` | Channels of a project. Slack sends messages only from channels that Zack was invited to |
 
-Then set the variables in [DEPLOY.md](DEPLOY.md) and let an admin open `/slack` on the server and connect. If Slack was connected before these scopes were added, **Connect again** on that page asks for them. Until then the direct messages go on as before, without pictures.
+Then set `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` and `ZACK_SLACK_CLIENT_SECRET` from **Basic Information** of the app, as [DEPLOY.md](DEPLOY.md) says, and let an admin open `/slack` on the server and connect. If Slack was connected before these scopes were added, **Connect again** on that page asks for them. Until then the direct messages go on as before, without pictures.
+
+## Switch it on
+
+A connected Slack hears nothing from Zack until `ZACK_SLACK_DELIVERY` is set and the server has started again. It holds the IDs of the people who use Zack in Slack, separated by commas:
+
+```
+ZACK_SLACK_DELIVERY=0b54c0e2-6a53-4f0e-9f43-1f3f0f5a7c11,5f0c7e0a-2f7b-4a52-8a4e-0a4b9b0f2c36
+```
+
+Only these people get messages and can use `/zack` and **Make an issue**. Begin with your own ID, `/slack` on your server shows it. Without the variable, or with something in it that is no ID, Zack posts nothing, answers nothing and uploads nothing, and Slack says that `/zack` did not work. A channel that already belongs to a project can still be ended at `/slack` on your server.
