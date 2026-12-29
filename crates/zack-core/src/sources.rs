@@ -74,20 +74,23 @@ pub async fn put(tx: &mut Tx<'_>, workspace: Id, said: &Said<'_>) -> Result<bool
     Ok(true)
 }
 
-/// Takes one line away in every project that has it.
+/// Takes one line away in every project that has it, and what hangs below it: `a/1` and `a/1/file`.
 pub async fn gone(
     tx: &mut Tx<'_>,
     workspace: Id,
     source: SourceOf,
     external: &str,
 ) -> Result<(), ErrorCode> {
-    sqlx::query("DELETE FROM project_sources WHERE workspace_id=$1 AND source=$2 AND external=$3")
-        .bind(workspace)
-        .bind(wire(&source))
-        .bind(external)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
+    sqlx::query(
+        "DELETE FROM project_sources WHERE workspace_id=$1 AND source=$2
+         AND (external=$3 OR starts_with(external,$3||'/'))",
+    )
+    .bind(workspace)
+    .bind(wire(&source))
+    .bind(external)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
     Ok(())
 }
 
