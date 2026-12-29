@@ -2411,11 +2411,17 @@ async fn a_handoff_and_its_keys_are_one_decision() {
 #[tokio::test]
 async fn presence_names_only_what_the_reader_may_see() {
     let w = World::new().await;
-    let secret = w
-        .issue_with(w.ada, json!({"title":"Quiet","scope":"private"}))
-        .await;
-    let shared = w.issue(w.ada, "Loud").await;
     w.trust(w.ada_agent, true).await;
+    // Each agent is at work on its own one, or its session would not name it.
+    let begun = async |person, agent: Principal, mut fields: Value| {
+        fields["assignee"] = json!(agent.actor);
+        let new = w.issue_with(person, fields).await;
+        let start = json!({"id":new["id"],"expected":new["rev"],"status":"in_progress"});
+        w.ok(agent, "issue.transition", start).await
+    };
+    let quiet = json!({"title":"Quiet","scope":"private"});
+    let secret = begun(w.ada, w.ada_agent, quiet).await;
+    let shared = begun(w.bob, w.bob_agent, json!({"title":"Loud"})).await;
     let beat = |issue: &Value| json!({"session_id":id(),"state":"working","listener":true,"issue":issue["id"]});
     let (key, private) = (id(), beat(&secret));
     let own = w

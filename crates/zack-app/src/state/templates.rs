@@ -177,7 +177,14 @@ impl State {
             if self.db.page(at).is_none() {
                 let above = at.rsplit_once('/').map(|x| x.0);
                 // Looked for by its address, which is the same in every language.
-                self.page_at(at.into(), above, title, String::new(), false);
+                self.page_at(
+                    (Id::new_v4(), at.into()),
+                    above,
+                    title,
+                    String::new(),
+                    false,
+                    None,
+                );
             }
         }
         self.new_page(Some(of.folder()), name, md, private);

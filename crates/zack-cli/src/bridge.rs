@@ -87,6 +87,8 @@ pub struct Bridge {
     /// The OpenCode server that started this process, and what it said about these sessions.
     server: OnceLock<Option<Server>>,
     said: Mutex<HashMap<String, Told>>,
+    /// When it last answered.
+    answered: Mutex<Option<Instant>>,
     /// Wake-ups this process has already put into the inbox.
     posted: Mutex<HashSet<Id>>,
     /// Sessions of which the listener said that it noted that they are open here.
@@ -109,6 +111,7 @@ impl Bridge {
             seen: Default::default(),
             server: Default::default(),
             said: Default::default(),
+            answered: Default::default(),
             posted: Default::default(),
             told: Default::default(),
             connected: Default::default(),
@@ -235,8 +238,8 @@ impl Bridge {
             new,
         }
     }
-    /// Asks OpenCode what its sessions do. One that rests is not asked again, and without an answer
-    /// the last one holds: when the server ends, so does this process.
+    /// Asks OpenCode what its sessions do. One that rests is not asked again. Without an answer the
+    /// last one holds for a while, and after that only the calls of a session count.
     async fn ask_server(&self) {
         let seats: Vec<Seat> = {
             let seen = held(&self.seen);
@@ -246,19 +249,10 @@ impl Bridge {
         let Some(server) = server.as_ref().filter(|_| !seats.is_empty()) else {
             return;
         };
-        let Some(active) = server.active().await else {
-            return;
-        };
-        for seat in seats {
-            let works = active.contains(&seat.session);
-            let before = held(&self.said).get(&seat.session).cloned();
-            if !works && before.as_ref().is_some_and(|b| b.seen.works == Some(false)) {
-                continue;
-            }
-            let told = server.look(&seat, works, before.unwrap_or_default()).await;
-            if let Some(told) = told {
-                held(&self.said).insert(seat.session, told);
-            }
+        if server.ask(seats, &self.said).await {
+            *held(&self.answered) = Some(Instant::now());
+        } else if held(&self.answered).is_none_or(|at| at.elapsed() > FRESH) {
+            held(&self.said).clear();
         }
     }
     async fn open(&self) -> Vec<Open> {
@@ -289,17 +283,11 @@ impl Bridge {
         let mut room = daemon::MAX_IPC as usize - 1024;
         let open = seen.into_iter().map(|(seat, at)| {
             let said = said.get(&seat.session);
-            let prompt = said.and_then(|told| told.prompt);
-            let works = said.and_then(|told| told.seen.works);
-            let state = match works.unwrap_or(at.elapsed() < FRESH) {
-                _ if prompt.is_some() => Presence::WaitingForHuman,
-                true => Presence::Working,
-                false => Presence::Idle,
-            };
-            let seen = said.map(|told| told.seen.clone());
+            let told = said.cloned().unwrap_or_default();
+            let state = told.presence(at.elapsed() < FRESH);
             Open {
-                seen,
-                ..self.entry(seat.clone(), state, prompt)
+                seen: said.map(|told| told.seen.clone()),
+                ..self.entry(seat.clone(), state, told.prompt)
             }
         });
         // One server can hold very many. The ones that did something last count.

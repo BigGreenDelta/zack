@@ -676,7 +676,8 @@ def says_what_it_does(day, agent, start, read, seen, shell):
     if first["issue"] != issue["id"]:
         raise Wrong(f"it is on {first['issue']}")
     time.sleep(3)
-    window.say("DO " + json.dumps(shell("TOKEN=hunter2 curl -s -H 'Authorization: Bearer sk-hunter2' http://127.0.0.1:1/")))
+    # Longer than two looks are apart.
+    window.say("DO " + json.dumps(shell("TOKEN=hunter2 curl -s -H 'Authorization: Bearer sk-hunter2' http://127.0.0.1:1/; sleep 8")))
     last = until("the program", line("run", "curl"))
     until("the end of the turn", lambda: any(s["session"] == last["session"] and s["state"] == "idle"
                                              for s in day.http("GET", "/api/v1/now")["sessions"]))
@@ -696,7 +697,8 @@ def claude_says_what_it_does(day):
 
 @case("codex")
 def codex_says_what_it_does(day):
-    says_what_it_does(day, day.b, lambda words: day.b.codex("codex-does", words),
+    # The terminal leaves a background process of Codex there, and other cases need a computer without one.
+    says_what_it_does(day, day.a, lambda words: day.a.codex("codex-does", words),
                       {"name": "exec_command", "arguments": {"cmd": "cat src/auth.rs"}}, ("run", "cat"),
                       lambda command: {"name": "exec_command", "arguments": {"cmd": command}})
 

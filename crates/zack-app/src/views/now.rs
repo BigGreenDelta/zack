@@ -58,7 +58,10 @@ pub fn view(s: &State, (width, height): (f32, f32)) -> El {
         .child(head);
     if all.is_empty() {
         let size = TextStyle::new(36.0, 600.0).lh(44.0).tracking(-0.7);
-        let note = t!("now.shows_up");
+        let (words, note) = match s.lives.lost {
+            true => (t!("now.no_answer"), t!("now.shows_up_again")),
+            false => (t!("now.nobody"), t!("now.shows_up")),
+        };
         return page.child(
             col()
                 .grow(1.0)
@@ -66,7 +69,7 @@ pub fn view(s: &State, (width, height): (f32, f32)) -> El {
                 .justify_center()
                 .gap(12.0)
                 .pb(HEAD)
-                .child(txt(t!("now.nobody"), size, t.ink))
+                .child(txt(words, size, t.ink))
                 .child(txt(note, SECTION, t.ink2)),
         );
     }

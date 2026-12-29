@@ -9,8 +9,13 @@ use crate::{
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::Value;
-use std::{collections::HashSet, path::PathBuf, time::Duration};
-use zack_proto::origin;
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
+use zack_proto::{Presence, origin};
 
 /// It is on this computer. Whoever needs longer is asked again in a moment.
 const WAIT: Duration = Duration::from_secs(3);
@@ -35,6 +40,16 @@ struct Service {
 pub struct Told {
     pub seen: Seen,
     pub prompt: Option<Prompt>,
+}
+impl Told {
+    /// `lately` is whether it made a call here a moment ago, for a session that does not say more.
+    pub fn presence(&self, lately: bool) -> Presence {
+        match self.seen.works.unwrap_or(lately) {
+            _ if self.prompt.is_some() => Presence::WaitingForHuman,
+            true => Presence::Working,
+            false => Presence::Idle,
+        }
+    }
 }
 impl Server {
     /// The server that started this process. `None` if it does not say where it listens.
@@ -85,13 +100,34 @@ impl Server {
         let said: Value = said.json().await.ok()?;
         Some(said["data"].clone())
     }
+    /// Asks what these sessions do and notes it in `said`. One that rests is not asked again. Returns
+    /// whether the server answered at all.
+    pub async fn ask(&self, seats: Vec<Seat>, said: &Mutex<HashMap<String, Told>>) -> bool {
+        let said = || said.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(active) = self.active().await else {
+            return false;
+        };
+        for seat in seats {
+            let works = active.contains(&seat.session);
+            let mut told = said().get(&seat.session).cloned().unwrap_or_default();
+            if !works && told.seen.works == Some(false) {
+                continue;
+            }
+            // This much is certain, also if the session itself is gone by now.
+            told.seen.works = Some(works);
+            told.prompt = told.prompt.filter(|_| works);
+            let more = self.look(&seat, works, told.clone()).await;
+            said().insert(seat.session, more.unwrap_or(told));
+        }
+        true
+    }
     /// The sessions that are in the middle of a turn.
-    pub async fn active(&self) -> Option<HashSet<String>> {
+    async fn active(&self) -> Option<HashSet<String>> {
         let all = self.get(&["api", "session", "active"], None).await?;
         Some(all.as_object()?.keys().cloned().collect())
     }
     /// What this session does. `before` is what it said last, and holds if nothing new is there.
-    pub async fn look(&self, seat: &Seat, works: bool, before: Told) -> Option<Told> {
+    async fn look(&self, seat: &Seat, works: bool, before: Told) -> Option<Told> {
         let of = |what| ["api", "session", &*seat.session, what];
         let said = self.get(&of("message"), Some(NEWEST)).await?;
         let seen = seen(said.as_array()?, works, seat, before.seen);
@@ -212,6 +248,60 @@ mod tests {
         let idle = json!({"type":"idle","time":{"created":7000}});
         assert_eq!(look(&[idle], false), is("tool ", 7000));
         assert_eq!(look(&[user], true), (None, Some(7000)));
+    }
+    /// A session that is closed cannot be asked for its messages, but the server still says that it is
+    /// not at work.
+    #[tokio::test]
+    async fn a_session_that_ended_is_not_at_work_any_more() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let line = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", line.local_addr().unwrap());
+        let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ended = over.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut call, _) = line.accept().await.unwrap();
+                let (mut head, mut part) = (vec![], [0; 1024]);
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = call.read(&mut part).await.unwrap();
+                    head.extend_from_slice(&part[..n]);
+                }
+                let head = String::from_utf8(head).unwrap();
+                let of = |path: &str| head.starts_with(&format!("GET /api/session/{path}"));
+                let over = ended.load(std::sync::atomic::Ordering::Relaxed);
+                let (status, data) = match () {
+                    () if of("active") && over => (200, json!({"ses_2":{}})),
+                    () if of("active") => (200, json!({"ses_1":{},"ses_2":{}})),
+                    () if of("ses_1") && over => (404, Value::Null),
+                    () if of("ses_1/permission") => (200, json!([{"id":"per_1"}])),
+                    () => (200, json!([])),
+                };
+                let data = json!({"data":data}).to_string();
+                let size = data.len();
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n{data}"
+                );
+                call.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let server = Server::at(&url, "opencode".into(), None).unwrap();
+        let seats = || {
+            let other = Seat {
+                session: "ses_2".into(),
+                ..seat()
+            };
+            vec![seat(), other]
+        };
+        let said: Mutex<HashMap<String, Told>> = Mutex::default();
+        // Both made a call just now. What the server says counts more.
+        let state = |of: &str| said.lock().unwrap()[of].presence(true);
+        assert!(server.ask(seats(), &said).await);
+        assert_eq!(state("ses_1"), Presence::WaitingForHuman);
+        assert_eq!(state("ses_2"), Presence::Working);
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(server.ask(seats(), &said).await);
+        assert_eq!(state("ses_1"), Presence::Idle);
+        assert_eq!(state("ses_2"), Presence::Working);
     }
     /// The key of the server goes to nobody else.
     #[test]

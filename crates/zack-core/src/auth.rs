@@ -461,6 +461,7 @@ pub async fn session_beat(
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
+    let issue = Box::pin(crate::now::at_work(tx, &viewer, input.issue)).await?;
     // An unchanged beat that is still fresh only moves last_seen. Coming back from stale is news.
     let same: Option<Id> = sqlx::query_scalar(
         "UPDATE agent_sessions SET last_seen=clock_timestamp() WHERE workspace_id=$1 AND connection_id=$2 AND session_id=$3
@@ -471,7 +472,7 @@ pub async fn session_beat(
     .bind(auth.connection)
     .bind(input.session_id)
     .bind(crate::access::wire(&input.state))
-    .bind(input.issue)
+    .bind(issue)
     .bind(input.listener)
     .bind(STALE_SECONDS as f64)
     .fetch_optional(&mut **tx)
@@ -495,7 +496,7 @@ pub async fn session_beat(
             .bind(auth.connection)
             .bind(input.session_id)
             .bind(crate::access::wire(&input.state))
-            .bind(input.issue)
+            .bind(issue)
             .bind(input.listener)
             .fetch_one(&mut **tx)
             .await
@@ -549,7 +550,13 @@ pub async fn session_beat(
             false,
             Audience::actors([auth.actor]),
         );
-        frame.upsert("agent_session", session.id, session.rev);
+        // Nor is it anything that somebody wrote, so no briefing names it.
+        frame.follow(
+            "agent_session",
+            session.id,
+            session.rev,
+            Audience::workspace(),
+        );
         if let Some(rev) = renamed {
             frame.upsert("actor", auth.actor, rev);
         }

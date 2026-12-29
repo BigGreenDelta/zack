@@ -1103,16 +1103,17 @@ impl State {
         project: Option<&str>,
     ) -> String {
         let slug = self.free_slug(parent, if title.is_empty() { "untitled" } else { title });
-        self.page_at(slug, parent, title, md, private)
+        self.page_at((id, slug), parent, title, md, private, project)
     }
     /// The same at this address, which nobody uses yet.
     pub(super) fn page_at(
         &mut self,
-        slug: String,
+        (id, slug): (Id, String),
         parent: Option<&str>,
         title: &str,
         md: String,
         private: bool,
+        project: Option<&str>,
     ) -> String {
         let title = if title.is_empty() { "Untitled" } else { title };
         let remote = self.live.is_some().then(|| Remote {

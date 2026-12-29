@@ -105,21 +105,21 @@ pub fn view(s: &State, room: super::Room) -> El {
     } else {
         let mut parts = vec![];
         if !weeks.is_empty() {
-            parts.push(Part::Waits(weeks.len()));
-            parts.extend(weeks.into_iter().map(Part::Week));
+            parts.push(Piece::Waits(weeks.len()));
+            parts.extend(weeks.into_iter().map(Piece::Week));
         }
-        parts.push(Part::Days);
-        parts.extend(lines.into_iter().map(Part::Line));
-        parts.push(Part::Sum(s.time_total(false), false));
+        parts.push(Piece::Days);
+        parts.extend(lines.into_iter().map(Piece::Line));
+        parts.push(Piece::Sum(s.time_total(false), false));
         if agents.total() > 0 {
-            parts.push(Part::Sum(agents, true));
+            parts.push(Piece::Sum(agents, true));
         }
         for agent in [false, true] {
             let all = s.time_entries(agent);
             if !all.is_empty() || !agent {
-                parts.push(Part::Day(agent));
+                parts.push(Piece::Day(agent));
             }
-            parts.extend(all.iter().map(|w| Part::Entry(w.id.clone())));
+            parts.extend(all.iter().map(|w| Piece::Entry(w.id.clone())));
         }
         body = body.child(list(parts, c, width));
     }
@@ -134,7 +134,7 @@ pub fn view(s: &State, room: super::Room) -> El {
 }
 
 /// What stands below each other: the week, then the chosen day.
-enum Part {
+enum Piece {
     /// So many weeks wait for an admin, and one of them.
     Waits(usize),
     Week(String),
@@ -147,17 +147,17 @@ enum Part {
     Entry(String),
 }
 /// Only what is near the window is built.
-fn list(parts: Vec<Part>, c: Columns, width: f32) -> El {
+fn list(parts: Vec<Piece>, c: Columns, width: f32) -> El {
     let parts = Rc::new(parts);
     let of = parts.clone();
-    let key = |p: &Part| match p {
-        Part::Waits(_) => "time-waits".into(),
-        Part::Week(id) => format!("time-week-{id}"),
-        Part::Days => "time-days".into(),
-        Part::Line(l) => format!("time-line-{}", l.key()),
-        Part::Sum(_, agent) => format!("time-sum-{agent}"),
-        Part::Day(agent) => format!("time-list-{agent}"),
-        Part::Entry(id) => format!("time-{id}"),
+    let key = |p: &Piece| match p {
+        Piece::Waits(_) => "time-waits".into(),
+        Piece::Week(id) => format!("time-week-{id}"),
+        Piece::Days => "time-days".into(),
+        Piece::Line(l) => format!("time-line-{}", l.key()),
+        Piece::Sum(_, agent) => format!("time-sum-{agent}"),
+        Piece::Day(agent) => format!("time-list-{agent}"),
+        Piece::Entry(id) => format!("time-{id}"),
     };
     col()
         .key("time-list")
@@ -167,13 +167,13 @@ fn list(parts: Vec<Part>, c: Columns, width: f32) -> El {
             ROW,
             move |_: &State, n| of.get(n).map(key).unwrap_or_default().into(),
             move |s: &State, n| match parts.get(n) {
-                Some(Part::Waits(n)) => waits(s, *n),
-                Some(Part::Week(id)) => waiting(s, id, width),
-                Some(Part::Days) => days(s, c),
-                Some(Part::Line(l)) => line(s, l, c),
-                Some(Part::Sum(l, agent)) => sum(s, l, *agent, c),
-                Some(Part::Day(agent)) => day(s, *agent),
-                Some(Part::Entry(id)) => {
+                Some(Piece::Waits(n)) => waits(s, *n),
+                Some(Piece::Week(id)) => waiting(s, id, width),
+                Some(Piece::Days) => days(s, c),
+                Some(Piece::Line(l)) => line(s, l, c),
+                Some(Piece::Sum(l, agent)) => sum(s, l, *agent, c),
+                Some(Piece::Day(agent)) => day(s, *agent),
+                Some(Piece::Entry(id)) => {
                     let w = s.db.work.iter().find(|w| w.id == *id);
                     w.map_or_else(el, |w| entry(s, w, width))
                 }

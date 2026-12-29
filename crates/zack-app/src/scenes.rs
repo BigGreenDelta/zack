@@ -539,12 +539,7 @@ fn lives(s: &mut State, n: usize) {
     // What the workspace says about them is the same.
     for life in &all {
         if let Some(a) = s.db.agent_mut(&life.session) {
-            a.state = match life.state {
-                Working => AgentState::Working,
-                WaitingForHuman => AgentState::Waiting,
-                HandingOff => AgentState::HandingOff,
-                Idle => AgentState::Idle,
-            };
+            a.state = life.state.into();
         }
     }
     s.lives = Lives::new(all, at);

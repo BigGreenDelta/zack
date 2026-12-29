@@ -238,7 +238,7 @@ pub fn text(requests: &[Id]) -> String {
 /// OpenCode's record does not say whether it changed. It is asked again after this long, so often.
 const AGAIN: (Duration, u8) = (Duration::from_secs(300), 12);
 /// What `Waker::limits` knows of a session.
-enum Seen {
+enum Looked {
     Working,
     /// The record was read this far, and how often so far.
     Read(Option<Mark>, Instant, u8),
@@ -1870,7 +1870,7 @@ impl Waker {
     async fn presence(&self) -> Error {
         let mut course = Course::default();
         let mut prompts: HashMap<Id, Instant> = HashMap::new();
-        let mut seen: HashMap<Id, Seen> = HashMap::new();
+        let mut seen: HashMap<Id, Looked> = HashMap::new();
         loop {
             let result = async {
                 self.beats(&mut course).await?;
@@ -1990,9 +1990,8 @@ impl Waker {
             let did = course.did.get(id);
             did.is_none_or(|(old, at)| *old != seen.doing || at.elapsed() >= STEP)
         };
-        if !all.iter().any(due) {
-            return Ok(());
-        }
+        // Only these: each one is a row that the server writes.
+        let all: Vec<_> = all.into_iter().filter(due).collect();
         for part in all.chunks(SESSIONS) {
             let did = part.iter().map(|(session, seen)| Did {
                 session: *session,
@@ -2217,7 +2216,7 @@ impl Waker {
     }
     /// Sessions that a person opened, and what stopped them. At a limit the person is asked once what
     /// becomes of it. `seen` is how far each record was read.
-    async fn limits(&self, seen: &mut HashMap<Id, Seen>) -> Result<()> {
+    async fn limits(&self, seen: &mut HashMap<Id, Looked>) -> Result<()> {
         let asks = self.asks.list()?;
         let mut seats: BTreeMap<Id, (Seat, Presence)> = BTreeMap::new();
         for open in held(&self.peers).values().flat_map(|p| &p.open) {
@@ -2232,7 +2231,7 @@ impl Waker {
         seen.retain(|id, _| seats.contains_key(id));
         for (id, (seat, state)) in seats {
             if state != Presence::Idle {
-                seen.insert(id, Seen::Working);
+                seen.insert(id, Looked::Working);
                 continue;
             }
             if seat.hosted || runner::started(&self.client, &seat)?.is_some() {
@@ -2241,7 +2240,7 @@ impl Waker {
             let read = seat.clone();
             let mark = blocking(move || read.mark()).await;
             let times = match seen.get(&id) {
-                Some(Seen::Read(was, at, times)) if *was == mark => {
+                Some(Looked::Read(was, at, times)) if *was == mark => {
                     if mark.is_some() || at.elapsed() < AGAIN.0 || *times >= AGAIN.1 {
                         continue;
                     }
@@ -2291,7 +2290,7 @@ impl Waker {
                 }
                 _ => {}
             }
-            seen.insert(id, Seen::Read(mark, Instant::now(), times));
+            seen.insert(id, Looked::Read(mark, Instant::now(), times));
         }
         Ok(())
     }

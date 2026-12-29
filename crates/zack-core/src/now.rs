@@ -5,6 +5,7 @@
 //! nobody is woken, and the log of changes does not grow.
 use crate::access::{Get, Viewer, db};
 use crate::auth::STALE_SECONDS;
+use crate::sync::{Audience, Frame};
 use crate::{Tx, issue_live, issue_visible};
 use sqlx::Row;
 use zack_proto::{
@@ -14,6 +15,64 @@ use zack_proto::{
 
 /// Longer than this ago says no more than this.
 const AGES: u32 = 30 * 24 * 3600;
+
+/// Whether issue `i` is what a session of connection `c` is at work on: it is in progress, that very
+/// computer began it last, and no other agent has it by now. The word of a session alone does not
+/// count, because a computer does not hear when somebody else moves the issue.
+macro_rules! at_work {
+    () => {
+        "(i.status='in_progress' AND c.id=(SELECT r.connection_id FROM runs r WHERE r.workspace_id=i.workspace_id
+             AND r.issue_id=i.id ORDER BY r.seq DESC LIMIT 1)
+           AND NOT EXISTS(SELECT FROM actors _w WHERE _w.workspace_id=i.workspace_id AND _w.id=i.assignee_id
+             AND _w.kind='agent' AND _w.id<>c.actor_id))"
+    };
+}
+/// The issue that a session says it has, if this connection is at work on it.
+pub(crate) async fn at_work(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    issue: Option<Id>,
+) -> Result<Option<Id>, ErrorCode> {
+    let Some(issue) = issue else {
+        return Ok(None);
+    };
+    sqlx::query_scalar(concat!(
+        "SELECT i.id FROM issues i JOIN connections c ON c.workspace_id=i.workspace_id AND c.id=$2
+         WHERE i.workspace_id=$1 AND i.id=$3 AND ",
+        at_work!()
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.connection)
+    .bind(issue)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+/// Takes an issue off the sessions that are no longer at work on it.
+pub(crate) async fn release(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    issue: Id,
+    frame: &mut Frame,
+) -> Result<(), ErrorCode> {
+    let freed = sqlx::query(concat!(
+        "UPDATE agent_sessions s SET issue_id=NULL,rev=s.rev+1,updated_at=now() FROM issues i,connections c
+         WHERE s.workspace_id=$1 AND s.issue_id=$2 AND i.workspace_id=$1 AND i.id=$2
+           AND c.workspace_id=$1 AND c.id=s.connection_id AND NOT ",
+        at_work!(),
+        " RETURNING s.id,s.rev"
+    ))
+    .bind(workspace)
+    .bind(issue)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for row in freed {
+        let (id, rev) = (row.get("id"), row.rev_of("rev")?);
+        frame.follow("agent_session", id, rev, Audience::workspace());
+    }
+    Ok(())
+}
 
 /// Notes that these sessions of the calling connection are still there, and what they do. One row of
 /// each is all that changes: no lock on the workspace, no receipt, no number in the log. Returns those
@@ -71,7 +130,7 @@ pub async fn shown(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<(Time, Vec<Shown>
          JOIN connections c ON c.workspace_id=s.workspace_id AND c.id=s.connection_id
          JOIN actors a ON a.workspace_id=s.workspace_id AND a.id=c.actor_id
          LEFT JOIN issues i ON i.workspace_id=s.workspace_id AND i.id=s.issue_id
-           AND i.status NOT IN ('done','canceled') AND ", issue_live!(), " AND ", issue_visible!(),
+           AND ", at_work!(), " AND ", issue_live!(), " AND ", issue_visible!(),
         " LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
          WHERE s.workspace_id=$1 AND s.archived_at IS NULL AND c.revoked_at IS NULL
            AND a.kind='agent' AND a.enabled AND a.archived_at IS NULL AND (a.id=$2 OR a.owner_id=$2)

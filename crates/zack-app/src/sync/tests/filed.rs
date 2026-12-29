@@ -1,9 +1,9 @@
 //! Files of the open issue, between the window and a server that takes them or does not.
-use super::files::{Ask, File, Told};
 use super::shown::Desk;
 use super::*;
 use crate::model::Remote;
 use crate::state::pad::Do;
+use crate::sync::files::{Ask, File, Told};
 use rune::Phase;
 
 /// A window with an open issue that the server has.

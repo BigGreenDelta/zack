@@ -114,8 +114,8 @@ impl Watch {
                     eprintln!("Record of a session: {e}");
                 }
             }
-            // It moved, or it is gone.
-            Some(Err(_)) => (self.record, self.at) = (None, None),
+            // It moved, or it is gone, and then nothing says any more that the session is at work.
+            Some(Err(_)) => (self.record, self.at, self.works) = (None, None, None),
             None => {}
         }
         Seen {
@@ -177,7 +177,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::io::Write;
-    use zack_proto::Id;
+    use zack_proto::{Id, Presence};
 
     /// As Claude Code 2.1.358 writes it. The words are ours.
     const CLAUDE: &str = include_str!("claude.jsonl");
@@ -278,6 +278,21 @@ mod tests {
                 "ended: nothing -",
             ]
         );
+    }
+    /// Then only its calls say that it is at work, and those of a minute and a half ago do not.
+    #[test]
+    fn a_record_that_is_gone_keeps_nobody_at_work() {
+        let mut case = Case::new("codex");
+        let began = CODEX.lines().find(|line| line.contains("task_started"));
+        case.add(&format!("{}\n", began.unwrap()));
+        let mut presence = |lately| {
+            let seen = case.watch.look();
+            opencode::Told { seen, prompt: None }.presence(lately)
+        };
+        assert_eq!(presence(false), Presence::Working);
+        fs::remove_file(&case.file).unwrap();
+        assert_eq!(presence(true), Presence::Working);
+        assert_eq!(presence(false), Presence::Idle);
     }
     #[test]
     fn a_first_look_reads_the_end_and_a_later_one_what_is_new() {

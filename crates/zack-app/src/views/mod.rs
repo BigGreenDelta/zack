@@ -201,7 +201,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Views => lists::page(s),
         Screen::Wiki => wiki::view(s, cx, room.width),
         Screen::Time => time::view(s, room),
-        Screen::Agents => agents::view(s),
+        Screen::Agents => agents::view(s, room.list()),
         Screen::Settings => settings::view(s),
     };
     let mut panel = col()

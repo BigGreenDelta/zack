@@ -10,7 +10,7 @@ pub(super) struct Desk {
     news: mpsc::Sender<(u64, News, Frame)>,
     cmds: chan::UnboundedReceiver<Cmd>,
     /// What was asked about files.
-    pub(super) asked: chan::UnboundedReceiver<files::Ask>,
+    pub(super) asked: chan::UnboundedReceiver<crate::sync::files::Ask>,
     db: Db,
 }
 impl Desk {
@@ -27,7 +27,7 @@ impl Desk {
             files,
             originals: chan::unbounded_channel().0,
             query: watch::channel(String::new()).0,
-            lives: watch::channel(false).0,
+            lives: watch::channel(None).0,
             rx,
             sent: 0,
             frame: Frame::default(),

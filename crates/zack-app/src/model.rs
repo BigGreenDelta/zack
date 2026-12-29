@@ -467,6 +467,8 @@ pub enum AgentState {
     Waiting,
     HandingOff,
     Idle,
+    /// The server does not answer, so nobody here can say.
+    Unknown,
 }
 impl AgentState {
     pub fn name(self) -> &'static str {
@@ -475,6 +477,7 @@ impl AgentState {
             AgentState::Waiting => t!("model.waiting"),
             AgentState::HandingOff => t!("model.handing_off"),
             AgentState::Idle => t!("model.idle"),
+            AgentState::Unknown => t!("model.no_answer"),
         }
     }
 }

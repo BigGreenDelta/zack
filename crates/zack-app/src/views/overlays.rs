@@ -1851,6 +1851,10 @@ pub fn team(s: &State) -> El {
         ),
         (t!("model.waiting"), agents(AgentState::Waiting, false)),
         (t!("model.idle"), agents(AgentState::Idle, true)),
+        (
+            t!("now.no_answer_from_the_server"),
+            agents(AgentState::Unknown, true),
+        ),
     ] {
         if !rows.is_empty() {
             held = held
@@ -1893,8 +1897,7 @@ pub fn team(s: &State) -> El {
             .role("button")
             .label(t!("now.show_large"))
             .hover_fill(t.hover)
-            .child(txt(t!("now.show_large"), MEDIUM, t.ink).grow(1.0))
-            .children(caps(t, "G N", false))
+            .child(txt(t!("now.show_large"), MEDIUM, t.ink))
             .on_press(on(Act::Wall));
         held = held.child(hair(t.line)).child(focusable(large, t));
     }

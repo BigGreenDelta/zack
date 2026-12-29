@@ -739,7 +739,7 @@ impl Runner {
             Ok(!self.stopped())
         };
         self.waker.sign().await?;
-        let guard = Some((&*mark, lease(&self.client)?));
+        let guard = Some((&*mark, Lease::of(&self.client)?));
         let client = wake::launch(guard, &allowed, &args, Stdio::null(), ended, note);
         match client.await? {
             Posted::Done | Posted::Unknown => Ok(()),

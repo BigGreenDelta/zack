@@ -1002,6 +1002,8 @@ struct Fake {
     places: Value,
     /// So many lines were said about a project elsewhere.
     said: usize,
+    /// The sessions at `/api/v1/now`. Without them the server is one from before that.
+    live: Option<Value>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
     /// How the hits of a search were found.
@@ -1208,6 +1210,7 @@ fn proof_holds(line: &str, head: &HashMap<String, String>, body: &[u8], token: &
         .verify(message.as_bytes(), &Signature::from_slice(&proof).unwrap())
         .is_ok()
 }
+const NOW: &str = "GET /api/v1/now";
 fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     let mut r = BufReader::new(c.try_clone().unwrap());
     let mut line = String::new();
@@ -1325,6 +1328,11 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         f.more.push(question);
         f.rev += 1;
         (200, json!({"id": id, "name": name}))
+    } else if line == NOW {
+        match &f.live {
+            Some(live) => (200, json!({"at": Utc::now(), "sessions": live})),
+            None => (404, json!({"error": {"code": "not_found"}})),
+        }
     } else if line.contains("since=0") {
         let objects: Vec<Value> = rows()
             .iter()
@@ -1428,7 +1436,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let more = std::mem::take(&mut f.then_denied);
         f.denied.extend(more);
     }
-    let reads = ["/op/inbox.list", "/op/issue.get"];
+    let reads = ["/op/inbox.list", "/op/issue.get", NOW];
     let read = refusal.is_none() && reads.iter().any(|op| line.ends_with(op));
     f.seen.extend((!read).then(|| Seen {
         line,
@@ -3645,7 +3653,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         agents: None,
         tx,
         query: watch::channel(String::new()).0,
-        lives: watch::channel(false).0,
+        lives: watch::channel(None).0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -4567,7 +4575,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         legacy: vec![],
         tx,
         query: watch::channel(String::new()).0,
-        lives: watch::channel(false).0,
+        lives: watch::channel(None).0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -5521,6 +5529,60 @@ fn a_quiet_agent_is_asked_or_stopped_from_its_issue() {
     assert!(buttons(&s));
     boss(&mut s, "somebody-else");
     assert!(!buttons(&s));
+}
+/// A computer that died says no goodbye, and a broken connection neither. The copy of the workspace
+/// keeps both at work.
+#[test]
+fn nobody_stays_at_work_without_a_word_from_the_server() {
+    let (origin, fake) = serve();
+    let me = U1.parse::<Id>().unwrap().as_u128();
+    let device = Device::new(&origin);
+    device.sign_in_as(&origin, "old-token", [1, me, 3]);
+    let live = json!([{"session": S1, "actor": A1, "issue": I1, "state": "working", "doing": null, "sign": null}]);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), [1, me, 3]);
+        f.more = rows();
+        f.more.retain(|r| matches!(r.id.as_str(), A1 | S1));
+        for r in &mut f.more {
+            match r.kind.as_str() {
+                "actor" => r.data["owner"] = json!(U1),
+                _ => r.data["state"] = json!("working"),
+            }
+        }
+        f.live = Some(live.clone());
+    }
+    let mut ui = window(&device);
+    wait(&mut ui, "the copy", |s| !s.db.agents.is_empty());
+    ui.update(|s, tx| s.run(Act::Go(Screen::Agents), tx));
+    let works = |s: &State| (s.db.working().count(), s.lives.sorted().len());
+    let word = |ui: &mut Window| words(ui).iter().any(|w| w == "Working");
+    let looks = |ui: &mut Window, at_work: bool| {
+        for team in [false, true] {
+            if ui.state.team != team {
+                ui.update(|s, tx| s.run(Act::Team, tx));
+            }
+            assert_eq!(word(ui), at_work, "team: {team}");
+        }
+    };
+    wait(&mut ui, "the session", |s| works(s) == (1, 1));
+    looks(&mut ui, true);
+    // Its computer died. The copy hears nothing of that.
+    fake.lock().unwrap().live = Some(json!([]));
+    wait(&mut ui, "its end", |s| works(s) == (0, 0));
+    assert_eq!(ui.state.db.agents[0].state, AgentState::Idle);
+    looks(&mut ui, false);
+    // It is back, and then this computer has no connection.
+    fake.lock().unwrap().live = Some(live);
+    wait(&mut ui, "the session again", |s| works(s) == (1, 1));
+    fake.lock().unwrap().gone = true;
+    wait(&mut ui, "no answer", |s| works(s) == (0, 0));
+    assert_eq!(ui.state.db.agents[0].state, AgentState::Unknown);
+    looks(&mut ui, false);
+    // The very same answer counts again.
+    fake.lock().unwrap().gone = false;
+    wait(&mut ui, "the connection", |s| works(s) == (1, 1));
+    looks(&mut ui, true);
 }
 /// The clock of this computer is an hour behind the one of the server.
 #[test]
