@@ -96,12 +96,8 @@ pub struct ServerConfig {
     pub mail_domain: Option<String>,
     /// The signing secret of the webhook of Resend for received mail.
     pub mail_webhook_secret: Option<String>,
-    /// What one's own mail server shows when it hands over a raw mail.
-    pub mail_secret: Option<String>,
-    /// Tests only: a stand-in for the API of Resend, and TXT records that stand in for the name
-    /// service.
+    /// Tests only: a stand-in for the API of Resend.
     pub mail_api_url: Option<String>,
-    pub mail_txt: Option<Vec<(String, String)>>,
     pub github_webhook_secret: Option<String>,
     /// A stand-in for github.com and its API, for tests.
     pub github_url: Option<String>,
@@ -147,9 +143,7 @@ impl ServerConfig {
             mail_from: get("RESEND_FROM"),
             mail_domain: get("ZACK_MAIL_DOMAIN"),
             mail_webhook_secret: get("ZACK_MAIL_WEBHOOK_SECRET"),
-            mail_secret: get("ZACK_MAIL_SECRET"),
             mail_api_url: None,
-            mail_txt: None,
             github_webhook_secret: get("ZACK_GITHUB_WEBHOOK_SECRET"),
             github_url: get("ZACK_GITHUB_URL"),
             github_api_url: get("ZACK_GITHUB_API_URL"),

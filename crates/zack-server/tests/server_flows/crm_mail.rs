@@ -1,13 +1,11 @@
-//! A mail to the address of the team, by the webhook of Resend and as a raw mail. Every mail and
-//! address here is invented.
+//! A mail to the address of the team, by the webhook of Resend. Every mail and address here is
+//! invented.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use mail_auth::{crypto::Ed25519Key, dkim::DkimSigner, headers::HeaderWriter};
 use std::{collections::HashMap, sync::Mutex};
 use zack_core::crm::mail;
 
 const DOMAIN: &str = "in.example.test";
-const HOOK_SECRET: &str = "mail-hook-test-secret";
 const API_KEY: &str = "re_test_key";
 
 /// The key of the webhook, as Resend shows it.
@@ -22,8 +20,6 @@ struct Post {
     address: String,
     /// What the stand-in for Resend knows, by id.
     received: Arc<Mutex<HashMap<String, Value>>>,
-    /// The key that signs for `example.test`, and for a stranger's domain.
-    key: Vec<u8>,
     mara: Id,
     jon: Id,
 }
@@ -54,20 +50,11 @@ impl Post {
         let (mara, cookie) = base.owner().await;
         let (jon, _) = base.human("jon", "member").await;
         let received = Arc::default();
-        let key = Ed25519Key::generate_pkcs8().unwrap();
-        let public = Ed25519Key::from_pkcs8_der(&key).unwrap().public_key();
-        let record = format!("v=DKIM1; k=ed25519; p={}", STANDARD.encode(public));
         let config = ServerConfig {
             mail_domain: Some(DOMAIN.into()),
             mail_webhook_secret: Some(webhook_secret()),
             resend_api_key: Some(API_KEY.into()),
-            mail_secret: Some(HOOK_SECRET.into()),
             mail_api_url: Some(resend_stand_in(Arc::clone(&received)).await),
-            mail_txt: Some(
-                ["example.test", "stranger.test"]
-                    .map(|d| (format!("sel._domainkey.{d}."), record.clone()))
-                    .into(),
-            ),
             ..ServerConfig::default()
         };
         let mut core = Core::new(base.core.pool.clone(), Some(root()));
@@ -81,7 +68,6 @@ impl Post {
             cookie,
             address,
             received,
-            key,
             mara,
             jon,
         }
@@ -114,30 +100,6 @@ impl Post {
     async fn deliver(&self, mail: &Value) -> String {
         let reply = self.delivery(mail, 0, &webhook_secret()).await.is(200);
         reply.json()["status"].as_str().unwrap().into()
-    }
-
-    /// The raw mail with the signature of `domain` above it.
-    fn signed(&self, domain: &str, message: &str) -> String {
-        let key = Ed25519Key::from_pkcs8_der(&self.key).unwrap();
-        let signature = DkimSigner::from_key(key)
-            .domain(domain)
-            .selector("sel")
-            .headers(["From", "To", "Subject", "Message-ID"])
-            .sign(message.as_bytes())
-            .unwrap();
-        format!("{}{message}", signature.to_header())
-    }
-    async fn hand_over(&self, secret: &str, to: &str, raw: &str) -> Res {
-        let request = Request::post(format!("/hooks/mail?to={to}"))
-            .header(header::AUTHORIZATION, format!("Bearer {secret}"))
-            .header(header::CONTENT_TYPE, "message/rfc822");
-        self.lab
-            .send(request.body(Body::from(raw.to_owned())).unwrap())
-            .await
-    }
-    async fn raw(&self, raw: &str) -> String {
-        let reply = self.hand_over(HOOK_SECRET, &self.address, raw).await;
-        reply.is(200).json()["status"].as_str().unwrap().into()
     }
 
     async fn settings(&self) -> Value {
@@ -208,12 +170,6 @@ fn offer() -> Value {
         "Here it is.\n\n-- \nMara",
     )
 }
-fn raw(from: &str, to: &str, subject: &str, id: &str) -> String {
-    format!(
-        "From: {from}\r\nTo: {to}\r\nSubject: {subject}\r\nMessage-ID: <{id}@example.test>\r\n\
-         Content-Type: text/plain; charset=utf-8\r\n\r\nHello.\r\n"
-    )
-}
 
 #[tokio::test]
 async fn a_delivery_has_to_be_signed_and_fresh() {
@@ -232,9 +188,9 @@ async fn a_delivery_has_to_be_signed_and_fresh() {
         Core::new(post.lab.core.pool.clone(), None),
         ServerConfig::default(),
     );
-    for path in ["/hooks/mail", "/hooks/mail/resend"] {
-        bare.post_json(path, json!({})).await.is(503);
-    }
+    bare.post_json("/hooks/mail/resend", json!({}))
+        .await
+        .is(503);
 }
 
 #[tokio::test]
@@ -307,44 +263,6 @@ async fn only_a_proven_member_counts() {
     let left = mail("jon@example.test", "ada@example.com", "", "Bye", "Bye");
     assert_eq!(post.deliver(&left).await, "ignored");
     assert!(post.contacts().await.is_empty() && post.notes().await.is_empty());
-}
-
-#[tokio::test]
-async fn a_raw_mail_needs_the_secret_and_the_signature_of_its_domain() {
-    let post = Post::new().await;
-    let message = raw(
-        "Mara <mara@example.test>",
-        "ada@example.com",
-        "Offer",
-        "raw-1",
-    );
-    let good = post.signed("example.test", &message);
-    post.hand_over("wrong", &post.address, &good).await.is(401);
-    post.hand_over("", &post.address, &good).await.is(401);
-    assert_eq!(post.raw(&message).await, "ignored", "unsigned");
-    let foreign = post.signed("stranger.test", &message);
-    assert_eq!(
-        post.raw(&foreign).await,
-        "ignored",
-        "signed by another domain"
-    );
-    let changed = good.replace("Hello.", "Pay here.");
-    assert_eq!(post.raw(&changed).await, "ignored", "changed on the way");
-    let twice = format!("From: jon@example.test\r\n{good}");
-    assert_eq!(post.raw(&twice).await, "ignored", "a second sender");
-    // Sent to somebody else: the address is in no header and the envelope does not name it.
-    let reply = post
-        .hand_over(HOOK_SECRET, "other@in.example.test", &good)
-        .await;
-    assert_eq!(reply.is(200).json()["status"], "ignored");
-    assert!(post.contacts().await.is_empty());
-    assert_eq!(post.raw(&good).await, "filed");
-    assert_eq!(post.raw(&good).await, "duplicate");
-    assert_eq!(post.contacts().await, ["ada@example.com"]);
-    assert_eq!(
-        post.notes().await,
-        ["email|out|mara@example.test|ada@example.com|Offer|ada@example.com|mara"]
-    );
 }
 
 #[tokio::test]
@@ -463,4 +381,138 @@ async fn the_settings_say_where_mail_goes_and_a_new_address_ends_the_old() {
     assert_eq!(post.lab.count(&bumped).await, 1);
     // With the domain back, it is the same address again.
     assert_eq!(post.settings().await["mail"], now);
+}
+
+#[tokio::test]
+async fn a_colleague_without_an_account_is_no_customer() {
+    let post = Post::new().await;
+    let inside = mail("mara@example.test", "lea@example.test", "", "Pay", "Now?");
+    assert_eq!(post.deliver(&inside).await, "ignored");
+    let to = "Ada <ada@example.com>, Lea <lea@example.test>";
+    let both = mail("mara@example.test", to, "sales@example.test", "Hi", "Hi");
+    assert_eq!(post.deliver(&both).await, "filed");
+    assert_eq!(post.contacts().await, ["ada@example.com"]);
+    let companies = "SELECT domain FROM companies WHERE workspace_id=$1";
+    assert_eq!(post.texts(companies).await, ["example.com"]);
+    // A colleague's mail that is filed later went out from the team as well.
+    let text = "From: Lea <lea@example.test>\nTo: Bo <bo@example.com>\nSubject: Offer\n\nHere.";
+    let later = mail("mara@example.test", &post.address, "", "Fwd: Offer", text);
+    assert_eq!(post.deliver(&later).await, "filed");
+    assert_eq!(
+        post.notes().await[1],
+        "email|out|lea@example.test|bo@example.com|Offer|bo@example.com|mara"
+    );
+    // At a mail provider everybody is a stranger, also beside a member who is there.
+    post.lab
+        .exec("UPDATE actors SET verified_email='mara@gmail.com' WHERE workspace_id=$1 AND handle='mara'")
+        .await;
+    let home = mail("mara@gmail.com", "cy@gmail.com", "", "Hi", "Hi");
+    assert_eq!(post.deliver(&home).await, "filed");
+    assert!(post.contacts().await.contains(&"cy@gmail.com".into()));
+}
+
+#[tokio::test]
+async fn a_mail_that_is_filed_later_keeps_its_day() {
+    let post = Post::new().await;
+    let at = "SELECT to_char(at AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI') FROM contact_notes WHERE workspace_id=$1 ORDER BY created_at,id";
+    let heard = "SELECT to_char(contacted_at AT TIME ZONE 'UTC','YYYY-MM-DD') FROM contacts WHERE workspace_id=$1 ORDER BY email";
+    let mut late = mail("mara@example.test", "ada@example.com", "", "Hi", "Hi");
+    late["headers"]["date"] = json!("Mon, 02 Mar 2026 09:00:00 +0100");
+    assert_eq!(post.deliver(&late).await, "filed");
+    assert_eq!(post.texts(at).await, ["2026-03-02 08:00"]);
+    let text = "---------- Forwarded message ---------\nFrom: Mara <mara@example.test>\n\
+                Date: Tue, Mar 3, 2026 at 4:30 PM\nSubject: Offer\nTo: Bo <bo@example.com>\n\nHere.";
+    let mut own = mail("mara@example.test", &post.address, "", "Fwd: Offer", text);
+    own["headers"]["date"] = json!("Fri, 13 Mar 2026 09:00:00 +0100");
+    assert_eq!(post.deliver(&own).await, "filed");
+    assert_eq!(post.texts(at).await[1], "2026-03-03 15:30");
+    assert_eq!(post.texts(heard).await, ["2026-03-02", "2026-03-03"]);
+}
+
+#[tokio::test]
+async fn a_forward_inside_a_forward_belongs_to_the_outer_one() {
+    let post = Post::new().await;
+    let inner = "---------- Forwarded message ---------\nFrom: Bo <bo@example.com>\n\
+                 Date: Mon, Mar 2, 2026 at 9:00 AM\nSubject: Old\nTo: ada@example.com\n\nBo's words.";
+    let text = format!(
+        "________________________________\nFrom: Ada Lane <ada@example.com>\n\
+         Sent: Tuesday, March 3, 2026 9:00 AM\nTo: Mara <mara@example.test>\nSubject: Fwd: Old\n\n\
+         Ada's words.\n\n{inner}"
+    );
+    let forward = mail(
+        "mara@example.test",
+        &post.address,
+        "",
+        "FW: Fwd: Old",
+        &text,
+    );
+    assert_eq!(post.deliver(&forward).await, "filed");
+    assert_eq!(post.contacts().await, ["ada@example.com"]);
+    let told = post.text().await;
+    assert!(told[0].starts_with("Ada's words."), "{told:?}");
+    // An answer to such a mail is an answer, and its history goes like any other.
+    let quoted = inner.replace('\n', "\n> ");
+    let answer = format!(
+        "Thanks.\n\nOn Tue, Mar 3, 2026 at 9:00 AM Ada Lane <ada@example.com> wrote:\n> {quoted}"
+    );
+    let answer = mail(
+        "mara@example.test",
+        "ada@example.com",
+        "",
+        "Re: Old",
+        &answer,
+    );
+    assert_eq!(post.deliver(&answer).await, "filed");
+    assert_eq!(post.text().await[1], "Thanks.");
+}
+
+#[tokio::test]
+async fn a_private_person_does_not_hide_the_mail_from_the_team() {
+    let post = Post::new().await;
+    sqlx::query(
+        "INSERT INTO contacts(workspace_id,id,creator_id,name,email,stage,scope)
+         VALUES($1,$2,$3,'Bo','bo@example.com','lead','private')",
+    )
+    .bind(post.lab.ws)
+    .bind(Id::new_v4())
+    .bind(post.mara)
+    .execute(&post.lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(post.deliver(&offer()).await, "filed");
+    let mut notes = post.notes().await;
+    notes.sort();
+    // The one of the team does not say who else got it.
+    assert_eq!(
+        notes,
+        [
+            "email|out|mara@example.test|ada@example.com,jon@example.test,bo@example.com|Offer|bo@example.com|mara",
+            "email|out|mara@example.test|ada@example.com,jon@example.test|Offer|ada@example.com|mara",
+        ]
+    );
+    let heard =
+        "SELECT email FROM contacts WHERE workspace_id=$1 AND contacted_at IS NOT NULL ORDER BY 1";
+    assert_eq!(
+        post.texts(heard).await,
+        ["ada@example.com", "bo@example.com"]
+    );
+}
+
+#[tokio::test]
+async fn what_can_never_be_filed_is_not_asked_for_again() {
+    let post = Post::new().await;
+    let nul = mail("mara@example.test", "ada@example.com", "", "Hi", "a\0b");
+    assert_eq!(post.deliver(&nul).await, "filed");
+    assert_eq!(post.text().await, ["ab"]);
+    let long = "a".repeat(11 * 1024 * 1024);
+    let long = mail("mara@example.test", "ada@example.com", "", "Hi", &long);
+    assert_eq!(post.deliver(&long).await, "ignored");
+}
+
+#[tokio::test]
+async fn a_name_that_was_only_guessed_is_nobodys_word() {
+    let post = Post::new().await;
+    assert_eq!(post.deliver(&offer()).await, "filed");
+    let hand = "SELECT name||':'||('name'=ANY(by_hand))::text FROM contacts WHERE workspace_id=$1 ORDER BY name";
+    assert_eq!(post.texts(hand).await, ["Ada Lane:true", "bo:false"]);
 }
