@@ -427,6 +427,30 @@ mod tests {
     }
 
     #[test]
+    fn private_access_explains_saved_chat_rights() {
+        let en = ["read", "saved chats", "write", "permanently remove text"];
+        let de = [
+            "lesen",
+            "gespeicherte Chats",
+            "Schreibzugriff",
+            "Text dauerhaft entfernen",
+        ];
+        for (language, terms) in [(0, en), (1, de)] {
+            speak(language);
+            for notice in [
+                t!("html.also_let_agents_read_my"),
+                t!("html.also_let_it_read_my"),
+                t!("html.read_private_records"),
+                t!("agents.if_you_require_your_approval"),
+            ] {
+                for term in terms {
+                    assert!(notice.contains(term), "{notice} lacks {term}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn data_is_worded_where_it_is_drawn() {
         speak(0);
         for same in ["Done", "4m", "Dec 27", "A title"] {
