@@ -88,7 +88,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let fit = Fit::new(s, width);
     if zack_proto::House::reserved(&s.page) && s.lost().is_none() {
         let top = head(t)
-            .child(txt("Wiki", BODY, t.ink3))
+            .child(txt(t!("wiki.wiki"), BODY, t.ink3))
             .child(txt("/", BODY, t.ink3))
             .child(cut(t!("house.how_we_work"), BOLD, t.ink).role("heading"));
         let mut body = row().grow(1.0).min_h(0.0);
