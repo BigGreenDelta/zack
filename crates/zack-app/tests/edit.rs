@@ -406,6 +406,7 @@ fn history_folds_a_burst_and_each_line_of_it_can_be_taken_back() {
         }],
         undoable: true,
         inverse_of: None,
+        left: None,
     };
     let all = vec![
         event(0, "title", json!("Third")),

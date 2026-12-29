@@ -105,6 +105,7 @@ fn event(op: &str, kind: &str, n: u128, changes: Value) -> Event {
             .collect(),
         undoable: true,
         inverse_of: None,
+        left: None,
     }
 }
 

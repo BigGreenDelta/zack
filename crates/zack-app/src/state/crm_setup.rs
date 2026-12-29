@@ -369,7 +369,7 @@ impl State {
         all
     }
     /// What can be chosen for a field of a deal: the value and its name.
-    pub fn field_choices(&self, name: &str) -> Vec<(FieldValue, String)> {
+    pub fn set_choices(&self, name: &str) -> Vec<(FieldValue, String)> {
         let text = |s: &str| FieldValue::Text(Short::new(s).unwrap_or_default());
         let own: Vec<zack_proto::Field> = self.db.fields.iter().map(|f| f.is.clone()).collect();
         let Some(field) = crm_fields::find(CrmKind::Deal, name, &own) else {
@@ -1040,7 +1040,7 @@ fn part_menu(s: &mut State, n: usize, part: Part) {
             }
         }
         (Part::Value, ActionForm::Set { field, value, .. }) => {
-            for (choice, words) in s.field_choices(field) {
+            for (choice, words) in s.set_choices(field) {
                 let on = value.as_ref() == Some(&choice);
                 items.push(item(
                     Glyph::None,

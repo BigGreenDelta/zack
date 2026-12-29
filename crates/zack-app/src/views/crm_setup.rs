@@ -961,7 +961,7 @@ fn action(s: &State, n: usize, a: &ActionForm) -> El {
                 body = body.child(match holds {
                     Holds::Yesno | Holds::Choice | Holds::One(_) => {
                         let is = |c: &(FieldValue, String)| value.as_ref() == Some(&c.0);
-                        let words = s.field_choices(name).into_iter().find(is);
+                        let words = s.set_choices(name).into_iter().find(is);
                         let words = words.map_or(t!("files.pick").into(), |c| c.1);
                         row().child(part(Part::Value, to, &words))
                     }

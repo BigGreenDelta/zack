@@ -24,13 +24,19 @@ impl<T: Row> Row for Arc<T> {
 
 /// Reads like a `Vec`. [`Table::row`], `push`, `insert`, `remove`, `retain` and `extend` note the rows
 /// they touch while somebody watches. Every other way to write keeps a copy of all rows of this table.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Table<T> {
     rows: Vec<T>,
     watch: Option<Past<T>>,
     turn: u64,
     /// Where each row stands. Made when somebody asks, gone with the next change.
     places: OnceLock<Arc<HashMap<String, usize>>>,
+}
+/// Only the rows: the rest says how they are kept, and is another one in every copy.
+impl<T: std::fmt::Debug> std::fmt::Debug for Table<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.rows.fmt(f)
+    }
 }
 impl<T: PartialEq> PartialEq for Table<T> {
     fn eq(&self, other: &Self) -> bool {
@@ -117,31 +123,6 @@ pub struct Marks {
     list: Vec<Mark>,
     /// Nobody noted what changed, so these are all the rows there were.
     whole: bool,
-}
-impl Marks {
-    /// This change and the one right after it, taken back as one. `rows` holds the old rows of this
-    /// change, and gets those of the other.
-    pub fn then<T: Row>(&mut self, rows: &mut Table<T>, later: &mut Table<T>, next: Marks) {
-        if self.whole {
-            return;
-        }
-        if next.whole {
-            // Its rows are all there were between the two. What was before the first is worked out.
-            later.rewind(Past {
-                marks: std::mem::take(self),
-                rows: std::mem::take(&mut **rows),
-            });
-            std::mem::swap(rows, later);
-            self.whole = true;
-            return;
-        }
-        for row in later.iter() {
-            if !rows.iter().any(|r| r.id() == row.id()) {
-                rows.push(row.clone());
-            }
-        }
-        self.list.extend(next.list);
-    }
 }
 #[derive(Clone, Debug, PartialEq)]
 enum Mark {

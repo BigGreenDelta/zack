@@ -13,6 +13,7 @@ use zack_proto::{LockState, phrase};
 
 mod crm;
 pub use crm::*;
+mod found;
 
 /// The six states a person sees. Derived, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -1342,18 +1343,6 @@ pub struct Before {
     pub rows: Db,
     /// One for each table.
     marks: Vec<Marks>,
-}
-impl Before {
-    /// This change and the one right after it, as one step to undo.
-    pub fn then(mut self, mut later: Before) -> Before {
-        let (mut mine, mut next) = (self.marks.iter_mut(), later.marks.into_iter());
-        tables!(self.rows, later.rows, |t, old| {
-            if let (Some(marks), Some(next)) = (mine.next(), next.next()) {
-                marks.then(t, old, next);
-            }
-        });
-        self
-    }
 }
 
 const MONTHS: [&str; 12] = [

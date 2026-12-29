@@ -82,8 +82,14 @@ impl Holds {
             Self::Date | Self::Moment => &[
                 Today,
                 ThisWeek,
+                LastWeek,
+                NextWeek,
                 ThisMonth,
+                LastMonth,
+                NextMonth,
                 ThisQuarter,
+                LastQuarter,
+                NextQuarter,
                 ThisYear,
                 LastDays,
                 NextDays,
@@ -662,6 +668,8 @@ mod tests {
         "contact.stage contact.next",
         "company.id company.rev company.archived company.fields",
         "deal.id deal.rev deal.archived deal.fields",
+        // Only an answer has it.
+        "deal.kept",
         "task.id task.rev task.archived task.about task.position",
         // The work inside a project, which has lists of its own.
         "task.side task.parent task.milestone task.cycle task.stand task.expires_at task.blocked task.ready",

@@ -40,7 +40,11 @@ fn what_is_set_up_and_typed_is_what_the_server_reads() {
     let mut ui = window(&device);
     wait(&mut ui, "the deal", |s| s.db.deal(DEAL).is_some());
     let setup = |ui: &mut Window, act| {
-        ui.update(|s, tx| s.run(Act::Crm(CrmAct::Setup(act)), tx));
+        ui.update(|s, tx| {
+            // Whatever the server sent since, Leo is an admin here.
+            s.db.who.iter_mut().for_each(|w| w.admin = true);
+            s.run(Act::Crm(CrmAct::Setup(act)), tx);
+        });
     };
     let saved = |ui: &mut Window, fake: &Mutex<Fake>, n: usize| -> CrmSaveInput {
         let all = || -> Vec<CrmSaveInput> { sent(fake, "crm.save") };
@@ -49,7 +53,6 @@ fn what_is_set_up_and_typed_is_what_the_server_reads() {
         all.pop().unwrap()
     };
     ui.update(|s, tx| {
-        s.db.who.iter_mut().for_each(|w| w.admin = true);
         s.run(Act::Go(Screen::CrmSetup), tx);
     });
 

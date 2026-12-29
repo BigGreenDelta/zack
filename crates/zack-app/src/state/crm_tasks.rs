@@ -607,24 +607,12 @@ fn whom(db: &Db, title: &str) -> Whom {
 
 /// Changes that belong together are one step to undo.
 pub(super) fn together(s: &mut State, msg: String, f: impl FnOnce(&mut State)) {
-    // Room for what follows, so that nothing of it pushes out the beginning.
-    let over = s.undo.len().saturating_sub(90);
-    s.undo.drain(..over);
     let was = s.undo.len();
-    f(s);
-    let steps = s.undo.split_off(was.min(s.undo.len()));
-    let one = steps.into_iter().reduce(|a, b| {
-        let before = match (a.0, b.0) {
-            (Some(a), Some(b)) => Some(a.then(b)),
-            (a, b) => a.or(b),
-        };
-        let keys = [a.2, b.2].concat();
-        (before, a.1, keys, a.3.into_iter().chain(b.3).collect())
-    });
-    if one.is_some() && s.ov.is_none() {
+    s.one_step(f);
+    // The list of steps holds a hundred. At its end a new one pushes out the oldest.
+    if (s.undo.len() > was || was >= 100) && s.ov.is_none() {
         s.say(msg, ToastAct::Undo);
     }
-    s.undo.extend(one);
 }
 
 pub(super) fn act(s: &mut State, act: Do) {
