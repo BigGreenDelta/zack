@@ -108,7 +108,7 @@ pub async fn today(core: &Core, workspace: Id, actor: Id) -> Result<Option<Ready
         let mail = Mail {
             subject: &l.line,
             title: &l.title,
-            line: &l.line,
+            line: &format!("{}.", l.line),
             body: Body::Lists(l.lists),
             button: "Open Zack",
             link: &core.public_origin,
