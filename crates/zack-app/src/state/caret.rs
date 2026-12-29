@@ -78,12 +78,11 @@ impl State {
         if self.on_contacts() {
             all.push(("add", "", c.add.focused));
             if let Some(on) = c.open.as_ref().and_then(|id| self.db.contact(id)) {
-                let edits = [&c.name, &c.company, &c.email, &c.phone, &c.note];
-                let names = ["name", "company", "email", "phone", "note"];
+                all.push(("note", &on.id, c.note.focused));
                 all.extend(
-                    names
+                    crate::store::CONTACT_FIELDS
                         .into_iter()
-                        .zip(edits)
+                        .zip(c.details())
                         .map(|(n, e)| (n, &*on.id, e.focused)),
                 );
                 if c.meeting {

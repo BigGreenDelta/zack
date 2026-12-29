@@ -1,7 +1,6 @@
 //! Who a project talks to: contacts and the timeline of what was said.
 //!
-//! The next step of a contact is an ordinary issue. It has the assignee, the due date and the
-//! places every other issue has, so nothing here reminds anybody of anything.
+//! A follow-up can stay on the contact or point to an issue with its own assignee and due date.
 
 use crate::access::{
     Cursor, Get, Viewer, accountable, cited, concealed, db, json, object, page_size, person,
@@ -25,6 +24,10 @@ fn contact(row: &PgRow) -> Result<Contact, ErrorCode> {
         company: row.get("company"),
         email: row.get("email"),
         phone: row.get("phone"),
+        role: row.get("role"),
+        website: row.get("website"),
+        next_step: row.get("next_step"),
+        next_on: row.get("next_on"),
         stage: row.code("stage")?,
         owner: row.get("owner_id"),
         next: row.get("next_id"),
@@ -298,6 +301,12 @@ pub async fn contact_save(
     let company = input.company.unwrap_or_else(|| kept(|c| &c.company));
     let email = input.email.unwrap_or_else(|| kept(|c| &c.email));
     let phone = input.phone.unwrap_or_else(|| kept(|c| &c.phone));
+    let role = input.role.unwrap_or_else(|| kept(|c| &c.role));
+    let website = input.website.unwrap_or_else(|| kept(|c| &c.website));
+    let next_step = filled(input.next_step.unwrap_or_else(|| kept(|c| &c.next_step)));
+    let next_on = input
+        .next_on
+        .unwrap_or_else(|| next_step.as_ref().and_then(|_| old?.next_on));
     if let Some(old) = old {
         if !rights::keeps(tx, &viewer, old).await? {
             return Err(Forbidden);
@@ -345,6 +354,9 @@ pub async fn contact_save(
     };
     // Whoever may not know the next step reads none, so their null does not clear it.
     let next = input.next.unwrap_or(held).or(held.filter(|_| hidden));
+    if (next_step.is_some() && next.is_some()) || (next_step.is_none() && next_on.is_some()) {
+        return Err(InvalidInput);
+    }
     if let Some(next) = next {
         let new = held != Some(next);
         if new && !visible(tx, &viewer, "issue", next).await? {
@@ -368,10 +380,11 @@ pub async fn contact_save(
         }
     }
     let row = sqlx::query(
-        "INSERT INTO contacts(workspace_id,id,project_id,creator_id,name,company,email,phone,stage,owner_id,next_id,scope,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END)
+        "INSERT INTO contacts(workspace_id,id,project_id,creator_id,name,company,email,phone,stage,owner_id,next_id,scope,archived_at,role,website,next_step,next_on)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END,$14,$15,$16,$17)
          ON CONFLICT(workspace_id,id) DO UPDATE SET project_id=excluded.project_id,name=excluded.name,company=excluded.company,
            email=excluded.email,phone=excluded.phone,stage=excluded.stage,owner_id=excluded.owner_id,next_id=excluded.next_id,
+           role=excluded.role,website=excluded.website,next_step=excluded.next_step,next_on=excluded.next_on,
            scope=excluded.scope,archived_at=CASE WHEN $13 THEN COALESCE(contacts.archived_at,now()) END,
            rev=contacts.rev+1,updated_at=now() RETURNING *",
     )
@@ -388,6 +401,10 @@ pub async fn contact_save(
     .bind(next)
     .bind(wire(&scope))
     .bind(archived.unwrap_or(false))
+    .bind(filled(role))
+    .bind(filled(website))
+    .bind(next_step)
+    .bind(next_on)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

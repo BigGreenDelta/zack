@@ -612,6 +612,11 @@ record! {
         pub company: Option<String>,
         pub email: Option<String>,
         pub phone: Option<String>,
+        pub role: Option<String>,
+        pub website: Option<String>,
+        /// A follow-up kept on the contact, without an issue.
+        pub next_step: Option<String>,
+        pub next_on: Option<Date>,
         pub stage: Stage,
         pub owner: Option<Id>,
         /// The issue that is the next step. Its due date is the date of the step.
@@ -2246,9 +2251,33 @@ record! {
         )]
         #[schemars(with = "Option<String>", length(max = 60))]
         pub phone: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "clearable_text::<_, 160>"
+        )]
+        #[schemars(with = "Option<String>", length(max = 160))]
+        pub role: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "clearable_text::<_, 2048>"
+        )]
+        #[schemars(with = "Option<String>", length(max = 2048))]
+        pub website: Option<Option<String>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "clearable_text::<_, 500>"
+        )]
+        #[schemars(with = "Option<String>", length(max = 500))]
+        pub next_step: Option<Option<String>>,
+        /// Optional date of next_step, in YYYY-MM-DD. Clearing the text clears the date.
+        pub next_on: Option<Option<Date>>,
         /// A new contact is a lead that everybody sees.
         pub stage: Option<Stage>,
         pub owner: Option<Option<Id>>,
+        /// An issue instead of next_step. Clear the other kind when switching.
         pub next: Option<Option<Id>>,
         pub scope: Option<Scope>,
         pub archived: Option<bool>,

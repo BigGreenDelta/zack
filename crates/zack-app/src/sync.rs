@@ -4518,6 +4518,10 @@ fn project_rows(
             company: s(&d["company"]),
             email: s(&d["email"]),
             phone: s(&d["phone"]),
+            role: s(&d["role"]),
+            website: s(&d["website"]),
+            next_step: s(&d["next_step"]),
+            next_on: d["next_on"].as_str().and_then(date),
             stage: Stage::ALL
                 .into_iter()
                 .find(|x| d["stage"] == x.wire())
