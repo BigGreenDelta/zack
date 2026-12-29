@@ -68,7 +68,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 40 | migration_map | unique(source_instance,source_table,source_id), target_ref, digest, imported_at |
 | 41 | api_tokens | v1 `zk_` tokens: actor_id, name, prefix unique, token_hash, app_session, last_used_at, revoked_at |
 | 42 | removed_logins | primary key(workspace_id,email), removed_at |
-| 43 | files | v1 uploads: name, mime, size, data, owner_only, created_by, deleted_at |
+| 43 | files | v1 uploads, and the file a wiki page was made from, which has the ID of its page: name, mime, size, data, owner_only, created_by, deleted_at |
 | 44 | link_mentions | Source kind, ID and possible target name, including unresolved links. The Markdown parser verifies candidates. |
 | 45 | search_sources | Source kind, ID, revision and indexed revision. A partial index finds objects missing a current document. |
 | 46 | search_postings | Document ID and distinct lexeme or trigram. Workspace and term lead the lookup index. |

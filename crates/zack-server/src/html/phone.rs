@@ -235,7 +235,7 @@ pub(super) async fn forms(
         row.get::<i64, _>("rev")
     );
     let comment = format!(
-        "{open}<textarea class=\"t\" name=\"text\" rows=\"2\" required aria-label=\"Comment\" placeholder=\"Comment\">\n{}</textarea><button name=\"action\" value=\"comment\">Send</button></form>",
+        "{open}<textarea class=\"t\" data-speak name=\"text\" rows=\"2\" required aria-label=\"Comment\" placeholder=\"Comment\">\n{}</textarea><button name=\"action\" value=\"comment\">Send</button></form>",
         tagless(typed)
     );
     let status: &str = row.get("status");
@@ -464,7 +464,7 @@ async fn new_page(
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let main = format!(
-        "<article class=\"card\">{}<h1>New issue</h1>{}<label class=\"f\">Title<input class=\"t\" name=\"title\" value=\"{}\" required enterkeyhint=\"next\"></label><label class=\"f\">Details<textarea class=\"t\" name=\"text\" rows=\"4\">\n{}</textarea></label>{}<button class=\"p\">Create</button></form></article>",
+        "<article class=\"card\">{}<h1>New issue</h1>{}<label class=\"f\">Title<input class=\"t\" name=\"title\" value=\"{}\" required enterkeyhint=\"next\"></label><label class=\"f\">Details<textarea class=\"t\" data-speak name=\"text\" rows=\"4\">\n{}</textarea></label>{}<button class=\"p\">Create</button></form></article>",
         note(message),
         opening(app, caller, NEW),
         tagless(&form.title),

@@ -1370,6 +1370,9 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
     if s.shell.anywhere {
         every.insert(1, ("New issue from any program".into(), "anywhere"));
     }
+    if s.speech.works() {
+        every.push(("Speak instead of typing".into(), crate::state::voice::KEYS));
+    }
     every.push(("Close".into(), "Esc"));
     let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
         (title, rows.iter().map(|r| (r.0.into(), r.1)).collect())

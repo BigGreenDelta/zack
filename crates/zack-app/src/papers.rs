@@ -13,7 +13,7 @@ const PAGE: usize = 200 * 1024;
 const PARTS: usize = 40;
 
 /// A document as Zack read it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Paper {
     /// The name of the file, as it is kept.
     pub name: String,

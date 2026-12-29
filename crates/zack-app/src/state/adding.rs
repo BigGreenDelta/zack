@@ -49,7 +49,7 @@ pub struct Item {
     pub name: String,
     pub stage: Stage,
     /// Ends the work on it.
-    stop: Stop,
+    pub stop: Stop,
 }
 /// What a reader says about the file with this number.
 #[derive(Debug)]

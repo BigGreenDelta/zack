@@ -101,7 +101,7 @@ pub enum Now {
 pub struct Fetching {
     pub have: u64,
     pub all: u64,
-    stop: Stop,
+    pub stop: Stop,
 }
 #[derive(Debug)]
 pub enum Heard {

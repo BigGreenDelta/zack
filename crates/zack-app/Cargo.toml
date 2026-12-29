@@ -68,3 +68,7 @@ schemes = ["zack"]
 copyright = "© Zack contributors"
 min_macos = "13.0"
 publisher = "CN=Zack"
+entitlements = "assets/zack.entitlements"
+
+[package.metadata.rune.bundle.usage]
+NSMicrophoneUsageDescription = "Zack writes down what you say, on this Mac. The sound never leaves it."
