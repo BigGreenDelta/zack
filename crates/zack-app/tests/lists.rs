@@ -662,7 +662,8 @@ fn all_of_a_group_inside_a_group_leaves_the_other_groups_alone() {
     s.apply(all.next().unwrap().act);
     let mut marked: Vec<_> = s.sel.iter().cloned().collect();
     let mut want = here.clone();
-    (marked.sort(), want.sort());
+    marked.sort();
+    want.sort();
     assert_eq!(marked, want);
     s.apply(Do::Archive(marked).into());
     assert!(in_both(&s, "checkout").is_empty());
