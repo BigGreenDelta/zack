@@ -538,7 +538,11 @@ impl Draw<'_> {
         // The name goes first.
         let wide = |l: &str, style| rune::text::measure(l, &[], style, None).0;
         let words = wide(&p.name, style) + wide(&aside, META) + size_of_face(dense) + 16.0;
-        let aside = Some(aside).filter(|_| words <= room).unwrap_or_default();
+        let aside = if words <= room {
+            aside
+        } else {
+            Default::default()
+        };
         let mut e = e
             .key(p.id.clone())
             .radius(6.0)
