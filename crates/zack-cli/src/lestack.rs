@@ -197,10 +197,16 @@ async fn add(store: &Store, homes: &Homes, pieces: &[Piece], asked: bool) -> Res
         return Ok(Added::default());
     }
     receipt.clear()?;
-    receipt.note(|list| list.lestack = true)?;
-    let added = write(homes, &receipt, pieces)?;
+    let added = write(homes, &receipt, pieces);
+    // The yes counts from the first file on. If nothing could be written, it is still off, and no
+    // update brings it later.
+    let some = |list: &crate::receipt::List| list.files.values().any(|f| f.what == What::LeStack);
+    let arrived = added.is_ok() || some(&receipt.list());
+    if arrived {
+        receipt.note(|list| list.lestack = true)?;
+    }
     receipt.close()?;
-    Ok(added)
+    added
 }
 
 /// What is still there after the no: changed by the person, or not to be removed right now.
@@ -406,6 +412,33 @@ mod tests {
         assert!(said.len() == 1 && said[0].contains("stays"), "{said:?}");
         assert_eq!(fs::read_to_string(&file).unwrap(), "a and mine");
         assert!(!homes.claude.join("skills/tool-smith").exists());
+    }
+
+    /// The switch in the app asks for the status after an error, and shows what is saved.
+    #[tokio::test]
+    async fn a_yes_that_wrote_nothing_is_no_yes() {
+        let (_dir, homes, store) = home();
+        let pieces = [piece("tool-smith", "SKILL.md", "a")];
+        let skills = |agent: &Path| agent.join("skills");
+        for agent in [&homes.claude, &homes.codex] {
+            fs::write(skills(agent), "in the way").unwrap();
+        }
+        add(&store, &homes, &pieces, true).await.unwrap_err();
+        assert!(!status(&store).await.unwrap());
+        for agent in [&homes.claude, &homes.codex] {
+            fs::remove_file(skills(agent)).unwrap();
+        }
+        // What `zack doctor` does.
+        let late = add(&store, &homes, &pieces, false).await.unwrap();
+        assert_eq!(late, Added::default());
+        assert!(!skills(&homes.claude).exists() && !skills(&homes.codex).exists());
+        // With one agent served it is on, and an error later does not turn it off.
+        fs::write(skills(&homes.codex), "in the way").unwrap();
+        add(&store, &homes, &pieces, true).await.unwrap_err();
+        assert!(status(&store).await.unwrap());
+        assert!(skills(&homes.claude).join("tool-smith/SKILL.md").exists());
+        add(&store, &homes, &pieces, true).await.unwrap_err();
+        assert!(status(&store).await.unwrap());
     }
 
     /// `zack doctor` brings the newest files, and the person says no while it still loads them.

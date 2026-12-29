@@ -159,6 +159,111 @@ async fn what_is_off_answers_nobody_and_is_kept() {
     lab.get("/wiki/returns", &cookie).await.is(200);
 }
 
+/// Answers that were given before rest too, and an issue keeps the cycle nobody may change now.
+#[tokio::test]
+async fn what_was_stored_rests_while_its_part_is_off() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let project = Id::new_v4();
+    let save = json!({"id": project, "expected": "0", "name": "Till", "slug": "till",
+        "tier": "firma", "health": "unknown", "archived": false});
+    op(&lab, &app, "project.save", save).await;
+    let [one, two] = [
+        ("One", "2026-01-05", "2026-01-16"),
+        ("Two", "2026-01-19", "2026-01-30"),
+    ];
+    let cycle = async |(name, start, end): (&str, &str, &str)| {
+        let id = Id::new_v4();
+        let new = json!({"id": id, "expected": "0", "project": project, "name": name,
+            "start": start, "end": end});
+        op(&lab, &app, "cycle.save", new).await;
+        id
+    };
+    let (one, two) = (cycle(one).await, cycle(two).await);
+    let issue = Id::new_v4();
+    let fields = json!({"title": "Till", "project": project, "cycle": one});
+    let new = json!({"id": issue, "mode": "commit", "fields": fields});
+    op(&lab, &app, "issue.create", new).await;
+    let page = Id::new_v4();
+    let save = json!({"id": page, "expected": "0", "slug": "long", "title": "Long",
+        "markdown": "Restart the worker. ".repeat(1000), "purpose": "knowledge", "scope": "workspace"});
+    let key = "company-page-0000001";
+    let first = app.op(&lab, "page.save", save.clone(), key).await;
+    let first = first.is(200).json();
+    let get = json!({"op": "page.get", "input": {"ref": format!("page:{page}")}});
+    let (stored, _) = agent.tool(&lab, "/mcp", "zack_read", get).await;
+    let uri = stored["file"].as_str().expect("an offloaded page");
+    let chunk = async || {
+        let ask = json!({"uri": uri});
+        let told = agent.rpc(&lab, "/mcp", "resources/read", ask).await;
+        told.to_string()
+    };
+    let before = chunk().await;
+    assert!(before.contains("Restart the worker."));
+
+    let turn = async |on: bool| {
+        for part in ["wiki", "cycles"] {
+            let change = json!({"part": part, "on": on});
+            settings(&lab, &app, Some(change)).await.is(200);
+        }
+    };
+    let cycles = async || {
+        let list = op(&lab, &agent, "project.list", json!({"id": project})).await;
+        list["items"][0]["cycles"].as_array().unwrap().len()
+    };
+    let update = async |expected: &str, patch: Value| {
+        let change = json!({"id": issue, "expected": expected, "patch": patch});
+        let key = format!("company-{}", Id::new_v4());
+        app.op(&lab, "issue.update", change, &key).await
+    };
+    assert_eq!(cycles().await, 2);
+    turn(false).await;
+    let wiki = "Wiki is switched off in this workspace.";
+    let shut = chunk().await;
+    assert!(shut.contains(wiki) && !shut.contains("Restart"), "{shut}");
+    let again = app.op(&lab, "page.save", save.clone(), key).await.is(403);
+    assert!(again.body.contains(wiki) && !again.body.contains("Restart"));
+    assert_eq!(cycles().await, 0);
+    let off = "Cycles is switched off in this workspace.";
+    for cycle in [json!(two), Value::Null] {
+        let moved = update("1", json!({"cycle": cycle})).await.is(403);
+        assert!(moved.body.contains(off), "{}", moved.body);
+    }
+    let fields = json!({"title": "Another", "project": project, "cycle": two});
+    let new = json!({"id": Id::new_v4(), "mode": "commit", "fields": fields});
+    let key_two = format!("company-{}", Id::new_v4());
+    let refused = app.op(&lab, "issue.create", new, &key_two).await.is(403);
+    assert!(refused.body.contains(off), "{}", refused.body);
+    update("1", json!({"title": "Till, again"})).await.is(200);
+
+    turn(true).await;
+    assert_eq!(chunk().await, before);
+    let again = app.op(&lab, "page.save", save, key).await.is(200).json();
+    assert_eq!(again["data"], first["data"], "no second write");
+    assert_eq!(cycles().await, 2);
+    let kept = op(
+        &lab,
+        &app,
+        "issue.get",
+        json!({"ref": format!("issue:{issue}")}),
+    )
+    .await;
+    let kept = kept.to_string();
+    assert!(
+        kept.contains(&one.to_string()) && kept.contains("Till, again"),
+        "{kept}"
+    );
+    // Undoing a move between cycles is a change of the cycles as well.
+    let moved = update("2", json!({"cycle": two})).await.is(200).json();
+    turn(false).await;
+    let undo = json!({"event_id": moved["event_id"]});
+    let key = format!("company-{}", Id::new_v4());
+    let undone = app.op(&lab, "event.undo", undo, &key).await.is(403);
+    assert!(undone.body.contains(off), "{}", undone.body);
+}
+
 #[tokio::test]
 async fn only_an_owner_or_an_admin_with_the_app_decides_about_parts() {
     let lab = Lab::new().await;

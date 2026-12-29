@@ -208,6 +208,8 @@
   "company.morning_mail": "Morgenmail",
   "company.morning_mail_text": "Was auf dich wartet, was fällig ist und was deine Agents fertig haben. An Werktagen und nie leer.",
   "company.new_issue_on_github": "Neues Issue auf GitHub",
+  "company.newer_link": "Es gibt einen neueren Link",
+  "company.newer_link_text": "Es wurde nichts verschickt, und der neuere Link funktioniert weiter. Für noch einen öffne die Person unter Personen.",
   "company.no_agent": "Noch keiner ist verbunden.",
   "company.no_command": "Der Befehl zack fehlt hier. Installier Zack neu.",
   "company.no_mail": "Dieser Server schickt noch keine Mails.",

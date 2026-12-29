@@ -743,7 +743,14 @@ async fn one_form_is_one_invitation() {
     assert_eq!(lab.count(invites).await, 1);
     let humans = "SELECT count(*) FROM actors WHERE kind='human'";
     assert_eq!(lab.count(humans).await, 2);
-    lab.join(&second, &[("email", "noor@example.test")])
+    // Somebody makes a new link, and then the old form comes once more.
+    let noor = format!("/people/{}", lab.person("Noor").await);
+    let newer = lab.act(&noor, &owner, &[("action", "link")]).await.link();
+    let late = lab.submit("/people", &owner, &fields).await.is(409);
+    late.says("There is a newer link");
+    lab.get(&newer, "").await.is(200);
+    assert_eq!(lab.count(invites).await, 2);
+    lab.join(&newer, &[("email", "noor@example.test")])
         .await
         .is(303);
     lab.submit("/people", &owner, &fields).await.is(404);

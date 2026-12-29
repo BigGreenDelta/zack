@@ -41,21 +41,38 @@ pub async fn check(tx: &mut Tx<'_>, workspace: Id, op: &str) -> Result<(), Error
     }
     Ok(())
 }
+/// Any operation of the cycles. An issue names its cycle in a field.
+const CYCLE: &str = "cycle.save";
 /// The same for an input. To approve a proposal or to undo a change writes what that one was about.
 pub(crate) async fn check_input(
     tx: &mut Tx<'_>,
     workspace: Id,
     input: &Input,
 ) -> Result<(), ErrorCode> {
-    let (table, id) = match input {
-        Input::ProposalResolve(v) if v.decision == Review::Approve => ("proposals", v.id),
-        Input::EventUndo(v) => ("audit_events", v.event_id),
+    let cycle = match input {
+        Input::IssueCreate(v) => v.fields.cycle.is_some(),
+        Input::IssueUpdate(v) => v.patch.cycle.is_some(),
+        _ => false,
+    };
+    if cycle {
+        return check(tx, workspace, CYCLE).await;
+    }
+    let (about, id) = match input {
+        Input::ProposalResolve(v) if v.decision == Review::Approve => (
+            "CASE WHEN jsonb_path_exists(frozen_input,'$.**.cycle ? (@ != null)') THEN $3 ELSE op END FROM proposals",
+            v.id,
+        ),
+        Input::EventUndo(v) => (
+            "CASE WHEN op='issue.update' AND safe_changes @> '[{\"field\":\"cycle\"}]' THEN $3 ELSE op END FROM audit_events",
+            v.event_id,
+        ),
         _ => return check(tx, workspace, input.name()).await,
     };
-    let sql = format!("SELECT op FROM {table} WHERE workspace_id=$1 AND id=$2");
+    let sql = format!("SELECT {about} WHERE workspace_id=$1 AND id=$2");
     let about: Option<String> = sqlx::query_scalar(&sql)
         .bind(workspace)
         .bind(id)
+        .bind(CYCLE)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?;

@@ -1,5 +1,5 @@
 //! Everything an agent is told before it asks. The limits stand in `what_an_agent_reads_stays_small`.
-pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
+pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops names every operation, ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string"},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. zack_read ops names what is there. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string"},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
 
 pub const BASE_SKILL_MD: &str = r##"---
 name: zack
@@ -33,7 +33,7 @@ pub fn is_old_tool(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Kind, registry::*};
+    use crate::{Kind, parts, registry::*};
     use serde_json::Value;
     #[test]
     fn the_contract_quotes_what_is_sent() {
@@ -52,21 +52,18 @@ mod tests {
     fn the_tools_hold_the_registry() {
         let list: Value = serde_json::from_str(MCP_TOOLS_LIST_JSON).unwrap();
         let tools = list["tools"].as_array().unwrap();
-        let names = |tool: &Value| -> Vec<String> {
-            let ops = tool["inputSchema"]["properties"]["op"]["enum"].clone();
-            serde_json::from_value(ops).unwrap()
-        };
         assert_eq!(tools.len(), 2);
         for tool in tools {
-            let listed = described().filter(|op| op.listed);
-            let own = listed.filter(|op| op.tool() == tool["name"].as_str());
-            let own: Vec<_> = own.map(|op| op.name).collect();
-            assert_eq!(names(tool), own);
-            let reads = names(tool)
-                .iter()
-                .all(|n| operation(n).is_some_and(|op| op.kind == Kind::Read));
+            let own = described().filter(|op| op.tool() == tool["name"].as_str());
+            assert!(own.clone().count() > 0);
+            let reads = own.clone().all(|op| op.kind == Kind::Read);
             assert_eq!(tool["annotations"]["readOnlyHint"] == true, reads);
             assert_eq!(tool["annotations"]["destructiveHint"] == false, reads);
+        }
+        // The list is the same for every company, and one may have switched a part off. `ops` knows.
+        let parted = described().filter(|op| parts::Part::of(op.name).is_some());
+        for op in parted {
+            assert!(!MCP_TOOLS_LIST_JSON.contains(op.name), "{}", op.name);
         }
     }
 }

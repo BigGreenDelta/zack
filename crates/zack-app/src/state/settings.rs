@@ -202,7 +202,10 @@ impl State {
                     }
                 }
                 Err(why) => {
+                    // Some of it may have happened, so the command says how it is now.
                     s.settings.lestack = before;
+                    s.settings.looked = false;
+                    s.look_for_lestack();
                     s.warn(why, ToastAct::None);
                 }
             }
