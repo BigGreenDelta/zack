@@ -1026,18 +1026,25 @@ async fn events(
             out.report.impossible(reason, &name, rows.unsigned_abs());
         }
     }
-    let sql = "SELECT jsonb_build_object('id',e.id,'at',e.at,'created_at',e.created_at,'actor_id',e.actor_id,'via',e.via,'op',e.op,'entity',e.entity,
+    let restricted = super::extensions::restricted_history(plan.source);
+    // Only the extended schema with the access rules installed has acl_projects.
+    let projects = if restricted.is_empty() {
+        "NULL"
+    } else {
+        "to_jsonb(e)->'acl_projects'"
+    };
+    let sql = format!("SELECT jsonb_build_object('id',e.id,'at',e.at,'created_at',e.created_at,'actor_id',e.actor_id,'via',e.via,'op',e.op,'entity',e.entity,
             'entity_id',e.entity_id,'summary',e.summary,'audience',e.audience,'open',e.audience IS NULL,'reverts_id',e.reverts_id,'proposed',e.proposed,
-            'changes',e.changes)
-        FROM event e WHERE e.entity::text=ANY($1) ORDER BY e.at,e.id";
-    let mut blocks = Blocks::open(snapshot, "event", sql, &told_kinds()).await?;
+            'changes',e.changes,'acl_projects',{projects})
+        FROM event e WHERE e.entity::text=ANY($1) ORDER BY e.at,e.id");
+    let mut blocks = Blocks::open(snapshot, "event", &sql, &told_kinds()).await?;
     loop {
         let rows = blocks.next().await?;
         if rows.is_empty() {
             break;
         }
         for event in rows {
-            match told(plan, event) {
+            match told(plan, event, &restricted) {
                 Ok(records) => {
                     for record in records {
                         out.push(tx, record).await?;
@@ -1050,7 +1057,11 @@ async fn events(
     blocks.close().await
 }
 
-fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
+fn told(
+    plan: &Plan<'_>,
+    mut event: Value,
+    restricted: &HashSet<Id>,
+) -> Result<Vec<Record>, Nobody> {
     let id = event["id"].as_str().unwrap_or_default().to_owned();
     let (at, actor) = (time(&event, "at"), uuid(&event, "actor_id"));
     let entity = event["entity"].as_str().unwrap_or_default();
@@ -1078,7 +1089,7 @@ fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
     }
     let private = one(private)?;
     // v1 told everybody only where it kept no list. An empty list named nobody.
-    let readers: Vec<Reader> = if event["open"] == true {
+    let mut readers: Vec<Reader> = if event["open"] == true {
         vec![private]
     } else {
         let named: BTreeSet<Id> = list(&event, "audience")
@@ -1088,10 +1099,30 @@ fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
             .collect();
         named.into_iter().map(Some).collect()
     };
+    if !restricted.is_empty() {
+        // A move can attach a project to an older event. Also check the changes
+        // themselves on backups made before v1 installed its event triggers.
+        let mut refs = vec![];
+        ids(&event["changes"], "", &mut refs);
+        ids(&event["acl_projects"], "", &mut refs);
+        if own.is_some_and(|id| restricted.contains(&id))
+            || refs.iter().any(|(_, id)| restricted.contains(id))
+        {
+            // Intersect with the original audience. Never add a new reader.
+            readers.retain(|reader| {
+                reader.is_none_or(|id| {
+                    plan.source.rows("actor").iter().any(|a| {
+                        uuid(a, "id") == Some(id) && a["kind"] == "human" && a["role"] == "owner"
+                    })
+                })
+            });
+        }
+    }
     if readers.is_empty() {
         return Err(GONE);
     }
     if let Some(fields) = event.as_object_mut() {
+        fields.remove("acl_projects");
         fields.remove("open");
     }
     if let Some(changes) = event["changes"].as_array_mut() {

@@ -152,3 +152,45 @@ async fn old_numbers_moves_and_renames_keep_the_same_target() {
         assert_eq!(count(&v2,"SELECT count(*) FROM legacy_records WHERE source_table='ours_task_number'").await,4);
     }).await;
 }
+
+async fn shared(v1: &PgPool) {
+    setup(v1).await;
+    sqlx::raw_sql("DELETE FROM ours_agent_set;
+        DELETE FROM ours_group_project WHERE project_id IN (SELECT id FROM project WHERE slug='app');
+        UPDATE ours_group_project SET level='edit'")
+        .execute(v1).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_deleted_projects_history_keeps_only_owners_in_its_audience() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        shared(&v1).await;
+        sqlx::raw_sql("CREATE TABLE ours_deleted_project(id uuid, parent_id uuid);
+            INSERT INTO ours_deleted_project VALUES
+                ('20000000-0000-4000-8000-000000000008', NULL),
+                ('20000000-0000-4000-8000-000000000009', '20000000-0000-4000-8000-000000000008');
+            CREATE TABLE event(id uuid DEFAULT gen_random_uuid(), at timestamptz DEFAULT now(),
+                created_at timestamptz DEFAULT now(), actor_id uuid, via text, op text, entity text,
+                entity_id uuid, summary text, audience jsonb, reverts_id uuid, proposed boolean,
+                changes jsonb, before jsonb, after jsonb, acl_projects uuid[]);
+            INSERT INTO event(entity,entity_id,summary,audience,changes,acl_projects)
+            SELECT 'project',id,'History', (SELECT jsonb_agg(id) FROM actor WHERE handle IN ('ada','bob')),
+                '[]',array[linked] FROM (VALUES
+                ('20000000-0000-4000-8000-000000000009'::uuid,'20000000-0000-4000-8000-000000000009'::uuid),
+                ('20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000009'),
+                ('20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001')) e(id,linked)")
+            .execute(&v1).await.unwrap();
+        let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None).await.unwrap();
+        assert!(report.applied, "{:?}",report.blockers);
+        for (actor, expected) in [("ada",3_i64),("bob",1)] {
+            let mut tx = v2.begin().await.unwrap();
+            sqlx::query("SELECT set_config('zack.workspace_id',workspace_id::text,true),set_config('zack.actor_id',id::text,true) FROM actors WHERE handle=$1")
+                .bind(actor).execute(&mut *tx).await.unwrap();
+            sqlx::query("SET LOCAL ROLE zack_runtime").execute(&mut *tx).await.unwrap();
+            let seen: i64 = sqlx::query_scalar("SELECT count(*) FROM legacy_records WHERE source_table='event'")
+                .fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(seen,expected,"{actor}");
+        }
+    }).await;
+}

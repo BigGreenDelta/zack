@@ -177,6 +177,27 @@ fn grants(source: &Source, chain: &[Id]) -> HashMap<Id, Level> {
     HashMap::new()
 }
 
+/// V1 keeps a deleted project's grants and parent for its event history.
+pub(super) fn restricted_history(source: &Source) -> HashSet<Id> {
+    let mut deleted: HashSet<_> = source
+        .rows("ours_deleted_project")
+        .iter()
+        .filter_map(|r| uuid(r, "id"))
+        .filter(|&id| {
+            !source
+                .rows("project")
+                .iter()
+                .any(|p| uuid(p, "id") == Some(id))
+        })
+        .filter(|&id| grants(source, &chain(source, id)).get(&EVERYONE) != Some(&Level::Edit))
+        .collect();
+    if !deleted.is_empty() {
+        // V1 marks history whose project can no longer be identified with this ID.
+        deleted.insert(Id::nil());
+    }
+    deleted
+}
+
 struct Actor {
     id: Id,
     agent: bool,
