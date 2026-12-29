@@ -48,7 +48,14 @@ async fn page(State(app): AppRef, request: Request) -> Result<Response, Problem>
     );
     let page = tokio::time::timeout(Duration::from_secs(30), work)
         .await
-        .map_err(|_| ErrorCode::Unavailable)??;
+        .map_err(|_| ErrorCode::Unavailable)?
+        .map_err(|code| match code {
+            ErrorCode::RateLimited => Problem::new(
+                code,
+                "Other copies are still loading. Try again in a moment.",
+            ),
+            _ => Problem::from(code),
+        })?;
     let body = if crm {
         serde_json::to_vec(&page)
     } else {

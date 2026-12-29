@@ -19,7 +19,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -705,35 +705,7 @@ impl Named {
         tx: &mut Tx<'_>,
         viewer: &Viewer,
     ) -> Result<Option<Vec<Source>>, ErrorCode> {
-        let references = self.rows.union(&self.others).cloned().collect();
-        let resolved = access::resolve_many(tx, viewer, &references).await?;
-        if self.rows.iter().any(|r| {
-            matches!(r, Ref::Object {kind,..} if matches!(&**kind, "issue" | "page" | "contact" | "company" | "deal" | "contact_note" | "crm_view"))
-                && !resolved.contains_key(r)
-        }) {
-            return Ok(None);
-        }
-        // A history names what was taken away. That can still become private.
-        let gone: Vec<(String, Id)> = references
-            .iter()
-            .filter(|r| !resolved.contains_key(r))
-            .filter_map(|r| match r {
-                Ref::Object { kind, id } => Some((kind.clone(), *id)),
-                _ => None,
-            })
-            .collect();
-        let standings = access::standings(tx, viewer, &gone).await?;
-        let gone = gone.into_iter().zip(standings);
-        let found: HashSet<Source> = gone
-            .filter(|(_, standing)| *standing == Standing::Archived)
-            .map(|((kind, id), standing)| (kind, id, standing))
-            .chain(
-                resolved
-                    .into_values()
-                    .map(|(kind, id)| (kind, id, Standing::Open)),
-            )
-            .collect();
-        Ok(Some(found.into_iter().collect()))
+        access::result_sources(tx, viewer, &self.rows, &self.others).await
     }
 }
 /// The caller as core sees them, and a transaction to ask with.
