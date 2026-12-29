@@ -279,7 +279,8 @@ async fn found_among(
     // `OFFSET 0` keeps Postgres from reading texts that the condition before it leaves out.
     // Letters are compared with the 50 nearest passages, and with the whole of the ten texts that
     // have most of the words, wherever their meaning is. So the closest spelling is found when no text
-    // has all of them. What the model has not read, or never reads, is compared as a whole.
+    // has all of them. A whole unread body can score 0.35 only if it shares at least 35% of
+    // the query's distinct trigrams. Postings also include the title, so they only overestimate.
     let rows: Vec<Columns> = sqlx::query_as(&format!(
         "WITH {OBJECTS}, {QUERY}, {ASKED}, taken AS MATERIALIZED (
             SELECT * FROM (SELECT document_id,ordinal,digest,-(embedding <#> (SELECT $10::vector)) AS near
@@ -293,6 +294,12 @@ async fn found_among(
             UNION SELECT document_id FROM search_passages WHERE workspace_id=$1 AND embedding IS NULL
             UNION SELECT d.id FROM memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id
                 WHERE e.workspace_id=$1 AND e.kind='actor'
+         ), grams AS MATERIALIZED (
+            SELECT show_trgm(fuzzy) AS query FROM q
+         ), spelling_candidates AS (
+            SELECT p.document_id FROM search_postings p JOIN unread u ON u.doc=p.document_id
+            WHERE p.workspace_id=$1 AND p.term=ANY(ARRAY(SELECT 't'||unnest(query) FROM grams))
+            GROUP BY p.document_id HAVING count(*)*100 >= 35*(SELECT cardinality(query) FROM grams)
          ), counted AS MATERIALIZED (
             SELECT p.document_id AS doc,count(DISTINCT a.w) AS has FROM asked a JOIN search_postings p ON p.workspace_id=$1 AND p.term=a.term
                 GROUP BY p.document_id HAVING count(DISTINCT a.w)*2>=(SELECT count(DISTINCT w) FROM asked)
@@ -345,6 +352,7 @@ async fn found_among(
                     similarity(t.title,q.fuzzy) AS title FROM (
                     SELECT CASE WHEN v.kind IN ('fact','comment') THEN '' ELSE lower(v.title) END AS title,
                         CASE WHEN v.folded IS NOT NULL THEN v.folded
+                            WHEN v.whole AND v.doc NOT IN (SELECT document_id FROM spelling_candidates) THEN NULL
                             WHEN v.whole OR v.has IS NOT NULL AND v.most<=10 AND NOT v.worded THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
                             ELSE (SELECT lower(content) FROM search_passages WHERE workspace_id=$1 AND document_id=v.doc AND ordinal=v.ordinal)
                         END AS body) t
