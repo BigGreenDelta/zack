@@ -2,6 +2,43 @@ use super::*;
 use zack_core::old_files;
 use zack_proto::ErrorCode;
 
+#[tokio::test]
+async fn removing_the_private_link_cannot_activate_a_public_copy_already_in_v1() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        let file: Id = sqlx::query_scalar("SELECT id FROM file")
+            .fetch_one(&v1)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE doc SET body_md=$1")
+            .bind(zack_proto::original::old_path(file))
+            .execute(&v1)
+            .await
+            .unwrap();
+        let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None)
+            .await
+            .unwrap();
+        assert!(report.applied, "{:?}", report.blockers);
+        let ada = connect(&v2, "ada", true).await;
+        let bob = connect(&v2, "bob", true).await;
+        let core = Core::new(v2.clone(), None);
+        let check = async || {
+            assert_eq!(
+                old_files::read(&core, ada, file).await,
+                Err(ErrorCode::NotFound)
+            );
+            assert!(old_files::read(&core, bob, file).await.is_ok());
+        };
+        check().await;
+        sqlx::query("UPDATE pages SET markdown='' WHERE slug='geheim'")
+            .execute(&v2)
+            .await
+            .unwrap();
+        check().await;
+    })
+    .await;
+}
+
 pub(super) async fn connect(v2: &PgPool, handle: &str, private: bool) -> Principal {
     let (workspace, actor, connection) = sqlx::query_as(
         "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key,scopes)

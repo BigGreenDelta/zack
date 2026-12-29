@@ -1097,7 +1097,15 @@ impl Mapper<'_> {
             };
             for tail in body.to_ascii_lowercase().split("/api/v1/files/").skip(1) {
                 if let Some(id) = tail.get(..36).and_then(|s| s.parse::<Id>().ok()) {
-                    links.entry(id).or_default().insert(item.target.to_string());
+                    let parents = links.entry(id).or_default();
+                    parents.insert(item.target.to_string());
+                    // A public copy may already exist in v1. Removing the private
+                    // link later must not turn that copy into permission.
+                    if row["scope"] == "private"
+                        && let Some(owner) = uuid(row, "owner_id")
+                    {
+                        parents.insert(format!("private:{owner}"));
+                    }
                 }
             }
         }

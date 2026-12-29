@@ -30,6 +30,8 @@ pub async fn read(
            AND CASE WHEN f.import_links IS NOT NULL THEN
                EXISTS(SELECT FROM _levels WHERE parent=ANY(f.import_links) AND level=0)
                AND NOT EXISTS(SELECT FROM _levels WHERE parent=ANY(f.import_links) AND level=2)
+               AND NOT EXISTS(SELECT FROM unnest(f.import_links) link WHERE starts_with(link,'private:')
+                 AND (NOT $4 OR link <> 'private:'||$3::uuid))
              WHEN EXISTS(SELECT FROM _levels WHERE level=0) THEN true
              WHEN EXISTS(SELECT FROM _levels WHERE level=2) THEN false
              ELSE EXISTS(SELECT FROM legacy_records l WHERE l.workspace_id=$1
