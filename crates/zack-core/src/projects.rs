@@ -553,10 +553,7 @@ pub async fn milestone_save(
     if projects(tx, workspace, &[input.project]).await?.is_empty() {
         return Err(NotFound);
     }
-    let table = (
-        "milestones",
-        milestone as fn(&PgRow) -> Result<Milestone, ErrorCode>,
-    );
+    let table: Kept<Milestone> = ("milestones", milestone);
     let before = held(tx, call, table, input.id, input.archived).await?;
     guard(input.expected, before.as_ref().map(|m| m.rev))?;
     // Issues point at (project, milestone) together, so a used milestone cannot change project.
