@@ -1254,6 +1254,42 @@ async fn the_hour_that_comes_twice_is_told_by_its_length() {
     assert_eq!((&done["created"], &done["updated"]), (&json!(0), &json!(2)));
 }
 
+/// Both of the hours that come twice can have the same length. Only the entry with an ID says which.
+#[tokio::test]
+async fn a_tie_in_the_hour_that_comes_twice_is_never_an_entry_of_its_own() {
+    let bring = |clock: bool, row: Value| json!({"import":{"dry_run":false,"zone":"Europe/Berlin","clock":clock,"rows":[row]}});
+    let table = bring(
+        true,
+        json!({"external_ref":"clockify-csv:half","billable":false,"seconds":1800,
+            "start":"2026-10-25T02:10:00Z","end":"2026-10-25T02:40:00Z"}),
+    );
+    // The second time.
+    let exact = bring(
+        false,
+        json!({"external_ref":"clockify:half","billable":false,
+            "start":"2026-10-25T01:10:00Z","end":"2026-10-25T01:40:00Z"}),
+    );
+    for table_first in [true, false] {
+        let w = World::new().await;
+        let import = async |input: &Value| {
+            let done = w.ok(w.ada, "time.save", input.clone()).await["import"].clone();
+            ["created", "updated", "unchanged", "unclear"].map(|k| done[k].as_u64().unwrap())
+        };
+        if table_first {
+            assert_eq!(import(&table).await, [0, 0, 0, 1]);
+        }
+        assert_eq!(import(&exact).await, [1, 0, 0, 0]);
+        assert_eq!(import(&table).await, [0, 1, 0, 0]);
+        // The same file again finds the same entry.
+        assert_eq!(import(&table).await, [0, 0, 1, 0]);
+        let all = list(&w, w.ada, json!({})).await;
+        assert_eq!(
+            (minutes(&all), all["items"].as_array().unwrap().len()),
+            (30, 1)
+        );
+    }
+}
+
 /// A person says that a week is done, an admin settles it or gives it back with a reason.
 #[tokio::test]
 async fn a_week_is_handed_in_and_settled() {

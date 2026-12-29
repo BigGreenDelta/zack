@@ -2713,6 +2713,7 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                         "start" => {
                             set(&mut rows, "day", Value::Null);
                             set(&mut rows, "offset", Value::Null);
+                            set(&mut rows, "asks", Value::Null);
                         }
                         "end" => set(&mut rows, "end_offset", Value::Null),
                         _ => {}
@@ -3533,6 +3534,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 settled: d["settled"] == true || settles,
                 late: d["late"] == true,
                 unsent: d["unsent"] == true,
+                asks: d["asks"] == true,
                 author: mine(&d["author"]),
                 agent: d["agent"] == true,
                 issue,

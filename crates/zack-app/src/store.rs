@@ -506,6 +506,24 @@ impl Pending {
             .unwrap_or_default()
     }
 
+    /// The day of the hours in this write, if it says one.
+    fn day(&self) -> Option<chrono::NaiveDate> {
+        let at = self.input["start"].as_str().or(self.input["end"].as_str());
+        let at = at?.parse::<chrono::DateTime<chrono::Utc>>().ok()?;
+        Some(at.with_timezone(&chrono::Local).date_naive())
+    }
+    /// Closes one of these days. An unknown one counts as closed, and so does the day after: a clock
+    /// that was ahead can have said it.
+    fn closes_any(&self, days: &[Option<chrono::NaiveDate>]) -> bool {
+        let opens = self.input["archived"] == true || self.input["state"] == "returned";
+        if self.op != "time.lock" || opens {
+            return false;
+        }
+        let day = |k: &str| self.input[k].as_str()?.parse::<chrono::NaiveDate>().ok();
+        let (from, until) = (day("from"), day("until").and_then(|d| d.succ_opt()));
+        days.iter()
+            .any(|d| d.is_none_or(|d| from.is_none_or(|f| f <= d) && until.is_none_or(|u| d <= u)))
+    }
     fn waits_for(&self, blocked: &std::collections::HashSet<String>) -> bool {
         fn references(value: &Value, ids: &std::collections::HashSet<String>) -> bool {
             match value {
@@ -1019,9 +1037,14 @@ impl Store {
         )?;
         let mut rows = q.query([])?;
         let mut waiting = blocked.clone();
+        // The days of hours that wait. Nobody closes these days before the hours are there.
+        let mut held: Vec<Option<chrono::NaiveDate>> = vec![];
         while let Some(row) = rows.next()? {
             let p = pending_row(row)?;
-            if p.waits_for(&waiting) {
+            if p.waits_for(&waiting) || p.closes_any(&held) {
+                if p.op == "time.save" {
+                    held.push(p.day());
+                }
                 // Older inverses cannot pass an outstanding newer receipt.
                 if row.get::<_, bool>(6)? {
                     waiting.insert(String::new());
@@ -1198,67 +1221,99 @@ impl Store {
     /// clock is right again, so what lies in the future now shows how far it was off. All of them move
     /// by the same amount: how long something took is what somebody knows best. If one still runs, no
     /// clock knows how long already. Then they all wait, by their IDs, until a person says when it
-    /// began, and that says for all of them how far the clock was off.
+    /// began, and that says for all of them how far the clock was off. The write keeps in `asks` that
+    /// it waits for this, because a moment later its start is in the future no more. Answers whether
+    /// something changed, and who waits.
     pub(crate) fn set_clocks_back(
         &mut self,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<(bool, std::collections::HashSet<String>)> {
         type At = chrono::DateTime<chrono::Utc>;
+        type Waits = (String, Value, &'static str, At);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut waiting: Vec<(String, Value, &str, At)> = vec![];
+        let write = |key: &str, input: &Value| {
+            tx.execute(
+                "UPDATE pending SET input=?2 WHERE key=?1",
+                params![key, input.to_string()],
+            )
+        };
+        let time = |v: &Value| v.as_str().and_then(|t| t.parse::<At>().ok());
         let rows = tx
             .prepare_cached("SELECT key,input FROM pending WHERE op='time.save' AND sent_on='' ORDER BY order_no")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, json(r.get(1)?))))?
             .collect::<Result<Vec<_>>>()?;
-        for (key, input) in rows {
+        let mut waiting: Vec<Waits> = vec![];
+        let mut changed = false;
+        for (key, input) in &rows {
+            let mut same = rows.iter().filter(|r| r.1["id"] == input["id"]);
+            if same.any(|r| r.1["archived"] == true) {
+                // Somebody threw it away, so its start is no question any more.
+                if input["asks"] == true {
+                    let mut input = input.clone();
+                    input["start"] = serde_json::json!(time(&input["start"]).map(|t| t.min(now)));
+                    input.as_object_mut().and_then(|o| o.remove("asks"));
+                    write(key, &input)?;
+                    changed = true;
+                }
+                continue;
+            }
             let starts = input["start"].is_string() && input["end"].is_null();
             let stops = input["end"].is_string() && input.as_object().is_some_and(|o| o.len() == 3);
             let field = if starts { "start" } else { "end" };
-            let at = input[field].as_str().and_then(|t| t.parse::<At>().ok());
-            if let Some(at) = at.filter(|_| starts || stops) {
-                waiting.push((key, input, field, at));
+            if let Some(at) = time(&input[field]).filter(|_| starts || stops) {
+                waiting.push((key.clone(), input.clone(), field, at));
             }
         }
-        let id = |w: &(String, Value, &str, At)| w.1["id"].as_str().unwrap_or_default().to_owned();
-        let of = |a: &str| {
-            waiting
-                .iter()
-                .filter(move |w| id(w) == a)
-                .collect::<Vec<_>>()
+        let ids = |all: &[Waits]| {
+            let all = all.iter().filter_map(|w| w.1["id"].as_str());
+            all.map(String::from).collect()
         };
-        // The first word about a timer that has no last one yet.
-        let runs = waiting.iter().filter(|w| {
-            let all = of(&id(w));
-            all[0].0 == w.0 && w.2 == "start" && all.iter().all(|w| w.2 == "start")
-        });
-        let runs = runs
-            .max_by_key(|w| w.3)
-            .filter(|w| (w.3 - now).num_seconds() > 60);
-        let (ahead, said) = match runs {
-            Some(w) => {
-                let all = of(&id(w));
-                let Some(said) = all[1..].last().filter(|said| said.3 <= now) else {
-                    return Ok((false, waiting.iter().map(id).collect()));
+        let asks = waiting.iter().find(|w| w.1["asks"] == true);
+        // Every start ends the timer before it, so only the last one can still run.
+        let mut seen = std::collections::HashSet::new();
+        let last = waiting.iter().filter(|w| seen.insert(w.1["id"].as_str()));
+        let last = last.filter(|w| w.2 == "start").max_by_key(|w| w.3);
+        let runs = asks.or(last.filter(|w| {
+            let mut all = waiting.iter().filter(|o| o.1["id"] == w.1["id"]);
+            all.all(|o| o.2 == "start") && (w.3 - now).num_seconds() > 60
+        }));
+        let (ahead, said) = match runs.cloned() {
+            Some((key, mut input, _, at)) => {
+                let later = rows
+                    .iter()
+                    .filter(|r| r.0 != key && r.1["id"] == input["id"]);
+                let said = later.filter_map(|r| Some((r.0.clone(), time(&r.1["start"])?)));
+                let Some((said, began)) = said.last().filter(|said| said.1 <= now) else {
+                    let new = input["asks"] != true;
+                    if new {
+                        input["asks"] = true.into();
+                        write(&key, &input)?;
+                    }
+                    tx.commit()?;
+                    return Ok((changed || new, ids(&waiting)));
                 };
-                (Some(w.3 - said.3), Some(said.0.clone()))
+                for w in waiting.iter_mut().filter(|w| w.0 == key) {
+                    if w.1.as_object_mut().and_then(|o| o.remove("asks")).is_some() {
+                        write(&key, &w.1)?;
+                        changed = true;
+                    }
+                }
+                (Some(at - began), Some(said))
             }
             None => (waiting.iter().map(|w| w.3 - now).max(), None),
         };
-        let Some(ahead) = ahead.filter(|d| *d > chrono::Duration::zero()) else {
-            return Ok((false, Default::default()));
-        };
-        waiting.retain(|w| Some(&w.0) != said.as_ref());
-        for (key, mut input, field, at) in waiting {
-            input[field] = serde_json::json!(at - ahead);
-            tx.execute(
-                "UPDATE pending SET input=?2 WHERE key=?1",
-                params![key, input.to_string()],
-            )?;
+        if let Some(ahead) = ahead.filter(|d| *d > chrono::Duration::zero()) {
+            waiting.retain(|w| Some(&w.0) != said.as_ref());
+            for (key, mut input, field, at) in waiting {
+                input[field] = serde_json::json!(at - ahead);
+                write(&key, &input)?;
+                changed = true;
+            }
         }
         tx.commit()?;
-        Ok((true, Default::default()))
+        Ok((changed, Default::default()))
     }
 
     /// The work on one page, read, changed by `f` and written back in one step. Nothing else touches it.
@@ -1822,7 +1877,9 @@ mod tests {
     /// One of them still runs. Nobody but the person knows when it began, and then all are right.
     #[test]
     fn a_timer_of_a_wrong_clock_waits_for_its_person() {
-        let mut s = Store::open(None).unwrap();
+        let dir = std::env::temp_dir().join(format!("zack-clock-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("store.db");
+        let mut s = Store::open(Some(&path)).unwrap();
         let push = |s: &mut Store, key: &str, input: Value| {
             let write = Pending {
                 op: "time.save".into(),
@@ -1845,18 +1902,33 @@ mod tests {
         );
         let now = "2026-12-21T10:30:00Z".parse().unwrap();
         let (moved, waits) = s.set_clocks_back(now).unwrap();
+        assert!(moved && waits.contains(A) && waits.contains(B));
+        assert!(s.next_write(&waits).unwrap().is_none());
+        // Nobody answers, the window opens again, and by now that start is over. It still waits.
+        drop(s);
+        let mut s = Store::open(Some(&path)).unwrap();
+        let later = "2026-12-21T11:00:00Z".parse().unwrap();
+        let (moved, waits) = s.set_clocks_back(later).unwrap();
         assert!(!moved && waits.contains(A) && waits.contains(B));
+        assert!(s.next_write(&waits).unwrap().is_none());
+        let timer = s.pending().unwrap().remove(1).input;
         assert_eq!(
-            s.pending().unwrap()[1].input["start"],
-            "2026-12-21T11:00:00Z"
+            (&timer["start"], &timer["asks"]),
+            (&json!("2026-12-21T11:00:00Z"), &json!(true))
         );
         push(
             &mut s,
             "said",
             json!({"id":A,"expected":"0","start":"2026-12-21T10:00:00Z"}),
         );
-        let (moved, waits) = s.set_clocks_back(now).unwrap();
+        let (moved, waits) = s.set_clocks_back(later).unwrap();
         assert!(moved && waits.is_empty());
+        assert!(
+            s.pending()
+                .unwrap()
+                .iter()
+                .all(|p| p.input["asks"].is_null())
+        );
         let starts: Vec<_> = s
             .pending()
             .unwrap()
@@ -1871,7 +1943,61 @@ mod tests {
                 "2026-12-21T10:00:00Z"
             ]
         );
-        assert_eq!(s.set_clocks_back(now).unwrap(), Default::default());
+        assert_eq!(s.set_clocks_back(later).unwrap(), Default::default());
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A switch ends the first timer, so both are over when the week is handed in. The week goes last.
+    #[test]
+    fn a_week_is_handed_in_behind_its_hours() {
+        let mut s = Store::open(None).unwrap();
+        let mut push = |op: &str, key: &str, input: Value| {
+            let write = Pending {
+                op: op.into(),
+                key: key.into(),
+                input,
+                base_rev: "0".into(),
+            };
+            s.push(&write).unwrap();
+        };
+        let start = |id: &str, at: &str| json!({"id":id,"expected":"0","start":at,"zone":"UTC"});
+        push("time.save", "first", start(A, "2026-12-23T11:00:00Z"));
+        push("time.save", "second", start(B, "2026-12-23T11:10:00Z"));
+        push(
+            "time.save",
+            "stop",
+            json!({"id":B,"expected":"0","end":"2026-12-23T11:20:00Z"}),
+        );
+        push(
+            "time.lock",
+            "week",
+            json!({"id":"018f0000-0000-7000-8000-0000000000ff","from":"2026-12-21","until":"2026-12-27","state":"handed_in"}),
+        );
+        // As long as one of them waits, the week does too. Another week does not.
+        let held = [A.to_owned()].into();
+        assert_eq!(s.next_write(&held).unwrap().unwrap().write.key, "second");
+        let held = [A.to_owned(), B.to_owned()].into();
+        assert!(s.next_write(&held).unwrap().is_none());
+        s.db.execute(
+            "UPDATE pending SET input=json_set(input,'$.from','2026-12-14','$.until','2026-12-20') WHERE key='week'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(s.next_write(&held).unwrap().unwrap().write.key, "week");
+        // The clock is right again, and nothing runs. All of it moves by the hour, nobody is asked.
+        let now = "2026-12-23T10:20:00Z".parse().unwrap();
+        assert_eq!(s.set_clocks_back(now).unwrap(), (true, Default::default()));
+        let all = s.pending().unwrap();
+        let at = |n: usize, k: &str| all[n].input[k].as_str().unwrap().to_owned();
+        assert_eq!(
+            [at(0, "start"), at(1, "start"), at(2, "end")],
+            [
+                "2026-12-23T10:00:00Z",
+                "2026-12-23T10:10:00Z",
+                "2026-12-23T10:20:00Z"
+            ]
+        );
     }
 
     #[test]

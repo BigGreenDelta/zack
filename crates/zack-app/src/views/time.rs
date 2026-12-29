@@ -88,7 +88,7 @@ pub fn view(s: &State, room: super::Room) -> El {
     let agents = s.time_total(true);
     let mut body = scroll("time").pb(72.0).mr(room.covered);
     let weeks: Vec<String> = s.weeks_to_settle().iter().map(|c| c.id.clone()).collect();
-    if lines.is_empty() && agents.total() == 0 && weeks.is_empty() {
+    if lines.is_empty() && agents.total() + agents.late == 0 && weeks.is_empty() {
         let (title, hint) = match (&s.time.only, c.team) {
             (Only::All, true) => (t!("time.no_time_in_this_week"), t!("time.it_shows_up_here")),
             (_, true) => (
@@ -110,7 +110,7 @@ pub fn view(s: &State, room: super::Room) -> El {
         parts.push(Part::Days);
         parts.extend(lines.into_iter().map(Part::Line));
         parts.push(Part::Sum(s.time_total(false), false));
-        if agents.total() > 0 {
+        if agents.total() + agents.late > 0 {
             parts.push(Part::Sum(agents, true));
         }
         for agent in [false, true] {
@@ -880,9 +880,7 @@ fn sum(s: &State, l: &Line, agents: bool, c: Columns) -> El {
             t.ink3,
         )));
     }
-    if !agents {
-        words = words.children(late(t, l));
-    }
+    words = words.children(late(t, l));
     let mut e = frame().child(words);
     for n in c.days() {
         e = e.child(number_cell(l.cells[n], c.wide, style, ink));
@@ -916,6 +914,11 @@ fn day(s: &State, agent: bool) -> El {
             hours(in_sum.map(|w| w.minutes(now)).sum())
         }
     };
+    let after = all.iter().filter(|w| w.late);
+    let after = Line {
+        late: after.map(|w| w.minutes(now)).sum(),
+        ..Line::default()
+    };
     row()
         .px(16.0)
         .pt(if agent { 16.0 } else { 28.0 })
@@ -924,6 +927,7 @@ fn day(s: &State, agent: bool) -> El {
         .items_center()
         .child(txt(title, BOLD, t.ink).role("heading"))
         .child(txt(note, num(BODY), t.ink3))
+        .children(late(t, &after))
 }
 fn entry(s: &State, w: &Work, width: f32) -> El {
     let t = &s.t;
@@ -1270,9 +1274,9 @@ pub fn chip(s: &State, i: &Issue) -> El {
 pub fn facts(s: &State, p: &Project) -> Option<El> {
     let t = &s.t;
     let (people, agents) = s.spent_on_project(&p.id);
-    let after = s.late_on_project(&p.id);
+    let (after, agents_after) = s.late_on_project(&p.id);
     let budget = s.db.worth(&p.id).budget.map(i64::from).filter(|b| *b > 0);
-    if people == 0 && agents == 0 && after == 0 && budget.is_none() {
+    if people + agents + after + agents_after == 0 && budget.is_none() {
         return None;
     }
     let near = budget.is_some_and(|b| people * 100 >= b * 80);
@@ -1298,17 +1302,18 @@ pub fn facts(s: &State, p: &Project) -> Option<El> {
             if near { t.needs.glyph } else { t.ink2 },
         ))
         .child(txt(text, num(BODY), ink));
-    let line = Line {
-        late: after,
+    let beside = |late| Line {
+        late,
         ..Line::default()
     };
-    e = e.children(late(t, &line));
-    if agents > 0 {
+    e = e.children(late(t, &beside(after)));
+    if agents + agents_after > 0 {
         e = e.child(txt(
             t!("time.agents_hours", hours = hours(agents)),
             num(BODY),
             t.ink3,
         ));
+        e = e.children(late(t, &beside(agents_after)));
     }
     Some(e)
 }

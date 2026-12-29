@@ -176,7 +176,26 @@ fn late_hours_are_in_no_budget() {
     );
     s.db.work_mut(&id).unwrap().late = true;
     assert_eq!(s.spent_on_project("checkout").0, before - spent);
-    assert_eq!(s.late_on_project("checkout"), spent);
+    assert_eq!(s.late_on_project("checkout"), (spent, 0));
+}
+
+/// The work of an agent on a closed day is late everywhere, and in the sum again when the day opens.
+#[test]
+fn late_work_of_an_agent_is_told_apart_everywhere() {
+    let mut s = State::mock();
+    s.apply(Act::Go(crate::state::Screen::Time));
+    let one = s.time_entries(true)[0].clone();
+    s.db.work.retain(|w| !w.agent || w.id == one.id);
+    let (people, spent) = (s.time_total(false), one.minutes(s.now()));
+    for late in [true, false] {
+        s.db.work_mut(&one.id).unwrap().late = late;
+        let (sum, after) = if late { (0, spent) } else { (spent, 0) };
+        let week = s.time_total(true);
+        assert_eq!((week.total(), week.late), (sum, after));
+        assert_eq!(s.spent_on_project(&one.project).1, sum);
+        assert_eq!(s.late_on_project(&one.project), (0, after));
+        assert_eq!(s.time_total(false), people);
+    }
 }
 
 /// The clock is right again and the timer starts in the future. Nothing ends it before somebody said
@@ -188,6 +207,11 @@ fn a_timer_from_a_wrong_clock_asks_when_it_began() {
     let id = s.running().unwrap().id.clone();
     let ahead = chrono::Duration::minutes(45);
     s.db.work_mut(&id).unwrap().start += ahead;
+    s.time_tick();
+    assert!(s.time.doubt.as_ref().is_some_and(|d| d.ahead));
+    // By now that start is over. The queue still knows that nobody answered.
+    let w = s.db.work_mut(&id).unwrap();
+    (w.start, w.asks) = (w.start - ahead, true);
     s.time_tick();
     assert!(s.time.doubt.as_ref().is_some_and(|d| d.ahead));
     s.apply(Act::Time(TimeAct::Toggle(None)));
