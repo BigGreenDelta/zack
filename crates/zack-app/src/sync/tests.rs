@@ -1147,6 +1147,8 @@ struct Fake {
     checked: bool,
     /// A server from before this app: it says nothing of what it knows, and refuses the rest.
     older: bool,
+    /// The additions named by 1.0.1.
+    released: bool,
     seen: Vec<Seen>,
 }
 impl Fake {
@@ -1631,6 +1633,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     let ahead = f.ahead;
     let knows = match f.older {
         true => String::new(),
+        false if f.released => format!("{}: key-call,2026-12\r\n", zack_proto::KNOWS),
         false => format!("{}: {}\r\n", zack_proto::KNOWS, zack_proto::knows()),
     };
     drop(f);
@@ -3949,6 +3952,25 @@ fn with_two_edits() -> (Arc<Mutex<Fake>>, Device, Window, [String; 2]) {
         kept(&device) == (1, 1) && s.offline
     });
     (fake, device, ui, [queued, refused])
+}
+
+fn released_window() -> (Arc<Mutex<Fake>>, Device, Window) {
+    let (origin, fake) = serve();
+    fake.lock().unwrap().released = true;
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    (fake, device, ui)
+}
+
+#[test]
+fn a_released_server_keeps_the_parts_it_knows() {
+    use zack_proto::parts::Part;
+    let (_fake, _device, ui) = released_window();
+    assert!(!ui.state.db.older);
+    for part in [Part::Time, Part::Services, Part::Contacts] {
+        assert!(!ui.state.off(part));
+    }
 }
 
 /// What an older server does not know waits for a newer one, and is no refusal.

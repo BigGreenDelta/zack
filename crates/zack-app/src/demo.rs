@@ -339,6 +339,7 @@ pub fn db() -> Db {
         archived: vec![].into(),
         off: vec![],
         older: false,
+        additions: zack_proto::knows(),
         work: vec![].into(),
         worth: vec![].into(),
         closed: vec![].into(),

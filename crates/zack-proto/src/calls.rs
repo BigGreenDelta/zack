@@ -359,6 +359,8 @@ pub fn release_says(who: &str, host: Option<&Host>) -> String {
     }
 }
 
+/// The desktop uses this to recognize servers from before 1.0.0.
+pub const DEC_2026: &str = "2026-12";
 /// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
 /// The newest addition. A server that does not name it is older than this version.

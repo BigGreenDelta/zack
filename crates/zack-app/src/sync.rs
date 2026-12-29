@@ -1089,8 +1089,9 @@ struct Worker {
     uncertain: HashSet<String>,
     /// See [`Db::clock`].
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// Whether the server is older than this version. Nobody knows before its first answer.
+    /// Whether the server predates 1.0.0. Nobody knows before its first answer.
     older: Option<bool>,
+    additions: String,
     /// The window heard that something waits for a newer server.
     older_told: bool,
     // A second command can arrive while the first is already in flight.
@@ -1217,6 +1218,7 @@ impl Worker {
             uncertain: HashSet::new(),
             clock: None,
             older: None,
+            additions: String::new(),
             older_told: false,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
@@ -1526,6 +1528,7 @@ impl Worker {
         let clock = Clock(self.clock);
         let mut db = project_rows(&rows, today, self.actor, &mut self.built, clock.now());
         (db.clock, db.leases_read) = (clock, self.leases_read);
+        db.additions.clone_from(&self.additions);
         if self.older == Some(true) {
             db.older = true;
             // It answers nothing about these, so they are not offered.
@@ -2798,6 +2801,10 @@ impl Worker {
                 (self.older, self.stale) = (Some(heard.older), true);
                 self.older_told &= heard.older;
             }
+            if v.is_ok() && self.additions != heard.additions {
+                self.additions = heard.additions;
+                self.stale = true;
+            }
             // The header has whole seconds, so only more than that is news.
             let news = heard.clock.filter(|(at, now)| {
                 let old = self.clock.map(|(at, then)| at + (*now - then));
@@ -3000,8 +3007,9 @@ async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
 #[derive(Default)]
 struct Stamp {
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// It does not name what came with this version.
+    /// It does not name what came with 1.0.0.
     older: bool,
+    additions: String,
 }
 /// Whether an older server stopped at something that it does not know yet. This app checks each
 /// write against its own contract first, so the write itself is right. Those servers only have words
@@ -3054,7 +3062,8 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     heard.clock = date.map(|d| (d.to_utc(), Instant::now()));
     let knows = res.headers().get(zack_proto::KNOWS);
     let knows = knows.and_then(|k| k.to_str().ok()).unwrap_or_default();
-    heard.older = !zack_proto::names(knows, zack_proto::NEWEST);
+    heard.older = !zack_proto::names(knows, zack_proto::DEC_2026);
+    heard.additions = knows.into();
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
