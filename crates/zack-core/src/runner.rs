@@ -517,7 +517,12 @@ pub async fn places(
         agent: row.get("actor_id"),
         computers: row.get("computers"),
         halted: (row.get::<&str, _>("state") == "halted")
-            .then(|| crate::account::halted(row.get("limited"), row.get::<Option<Time>, _>("limited").is_none()))
+            .then(|| {
+                crate::account::halted(
+                    row.get("limited"),
+                    row.get::<Option<Time>, _>("limited").is_none(),
+                )
+            })
             .flatten(),
         state: match row.get("state") {
             "ready" => Readiness::Ready,

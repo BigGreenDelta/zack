@@ -1708,12 +1708,7 @@ pub(crate) async fn hand_over(tx: &mut Tx<'_>, call: Call<'_>, id: Id) -> Result
     record(tx, call, crate::runner::LEFT, Some(&old), &saved).await
 }
 /// To another agent of the same person, who allowed that. `Core::account` checked it.
-pub(crate) async fn pass(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    id: Id,
-    to: Id,
-) -> Result<(), ErrorCode> {
+pub(crate) async fn pass(tx: &mut Tx<'_>, call: Call<'_>, id: Id, to: Id) -> Result<(), ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let old = lock(tx, &viewer, id).await?;
     let mut issue = old.issue.clone();

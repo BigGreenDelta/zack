@@ -6,8 +6,7 @@ use axum::extract::Query;
 use serde_json::json;
 use zack_core::{
     access::{self, Why},
-    account,
-    runner,
+    account, runner,
 };
 use zack_proto::{
     EntityKind, Fields, FoundBy, IssueCommentInput, IssueCreateInput, IssueTransitionInput,

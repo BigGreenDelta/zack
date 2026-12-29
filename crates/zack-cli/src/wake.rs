@@ -1771,7 +1771,12 @@ impl Desk {
 /// `None` if the server does not want it, for example because it is older than this.
 fn refusable<T>(reply: Result<T>) -> Result<Option<T>> {
     match reply {
-        Err(e) if matches!(e.api_code(), Some(ErrorCode::NotFound | ErrorCode::InvalidInput)) => {
+        Err(e)
+            if matches!(
+                e.api_code(),
+                Some(ErrorCode::NotFound | ErrorCode::InvalidInput)
+            ) =>
+        {
             Ok(None)
         }
         reply => reply.map(Some),

@@ -165,7 +165,9 @@ fn codex(lines: &mut impl Iterator<Item = Value>) -> Option<Ending> {
     let full = full
         .into_iter()
         .filter(|window| window["used_percent"].as_f64() >= Some(100.0));
-    let until = full.filter_map(|window| seconds(&window["resets_at"])).max();
+    let until = full
+        .filter_map(|window| seconds(&window["resets_at"]))
+        .max();
     let said = error["message"].as_str().unwrap_or_default();
     Some(Ending::new(why, noted(&line)?, until, said))
 }

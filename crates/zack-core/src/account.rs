@@ -204,7 +204,11 @@ async fn card(
     .await
     .map_err(db)?;
     let client = input.client.as_deref().unwrap_or("The agent");
-    let client: String = client.chars().filter(|c| !c.is_control()).take(40).collect();
+    let client: String = client
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(40)
+        .collect();
     let (question, go) = match input.halted {
         Some(Halted::LimitedUntil(at)) => {
             let at = clock(tx, viewer.workspace, viewer.owner, at).await?;
@@ -212,13 +216,14 @@ async fn card(
             (question, format!("Go on at {at}"))
         }
         Some(Halted::SignedOut) => {
-            let question = format!(
-                "{client} on {device} is signed out. Sign in there, then let it go on."
-            );
+            let question =
+                format!("{client} on {device} is signed out. Sign in there, then let it go on.");
             (question, "Go on".into())
         }
         None => {
-            let question = format!("{client} on {device} stopped again and again: its service does not answer.");
+            let question = format!(
+                "{client} on {device} stopped again and again: its service does not answer."
+            );
             (question, "Go on".into())
         }
     };

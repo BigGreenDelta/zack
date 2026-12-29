@@ -32,9 +32,7 @@ use std::{
 use tokio::sync::{Notify, watch};
 use zack_proto::{
     ErrorCode, Id, Presence, Time,
-    runner::{
-        Account, Arrived, Halted, Handed, Known, Leaving, Left, Paused, Task, Work,
-    },
+    runner::{Account, Arrived, Halted, Handed, Known, Leaving, Left, Paused, Task, Work},
 };
 
 const ROUTE: &str = "/api/v1/runner";

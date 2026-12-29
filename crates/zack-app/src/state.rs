@@ -1556,7 +1556,9 @@ impl State {
     fn placed(&self, w: &Who) -> String {
         let is = |id: String| w.remote.as_ref().is_some_and(|r| r.id == id);
         let place = self.places.iter().find(|p| is(p.agent.to_string()));
-        place.map_or(w.name.clone(), |p| format!("{} · {}", w.name, p.words(sync::moment)))
+        place.map_or(w.name.clone(), |p| {
+            format!("{} · {}", w.name, p.words(sync::moment))
+        })
     }
     /// Asks where the agents are as long as somebody chooses between them.
     pub(crate) fn find_places(&mut self) {
