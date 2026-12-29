@@ -701,17 +701,23 @@ fn saves_from_an_old_queue_follow_each_other() {
     }
     drop(s);
     let mut ui = window(&device);
-    wait(&mut ui, "both saves", |s| {
+    // The window before can still be on its way out and send the same, under the same keys.
+    let sent = || {
         let f = fake.lock().unwrap();
-        let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
-        sent.count() == 2 && s.queued == 0 && kept(&device) == (0, 0)
+        let saves = f.seen.iter().filter(|s| s.line.contains("page.save"));
+        let mut all: Vec<[Value; 2]> = vec![];
+        for s in saves {
+            let one = [s.body["expected"].clone(), s.body["markdown"].clone()];
+            if !all.contains(&one) {
+                all.push(one);
+            }
+        }
+        all
+    };
+    wait(&mut ui, "both saves", |s| {
+        sent().len() == 2 && s.queued == 0 && kept(&device) == (0, 0)
     });
-    let f = fake.lock().unwrap();
-    let sent = f.seen.iter().filter(|s| s.line.contains("page.save"));
-    let sent: Vec<_> = sent
-        .map(|s| [&s.body["expected"], &s.body["markdown"]])
-        .collect();
-    assert_eq!(sent, [["0", "one"], ["1", "one two"]]);
+    assert_eq!(sent(), [["0", "one"], ["1", "one two"]]);
 }
 
 /// A page is brought up to date on this disk and goes out under a new name. If that request certainly
