@@ -5528,6 +5528,50 @@ async fn next_skips_work_an_agent_handed_in_for_review() {
 }
 
 #[tokio::test]
+async fn direct_wiki_edits_only_resolve_private_project_keys_with_the_grant() {
+    let w = World::new().await;
+    let agent = w.ada_agent;
+    let project = id();
+    let fields = json!({"id":project,"expected":"0","name":"App","slug":"app",
+        "tier":"firma","health":"unknown","archived":false,"prefix":"APP"});
+    w.ok(w.ada, "project.save", fields).await;
+    let open = w
+        .issue_with(w.ada, json!({"title":"Open","project":project}))
+        .await;
+    let hidden = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Hidden","project":project,"scope":"private"}),
+        )
+        .await;
+    let page = id();
+    let save = |rev: &str| {
+        json!({"id":page,"expected":rev,"title":"Notes","slug":"notes",
+            "purpose":"knowledge","scope":"workspace","markdown":format!("Edit {rev}: [[APP-1]] [[APP-2]]")})
+    };
+    w.policy(agent, json!({"pages":true})).await;
+    w.trust(agent, true).await;
+    let first = w.ok(agent, "page.save", save("0")).await;
+    let shared = format!("issue:{}", s(&open["id"]));
+    let private = s(&hidden["id"]);
+    assert_eq!(first["type"], "page");
+    assert_eq!(
+        first["value"]["links"],
+        json!([shared, format!("issue:{private}")])
+    );
+    w.trust(agent, false).await;
+    let second = w.ok(agent, "page.save", save("1")).await;
+    assert_eq!(second["type"], "page");
+    assert_eq!(second["value"]["links"], json!([shared]));
+    assert!(!second.to_string().contains(private));
+    for key in ["APP-2", "APP-99"] {
+        let mut input = save("2");
+        input["evidence"] = json!({"source_ref":key,"note":"Source"});
+        assert_eq!(w.err(agent, "page.save", input).await, NotFound);
+    }
+}
+
+#[tokio::test]
 async fn project_keys_follow_the_issue_and_its_audience() {
     let w = World::new().await;
     let (a, b) = (id(), id());
