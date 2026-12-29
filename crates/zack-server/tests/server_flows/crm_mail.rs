@@ -496,6 +496,29 @@ async fn a_private_person_does_not_hide_the_mail_from_the_team() {
         post.texts(heard).await,
         ["ada@example.com", "bo@example.com"]
     );
+    // A mail to nobody but them is answered like any other, and Jon learns nothing of it.
+    let hush = mail("mara@example.test", "bo@example.com", "", "Hush", "Hush");
+    let answer = post.delivery(&hush, 0, &webhook_secret()).await.is(200);
+    assert_eq!(answer.json(), json!({"status": "filed"}));
+    let jons = post.lab.sign_in("jon@example.test").await;
+    for (op, input) in [
+        ("contact.list", json!({"text": "bo@"})),
+        (
+            "contact.list",
+            json!({"rules": [{"field": "contacted", "is": "filled"}], "text": "Bo"}),
+        ),
+        ("company.list", json!({"text": "Bo"})),
+        ("deal.list", json!({})),
+        ("search", json!({"query": "Hush"})),
+        ("search", json!({"query": "bo@example.com"})),
+    ] {
+        let seen = post.lab.browser_op(&jons, op, &input).await.is(200);
+        assert!(
+            !seen.body.contains("Hush") && !seen.body.contains("bo@"),
+            "{op}: {}",
+            seen.body
+        );
+    }
 }
 
 #[tokio::test]
@@ -504,9 +527,94 @@ async fn what_can_never_be_filed_is_not_asked_for_again() {
     let nul = mail("mara@example.test", "ada@example.com", "", "Hi", "a\0b");
     assert_eq!(post.deliver(&nul).await, "filed");
     assert_eq!(post.text().await, ["ab"]);
-    let long = "a".repeat(11 * 1024 * 1024);
-    let long = mail("mara@example.test", "ada@example.com", "", "Hi", &long);
-    assert_eq!(post.deliver(&long).await, "ignored");
+}
+
+/// What the provider tells of a mail can be longer than anybody reads at once.
+#[tokio::test]
+async fn a_mail_that_is_too_large_keeps_what_there_is() {
+    let post = Post::new().await;
+    let sent = |subject: &str, text: &str, html: String| {
+        let mut sent = mail("mara@example.test", "ada@example.com", "", subject, text);
+        sent["html"] = html.into();
+        sent
+    };
+    let style = format!(
+        "<style>{}</style>",
+        "p{color:#ffaa00}\u{e4}\"\n".repeat(700_000)
+    );
+    let long = format!("<p>We accept.</p>{style}<p>Lost</p>");
+    for (mail, wanted) in [
+        // The provider tells the text behind the page.
+        (sent("Plain", "We accept.", style.clone()), "We accept."),
+        (sent("Page", "", long), "We accept.\n\n"),
+        (sent("Neither", "", style), ""),
+    ] {
+        assert_eq!(post.deliver(&mail).await, "filed");
+        let told = post.text().await.pop().unwrap();
+        let subject = mail["subject"].as_str().unwrap();
+        match subject {
+            "Plain" => assert_eq!(told, wanted),
+            _ => assert_eq!(told, format!("{wanted}{TOO_LONG}"), "{subject}"),
+        }
+        let note = post.notes().await.pop().unwrap();
+        let wanted = format!("email|out|mara@example.test|ada@example.com|{subject}|");
+        assert!(note.starts_with(&wanted), "{note}");
+    }
+    // A text beyond every limit begins like it does, and says that it goes on.
+    let endless = sent("Endless", &"We \u{1f600}".repeat(3_000_000), String::new());
+    assert_eq!(post.deliver(&endless).await, "filed");
+    let told = post.text().await.pop().unwrap();
+    assert_eq!(told.chars().count(), 20_000);
+    assert!(told.starts_with("We \u{1f600}We") && told.ends_with('…'));
+    // Whoever reads German reads that in German.
+    post.lab
+        .exec("UPDATE actors SET digest_language='de' WHERE workspace_id=$1 AND handle='mara'")
+        .await;
+    let page = format!("<style>{}</style>", "p{}".repeat(4_000_000));
+    assert_eq!(post.deliver(&sent("Hallo", "", page)).await, "filed");
+    let told = post.text().await.pop().unwrap();
+    assert!(told.contains("zu lang"), "{told}");
+}
+const TOO_LONG: &str = "The text of this mail was too long to keep all of it.";
+
+/// Fifty people is what a note can be about. The note still says who got the mail.
+#[tokio::test]
+async fn a_mail_to_many_says_who_got_it() {
+    let post = Post::new().await;
+    let to = |n: usize| -> String {
+        let all: Vec<_> = (0..n).map(|n| format!("p{n:03}@example.com")).collect();
+        all.join(",")
+    };
+    let mail = |n: usize, id: &str| mail("mara@example.test", &to(n), "", id, "Hello");
+    assert_eq!(post.deliver(&mail(51, "Few")).await, "filed");
+    assert_eq!(post.contacts().await.len(), 50);
+    let told = "SELECT cardinality(contacts)||' of '||cardinality(receivers)||': '||text FROM contact_notes WHERE workspace_id=$1 ORDER BY created_at,id";
+    assert_eq!(post.texts(told).await, ["50 of 51: Hello"]);
+    assert_eq!(post.deliver(&mail(103, "Many")).await, "filed");
+    assert_eq!(
+        post.texts(told).await[1],
+        "50 of 100: Hello\n\nMore receivers who are not shown here: 3."
+    );
+}
+
+#[tokio::test]
+async fn a_forward_without_a_blank_line_keeps_its_text() {
+    let post = Post::new().await;
+    let header = "---------- Forwarded message ---------\nFrom: Ada Lane <ada@example.com>\n\
+                  Date: Mon, Mar 2, 2026 at 9:00 AM\nSubject: Offer\nTo: Mara <mara@example.test>";
+    let forward = |text: String| mail("mara@example.test", &post.address, "", "Fwd: Offer", &text);
+    for (text, wanted) in [
+        (format!("{header}\nWe accept."), "We accept."),
+        // With nothing in the forward itself, what stands above it is the text.
+        (format!("They accept.\n\n{header}\n"), "They accept."),
+    ] {
+        assert_eq!(post.deliver(&forward(text)).await, "filed");
+        assert_eq!(post.text().await.pop().unwrap(), wanted);
+        assert_eq!(
+            post.notes().await.pop().unwrap(),
+            "email|in|ada@example.com|mara@example.test|Offer|ada@example.com|mara"
+        );
+    }
 }
 
 #[tokio::test]

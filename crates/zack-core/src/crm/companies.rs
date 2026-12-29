@@ -1,7 +1,8 @@
 //! The companies behind the people.
 use super::deals::keeper;
 use super::hand::{by_hand, line, list};
-use super::links::{Whose, circle, labelled, loosen, next_tasks, settle, unnamed};
+use super::kin::Kin;
+use super::links::{Whose, circle, labelled, loosen, settle, unnamed};
 use super::notes;
 use super::query::{Query, Setup};
 use super::setup::{first_use, own_fields};
@@ -129,11 +130,13 @@ pub async fn company_list(
         .transpose()?;
     let ids: Vec<Id> = page.ids().collect();
     let mut people = people(tx, &viewer, &ids).await?;
-    let mut tasks = next_tasks(tx, &viewer, "company", &ids).await?;
+    let kin = Kin::of(tx, &viewer, CrmKind::Company, &ids).await?;
+    let mut tasks = kin.next_tasks(tx, &viewer, &ids).await?;
     let mut worth = worth(tx, &viewer, &ids).await?;
     let mut items = Vec::with_capacity(page.rows.len());
     for row in &page.rows {
-        let company = company(row)?;
+        let mut company = company(row)?;
+        kin.count(company.id, &mut company.last, &mut company.contacted);
         let mut money = |state| worth.remove(&(company.id, state)).unwrap_or_default();
         items.push(CompanyDetail {
             contacts: people.remove(&company.id).unwrap_or_default(),
@@ -394,11 +397,65 @@ pub(crate) async fn with_domain(
     .transpose()
 }
 /// The company with this name, whatever its legal form.
-pub(crate) async fn with_name(
+async fn with_name(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     name: &str,
 ) -> Result<Option<Company>, ErrorCode> {
+    let mut all = called(tx, viewer, name).await?;
+    Ok((!all.is_empty()).then(|| all.swap_remove(0)))
+}
+/// The company that somebody means who writes its name into a contact with these mail addresses. Of
+/// several with one name it is the one whose domain an address has, or the only one that is spelled
+/// out with its legal form like this. Nobody guesses beyond that.
+pub(crate) async fn meant(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    name: &str,
+    addresses: &[String],
+    scope: Scope,
+) -> Result<Option<Company>, ErrorCode> {
+    let mut all = called(tx, viewer, name).await?;
+    // A shared contact cannot point at a private one.
+    all.retain(|c| c.scope == Scope::Workspace || scope == Scope::Private);
+    if all.len() < 2 {
+        return Ok(all.pop());
+    }
+    let mails: Vec<String> = addresses
+        .iter()
+        .filter_map(|a| same::mail_domain(a))
+        .collect();
+    let plain = |name: &str| {
+        let words = name.split_whitespace().map(str::to_lowercase);
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let words = |text: &str| text.split_whitespace().count();
+    let full = words(name) > words(&same::core(name));
+    let by_mail = |c: &&Company| domains(c).iter().any(|d| mails.contains(d));
+    let spelled = |c: &&Company| full && plain(&c.name) == plain(name);
+    for fits in [&by_mail as &dyn Fn(&&Company) -> bool, &spelled] {
+        let mut fitting = all.iter().filter(fits);
+        if let (Some(one), None) = (fitting.next(), fitting.next()) {
+            return Ok(Some(one.clone()));
+        }
+    }
+    let told = all.iter().take(5);
+    let told = told.map(|c| match &c.domain {
+        Some(domain) => format!("{} with {domain} ({})", c.name, object("company", c.id)),
+        None => format!("{} ({})", c.name, object("company", c.id)),
+    });
+    Err(refuse(
+        InvalidTransition,
+        format!(
+            "{} companies are called like this: {}.",
+            all.len(),
+            told.collect::<Vec<_>>().join(", ")
+        ),
+        "Send companies with the id of the right one.",
+    ))
+}
+/// Every company with this name that the viewer sees, the shared ones first.
+async fn called(tx: &mut Tx<'_>, viewer: &Viewer, name: &str) -> Result<Vec<Company>, ErrorCode> {
     let core = same::core(name);
     let first: String = name
         .split_whitespace()
@@ -421,7 +478,7 @@ pub(crate) async fn with_name(
     .await
     .map_err(db)?;
     let same = |r: &&PgRow| same::core(r.get("name")) == core;
-    found.iter().find(same).map(company).transpose()
+    found.iter().filter(same).map(company).collect()
 }
 
 /// The company that this mail address speaks of, made if it is missing. `named` is what somebody

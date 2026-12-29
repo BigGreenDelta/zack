@@ -9,6 +9,7 @@ use crate::access::{
 use crate::backlinks::refresh;
 use crate::crm::deals::keeper;
 use crate::crm::hand::{self, line, list};
+use crate::crm::kin::Kin;
 use crate::crm::links::{self, Whose, circle};
 use crate::crm::query::{Query, Setup};
 use crate::crm::{companies, notes, older, setup};
@@ -274,12 +275,17 @@ pub async fn contact_list(
     let columns = format!("k.*,{}", next_hidden());
     let page = q.page(tx, &columns, limit, after).await?;
     let ids: Vec<Id> = page.ids().collect();
-    let mut said = timeline(tx, &viewer, &ids, older, input.id.map(|_| limit), crm).await?;
-    let mut tasks = links::next_tasks(tx, &viewer, "contact", &ids).await?;
+    let kin = Kin::of(tx, &viewer, CrmKind::Contact, &ids).await?;
+    // A program of 1.0 does not know that a note can be about a deal alone.
+    let deals = kin.at("deals").filter(|_| crm).unzip();
+    let page_of = (older, input.id.map(|_| limit));
+    let mut said = timeline(tx, &viewer, &ids, deals, page_of, crm).await?;
+    let mut tasks = kin.next_tasks(tx, &viewer, &ids).await?;
     let mut cursor = page.next.map(|next| cursors.write(&next)).transpose()?;
     let mut items = Vec::with_capacity(page.rows.len());
     for row in &page.rows {
-        let contact = shown(row)?;
+        let mut contact = shown(row)?;
+        kin.count(contact.id, &mut contact.last, &mut contact.contacted);
         let (mut notes, count) = said.remove(&contact.id).unwrap_or_default();
         if input.id.is_some() && notes.len() as i64 > limit {
             notes.truncate(limit as usize);
@@ -306,18 +312,19 @@ pub async fn contact_list(
 }
 
 /// The last note of each contact, or a page of one timeline and one more. With how many there are.
+/// `deals` names a contact and one of their deals each time.
 async fn timeline(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     ids: &[Id],
-    older: Option<(Time, Id)>,
-    page: Option<i64>,
+    (whose, deals): (Vec<Id>, Vec<Id>),
+    (older, page): (Option<(Time, Id)>, Option<i64>),
     crm: bool,
 ) -> Result<HashMap<Id, (Vec<ContactNote>, u32)>, ErrorCode> {
     let rows = sqlx::query(concat!(
-        "SELECT o.id AS about,t.* FROM unnest($5::uuid[]) o(id) CROSS JOIN LATERAL (
+        "SELECT o.id AS about,t.* FROM unnest($5::uuid[]) o(id) LEFT JOIN (SELECT whose,array_agg(deal) AS deals FROM unnest($10::uuid[],$11::uuid[]) w(whose,deal) GROUP BY whose) w ON w.whose=o.id CROSS JOIN LATERAL (
              SELECT * FROM (SELECT n.*,count(*) OVER () AS total FROM contact_notes n
-                 WHERE n.workspace_id=$1 AND n.contacts @> ARRAY[o.id] AND n.archived_at IS NULL
+                 WHERE n.workspace_id=$1 AND (n.contacts @> ARRAY[o.id] OR n.deals<>'{}' AND n.deals && w.deals) AND n.archived_at IS NULL
                    AND ($9 OR n.kind IN ('note','meeting')) AND ",
         note_visible!(),
         ") c WHERE $6::timestamptz IS NULL OR (at,id)<($6,$7::uuid) ORDER BY at DESC,id DESC LIMIT $8) t
@@ -332,6 +339,8 @@ async fn timeline(
     .bind(older.map(|o| o.1))
     .bind(page.map_or(1, |n| n + 1))
     .bind(crm)
+    .bind(whose)
+    .bind(deals)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -468,8 +477,8 @@ async fn employ(
         text(&mut c.company, typed.clone());
         let given = c.company.as_deref().filter(|_| named && call.crm);
         if let Some(name) = given.filter(|_| !chosen && !undoing && !c.archived)
-            && let Some(company) = companies::with_name(tx, viewer, name).await?
-            && (company.scope == Scope::Workspace || c.scope == Scope::Private)
+            && let Some(company) =
+                companies::meant(tx, viewer, name, &addresses(c), c.scope).await?
         {
             c.company = Some(company.name.chars().take(160).collect());
             c.companies = Some(vec![company.id]);

@@ -7,6 +7,7 @@ pub(crate) mod companies;
 pub mod deals;
 pub(crate) mod hand;
 pub mod import;
+pub(crate) mod kin;
 pub(crate) mod links;
 pub mod mail;
 pub mod merge;

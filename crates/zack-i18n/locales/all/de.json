@@ -702,6 +702,8 @@
   "crm_first.pipeline": "Vertrieb",
   "crm_first.talking": "Im Gespräch",
   "crm_first.won": "Gewonnen",
+  "crm_mail.more_receivers": "Weitere Empfänger, die hier nicht stehen: {n}.",
+  "crm_mail.too_long": "Der Text dieser Mail war zu lang, um ihn ganz zu behalten.",
   "crm_phone.add": "Hinzufügen",
   "crm_phone.call_name": "{{name}} anrufen",
   "crm_phone.changed": "Das hat sich geändert, während die Seite offen war. Es wurde nichts gespeichert.",
