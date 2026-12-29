@@ -5180,7 +5180,7 @@ fn a_question_for_several_answers_is_drawn_with_ticks() {
     let id = s.db.inbox[0].id.clone();
     let mut tx = rune::Tx::default();
     s.run(Act::Tick(id.clone(), 0), &mut tx);
-    s.run(Act::Choose(id.clone(), 0), &mut tx);
+    s.apply(Act::Choose(id.clone(), 0));
     // One is too few, so the card stays and says it.
     assert!(s.db.inbox.iter().any(|a| a.id == id));
     assert_eq!(s.toast.as_ref().unwrap().text, "Pick 2 first.");
@@ -5201,7 +5201,7 @@ fn a_no_with_a_reason_can_become_a_house_rule() {
     let mut tx = rune::Tx::default();
     let words = TextEdit::new("Never on\n a Friday.");
     s.reply.insert(id.clone(), words);
-    s.run(Act::Reply(id), &mut tx);
+    s.apply(Act::Reply(id));
     let act = s.toast.as_ref().unwrap().act.clone();
     assert_eq!(act, ToastAct::Always("Never on\n a Friday.".into()));
     s.run(Act::Always("Never on\n a Friday.".into()), &mut tx);
@@ -5243,10 +5243,10 @@ fn files_reach_the_question_before_the_answer_does() {
             ["one.png", "two.png"]
         );
         s.run(Act::Clip(Clip::Leave(Q1.into(), held[1].0)), tx);
-        s.run(Act::Choose(Q1.into(), 0), tx);
+        s.apply(Act::Choose(Q1.into(), 0));
         assert!(s.clips.going(Q1) && s.ask(Q1).is_some());
         // Pressing it again is no second answer.
-        s.run(Act::Choose(Q1.into(), 1), tx);
+        s.apply(Act::Choose(Q1.into(), 1));
     });
     wait(&mut ui, "the answer", |s| s.ask(Q1).is_none());
     let sent = |f: &Mutex<Fake>| -> Vec<String> {
