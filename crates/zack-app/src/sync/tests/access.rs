@@ -53,7 +53,9 @@ fn a_way_stays_until_the_server_has_ended_it() {
     assert_eq!(sent(0), json!(before[0]));
 
     // The guard against a double click, which counts in the time of the window.
-    ui.update(|s, tx| drop(s.poll(1.0, tx)));
+    ui.update(|s, tx| {
+        s.poll(1.0, tx);
+    });
     let denied = ("old-token".into(), "/access/end", 503, "unavailable");
     fake.lock().unwrap().denied.push(denied);
     run(&mut ui, Act::End(before[1]));

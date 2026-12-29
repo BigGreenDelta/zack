@@ -24,13 +24,15 @@ const HEADS: [(&str, f32); 5] = [
     ("Ends in", ENDS_W),
     ("", ACTS_W),
 ];
+/// The button that adds one: its picture, its words, its key, and what it does.
+type Add = (&'static Icon, &'static str, &'static str, fn() -> Act);
 /// What kinds of things there are, in English: [`worded`] where they are drawn. One without a sentence is only there with a thing of it.
 struct Section {
     kind: What,
     title: &'static str,
     /// What it is, for whoever sees it for the first time.
     about: &'static str,
-    add: Option<(&'static Icon, &'static str, &'static str, fn() -> Act)>,
+    add: Option<Add>,
 }
 const SECTIONS: [Section; 6] = [
     Section {
