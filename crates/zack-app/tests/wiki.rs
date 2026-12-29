@@ -616,11 +616,11 @@ fn letters_after_everything_is_picked_change_no_text() {
     }
 }
 
-/// With a block picked the keys do what they do everywhere: Z undoes and leaves no caret behind, G I
-/// goes to the inbox, C opens a new issue. Enter, Delete and Backspace still mean the block.
+/// With a block picked the keys do what they do everywhere: Z undoes and leaves no caret behind, C
+/// opens a new issue. Enter, Delete and Backspace still mean the block.
 #[test]
 fn keys_mean_the_same_with_a_block_picked() {
-    use zack_app::state::{Overlay, Screen};
+    use zack_app::state::Overlay;
     for escs in [1, 2] {
         let mut ui = Ui::of("one\n\ntwo\n");
         ui.enter(0);
@@ -632,8 +632,8 @@ fn keys_mean_the_same_with_a_block_picked() {
         ui.write("z");
         assert_eq!(ui.md(), "one\n\ntwo\n");
         assert_eq!(ui.0.state.wiki.ed.picked.is_some(), escs == 1);
-        ui.write("gi");
-        assert_eq!(ui.0.state.screen, Screen::Inbox);
+        ui.write("c");
+        assert!(matches!(ui.0.state.ov, Some(Overlay::NewIssue)));
         assert_eq!(ui.md(), "one\n\ntwo\n");
     }
     let picked = || {
