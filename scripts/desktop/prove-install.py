@@ -294,15 +294,12 @@ def app_runs(how):
 def tell_apps(pid):
     """What became of the app that was process `pid`, for the log."""
     print(f"The app was process {pid}. Now there are: {programs('zack-app') or 'none'}")
-    print(run("ps", "-axww", "-o", "pid=,ppid=,pgid=,stat=,etime=,comm=,args=").stdout if not MAC else "")
-    print(run("sh", "-c", "sudo dmesg | tail -15; journalctl --user -n 40 --no-pager; ls -la ~/.local/share/zack-app").stdout)
-    for n in range(2):
-        with open("/tmp/app-said", "wb") as said:
-            again = subprocess.Popen([app_home() / "app/bin/zack-app"], stdout=said, stderr=said,
-                                     env=person(RUST_BACKTRACE="1"), start_new_session=True)
-        time.sleep(8)
-        print(f"Started again, it is {again.poll()}:\n{pathlib.Path('/tmp/app-said').read_text()[-6000:]}", flush=True)
-        print(run("ps", "-axww", "-o", "pid=,ppid=,stat=,etime=,comm=,args=", "-C", "zack-app").stdout)
+    print(run("ps", "-axww", "-o", "pid,ppid,lstart,stat,comm,args").stdout)
+    log = DATA / "app.log"
+    print(f"The app said:\n{log.read_text(errors='replace')[-6000:] if log.exists() else 'nothing'}")
+    if not MAC:
+        print(run("sh", "-c", "sudo dmesg | tail -15; sudo journalctl -n 60 --no-pager; ls -la /var/crash; "
+                  "coredumpctl --no-pager info zack-app | head -80").stdout, flush=True)
 
 
 def app_shows_the_workspace():
