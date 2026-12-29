@@ -19,6 +19,7 @@ use tokio::sync::{Notify, mpsc as chan, watch};
 mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
+use zack_i18n::worded;
 pub use zack_proto::origin::canonical as canonical_origin;
 use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, proof};
 
@@ -252,11 +253,11 @@ impl Handle {
     pub fn settle(&mut self) -> Result<(), String> {
         let (answer, done) = mpsc::sync_channel(1);
         if self.tx.send(Cmd::Settle(answer)).is_err() {
-            return Err("Sync stopped. Your last change may not be saved.".into());
+            return Err(t!("sync.sync_stopped_your_last_change").into());
         }
         self.hurry.notify_one();
         done.recv_timeout(SETTLE)
-            .unwrap_or_else(|_| Err("Zack is still saving your last change.".into()))
+            .unwrap_or_else(|_| Err(t!("sync.zack_is_still_saving_your").into()))
     }
     /// Not a write: nobody but this disk hears of it.
     pub fn drafts(&mut self, drafts: Option<Value>) {
@@ -396,7 +397,7 @@ impl Handle {
             self.reported_stop = true;
             self.frame = Frame::default();
             return vec![News::Locked(
-                "Sync stopped. Restart Zack and check your last change before retrying.".into(),
+                t!("sync.sync_stopped_restart_zack_and").into(),
             )];
         }
         let sent = self.sent;
@@ -481,12 +482,12 @@ impl Login {
         let field = |k: &str| {
             v[k].as_str()
                 .map(str::to_string)
-                .ok_or(format!("{}: no {k}", path.display()))
+                .ok_or(t!("sync.no", display = path.display(), k = k))
         };
         let id = |k: &str| {
             field(k)?
                 .parse::<Id>()
-                .map_err(|_| format!("{}: invalid {k}", path.display()))
+                .map_err(|_| t!("sync.invalid", display = path.display(), k = k))
         };
         let key = match v["proof_private_key_b64"].as_str() {
             None | Some("") => None,
@@ -495,7 +496,10 @@ impl Login {
                     .decode(k)
                     .ok()
                     .and_then(|b| <[u8; 32]>::try_from(b).ok())
-                    .ok_or(format!("{}: invalid installation key", path.display()))?,
+                    .ok_or(t!(
+                        "sync.invalid_installation_key",
+                        display = path.display()
+                    ))?,
             ),
         };
         Ok(Self {
@@ -666,13 +670,16 @@ pub fn start(
         ..login
     };
     let http = http_client(&login.origin)?;
-    let broken = |e| format!("local replica: {e}");
+    let broken = |e| t!("sync.local_replica", e = e);
     let mut store = Store::open(path.as_deref()).map_err(broken)?;
     let file = path.unwrap_or_default();
     if !store.bind(&login.identity()).map_err(broken)?
         && !store.same_person(&login.identity()).map_err(broken)?
     {
-        return Err(format!("{} belongs to another login", file.display()));
+        return Err(t!(
+            "sync.belongs_to_another_login",
+            display = file.display()
+        ));
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
     let profile = login.profile.as_ref();
@@ -818,7 +825,7 @@ fn refusal<T>(admitted: &Res<T>) -> &'static str {
     }
 }
 fn sql(e: rusqlite::Error) -> Fail {
-    Fail::Later(format!("local replica: {e}"))
+    Fail::Later(t!("sync.local_replica", e = e))
 }
 
 impl Worker {
@@ -890,9 +897,7 @@ impl Worker {
             return;
         }
         let Ok(pending) = self.store.pending() else {
-            return self.tell(News::Warn(
-                "Cannot read the queue. Check disk space and restart Zack.".into(),
-            ));
+            return self.tell(News::Warn(t!("sync.cannot_read_the_queue_check").into()));
         };
         let queued = pending.len() + self.unstored.len();
         self.tell(News::Link {
@@ -998,7 +1003,7 @@ impl Worker {
         }
         let Ok(rows) = self.store.conflicts() else {
             return self.tell(News::Warn(
-                "Cannot read unsaved edits. Check disk space and restart Zack.".into(),
+                t!("sync.cannot_read_unsaved_edits_check").into(),
             ));
         };
         for (key, local, error) in rows {
@@ -1028,7 +1033,7 @@ impl Worker {
             // The form with the evidence says nothing about what was wrong with it.
             let why = error["message"].as_str();
             let why = why.filter(|_| input["evidence"].is_object());
-            let why = why.map(|why| format!("Not saved: {why}"));
+            let why = why.map(|why| t!("sync.not_saved", t = why));
             if restored || write.reviewable(stale) {
                 let rejection = News::Rejected {
                     write,
@@ -1038,9 +1043,10 @@ impl Worker {
                     text: if decision {
                         CHANGED_DECISION
                     } else if restored {
-                        "Workspace changed. Review your unsaved edit before retrying."
+                        t!("sync.workspace_changed_review_your_unsaved")
                     } else {
-                        why.as_deref().unwrap_or("Not saved. Review your edit.")
+                        why.as_deref()
+                            .unwrap_or(t!("sync.not_saved_review_your_edit"))
                     }
                     .into(),
                 };
@@ -1109,7 +1115,7 @@ impl Worker {
         else {
             self.stale = true;
             return self.tell(News::Warn(
-                "Cannot read local changes. Check disk space and restart Zack.".into(),
+                t!("sync.cannot_read_local_changes_check").into(),
             ));
         };
         pending.extend(self.unstored.iter().map(|w| w.0.clone()));
@@ -1373,12 +1379,12 @@ impl Worker {
     fn failed(&mut self, e: Fail) -> bool {
         let closed = match e {
             Fail::No(e) => {
-                let why = e["message"].as_str().unwrap_or("no reason given");
+                let why = e["message"].as_str().unwrap_or(t!("sync.no_reason_given"));
                 tracing::warn!("sync refused: {why}");
                 if signed_out(&e) {
                     return self.failed(Fail::Lost(SIGNED_OUT));
                 }
-                let text = format!("Sync refused: {why}");
+                let text = t!("sync.sync_refused", why = why);
                 self.tell(News::Warn(text.clone()));
                 text
             }
@@ -1390,7 +1396,7 @@ impl Worker {
             Fail::Later(e) => {
                 if e.starts_with("local replica:") {
                     self.tell(News::Warn(
-                        "Cannot sync local changes. Check disk space and retry.".into(),
+                        t!("sync.cannot_sync_local_changes_check").into(),
                     ));
                 }
                 tracing::info!("offline: {e}");
@@ -1530,9 +1536,7 @@ impl Worker {
                 if matches!(done, Err(rusqlite::Error::QueryReturnedNoRows)) {
                     self.publish();
                     self.restore_conflicts();
-                    self.tell(News::Warn(
-                        "This changed again. Check the latest version.".into(),
-                    ));
+                    self.tell(News::Warn(t!("sync.this_changed_again_check_the").into()));
                 } else {
                     self.noted(done);
                 }
@@ -1549,9 +1553,7 @@ impl Worker {
     fn noted(&mut self, done: rusqlite::Result<bool>) {
         match done {
             Err(_) => self.refused(UNSAVED),
-            Ok(false) => self.tell(News::Warn(
-                "That edit is no longer waiting for retry.".into(),
-            )),
+            Ok(false) => self.tell(News::Warn(t!("sync.that_edit_is_no_longer").into())),
             Ok(true) => {}
         }
     }
@@ -1569,16 +1571,16 @@ impl Worker {
             at.map(|n| self.unstored.remove(n)).is_none()
         });
         if keys.is_empty() {
-            return self.tell(News::Say("Unsent changes cancelled".into()));
+            return self.tell(News::Say(t!("sync.unsent_changes_cancelled").into()));
         }
         let msg = match self.store.undo(&keys, &self.done, &self.uncertain) {
-            Ok(true) => "Undo queued",
-            Ok(false) => "Unsent changes cancelled",
+            Ok(true) => t!("sync.undo_queued"),
+            Ok(false) => t!("sync.unsent_changes_cancelled"),
             Err(rusqlite::Error::QueryReturnedNoRows) => {
-                let why = "This action has no further undo.";
+                let why = t!("sync.this_action_has_no_further");
                 return self.tell(News::Warn(why.into()));
             }
-            Err(_) => return self.refused("Undo failed. Check disk space and try again."),
+            Err(_) => return self.refused(t!("sync.undo_failed_check_disk_space")),
         };
         self.tell(News::Say(msg.into()));
     }
@@ -1652,7 +1654,7 @@ impl Worker {
                     && matches!(response, Err(Fail::Later(_)))
                 {
                     self.publish();
-                    self.tell(News::Say("Unsent changes cancelled".into()));
+                    self.tell(News::Say(t!("sync.unsent_changes_cancelled").into()));
                 }
             }
             match response {
@@ -1699,17 +1701,15 @@ impl Worker {
                         own.1 = to;
                     }
                     if inverse && event.is_none() {
-                        self.tell(News::Warn(
-                            "No undo available. Check the original change.".into(),
-                        ));
+                        self.tell(News::Warn(t!("sync.no_undo_available_check_the").into()));
                     }
                     if staged(&p.op, &v["data"]) {
-                        self.tell(News::Say("Sent for review".into()));
+                        self.tell(News::Say(t!("sync.sent_for_review").into()));
                     } else if p.input.get("evidence").is_some() {
-                        self.tell(News::Say("Saved".into()));
+                        self.tell(News::Say(t!("sync.saved").into()));
                     }
                     if p.op == "event.undo" {
-                        self.tell(News::Say("Undone".into()));
+                        self.tell(News::Say(t!("state.undone").into()));
                     }
                 }
                 // Not about this write. It stays queued until somebody signs in again.
@@ -1720,7 +1720,10 @@ impl Worker {
                     {
                         // Not settled: it may be the login that was refused, not this write.
                         if matches!(lost, Fail::Later(_)) {
-                            self.tell(News::Warn(format!("Not sent yet. {UNCONFIRMED}")));
+                            self.tell(News::Warn(t!(
+                                "sync.not_sent_yet",
+                                why = worded(UNCONFIRMED)
+                            )));
                         }
                         return Err(lost);
                     }
@@ -1764,10 +1767,10 @@ impl Worker {
                         // The server knows what still works instead.
                         Some("invalid_transition") if p.op == "event.undo" => e["message"]
                             .as_str()
-                            .unwrap_or("Could not undo.")
+                            .unwrap_or(t!("sync.could_not_undo"))
                             .to_string(),
                         _ if p.op == "event.undo" => {
-                            "Could not undo. Check the latest changes.".to_string()
+                            t!("sync.could_not_undo_check_the").to_string()
                         }
                         // Only the suggestion itself moved on. The server says that for a program.
                         Some("stale_revision")
@@ -1782,15 +1785,17 @@ impl Worker {
                             format!("{} {}", part("message"), part("next_step"))
                         }
                         Some("cursor_expired") => {
-                            "Workspace changed. Review your unsaved edit before retrying.".into()
+                            t!("sync.workspace_changed_review_your_unsaved").into()
                         }
                         Some("stale_revision") if p.is_decision() => CHANGED_DECISION.into(),
                         Some("stale_revision") => {
-                            "Someone changed this first, your edit was taken back.".to_string()
+                            t!("sync.someone_changed_this_first_your").to_string()
                         }
-                        _ => format!(
-                            "Not saved: {}",
-                            e["message"].as_str().unwrap_or("the server refused it")
+                        _ => t!(
+                            "sync.not_saved",
+                            t = e["message"]
+                                .as_str()
+                                .unwrap_or(t!("sync.the_server_refused_it"))
                         ),
                     };
                     if p.op == "issue.comment"
@@ -1861,8 +1866,8 @@ impl Worker {
                 limit: Some(100),
                 cursor,
             };
-            let body =
-                serde_json::to_vec(&input).map_err(|_| Fail::Later("invalid key list".into()))?;
+            let body = serde_json::to_vec(&input)
+                .map_err(|_| Fail::Later(t!("sync.invalid_key_list").into()))?;
             let (login, http) = (self.login.clone(), self.http.clone());
             let reply = self
                 .receiving(login.post(&http, "key.list", None, None, body))
@@ -1932,14 +1937,14 @@ impl Worker {
                 .as_str()
                 .is_some_and(|s| s.chars().count() > 180)
             {
-                "Shorten the title to 180 characters or fewer."
+                t!("sync.shorten_the_title_to_180")
             } else if fields["body"]
                 .as_str()
                 .is_some_and(|s| s.chars().count() > 4000)
             {
-                "Shorten the description to 4,000 characters or fewer."
+                t!("sync.shorten_the_description_to_4")
             } else {
-                "Check the fields and submit again."
+                t!("sync.check_the_fields_and_submit")
             };
             return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
@@ -1974,7 +1979,7 @@ impl Worker {
     /// complete snapshot has replaced it: `show` relies on that.
     async fn pull(&mut self) -> Res<bool> {
         const WS: &str = store::MAIN;
-        let invalid = || Fail::Later("invalid sync response".into());
+        let invalid = || Fail::Later(t!("sync.invalid_sync_response").into());
         let saved = self.store.checkpoint(WS).map_err(sql)?;
         let (mut since, mut epoch) = saved
             .and_then(|(seq, epoch)| Some((seq.parse().ok()?, epoch.parse().ok()?)))
@@ -2221,7 +2226,7 @@ async fn response(
         return Err(Fail::Uncertain);
     }
     if status.is_server_error() {
-        return Err(Fail::Later(format!("server: {status}")));
+        return Err(Fail::Later(t!("sync.server", status = status)));
     }
     let body = res.json::<Value>().await;
     // A gateway page on a retry says nothing about a previous commit. Check
@@ -2237,7 +2242,7 @@ async fn response(
         return Err(Fail::Uncertain);
     }
     if status.as_u16() == 429 {
-        return Err(Fail::Later(format!("server: {status}")));
+        return Err(Fail::Later(t!("sync.server", status = status)));
     }
     if !status.is_client_error() {
         let v = body.map_err(|e| {
@@ -2293,7 +2298,7 @@ fn refused(status: reqwest::StatusCode, body: Option<Value>) -> Value {
     let told = body.and_then(|mut v| v.get_mut("error").map(Value::take));
     let mut e = told
         .filter(Value::is_object)
-        .unwrap_or_else(|| json!({ "message": format!("server answered {status}") }));
+        .unwrap_or_else(|| json!({ "message": t!("sync.server_answered", status = status) }));
     e["status"] = json!(status.as_u16());
     match status.as_u16() {
         401 => e["code"] = json!("unauthenticated"),
@@ -2668,8 +2673,8 @@ fn present<'a>(rows: impl Iterator<Item = &'a Row>) -> Vec<&'a Row> {
 /// Silence is a fact. That somebody is stuck would be a guess.
 fn no_sign(seen: &str) -> String {
     match seen {
-        "" | "now" => "At its next start".into(),
-        seen => format!("No sign for {seen}"),
+        "" | "now" => t!("sync.at_its_next_start").into(),
+        seen => t!("sync.no_sign_for", seen = worded(seen)),
     }
 }
 /// An open request that somebody addressed: who waits, for whom, and its id.
@@ -2759,16 +2764,23 @@ fn clock(at: &Value) -> Option<String> {
     let at = DateTime::parse_from_rfc3339(at.as_str()?).ok()?;
     let at = at.with_timezone(&Local);
     let today = at.date_naive() == Local::now().date_naive();
-    let form = if today { "%H:%M" } else { "%H:%M on %b %-d" };
-    Some(at.format(form).to_string())
+    let time = at.format("%H:%M").to_string();
+    Some(match today {
+        true => time,
+        false => t!(
+            "sync.time_on_day",
+            time = time,
+            day = worded(&short(at.date_naive()))
+        ),
+    })
 }
 /// The words for the clients are ours.
 fn client(receipt: &Value) -> &'static str {
     match receipt["client"].as_str() {
-        Some("claude") => "Claude Code",
-        Some("codex") => "Codex",
-        Some("opencode") => "OpenCode",
-        _ => "The agent",
+        Some("claude") => t!("sync.claude_code"),
+        Some("codex") => t!("sync.codex"),
+        Some("opencode") => t!("sync.opencode"),
+        _ => t!("sync.the_agent"),
     }
 }
 /// The session of a receipt, as a person finds it among several windows.
@@ -2777,21 +2789,23 @@ fn window(receipt: &Value, machine: &str) -> String {
     let plain = |s: &&str| s.len() <= 8 && s.bytes().all(|b| b.is_ascii_alphanumeric());
     let name = receipt["session"].as_str().filter(plain);
     let session = match (receipt["client"].is_string(), name) {
-        (true, Some(name)) => format!("{client} session {name}"),
-        (true, None) => format!("{client} session"),
-        _ => "session".into(),
+        (true, Some(name)) => t!("sync.session_3", client = client, name = name),
+        (true, None) => t!("sync.session_2", client = client),
+        _ => t!("sync.session").into(),
     };
     match machine {
         "" => session,
-        machine => format!("{session} on {machine}"),
+        machine => t!("sync.on", client = session, machine = machine),
     }
 }
 /// For an answer that came after the session had read the fallback. Nothing brings it there.
 fn too_late(receipt: &Value, machine: &str, fallback: &str) -> String {
     let at = clock(&receipt["working_at"]).unwrap_or_default();
-    format!(
-        "This answer came too late. The {} went on with “{fallback}” at {at}, and Zack does not bring it the answer.",
-        window(receipt, machine)
+    t!(
+        "sync.this_answer_came_too_late",
+        machine = window(receipt, machine),
+        fallback = fallback,
+        at = at
     )
 }
 /// What the card says about the way of an answer: only what happened, with its time, so that it
@@ -2800,41 +2814,48 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
     let client = client(receipt);
     let who = match machine {
         "" => client.to_owned(),
-        machine => format!("{client} on {machine}"),
+        machine => t!("sync.on", client = client, machine = machine),
     };
     if let Some(read) = clock(&receipt["working_at"]).filter(|_| receipt["fallback"] == true) {
-        return format!("{who} went on without an answer at {read}.");
+        return t!("sync.went_on_without_an_answer", who = who, read = read);
     }
     let at = clock(&receipt["at"]).unwrap_or_default();
     match (receipt["state"].as_str(), clock(&receipt["working_at"])) {
         (Some("resumed"), Some(read)) => {
-            format!("{who} was started again at {at} and read the answer at {read}.")
+            t!(
+                "sync.was_started_again_at_and",
+                who = who,
+                at = at,
+                read = read
+            )
         }
-        (_, Some(read)) => format!("{who} read the answer at {read}."),
-        (Some("working"), None) => format!("{who} read the answer at {at}."),
-        (Some("delivered"), None) => format!("{who} was told at {at}."),
-        (Some("resumed"), None) => format!("{who} was started again at {at}."),
-        _ if receipt["why"] == "unclear" => format!(
-            "Open the {}. Zack could not confirm that this session read the answer. Look at the session before you go on.",
-            window(receipt, machine)
+        (_, Some(read)) => t!("sync.read_the_answer_at", who = who, at = read),
+        (Some("working"), None) => t!("sync.read_the_answer_at", who = who, at = at),
+        (Some("delivered"), None) => t!("sync.was_told_at", who = who, at = at),
+        (Some("resumed"), None) => t!("sync.was_started_again_at", who = who, at = at),
+        _ if receipt["why"] == "unclear" => t!(
+            "sync.open_the_zack_could_not",
+            machine = window(receipt, machine)
         ),
         _ => {
             let to = match issue {
                 "" => String::new(),
-                issue => format!(" to {issue}"),
+                issue => t!("sync.to_2", issue = issue),
             };
             let why = match receipt["why"].as_str() {
                 Some("settings") => {
-                    " Zack did not start it, because it ran with settings that Zack cannot repeat."
+                    t!("sync.zack_did_not_start_it_3")
                 }
-                Some("hosted") => " Zack did not start it, because another app runs it.",
-                Some("stopped") => " Zack did not start it, because its owner said Stop.",
-                Some("unread") => " It was told and ended before it read the answer.",
+                Some("hosted") => t!("sync.zack_did_not_start_it_2"),
+                Some("stopped") => t!("sync.zack_did_not_start_it"),
+                Some("unread") => t!("sync.it_was_told_and_ended"),
                 _ => "",
             };
-            format!(
-                "Open the {}. The answer{to} is waiting there.{why}",
-                window(receipt, machine)
+            t!(
+                "sync.open_the_the_answer_is",
+                machine = window(receipt, machine),
+                to = to,
+                why = why
             )
         }
     }
@@ -3060,8 +3081,12 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let left = (at("end") - today).num_days();
         db.cycle = Some(Cycle {
             name: s(&c.data["name"]),
-            dates: format!("{} to {}", short(at("start")), short(at("end"))),
-            note: format!("{left} days left"),
+            dates: t!(
+                "sync.to",
+                at = worded(&short(at("start"))),
+                at2 = worded(&short(at("end")))
+            ),
+            note: t!("sync.days_left", left = left),
         });
     }
     for r in all("issue") {
@@ -3081,6 +3106,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             }
         }
         let mut of = names.clone();
+        zack_i18n::now().hash(&mut of);
         (std::ptr::from_ref(r), &subs, &blocks).hash(&mut of);
         said.iter().for_each(|c| std::ptr::hash(*c, &mut of));
         let of = of.finish();
@@ -3234,9 +3260,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             id,
             state,
             on: number(&r.data["issue"]),
-            machine: target.unwrap_or("Unknown").into(),
+            machine: target.unwrap_or(t!("sync.unknown")).into(),
             wake: if listener {
-                "Instantly".into()
+                t!("demo.instantly").into()
             } else {
                 no_sign(&seen)
             },
@@ -3266,7 +3292,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             id,
             state: asks.map_or(AgentState::Idle, |_| AgentState::Waiting),
             on: asks.map_or_else(String::new, |r| number(&r.data["issue"])),
-            machine: target["device_label"].as_str().unwrap_or("Unknown").into(),
+            machine: target["device_label"]
+                .as_str()
+                .unwrap_or(t!("sync.unknown"))
+                .into(),
             wake: no_sign(""),
             access: caps.map(&s).collect::<Vec<_>>().join(", "),
             target: Some(json!({"actor": a.id, "connection": target["connection"]})),
@@ -3352,7 +3381,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let work = || {
             let done = b["success"]
                 .as_str()
-                .map(|text| format!("Finished when: {text}"));
+                .map(|text| t!("sync.finished_when", text = text));
             [s(&b["need"]), s(&b["reason"]), done.unwrap_or_default()]
                 .into_iter()
                 .filter(|text| !text.is_empty())
@@ -3363,16 +3392,25 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             AskKind::Handoff if refs().next().is_none() => (
                 s(&card["summary"]),
                 work(),
-                vec![opt("Approve".into(), ""), opt("Decline".into(), "")],
+                vec![
+                    opt(t!("actions.approve").into(), ""),
+                    opt(t!("demo.decline").into(), ""),
+                ],
                 vec![],
             ),
             AskKind::Handoff => (
                 s(&card["summary"]),
                 work(),
                 vec![
-                    opt("Release with key".into(), &format!("{to} starts now")),
-                    opt("Release without key".into(), "Work only, no access"),
-                    opt(format!("Keep it with {from}"), ""),
+                    opt(
+                        t!("demo.release_with_key").into(),
+                        &t!("sync.starts_now", to = to),
+                    ),
+                    opt(
+                        t!("demo.release_without_key").into(),
+                        t!("sync.work_only_no_access"),
+                    ),
+                    opt(t!("sync.keep_it_with", from = from), ""),
                 ],
                 asked(),
             ),
@@ -3380,8 +3418,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 s(&card["summary"]),
                 String::new(),
                 vec![
-                    opt("Approve".into(), ""),
-                    opt("Decline".into(), "The issue stays blocked"),
+                    opt(t!("actions.approve").into(), ""),
+                    opt(
+                        t!("demo.decline").into(),
+                        t!("sync.the_issue_stays_blocked"),
+                    ),
                 ],
                 asked(),
             ),
@@ -3399,15 +3440,17 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 }
                 let note = b["fallback"]
                     .as_str()
-                    .map(|f| match (d["state"] == "fallback", went_on.get(r.id.as_str())) {
-                        (true, Some(at)) => format!(
-                            "The agent already went on with “{f}” at {at}. An answer now does not reach it by itself. Handled then shows how to tell it."
-                        ),
-                        (true, None) => {
-                            format!("The deadline has passed, so the agent goes on with: {f}")
-                        }
-                        _ => format!("Without an answer it continues with: {f}"),
-                    })
+                    .map(
+                        |f| match (d["state"] == "fallback", went_on.get(r.id.as_str())) {
+                            (true, Some(at)) => {
+                                t!("sync.the_agent_already_went_on", f = f, at = at)
+                            }
+                            (true, None) => {
+                                t!("sync.the_deadline_has_passed_so", f = f)
+                            }
+                            _ => t!("sync.without_an_answer_it_continues", f = f),
+                        },
+                    )
                     .unwrap_or_default();
                 (s(&b["question"]), note, o, vec![])
             }
@@ -3473,11 +3516,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             to: db.me.clone(),
             asked: db.me.clone(),
             at: String::new(),
-            q: format!("Keep “{}”?", s(&d["title"])),
-            cx: format!("Without an answer it is canceled at {at}."),
+            q: t!("sync.keep_2", d = s(&d["title"])),
+            cx: t!("sync.without_an_answer_it_is", at = at),
             key: String::new(),
             collection: String::new(),
-            opts: ["Keep", "Let it go"]
+            opts: [t!("sync.keep"), t!("sync.let_it_go")]
                 .map(|x| Opt::new(x, Does::Answer))
                 .into(),
             suggested: None,
@@ -3516,7 +3559,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let cards = db.inbox.iter_mut().chain(&mut db.snoozed);
         let cards = cards.filter(|c| c.kind != AskKind::Backlog);
         for card in cards.filter(|c| c.from == to && c.id != id && to != from) {
-            let also = format!("{from} waits for {to}.");
+            let also = t!("sync.waits_for", from = from, to = to);
             if !card.cx.contains(&also) {
                 let gap = if card.cx.is_empty() { "" } else { " " };
                 card.cx = format!("{}{gap}{also}", card.cx);
@@ -3742,27 +3785,37 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
     let proof = field("proof");
     facts.push(match proof["note"].as_str() {
         Some(note) => {
-            let quote = proof["quote"].as_str().map(|q| format!(" “{q}”"));
+            let quote = proof["quote"]
+                .as_str()
+                .map(|q| t!("sync.quoted", quote = q));
             // An agent that cites a person is still an agent. What it cites stands beside its word.
             let cites = proof["cites"].as_str().map(zack_proto::card::drawn);
-            let cites = cites.map_or_else(|| ".".into(), |c| format!(", citing {c}"));
+            let cites = cites.map_or_else(|| ".".into(), |c| t!("sync.citing", source = c));
             let by = match proof["by"].as_str() {
-                Some("pull_request") => "GitHub reported the pull request as merged.".into(),
-                Some("person") => format!("A person says so{cites}"),
-                _ => format!("Only the agent says so{cites}"),
+                Some("pull_request") => t!("sync.github_reported_the_pull").into(),
+                Some("person") => t!("sync.a_person_says_so", cites = cites),
+                _ => t!("sync.only_the_agent_says_so", cites = cites),
             };
-            ("Proof", format!("{note}{}", quote.unwrap_or_default()), by)
+            (
+                t!("inspector.proof"),
+                format!("{note}{}", quote.unwrap_or_default()),
+                by,
+            )
         }
-        None => ("Proof", "None was given.".into(), String::new()),
+        None => (
+            t!("inspector.proof"),
+            t!("sync.none_was_given").into(),
+            String::new(),
+        ),
     });
     let place = text(&field("stand")["where"]);
     if !place.is_empty() {
-        facts.push(("Where", place, String::new()));
+        facts.push((t!("agents.where"), place, String::new()));
     }
     for pr in changes().filter(|c| c["field"] == "pr") {
         let pr = &pr["after"];
-        let label = format!("#{}, {}", pr["number"], text(&pr["state"]));
-        facts.push(("Pull request", label, text(&pr["url"])));
+        let label = format!("#{}, {}", pr["number"], worded(&text(&pr["state"])));
+        facts.push((t!("sync.pull_request"), label, text(&pr["url"])));
     }
     Ask {
         id: text(&card["id"]),
@@ -3777,8 +3830,8 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
         key: String::new(),
         collection: String::new(),
         opts: vec![Opt {
-            label: "Accept".into(),
-            note: format!("Closes {}", i.id),
+            label: t!("sync.accept").into(),
+            note: t!("sync.closes", issue = i.id),
             on: false,
             does: Does::Answer,
         }],
