@@ -29,6 +29,8 @@ pub enum Add {
     Save,
     /// Fetch the original of a page and open it.
     Original(Id),
+    /// Fetch a file that a text from version 1 links to.
+    Old(Id),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -240,9 +242,12 @@ impl State {
             }
             Add::Private => self.adding.private ^= true,
             Add::Save => self.add_save(),
-            Add::Original(page) => match &self.live {
+            Add::Original(id) | Add::Old(id) => match &self.live {
                 Some(live) if !self.offline => {
-                    live.fetch_file(page);
+                    match add {
+                        Add::Old(_) => live.fetch_old(id),
+                        _ => live.fetch_file(id),
+                    }
                     self.say(t!("voice.fetching"), ToastAct::None);
                 }
                 Some(_) => self.warn(t!("voice.offline_file"), ToastAct::None),

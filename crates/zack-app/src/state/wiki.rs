@@ -1757,6 +1757,10 @@ impl State {
                 let page = original::page(&u).unwrap_or_default();
                 self.run(Act::Adding(Add::Original(page)), tx);
             }
+            inline::Style::Link(u) if original::old(&u).is_some() => {
+                let file = original::old(&u).unwrap_or_default();
+                self.run(Act::Adding(Add::Old(file)), tx);
+            }
             _ => self.no_way(t!("first-morning.no_link"), tx),
         }
     }

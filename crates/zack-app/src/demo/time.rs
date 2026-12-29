@@ -140,6 +140,7 @@ pub fn fill(db: &mut Db, monday: NaiveDate) {
             locked: false,
             settled: false,
             late: false,
+            old: false,
             unsent: false,
             asks: false,
         });

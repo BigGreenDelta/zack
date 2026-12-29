@@ -3647,6 +3647,7 @@
   "voice.fetching": "Fetching the file…",
   "voice.field_gone": "The field is gone, so your words wait as a draft. {{keys}} finds it.",
   "voice.file_too_large": "This file is too large.",
+  "voice.file_without_name": "File",
   "voice.first_finish": "Not added. First finish the documents for {{name}}.",
   "voice.first_finish_the_wiki": "Not added. First finish the documents for the wiki.",
   "voice.in_your_downloads": "{{name}} is in your downloads",

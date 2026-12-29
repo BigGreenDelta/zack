@@ -672,6 +672,8 @@ record! {
         pub locked: bool,
         /// An admin settled the day. That is what somebody pays for.
         pub settled: bool,
+        /// It came over from version 1.
+        pub old: bool,
         pub archived: bool,
     }
     /// What the hours of a project are worth. The id is the one of the project.

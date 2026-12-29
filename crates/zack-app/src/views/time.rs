@@ -442,7 +442,7 @@ fn week_line(s: &State) -> Option<El> {
             )
         }
         // While the week still goes on nobody has to think of it.
-        None if s.can_hand_in() && s.today() >= monday + chrono::Days::new(4) => (
+        None if s.week_asks() => (
             t!("time.is_everything_in_this_week").into(),
             Some(hand(t!("time.hand_in_week"))),
         ),

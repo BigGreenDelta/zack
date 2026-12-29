@@ -141,6 +141,10 @@ fn inline(text: &str) -> String {
         out.push_str(&prose(&rest[..at]));
         rest = &rest[at..];
         let (html, used) = span(rest).unwrap_or_else(|| (rest[..1].into(), 1));
+        // A picture is a link to it here.
+        if html.starts_with("<a href=\"/api/v1/files/") && out.ends_with('!') {
+            out.pop();
+        }
         out.push_str(&html);
         rest = &rest[used..];
     }
@@ -169,7 +173,8 @@ fn span(text: &str) -> Option<(String, usize)> {
     let page = zack_proto::wiki_address(url).and_then(wiki_path);
     let web = url.starts_with("https://")
         || url.starts_with("http://")
-        || zack_proto::original::page(url).is_some();
+        || zack_proto::original::page(url).is_some()
+        || zack_proto::original::old(url).is_some();
     ((web || page.is_some()) && !label.contains(['[', ']']) && !url.contains(char::is_whitespace))
         .then(|| {
             (
@@ -1269,6 +1274,18 @@ mod tests {
             for bad in ["<script", "<img", "href=\"javascript", "\"onclick"] {
                 assert!(!html.contains(bad), "{text}: {html}");
             }
+        }
+    }
+    #[test]
+    fn a_file_of_version_1_is_a_link_to_it() {
+        let html = |text: &str| render(text, 3_000).html;
+        let at = zack_proto::original::old_path(zack_proto::Id::nil());
+        let link = format!("<a href=\"{at}\">Plan</a>");
+        for text in [format!("[Plan]({at})"), format!("![Plan]({at})")] {
+            assert_eq!(html(&text), format!("<p>{link}\n</p>"));
+        }
+        for no in ["/api/v1/files/x", "/api/v1/ops", "//x.test/api/v1/files/1"] {
+            assert!(!html(&format!("[Plan]({no})")).contains("<a"), "{no}");
         }
     }
     #[test]
