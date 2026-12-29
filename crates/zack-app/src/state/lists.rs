@@ -1096,7 +1096,7 @@ impl State {
                 let at = edge.and_then(|e| list.iter().position(|i| i == e));
                 let to = at.and_then(|n| n.checked_add_signed(by as isize));
                 if let Some(to) = to.and_then(|n| list.get(n)) {
-                    places.extend(self.places(&ids, &(to.clone(), by > 0)));
+                    places.extend(self.places_beside(&ids, &(to.clone(), by > 0)));
                     moved.extend(ids);
                 }
             }
