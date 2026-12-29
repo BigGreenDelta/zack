@@ -281,13 +281,15 @@ impl Course {
         self.deaf.is_some_and(|at| at.elapsed() < DEAF)
     }
     /// Reads what is new in the records of these sessions.
-    async fn look(&mut self, open: HashMap<Id, Seat>) {
+    async fn look(&mut self, open: HashMap<Id, (Seat, Option<Seen>)>) {
         let mut watches = std::mem::take(&mut self.watches);
         (self.watches, self.seen) = blocking(move || {
             watches.retain(|id, _| open.contains_key(id));
-            let look = |(id, seat): (Id, Seat)| {
+            let look = |(id, (seat, said)): (Id, (Seat, Option<Seen>))| {
                 let watch = watches.entry(id);
-                let seen = watch.or_insert_with(|| Watch::new(seat.clone())).look();
+                let watch = watch.or_insert_with(|| Watch::new(seat.clone()));
+                // Its own client said it already.
+                let seen = said.unwrap_or_else(|| watch.look());
                 (id, (seat, seen))
             };
             let seen = open.into_iter().map(look).collect();
@@ -1563,17 +1565,18 @@ impl Waker {
         }
         Ok(now)
     }
-    fn open(&self) -> HashMap<Id, Seat> {
+    fn open(&self) -> HashMap<Id, (Seat, Option<Seen>)> {
         let peers = held(&self.peers);
         let open = peers.values().flat_map(|p| &p.open);
-        open.map(|o| (o.seat.id(), o.seat.clone())).collect()
+        open.map(|o| (o.seat.id(), (o.seat.clone(), o.seen.clone())))
+            .collect()
     }
     async fn beats(&self, course: &mut Course) -> Result<()> {
         course.look(self.open()).await;
         // Claude Code says itself whether it is at work, and better than its record.
         let works = |id| {
             let (seat, seen) = course.seen.get(&id)?;
-            seen.works.filter(|_| seat.host == Host::Codex)
+            seen.works.filter(|_| seat.host != Host::Claude)
         };
         let now = self.sessions(works)?;
         let gone = course.told.keys().filter(|id| !now.contains_key(id));

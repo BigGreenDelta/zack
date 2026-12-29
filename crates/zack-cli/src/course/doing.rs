@@ -16,7 +16,7 @@ pub fn of(tool: &str, input: &Value, dirs: &[Option<PathBuf>]) -> Doing {
     };
     let only = |verb| Doing { verb, object: None };
     match tool {
-        "Bash" | "PowerShell" | "shell" | "shell_command" | "exec_command" => {
+        "Bash" | "PowerShell" | "bash" | "shell" | "shell_command" | "exec_command" => {
             let (words, script) = command(input);
             // Codex can apply a patch through its shell.
             if let Some(path) = script.and_then(patched) {
@@ -29,18 +29,20 @@ pub fn of(tool: &str, input: &Value, dirs: &[Option<PathBuf>]) -> Doing {
         }
         // A script of its own language, in Codex's code mode.
         "exec" => only(Verb::Run),
-        "Read" | "NotebookRead" | "read_file" | "view_image" => Doing {
+        "Read" | "NotebookRead" | "read" | "read_file" | "view_image" => Doing {
             verb: Verb::Read,
             object: path(input).and_then(|path| file(path, dirs)),
         },
-        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "write_file" => edit(path(input)),
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "edit" | "write" | "write_file" => {
+            edit(path(input))
+        }
         "apply_patch" => {
             let text = input.as_str().or_else(|| input["input"].as_str());
             edit(text.and_then(patched))
         }
-        "Grep" | "Glob" | "LS" | "grep_files" | "list_dir" => only(Verb::Search),
-        "WebFetch" | "WebSearch" | "web_search" => only(Verb::Web),
-        "Task" | "Agent" | "spawn_agent" => only(Verb::Delegate),
+        "Grep" | "Glob" | "LS" | "grep" | "glob" | "grep_files" | "list_dir" => only(Verb::Search),
+        "WebFetch" | "WebSearch" | "webfetch" | "websearch" | "web_search" => only(Verb::Web),
+        "Task" | "Agent" | "subagent" | "spawn_agent" => only(Verb::Delegate),
         _ => {
             let mut parts = tool.split("__");
             let zack = parts.next() == Some("mcp") && parts.next() == Some("zack");

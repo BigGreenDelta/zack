@@ -6,8 +6,10 @@
 mod claude;
 mod codex;
 mod doing;
+pub mod opencode;
 
 use crate::seat::{Host, Mark, Seat};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     fs,
@@ -36,7 +38,7 @@ fn steps(host: Host, line: &Value) -> Vec<Step> {
     match host {
         Host::Claude => claude::steps(line),
         Host::Codex => codex::steps(line),
-        // It keeps no file.
+        // It keeps no file, see `opencode`.
         Host::Opencode => vec![],
     }
 }
@@ -81,7 +83,7 @@ pub struct Watch {
     works: Option<bool>,
 }
 /// What a look found.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Seen {
     pub doing: Option<Doing>,
     pub sign: Option<Time>,

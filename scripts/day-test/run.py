@@ -244,11 +244,12 @@ class Server:
 
         until("the OpenCode server", up)
 
-    def say(self, words):
-        """A new session that is told this. Returns its id."""
+    def say(self, words, session=None):
+        """This session, or a new one, is told this. Returns its id."""
         call = lambda path, body: self.agent.run("opencode", "--server", self.url, "api", "POST", path, "--data",
                                                  json.dumps(body), OPENCODE_PASSWORD=self.password)
-        session = json.loads(call("/api/session", {"location": {"directory": str(self.agent.work)}}))["data"]["id"]
+        new = {"location": {"directory": str(self.agent.work)}}
+        session = session or json.loads(call("/api/session", new))["data"]["id"]
         call(f"/api/session/{session}/prompt", {"text": words})
         return session
 
@@ -698,6 +699,30 @@ def codex_says_what_it_does(day):
     says_what_it_does(day, day.b, lambda words: day.b.codex("codex-does", words),
                       {"name": "exec_command", "arguments": {"cmd": "cat src/auth.rs"}}, ("run", "cat"),
                       lambda command: {"name": "exec_command", "arguments": {"cmd": command}})
+
+
+@case("opencode")
+def opencode_says_what_it_does(day):
+    """Its own server says it, also that it waits for a permission. That it only does while nobody decided."""
+    config = day.b.home / ".config/opencode/opencode.json"
+    config.write_text(json.dumps({**json.loads(config.read_text()), "permission": {"edit": "ask"}}))
+    server = Server(day, day.b)
+
+    class Window:
+        def __init__(self, words):
+            self.session = server.say(words)
+
+        def say(self, words):
+            server.say(words, self.session)
+
+    windows = []
+    says_what_it_does(day, day.b, lambda words: windows.append(Window(words)) or windows[0],
+                      {"name": "read", "arguments": {"path": "src/auth.rs"}}, ("read", "src/auth.rs"),
+                      lambda command: {"name": "shell", "arguments": {"command": command}})
+    windows[0].say("DO " + json.dumps({"name": "write", "arguments": {"path": "src/new.rs", "content": "hunter2"}}))
+    mine = lambda: next(s for s in day.http("GET", "/api/v1/now")["sessions"] if s["actor"] == day.b.agent["actor"])
+    until("the permission", lambda: mine()["state"] == "waiting_for_human"
+          and mine()["doing"] == {"verb": "edit", "object": "src/new.rs"})
 
 
 @case("codex")
