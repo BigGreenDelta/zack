@@ -286,7 +286,7 @@ Two wiki pages reach every session of an agent when it starts: the team's at the
 
 ## Newer fields
 
-Clients refuse fields they do not know. A client names the additions it knows in `X-Zack-Knows`, separated by commas, and an answer leaves out the others. So far there is `key-call`: `use`, `show`, `calls` and `says` in the answers of `key.*` and `request.*`.
+Clients refuse fields they do not know. A client names the additions it knows in `X-Zack-Knows`, separated by commas, and an answer leaves out the others. So far there are `key-call`, among others `use`, `show`, `calls` and `says` in the answers of `key.*` and `request.*`, and `2026-12`, what came with 1.0.0. The full list is `ADDITIONS` in `crates/zack-proto/src/calls.rs`. **Send `X-Zack-Knows: key-call,2026-12` with every request, else you get what 0.1.0 knew.** The server names its own additions in the same header of its answer.
 
 ## Rights of an agent
 

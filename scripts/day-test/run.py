@@ -329,8 +329,9 @@ class Day:
     def http(self, method, path, body=None):
         origin = urllib.parse.urlsplit(self.env["origin"])
         link = http.client.HTTPConnection(origin.hostname, origin.port, timeout=40)
+        # As the app of this version does it. Whoever does not say so gets only what 0.1.0 knew: calls.rs, ADDITIONS.
         headers = {"Origin": self.env["origin"], "Cookie": self.cookie, "Content-Type": "application/json",
-                   "Idempotency-Key": f"owner-{uuid.uuid4()}"}
+                   "Idempotency-Key": f"owner-{uuid.uuid4()}", "X-Zack-Knows": "key-call,2026-12"}
         link.request(method, path, None if body is None else json.dumps(body), headers)
         reply = link.getresponse()
         data = json.loads(reply.read())

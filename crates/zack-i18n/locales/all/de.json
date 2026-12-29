@@ -4160,7 +4160,7 @@
   "wiki.two_versions_choose_one": "Zwei Versionen, wähle eine",
   "wiki.ul_punkte_liste": "ul punkte liste",
   "wiki.untitled": "Ohne Titel",
-  "wiki.version_from_restored": "Version vom {{day}} wiederhergestellt",
+  "wiki.version_from_restored": "Ältere Version wiederhergestellt ({{day}})",
   "wiki.versions": "Versionen",
   "wiki.was_moved_again_and_stays": "{{name}} wurde nochmal verschoben und bleibt",
   "wiki.wiki": "Wiki",
