@@ -141,15 +141,14 @@ pub enum Readiness {
     Offline,
 }
 impl Place {
-    /// The words behind the name of the agent.
-    pub fn words(&self) -> String {
-        let state = match self.state {
+    /// What it does there, in English. Whoever shows it says it in the language of the reader.
+    pub fn words(&self) -> &'static str {
+        match self.state {
             Readiness::Ready => "ready",
             Readiness::Working => "working",
             Readiness::Old => "Zack needs an update",
             Readiness::ByHand => "starts by hand",
             Readiness::Offline => "offline",
-        };
-        format!("{} · {state}", self.computers.join(", "))
+        }
     }
 }
