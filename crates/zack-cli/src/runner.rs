@@ -59,6 +59,8 @@ const SAID: &str = "said.jsonl";
 const LOOK: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(60);
 const NOT_HERE: &str = "you did not allow this folder here";
+/// Its client was gone before anything of it could be seen.
+const NOT_BEGUN: &str = "It did not start: its client ended before it began.";
 /// The mark of the run whose client `guard` ended.
 const QUIET: &str = "quiet";
 /// When the server heard last that this computer is there, in the folder of the profile.
@@ -456,18 +458,17 @@ impl Runner {
             Presence::Idle if self.was_quiet(&run) => {
                 "This computer had no connection for some minutes, so its client was ended.".into()
             }
-            Presence::Idle if !run.open => {
-                "It did not start: its client ended before it began.".into()
-            }
             Presence::Idle if !known.asked => {
                 let ending = ending::of(&run.seat).await.flatten();
                 let new = |e: &Ending| run.turn.is_none_or(|turn| e.at >= turn);
                 match ending.filter(new) {
+                    None if !run.open => NOT_BEGUN.into(),
                     None => "It ended without handing in.".into(),
                     Some(e) if e.why == Why::Refused => format!("It ended: {}", e.said),
                     Some(e) => return self.pause(run, &e).await,
                 }
             }
+            Presence::Idle if !run.open => NOT_BEGUN.into(),
             _ => return Ok(IDLE),
         };
         end(self.client.store(), &run).await?;
@@ -709,8 +710,12 @@ impl Runner {
         let mark = run.mark().to_owned();
         let seat = run.seat.clone();
         let args = wake::again(&seat, &allowed, &text);
-        let ended = self.ended.clone();
-        let ended = move || ended.notify_one();
+        let (ended, fine) = (self.ended.clone(), self.fine.clone());
+        fine.store(false, Relaxed);
+        let ended = move |well: bool| {
+            fine.store(well, Relaxed);
+            ended.notify_one();
+        };
         let note = |client: String| {
             run.seat.server = Some(client.clone());
             run.client = Some(client);
@@ -718,7 +723,9 @@ impl Runner {
             self.save(run)?;
             Ok(!self.stopped())
         };
-        let client = wake::launch(Some(&mark), &allowed, &args, Stdio::null(), ended, note);
+        self.waker.sign().await?;
+        let guard = Some((&*mark, lease(&self.client)?));
+        let client = wake::launch(guard, &allowed, &args, Stdio::null(), ended, note);
         match client.await? {
             Posted::Done | Posted::Unknown => Ok(()),
             _ if self.stopped() => Ok(()),
