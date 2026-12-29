@@ -135,8 +135,14 @@ words! {
         NextDays,
         Today,
         ThisWeek,
+        LastWeek,
+        NextWeek,
         ThisMonth,
+        LastMonth,
+        NextMonth,
         ThisQuarter,
+        LastQuarter,
+        NextQuarter,
         ThisYear,
         Empty,
         Filled,
@@ -215,6 +221,16 @@ record! {
         pub contacts: u32,
         pub open: Vec<Money>,
         pub won: Vec<Money>,
+        pub next_task: Option<NextTask>,
+    }
+    /// The open issue about a customer that is due first.
+    pub struct NextTask {
+        pub id: Id,
+        pub title: String,
+        pub task: Option<TaskKind>,
+        pub due_on: Option<Date>,
+        pub due_time: Option<String>,
+        pub assignee: Option<Id>,
     }
     pub struct CompanyListInput {
         pub id: Option<Id>,
@@ -299,6 +315,9 @@ record! {
         pub creator: Id,
         pub created: Time,
         pub archived: bool,
+        /// Only in the answer of a save: what its new stage would have set, and a person wrote by
+        /// hand. It stayed.
+        pub kept: Option<Vec<String>>,
     }
     pub struct DealListInput {
         pub id: Option<Id>,
@@ -604,7 +623,9 @@ pub enum StageAction {
         task: Option<TaskKind>,
     },
     /// Tells somebody in their inbox.
-    Tell { who: Id },
+    Tell {
+        who: Id,
+    },
     Set {
         field: Short<80>,
         value: FieldValue,
@@ -672,7 +693,9 @@ impl Rules {
     pub fn valid(&self) -> bool {
         fn of(value: &RuleValue, deep: bool) -> bool {
             match value {
-                RuleValue::Many(all) => !deep && all.len() <= 200 && all.iter().all(|v| of(v, true)),
+                RuleValue::Many(all) => {
+                    !deep && all.len() <= 200 && all.iter().all(|v| of(v, true))
+                }
                 RuleValue::Number(n) => n.is_finite(),
                 _ => true,
             }

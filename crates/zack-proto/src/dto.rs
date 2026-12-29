@@ -371,6 +371,9 @@ record! {
         pub changes: Vec<Change>,
         pub undoable: bool,
         pub inverse_of: Option<Id>,
+        /// Only in the answer of an undo: what came with the event and stays, because somebody
+        /// touched it or it was sent out.
+        pub left: Option<Vec<Ref>>,
     }
     pub struct Change {
         pub subject: Ref,
@@ -702,6 +705,9 @@ pub struct ContactDetail {
     pub contact: Contact,
     /// Newest first. A plain list holds only the last one.
     pub notes: List<ContactNote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = never_null)]
+    pub next_task: Option<NextTask>,
 }
 record! {
     /// Time somebody spent. Without an end it is still running.

@@ -1229,6 +1229,22 @@ impl Fake {
                 });
                 page.unwrap().data.clone()
             }
+            // What an import brought, one on each page.
+            "note.list" => {
+                let first = input["cursor"].is_null();
+                let (id, text) = match first {
+                    true => (I1, "Came first"),
+                    false => (I9, "Came later"),
+                };
+                let note = json!({"id": id, "rev": "1", "kind": "call", "at": AT, "text": text,
+                    "attendees": [], "author": actor, "archived": false, "source": "import",
+                    "about": {"contacts": [C1]}});
+                let mut page = json!({"items": [note], "total_count": 2});
+                if first {
+                    page["cursor"] = json!("next");
+                }
+                page
+            }
             "crm.report" => {
                 let none = json!({"count": 0, "money": []});
                 json!({"from": "2026-01-01", "to": "2026-12-31", "won": none, "lost": none,

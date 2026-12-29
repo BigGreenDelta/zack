@@ -559,10 +559,7 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
         let file = home.0.join("db");
         let mut ui = window(&login, &file);
         let contact = id.to_string();
-        until(&mut ui, "contact", |s| {
-            !s.db.notes_of(&contact).is_empty()
-        })
-        .await;
+        until(&mut ui, "contact", |s| !s.db.notes_of(&contact).is_empty()).await;
         disconnect(&mut ui, proxy, &login, &file).await;
         ui.state
             .apply(Act::Contact(ContactAct::Open(contact.clone())));
@@ -990,10 +987,9 @@ async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
     until(&mut ui, "corrected meeting", |s| {
         assert!(!matches!(s.ov, Some(Overlay::Conflict(_))));
         s.queued == 0
-            && s.db
-                .notes_of(&id)
-                .first()
-                .is_some_and(|n| n.rev == "2" && n.text == "Call in May" && n.meeting)
+            && s.db.notes_of(&id).first().is_some_and(|n| {
+                n.rev == "2" && n.text == "Call in May" && n.kind == zack_proto::NoteKind::Meeting
+            })
     })
     .await;
     assert_eq!(rules.lock().unwrap().note_bases, ["0", "1"]);

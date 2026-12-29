@@ -1637,7 +1637,10 @@ async fn only_whose_it_is_changes_who_may_see_it() {
     let project = json!({"id":area,"expected":"0","slug":"area","name":"Area","tier":"firma","health":"unknown","archived":false});
     w.ok(w.ada, "project.save", project).await;
     let kinds = [
+        ("company.save", "companies", "scope"),
         ("contact.save", "contacts", "scope"),
+        ("crm.save", "crm_views", "visibility"),
+        ("deal.save", "deals", "scope"),
         ("issue.update", "issues", "scope"),
         ("page.save", "pages", "scope"),
         ("view.save", "saved_views", "visibility"),
@@ -1664,6 +1667,12 @@ async fn only_whose_it_is_changes_who_may_see_it() {
                 let input = |rev: &str, scope: &str| match op {
                     "contact.save" => {
                         json!({"id":thing,"expected":rev,"project":area,"name":"Anna","stage":"lead","scope":scope,"archived":false})
+                    }
+                    "company.save" | "deal.save" => {
+                        json!({"id":thing,"expected":rev,"name":format!("Roofers {thing}"),"scope":scope})
+                    }
+                    "crm.save" => {
+                        json!({"view":{"id":thing,"expected":rev,"name":"Mine","of":"contact","visibility":scope}})
                     }
                     "view.save" => {
                         json!({"id":thing,"expected":rev,"name":"Mine","filter":{},"layout":"list","visibility":scope})
@@ -1700,7 +1709,10 @@ async fn only_whose_it_is_changes_who_may_see_it() {
                     assert_eq!(now().await, from, "{what}: {sent:?}");
                 }
                 // A view that an agent keeps for itself is not even shown to its person.
-                if op == "view.save" && from == "private" && maker.actor == w.ada_agent.actor {
+                if matches!(op, "view.save" | "crm.save")
+                    && from == "private"
+                    && maker.actor == w.ada_agent.actor
+                {
                     assert_eq!(w.err(w.ada, op, input("1", to)).await, NotFound);
                     continue;
                 }
@@ -4556,7 +4568,7 @@ async fn customer(w: &World, who: Principal) -> (String, Value) {
     let anna = contact(
         &project,
         "Anna Berg",
-        json!({"company":"Example GmbH","email":"anna@example.com"}),
+        json!({"company":"Example GmbH","email":format!("anna@p-{project}.example.com")}),
     );
     let anna = w.ok(who, "contact.save", anna).await;
     (project, anna)
@@ -4976,7 +4988,7 @@ async fn a_save_changes_only_what_it_names() {
     let lacks = json!({"id":id(),"expected":"0","project":project});
     assert_eq!(w.err(w.ada, "contact.save", lacks).await, InvalidInput);
     let anna = json!({"id":id(),"expected":"0","project":project,"name":"Anna",
-        "company":null,"email":"anna@example.com","phone":"+49 30 123456","owner":w.ada.actor});
+        "company":null,"email":"anna@gmail.com","phone":"+49 30 123456","owner":w.ada.actor});
     let anna = w.ok(w.ada, "contact.save", anna).await;
     assert_eq!(
         (&anna["stage"], &anna["scope"], &anna["archived"]),
@@ -4995,7 +5007,7 @@ async fn a_save_changes_only_what_it_names() {
     let cleared = json!({"id":anna["id"],"expected":"2","phone":null,"owner":null});
     let after = w.ok(w.ada, "contact.save", cleared).await;
     assert!(after.get("phone").is_none() && after.get("owner").is_none());
-    assert_eq!(after["email"], "anna@example.com");
+    assert_eq!(after["email"], "anna@gmail.com");
     // What every contact has cannot be cleared.
     for field in ["name", "stage", "scope", "archived"] {
         let input = json!({"id":anna["id"],"expected":"3",(field):null});

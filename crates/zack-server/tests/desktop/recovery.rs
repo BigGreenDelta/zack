@@ -666,8 +666,10 @@ async fn unconfirmed_writes_do_not_block_other_issues() {
     ui.state.comment.text = "Behind it".into();
     ui.state.apply(Act::Comment);
     let cache = Store::open(Some(&file)).unwrap();
+    // `unconfirmed` is off for the moment in which the blocked write is tried again.
     until(&mut ui, "independent receipt", |s| {
         s.queued == 1
+            && s.unconfirmed
             && s.db.issue("Z-2").unwrap().act.len() == 1
             && cache
                 .rows()
@@ -676,7 +678,6 @@ async fn unconfirmed_writes_do_not_block_other_issues() {
                 .any(|r| r.data["body"] == "Behind it")
     })
     .await;
-    assert!(ui.state.unconfirmed);
     ui.frame(0.);
     assert!(
         ui.elements()

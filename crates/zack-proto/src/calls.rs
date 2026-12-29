@@ -488,6 +488,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                     "last",
                     "contacted",
                     "created",
+                    "next_task",
                 ],
             ),
             (
@@ -514,6 +515,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                 ],
                 &["about", "task", "due_time"],
             ),
+            (&["event.undo", "event.list"], &["left"]),
         ],
     ),
 ];

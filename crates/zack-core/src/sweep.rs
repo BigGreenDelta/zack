@@ -35,6 +35,8 @@ pub struct SweepReport {
     pub rooms: u32,
     /// Agents that fell silent at work.
     pub silent: u32,
+    /// Notes about something planned that has happened by now.
+    pub dates: u32,
 }
 impl SweepReport {
     fn add(&mut self, other: &Self) {
@@ -48,6 +50,7 @@ impl SweepReport {
         self.quiet += other.quiet;
         self.rooms += other.rooms;
         self.silent += other.silent;
+        self.dates += other.dates;
     }
     fn changed(&self) -> bool {
         let own = Self {
@@ -75,8 +78,9 @@ pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
          OR EXISTS(SELECT FROM time_entries WHERE workspace_id=w.id AND agent AND ended_at IS NULL AND archived_at IS NULL)
          OR EXISTS(SELECT FROM rooms WHERE workspace_id=w.id AND ended_at IS NOT NULL AND notice_id IS NOT NULL)
          OR EXISTS(SELECT FROM files f WHERE f.workspace_id=w.id AND {lost})
+         OR EXISTS(SELECT FROM contact_notes n WHERE n.workspace_id=w.id AND {arrived})
          ORDER BY w.id",
-    ), lost = lost()))
+    ), lost = lost(), arrived = crate::crm::notes::arrived()))
     .fetch_all(&core.pool)
     .await
     .map_err(db)?;
@@ -176,6 +180,7 @@ async fn overdue(pool: &PgPool, workspace: Id) -> Result<(SweepReport, Option<Hi
     report.leases = leases(&mut tx, workspace, time).await?;
     report.credentials = credentials(&mut tx, workspace, time).await?;
     report.silent = crate::time::sweep(&mut tx, workspace, time).await?;
+    report.dates = crate::crm::notes::arrive(&mut tx, workspace).await?;
     report.quiet = quiet(&mut tx, workspace, time).await?;
     report.rooms = crate::rooms::expire(&mut tx, workspace).await?;
     if !report.changed() {
@@ -348,7 +353,8 @@ async fn quiet(tx: &mut Tx<'_>, workspace: Id, time: Time) -> Result<u32, ErrorC
            AND NOT EXISTS(SELECT FROM milestones x WHERE x.workspace_id=$1 AND x.project_id=p.id AND x.updated_at>$2)
            AND NOT EXISTS(SELECT FROM cycles x WHERE x.workspace_id=$1 AND x.project_id=p.id AND x.updated_at>$2)
            AND NOT EXISTS(SELECT FROM contacts k WHERE k.workspace_id=$1 AND k.project_id=p.id AND (k.updated_at>$2
-             OR EXISTS(SELECT FROM contact_notes n WHERE n.workspace_id=$1 AND n.contact_id=k.id AND n.updated_at>$2)))
+             OR EXISTS(SELECT FROM contact_notes n WHERE n.workspace_id=$1 AND n.contacts @> ARRAY[k.id] AND n.updated_at>$2)))
+           AND NOT EXISTS(SELECT FROM deals x WHERE x.workspace_id=$1 AND x.project_id=p.id AND x.updated_at>$2)
            AND NOT EXISTS(SELECT FROM time_entries x WHERE x.workspace_id=$1 AND x.project_id=p.id AND (x.updated_at>$2 OR x.ended_at IS NULL AND x.archived_at IS NULL))
          RETURNING id,rev,COALESCE(lead_id,(SELECT a.id FROM actors a WHERE a.workspace_id=$1 AND a.kind='human'
            ORDER BY NOT a.enabled,a.role<>'owner',a.created_at,a.id LIMIT 1))",

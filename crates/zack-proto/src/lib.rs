@@ -31,6 +31,7 @@ pub mod registry;
 pub mod road;
 pub mod rules;
 pub mod runner;
+pub mod same;
 pub mod screen;
 pub mod scrub;
 pub mod secrets;
