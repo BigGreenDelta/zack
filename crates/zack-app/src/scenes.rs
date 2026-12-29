@@ -1,4 +1,6 @@
 //! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
+use crate::document::edit::Spot;
+use crate::document::{Block, Kind};
 use crate::model::{AgentState, Ask, AskKind, Db, Filter, St, Suggested};
 use crate::now::{Life, Lives};
 use crate::signin::{Agent, Step};
@@ -92,6 +94,40 @@ fn read_on(_: &mut Db, a: &mut Ask) {
     let input = json!({"id": "x", "expected": "1", "patch": {"body": text("1999")}});
     let card = suggestion("issue.update", &input, Some(&now), Base::Same, &[]);
     suggests(a, "Change “Payments”?", card);
+}
+/// One paragraph of a long page changes, one goes and one is new.
+fn difference(_: &mut Db, a: &mut Ask) {
+    let rule = |n: usize| format!("Rule {n}: every payment has one owner and one receipt.");
+    let old: Vec<String> = (1..=24).map(rule).collect();
+    let mut new = old.clone();
+    new[4] = "Rule 5: every payment has two owners and one receipt.".into();
+    new.remove(11);
+    new.push("Rule 25: a refund names the payment it belongs to.".into());
+    let text = |lines: &[String]| lines.join("\n\n");
+    let now = json!({"id": "x", "number": 42, "title": "Payments", "body": text(&old)});
+    let input = json!({"id": "x", "expected": "1", "patch": {"body": text(&new)}});
+    let card = suggestion("issue.update", &input, Some(&now), Base::Same, &[]);
+    suggests(a, "Change “Payments”?", card);
+}
+fn mention(_: &mut Db, a: &mut Ask) {
+    a.kind = AskKind::Mention;
+    a.q = "@Leo which of the two limits holds for refunds?".into();
+    a.cx = "The page says 500, the code says 1000. I left the code as it is.".into();
+    a.opts.clear();
+}
+/// Some words of a page are selected, and the bar stands above them.
+fn selected(s: &mut State, t: Theme) {
+    at(s, [Act::Theme(t), Act::OpenPage("payments".into())]);
+    let long = |b: &&Block| b.kind == Kind::Text && b.text.is_ascii() && b.text.len() > 40;
+    let Some(id) = s.wiki.ed.doc.blocks.iter().find(long).map(|b| b.id) else {
+        return;
+    };
+    let spot = Spot::from(id);
+    if let Some(f) = s.wiki.ed.field(spot) {
+        f.set_selection(4, 24);
+        f.focused = true;
+    }
+    s.wiki.ed.focus = Some(spot);
 }
 /// What sync makes of work an agent has finished.
 fn finished(db: &mut Db, a: &mut Ask) {
@@ -428,6 +464,16 @@ pub static SCENES: &[Scene] = &[
     ("card-price", |s| card(s, "i2", price)),
     ("card-handoff", |s| card(s, "i1", long_names)),
     ("card-read-on", |s| card(s, "i2", read_on)),
+    ("card-difference-dark", |s| card(s, "i2", difference)),
+    ("card-difference-light", |s| {
+        card(s, "i2", difference);
+        at(s, [Act::Theme(Theme::Light)]);
+    }),
+    ("card-mention-dark", |s| card(s, "i2", mention)),
+    ("card-mention-light", |s| {
+        card(s, "i2", mention);
+        at(s, [Act::Theme(Theme::Light)]);
+    }),
     ("card-refused", |s| {
         card(s, "i2", read_on);
         s.warn(REST, ToastAct::None);
@@ -507,6 +553,8 @@ pub static SCENES: &[Scene] = &[
     ("accent-cobalt", |s| accent(s, Accent::Cobalt)),
     ("accent-emerald", |s| accent(s, Accent::Emerald)),
     ("accent-indigo", |s| accent(s, Accent::Indigo)),
+    ("wiki-selected-dark", |s| selected(s, Theme::Dark)),
+    ("wiki-selected-light", |s| selected(s, Theme::Light)),
     ("wiki-payments", |s| {
         at(s, [Act::OpenPage("payments".into())])
     }),

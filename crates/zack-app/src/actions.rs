@@ -372,6 +372,14 @@ fn page(s: &State, id: &str) -> Vec<Row> {
         ),
         act(t!("actions.rename"), &icons::PAGE, 1, Do::Rename(id())),
     ];
+    if s.places(p).next().is_some() {
+        out.push(act(
+            t!("first-morning.move_below"),
+            &icons::PAGE,
+            1,
+            Do::Below(id()),
+        ));
+    }
     if p.parent.is_some() && p.part_of.is_none() {
         let top = Do::Move(id(), None);
         out.push(act(t!("actions.move_to_the_top"), &icons::PAGE, 1, top));
@@ -551,14 +559,15 @@ fn app(s: &State) -> Vec<Row> {
         }
     }
     let theme = Act::ThemePicker;
-    let sounds = t!(
-        "actions.turn_sounds",
-        t = if s.sounds {
+    let on = |on_: bool| {
+        if on_ {
             t!("actions.off")
         } else {
             t!("actions.on")
         }
-    );
+    };
+    let sounds = t!("actions.turn_sounds", t = on(s.sounds));
+    let clicks = t!("first-morning.turn_clicks", t = on(s.clicks));
     if s.shell.away.is_none() {
         v.push(c(
             &icons::COPY,
@@ -578,6 +587,7 @@ fn app(s: &State) -> Vec<Row> {
             )
         },
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
+        c(&icons::PALETTE, &clicks, "", Act::Clicks),
     ]);
     // Each language is named in itself, so it is found from either side.
     v.extend(

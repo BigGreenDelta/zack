@@ -83,6 +83,11 @@ pub enum News {
     },
     /// Whether the server hands the house rules to agents.
     House(bool),
+    /// The key of the page that has this address or had it once. None if there is no such page.
+    Page {
+        address: String,
+        found: Result<Option<String>, String>,
+    },
     Say(String),
     /// What the agents of this person do right now. Only sent when that changed.
     Now(Box<Now>),
@@ -600,6 +605,16 @@ impl Login {
     fn reload(&self) -> Option<Self> {
         self.renewed(false).ok().flatten()
     }
+    /// The login in the file when the same person signed in there once more. Only the connection is
+    /// another one, so it is still their workspace.
+    fn signed_in_again(&self) -> Option<Self> {
+        let new = Self::from_profile(&self.profile.as_ref()?.path).ok()?;
+        let person = |l: &Self| Identity {
+            connection_id: String::new(),
+            ..l.identity()
+        };
+        (person(&new) == person(self) && new.token_fits()).then_some(new)
+    }
     fn same_credentials(&self, other: &Self) -> bool {
         let key = |l: &Self| l.key.as_ref().map(SigningKey::to_bytes);
         self.token == other.token && key(self) == key(other)
@@ -819,6 +834,8 @@ struct Worker {
     asks: Vec<(String, Option<String>)>,
     /// Whether somebody looks at the house rules and wants to know if the server hands them on.
     asks_house: bool,
+    /// Addresses of pages that somebody pressed and this device does not know.
+    finds: Vec<String>,
     /// Pages we archived, as the server put them away. It shows them to nobody.
     away: HashMap<String, Value>,
     /// Pages with a question from before a restore. It is asked once the restored rows are here.
@@ -932,6 +949,7 @@ impl Worker {
             unsent: HashSet::new(),
             asks: Vec::new(),
             asks_house: false,
+            finds: Vec::new(),
             away: HashMap::new(),
             held: Default::default(),
             told: Default::default(),
@@ -988,6 +1006,33 @@ impl Worker {
         }
         owned
     }
+    /// The login to go on with: what its file has now, or the one of a new sign-in of the same person.
+    /// None when the file is somebody else's.
+    fn renewed(&self) -> Res<Option<Login>> {
+        let ours = |_: &Login| !self.resumed || self.owned();
+        let new = self.login.renewed(self.locked)?.filter(ours);
+        Ok(new.or_else(|| self.signed_in_again()))
+    }
+    fn signed_in_again(&self) -> Option<Login> {
+        let new = self.login.signed_in_again()?;
+        if new.identity() == self.login.identity() {
+            return None;
+        }
+        let same = self.store.same_person(&new.identity());
+        same.unwrap_or(false).then_some(new)
+    }
+    /// Whether the window may stay open until the next round asks the server.
+    fn still_ours(&self) -> bool {
+        self.login.reload().is_some() || self.signed_in_again().is_some()
+    }
+    /// The store went over to another login while a request was on its way. When it is a new sign-in of
+    /// the same person, the next round takes it up.
+    fn taken_over(&self) -> Fail {
+        match self.signed_in_again() {
+            Some(_) => Fail::Later("signed in again".into()),
+            None => Fail::Lost(MISMATCH),
+        }
+    }
     /// Take over what the profile file has now, once the server confirmed whose it is. Every request
     /// comes after this. False when the credentials are not those of this replica. Shows nothing yet.
     async fn admit(&mut self) -> Res<bool> {
@@ -997,11 +1042,7 @@ impl Worker {
             self.receiving(crate::signin::renew(&http, file, None))
                 .await;
         }
-        let Some(new) = self
-            .login
-            .renewed(self.locked)?
-            .filter(|_| !self.resumed || self.owned())
-        else {
+        let Some(new) = self.renewed()? else {
             return Ok(false);
         };
         if !self.proven || !new.same_credentials(&self.login) {
@@ -1014,7 +1055,7 @@ impl Worker {
             {
                 self.receiving(crate::signin::renew(&http, file, Some(&new.token)))
                     .await;
-                let next = self.login.renewed(self.locked)?;
+                let next = self.renewed()?;
                 if let Some(next) = next.filter(|n| n.token != new.token) {
                     new = next;
                     confirmed = self.receiving(new.confirm(&http)).await;
@@ -1026,7 +1067,7 @@ impl Worker {
             let Some(actor) = confirmed? else {
                 return Ok(false);
             };
-            if !self.resumed {
+            if !self.resumed || new.identity() != self.login.identity() {
                 if new.reload().is_none() || !self.store.resume(&new.identity()).map_err(sql)? {
                     return Ok(false);
                 }
@@ -1259,7 +1300,7 @@ impl Worker {
     /// after this one asks the server.
     fn meanwhile(&mut self, c: Cmd) {
         if self.note(c) && self.shown {
-            self.stay_open(&Ok(self.login.reload().is_some()));
+            self.stay_open(&Ok(self.still_ours()));
             self.stale = true;
         }
     }
@@ -1688,7 +1729,7 @@ impl Worker {
         let admitted = if self.locked {
             self.admit().await
         } else {
-            Ok(self.login.reload().is_some())
+            Ok(self.still_ours())
         };
         self.stay_open(&admitted);
     }
@@ -1737,7 +1778,7 @@ impl Worker {
                 self.call(&p, &sent.key, restores.as_deref()).await
             };
             if !self.owned() {
-                return Err(Fail::Lost(MISMATCH));
+                return Err(self.taken_over());
             }
             if matches!(response, Err(Fail::Later(_) | Fail::No(_))) {
                 self.uncertain.remove(&p.key);
@@ -2032,7 +2073,7 @@ impl Worker {
         let first = self.store.sending(p, attempt, &connection).map_err(sql)?;
         if first.is_none() {
             if !self.owned() {
-                return Err(Fail::Lost(MISMATCH));
+                return Err(self.taken_over());
             }
             // Another window may have imported a queue between recovery and flush.
             if self.store.needs_recovery(&connection).map_err(sql)? {
@@ -2172,7 +2213,7 @@ impl Worker {
                 x => x?,
             };
             if !self.owned() {
-                return Err(Fail::Lost(MISMATCH));
+                return Err(self.taken_over());
             }
             let page = SyncPage::parse(&v, since).ok_or_else(invalid)?;
             if page_restores.get_or_insert_with(|| page.restores.clone()) != &page.restores {
@@ -3424,6 +3465,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         i.expires = due(&d["expires_at"]);
         i.sided = d["side"].is_string();
         i.private = d["scope"] == "private";
+        i.ends = d["expires_at"]
+            .as_str()
+            .filter(|_| d["status"] == "backlog")
+            .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map(|at| at.with_timezone(&Local).date_naive());
         i.side = if d["side"] == "sales" {
             Side::Sales
         } else {
@@ -3680,7 +3726,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 Some("pending" | "pending_release")
             );
             // Without a card nobody here can answer it.
-            open && r.data["card"].is_object() && r.data["from"] == a.id.as_str()
+            let waits = r.data["body"]["mention"].is_null();
+            open && waits && r.data["card"].is_object() && r.data["from"] == a.id.as_str()
         });
         let caps = a.data["capabilities"].as_array().into_iter().flatten();
         db.agents.push(Agent {
@@ -3733,6 +3780,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let kind = match d["kind"].as_str() {
             Some("handoff") => AskKind::Handoff,
             Some("key") => AskKind::Keys,
+            _ if b["mention"].is_string() => AskKind::Mention,
             _ if b["notice"] == true => AskKind::Notice,
             _ if b["several"] == true => AskKind::Multi,
             _ => AskKind::Single,
@@ -3823,6 +3871,12 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 ],
                 asked(),
             ),
+            AskKind::Mention => {
+                // The first line stands for the comment in the list, the rest follows below it.
+                let text = s(&b["question"]);
+                let (first, rest) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
+                (first.trim().into(), rest.trim().into(), vec![], vec![])
+            }
             _ => {
                 let mut o: Vec<Opt> = b["options"]
                     .as_array()

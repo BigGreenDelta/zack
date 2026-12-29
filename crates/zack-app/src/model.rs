@@ -232,6 +232,8 @@ pub struct Issue {
     pub private: bool,
     /// Its place in the order set by hand. 0 means nobody moved it, see [`Issue::seat`].
     pub position: f64,
+    /// Of a backlog issue: when it is archived unless somebody keeps it.
+    pub ends: Option<NaiveDate>,
 }
 impl Issue {
     /// Sorts by the last change, newest first. The server says a time, the sample says "2h".
@@ -292,6 +294,7 @@ impl Issue {
             becomes: String::new(),
             private: false,
             position: 0.0,
+            ends: None,
         }
     }
     pub fn canceled(&self) -> bool {
@@ -501,8 +504,16 @@ pub enum AskKind {
     Proposal,
     /// Something to know that cannot be answered here.
     Notice,
+    /// A comment names this person. It is read and put away, or answered on its issue.
+    Mention,
     /// An issue that leaves the backlog soon: keep it or let it go.
     Backlog,
+}
+impl AskKind {
+    /// It only tells, so nothing is decided on its card.
+    pub fn tells(self) -> bool {
+        matches!(self, Self::Notice | Self::Mention)
+    }
 }
 /// The kind of a project in words.
 pub fn tier(k: &str) -> &str {
@@ -520,7 +531,7 @@ pub enum Does {
     Answer,
     Approve,
     Reject,
-    /// Shows a change in full. Only then it can be approved.
+    /// Shows a change in full, or only what differs again.
     ShowAll,
     /// Shows it on the server's own page, which knows fields that this version does not.
     Open,
@@ -553,7 +564,16 @@ impl Suggested {
             Offer::ShowAll => Opt::new(t!("model.show_all"), Does::ShowAll),
             Offer::Never(_) => return self.unread(),
         };
-        vec![yes, Opt::new(t!("model.reject"), Does::Reject)]
+        let mut all = vec![yes, Opt::new(t!("model.reject"), Does::Reject)];
+        if all[0].does == Does::Approve && self.card.differs() {
+            let whole = if self.full {
+                t!("first-morning.show_only_what_changes")
+            } else {
+                t!("first-morning.show_the_whole_text")
+            };
+            all.push(Opt::new(whole, Does::ShowAll));
+        }
+        all
     }
     /// What is left where the card cannot show the change.
     pub fn unread(&self) -> Vec<Opt> {
@@ -1442,6 +1462,8 @@ impl Db {
             .inbox
             .iter()
             .chain(&self.snoozed)
+            // Nothing waits for somebody who is only mentioned.
+            .filter(|a| a.kind != AskKind::Mention)
             .map(|a| a.issue.as_str())
             .filter(|s| !s.is_empty())
             .collect();

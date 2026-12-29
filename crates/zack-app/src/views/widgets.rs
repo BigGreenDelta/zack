@@ -465,7 +465,13 @@ pub fn button(
     keys: &str,
     act: Act,
 ) -> El {
-    button_press(t, kind, icon_, label, keys, on(act))
+    let press = on(act);
+    button_press(t, kind, icon_, label, keys, move |s, tx| {
+        if kind == Kind::Quiet {
+            return press(s, tx);
+        }
+        s.press(|s| press(s, tx));
+    })
 }
 
 pub(super) fn button_press(

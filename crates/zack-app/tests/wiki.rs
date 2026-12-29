@@ -1130,6 +1130,74 @@ fn the_insert_menu_shows_that_it_goes_on_and_follows_the_keys() {
     assert!(row.0 >= top && row.1 <= end, "{row:?} in {top} to {end}");
 }
 
+/// Whoever writes with the mouse gets the marks above the words they selected.
+#[test]
+fn selected_words_get_their_marks_from_a_bar() {
+    let mut ui = Ui::of("A plain line");
+    ui.enter(0);
+    assert!(ui.0.find("marks").is_none(), "nothing is selected");
+    ui.cmd('a');
+    for (key, want) in [
+        ("mark-bold", "**A plain line**"),
+        // Two stars are not italic, so it adds one and takes only that one away.
+        ("mark-italic", "***A plain line***"),
+        ("mark-italic", "**A plain line**"),
+        ("mark-bold", "A plain line"),
+        ("mark-code", "`A plain line`"),
+        ("mark-code", "A plain line"),
+        ("mark-heading", "## A plain line"),
+        ("mark-heading", "A plain line"),
+    ] {
+        ui.click(key);
+        assert_eq!(ui.md().trim(), want, "{key}");
+        assert!(
+            ui.0.find("marks").is_some(),
+            "{key} keeps the words selected"
+        );
+    }
+    ui.click("mark-link");
+    assert!(ui.0.find("marks").is_none(), "the address comes next");
+    ui.write("example.org");
+    assert_eq!(ui.md().trim(), "[A plain line](https://example.org)");
+}
+
+/// The menu of a page says where it can go, and never offers what would close a loop.
+#[test]
+fn a_page_moves_below_another_one_from_its_menu() {
+    let mut ui = Ui::of("");
+    let top = ui.0.state.page.clone();
+    ui.0.update(|s, tx| s.run(Act::Wiki(Do::New(Some(s.page.clone()), false)), tx));
+    ui.frames();
+    let inside = ui.0.state.page.clone();
+    let s = &ui.0.state;
+    let places = |id: &str| -> Vec<String> {
+        s.places(s.db.page(id).unwrap())
+            .map(|p| p.id.clone())
+            .collect()
+    };
+    assert!(!places(&top).contains(&top), "not below itself");
+    assert!(!places(&top).contains(&inside), "not below its own page");
+    assert!(!places(&inside).contains(&top), "it is there already");
+    let to = places(&inside).first().unwrap().clone();
+    ui.0.update(|s, tx| s.run(Act::Wiki(Do::Below(inside.clone())), tx));
+    ui.frames();
+    let act = Act::Wiki(Do::Move(inside.clone(), Some(to.clone())));
+    let Some(zack_app::state::Overlay::Menu(m)) = &ui.0.state.ov else {
+        panic!("no menu")
+    };
+    assert!(m.items.iter().any(|i| i.act == act));
+    ui.0.update(|s, tx| s.run(act, tx));
+    ui.frames();
+    let below =
+        ui.0.state
+            .db
+            .pages
+            .iter()
+            .filter(|p| p.parent.as_ref() == Some(&to));
+    let leaf = inside.rsplit('/').next().unwrap();
+    assert!(below.into_iter().any(|p| p.id.ends_with(leaf)));
+}
+
 #[test]
 fn how_we_work_is_written_on_top_of_the_wiki() {
     let mut ui = Ui::of("Text");

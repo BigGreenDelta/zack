@@ -144,7 +144,7 @@ pub fn said(s: &State, text: &str) -> El {
     let (words, ids) = in_text(text);
     let mut e = col();
     if !words.is_empty() {
-        e = e.child(para(&words, BODY, t.ink).selectable(true));
+        e = e.child(super::wiki::written(s, &words).selectable(true));
     }
     if ids.is_empty() {
         return e;

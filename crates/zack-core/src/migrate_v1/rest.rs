@@ -426,6 +426,7 @@ impl Mapper<'_> {
                 recommended: recommended.map(str::to_owned),
                 fallback: text(question, "fallback").map(str::to_owned),
                 notice: false,
+                mention: None,
                 several: false,
                 open: vec![],
                 call: None,

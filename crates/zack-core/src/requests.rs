@@ -972,7 +972,7 @@ pub async fn inbox_list(
         human_of!("r.workspace_id", "r.claimed_by"),
         " AS claimant_owner FROM requests r WHERE r.workspace_id=$1 AND r.archived_at IS NULL
          ), cards AS (
-           SELECT 'request' AS source,m.id,m.created_at AS at,m.issue_id AS issue FROM mine m WHERE
+           SELECT 'request' AS source,m.id,m.created_at AS at,CASE WHEN m.body->>'mention' IS NULL THEN m.issue_id END AS issue FROM mine m WHERE
              NOT (m.kind='key' AND EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1 AND h.key_batch_id=m.id AND h.id<>m.id
                     AND h.kind='handoff' AND h.state IN ('open','pending_release')))
              AND (($3 AND (m.target_id=$2 OR $4 AND m.claimant_owner=$2))
@@ -1455,6 +1455,7 @@ pub async fn request_ask(
             Some(call) => Some(crate::services::asked(tx, &viewer, to.id, call).await?),
             None => None,
         },
+        mention: None,
     };
     let mut body = json(&body)?;
     if shared {
@@ -1472,6 +1473,80 @@ pub async fn request_ask(
     opened(tx, call, "request.ask", &r, to.id).await?;
     project(tx, &viewer, &r).await
 }
+/// Tells one person that a comment names them. The card is a notice, so nothing waits for it.
+pub(crate) async fn mention(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    frame: &mut Frame,
+    (issue, shared): (Id, bool),
+    (comment, text): (Id, &str),
+    person: Id,
+) -> Result<(), ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let now = now(tx).await?;
+    let ctx = machine::Ctx {
+        target_human: true,
+        ..context(viewer.context(now, true, Rev::ZERO, Rev::ZERO))
+    };
+    let event = machine::Event::Open {
+        kind: RequestKind::Ask,
+        target: Some(person),
+        deadline: Some(now + chrono::TimeDelta::days(30)),
+        fallback: false,
+        form: None,
+    };
+    let (next, _) = machine::step(None, event, ctx)?;
+    let mut body = json(&RequestBody::Ask {
+        question: text.into(),
+        options: None,
+        recommended: None,
+        fallback: None,
+        notice: true,
+        several: false,
+        mention: Some(comment),
+    })?;
+    if shared {
+        body[SHARED] = true.into();
+    }
+    let new = New {
+        id: Id::now_v7(),
+        kind: next.kind,
+        target: next.target,
+        issue: Some(issue),
+        body,
+        deadline: next.deadline,
+    };
+    let r = insert(tx, &viewer, new, next.state).await?;
+    announced(frame, "request.ask", &r, person)
+}
+/// The comment is taken back, so nobody has to read it any more.
+pub(crate) async fn unmention(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    comment: Id,
+) -> Result<(), ErrorCode> {
+    let open: Vec<Id> = sqlx::query_scalar(
+        "SELECT id FROM requests WHERE workspace_id=$1 AND kind='ask' AND state='pending' AND body->>'mention'=$2::text ORDER BY id",
+    )
+    .bind(call.auth.workspace)
+    .bind(comment)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut frame = Frame::default();
+    for id in &open {
+        let mut r = one(tx, call.auth.workspace, *id).await?;
+        let before = r.state;
+        r.state = RequestState::Withdrawn;
+        r.snoozed_until = None;
+        let r = save(tx, call.auth.workspace, &r).await?;
+        moved(&mut frame, "request.stop", Some(before), &r, vec![])?;
+    }
+    if open.is_empty() {
+        return Ok(());
+    }
+    frame.stage(tx, call.auth).await
+}
 /// Address a fresh card to one person.
 async fn opened(
     tx: &mut Tx<'_>,
@@ -1481,7 +1556,11 @@ async fn opened(
     recipient: Id,
 ) -> Result<(), ErrorCode> {
     let mut frame = Frame::default();
-    let event = moved(&mut frame, op, None, r, vec![])?;
+    announced(&mut frame, op, r, recipient)?;
+    frame.stage(tx, call.auth).await
+}
+fn announced(frame: &mut Frame, op: &str, r: &Record, recipient: Id) -> Result<(), ErrorCode> {
+    let event = moved(frame, op, None, r, vec![])?;
     frame.signal(
         event,
         SignalKind::Approval,
@@ -1490,7 +1569,7 @@ async fn opened(
         vec![recipient],
         None,
     );
-    frame.stage(tx, call.auth).await
+    Ok(())
 }
 
 /// Ask for the keys of a handoff in the requester's name, bound to one installation.
@@ -2111,7 +2190,8 @@ pub async fn request_stop(
     let told: Vec<Id> = [Some(r.requester), r.target, r.claimant]
         .into_iter()
         .flatten()
-        .filter(|a| *a != viewer.actor)
+        // Whoever wrote the comment need not hear that it was read.
+        .filter(|a| *a != viewer.actor && r.text("mention").is_none())
         .collect();
     frame.signal(event, SignalKind::Outcome, r.subject(), None, told, None);
     frame.stage(tx, call.auth).await?;
@@ -2166,6 +2246,7 @@ pub(crate) async fn sweep(
     }
     let mut to = vec![r.requester];
     to.extend(r.claimant);
+    to.retain(|_| r.text("mention").is_none());
     frame.signal(event, SignalKind::Outcome, r.subject(), None, to, None);
     let origin = crate::sync::Origin {
         workspace,

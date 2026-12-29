@@ -771,9 +771,14 @@ impl Editor {
         if b.kind == kind {
             return;
         }
-        let at = self.caret().map_or(usize::MAX, |c| c.focus);
+        let mut to = Caret::at(id, usize::MAX);
+        if let Some(c) = self.caret() {
+            // What is selected in this block stays selected.
+            let here = c.spot == to.spot;
+            (to.anchor, to.focus) = (if here { c.anchor } else { c.focus }, c.focus);
+        }
         self.become_kind(n, b, kind);
-        self.land(Caret::at(id, at));
+        self.land(to);
     }
     /// Tick or untick. One character of the page changes.
     pub fn toggle(&mut self, id: u64) {

@@ -9,7 +9,7 @@ use rune::text::{RichLayoutOptions, measure, measure_with};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
 use std::borrow::Cow;
 use zack_i18n::worded;
-use zack_proto::card::{HIDDEN, Offer, spelled};
+use zack_proto::card::{HIDDEN, Offer, Part, spelled};
 
 const CARD: f32 = 592.0;
 /// Below this the access times no longer have room for their note beside them.
@@ -31,6 +31,8 @@ const END: f32 = 4.0;
 /// What an answer needs beside its text: the edges, the number, a mark. With a box to tick likewise.
 const OPTION: f32 = 84.0;
 const TICKS: f32 = 80.0;
+/// Where the lines of a difference begin, behind the sign that says what became of them.
+const SIGN: f32 = 18.0;
 /// Above and below text that stands in more than one line.
 const PAD: f32 = 8.0;
 const TOO_SMALL: &str = "This window is too small to show all of it.";
@@ -89,7 +91,7 @@ impl Fit {
         // The field for an answer in own words has its place as well, until the text is so large that
         // the question or an answer would have to go for it.
         let reply = match a.kind {
-            AskKind::Proposal | AskKind::Notice | AskKind::Backlog => 0.0,
+            AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog => 0.0,
             _ if s.shell.zoom() < 1.3 => {
                 let said = s.reply.get(&a.id).map_or("", |x| &x.text);
                 let review = a.kind == AskKind::Review;
@@ -160,6 +162,12 @@ fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
     let shown = a.suggested.iter().flat_map(|x| x.card.shown(x.full));
     for (n, l) in shown.enumerate() {
         all.push((if n == 0 { 8.0 } else { 10.0 }, (18.0, 1.0)));
+        for part in &l.parts {
+            all.push((0.0, lines(&said(part).1, CONTEXT, 22.0, fit.room - SIGN)));
+        }
+        if !l.parts.is_empty() {
+            continue;
+        }
         let before = l.before.as_deref().unwrap_or_default();
         let both = [(before, CONTEXT), (l.after.as_str(), CONTEXT)];
         let mut space = 0.0;
@@ -229,7 +237,7 @@ fn below(s: &State, a: &Ask, fit: Fit) -> f32 {
         true => (fit.room - TICKS, 48.0),
         false => (fit.room - OPTION, 0.0),
     };
-    if a.kind == AskKind::Notice {
+    if a.kind.tells() {
         return 0.0;
     }
     let why = unread(s, a).map_or(0.0, |x| high(&x, CONTEXT, fit.room) + space);
@@ -594,6 +602,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         AskKind::Review => t!("inbox.finished"),
         AskKind::Proposal => t!("inbox.suggests"),
         AskKind::Notice => t!("inbox.waits_in_its_own_window"),
+        AskKind::Mention => t!("first-morning.mentioned_you"),
         AskKind::Backlog => t!("inbox.has_it_in_the_backlog"),
         _ => t!("inbox.asks"),
     };
@@ -683,7 +692,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         .children(time);
     body = match a.kind {
         AskKind::Multi if !s.cut(a) => body.child(ticks(sheet, a, fit)).child(confirm(s, a, room)),
-        AskKind::Notice => body,
+        AskKind::Notice | AskKind::Mention => body,
         _ => body.child(options(sheet, a, fit)),
     };
     let none = TextEdit::default();
@@ -695,6 +704,8 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
         .placeholder(
             if review {
                 t!("inbox.or_say_what_is_missing")
+            } else if a.opts.is_empty() {
+                t!("overlays.your_answer")
             } else {
                 t!("inbox.or_answer_in_your_own")
             },
@@ -721,7 +732,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     // Neither takes words of one's own, but the keyboard can still be with an older reply.
     let mute = matches!(
         a.kind,
-        AskKind::Proposal | AskKind::Notice | AskKind::Backlog
+        AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog
     );
     let line = interrupted(s, tight).map(|e| {
         e.key("interrupted")
@@ -769,6 +780,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     }
     let mut foot = footer(s);
     // Finished work stays until it is accepted or sent back.
+    let mention = a.kind == AskKind::Mention;
     if !review {
         foot = foot
             .child(
@@ -786,13 +798,32 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
                 button(
                     t,
                     Kind::Quiet,
-                    Some(&icons::X),
-                    t!("inbox.dismiss"),
+                    Some(if mention { &icons::CHECK } else { &icons::X }),
+                    if mention {
+                        t!("first-morning.done")
+                    } else {
+                        t!("inbox.dismiss")
+                    },
                     "E",
                     Act::Dismiss(a.id.clone()),
                 )
                 .key("dismiss"),
             );
+        if mention && !a.issue.is_empty() {
+            let open = Act::Open(a.issue.clone());
+            let key = if s.unread() { "" } else { "ret" };
+            foot = foot.child(gap()).child(
+                button(
+                    t,
+                    Kind::Secondary,
+                    None,
+                    t!("first-morning.open_the_issue"),
+                    key,
+                    open,
+                )
+                .key("open-issue"),
+            );
+        }
     }
     foot = foot.child(gap());
     if let Some(i) = s.db.issue(&a.issue).filter(|i| !i.blocks.is_empty()) {
@@ -814,6 +845,12 @@ fn changes(sheet: &Sheet, x: &Suggested, room: f32) -> El {
     let mut e = col().gap(10.0).mt(8.0);
     for (n, l) in shown.iter().enumerate() {
         let name = sheet.text(&format!("field-{n}"), &worded(&l.field), META, t.ink3);
+        if !l.parts.is_empty() {
+            let parts = l.parts.iter().enumerate();
+            let parts = parts.map(|(m, p)| part(sheet, &format!("part-{n}-{m}"), p));
+            e = e.child(col().child(name).children(parts));
+            continue;
+        }
         let after = sheet.text(&format!("after-{n}"), &l.after, CONTEXT, t.ink);
         let value = match &l.before {
             None => after,
@@ -838,6 +875,38 @@ fn changes(sheet: &Sheet, x: &Suggested, room: f32) -> El {
     match x.offer() {
         Offer::Never(why) => e.child(sheet.text("never", &worded(&why), CONTEXT, t.ink2)),
         _ => e,
+    }
+}
+
+/// The sign and the words of a part. How much is left out is said by us.
+fn said(part: &Part) -> (&'static str, Cow<'_, str>) {
+    match part {
+        Part::Rest(n) => ("", tn!("first-morning.lines_stay", *n).into()),
+        part => part.told(),
+    }
+}
+/// Some lines of a difference. The sign says it without the color.
+fn part(sheet: &Sheet, slot: &str, part: &Part) -> El {
+    let t = &sheet.s.t;
+    let (sign, words) = said(part);
+    let (mark, ink, ground) = match part {
+        Part::New(_) => (t.done.glyph, t.ink, Some(t.done.solid.alpha(0.14))),
+        Part::Gone(_) => (t.blocked.glyph, t.ink2, Some(t.blocked.solid.alpha(0.12))),
+        Part::Same(_) => (t.ink3, t.ink2, None),
+        Part::Rest(_) => (t.ink3, t.ink3, None),
+    };
+    let e = row()
+        .items_start()
+        .child(txt(sign, CONTEXT, mark).w(SIGN).pl(4.0))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .child(sheet.text(slot, &words, CONTEXT, ink)),
+        );
+    match ground {
+        Some(ground) => e.fill(ground),
+        None => e,
     }
 }
 
@@ -1199,8 +1268,8 @@ fn answers(s: &State, a: &Ask) -> Vec<Answer> {
     all.collect()
 }
 
-/// One answer: key cap, label, consequence.
-fn option(sheet: &Sheet, n: usize, a: &Answer, fit: Fit, act: Act) -> El {
+/// One answer: key cap, label, consequence. `by_number`: Enter only reads on here.
+fn option(sheet: &Sheet, n: usize, a: &Answer, fit: Fit, by_number: bool, act: Act) -> El {
     let s = sheet.s;
     let t = &s.t;
     let mut e = row()
@@ -1235,7 +1304,7 @@ fn option(sheet: &Sheet, n: usize, a: &Answer, fit: Fit, act: Act) -> El {
             (&a.note, if a.filled { META_M } else { META }, sub),
             fit.room - OPTION,
         ));
-    if a.filled && !s.unread() {
+    if a.filled && !by_number {
         e = e.child(cap(t, [Cap::I(&icons::REPLY)], true));
     }
     let name = if a.note.is_empty() {
@@ -1256,11 +1325,14 @@ fn options(sheet: &Sheet, a: &Ask, fit: Fit) -> El {
     let s = sheet.s;
     let why = unread(s, a);
     let all = answers(s, a).into_iter().enumerate();
+    let by_number = s.unread() || s.paged(a);
     col()
         .mt(18.0)
         .gap(step(fit).1)
         .children(why.map(|x| para(x, CONTEXT, s.t.ink2).wrap_anywhere()))
-        .children(all.map(|(n, x)| option(sheet, n, &x, fit, Act::Choose(a.id.clone(), n))))
+        .children(
+            all.map(|(n, x)| option(sheet, n, &x, fit, by_number, Act::Choose(a.id.clone(), n))),
+        )
 }
 
 fn keys(sheet: &Sheet, a: &Ask, room: f32) -> El {
@@ -1362,7 +1434,7 @@ fn confirm(s: &State, a: &Ask, room: f32) -> El {
         None,
         &label,
         // Until all of it was in sight, Enter reads on.
-        if s.unread() { "" } else { "ret" },
+        if s.unread() || s.paged(a) { "" } else { "ret" },
         Act::Choose(a.id.clone(), 0),
     )
     .h(36.0)

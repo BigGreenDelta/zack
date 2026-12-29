@@ -1174,6 +1174,14 @@ pub enum RequestBody {
         )]
         #[schemars(with = "Calls")]
         call: Option<Calls>,
+        /// The comment that names this person. Its text is the question.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "Id")]
+        mention: Option<Id>,
     },
     Handoff {
         #[serde(

@@ -534,6 +534,25 @@ fn theme(s: &State, height: f32) -> El {
         stop(t, e.on_press(on(Act::Accent(a))))
     };
     let named = s.accent_over.unwrap_or(t.accent_name);
+    let heard = |key: &'static str, name: &'static str, cap_: &'static str, on_: bool, act| {
+        let e = row()
+            .key(key)
+            .h(28.0)
+            .px(6.0)
+            .gap(8.0)
+            .items_center()
+            .radius(6.0)
+            .hover_fill(t.hover)
+            .held(t.pressed)
+            .child(checkbox(t, on_))
+            .child(txt(name, META_M, t.ink2))
+            .child(gap())
+            .child(cap(t, [Cap::T(cap_)], false))
+            .role("checkbox")
+            .checked(on_)
+            .label(name);
+        stop(t, e.on_press(on(act)))
+    };
     // It stands 90 above the lower edge, and a small or zoomed window has less room than it wants.
     let held = pane("looks")
         .max_h(height - 112.0)
@@ -568,25 +587,19 @@ fn theme(s: &State, height: f32) -> El {
         )
         .children(s.can_glass().then(|| glass(t, t.glass)))
         .child(hair(t.line).my(7.0))
-        .child(stop(
-            t,
-            row()
-                .key("sounds")
-                .h(28.0)
-                .px(6.0)
-                .gap(8.0)
-                .items_center()
-                .radius(6.0)
-                .hover_fill(t.hover)
-                .held(t.pressed)
-                .child(checkbox(t, s.sounds))
-                .child(txt(t!("overlays.sounds"), META_M, t.ink2))
-                .child(gap())
-                .child(cap(t, [Cap::T("S")], false))
-                .role("checkbox")
-                .checked(s.sounds)
-                .label(t!("overlays.sounds"))
-                .on_press(on(Act::Sounds)),
+        .child(heard(
+            "sounds",
+            t!("overlays.sounds"),
+            "S",
+            s.sounds,
+            Act::Sounds,
+        ))
+        .child(heard(
+            "clicks",
+            t!("first-morning.clicks"),
+            "K",
+            s.sounds && s.clicks,
+            Act::Clicks,
         ));
     let e = col()
         .key("theme-popover")

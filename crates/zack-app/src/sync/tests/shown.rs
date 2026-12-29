@@ -60,7 +60,7 @@ impl Desk {
             s.poll(tx.clock(), tx);
         });
     }
-    fn tell(&self, news: News) {
+    pub(super) fn tell(&self, news: News) {
         self.tell_at(news, Frame::default());
     }
     pub(super) fn tell_at(&self, news: News, frame: Frame) {
@@ -184,6 +184,15 @@ impl Desk {
         std::iter::from_fn(|| self.cmds.try_recv().ok())
             .filter_map(|c| match c {
                 Cmd::Write(p, ..) => Some((p.op, p.input)),
+                _ => None,
+            })
+            .collect()
+    }
+    /// The addresses of pages that the server was asked for since the last look.
+    pub(super) fn finds(&mut self) -> Vec<String> {
+        std::iter::from_fn(|| self.cmds.try_recv().ok())
+            .filter_map(|c| match c {
+                Cmd::Page(PageCmd::Find(address)) => Some(address),
                 _ => None,
             })
             .collect()
@@ -1119,8 +1128,8 @@ impl Desk {
         let ([_, top, _, room], [_, y, _, h]) = (pane.unwrap().rect, text.rect);
         y + h - top - room
     }
-    /// Presses Enter until something goes to the server, with a moment after each. Returns how often
-    /// it only read on. Up to the last one the end of the change was still to come.
+    /// Presses Enter until it says that this was all, and then the key of the first answer. Returns
+    /// how often it only read on. Up to the last one the end of the change was still to come.
     fn enters(&mut self, end: &str) -> usize {
         let mut seen = self.below(end) <= 1.0;
         for n in 0..20 {
@@ -1130,12 +1139,19 @@ impl Desk {
                 seen || reads,
                 "the end is out of sight and Enter would answer"
             );
-            self.down(Key::Enter);
-            self.next(1.0 / 60.0);
+            self.enter();
+            assert_eq!(self.sent(), [], "Enter went from reading into an answer");
             if !reads {
+                assert!(
+                    self.toast().contains("Press 1 for"),
+                    "said “{}”",
+                    self.toast()
+                );
+                self.enter();
+                assert_eq!(self.sent(), []);
+                self.keys("1");
                 return n;
             }
-            assert_eq!(self.sent(), []);
             self.wait(0.0);
             seen |= self.below(end) <= 1.0;
             self.wait(0.5);
@@ -1146,15 +1162,19 @@ impl Desk {
 
 #[test]
 fn enter_reads_on_until_all_of_it_was_in_sight() {
-    let lines = |end: &str| format!("{}Total {end}", "Reference\n".repeat(36));
+    // Every line differs, so the difference is as long as both of them.
+    let lines = |end: &str| {
+        let line = |n| format!("Reference {n} of {end}\n");
+        (0..36).map(line).collect::<String>() + &format!("Total {end}")
+    };
     let mut d = Desk::new("i2");
     d.sync(|d| rewrites(d, 0, &lines("1000"), &lines("1999")));
     d.wait(1.0);
-    assert!(d.below("1999") > 0.0);
+    assert!(d.below("Total 1999") > 0.0);
     // Neither a number nor an answer by any other way gets ahead of it.
     d.keys("1");
     d.ignored(REST);
-    assert!(d.enters("1999") > 0);
+    assert!(d.enters("Total 1999") > 0);
     assert_eq!(d.answered("i2")["decision"], "approve");
 
     // In full it is another version, of which only the part in sight has been seen.
@@ -1178,9 +1198,12 @@ fn enter_reads_on_until_all_of_it_was_in_sight() {
     d.wait(1.0);
     d.scroll(5000.0);
     d.wait(1.0);
-    assert!(d.below("1999") <= 0.0 && d.ui.state.unread());
+    assert!(d.below("Total 1999") <= 0.0 && d.ui.state.unread());
+    let end = d.places();
     d.keys("1");
     d.ignored(REST);
+    d.wait(0.0);
+    assert_ne!(d.places(), end, "it did not go back to what was left out");
 
     // Turning it down needs no reading.
     let mut d = Desk::new("i2");
@@ -1281,7 +1304,7 @@ fn narrower_and_higher(from: (f32, f32), to: (f32, f32), before: &str, text: &st
 }
 
 impl Desk {
-    fn rect(&self, key: &str) -> Option<[f32; 4]> {
+    pub(super) fn rect(&self, key: &str) -> Option<[f32; 4]> {
         let all = self.ui.elements();
         let e = all.iter().find(|e| e.key.as_deref() == Some(key));
         e.map(|e| e.rect)
@@ -1650,8 +1673,140 @@ fn a_suggestion_in_full_is_a_new_version_and_stays_open() {
     // News about something else leave it as it is, and cost no wait.
     d.sync(|d| Arc::make_mut(&mut d.issues[0]).title = "Something else".into());
     assert!(full(&d));
+    // The same key that opened it goes on reading and never approves.
+    d.enter();
+    assert_eq!(d.sent(), []);
+    d.keys("1");
+    assert_eq!(d.answered("i2")["decision"], "approve");
+}
+
+/// A long page that changes shows what comes and what goes. The whole of it is one key away, and the
+/// same key leads back.
+#[test]
+fn a_long_change_shows_only_what_differs() {
+    let old: Vec<String> = (0..300).map(|n| format!("Paragraph {n} stays.")).collect();
+    let mut new = old.clone();
+    new[150] = "Paragraph 150 is new.".into();
+    let mut d = Desk::new("i2");
+    d.sync(|d| rewrites(d, 0, &old.join("\n"), &new.join("\n")));
+    d.wait(1.0);
+    let shows = |d: &Desk, text: &str| {
+        let all = d.ui.elements();
+        all.iter()
+            .any(|e| e.text.as_ref().is_some_and(|t| t.contains(text)))
+    };
+    for text in [
+        "Paragraph 150 stays.",
+        "Paragraph 150 is new.",
+        "149 lines stay as they are",
+    ] {
+        assert!(shows(&d, text), "{text}");
+    }
+    assert!(!shows(&d, "Paragraph 7 stays."));
+    assert!(!d.ui.state.unread(), "a small change fits the window");
+    d.keys("3");
+    d.wait(1.0);
+    assert_eq!(d.sent(), []);
+    assert!(shows(&d, "Paragraph 7 stays.") && d.ui.state.unread());
+    d.keys("3");
+    d.wait(1.0);
+    assert!(!shows(&d, "Paragraph 7 stays.") && !d.ui.state.unread());
+    // Read at a glance, so Enter approves as on every short card.
     d.enter();
     assert_eq!(d.answered("i2")["decision"], "approve");
+}
+
+/// Whoever pages fast, or presses End, is never told that a press did not count.
+#[test]
+fn whoever_presses_end_is_led_to_the_rest_or_can_answer() {
+    let text = |end: &str| {
+        let line = |n| format!("Reference {n} of {end}\n");
+        (0..60).map(line).collect::<String>()
+    };
+    let desk = || {
+        let mut d = Desk::new("i2");
+        d.sync(|d| rewrites(d, 0, &text("1000"), &text("1999")));
+        d.wait(0.0);
+        d.wait(0.5);
+        d
+    };
+    let frames = |d: &mut Desk| {
+        for _ in 0..4 {
+            d.next(1.0 / 60.0);
+        }
+    };
+    // Page by page as fast as it draws, then the answer at once.
+    let mut d = desk();
+    for _ in 0..20 {
+        d.key(Key::PageDown);
+        frames(&mut d);
+    }
+    assert!(!d.ui.state.unread());
+    d.keys("1");
+    assert_eq!(
+        d.answered("i2")["decision"],
+        "approve",
+        "said “{}”",
+        d.toast()
+    );
+
+    // End leaves the middle out. The answer leads there instead, and from there on Enter reads.
+    let mut d = desk();
+    d.key(Key::End);
+    frames(&mut d);
+    d.keys("1");
+    assert_eq!(d.sent(), []);
+    assert!(!d.toast().contains("Not counted"), "said “{}”", d.toast());
+    d.wait(0.5);
+    assert!(d.enters("Reference 59 of 1999") > 0);
+    assert_eq!(d.answered("i2")["decision"], "approve");
+
+    // Turning it down needs none of it.
+    let mut d = desk();
+    d.key(Key::End);
+    frames(&mut d);
+    d.keys("2");
+    assert_eq!(
+        d.answered("i2")["decision"],
+        "reject",
+        "said “{}”",
+        d.toast()
+    );
+}
+
+/// A mention tells and asks for nothing. Enter goes where the comment stands, E puts it away.
+#[test]
+fn a_mention_is_read_and_put_away() {
+    let mention = |d: &mut Db| {
+        let a = &mut d.inbox[0];
+        (a.kind, a.q) = (AskKind::Mention, "@Mara can you look at this?".into());
+        (a.cx, a.issue) = (String::new(), "Z-42".into());
+        a.opts.clear();
+        d.derive();
+    };
+    let mut d = Desk::new("i2");
+    d.sync(mention);
+    d.wait(1.0);
+    assert_ne!(
+        d.ui.state.db.issue("Z-42").unwrap().st,
+        crate::model::St::Needs
+    );
+    d.keys("1r");
+    assert_eq!(d.sent(), []);
+    d.enter();
+    assert_eq!(d.ui.state.open.as_deref(), Some("Z-42"));
+    assert_eq!(d.sent(), []);
+
+    let mut d = Desk::new("i2");
+    d.sync(mention);
+    d.wait(1.0);
+    d.keys("e");
+    let sent = d.sent();
+    assert_eq!(sent.len(), 1, "said “{}”", d.toast());
+    assert_eq!(
+        (sent[0].0.as_str(), &sent[0].1["reason"]),
+        ("request.stop", &json!("Seen"))
+    );
 }
 
 #[test]

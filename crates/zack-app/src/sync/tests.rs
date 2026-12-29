@@ -9,6 +9,7 @@ mod archive;
 mod pages;
 
 mod kept;
+mod links;
 mod shown;
 mod steps;
 mod target;
@@ -1549,6 +1550,49 @@ fn queued_writes_never_reach_the_workspace_a_profile_switched_to() {
         let titles = f.seen.iter().filter(|s| s.line.starts_with("POST"));
         let titles: Vec<_> = titles.map(|s| &s.body["patch"]["title"]).collect();
         assert_eq!(titles, ["For the old workspace", "Typed afterwards"]);
+    }
+}
+
+/// The same person signs in once more while the window is open, as "Try again" for the agents does.
+/// The connection is a new one and the workspace is the same, so nothing closes and nothing is lost.
+#[test]
+fn a_new_sign_in_of_the_same_person_keeps_the_workspace() {
+    let locked = |n: &News| matches!(n, News::Locked(_));
+    for ids in [[1, 2, 9], [1, 9, 9]] {
+        let same = ids == [1, 2, 9];
+        let (origin, fake) = serve();
+        fake.lock().unwrap().who = [("new-token".to_string(), ids)].into();
+        let device = Device::new(&origin);
+        // Only the file that is named after the person may change its connection.
+        let file = device.0.join(device.login().identity().work_file());
+        let mut h = start(device.login(), Some(file), || {}).unwrap();
+        let mut rest = VecDeque::new();
+        until(&mut h, &mut rest, |n| titled(n, "Verify webhooks"));
+        fake.lock().unwrap().down = true;
+        h.send("issue.update", "4".into(), edit("Typed before"));
+        until(&mut h, &mut rest, |n| queued(n, 1));
+        device.sign_in_as(&origin, "new-token", ids);
+        fake.lock().unwrap().down = false;
+        h.retry("nothing".into());
+        if !same {
+            until(&mut h, &mut rest, locked);
+            let foreign = posts(&fake).into_iter().any(|p| p.0 == "Bearer new-token");
+            assert!(!foreign, "another person sent it");
+            continue;
+        }
+        until(&mut h, &mut rest, |n| {
+            assert!(!locked(n), "the workspace closed");
+            queued(n, 0)
+        });
+        h.send("issue.update", "5".into(), edit("Typed afterwards"));
+        until(&mut h, &mut rest, |n| {
+            assert!(!locked(n), "the workspace closed");
+            titled(n, "Typed afterwards")
+        });
+        let sent = posts(&fake);
+        assert_eq!(sent.last().unwrap().0, "Bearer new-token", "{sent:?}");
+        let writes = sent.iter().filter(|p| p.1.ends_with("issue.update"));
+        assert_eq!(writes.count(), 2, "{sent:?}");
     }
 }
 

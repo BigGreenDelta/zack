@@ -2165,6 +2165,8 @@ pub async fn issue_comment(
         input.link_pr.is_none(),
         on.audience(),
     );
+    let place = (input.issue, on.issue.scope);
+    crate::mentions::tell(tx, call, &mut frame, place, (input.id, &input.body)).await?;
     frame.stage(tx, call.auth).await?;
     Ok(saved)
 }

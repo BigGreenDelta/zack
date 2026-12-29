@@ -50,6 +50,10 @@ fn act(a: Do) -> Act {
 fn flow(s: impl Into<String>, style: rune::TextStyle, c: rune::Color) -> El {
     para(s, style, c).wrap_anywhere()
 }
+/// Words somebody wrote elsewhere, with their marks as they look on a page.
+pub(super) fn written(s: &State, text: &str) -> El {
+    block::dress(s, flow(text, BODY, s.t.ink), None, text, BODY, None)
+}
 
 /// What stands side by side in the room there is. When it gets narrow one thing goes after the other:
 /// first the page tree, then the list of versions.
@@ -197,7 +201,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         body = body.child(history(s, h, fit));
     }
     let mut e = col().grow(1.0).min_h(0.0).child(top).child(body);
-    if let Some(menu) = popup(s, cx) {
+    if let Some(menu) = popup(s, cx).or_else(|| marks(s, cx)) {
         e = e.child(menu);
     }
     e
@@ -421,7 +425,7 @@ fn tree(s: &State, width: f32) -> El {
             .h(30.0)
             .mb(1.0)
             .pl(8.0 + 18.0 * depth.min(6) as f32)
-            .pr(2.0)
+            .pr(8.0)
             .gap(9.0)
             .items_center()
             .radius(6.0)
@@ -463,8 +467,12 @@ fn tree(s: &State, width: f32) -> El {
             &t!("wiki.actions_for", name = p.name),
             act(Do::Menu(p.id.clone())),
         );
+        // The title has the whole row, and the menu lies over its end while the pointer is here.
+        let plate = el().radius(6.0).fill(t.panel_solid).child(menu);
         let e = e.child(
-            menu.group_opacity(if cur { 1.0 } else { 0.0 }, 1.0)
+            plate
+                .ml(-37.0)
+                .group_opacity(0.0, 1.0)
                 .group_focus_within(format!("page-{}", p.id)),
         );
         let e = e
@@ -965,6 +973,77 @@ fn version_page(s: &State, fit: Fit) -> El {
         .child(rows)
         .pb(80.0);
     col().min_h(0.0).child(bar).child(list)
+}
+
+/// What a mouse can do with the selected words, above them.
+fn marks(s: &State, cx: &mut Cx<State>) -> Option<El> {
+    let t = &s.t;
+    let (spot, words) = s.wiki_selected()?;
+    let at = cx.caret(&field_key(spot))?;
+    let one = |key: &'static str, icon, name: &str, on_: bool, d: Do| {
+        let e = icon_button(t, icon, name, act(d)).checked(on_);
+        let e = if on_ { e.fill(t.selected) } else { e };
+        e.key(key).preserve_focus_on_press(true)
+    };
+    let mark = |key, icon, name: &str, keys: &str, mark| {
+        let on_ = s.wiki_marked(spot, &words, mark);
+        one(key, icon, &format!("{name}, {keys}"), on_, Do::Mark(mark))
+    };
+    let mut bar = row()
+        .key("marks")
+        .padding(4.0)
+        .gap(2.0)
+        .role("toolbar")
+        .label(t!("first-morning.selected_words"))
+        .child(mark(
+            "mark-bold",
+            &icons::BOLD,
+            t!("wiki.bold"),
+            "cmd B",
+            "**",
+        ))
+        .child(mark(
+            "mark-italic",
+            &icons::ITALIC,
+            t!("wiki.italic"),
+            "cmd I",
+            "*",
+        ))
+        .child(mark(
+            "mark-code",
+            &icons::CODE,
+            t!("wiki.code"),
+            "cmd E",
+            "`",
+        ))
+        .child(one(
+            "mark-link",
+            &icons::LINK,
+            t!("first-morning.link"),
+            false,
+            Do::Link,
+        ));
+    if spot.cell.is_none() {
+        let b = s.wiki.ed.block(spot.block)?;
+        let head = matches!(b.kind, document::Kind::Heading(_));
+        let to = if head {
+            document::Kind::Text
+        } else {
+            document::Kind::Heading(2)
+        };
+        bar = bar.child(one(
+            "mark-heading",
+            &icons::HEADING,
+            t!("first-morning.heading"),
+            head,
+            Do::Turn(to),
+        ));
+    }
+    Some(
+        overlay(t, bar)
+            .anchored_rect(at, Side::Top, rune::Align::Center, 8.0)
+            .paint_order(30),
+    )
 }
 
 /// The menu at the caret for `/` and `[[`.

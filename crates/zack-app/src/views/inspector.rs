@@ -95,8 +95,18 @@ pub fn view(s: &State) -> El {
         );
     }
     body = body.child(props::chips(s, i));
+    if let Some(end) = i.ends {
+        let end = end.format("%b %-d, %Y").to_string();
+        let words = t!("first-morning.leaves_the_backlog", day = worded(&end));
+        body = body.child(para(words, BODY, t.ink3).mt(10.0));
+    }
     if let Some(x) = &i.stand {
-        body = body.child(stand(s, x, true).mt(16.0));
+        // What was open when the work ended is no question to anybody any more.
+        let mut x = x.clone();
+        if i.st == St::Done {
+            x.needs.clear();
+        }
+        body = body.child(stand(s, &x, true).mt(16.0));
     }
     if let Some(e) = proof(s, i) {
         body = body.child(e.mt(16.0));
@@ -121,7 +131,7 @@ pub fn view(s: &State) -> El {
     let input = text_input(&s.comment, BODY)
         .key("comment")
         .label(t!("inspector.comment"))
-        .placeholder(t!("inspector.comment_or_an_agent_to"), t.ink3)
+        .placeholder(t!("first-morning.comment"), t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.comment)
         .on_input_change(|s: &mut State, _| s.mention = Some(0))
@@ -440,7 +450,11 @@ fn entry(s: &State, mark: El, words: El, more: Option<El>, at: &str) -> El {
 }
 fn comment(s: &State, i: &Issue, n: usize, a: &Activity) -> El {
     let t = &s.t;
-    let name = s.db.name(&a.who).to_string();
+    // An agent that was archived is no longer among the people here, its words are.
+    let name = match s.db.name(&a.who) {
+        "" => t!("first-morning.someone_who_left").to_string(),
+        name => name.to_string(),
+    };
     let words = if a.say {
         col()
             .child(txt(&name, MEDIUM, t.ink))

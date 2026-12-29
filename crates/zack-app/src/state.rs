@@ -396,6 +396,8 @@ pub enum Act {
     /// The folder with a person's looks.
     LookFolder,
     Sounds,
+    /// The click of buttons, on or off.
+    Clicks,
     Team,
     Wall,
     Mini,
@@ -748,6 +750,10 @@ pub struct State {
     language: zack_i18n::Choice,
     /// The switch in the theme popover.
     pub sounds: bool,
+    /// Whether a button is heard too. Off at first: a hundred clicks a day are a lot.
+    pub clicks: bool,
+    /// How often something sounded, so a button is silent when its answer is heard.
+    sounded: std::cell::Cell<u32>,
     /// Where a sound goes. Nowhere, unless this is the app itself.
     pub play: fn(Sound),
     /// When the workspace came up, and when a waiting agent was last heard.
@@ -932,6 +938,8 @@ impl State {
             prefs: None,
             language: Default::default(),
             sounds: true,
+            clicks: false,
+            sounded: Default::default(),
             play: |_| {},
             loaded: None,
             rang: None,
@@ -988,6 +996,7 @@ impl State {
             for w in text.split_whitespace().skip(1) {
                 match w {
                     "silent" => self.sounds = false,
+                    "clicks" => self.clicks = true,
                     w => self.read_shape(w),
                 }
             }
@@ -1297,7 +1306,7 @@ impl State {
         let Some(mut ask) = self.ask(id).cloned() else {
             return;
         };
-        if ask.kind == AskKind::Notice {
+        if ask.kind.tells() {
             return;
         }
         ask.opts = self.offered(&ask);
@@ -1369,7 +1378,15 @@ impl State {
             Some(Does::Approve) => (t!("state.approved"), t!("state.you_approved_it"), "approve"),
             Some(Does::Reject) => (t!("state.rejected"), t!("state.you_rejected_it"), "reject"),
             Some(Does::ShowAll) => {
-                self.full = ask.suggested.clone().map(|s| (ask.id.clone(), s.card));
+                let shown = ask.suggested.clone();
+                self.full = shown.filter(|s| !s.full).map(|s| (ask.id.clone(), s.card));
+                if self.full.is_none()
+                    && let Some(a) = self.db.inbox.iter_mut().find(|a| a.id == ask.id)
+                    && let Some(s) = &mut a.suggested
+                {
+                    s.full = false;
+                    a.opts = s.options();
+                }
                 return self.unfold();
             }
             Some(Does::Open | Does::Answer) | None => return,
@@ -1471,9 +1488,15 @@ impl State {
             }
             (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
             // `resolve` and `renew` answer these.
-            (_, AskKind::Proposal | AskKind::Notice | AskKind::Review | AskKind::Backlog, _) => {
-                return;
-            }
+            (
+                _,
+                AskKind::Proposal
+                | AskKind::Notice
+                | AskKind::Mention
+                | AskKind::Review
+                | AskKind::Backlog,
+                _,
+            ) => return,
         };
         let mut input = json!({"reply": reply});
         if self.db.readers(ask).is_some() {
@@ -1690,12 +1713,13 @@ impl State {
             }
         }
     }
-    /// People, and the agents that are here.
+    /// You, the other people, then the agents that are here, each by name.
     fn helpers(&self) -> impl Iterator<Item = &Who> {
         let d = &self.db;
-        d.who
-            .iter()
-            .filter(|w| !w.gone && (w.human || d.agent(&w.id).is_some()))
+        let here = |w: &&Who| !w.gone && (w.human || d.agent(&w.id).is_some());
+        let mut all: Vec<&Who> = d.who.iter().filter(here).collect();
+        all.sort_by_cached_key(|w| (w.id != d.me, !w.human, w.name.to_lowercase()));
+        all.into_iter()
     }
     fn issue_items(&self, p: Prop, ids: &[String]) -> (&'static str, Vec<MenuItem>) {
         let one = match ids {
@@ -2313,6 +2337,8 @@ impl State {
         s.live = self.live.take();
         s.locked = Some(text);
         s.cut_off = self.cut_off.take();
+        // Closing the old workspace must not end the sign-in that is about to open one.
+        s.welcome = self.welcome.take().filter(|w| w.running.is_some());
         *self = s;
     }
 
@@ -2321,7 +2347,8 @@ impl State {
         self.t = old.t.clone();
         self.prefs = old.prefs.take();
         self.shell = std::mem::take(&mut old.shell);
-        (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
+        (self.sounds, self.clicks) = (old.sounds, old.clicks);
+        (self.play, self.mini) = (old.play, old.mini);
         self.language = old.language;
         // A saved view belongs to the workspace, and how the lists of this device look does not.
         self.lists = Lists {
@@ -2370,6 +2397,7 @@ impl State {
             }
         };
         word(!self.sounds, "silent".into());
+        word(self.clicks, "clicks".into());
         let language = self.language.id();
         word(!language.is_empty(), format!("language:{language}"));
         let lists = self.shape_words();
@@ -2386,7 +2414,16 @@ impl State {
 
     pub fn sound(&self, sound: Sound) {
         if self.sounds {
+            self.sounded.set(self.sounded.get().wrapping_add(1));
             (self.play)(sound);
+        }
+    }
+    /// What a button does, and its click unless something else is heard.
+    pub fn press(&mut self, act: impl FnOnce(&mut Self)) {
+        let before = self.sounded.get();
+        act(self);
+        if self.clicks && self.sounded.get() == before {
+            self.sound(Sound::Click);
         }
     }
     /// Where an option leads that opens a question on the server's own page.
@@ -2906,6 +2943,7 @@ impl State {
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
                 sync::News::History { page, found } => self.wiki_history(&page, found),
                 sync::News::House(handed_on) => self.house.handed_on = Some(handed_on),
+                sync::News::Page { address, found } => self.wiki_found(&address, found),
                 sync::News::Refused(text) => {
                     self.refused = Some(text.clone());
                     self.warn(text, ToastAct::None);
@@ -3444,7 +3482,7 @@ impl State {
             }
             Act::Dismiss(id) => {
                 let next = self.next_item(&id);
-                if let Some(a) = self.ask(&id).filter(|a| a.kind == AskKind::Notice).cloned() {
+                if let Some(a) = self.ask(&id).filter(|a| a.kind.tells()).cloned() {
                     self.settled(t!("state.dismissed"), |db| db.inbox.retain(|x| x.id != id));
                     self.send("request.stop", a.remote, json!({"reason":"Seen"}));
                     self.item = next;
@@ -3476,7 +3514,7 @@ impl State {
                             a.remote,
                             json!({"reply":{"type":"reject"}}),
                         ),
-                        AskKind::Notice => {}
+                        AskKind::Notice | AskKind::Mention => {}
                     }
                     self.item = next;
                 } else {
@@ -4124,6 +4162,15 @@ impl State {
                 self.save_prefs();
                 // Turning it on says what it sounds like.
                 self.sound(Sound::Answer);
+            }
+            Act::Clicks => {
+                self.clicks = !self.clicks;
+                // Who wants to hear the buttons wants to hear something.
+                self.sounds |= self.clicks;
+                self.save_prefs();
+                if self.clicks {
+                    self.sound(Sound::Click);
+                }
             }
             Act::Accent(a) => self.set_look(self.t.with_accent(a)),
             Act::Language(choice) => {
@@ -4817,11 +4864,27 @@ impl State {
         let whole = |name: &str| name.trim().to_lowercase() == q;
         issues.sort_by_key(|i| (!numbered(i), !whole(&i.title)));
         let sure = issues.first().is_some_and(|i| numbered(i));
+        let issues_named = issues.first().is_some_and(|i| whole(&i.title));
         issues.truncate(6);
         let listed: Vec<_> = issues.iter().map(|i| i.id.clone()).collect();
         let issues = issues
             .into_iter()
             .map(|i| row(i, Act::Open(i.lasting().into())))
+            .collect();
+        let mut pages: Vec<_> = self
+            .db
+            .pages
+            .iter()
+            .filter(|p| !p.house() && hit(&p.name))
+            .collect();
+        pages.sort_by_key(|p| !whole(&p.name));
+        let titled = pages.first().is_some_and(|p| whole(&p.name));
+        let mut pages: Vec<_> = pages
+            .into_iter()
+            .map(|p| {
+                let act = Act::OpenPage(p.id.clone());
+                plain(Glyph::Icon(&icons::PAGE), &p.name, act)
+            })
             .collect();
         let mut contacts = self.contact_results(&q, &hit);
         let named = |items: &[PalItem]| {
@@ -4837,6 +4900,10 @@ impl State {
             if named(&contacts) && !sure {
                 group(t!("state.contacts"), std::mem::take(&mut contacts));
             }
+            // The whole title of a page means the page, not the issues that have it in theirs.
+            if titled && !sure && !issues_named {
+                group(t!("state.pages"), std::mem::take(&mut pages));
+            }
             group(t!("state.issues"), issues);
             group(app, cmds);
         }
@@ -4851,22 +4918,7 @@ impl State {
                 .map(|p| plain(Glyph::Bead(p.bead), &p.name, Act::OpenProject(p.id.clone())))
                 .collect(),
         );
-        let pages = self.db.pages.iter().filter(|p| !p.house() && hit(&p.name));
-        let mut pages: Vec<_> = pages.collect();
-        pages.sort_by_key(|p| !whole(&p.name));
-        group(
-            t!("state.pages"),
-            pages
-                .into_iter()
-                .map(|p| {
-                    plain(
-                        Glyph::Icon(&icons::PAGE),
-                        &p.name,
-                        Act::OpenPage(p.id.clone()),
-                    )
-                })
-                .collect(),
-        );
+        group(t!("state.pages"), pages);
         for (title, items) in self.places_named(&hit) {
             group(title, items);
         }
@@ -5143,7 +5195,7 @@ fn answer(
                 }
             }
             // Answered in `State::resolve`, or not at all.
-            (AskKind::Proposal | AskKind::Notice | AskKind::Backlog, _) => {
+            (AskKind::Proposal | AskKind::Notice | AskKind::Mention | AskKind::Backlog, _) => {
                 return String::new();
             }
             (AskKind::Multi | AskKind::Review, _) => {
@@ -5228,4 +5280,38 @@ fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
         }
     }
     new.quiet.retain(|q| !dismissed.contains(&q.id));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "Try again" signs in while the workspace is open. If that one closes meanwhile, the page in the
+    /// browser still has a window to come back to.
+    #[test]
+    fn a_workspace_that_closes_ends_no_sign_in() {
+        for running in [true, false] {
+            let options = signin::Options {
+                origin: "http://127.0.0.1:9".into(),
+                root: std::env::temp_dir().join("zack-no-such-folder"),
+                cli: None,
+                browser: false,
+                second: std::time::Duration::from_secs(1),
+            };
+            let mut s = State::new(Db::empty(), Theme::Dark, Accent::Steel);
+            s.welcome = Some(Welcome {
+                step: Step::Asking,
+                problem: None,
+                returning: true,
+                origin: None,
+                ask: false,
+                linked: None,
+                lost: false,
+                running: running.then(|| signin::start(options, || {}).unwrap()),
+            });
+            s.lock("Workspace closed".into());
+            assert_eq!(s.welcome.is_some(), running);
+            assert!(s.locked.is_some());
+        }
+    }
 }

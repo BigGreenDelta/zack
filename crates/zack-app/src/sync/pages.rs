@@ -55,6 +55,8 @@ pub enum PageCmd {
     },
     /// Whether the server hands the house rules to agents.
     House,
+    /// Which page has this address, or had it once.
+    Find(String),
     /// Show the replica again.
     Refresh,
 }
@@ -911,11 +913,27 @@ impl Worker {
             }
             PageCmd::History { page, cursor } => self.asks.push((page, cursor)),
             PageCmd::House => self.asks_house = true,
+            PageCmd::Find(address) => self.finds.push(address),
         }
     }
 
     /// Fetch the versions somebody asked for. `reached` is false when there is no connection.
     pub(super) async fn answer(&mut self, reached: bool) {
+        while let Some(address) = self.finds.first().cloned() {
+            let sent = if reached {
+                let body = json!({"ref": format!("wiki:{address}")});
+                self.read("page.get", body.to_string()).await
+            } else {
+                Err(Fail::Later(String::new()))
+            };
+            let found = match sent {
+                Ok(v) => Ok(v["data"]["id"].as_str().map(Into::into)),
+                Err(Fail::No(e)) if e["code"] == "not_found" => Ok(None),
+                Err(_) => Err(t!("first-morning.link_needs_a_connection").to_string()),
+            };
+            self.finds.remove(0);
+            self.tell(News::Page { address, found });
+        }
         // Without an answer the next time the view opens asks again.
         if std::mem::take(&mut self.asks_house) && reached {
             let body = json!({"rules": true}).to_string();

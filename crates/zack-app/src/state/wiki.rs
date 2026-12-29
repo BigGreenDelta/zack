@@ -6,6 +6,7 @@ use crate::document::edit::{Caret, Editor, Pick, Source, Spot, fresh};
 use crate::document::{self, Doc, Kind, inline};
 use crate::sync::{Kept, PageCmd, Text, united};
 use rune::{ClipboardContent, InputPress, Key, KeyEvent};
+use std::ops::Range;
 use zack_i18n::worded;
 
 const GONE: &str = "This page is no longer there";
@@ -22,6 +23,8 @@ pub enum Do {
     Menu(String),
     Rename(String),
     Move(String, Option<String>),
+    /// Choose the page it goes below.
+    Below(String),
     Archive(String),
     /// Close or open the list of versions.
     History,
@@ -49,6 +52,10 @@ pub enum Do {
     Source(u64, bool),
     BlockMenu(u64),
     Turn(Kind),
+    /// Marks around the selected words, or away again: `**`, `*` or a backtick.
+    Mark(&'static str),
+    /// The selected words become a link, and the caret waits where its address goes.
+    Link,
     Language(u64),
     SetLanguage(u64, String),
     Duplicate,
@@ -180,7 +187,33 @@ pub struct Wiki {
     asked: Option<(String, f64)>,
     /// The field that lost the focus right after it was asked for, and gets it back.
     back: Option<String>,
+    /// The address somebody pressed that only the server may know.
+    finding: Option<String>,
 }
+/// Without the spaces at its ends: marks beside a space are only stars.
+fn inked(text: &str, words: Range<usize>) -> Range<usize> {
+    let said = &text[words.clone()];
+    if said.trim().is_empty() {
+        return words.start..words.start;
+    }
+    let from = words.start + said.len() - said.trim_start().len();
+    from..from + said.trim().len()
+}
+/// Two stars are bold, one is italic, three are both.
+fn marked(text: &str, words: &Range<usize>, mark: &str) -> bool {
+    let Some(c) = mark.chars().next() else {
+        return false;
+    };
+    let before = text[..words.start].chars().rev();
+    let before = before.take_while(|x| *x == c).count();
+    let after = text[words.end..].chars().take_while(|x| *x == c).count();
+    let n = before.min(after);
+    match mark {
+        "*" => n % 2 == 1,
+        _ => n >= mark.len(),
+    }
+}
+const NO_PAGE: &str = "This page is not in your workspace";
 
 pub fn field_key(s: Spot) -> String {
     match s.cell {
@@ -953,6 +986,17 @@ impl State {
                 .unwrap_or_default();
         }
     }
+    /// Where a page can go: below every other one, but not below itself or where it is already.
+    pub fn places<'a>(&'a self, p: &'a Page) -> impl Iterator<Item = &'a Page> {
+        let below = format!("{}/", p.id);
+        let can = move |q: &&Page| {
+            q.id != p.id
+                && p.parent.as_ref() != Some(&q.id)
+                && !q.id.starts_with(&below)
+                && !self.db.stands_below(&q.id, &p.id)
+        };
+        self.db.pages.iter().map(|q| &**q).filter(can)
+    }
     /// Move a page below another one. Its own pages come along.
     fn move_page(&mut self, page: &str, parent: Option<&str>) {
         let below = format!("{page}/");
@@ -1077,6 +1121,19 @@ impl State {
                 let len = self.wiki.title.text.len();
                 self.wiki.title.set_selection(0, len);
                 self.wiki.want = Some(TITLE.into());
+            }
+            Do::Below(page) => {
+                let Some(p) = self.db.page(&page) else { return };
+                let item = |q: &Page| MenuItem {
+                    glyph: Glyph::Icon(&icons::PAGE),
+                    text: q.name.clone(),
+                    on: false,
+                    act: Act::Wiki(Do::Move(page.clone(), Some(q.id.clone()))),
+                };
+                let mut items: Vec<_> = self.places(p).map(item).collect();
+                items.sort_by_cached_key(|i| i.text.to_lowercase());
+                let title = t!("first-morning.move_page_below", name = p.name);
+                self.menu(About::Nothing, &title, &format!("page-{page}"), items);
             }
             Do::Move(page, parent) => {
                 self.wiki_save();
@@ -1275,6 +1332,16 @@ impl State {
                     }
                 }
                 self.wiki_changed();
+            }
+            Do::Mark(mark) => {
+                if let Some(spot) = self.wiki.ed.focus {
+                    self.wrap(spot, mark);
+                }
+            }
+            Do::Link => {
+                if let Some(spot) = self.wiki.ed.focus {
+                    self.link(spot);
+                }
             }
             Do::Language(id) => {
                 const LANGUAGES: &[&str] = &[
@@ -1610,17 +1677,51 @@ impl State {
             return false;
         };
         self.pointer = true;
+        // Whatever comes of it, the press was for the link and never places the caret.
         match m.style {
-            inline::Style::Page(p) if self.db.page(&p).is_some() => {
-                self.run(Act::OpenPage(p), tx);
-            }
+            inline::Style::Page(p) => self.follow_link(p, tx),
             inline::Style::Issue(i) if self.db.issue(&i).is_some() => self.run(Act::Open(i), tx),
+            inline::Style::Issue(_) => self.no_way(t!("first-morning.no_issue"), tx),
             inline::Style::Link(u) if u.starts_with("http") || u.starts_with("mailto:") => {
                 self.run(Act::OpenUrl(u), tx);
             }
-            _ => return false,
+            _ => self.no_way(t!("first-morning.no_link"), tx),
         }
         true
+    }
+    fn no_way(&mut self, why: &str, tx: &mut Tx) {
+        self.warn(why, ToastAct::None);
+        self.arm(tx);
+    }
+    /// Opens the page a link names. An address that no page here has can be one from before the page
+    /// moved, and only the server remembers those.
+    fn follow_link(&mut self, address: String, tx: &mut Tx) {
+        let page = self.db.page(&address);
+        let page = page.or_else(|| self.db.page_by(&address));
+        if let Some(id) = page.map(|p| p.id.clone()) {
+            return self.run(Act::OpenPage(id), tx);
+        }
+        let Some(live) = &mut self.live else {
+            return self.no_way(NO_PAGE, tx);
+        };
+        live.page(PageCmd::Find(address.clone()));
+        self.wiki.finding = Some(address);
+    }
+    /// What the server says about an address: the key of the page, or none. Whoever went on
+    /// meanwhile stays where they are.
+    pub(super) fn wiki_found(&mut self, address: &str, found: Result<Option<String>, String>) {
+        if self.screen != Screen::Wiki || self.wiki.finding.take_if(|a| a == address).is_none() {
+            return;
+        }
+        let page = found.map(|key| {
+            let page = key.and_then(|key| self.db.page_by(&key));
+            page.map(|p| p.id.clone())
+        });
+        match page {
+            Ok(Some(id)) => self.apply(Act::OpenPage(id)),
+            Ok(None) => self.warn(NO_PAGE, ToastAct::None),
+            Err(why) => self.warn(why, ToastAct::None),
+        }
     }
     /// The mouse went on into another block with its button down.
     pub fn wiki_dragged(&mut self, block: u64, held: bool, tx: &mut Tx) {
@@ -2076,13 +2177,47 @@ impl State {
         let at = self.wiki.ed.newest();
         at.is_some_and(|at| at >= self.undo.len()) || self.undo.is_empty()
     }
+    /// The place whose words are selected with the caret in it, and those words.
+    pub fn wiki_selected(&self) -> Option<(Spot, Range<usize>)> {
+        let spot = self.wiki.ed.focus?;
+        let b = self.wiki.ed.block(spot.block)?;
+        let f = self.wiki.ed.fields.get(&spot)?;
+        let words = inked(&f.text, f.anchor.min(f.focus)..f.anchor.max(f.focus));
+        (!words.is_empty() && (b.is_prose() || spot.cell.is_some())).then_some((spot, words))
+    }
+    /// Whether these marks stand around the words.
+    pub fn wiki_marked(&self, spot: Spot, words: &Range<usize>, mark: &str) -> bool {
+        let f = self.wiki.ed.fields.get(&spot);
+        f.is_some_and(|f| marked(&f.text, words, mark))
+    }
+    /// The selected words become the name of a link. An address becomes the link itself.
+    fn link(&mut self, spot: Spot) {
+        let Some(f) = self.wiki.ed.field(spot) else {
+            return;
+        };
+        let words = inked(&f.text, f.anchor.min(f.focus)..f.anchor.max(f.focus));
+        let said = f.text[words.clone()].to_string();
+        let to = if said.starts_with("http") && !said.contains(char::is_whitespace) {
+            said.clone()
+        } else {
+            "https://".into()
+        };
+        f.text
+            .replace_range(words.clone(), &format!("[{said}]({to})"));
+        f.set_caret(words.start + said.len() + 3 + to.len());
+        self.wiki.ed.pause();
+        self.wiki.ed.typed(spot);
+        self.wiki.ed.pause();
+        self.wiki_changed();
+    }
     /// Put marks around the selected words, or take them away.
     fn wrap(&mut self, spot: Spot, mark: &str) {
         let Some(f) = self.wiki.ed.field(spot) else {
             return;
         };
-        let (a, b) = (f.anchor.min(f.focus), f.anchor.max(f.focus));
-        let on = f.text[..a].ends_with(mark) && f.text[b..].starts_with(mark);
+        let words = inked(&f.text, f.anchor.min(f.focus)..f.anchor.max(f.focus));
+        let on = marked(&f.text, &words, mark);
+        let (a, b) = (words.start, words.end);
         let len = mark.len();
         if on {
             f.text.replace_range(b..b + len, "");

@@ -61,7 +61,7 @@ pub fn target(e: El, n: usize) -> El {
 }
 
 /// Marks of a text as they look: bold is bold, and its stars only show while the caret is there.
-fn dress(
+pub(super) fn dress(
     s: &State,
     e: El,
     kind: Option<&Part>,
@@ -97,7 +97,13 @@ fn dress(
             Style::Link(_) => spans.push(Span::new(a, b).color(t.accent.ink).underline(t.line2)),
             Style::Page(slug) => {
                 let page = s.db.page(slug);
-                let ink = if page.is_some() { t.accent.ink } else { t.ink3 };
+                // A page can have moved, and the server still knows the address in a written link.
+                let link = !text[m.all.clone()].starts_with("[[");
+                let ink = if page.is_some() || link {
+                    t.accent.ink
+                } else {
+                    t.ink3
+                };
                 spans.push(Span::new(m.all.start, m.all.end).weight(500.0).color(ink));
                 if hide && m.inner.is_empty() {
                     let name = page.map_or(slug.clone(), |p| p.name.clone());
