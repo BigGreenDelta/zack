@@ -10,7 +10,7 @@
 //! - Empty comes last, whichever way a list is sorted, and equal ones stand by their id.
 use crate::crm_fields::{self, Holds, Known, Points};
 use crate::*;
-use chrono::{Datelike, Days, Months, TimeZone};
+use chrono::{Datelike, Days, Months, TimeDelta, TimeZone};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use unicode_normalization::UnicodeNormalization;
@@ -613,6 +613,26 @@ fn test<'a>(of: CrmKind, rule: &Rule, seen: &Seen<'a>) -> Result<Test<'a>, Wrong
         asks: asks.ok_or(wrong(What::Value))?,
     })
 }
+/// A rule with this question says everything without a value.
+pub fn takes_nothing(is: Is) -> bool {
+    use crate::Is::*;
+    matches!(
+        is,
+        Empty
+            | Filled
+            | Today
+            | ThisWeek
+            | LastWeek
+            | NextWeek
+            | ThisMonth
+            | LastMonth
+            | NextMonth
+            | ThisQuarter
+            | LastQuarter
+            | NextQuarter
+            | ThisYear
+    )
+}
 /// `None` if the value is not one for this field.
 fn asks(field: Known<'_>, is: Is, value: Option<&RuleValue>, seen: &Seen<'_>) -> Option<Asks> {
     let given = value.map(listed).unwrap_or_default();
@@ -621,7 +641,7 @@ fn asks(field: Known<'_>, is: Is, value: Option<&RuleValue>, seen: &Seen<'_>) ->
         Is::AnyOf | Is::NoneOf | Is::Contains | Is::NotContains | Is::Starts
     );
     let count = match is {
-        Is::Today | Is::ThisWeek | Is::ThisMonth | Is::ThisQuarter | Is::ThisYear => 0,
+        is if takes_nothing(is) => 0,
         Is::Between => 2,
         _ => 1,
     };
@@ -695,15 +715,28 @@ fn days(is: Is, given: &[RuleValue], seen: &Seen<'_>) -> Option<Range> {
         _ => None,
     };
     let next = |d: Date| d.checked_add_days(Days::new(1));
-    let month = |month: u32, long: u32| {
-        let first = Date::from_ymd_opt(today.year(), month, 1)?;
-        Some((
-            Some(first),
-            Some(first.checked_add_months(Months::new(long))?),
-        ))
+    // So many months from the first of this one, and `long` of them.
+    let months = |first: u32, by: i32, long: u32| {
+        let first = Date::from_ymd_opt(today.year(), first, 1)?;
+        let first = match by {
+            by if by < 0 => first.checked_sub_months(Months::new(by.unsigned_abs()))?,
+            by => first.checked_add_months(Months::new(by.unsigned_abs()))?,
+        };
+        let end = first.checked_add_months(Months::new(long))?;
+        Some((Some(first), Some(end)))
     };
+    let week = |by: i64| {
+        let monday = today - TimeDelta::days(today.weekday().num_days_from_monday().into());
+        let monday = monday.checked_add_signed(TimeDelta::days(7 * by))?;
+        Some((Some(monday), Some(monday.checked_add_days(Days::new(7))?)))
+    };
+    let quarter = today.month0() / 3 * 3 + 1;
+    let number = matches!(given.first(), Some(RuleValue::Number(_)));
     let (from, to) = match is {
         Is::Is | Is::IsNot => (Some(day(0)?), Some(next(day(0)?)?)),
+        // A number counts from today: more than so many days ago, or ahead.
+        Is::Before if number => (None, Some(today.checked_sub_days(count()?)?)),
+        Is::After if number => (Some(next(today.checked_add_days(count()?)?)?), None),
         Is::Before => (None, Some(day(0)?)),
         Is::After => (Some(next(day(0)?)?), None),
         Is::Between => {
@@ -714,14 +747,16 @@ fn days(is: Is, given: &[RuleValue], seen: &Seen<'_>) -> Option<Range> {
         Is::LastDays => (Some(today.checked_sub_days(count()?)?), Some(next(today)?)),
         Is::NextDays => (Some(today), Some(next(today.checked_add_days(count()?)?)?)),
         Is::Today => (Some(today), Some(next(today)?)),
-        Is::ThisWeek => {
-            let past = Days::new(today.weekday().num_days_from_monday().into());
-            let monday = today.checked_sub_days(past)?;
-            (Some(monday), Some(monday.checked_add_days(Days::new(7))?))
-        }
-        Is::ThisMonth => month(today.month(), 1)?,
-        Is::ThisQuarter => month(today.month0() / 3 * 3 + 1, 3)?,
-        Is::ThisYear => month(1, 12)?,
+        Is::ThisWeek => week(0)?,
+        Is::LastWeek => week(-1)?,
+        Is::NextWeek => week(1)?,
+        Is::ThisMonth => months(today.month(), 0, 1)?,
+        Is::LastMonth => months(today.month(), -1, 1)?,
+        Is::NextMonth => months(today.month(), 1, 1)?,
+        Is::ThisQuarter => months(quarter, 0, 3)?,
+        Is::LastQuarter => months(quarter, -3, 3)?,
+        Is::NextQuarter => months(quarter, 3, 3)?,
+        Is::ThisYear => months(1, 0, 12)?,
         _ => return None,
     };
     let start = |d: Option<Date>| d.map(|d| seen.zone.start(d));
@@ -938,6 +973,14 @@ mod tests {
             (Is::ThisMonth, json!(null), "2026-12-01", "2027-01-01"),
             (Is::ThisQuarter, json!(null), "2026-10-01", "2027-01-01"),
             (Is::ThisYear, json!(null), "2026-01-01", "2027-01-01"),
+            (Is::LastWeek, json!(null), "2026-12-21", "2026-12-28"),
+            (Is::NextWeek, json!(null), "2027-01-04", "2027-01-11"),
+            (Is::LastMonth, json!(null), "2026-11-01", "2026-12-01"),
+            (Is::NextMonth, json!(null), "2027-01-01", "2027-02-01"),
+            (Is::LastQuarter, json!(null), "2026-07-01", "2026-10-01"),
+            (Is::NextQuarter, json!(null), "2027-01-01", "2027-04-01"),
+            (Is::Before, json!(30), "-", "2026-11-30"),
+            (Is::After, json!(30), "2027-01-30", "-"),
             (Is::LastDays, json!(7), "2026-12-23", "2026-12-31"),
             (Is::NextDays, json!(7), "2026-12-30", "2027-01-07"),
             (Is::Before, json!("today"), "-", "2026-12-30"),
