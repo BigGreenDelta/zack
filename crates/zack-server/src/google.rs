@@ -435,7 +435,7 @@ pub(crate) async fn token(
         &account,
     )?;
     let mut tx = app.scoped(workspace, Id::nil()).await?;
-    save(&mut tx, workspace, id, &envelope).await?;
+    save(&mut tx, workspace, id, envelope).await?;
     tx.commit().await.map_err(db)?;
     Ok(Zeroizing::new(account.access))
 }
@@ -465,7 +465,7 @@ async fn save(
     tx: &mut Tx<'_>,
     workspace: Id,
     id: Id,
-    envelope: &zack_vault::crypto::Envelope,
+    envelope: zack_vault::crypto::Envelope,
 ) -> Result<(), ErrorCode> {
     sqlx::query("UPDATE google_accounts SET epoch=$3,envelope=$4 WHERE workspace_id=$1 AND id=$2")
         .bind(workspace)
@@ -584,7 +584,7 @@ pub(crate) async fn rewrap(
         let id: Id = row.get("id");
         let b = binding(workspace, row.get("actor_id"), id, ACCOUNT);
         let account: Account = opened(old, &b, row)?;
-        save(tx, workspace, id, &sealed(new, &b, &account)?).await?;
+        save(tx, workspace, id, sealed(new, &b, &account)?).await?;
     }
     let client = sqlx::query(
         "SELECT epoch,envelope FROM google_clients WHERE workspace_id=$1 AND epoch=$2 FOR UPDATE",
