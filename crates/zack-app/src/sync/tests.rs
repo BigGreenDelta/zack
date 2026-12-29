@@ -1151,6 +1151,10 @@ struct Fake {
     older: bool,
     /// It has everything but companies and deals.
     no_crm: bool,
+    /// The time zone in the profile of whoever asks.
+    zone: Option<&'static str>,
+    /// Records besides issues that somebody took away with the next commit: their kind and their ID.
+    away: Vec<(&'static str, &'static str)>,
     seen: Vec<Seen>,
 }
 impl Fake {
@@ -1570,6 +1574,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             let change = json!({"type": "remove", "kind": "issue", "id": id, "rev": "9"});
             frame["changes"].as_array_mut().unwrap().push(change);
         }
+        for (kind, id) in &f.away {
+            let change = json!({"type": "remove", "kind": kind, "id": id, "rev": "9"});
+            frame["changes"].as_array_mut().unwrap().push(change);
+        }
         if f.quiet {
             frame["changes"] = json!([]);
         }
@@ -1681,6 +1689,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         body: serde_json::from_slice(&body).unwrap_or_default(),
     }));
     let (ahead, no_crm) = (f.ahead, f.no_crm);
+    let zone = f.zone.map(|zone| format!("x-zack-zone: {zone}\r\n"));
     let knows = match f.older {
         true => String::new(),
         false => {
@@ -1705,7 +1714,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     let date = (Utc::now() + ahead).to_rfc2822();
     let _ = write!(
         c,
-        "HTTP/1.1 {status} X\r\nDate: {date}\r\n{knows}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        "HTTP/1.1 {status} X\r\nDate: {date}\r\n{knows}{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        zone.unwrap_or_default(),
         text.len()
     );
 }

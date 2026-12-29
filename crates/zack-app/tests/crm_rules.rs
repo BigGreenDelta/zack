@@ -4,6 +4,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::json;
 use zack_app::model::*;
 use zack_app::state::crm::CrmAct;
+use zack_app::state::crm_lists;
 use zack_app::state::crm_rules::{self as filter, Do};
 use zack_app::state::{Act, Screen, State};
 use zack_app::{keys, views};
@@ -270,6 +271,79 @@ fn a_view_puts_its_rules_in_and_a_new_one_is_saved() {
     let view = ui.s().db.crm_views.iter().find(|v| v.id == id).unwrap();
     assert_eq!(view.is.rules.as_ref().unwrap().any[0].all.len(), 1);
     assert!(!ui.has("rules-update"));
+}
+
+/// A company that only some people see is no part of a view for everybody: not its ID, not its name.
+#[test]
+fn a_view_for_everybody_names_nothing_private() {
+    let mut ui = Ui::new(Screen::Deals);
+    let company = ui.s().db.companies[0].clone();
+    let name = company.name.clone();
+    ui.0.update(|s, _| {
+        let hide = json!({"scope": "private"});
+        let r = RecordId::new(CrmKind::Company, &*company.id);
+        s.save_record("Hidden", &r, hide, None);
+    });
+    let both = rules(json!([
+        {"field": "companies", "is": "any_of", "value": [company.id]},
+        {"field": "cents", "is": "more", "value": 100_000},
+    ]));
+    ui.0.update(|s, _| filter::put(s, CrmKind::Deal, both));
+    ui.settle();
+    ui.run(Do::Save);
+    let title = |ui: &Ui| ui.s().crm.rules.name.text.clone();
+    assert!(title(&ui).contains(&name));
+    ui.run(Do::Private(false));
+    assert_eq!(title(&ui), "Amount over 1,000");
+    assert!(ui.has("rules-kept-back"), "it says what stays here");
+    ui.run(Do::Private(true));
+    assert!(title(&ui).contains(&name) && !ui.has("rules-kept-back"));
+    ui.run(Do::Private(false));
+    ui.key(Key::Enter);
+    let view = ui.s().db.crm_views.iter().last().unwrap().clone();
+    assert_eq!(view.name, "Amount over 1,000");
+    let said = json!(view.is).to_string();
+    assert!(!said.contains(&company.id) && !said.contains(&name), "{said}");
+    assert_eq!(ui.words(), ["Amount over 1,000"], "the list shows the view");
+
+    // An own title stays, and the view that is shared already does not get it later.
+    let one = json!([{"field": "companies", "is": "any_of", "value": [company.id]}]);
+    ui.0.update(|s, _| filter::put(s, CrmKind::Deal, rules(one)));
+    ui.run(Do::Update);
+    let now = ui.s().db.crm_views.iter().last().unwrap();
+    assert_eq!(json!(now.is), json!(view.is));
+    assert!(filter::strayed(ui.s(), CrmKind::Deal), "it is still here");
+    ui.run(Do::Save);
+    ui.0.update(|s, _| s.crm.rules.name = rune::TextEdit::new("Mine"));
+    ui.run(Do::Private(false));
+    assert_eq!(title(&ui), "Mine");
+    ui.run(Do::Private(true));
+    ui.key(Key::Enter);
+    let own = ui.s().db.crm_views.iter().last().unwrap().clone();
+    assert!(json!(own.is).to_string().contains(&company.id));
+
+    // The same when a view that was private is shared.
+    let lists = |ui: &mut Ui, act| ui.run(Act::Crm(CrmAct::Lists(act)));
+    lists(&mut ui, crm_lists::Do::NameView(own.id.clone()));
+    lists(&mut ui, crm_lists::Do::ViewPrivate(false));
+    lists(&mut ui, crm_lists::Do::ViewNamed);
+    let own = ui.s().db.crm_views.iter().find(|v| v.id == own.id).unwrap();
+    assert_eq!(json!(own.visibility), json!("workspace"));
+    assert!(!json!(own.is).to_string().contains(&company.id));
+}
+
+/// Back to a view without a filter: the number beside it is the one of the whole list.
+#[test]
+fn the_count_goes_back_with_the_filter() {
+    let mut s = State::mock();
+    let all = s.db.companies.len();
+    let german = rules(json!([{"field": "country", "is": "is", "value": "DE"}]));
+    filter::show(&mut s, CrmKind::Company, None, Some(&german));
+    let (few, turn) = (filter::hits(&s, CrmKind::Company).0, filter::turn(&s));
+    assert!(few < all);
+    filter::show(&mut s, CrmKind::Company, None, None);
+    assert_eq!(filter::hits(&s, CrmKind::Company), (all, all));
+    assert!(filter::turn(&s) > turn);
 }
 
 /// The stages of the pipeline stand in their order, and typing finds one.
