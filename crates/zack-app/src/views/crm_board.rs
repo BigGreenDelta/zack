@@ -8,10 +8,12 @@ use crate::icons;
 use crate::model::*;
 use crate::state::State;
 use crate::state::crm_lists::entry::{self, brief_cash, cash, day_words, field_name, option_name};
-use crate::state::crm_lists::{Aim, Column, Do, List, Sum, currency_of};
+use crate::state::crm_lists::{Aim, Column, Do, List, Sum, currency_of, on_cards, only};
+use crate::state::crm_rules::now;
 use rune::{El, GrowthSpec, Tx, col, el, row};
 use std::sync::Arc;
-use zack_proto::rules::Record;
+use zack_proto::crm_fields::Points;
+use zack_proto::rules::{Record, Value as Is};
 
 /// A folded column, as wide as the ones of the issues.
 const RAIL: f32 = 58.0;
@@ -115,6 +117,8 @@ fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32) -> El {
         ),
     };
     let (keys, all) = (list.clone(), list.clone());
+    let mut chosen = s.crm_columns();
+    chosen.retain(|c| ground.find(list.of, c).is_some_and(|f| on_cards(&f)));
     let at = move |list: &List, k: usize| list.columns.get(n)?.rows.get(k).copied();
     let cards = col()
         .growth(GrowthSpec::default())
@@ -128,7 +132,7 @@ fn column(s: &State, list: &Arc<List>, n: usize, c: &Column, line: f32) -> El {
             },
             move |s: &State, k| {
                 let record = at(&all, k).and_then(|n| Some((n, all.record(&s.db, n)?)));
-                let card = record.map(|(n, r)| card(s, all.id(&s.db, n), r, line));
+                let card = record.map(|(n, r)| card(s, all.id(&s.db, n), r, line, &chosen));
                 // The margin of the card becomes part of the row.
                 col().children(card)
             },
@@ -180,7 +184,50 @@ fn landing(s: &State, id: &str) -> Option<El> {
     Some(line.pin(Some(0.0), top, Some(0.0), bottom))
 }
 
-fn card(s: &State, id: &str, record: Record<'_>, line: f32) -> El {
+/// What a view shows besides, as chips. A press on one filters by it, and the next one no longer.
+fn chips(s: &State, record: Record<'_>, chosen: &[String]) -> Option<El> {
+    let t = &s.t;
+    let ground = s.crm_ground();
+    let others = entry::Look(&s.db);
+    let seen = s.crm_seen(&ground, &others);
+    let holds = now(s, record.kind()).map_or(&[][..], |r| &r.any);
+    let mut all = vec![];
+    for name in chosen {
+        let Some(field) = ground.find(record.kind(), name) else {
+            continue;
+        };
+        let keys: Vec<(String, String)> = match record.value(field, &seen) {
+            Is::Key(k) => vec![(k.to_string(), option_name(&field, &k))],
+            Is::Keys(all) => {
+                let all = all.iter();
+                all.map(|k| (k.to_string(), option_name(&field, k))).collect()
+            }
+            Is::Ids(all) => {
+                let name = |id: &Id| entry::points_at(&s.db, Points::Label, *id);
+                let all = all.iter();
+                all.filter_map(|id| Some((id.to_string(), name(id)?))).collect()
+            }
+            _ => vec![],
+        };
+        for (key, words) in keys {
+            let rule = only(name, &key);
+            let on_ = !holds.is_empty() && holds.iter().all(|g| g.all.contains(&rule));
+            let chip = tag(t, &words);
+            let chip = if on_ { chip.fill(t.accent.tint) } else { chip };
+            all.push(
+                chip.key(format!("crm-chip-{key}"))
+                    .hover_fill(t.hover)
+                    .role("button")
+                    .checked(on_)
+                    .label(t!("crm_table.only", field = field_name(&field), value = words))
+                    .on_press(on(act(Do::Only(name.clone(), key))))
+                    .focusable(false),
+            );
+        }
+    }
+    (!all.is_empty()).then(|| row().gap(4.0).flex_wrap().children(all))
+}
+fn card(s: &State, id: &str, record: Record<'_>, line: f32, chosen: &[String]) -> El {
     let t = &s.t;
     let local = &s.crm.lists;
     let of = record.kind();
@@ -249,18 +296,38 @@ fn card(s: &State, id: &str, record: Record<'_>, line: f32) -> El {
             foot.push(row().child(txt(name, META, t.working.ink)));
         }
     }
+    if entry::unplanned(&s.db, id, record, s.today()) {
+        let mark = ic(&icons::RING_BACKLOG, 13.0, t.ink3).role("image");
+        foot.push(tip(mark, t!("crm_table.no_next_step")).key(format!("crm-unplanned-{id}")));
+    }
     if !foot.is_empty() {
         e = e.child(row().gap(10.0).items_center().children(foot));
     }
+    e = e.children(chips(s, record, chosen));
     // What comes next stands there only when something does.
-    if let Some(task) = entry::next_task(&s.db, id) {
-        let next = row()
+    if let Some(next) = entry::next(&s.db, id, record) {
+        let mark = match next.task {
+            Some(task) => issue_ring(t, task),
+            None => ic(&icons::CHEV, 14.0, t.ink3),
+        };
+        let day = next.day.map(|d| {
+            let ink = if d < s.today() { t.needs.ink } else { t.ink3 };
+            txt(day_words(d, s.today()), num(META), ink)
+        });
+        let open = entry::open_tasks(&s.db, id);
+        let more = open.saturating_sub(usize::from(next.task.is_some()));
+        let more = (more > 0).then(|| {
+            let e = txt(format!("+{more}"), num(META), t.ink3);
+            tip(e, &tn!("crm_table.open_tasks", open))
+        });
+        let line = row()
             .gap(6.0)
             .items_center()
-            .child(issue_ring(t, task))
-            .child(cut(&*task.title, META, t.ink2).grow(1.0).min_w(0.0))
-            .children(task.due.as_ref().map(|d| due_text(s, d, META)));
-        e = e.child(next);
+            .child(mark)
+            .child(cut(next.title, META, t.ink2).grow(1.0).min_w(0.0))
+            .children(day)
+            .children(more);
+        e = e.child(line);
     }
     let (cur, sel) = (s.crm_cur() == id, local.sel.contains(id));
     if sel {

@@ -57,6 +57,46 @@ pub fn next_task<'a>(db: &'a Db, id: &str) -> Option<&'a Issue> {
     let open = |i: &&Issue| !matches!(i.stored, Stored::Done | Stored::Canceled);
     db.tasks_of(id).into_iter().find(open)
 }
+/// How many tasks about a record are open.
+pub fn open_tasks(db: &Db, id: &str) -> usize {
+    let done = |i: &&Issue| matches!(i.stored, Stored::Done | Stored::Canceled);
+    db.tasks_of(id).iter().filter(|i| !done(i)).count()
+}
+/// What comes next with a record: the first open task, or what somebody wrote down for a contact if
+/// that is sooner.
+pub struct Next<'a> {
+    pub title: &'a str,
+    pub day: Option<NaiveDate>,
+    pub task: Option<&'a Issue>,
+}
+pub fn next<'a>(db: &'a Db, id: &str, record: Record<'a>) -> Option<Next<'a>> {
+    let task = next_task(db, id).map(|i| Next {
+        title: &i.title,
+        day: i.due.as_ref().map(|d| db.timeline.date(d.day)),
+        task: Some(i),
+    });
+    let step = match record {
+        Record::Contact(c) => c.next_step.as_deref().map(|title| Next {
+            title,
+            day: c.next_on,
+            task: None,
+        }),
+        _ => None,
+    };
+    let day = |n: &Next| n.day.unwrap_or(NaiveDate::MAX);
+    task.into_iter().chain(step).min_by_key(day)
+}
+/// Nobody has planned anything with an open deal or a contact: no task with a day, and no step that
+/// is still ahead. The tab "No next step" asks the same with rules.
+pub fn unplanned(db: &Db, id: &str, record: Record, today: NaiveDate) -> bool {
+    let ahead = match record {
+        Record::Deal(d) if db.deal_stage(d).is_none_or(|x| x.kind != StageKind::Open) => true,
+        Record::Contact(c) => c.next_on.is_some_and(|d| d >= today),
+        Record::Company(_) | Record::Task(_) => true,
+        Record::Deal(_) => false,
+    };
+    !ahead && next_task(db, id).is_none_or(|i| i.due.is_none())
+}
 /// The deals of a company that are open or won, in the currency that has the largest sum.
 pub fn largest<'a>(db: &'a Db, company: &str, kind: StageKind) -> Option<(&'a str, i64)> {
     let mut sums: BTreeMap<&str, i64> = BTreeMap::new();

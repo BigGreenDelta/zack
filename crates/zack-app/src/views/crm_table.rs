@@ -11,6 +11,7 @@ use crate::model::*;
 use crate::state::crm::CrmAct;
 use crate::state::crm_lists::entry::{self, Choice, Entry, Look, cash, field_name, picks, several};
 use crate::state::crm_lists::{Do, For, Held, List, Sheet, currency_of};
+use crate::state::crm_rules::{Do as Filter, now, strayed};
 use crate::state::{Act, Screen, State};
 use rune::{Align, El, GrowthSpec, Phase, Side as Edge, TextEdit, Tx, col, el, row, text_input};
 use std::rc::Rc;
@@ -55,6 +56,7 @@ pub fn view(s: &State, room: Room) -> El {
         .min_h(0.0)
         .child(top(s, width, &list).mr(room.covered))
         .child(tabs(s, width).mr(room.covered))
+        .children(crm_rules::bar(s, room))
         .child(add_line(s, width).mr(room.covered))
         .child(body.mr(room.covered))
         .children(offered(s))
@@ -151,7 +153,7 @@ fn tabs(s: &State, width: f32) -> El {
             .on_press(on(act(Do::PipelineMenu)));
         tools.push(focusable(e, t));
     }
-    tools.extend(crm_rules::button(s, words));
+    tools.push(crm_rules::button(s, words));
     let sort = s.crm_sort().first();
     let ground = s.crm_ground();
     let sorted = sort.and_then(|x| ground.find(s.crm_kind(), &x.field));
@@ -163,8 +165,12 @@ fn tabs(s: &State, width: f32) -> El {
         Some(false) => &icons::ARROWUP,
     };
     tools.push(tool(s, "crm-sort", icon, name, words, Do::SortMenu));
-    if !board {
-        let name = t!("crm_table.columns");
+    // On a board it is what the cards show besides.
+    if !board || !s.crm_column_offers().is_empty() {
+        let name = match board {
+            true => t!("crm_table.on_cards"),
+            false => t!("crm_table.columns"),
+        };
         tools.push(tool(s, "crm-columns", &icons::SLIDERS, name, words, Do::Columns));
     }
     let part = |i, name: &str, layout| {
@@ -191,7 +197,9 @@ fn tabs(s: &State, width: f32) -> El {
     let left = (width - 32.0 - used - 76.0).max(96.0);
     let [_, strip] = tab_strip(t, all, left);
     let mut views = vec![strip.ml(-9.0)];
-    if s.crm_changed() {
+    // Another filter has its own row for that.
+    let strayed = strayed(s, s.crm_kind());
+    if s.crm_changed() && !strayed {
         let name = t!("linear-lists.save_view");
         let save = match width < 640.0 {
             true => icon_button(t, &icons::CHECK, name, act(Do::TabMenu)),
@@ -203,9 +211,10 @@ fn tabs(s: &State, width: f32) -> El {
         let more = icon_button(t, &icons::MORE, name, act(Do::TabMenu));
         views.push(more.key("crm-view-menu"));
     }
-    if !s.crm_changed() {
+    if !s.crm_changed() && !strayed {
         let name = t!("crm_table.new_view");
-        views.push(icon_button(t, &icons::PLUS, name, act(Do::NameView(None))).key("crm-view-new"));
+        let new = Filter::Save.into();
+        views.push(icon_button(t, &icons::PLUS, name, new).key("crm-view-new"));
     }
     row()
         .h(40.0)
@@ -297,7 +306,7 @@ fn nothing_yet(s: &State, of: CrmKind) -> El {
 fn nothing_fits(s: &State) -> El {
     let t = &s.t;
     let found = !s.crm.lists.find.text.trim().is_empty();
-    let more = (found || s.crm_rules().is_some()).then(|| {
+    let more = (found || now(s, s.crm_kind()).is_some()).then(|| {
         let name = t!("crm_table.show_all");
         button(t, Kind::Secondary, None, name, "", act(Do::ShowAll)).key("crm-show-all")
     });
@@ -673,6 +682,30 @@ pub(super) fn stage_ring(s: &State, stage: &DealStage) -> El {
         StageKind::Lost => stage_mark(&s.t, Stage::Lost),
     }
 }
+/// The way of a deal through its open stages, as small steps.
+fn steps(s: &State, stage: &DealStage) -> El {
+    let t = &s.t;
+    let ground = s.crm_ground();
+    let mut lines = ground.pipelines.iter();
+    let line = lines.find(|p| p.stages.iter().any(|x| x.id == stage.id));
+    let open = line.into_iter().flat_map(|p| &p.stages);
+    let open = open.filter(|x| x.kind == StageKind::Open);
+    let open: Vec<_> = open.map(|x| x.id).collect();
+    let Some(at) = open.iter().position(|id| *id == stage.id) else {
+        return stage_ring(s, stage);
+    };
+    let wide = (44.0 / open.len() as f32 - 2.0).clamp(2.0, 8.0);
+    let step = |n| {
+        let ink = if n <= at { t.progress } else { t.plate };
+        el().size(wide, 5.0).radius(1.5).fill(ink)
+    };
+    row()
+        .gap(2.0)
+        .items_center()
+        .children((0..open.len()).map(step))
+        .role("image")
+        .label(t!("crm_table.step", n = at + 1, of = open.len()))
+}
 /// The closing day of a deal is late once it has passed and the deal is still open.
 pub(super) fn is_late(s: &State, record: Record<'_>, field: &str, day: chrono::NaiveDate) -> bool {
     let waits = match (record, field) {
@@ -722,10 +755,10 @@ pub(super) fn shown(s: &State, r: Record<'_>, field: &Known, value: &Is, currenc
             let ground = s.crm_ground();
             let Some(stage) = ground.stage(*id) else { return el() };
             row()
-                .gap(6.0)
+                .gap(8.0)
                 .min_w(0.0)
                 .items_center()
-                .child(stage_ring(s, stage))
+                .child(steps(s, stage))
                 .child(cut(&*stage.name, BODY, t.ink2))
         }
         (Holds::Many(Points::Label), Is::Ids(_)) | (Holds::Choices, Is::Keys(_)) => {
@@ -1024,16 +1057,12 @@ fn naming(s: &State, size: (f32, f32)) -> El {
         .gap(14.0)
         .child(name.mr(28.0))
         .child(row().child(who));
-    let title = match naming.of.is_some() {
-        true => t!("linear-lists.edit_view_title"),
-        false => t!("linear-lists.save_view"),
-    };
     let save = button(t, Kind::Primary, None, t!("phone.save"), "ret", act(Do::ViewNamed));
     let all = col()
         .child(body)
         .child(foot(s).child(save.key("crm-view-save")))
         .child(leave(t));
-    dialog(s, size, title, 440.0, all)
+    dialog(s, size, t!("linear-lists.edit_view_title"), 440.0, all)
 }
 /// Which columns there are. It hangs below its button, so the table changes in sight.
 fn choose(s: &State) -> El {

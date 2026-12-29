@@ -24,6 +24,7 @@ const MINE: &str = "mine";
 const NOBODY: &str = "nobody";
 const CLOSING: &str = "closing";
 const STALE: &str = "stale";
+const UNPLANNED: &str = "unplanned";
 
 #[derive(Clone, Debug)]
 pub enum Do {
@@ -31,12 +32,11 @@ pub enum Do {
     Tab(String),
     /// What can be done with the view that is open.
     TabMenu,
-    /// Asks for the name of a new view that shows what the list shows now, or of this one.
-    NameView(Option<String>),
+    /// Asks for another name of a view, and who sees it.
+    NameView(String),
     ViewPrivate(bool),
     ViewNamed,
-    /// Keeps in the view what was changed about it, or forgets it.
-    SaveView,
+    /// Forgets what was changed about the view.
     ResetView,
     RemoveView(String),
     Layout(CrmLayout),
@@ -54,6 +54,8 @@ pub enum Do {
     HeadMenu(String),
     /// No filter and no search.
     ShowAll,
+    /// Only what has this value in this field, or no longer.
+    Only(String, String),
     Pick(String),
     PickTo(String),
     PickAll,
@@ -96,12 +98,10 @@ pub enum Sheet {
     View,
     Columns,
 }
-/// What somebody changed about a view. It stays on this computer until it is saved in the view.
+/// What somebody changed about a view, but for its filter, which `crm_rules` has. It stays on this computer until it is saved in the view.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Changed {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub rules: Option<Rules>,
     /// Empty for the usual order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sort: Option<Vec<Sort>>,
@@ -154,8 +154,8 @@ pub struct Form {
 }
 #[derive(Default)]
 pub struct Naming {
-    /// The view that gets another name. None for a new one.
-    pub of: Option<String>,
+    /// The view that gets another name.
+    pub of: String,
     pub name: TextEdit,
     pub private: bool,
 }
@@ -181,6 +181,8 @@ pub struct Local {
     kept: Kept,
     /// Another number after every change here that decides what a list shows.
     turn: u64,
+    /// The tab of each kind whose filter holds.
+    loaded: BTreeMap<&'static str, String>,
     ground: Memo<Ground>,
     people: Memo<People>,
     list: Memo<List>,
@@ -188,6 +190,8 @@ pub struct Local {
     pub worked: Cell<usize>,
     /// The words to look for, in this list.
     pub find: TextEdit,
+    /// The kind that was looked at last.
+    last: Option<CrmKind>,
     pub add: TextEdit,
     /// Who the typed line would add once more.
     pub already: Option<(RecordId, bool)>,
@@ -305,34 +309,33 @@ fn rule(field: &str, is: Is, value: Option<RuleValue>) -> Rule {
         or_empty: None,
     }
 }
+/// The filter that a chip on a card stands for.
+pub fn only(field: &str, value: &str) -> Rule {
+    rule(field, Is::AnyOf, Some(RuleValue::Text(short(value))))
+}
 /// What a tab that every team has asks for.
-fn rules_of(tab: &str) -> Vec<Rule> {
+fn rules_of(of: CrmKind, tab: &str) -> Option<Rules> {
     let text = |t: &str| Some(RuleValue::Text(short(t)));
-    match tab {
+    let open = || rule("state", Is::Is, text("open"));
+    let all = match tab {
         MINE => vec![rule("owner", Is::Is, text("me"))],
         NOBODY => vec![rule("owner", Is::Empty, None)],
-        CLOSING => vec![
-            rule("state", Is::Is, text("open")),
-            rule("close_on", Is::ThisMonth, None),
-        ],
+        CLOSING => vec![open(), rule("close_on", Is::ThisMonth, None)],
         STALE => vec![rule("stale", Is::Is, Some(RuleValue::Yesno(true)))],
-        _ => vec![],
-    }
+        // Neither a task with a day nor a step that is still ahead.
+        UNPLANNED if of == CrmKind::Deal => vec![open(), rule("next_task", Is::Empty, None)],
+        UNPLANNED => vec![
+            rule("next_task", Is::Empty, None),
+            Rule {
+                or_empty: Some(true),
+                ..rule("next_on", Is::Before, text("today"))
+            },
+        ],
+        _ => return None,
+    };
+    let any = vec![RuleGroup { all }];
+    Some(Rules { any })
 }
-/// Both have to fit.
-fn both(all: Vec<Rule>, any: Option<&Rules>) -> Option<Rules> {
-    let mut any = any.map(|r| r.any.clone()).unwrap_or_default();
-    any.retain(|g| !g.all.is_empty());
-    if any.is_empty() {
-        any.push(RuleGroup { all: vec![] });
-    }
-    for g in &mut any {
-        g.all.splice(0..0, all.iter().cloned());
-    }
-    any.retain(|g| !g.all.is_empty());
-    (!any.is_empty()).then_some(Rules { any })
-}
-
 impl State {
     /// The kind of the list on screen. Tasks have their own.
     pub fn crm_kind(&self) -> CrmKind {
@@ -357,6 +360,9 @@ impl State {
             (MINE, t!("phone.mine")),
             (NOBODY, t!("crm_table.unassigned")),
         ];
+        if of != CrmKind::Company {
+            out.push((UNPLANNED, t!("crm_table.no_next_step")));
+        }
         if of == CrmKind::Deal {
             out.push((CLOSING, t!("crm_table.closing_this_month")));
             out.push((STALE, t!("crm_rules.stale")));
@@ -388,21 +394,6 @@ impl State {
     }
     pub fn crm_changed(&self) -> bool {
         self.changed().is_some_and(|c| *c != Changed::default())
-    }
-    /// The filter as the panel shows it. What a usual tab asks for by itself is not among it.
-    pub fn crm_rules(&self) -> Option<&Rules> {
-        let rules = match self.changed().and_then(|c| c.rules.as_ref()) {
-            Some(rules) => Some(rules),
-            None => self.crm_view().and_then(|v| v.is.rules.as_ref()),
-        };
-        rules.filter(|r| r.any.iter().any(|g| !g.all.is_empty()))
-    }
-    /// The panel sets another filter. None shows everything.
-    pub fn set_crm_rules(&mut self, rules: Option<Rules>) {
-        self.change_crm_view(|c| c.rules = Some(rules.unwrap_or_default()));
-    }
-    fn whole_rules(&self) -> Option<Rules> {
-        both(rules_of(self.crm_tab()), self.crm_rules())
     }
     /// The order somebody asked for. Empty for the usual one.
     pub fn crm_sort(&self) -> &[Sort] {
@@ -475,6 +466,8 @@ impl State {
             Some(Many(Points::Company | Points::Contact) | One(Points::Company)) => 184.0,
             Some(Money | Date | Moment) => 132.0,
             Some(Number | Percent | Yesno) => 112.0,
+            // With the steps on the way there.
+            Some(One(Points::Stage)) => 188.0,
             _ => 156.0,
         }
     }
@@ -511,14 +504,15 @@ impl State {
     pub fn crm_list(&self) -> Arc<List> {
         let (db, local, of) = (&self.db, &self.crm.lists, self.crm_kind());
         let sort = self.crm_sort();
-        let rules = self.whole_rules();
-        let mut asked = rules.iter().flat_map(|r| &r.any).flat_map(|g| &g.all);
+        let rules = crm_rules::now(self, of);
+        let mut asked = rules.into_iter().flat_map(|r| &r.any).flat_map(|g| &g.all);
         let next = |f: &str| f == "next_task";
         let tasks = asked.any(|r| next(&r.field)) || sort.iter().any(|x| next(&x.field));
         // An hour is short enough for "today" and for a deal that stands still.
         let hour = self.now().timestamp() / 3600;
         let turns = [
             local.turn,
+            crm_rules::turn(self),
             of as u64,
             db.contacts.turn(),
             db.companies.turn(),
@@ -533,7 +527,7 @@ impl State {
         ];
         local
             .list
-            .get(turns, || self.work_out(of, rules.as_ref(), sort))
+            .get(turns, || self.work_out(of, rules, sort))
     }
     fn work_out(&self, of: CrmKind, rules: Option<&Rules>, sort: &[Sort]) -> List {
         let (db, local) = (&self.db, &self.crm.lists);
@@ -663,6 +657,9 @@ impl State {
         self.crm_turn();
         self.save_prefs();
     }
+    fn run_rules(&mut self, act: crm_rules::Do) {
+        self.crm(CrmAct::Rules(act));
+    }
     fn crm_turn(&mut self) {
         self.crm.lists.turn += 1;
     }
@@ -735,23 +732,24 @@ pub(super) fn act(s: &mut State, act: Do) {
         }
         Do::TabMenu => tab_menu(s, "crm-view-menu"),
         Do::NameView(of) => {
-            let view = of.as_ref().and_then(|id| s.db.crm_views.by_id(id));
-            let name = view.map_or("", |v| &v.name);
+            let Some(view) = s.db.crm_views.by_id(&of) else {
+                return;
+            };
             s.crm.lists.naming = Naming {
-                name: TextEdit::new(name),
-                private: view.is_none_or(|v| v.visibility == Scope::Private),
+                name: TextEdit::new(&*view.name),
+                private: view.visibility == Scope::Private,
                 of,
             };
             s.ov = Some(Overlay::Crm(crm::Sheet::Lists(Sheet::View)));
         }
         Do::ViewPrivate(private) => s.crm.lists.naming.private = private,
         Do::ViewNamed => view_named(s),
-        Do::SaveView => save_view(s),
         Do::ResetView => {
             let key = s.changed_key();
             s.crm.lists.kept.changed.remove(&key);
             s.crm_turn();
             s.save_prefs();
+            s.run_rules(crm_rules::Do::Reset);
             follow(s);
         }
         Do::RemoveView(id) => {
@@ -824,10 +822,13 @@ pub(super) fn act(s: &mut State, act: Do) {
         Do::HeadMenu(name) => head_menu(s, &name),
         Do::ShowAll => {
             s.crm.lists.find = TextEdit::default();
-            if s.crm_rules().is_some() {
-                s.set_crm_rules(None);
-            }
+            s.run_rules(crm_rules::Do::Clear);
             s.crm_found();
+        }
+        Do::Only(field, value) => {
+            let of = s.crm_kind();
+            crm_rules::flip(s, of, &only(&field, &value));
+            follow(s);
         }
         Do::Pick(id) => {
             let sel = &mut s.crm.lists.sel;
@@ -910,35 +911,26 @@ fn tab_menu(s: &mut State, anchor: &str) {
     let mut items = vec![];
     let view = s.crm_view();
     let own = view.filter(|v| Some(v.is.owner) == s.me_id() || s.db.is_admin());
-    if s.crm_changed() {
-        if own.is_some() {
-            items.push(item(&icons::CHECK, t!("crm_table.save_changes"), Do::SaveView));
+    if s.crm_changed() || crm_rules::strayed(s, s.crm_kind()) {
+        if s.rules_view(s.crm_kind()).is_some() {
+            items.push(MenuItem {
+                act: crm_rules::Do::Update.into(),
+                ..item(&icons::CHECK, t!("crm_table.save_changes"), Do::Unpick)
+            });
         }
         items.push(item(&icons::UNDO, t!("crm_table.reset_view"), Do::ResetView));
     }
-    items.push(item(&icons::PLUS, t!("linear-lists.save_as_a_new_view"), Do::NameView(None)));
+    items.push(MenuItem {
+        act: crm_rules::Do::Save.into(),
+        ..item(&icons::PLUS, t!("linear-lists.save_as_a_new_view"), Do::Unpick)
+    });
     if let Some(v) = own {
         let id = v.id.clone();
         let name = t!("crm_table.rename_or_share");
-        items.push(item(&icons::PEN, name, Do::NameView(Some(id.clone()))));
+        items.push(item(&icons::PEN, name, Do::NameView(id.clone())));
         items.push(item(&icons::ARCHIVE, t!("contacts.remove"), Do::RemoveView(id)));
     }
     s.menu(About::Nothing, "", anchor, items);
-}
-/// What the open view shows now, as a save of a view has it.
-fn as_shown(s: &State, whole: bool) -> Value {
-    let rules = match whole {
-        true => s.whole_rules(),
-        false => s.crm_rules().cloned(),
-    };
-    let sort = s.crm_sort();
-    json!({
-        "layout": if s.crm_board() { CrmLayout::Board } else { CrmLayout::List },
-        "rules": rules,
-        "sort": (!sort.is_empty()).then_some(sort),
-        "columns": s.crm_columns(),
-        "pipeline": s.crm_pipeline().map(|p| p.is.id),
-    })
 }
 fn view_named(s: &mut State) {
     let naming = &s.crm.lists.naming;
@@ -950,50 +942,11 @@ fn view_named(s: &mut State) {
         true => Scope::Private,
         false => Scope::Workspace,
     };
-    let mut data = json!({"name": name, "visibility": who});
-    let (id, msg) = match naming.of.clone() {
-        Some(id) => (id, t!("crm_table.view_saved", name = name)),
-        None => {
-            let of = s.crm_kind();
-            let all = s.db.crm_views.iter().filter(|v| v.of == of);
-            let last = all.map(|v| v.position).fold(0.0, f64::max);
-            let new = as_shown(s, true);
-            for (key, value) in new.as_object().into_iter().flatten() {
-                data[key] = value.clone();
-            }
-            data["of"] = json!(of);
-            data["position"] = json!(last + 1.0);
-            data["owner"] = json!(s.me_id());
-            let id = uuid::Uuid::new_v4().to_string();
-            (id, t!("crm_table.view_made", name = name))
-        }
-    };
-    let new = s.crm.lists.naming.of.is_none();
+    let id = naming.of.clone();
     s.ov = None;
-    if new {
-        // What was changed is in the new view now, and the old one is as it was.
-        let key = s.changed_key();
-        s.crm.lists.kept.changed.remove(&key);
-    }
-    s.save_setup(msg, crm::SetUp::View, &id, data);
-    if new {
-        let of = kind_key(s.crm_kind());
-        s.crm.lists.kept.tab.insert(of.into(), id);
-        s.crm_turn();
-        s.save_prefs();
-        follow(s);
-    }
-}
-fn save_view(s: &mut State) {
-    let Some((id, name)) = s.crm_view().map(|v| (v.id.clone(), v.name.clone())) else {
-        return act(s, Do::NameView(None));
-    };
-    let data = as_shown(s, false);
-    s.crm.lists.kept.changed.remove(&id);
     let msg = t!("crm_table.view_saved", name = name);
+    let data = json!({"name": name, "visibility": who});
     s.save_setup(msg, crm::SetUp::View, &id, data);
-    s.crm_turn();
-    s.save_prefs();
 }
 fn sort_menu(s: &mut State) {
     let of = s.crm_kind();
@@ -1181,6 +1134,15 @@ fn set(s: &mut State, field: &str, all: Vec<RecordId>, value: Value) {
 
 // ── A cell ─────────────────────────────────────────────────────────────────
 
+/// Whether a card shows this field as chips, if the view has it among its columns: the labels, and
+/// what somebody picks for a field that the team made.
+pub fn on_cards(field: &Known) -> bool {
+    use crm_fields::Holds;
+    match field {
+        Known::Own(_) => matches!(field.holds(), Holds::Choice | Holds::Choices),
+        Known::Builtin(b) => b.name == "labels",
+    }
+}
 /// Whether a value can be changed where it stands. A text of several lines has the page for that.
 pub fn edits(field: &Known) -> bool {
     field.edits() && field.holds() != crm_fields::Holds::Long
@@ -1990,9 +1952,14 @@ fn step(s: &mut State, columns: i32, places: i32) {
 
 /// Somebody came here.
 pub(super) fn opened(s: &mut State) {
+    let of = s.crm_kind();
     let local = &mut s.crm.lists;
     (local.cell, local.already, local.pressed) = (None, None, None);
-    (local.add, local.find) = (TextEdit::default(), TextEdit::default());
+    local.add = TextEdit::default();
+    // Back from a page the list is as it was. In another one these words find nothing.
+    if local.last.replace(of) != Some(of) {
+        local.find = TextEdit::default();
+    }
     local.sel.clear();
     local.col_shown = false;
     s.crm_turn();
@@ -2036,11 +2003,52 @@ pub(crate) fn rows(s: &State, all: &[RecordId]) -> Vec<actions::Row> {
     }
     out
 }
+/// What a view of this list keeps besides its rules, as `crm.save` names it: `columns`, `sort`,
+/// `layout` and `pipeline`. The panel for filters asks it when somebody saves a view there.
+pub(super) fn shape(s: &State, of: CrmKind) -> Value {
+    if of != s.crm_kind() {
+        return json!({});
+    }
+    let sort = s.crm_sort();
+    json!({
+        "layout": if s.crm_board() { CrmLayout::Board } else { CrmLayout::List },
+        "sort": (!sort.is_empty()).then_some(sort),
+        "columns": s.crm_columns(),
+        "pipeline": s.crm_pipeline().map(|p| p.is.id),
+    })
+}
+/// The list on screen was saved as this view. Its rules are in the panel already.
+pub(super) fn kept(s: &mut State, of: CrmKind, view: &str) {
+    // What was changed is in the view now, and the one before is as it was.
+    let key = s.changed_key();
+    let kept = &mut s.crm.lists.kept;
+    kept.changed.remove(&key);
+    kept.tab.insert(kind_key(of).into(), view.into());
+    s.crm.lists.loaded.insert(kind_key(of), view.into());
+    s.crm_turn();
+    s.save_prefs();
+    follow(s);
+}
+/// The filter of the open view goes to where filters are kept, once for each time it is opened.
+fn load(s: &mut State) {
+    let of = s.crm_kind();
+    let tab = s.crm_tab().to_owned();
+    if s.crm.lists.loaded.get(kind_key(of)) == Some(&tab) {
+        return;
+    }
+    let (view, rules) = match s.crm_view() {
+        Some(v) => (Some(v.id.clone()), v.is.rules.clone()),
+        None => (None, rules_of(of, &tab)),
+    };
+    crm_rules::show(s, of, view.as_deref(), rules.as_ref());
+    s.crm.lists.loaded.insert(kind_key(of), tab);
+}
 /// News or a change: what is shown may be another one now, or gone.
 pub(super) fn follow(s: &mut State) {
     if !s.on_crm() || s.screen.kind().is_none_or(|k| k == CrmKind::Task) {
         return;
     }
+    load(s);
     let list = s.crm_list();
     let of = s.crm_kind();
     let order = list.order();
@@ -2432,9 +2440,10 @@ impl State {
         let ground = self.crm_ground();
         let shown = self.crm_columns();
         let q = fold(self.crm.lists.columns.text.trim());
+        let board = self.crm_board();
         let mut all: Vec<_> = crm_fields::all(of, &ground.fields)
             .into_iter()
-            .filter(|f| f.column() && f.name() != "name")
+            .filter(|f| f.column() && f.name() != "name" && (!board || on_cards(f)))
             .map(|f| (f.name().into_owned(), entry::field_name(&f).to_owned()))
             .filter(|f| q.is_empty() || fold(&f.1).contains(&q))
             .map(|(name, words)| (shown.contains(&name), name, words))
@@ -2513,21 +2522,5 @@ mod tests {
         assert!(is_domain("example.com") && is_domain("https://www.example.com/"));
         assert!(!is_domain("4.200") && !is_domain("Dr. Berg"));
         assert_eq!(plain_domain("https://www.Example.com/a"), "example.com");
-    }
-
-    #[test]
-    fn a_filter_of_somebody_goes_with_the_one_of_the_tab() {
-        let own = |f: &str| rule(f, Is::Filled, None);
-        let any = Rules {
-            any: vec![
-                RuleGroup { all: vec![own("email")] },
-                RuleGroup { all: vec![own("phone")] },
-            ],
-        };
-        let whole = both(rules_of(MINE), Some(&any)).unwrap();
-        let fields = |g: &RuleGroup| g.all.iter().map(|r| r.field.to_string()).collect::<Vec<_>>();
-        assert_eq!(whole.any.iter().map(fields).collect::<Vec<_>>(), [["owner", "email"], ["owner", "phone"]]);
-        assert_eq!(both(vec![], None), None);
-        assert_eq!(both(vec![], Some(&Rules::default())), None);
     }
 }

@@ -3,7 +3,8 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::sync::Arc;
 use zack_app::model::*;
 use zack_app::state::crm::CrmAct;
-use zack_app::state::crm_lists::{Do, For, Sheet};
+use zack_app::state::crm_lists::{Do, For, Sheet, entry};
+use zack_app::state::crm_rules::{Do as Filter, now, strayed};
 use zack_app::state::{Act, Overlay, Screen, State};
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, views};
@@ -120,7 +121,7 @@ fn alt() -> Mods {
 
 #[test]
 fn every_list_opens_with_the_views_that_everybody_has() {
-    for (screen, tabs) in [(Screen::Contacts, 3), (Screen::Companies, 3), (Screen::Deals, 5)] {
+    for (screen, tabs) in [(Screen::Contacts, 4), (Screen::Companies, 3), (Screen::Deals, 6)] {
         let ui = Ui::new(screen.clone());
         let usual = ui.s().crm_tabs().into_iter().filter(|t| t.0.len() < 10);
         assert_eq!(usual.count(), tabs, "{screen:?}");
@@ -150,6 +151,55 @@ fn a_tab_shows_what_it_says() {
         _ => None,
     };
     assert!(list.rows.iter().all(|n| owner(n).is_none()));
+}
+
+/// Neither a task with a day nor a step that is still ahead. The mark on a card says the same as the
+/// tab.
+#[test]
+fn nobody_forgets_what_has_no_next_step() {
+    for (screen, of) in [(Screen::Contacts, CrmKind::Contact), (Screen::Deals, CrmKind::Deal)] {
+        let mut ui = Ui::new(screen);
+        let all = ui.ids();
+        ui.lists(Do::Tab("unplanned".into()));
+        let found = ui.ids();
+        assert!(!found.is_empty() && found.len() < all.len(), "{of:?}");
+        let s = ui.s();
+        let list = s.crm_list();
+        for id in all {
+            let n = match of {
+                CrmKind::Deal => s.db.deals.iter().position(|d| d.id == id),
+                _ => s.db.contacts.iter().position(|c| c.id == id),
+            };
+            let record = list.record(&s.db, n.unwrap()).unwrap();
+            let marked = entry::unplanned(&s.db, &id, record, s.today());
+            assert_eq!(found.contains(&id), marked, "{of:?} {id}");
+        }
+    }
+}
+
+/// An own field with choices stands on the cards as soon as the view has it, and a press filters.
+#[test]
+fn a_chip_on_a_card_is_a_filter() {
+    let mut ui = Ui::new(Screen::Companies);
+    ui.lists(Do::Layout(CrmLayout::Board));
+    let chips = |ui: &Ui| {
+        let all = ui.rt.elements();
+        let chip = |k: &str| k.starts_with("crm-chip-");
+        all.iter().filter(|e| e.key.as_deref().is_some_and(chip)).count()
+    };
+    assert_eq!(chips(&ui), 0);
+    ui.click("crm-columns");
+    ui.run(Act::CloseOverlay);
+    ui.lists(Do::Column("fields.till".into()));
+    assert!(chips(&ui) > 0);
+    let before = ui.ids().len();
+    ui.click("crm-chip-tablet");
+    let some = ui.ids().len();
+    assert!(some > 0 && some < before);
+    assert!(strayed(ui.s(), CrmKind::Company) && ui.has("rules-bar"));
+    ui.click("crm-chip-tablet");
+    assert_eq!(ui.ids().len(), before);
+    assert!(now(ui.s(), CrmKind::Company).is_none());
 }
 
 /// Ten thousand rows: only what is seen is built, and nothing is filtered or sorted again before
@@ -422,7 +472,9 @@ fn a_changed_view_is_there_the_next_time() {
     assert_eq!(ui.s().crm_sort()[0].down, Some(true));
     assert!(ui.s().crm_changed());
     // As a view of its own it belongs to the team or to one person, and the tab is as it was.
-    ui.lists(Do::NameView(None));
+    ui.click("crm-view-menu");
+    ui.run(Act::CloseOverlay);
+    ui.run(Filter::Save.into());
     ui.keys("By name");
     ui.key(Key::Enter);
     assert_eq!(ui.s().crm_view().map(|v| v.name.to_string()).as_deref(), Some("By name"));

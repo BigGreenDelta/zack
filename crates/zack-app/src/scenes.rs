@@ -1631,8 +1631,13 @@ pub static SCENES: &[Scene] = &[
         records(s, Screen::Companies, [by, List::TabMenu])
     }),
     ("crm-list-name", |s| {
-        records(s, Screen::Companies, [List::NameView(None)]);
-        s.crm.lists.naming.name = TextEdit::new("Companies in Berlin");
+        let mine = |v: &&std::sync::Arc<model::Rec<zack_proto::CrmView>>| v.of == CrmKind::Company;
+        let view = s.db.crm_views.iter().find(mine).map(|v| v.id.clone());
+        let view = view.unwrap_or_default();
+        records(s, Screen::Companies, [List::NameView(view)]);
+    }),
+    ("crm-list-unplanned", |s| {
+        records(s, Screen::Contacts, [List::Tab("unplanned".into())])
     }),
     ("crm-list-found", |s| {
         records(s, Screen::Contacts, []);
