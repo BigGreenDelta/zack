@@ -1002,7 +1002,7 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
 /// Every kind of event the server can record, as found in its code.
 fn recorded() -> BTreeSet<String> {
     // Database settings and other services' methods, file names, and signals that are no events.
-    const ELSEWHERE: [&str; 18] = [
+    const ELSEWHERE: [&str; 20] = [
         "drive",
         "example",
         "files",
@@ -1021,6 +1021,9 @@ fn recorded() -> BTreeSet<String> {
         "host",
         "fcm",
         "updates",
+        // Fields of customers, as the rules of a list name them.
+        "about",
+        "fields",
     ];
     const FILES: [&str; 13] = [
         "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html", "txt", "png", "mp4",
