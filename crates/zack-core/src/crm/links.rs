@@ -155,7 +155,6 @@ pub(crate) async fn unnamed(
     // An issue that was withdrawn is checked again when it comes back.
     let by: Option<(String, Id, String)> = sqlx::query_as(
         "SELECT 'contact',id,name FROM contacts WHERE $2='company' AND workspace_id=$1 AND scope='workspace' AND companies @> ARRAY[$3::uuid]
-         UNION ALL SELECT 'company',id,name FROM companies WHERE $2='company' AND workspace_id=$1 AND scope='workspace' AND parent_id=$3
          UNION ALL SELECT 'deal',id,name FROM deals WHERE workspace_id=$1 AND scope='workspace'
            AND ($2='company' AND companies @> ARRAY[$3] OR $2='contact' AND contacts @> ARRAY[$3])
          UNION ALL SELECT 'issue',id,title FROM issues WHERE workspace_id=$1 AND scope='workspace' AND NOT withdrawn AND archived_at IS NULL

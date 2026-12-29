@@ -28,7 +28,9 @@ A computer that still runs 1.0 goes on showing its contacts with their stages, a
 
 On the page **Customers**, choose **⋯ › Import**. Zack reads your HubSpot account with a key that you [keep in Zack](keys.md), or tables from any program as CSV or zip. You say which column is what.
 
-You see first what is new, what changes and what stays out. Nothing that a person wrote in Zack is replaced, the same file twice adds nothing, and an import can be taken back as a whole. On the command line it is [`zack crm import`](use.md#bring-your-customers-over).
+You see first what is new, what changes and what stays out. Nothing that a person wrote in Zack is replaced, what somebody emptied stays empty, the same file twice adds nothing, and an import can be taken back as a whole. A line that fits two of your records changes neither, and the list says so. On the command line it is [`zack crm import`](use.md#bring-your-customers-over).
+
+A table that `zack export` wrote knows its records by their **Record ID**. Change it and bring it back, and exactly those records change. An import for the team touches nothing private, and a private one touches nothing of the team.
 
 Two entries for one customer become one with **⋯ › Merge** on the customer. That can be undone, too.
 

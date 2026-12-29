@@ -14,8 +14,8 @@ CREATE FUNCTION zack_customer_text(k contacts) RETURNS text LANGUAGE sql STABLE 
         k.mobile,k.linkedin,k.address,k.zip,k.city,k.country,k.fields::text)
 $$;
 CREATE FUNCTION zack_customer_text(k companies) RETURNS text LANGUAGE sql STABLE AS $$
-    SELECT concat_ws(E'\n',k.domain,array_to_string(k.domains,' '),k.phone,k.website,k.linkedin,k.industry,
-        k.size,k.address,k.zip,k.city,k.country,k.about,k.fields::text)
+    SELECT concat_ws(E'\n',k.domain,array_to_string(k.domains,' '),k.phone,k.website,
+        k.address,k.zip,k.city,k.country,k.about,k.fields::text)
 $$;
 CREATE FUNCTION zack_customer_text(k deals) RETURNS text LANGUAGE sql STABLE AS $$
     SELECT concat_ws(E'\n',k.cents,k.currency,k.close_on,k.next,k.about,k.reason,k.fields::text)

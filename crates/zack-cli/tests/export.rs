@@ -1277,6 +1277,15 @@ async fn customers_come_in_from_files_and_go_out_again() {
     );
     links_lead_to_files(&home.join("out"));
 
+    // Its own tables back into the same Zack, with what was said.
+    let own = ["companies", "contacts", "deals", "activities"];
+    let own = own.map(|n| out.join(format!("{n}.csv")).display().to_string());
+    let mut args = vec!["crm", "import", "--yes"];
+    args.extend(own.iter().map(String::as_str));
+    let again = zack(&args).await;
+    assert!(again.contains("Everything is here already."), "{again}");
+    assert_eq!(count("contact_notes").await, 130);
+
     // Into a Zack of somebody else, from what the export wrote.
     let other = Stack::new().await;
     let ben = other.sign_in(OTHER).await;

@@ -222,19 +222,16 @@ async fn begin(client: &Client, asked: &Asked) -> Result<Id> {
         .into();
     send(client, json!({"start": start})).await?;
     let all = tables.len();
-    // The lines of one kind count through all of its files.
-    let mut firsts = [0usize; 5];
     for (n, (of, table)) in tables.iter().enumerate() {
-        let first = &mut firsts[order.iter().position(|o| o == of).unwrap_or_default()];
         let (heads, lines) = (&table.rows[0], &table.rows[1..]);
+        let mut sent = 0;
         let mut parts = parts(heads.len(), lines).peekable();
         while let Some(part) = parts.next() {
             let last = n + 1 == all && parts.peek().is_none();
-            let lines = part.len();
-            let rows = json!({"id": id, "of": of, "columns": heads, "rows": part, "first": *first, "last": last});
+            sent += part.len();
+            let rows = json!({"id": id, "of": of, "columns": heads, "rows": part, "last": last});
             send(client, json!({"rows": rows})).await?;
-            *first += lines;
-            progress(&format!("{}: {} lines", table.name, first));
+            progress(&format!("{}: {sent} lines", table.name));
         }
         eprintln!();
     }

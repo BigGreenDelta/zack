@@ -155,16 +155,11 @@ record! {
         pub domains: Option<Vec<String>>,
         pub phone: Option<String>,
         pub website: Option<String>,
-        pub linkedin: Option<String>,
-        pub industry: Option<String>,
-        /// How many people work there.
-        pub size: Option<u32>,
         pub address: Option<String>,
         pub zip: Option<String>,
         pub city: Option<String>,
         pub country: Option<String>,
         pub about: Option<String>,
-        pub parent: Option<Id>,
         pub owner: Option<Id>,
         pub labels: Option<Vec<Id>>,
         pub fields: Option<FieldValues>,
@@ -224,15 +219,11 @@ record! {
         pub domains: Option<Vec<Short<253>>>,
         pub phone: Option<Option<Short<60>>>,
         pub website: Option<Option<Short<500>>>,
-        pub linkedin: Option<Option<Short<500>>>,
-        pub industry: Option<Option<Short<160>>>,
-        pub size: Option<Option<u32>>,
         pub address: Option<Option<Short<300>>>,
         pub zip: Option<Option<Short<30>>>,
         pub city: Option<Option<Short<160>>>,
         pub country: Option<Option<Short<160>>>,
         pub about: Option<Option<Short<4000>>>,
-        pub parent: Option<Option<Id>>,
         #[schemars(with = "Option<Somebody>")]
         pub owner: Option<Option<Id>>,
         #[schemars(length(max = 50))]
@@ -667,7 +658,6 @@ impl CompanySaveInput {
             && patch(self.fields.as_ref())
             && self.domains.as_ref().is_none_or(|d| d.len() <= 20)
             && apart(self.labels.as_ref(), 50)
-            && self.parent != Some(Some(self.id))
     }
 }
 impl DealSaveInput {
