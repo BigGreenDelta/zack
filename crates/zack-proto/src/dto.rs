@@ -498,7 +498,7 @@ pub struct View {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
 }
-/// What groups or sorts issues. `manual` is the order set by hand.
+// What groups or sorts issues. `manual` is the order set by hand.
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -521,12 +521,13 @@ pub enum By {
 }
 record! {
     #[derive(Default)]
-    /// How a view shows its issues. `lanes` divides once more: rows across a board, groups inside the
-    /// groups of a list. `hidden` names columns that stay shut, such as `status:done`.
+    // How a view shows its issues. `lanes` divides once more: rows across a board, groups inside the
+    // groups of a list. `hidden` names columns that stay shut. Agents pay for every word of a `///`.
     pub struct Display {
         pub group: Option<By>,
         pub lanes: Option<By>,
         pub sort: Option<By>,
+        /// Such as `status:done`.
         #[schemars(length(max = 50))]
         pub hidden: Option<Vec<String>>,
         pub children: Option<bool>,
@@ -644,12 +645,12 @@ record! {
         pub cycle: Option<Id>,
         pub scope: Option<Scope>,
         pub side: Option<Side>,
-        /// Only what somebody could start now, or only the rest.
+        /// Only what can start now, or only the rest.
         pub ready: Option<bool>,
-        /// Any of these. `project` and `assignee` name exactly one.
+        // Any of these. `project` and `assignee` name exactly one.
         pub projects: Option<Vec<Id>>,
         pub assignees: Option<Vec<Id>>,
-        /// Open work with a due day before today, or in the next seven days.
+        /// Open work past its day, or due within seven days.
         pub due: Option<Soon>,
     }
 }
@@ -1840,13 +1841,15 @@ pub struct ViewSaveInput {
     pub filter: Filter,
     pub layout: Layout,
     pub visibility: Scope,
-    /// Null or left out clears it, as with every field of a save.
+    // Null or left out clears it, as with every field of a save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 40))]
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = never_null)]
     pub display: Option<Display>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = never_null)]
     pub archived: Option<bool>,
 }
 pub type ViewSaveOutput = View;
