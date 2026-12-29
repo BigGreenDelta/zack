@@ -87,3 +87,9 @@ glyph! {
     PRIO_OFF_2 = "prio-off-2", 16.0, r##"<rect x="11.0" y="3" width="3" height="11" rx="1" fill="currentColor"/>"##;
     PRIO_ON_3 = "prio-on-3", 16.0, r##"<rect x="2.0" y="9" width="3" height="5" rx="1" fill="currentColor"/><rect x="6.5" y="6" width="3" height="8" rx="1" fill="currentColor"/><rect x="11.0" y="3" width="3" height="11" rx="1" fill="currentColor"/>"##;
 }
+
+/// The pictures somebody can give a saved view.
+pub static VIEW: [&Icon; 16] = [
+    &VIEWS, &LIST, &BOARD, &PROJECT, &USER, &USERS, &BOLT, &SIGNAL, &CALENDAR, &CYCLE, &MILESTONE,
+    &TAG, &CLOCK, &WARN, &LOCK, &COMMENT,
+];

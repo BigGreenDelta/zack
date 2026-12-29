@@ -63,7 +63,7 @@ impl State {
         self.cur = id;
     }
     /// Key of the row or card under the keyboard cursor.
-    pub(super) fn cursor_row(&self) -> Option<String> {
+    pub(crate) fn cursor_row(&self) -> Option<String> {
         let kind = match self.on_contacts() {
             true => "contact",
             _ if self.is_list() => "row",
@@ -100,9 +100,9 @@ impl State {
     /// What decides which rows are on screen. If it changes, the cursor has to be brought into view.
     pub(super) fn layout(&self) -> impl PartialEq + use<> {
         (
-            (self.screen, self.proj.clone(), self.side, self.board),
+            (self.screen, self.proj.clone(), self.side),
             (self.view.clone(), self.filter.clone(), self.fold.clone()),
-            (self.group, self.sort),
+            (self.shape().clone(), self.lists.shut.clone()),
             (self.contacts.board, self.contacts.fold.clone()),
             self.cursor_row(),
         )
@@ -219,6 +219,7 @@ impl State {
         }
         let group = self.db.issue(&self.cur).map(|i| self.group_of(i));
         match (&self.proj, group.filter(|_| self.is_board())) {
+            (_, Some(_)) if self.shape().lanes != By::None => vec!["board".into(), "lanes".into()],
             (_, Some(g)) => vec!["board".into(), format!("cards-{}", g.key())],
             (Some(p), _) if self.screen == Screen::Projects => vec![format!("project-{p}")],
             _ if self.screen == Screen::Projects => list("cycles"),

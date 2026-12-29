@@ -208,8 +208,7 @@ pub(crate) async fn stored_views(
     workspace: Id,
     ids: &[Id],
 ) -> Result<Vec<View>, ErrorCode> {
-    let sql =
-        "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2)";
+    let sql = "SELECT * FROM saved_views WHERE workspace_id=$1 AND id=ANY($2)";
     let rows = rows_by_id(tx, workspace, ids, sql).await?;
     rows.iter().map(view).collect()
 }

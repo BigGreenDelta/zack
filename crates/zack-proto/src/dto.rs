@@ -499,6 +499,7 @@ pub enum By {
     Title,
 }
 record! {
+    #[derive(Default)]
     /// How a view shows its issues. `lanes` divides once more: rows across a board, groups inside the
     /// groups of a list. `hidden` names columns that stay shut, such as `status:done`.
     pub struct Display {

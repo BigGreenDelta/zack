@@ -41,6 +41,18 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         heard: None,
     }
 }
+fn view(name: &str, icon: &str, filter: Filter) -> SavedView {
+    SavedView {
+        id: s(name),
+        name: s(name),
+        icon: s(icon),
+        private: false,
+        owner: s("leo"),
+        filter,
+        shape: Shape::default(),
+        remote: None,
+    }
+}
 fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stand> {
     Some(Stand {
         by: s(by),
@@ -221,34 +233,31 @@ pub fn db() -> Db {
         .into(),
         label_ids: Default::default(),
         views: vec![
-            SavedView {
-                board: false,
-                name: s("Agent drafts"),
-                filter: Filter {
+            view(
+                "Agent drafts",
+                "bolt",
+                Filter {
                     draft: true,
                     ..Filter::default()
                 },
-                caption: s("Drafts waiting for approval"),
-            },
-            SavedView {
-                board: false,
-                name: s("Checkout agents"),
-                filter: Filter {
-                    project: Some(s("checkout")),
+            ),
+            view(
+                "Checkout agents",
+                "project",
+                Filter {
+                    project: vec![s("checkout")],
                     agent: Some(true),
                     ..Filter::default()
                 },
-                caption: s("Checkout, assigned to agents"),
-            },
-            SavedView {
-                board: false,
-                name: s("High and urgent"),
-                filter: Filter {
-                    high: true,
+            ),
+            view(
+                "High and urgent",
+                "signal",
+                Filter {
+                    prio: Filter::HIGH.into(),
                     ..Filter::default()
                 },
-                caption: s("Priority high or urgent"),
-            },
+            ),
         ]
         .into(),
         pages: pages().into_iter().map(Arc::new).collect(),

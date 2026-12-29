@@ -47,7 +47,7 @@ fn drawn_conflict(s: &State) -> Option<(String, Option<serde_json::Value>, bool)
 }
 
 /// Centered dialog over the scrim, 14 % from the top.
-fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
+pub(super) fn dialog(s: &State, size: (f32, f32), name: &str, w: f32, body: El) -> El {
     let t = &s.t;
     let drawn = drawn_conflict(s);
     // The clip sits inside the shell, so it never cuts the shell's top edge.
@@ -90,6 +90,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Theme => theme(s, size.1),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),
+        Overlay::ViewForm => super::lists::form(s, size),
         Overlay::Keys => shortcuts(s, size),
         Overlay::Connect => connect(s, size),
         Overlay::Conflict(p) => conflict(s, size, p),
@@ -199,7 +200,7 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
     )
 }
 
-fn foot(s: &State) -> El {
+pub(super) fn foot(s: &State) -> El {
     row()
         .px(20.0)
         .py(10.0)
@@ -210,7 +211,7 @@ fn foot(s: &State) -> El {
 }
 
 /// Closes the dialog and keeps what is in it, so it does not say "Cancel".
-fn leave(t: &Tokens) -> El {
+pub(super) fn leave(t: &Tokens) -> El {
     button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay)
 }
 /// For text that was kept and is back. It stands apart from the buttons somebody reaches for.
@@ -600,13 +601,13 @@ fn prop(s: &State, p: Prop, g: El, l: &str) -> El {
     prop_chip(s, key, name, g, l, Act::DraftMenu(p))
 }
 /// A field of a dialog has no box. Tab shows where it is, like on every button beside it.
-fn typed_in(t: &Tokens, input: El) -> El {
+pub(super) fn typed_in(t: &Tokens, input: El) -> El {
     input
         .focus_ring(2.0, 3.0, t.accent.mark)
         .focus_ring_radius(6.0)
 }
 /// The thin space keeps the caret off the first letter.
-fn clear(hint: &str) -> String {
+pub(super) fn clear(hint: &str) -> String {
     format!("\u{2009}{hint}")
 }
 fn title_input(
@@ -1362,6 +1363,7 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
     if s.shell.anywhere {
         every.insert(1, ("New issue from any program".into(), "anywhere"));
     }
+    every.insert(1, ("New issue, also while you type".into(), "cmd T"));
     every.push(("Close".into(), "Esc"));
     let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
         (title, rows.iter().map(|r| (r.0.into(), r.1)).collect())
@@ -1416,6 +1418,11 @@ pub fn team(s: &State) -> El {
             .child(badge(s, who))
             .child(txt(d.name(who), MEDIUM, t.ink))
             .child(cut(&what, num(BODY), t.ink3).grow(1.0));
+        let about = match d.is_human(who) {
+            true => On::Person(who.into()),
+            false => On::Agent(who.into()),
+        };
+        let e = actions::menu(e, about);
         match act {
             Some(a) => {
                 let e = e

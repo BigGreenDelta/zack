@@ -1,0 +1,593 @@
+//! Groups, lanes, the order set by hand, filters, saved views, and issues that are dragged.
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use std::sync::Arc;
+use zack_app::actions::{self, On};
+use zack_app::model::*;
+use zack_app::state::lists::{Aim, By, Do, Group, When};
+use zack_app::state::{Act, Overlay, Screen, State};
+use zack_app::{keys, views};
+
+const DT: f64 = 1.0 / 60.0;
+
+/// The sample with `n` more issues. Everything a list can be divided by varies.
+fn workspace(n: usize) -> State {
+    let mut s = State::mock();
+    let stored = [
+        Stored::Todo,
+        Stored::InProgress,
+        Stored::Backlog,
+        Stored::Done,
+        Stored::Todo,
+    ];
+    let who: Vec<String> = s.db.who.iter().map(|w| w.id.clone()).collect();
+    let labels: Vec<String> = s.db.labels.iter().map(|l| l.name.clone()).collect();
+    let cycles: Vec<String> = s.db.cycles.iter().map(|c| c.id.clone()).collect();
+    let projects: Vec<Project> = s.db.projects.iter().cloned().collect();
+    let today = s.db.timeline.today;
+    for k in 0..n {
+        let id = format!("Z-{}", 1000 + k);
+        let mut i = Issue::new(&id, &format!("Issue {k}"), stored[k % 5]);
+        if !k.is_multiple_of(7) {
+            i.who.clone_from(&who[k % who.len()]);
+        }
+        if !k.is_multiple_of(11) {
+            let p = &projects[k % projects.len()];
+            i.project.clone_from(&p.id);
+            i.milestone = p.ms.get(k % 3).map_or(String::new(), |m| m.id.clone());
+        }
+        if k % 4 == 1 {
+            i.labels = vec![labels[k % labels.len()].clone()];
+        }
+        if k % 5 == 2 && !cycles.is_empty() {
+            i.cycle.clone_from(&cycles[k % cycles.len()]);
+        }
+        if k % 10 == 9 {
+            i.parent = format!("Z-{}", 1000 + k - 1);
+        }
+        i.prio = (k % 5) as u8;
+        i.due = k.is_multiple_of(3).then(|| Due {
+            label: "Dec 30".into(),
+            day: today - 10 + (k % 25) as i32,
+        });
+        s.db.issues.push(Arc::new(i));
+    }
+    s.db.derive();
+    s.apply(Act::Go(Screen::Issues));
+    s
+}
+/// `n` issues with the same priority and status, all in one project.
+fn plain(n: usize) -> State {
+    let mut s = State::mock();
+    s.db.issues.retain(|_| false);
+    s.db.inbox.retain(|_| false);
+    for k in 1..=n {
+        let mut i = Issue::new(&format!("Z-{k}"), &format!("Step {k}"), Stored::Todo);
+        i.prio = 2;
+        i.who = "leo".into();
+        i.project = "checkout".into();
+        s.db.issues.push(Arc::new(i));
+    }
+    s.db.derive();
+    s.apply(Act::Go(Screen::Issues));
+    s.apply(Act::SortBy(By::Hand));
+    s
+}
+fn ids(s: &State) -> Vec<&str> {
+    s.ordered().into_iter().map(|i| i.id.as_str()).collect()
+}
+fn names(s: &State, on: &On) -> Vec<String> {
+    actions::rows(s, on).into_iter().map(|r| r.name).collect()
+}
+
+struct Ui(Runtime<State>);
+impl Ui {
+    fn new(s: State) -> Self {
+        let mut rt = Runtime::new(s, views::view, (1440.0, 900.0), Env::new(true, 1.0));
+        rt.hooks.on_key_capture = Some(keys::capture);
+        let mut ui = Self(rt);
+        ui.settle();
+        ui
+    }
+    fn settle(&mut self) {
+        for _ in 0..240 {
+            if !self.0.frame(DT) {
+                break;
+            }
+        }
+    }
+    fn press(&mut self, key: Key, alt: bool) {
+        let mods = Mods {
+            alt,
+            ..Mods::default()
+        };
+        self.0.key(KeyEvent { key, mods });
+        self.settle();
+    }
+    fn keys(&mut self, text: &str) {
+        let all = text.chars();
+        all.for_each(|c| self.press(Key::Text(c.into()), false));
+    }
+    fn run(&mut self, act: impl Into<Act>) {
+        let act = act.into();
+        self.0.update(|s, tx| s.run(act, tx));
+        self.settle();
+    }
+    fn at(&self, key: &str) -> (f32, f32) {
+        self.0.find(key).unwrap_or_else(|| panic!("no {key}"))
+    }
+    /// Takes `from` and holds it over the upper or lower quarter of `to`.
+    fn hold(&mut self, from: &str, to: &str, low: bool) -> (f32, f32) {
+        let (x, y) = self.at(from);
+        self.0.pointer_move(x, y);
+        self.0.pointer_down(x, y);
+        self.0.frame(DT);
+        self.0.pointer_move(x + 12.0, y + 6.0);
+        self.0.frame(DT);
+        let (x, y) = self.at(to);
+        let y = if low { y + 9.0 } else { y - 9.0 };
+        self.0.pointer_move(x, y);
+        self.0.frame(DT);
+        (x, y)
+    }
+    fn drop(&mut self, from: &str, to: &str, low: bool) {
+        let (x, y) = self.hold(from, to, low);
+        self.0.pointer_up(x, y);
+        self.settle();
+    }
+    fn has(&self, key: &str) -> bool {
+        let all = self.0.elements();
+        all.iter().any(|e| e.key.as_deref() == Some(key))
+    }
+    fn s(&self) -> &State {
+        &self.0.state
+    }
+    fn issue(&self, id: &str) -> &Issue {
+        self.s().db.issue(id).unwrap()
+    }
+}
+
+// ── Groups ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn every_group_holds_every_issue_once_in_every_order() {
+    let mut s = workspace(300);
+    for group in By::GROUPS {
+        for sort in By::SORTS {
+            for lanes in [By::None, By::Who] {
+                s.apply(Act::GroupBy(group));
+                s.apply(Act::SortBy(sort));
+                s.apply(Do::Lanes(lanes).into());
+                let groups = s.groups();
+                let mut seen: Vec<usize> = groups.iter().flat_map(|g| g.1.clone()).collect();
+                seen.sort_unstable();
+                let whole: Vec<usize> = (0..s.db.issues.len()).collect();
+                assert_eq!(seen, whole, "{group:?} {sort:?} {lanes:?}");
+                for (g, list) in &groups {
+                    let fits = |n: &usize| s.group_of(&s.db.issues[*n]) == *g;
+                    assert!(list.iter().all(fits), "{group:?}: {g:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_group_inside_a_group_stands_together_and_can_be_shut() {
+    let mut s = workspace(200);
+    s.apply(Act::GroupBy(By::Project));
+    s.apply(Do::Lanes(By::Priority).into());
+    for (_, list) in s.groups() {
+        let prio = |n: &usize| s.db.issues[*n].prio;
+        assert!(list.iter().map(prio).is_sorted_by(|a, b| a >= b));
+    }
+    let all = s.ordered().len();
+    let urgent = s.ordered().iter().filter(|i| i.prio == 4).count();
+    s.apply(Do::Lane(Group::Priority(4)).into());
+    assert_eq!(s.ordered().len(), all - urgent);
+    assert!(s.ordered().iter().all(|i| i.prio != 4));
+}
+
+#[test]
+fn sub_issues_stand_under_their_parent() {
+    let mut s = workspace(100);
+    s.apply(Act::GroupBy(By::None));
+    s.apply(Do::Nest(true).into());
+    let list = s.groups().remove(0).1;
+    let depths = s.depths(&list);
+    let mut seen = 0;
+    for (k, n) in list.iter().enumerate() {
+        let i = &s.db.issues[*n];
+        if i.parent.is_empty() || s.db.issue(&i.parent).is_none() {
+            assert_eq!(depths[k], 0);
+            continue;
+        }
+        seen += 1;
+        assert!(depths[k] > 0, "{}", i.id);
+        let up = list[..k]
+            .iter()
+            .rposition(|n| s.db.issues[*n].id == i.parent);
+        assert!(depths[up.unwrap() + 1..k].iter().all(|d| *d >= depths[k]));
+    }
+    assert!(seen >= 10);
+}
+
+// ── The order by hand ──────────────────────────────────────────────────────
+
+#[test]
+fn a_row_is_dragged_to_its_place_and_undo_takes_it_back() {
+    let mut ui = Ui::new(plain(6));
+    assert_eq!(ids(ui.s()), ["Z-1", "Z-2", "Z-3", "Z-4", "Z-5", "Z-6"]);
+    ui.drop("row-Z-5", "row-Z-2", false);
+    assert_eq!(ids(ui.s()), ["Z-1", "Z-5", "Z-2", "Z-3", "Z-4", "Z-6"]);
+    assert_eq!(ui.issue("Z-2").position, 0.0, "only what moved is written");
+    ui.drop("row-Z-1", "row-Z-6", true);
+    assert_eq!(ids(ui.s()), ["Z-5", "Z-2", "Z-3", "Z-4", "Z-6", "Z-1"]);
+    ui.run(Act::Undo { sure: false });
+    assert_eq!(ids(ui.s()), ["Z-1", "Z-5", "Z-2", "Z-3", "Z-4", "Z-6"]);
+}
+
+#[test]
+fn a_place_can_be_halved_for_ever() {
+    let mut s = plain(3);
+    for _ in 0..200 {
+        let last = ids(&s)[2].to_string();
+        let to = ids(&s)[1].to_string();
+        let mut want: Vec<String> = ids(&s).iter().map(|x| x.to_string()).collect();
+        want.swap(1, 2);
+        s.apply(Do::Put(vec![last], vec![], Some((to, false))).into());
+        assert_eq!(ids(&s), want);
+        assert!(s.db.issues.iter().all(|i| i.position.is_finite()));
+    }
+}
+
+#[test]
+fn the_keys_move_everything_that_is_marked() {
+    let mut ui = Ui::new(plain(5));
+    for id in ["Z-2", "Z-3"] {
+        ui.run(Act::Pick(id.into()));
+    }
+    ui.press(Key::Down, true);
+    assert_eq!(ids(ui.s()), ["Z-1", "Z-4", "Z-2", "Z-3", "Z-5"]);
+    ui.press(Key::Down, true);
+    ui.press(Key::Down, true);
+    assert_eq!(ids(ui.s()), ["Z-1", "Z-4", "Z-5", "Z-2", "Z-3"]);
+    ui.press(Key::Up, true);
+    assert_eq!(ids(ui.s()), ["Z-1", "Z-4", "Z-2", "Z-3", "Z-5"]);
+    assert_eq!(ui.s().sel.len(), 2);
+    // In another order there is no place to move to, and it says so.
+    ui.run(Act::SortBy(By::Title));
+    let before = ids(ui.s()).join(" ");
+    ui.press(Key::Down, true);
+    assert_eq!(ids(ui.s()).join(" "), before);
+    assert!(ui.s().toast.as_ref().unwrap().text.contains("manual order"));
+}
+
+// ── Dragging between groups ────────────────────────────────────────────────
+
+#[test]
+fn an_issue_is_dragged_to_another_group_of_any_kind() {
+    for (by, from, to) in [
+        (By::Priority, Group::Priority(2), Group::Priority(4)),
+        (By::Who, Group::Who("leo".into()), Group::Who("mara".into())),
+        (By::Who, Group::Who("leo".into()), Group::Who("".into())),
+        (
+            By::Label,
+            Group::Label("".into()),
+            Group::Label("ci".into()),
+        ),
+        (
+            By::Status,
+            Group::Status(St::Todo),
+            Group::Status(St::Working),
+        ),
+        (
+            By::Milestone,
+            Group::Milestone("".into()),
+            Group::Milestone("m-launch".into()),
+        ),
+    ] {
+        let mut s = plain(4);
+        s.apply(Do::Put(vec!["Z-4".into()], vec![to.clone()], None).into());
+        s.apply(Act::GroupBy(by));
+        assert!(s.holds(&to, s.db.issue("Z-4").unwrap()), "{to:?}");
+        let mut ui = Ui::new(s);
+        assert!(ui.s().holds(&from, ui.issue("Z-1")));
+        ui.drop("row-Z-1", &format!("group-{}", to.key()), false);
+        assert!(ui.s().holds(&to, ui.issue("Z-1")), "{by:?}");
+        assert!(ui.s().holds(&from, ui.issue("Z-2")));
+        ui.run(Act::Undo { sure: false });
+        assert!(ui.s().holds(&from, ui.issue("Z-1")), "undo {by:?}");
+    }
+}
+
+#[test]
+fn everything_marked_goes_along_as_one_step() {
+    let mut s = plain(5);
+    s.apply(Act::Priority(vec!["Z-5".into()], 4));
+    s.apply(Act::GroupBy(By::Priority));
+    let mut ui = Ui::new(s);
+    for id in ["Z-1", "Z-3"] {
+        ui.run(Act::Pick(id.into()));
+    }
+    ui.drop("row-Z-3", "row-Z-5", true);
+    let urgent = |ui: &Ui| -> Vec<String> {
+        let all = ui.s().ordered().into_iter().filter(|i| i.prio == 4);
+        all.map(|i| i.id.clone()).collect()
+    };
+    assert_eq!(urgent(&ui), ["Z-5", "Z-1", "Z-3"]);
+    ui.run(Act::Undo { sure: false });
+    assert_eq!(urgent(&ui), ["Z-5"]);
+}
+
+#[test]
+fn a_place_that_refuses_does_not_light_up() {
+    let mut s = plain(3);
+    s.db.issue_mut("Z-1").unwrap().private = true;
+    s.db.issue_mut("Z-3").unwrap().who = "mara".into();
+    s.apply(Act::GroupBy(By::Who));
+    let mut ui = Ui::new(s);
+    let (x, y) = ui.hold("row-Z-1", "group-Who(\"mara\")", false);
+    assert!(ui.s().lists.aim.is_none());
+    ui.0.pointer_up(x, y);
+    ui.settle();
+    assert_eq!(ui.issue("Z-1").who, "leo");
+    // A sub-issue stays in the project of its parent.
+    let mut s = plain(2);
+    s.db.issue_mut("Z-2").unwrap().parent = "Z-1".into();
+    for id in ["Z-1", "Z-2"] {
+        s.lift = Some(id.into());
+        assert!(!s.may_drop(&Aim {
+            to: vec![Group::Project("import".into())],
+            at: None,
+        }));
+    }
+}
+
+#[test]
+fn an_issue_can_be_dropped_on_a_project_in_the_sidebar() {
+    let mut ui = Ui::new(plain(3));
+    ui.drop("row-Z-1", "nav-project-import", false);
+    assert_eq!(ui.issue("Z-1").project, "import");
+}
+
+// ── The board ──────────────────────────────────────────────────────────────
+
+#[test]
+fn a_board_has_rows_and_a_card_changes_both_at_once() {
+    let mut s = plain(4);
+    s.db.issue_mut("Z-4").unwrap().who = "mara".into();
+    s.db.issue_mut("Z-3").unwrap().stored = Stored::InProgress;
+    s.db.derive();
+    s.apply(Act::Board(true));
+    s.apply(Do::Lanes(By::Who).into());
+    let mut ui = Ui::new(s);
+    assert!(ui.has("lane-Who(\"leo\")") && ui.has("lane-Who(\"mara\")"));
+    assert!(ui.has("row-Z-1") && ui.has("row-Z-4"));
+    // To Working of Mara: the cell under the column, beside the card that is there.
+    let (x, _) = ui.at("row-Z-3");
+    let (from, y) = ui.at("row-Z-1");
+    let (_, to) = ui.at("row-Z-4");
+    ui.0.pointer_move(from, y);
+    ui.0.pointer_down(from, y);
+    ui.0.frame(DT);
+    ui.0.pointer_move(from + 12.0, y);
+    ui.0.frame(DT);
+    ui.0.pointer_move(x, to);
+    ui.0.frame(DT);
+    ui.0.pointer_up(x, to);
+    ui.settle();
+    let i = ui.issue("Z-1");
+    assert_eq!((i.st, i.who.as_str()), (St::Working, "mara"));
+    ui.run(Act::Undo { sure: false });
+    let i = ui.issue("Z-1");
+    assert_eq!((i.st, i.who.as_str()), (St::Todo, "leo"));
+}
+
+#[test]
+fn a_column_can_be_hidden_and_comes_back() {
+    let mut ui = Ui::new(workspace(40));
+    ui.run(Act::Board(true));
+    assert!(ui.has("cards-Backlog"));
+    let hide = names(ui.s(), &On::Group(Group::Status(St::Backlog)));
+    assert!(hide.contains(&"Hide column".to_string()), "{hide:?}");
+    ui.run(Do::Hide(Group::Status(St::Backlog)));
+    assert!(!ui.has("cards-Backlog") && ui.has("col-Backlog"));
+    assert!(ui.s().ordered().iter().all(|i| i.st != St::Backlog));
+    ui.run(Act::Fold(Group::Status(St::Backlog)));
+    assert!(ui.has("cards-Backlog"));
+}
+
+// ── Filters and views ──────────────────────────────────────────────────────
+
+#[test]
+fn the_parts_of_a_filter_combine() {
+    let mut s = workspace(300);
+    let f = Filter {
+        prio: vec![4, 3],
+        project: vec!["checkout".into(), "import".into()],
+        due: Some(Soon::Overdue),
+        ..Filter::default()
+    };
+    s.apply(Act::SetFilter(f));
+    assert!(!s.ordered().is_empty());
+    for i in s.ordered() {
+        assert!(i.prio >= 3 && ["checkout", "import"].contains(&&*i.project));
+        assert_eq!(s.db.issues.len() > 300, i.due.is_some());
+    }
+    // Each part goes away on its own.
+    let parts = s.filter_parts();
+    assert_eq!(parts.len(), 3);
+    let few = s.ordered().len();
+    for p in parts {
+        s.apply(Act::SetFilter(p.rest));
+        assert!(s.ordered().len() > few, "{}", p.name);
+    }
+}
+
+#[test]
+fn a_view_has_a_name_a_picture_and_its_own_look() {
+    let mut ui = Ui::new(workspace(60));
+    ui.run(Act::FilterBy(5));
+    ui.run(Act::GroupBy(By::Project));
+    ui.run(Act::Board(true));
+    ui.run(Do::Form(None));
+    assert!(matches!(ui.s().ov, Some(Overlay::ViewForm)));
+    ui.0.update(|s, _| s.lists.form.name = rune::TextEdit::new("Hot"));
+    ui.run(Do::Icon("bolt"));
+    ui.run(Do::Private(true));
+    assert!(
+        ui.s().ov.is_some(),
+        "the dialog stays while it is filled in"
+    );
+    ui.press(Key::Enter, false);
+    assert!(ui.s().ov.is_none());
+    let v = ui.s().saved().unwrap().clone();
+    assert_eq!((&*v.name, &*v.icon, v.private), ("Hot", "bolt", true));
+
+    // The lists everybody has keep their own look.
+    ui.run(Act::View("All".into()));
+    ui.run(Act::GroupBy(By::Status));
+    ui.run(Act::Board(false));
+    ui.run(Act::View(v.id.clone()));
+    assert!(ui.s().is_board() && !ui.s().strayed());
+    assert_eq!(ui.s().shape().group, By::Project);
+
+    // A change stays here until somebody saves it.
+    ui.run(Act::SortBy(By::Newest));
+    assert!(ui.s().strayed() && ui.has("update-view"));
+    ui.run(Do::Reset(v.id.clone()));
+    assert!(!ui.s().strayed());
+    ui.run(Act::SortBy(By::Newest));
+    ui.run(Do::Update(v.id.clone()));
+    assert!(!ui.s().strayed());
+    assert_eq!(ui.s().saved().unwrap().shape.sort, By::Newest);
+    ui.run(Do::Drop(v.id.clone()));
+    assert!(ui.s().saved().is_none() && ui.s().view == "All");
+    ui.run(Act::Undo { sure: false });
+    assert!(ui.s().db.views.iter().any(|x| x.id == v.id));
+}
+
+#[test]
+fn what_is_active_can_be_kept_as_a_view() {
+    let mut s = workspace(100);
+    s.apply(Act::View("Active".into()));
+    let shown: Vec<String> = ids(&s).iter().map(|x| x.to_string()).collect();
+    s.apply(Act::SaveView);
+    assert!(s.saved().is_some());
+    assert_eq!(ids(&s), shown);
+}
+
+// ── Cmd K and right-click ──────────────────────────────────────────────────
+
+#[test]
+fn cmd_k_knows_the_values_of_the_actions_and_everything_by_name() {
+    let mut ui = Ui::new(workspace(0));
+    let find = |ui: &mut Ui, words: &str| -> Vec<String> {
+        ui.0.update(|s, _| s.query = rune::TextEdit::new(words));
+        let all = ui.s().results();
+        all.into_iter().flatten().map(|r| r.text).collect()
+    };
+    for (words, want) in [
+        ("priority high", "Priority: High"),
+        ("assign mara", "Assign to: Mara"),
+        ("status done", "Status: Done"),
+        ("group by milestone", "Group by milestone"),
+        ("checkout agents", "Checkout agents"),
+        ("mara", "Issues of Mara"),
+        ("backend", "backend"),
+        ("webhooks", "Webhooks verified, Checkout"),
+    ] {
+        let found = find(&mut ui, words);
+        assert!(found.iter().any(|f| f == want), "{words}: {found:?}");
+    }
+    let id = ui.s().meant();
+    ui.run(Act::Palette);
+    ui.keys("priority urg");
+    ui.press(Key::Enter, false);
+    assert_eq!(ui.issue(&id).prio, 4);
+}
+
+#[test]
+fn a_right_click_has_actions_on_everything() {
+    let ui = Ui::new(workspace(20));
+    let s = ui.s();
+    for on in [
+        On::Issues(vec!["Z-38".into()]),
+        On::Issues(vec!["Z-38".into(), "Z-42".into()]),
+        On::Project("checkout".into()),
+        On::Page("payments".into()),
+        On::Contact("lena".into()),
+        On::View("Agent drafts".into()),
+        On::Agent("claude-macbook".into()),
+        On::Person("mara".into()),
+        On::Group(Group::Status(St::Todo)),
+        On::Group(Group::Due(When::Never)),
+    ] {
+        let all = names(s, &on);
+        assert!(!all.is_empty(), "{on:?}");
+        let mut once = all.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), all.len(), "{on:?}: {all:?}");
+    }
+    let many = names(s, &On::Issues(vec!["Z-38".into(), "Z-42".into()]));
+    assert!(many.contains(&"Archive 2 issues".to_string()));
+}
+
+#[test]
+fn many_issues_are_archived_as_one_step() {
+    let mut ui = Ui::new(plain(4));
+    let two = vec!["Z-1".to_string(), "Z-2".to_string()];
+    ui.run(Do::Archive(two));
+    assert_eq!(ids(ui.s()), ["Z-3", "Z-4"]);
+    ui.run(Act::Undo { sure: false });
+    assert_eq!(ids(ui.s()), ["Z-1", "Z-2", "Z-3", "Z-4"]);
+}
+
+// ── What it costs ──────────────────────────────────────────────────────────
+
+/// A key at 5,000 issues draws what it draws at 50, however the list is divided.
+#[test]
+fn five_thousand_issues_draw_what_fifty_do() {
+    type Look = fn(&mut State);
+    let looks: [(&str, Look); 5] = [
+        ("list", |_| ()),
+        ("groups in groups", |s| {
+            s.apply(Act::GroupBy(By::Project));
+            s.apply(Do::Lanes(By::Who).into());
+        }),
+        ("nested", |s| s.apply(Do::Nest(true).into())),
+        ("board", |s| s.apply(Act::Board(true))),
+        ("board with rows", |s| {
+            s.apply(Act::Board(true));
+            s.apply(Do::Lanes(By::Project).into());
+        }),
+    ];
+    let mut table = String::new();
+    let mut worst = vec![];
+    for (name, look) in looks {
+        let [few, many] = [200, 5000].map(|n| {
+            let mut s = workspace(n);
+            look(&mut s);
+            let mut ui = Ui::new(s);
+            let (mut elements, mut times) = (0, vec![]);
+            for _ in 0..10 {
+                let start = std::time::Instant::now();
+                let mods = Mods::default();
+                let key = Key::Down;
+                ui.0.key(KeyEvent { key, mods });
+                ui.0.frame(DT);
+                times.push(start.elapsed().as_secs_f64() * 1000.0);
+                elements = elements.max(ui.0.elements().len());
+            }
+            times.sort_by(f64::total_cmp);
+            table += &format!("{name}, {n}: {elements} elements, {:.1} ms\n", times[5]);
+            elements
+        });
+        if many > few * 3 / 2 {
+            worst.push(name);
+        }
+    }
+    eprintln!("{table}");
+    assert!(worst.is_empty(), "{worst:?}\n{table}");
+}

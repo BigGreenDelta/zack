@@ -3,6 +3,7 @@ use crate::actions::{self, On};
 use crate::model::*;
 use crate::signin::Step;
 use crate::state::contacts::ContactAct;
+use crate::state::lists::Do;
 use crate::state::props;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
@@ -206,6 +207,18 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         return false;
+    }
+    // In the order set by hand, Alt moves the issue and not the cursor.
+    let arrow = matches!(k, K::Up | K::Down);
+    let only_alt = e.mods.alt && !e.mods.cmd && !e.mods.ctrl;
+    if arrow && only_alt && s.is_list() && s.open.is_none() && !s.team {
+        s.pointer = false;
+        tx.instant();
+        s.run(Do::Step(step(&k)).into(), tx);
+        if let Some(row) = s.cursor_row() {
+            tx.scroll_into_view(row);
+        }
+        return true;
     }
     if e.mods.cmd || e.mods.ctrl || e.mods.alt {
         return false;
@@ -432,6 +445,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         Overlay::NewIssue
         | Overlay::NewProject
         | Overlay::Connect
+        | Overlay::ViewForm
         | Overlay::Conflict(_)
         | Overlay::Evidence
         | Overlay::Question { .. } => false,
@@ -598,7 +612,19 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
             let n = list.first().filter(|_| !s.folded(g));
             n.map(|n| s.db.issues[*n].id.clone())
         };
+        // Along the row of a board that has some, as far as there are cards.
+        let lane = s.db.issue(&cur).and_then(|i| s.lane_of(i));
+        let beside = |g: &(_, Vec<usize>)| {
+            let same = |n: &&usize| s.lane_of(&s.db.issues[**n]) == lane;
+            let n = g.1.iter().find(same).filter(|_| !s.folded(&g.0));
+            n.map(|n| s.db.issues[*n].id.clone())
+        };
+        let along = lane.as_ref().and_then(|_| match k {
+            K::Right => groups.iter().skip(at + 1).find_map(beside),
+            _ => groups[..at].iter().rev().find_map(beside),
+        });
         let next = match k {
+            _ if lane.is_some() => along,
             K::Right => groups.iter().skip(at + 1).find_map(first),
             _ => groups[..at].iter().rev().find_map(first),
         };

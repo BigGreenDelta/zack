@@ -581,7 +581,13 @@ fn cycles(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let part = |share: f32, c| el().h(6.0).w(0.0).grow(share).fill(c);
     // Beside a panel in a small window how far it is matters more than its days.
     let tight = room.list() < TIGHT;
-    let days = (!tight).then(|| cut(format!("{}, {}", c.dates, left(c.to - s.db.timeline.today)), num(BODY), t.ink3));
+    let days = (!tight).then(|| {
+        cut(
+            format!("{}, {}", c.dates, left(c.to - s.db.timeline.today)),
+            num(BODY),
+            t.ink3,
+        )
+    });
     let head = col()
         .px(if tight { 16.0 } else { 24.0 })
         .pt(24.0)
@@ -787,45 +793,4 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
                 ))),
         )
         .children((!s.sel.is_empty()).then(|| capsule(s)))
-}
-
-pub fn saved_views(s: &State) -> El {
-    let t = &s.t;
-    let rows = s.db.views.iter().map(|v| {
-        let n =
-            s.db.issues
-                .iter()
-                .filter(|i| s.db.matches(i, &v.filter))
-                .count();
-        let e = table_row(t)
-            .hover_fill(t.hover)
-            .held(t.pressed)
-            .child(cell(240.0, row().child(cut(&v.name, MEDIUM, t.ink))))
-            .child(cell(0.0, row().child(cut(&v.caption, BODY, t.ink2))))
-            .child(
-                cell(
-                    60.0,
-                    row()
-                        .justify_end()
-                        .child(txt(n.to_string(), num(BODY), t.ink)),
-                )
-                .pr(0.0),
-            );
-        focusable(
-            e.role("button")
-                .label(&*v.name)
-                .on_press(on(Act::View(v.name.clone()))),
-            t,
-        )
-    });
-    let (outer, inner) = tables("views");
-    let head = table_head(t, &[("View", 240.0), ("Shows", 0.0), ("Issues", 60.0)]);
-    let hint = txt("Filter any issue list, then press Save view.", META, t.ink3)
-        .px(8.0)
-        .mt(14.0);
-    col()
-        .grow(1.0)
-        .min_h(0.0)
-        .child(header(t, "Views", vec![], vec![]))
-        .child(outer.child(inner.child(head).children(rows).child(hint)))
 }

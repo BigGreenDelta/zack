@@ -345,13 +345,7 @@ pub fn rows(s: &State, ids: &[String]) -> Vec<Row> {
     ];
     if !s.milestones_of(ids).is_empty() {
         let act = ask(Kind::Milestone);
-        out.push(row(
-            &icons::MILESTONE,
-            "Milestone",
-            "",
-            "meilenstein",
-            act,
-        ));
+        out.push(row(&icons::MILESTONE, "Milestone", "", "meilenstein", act));
     }
     if !s.cycles_of(ids).is_empty() {
         let act = ask(Kind::Cycle);
@@ -752,13 +746,8 @@ impl State {
                 let p = self.db.project(&i.project);
                 p.map(|p| p.name.clone()).unwrap_or_default()
             })),
-            row(
-                "due",
-                icon(&icons::CALENDAR),
-                "Due date",
-                menu(Prop::Due),
-            )
-            .note(says(&|i| day(&i.due))),
+            row("due", icon(&icons::CALENDAR), "Due date", menu(Prop::Due))
+                .note(says(&|i| day(&i.due))),
             row(
                 "planned",
                 icon(&icons::CLOCK),
@@ -766,8 +755,13 @@ impl State {
                 ask(Kind::Planned).into(),
             )
             .note(says(&|i| day(&i.planned))),
-            row("labels", icon(&icons::TAG), "Labels", ask(Kind::Labels).into())
-                .note(says(&|i| i.labels.join(", "))),
+            row(
+                "labels",
+                icon(&icons::TAG),
+                "Labels",
+                ask(Kind::Labels).into(),
+            )
+            .note(says(&|i| i.labels.join(", "))),
         ];
         let milestones = self.milestones_of(ids);
         let milestone = Choice::new(

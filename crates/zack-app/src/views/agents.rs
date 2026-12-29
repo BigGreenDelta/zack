@@ -1,5 +1,6 @@
 //! Agents & Vault. Every security action asks once, in place, and has no undo.
 use super::widgets::*;
+use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, State, left};
@@ -122,6 +123,7 @@ fn agents(s: &State) -> El {
                 &what,
                 Act::RevokeAgent(a.id.clone()),
             )));
+        let e = actions::menu(e, On::Agent(a.id.clone()));
         motion::fade(s.newcomer.as_ref() == Some(&a.id), e)
     });
     let (outer, inner) = tables("agents");

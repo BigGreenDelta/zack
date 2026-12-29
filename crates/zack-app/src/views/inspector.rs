@@ -234,7 +234,15 @@ fn chip_in(s: &State, key: String, name: String, g: El, l: El, act: Act) -> El {
         .hover_fill(t.hover)
         .child(g)
         .child(l);
-    focusable(e.max_w_full().min_w(0.0).key(key).role("button").label(name).on_press(on(act)), t)
+    focusable(
+        e.max_w_full()
+            .min_w(0.0)
+            .key(key)
+            .role("button")
+            .label(name)
+            .on_press(on(act)),
+        t,
+    )
 }
 
 /// What is done, what comes next, what is missing. `full` adds goal and place.

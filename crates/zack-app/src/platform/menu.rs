@@ -147,6 +147,11 @@ pub(super) fn add(app: App<State>) -> App<State> {
 
 /// The keys of the menu bar where there is none. True if one was used.
 pub fn keys(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // A second key for "New Issue", as a browser opens a tab. A menu shows only one.
+    if e.is_command('t') && !e.mods.shift {
+        act(s, tx, Act::New(String::new()));
+        return true;
+    }
     if cfg!(target_os = "macos") {
         return false;
     }
@@ -205,6 +210,11 @@ mod tests {
             let writes = !key.is_empty() && "biuesxzydacv".contains(key);
             assert!(!writes, "{}", c.title);
         }
+    }
+    #[test]
+    fn t_makes_an_issue_as_a_browser_makes_a_tab() {
+        let mut s = State::mock();
+        assert!(press(&mut s, 't', false) && matches!(s.ov, Some(Overlay::NewIssue)));
     }
     #[test]
     #[cfg(not(target_os = "macos"))]

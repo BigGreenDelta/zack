@@ -389,7 +389,7 @@ fn nothing_stays_marked_that_nobody_sees() {
         d
     };
     let high = Filter {
-        high: true,
+        prio: Filter::HIGH.into(),
         ..Default::default()
     };
     for act in [

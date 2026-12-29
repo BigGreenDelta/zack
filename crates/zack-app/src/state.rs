@@ -23,7 +23,7 @@ mod target;
 pub mod wiki;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
-use lists::{By, Group};
+use lists::{By, Group, Lists};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
 
@@ -252,6 +252,8 @@ pub enum Overlay {
     Evidence,
     NewIssue,
     NewProject,
+    /// Name, picture and readers of a saved view, see [`lists::Form`].
+    ViewForm,
     Keys,
     /// How to get from the sample data to a real workspace.
     Connect,
@@ -391,6 +393,7 @@ pub enum Act {
     Retry(String),
     OpenUrl(String),
     Contact(ContactAct),
+    List(lists::Do),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -536,15 +539,12 @@ pub struct State {
     from: String,
     pub view: String,
     pub filter: Filter,
-    pub board: bool,
     pub sel: BTreeSet<String>,
     /// A menu or a dialog closed on its own. The next key was meant for it.
     pub menu_lost: bool,
     /// Somebody was writing when news took the field away or a dialog came over it.
     cut_off: Option<caret::CutOff>,
     pub fold: HashSet<Group>,
-    pub group: By,
-    pub sort: By,
     pub fold_quiet: bool,
     /// In a narrow window the inbox shows its list and not the question.
     pub listing: bool,
@@ -583,7 +583,8 @@ pub struct State {
     pub lift: Option<String>,
     /// The issue that was just dropped, and the column it was dropped on.
     pub landing: Option<(String, Group)>,
-    pub drop_on: Option<Group>,
+    /// How the issue lists look, and what is about to be dropped on them.
+    pub lists: Lists,
     pub contacts: Contacts,
     pub props: props::Local,
 
@@ -751,13 +752,10 @@ impl State {
             from: String::new(),
             view: "All".into(),
             filter: Filter::default(),
-            board: false,
             sel: BTreeSet::new(),
             menu_lost: false,
             cut_off: None,
             fold: HashSet::from([Group::Status(St::Done)]),
-            group: By::Status,
-            sort: By::Priority,
             fold_quiet: true,
             listing: false,
             open: None,
@@ -784,7 +782,7 @@ impl State {
             pointer: false,
             lift: None,
             landing: None,
-            drop_on: None,
+            lists: Lists::default(),
             contacts: Contacts::default(),
             props: props::Local::default(),
             reply: HashMap::new(),
@@ -897,19 +895,10 @@ impl State {
         self.t = self.t.read(&path.with_file_name("looks"));
         if let Ok(text) = std::fs::read_to_string(&path) {
             self.t = self.t.parse(&text);
-            let by = |name| {
-                By::ALL
-                    .map(|b| b.0)
-                    .into_iter()
-                    .find(|b| format!("{b:?}") == name)
-            };
             for w in text.split_whitespace().skip(1) {
-                match w.split_once(':').unwrap_or((w, "")) {
-                    ("silent", _) => self.sounds = false,
-                    ("board", _) => self.board = true,
-                    ("group", name) => self.group = by(name).unwrap_or(self.group),
-                    ("sort", name) => self.sort = by(name).unwrap_or(self.sort),
-                    _ => {}
+                match w {
+                    "silent" => self.sounds = false,
+                    w => self.read_shape(w),
                 }
             }
         }
@@ -952,7 +941,7 @@ impl State {
             .map_or_else(String::new, |i| i.id.clone())
     }
     pub fn is_board(&self) -> bool {
-        self.board && matches!(self.screen, Screen::Issues | Screen::My)
+        self.shape().board && matches!(self.screen, Screen::Issues | Screen::My)
     }
     pub fn on_roadmap(&self) -> bool {
         self.screen == Screen::Projects && self.proj.is_none() && self.ptab == PTab::Roadmap
@@ -1778,6 +1767,7 @@ impl State {
             Act::Discard(i) => Act::Discard(id(i)),
             Act::UndoActivity(i, n) => Act::UndoActivity(id(i), n),
             Act::EditComment(i) => Act::EditComment(id(i)),
+            Act::List(x) => Act::List(x.named(&self.db)),
             act => act,
         }
     }
@@ -2175,7 +2165,13 @@ impl State {
         self.prefs = old.prefs.take();
         self.shell = std::mem::take(&mut old.shell);
         (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
-        (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
+        // A saved view belongs to the workspace, and how the lists of this device look does not.
+        self.lists = Lists {
+            all: std::mem::take(&mut old.lists.all),
+            project: std::mem::take(&mut old.lists.project),
+            cycle: std::mem::take(&mut old.lists.cycle),
+            ..Lists::default()
+        };
         // Nobody signs in there, so the address is for the copy in Applications.
         if self.shell.away.is_some() {
             self.server = std::mem::take(&mut old.server);
@@ -2216,9 +2212,8 @@ impl State {
             }
         };
         word(!self.sounds, "silent".into());
-        word(self.board, "board".into());
-        word(self.group != By::Status, format!("group:{:?}", self.group));
-        word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
+        let lists = self.shape_words();
+        word(!lists.is_empty(), lists.trim().into());
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -2403,7 +2398,7 @@ impl State {
         let Some((id, g)) = self.landing.take() else {
             return;
         };
-        if self.db.issue(&id).is_some_and(|i| self.group_of(i) == g) {
+        if self.db.issue(&id).is_some_and(|i| self.holds(&g, i)) {
             self.sound(Sound::Drop);
         }
     }
@@ -2415,6 +2410,7 @@ impl State {
             Some(Overlay::NewIssue) => Some("new-title"),
             Some(Overlay::NewProject) => Some("newp-title"),
             Some(Overlay::Connect) => Some("server"),
+            Some(Overlay::ViewForm) => Some("view-name"),
             Some(Overlay::Question { .. }) => Some("question-input"),
             Some(Overlay::Props(x)) => x.field(),
             None if self.props.adding.is_some() && self.props.adding == self.open => {
@@ -3065,6 +3061,7 @@ impl State {
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
+                | Act::List(lists::Do::Icon(_) | lists::Do::Private(_) | lists::Do::Named)
         ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
         let same = match (&act, self.dialog()) {
             (Act::New(title), Some(Overlay::NewIssue)) => title.is_empty(),
@@ -3673,100 +3670,27 @@ impl State {
                 }
             }
             Act::Mention(n) => self.write_mention(n),
-            Act::GroupBy(by) => {
-                self.group = by;
-                self.save_prefs();
-            }
-            Act::SortBy(by) => {
-                self.sort = by;
-                self.save_prefs();
-            }
+            Act::GroupBy(by) => self.group_by(by),
+            Act::SortBy(by) => self.sort_by(by),
+            Act::List(act) => self.list_act(act),
             Act::Fold(s) => {
-                if !self.fold.remove(&s) {
+                if self.is_board() {
+                    self.list_act(lists::Do::Hide(s));
+                } else if !self.fold.remove(&s) {
                     self.fold.insert(s);
                 }
             }
             Act::Listing => self.listing = !self.listing,
             Act::FoldQuiet => self.fold_quiet = !self.fold_quiet,
-            Act::Board(b) => {
-                self.board = b;
-                self.save_prefs();
-                if !self.ordered().iter().any(|i| i.id == self.cur) {
-                    self.cur = self.first();
-                }
-            }
-            Act::View(name) => {
-                self.commit_inspector();
-                let view = self.db.views.iter().find(|v| v.name == name);
-                if let Some(v) = view {
-                    self.board = v.board;
-                }
-                self.filter = view.map(|v| v.filter.clone()).unwrap_or_default();
-                self.view = name;
-                self.screen = Screen::Issues;
-                self.proj = None;
-                self.contacts.leave();
-                self.open = None;
-                self.ov = None;
-                self.cur = self.first();
-            }
-            Act::FilterMenu => {
-                let items = [
-                    "Status",
-                    "Project",
-                    "Assignee",
-                    "Label",
-                    "Agent drafts",
-                    "High and urgent",
-                ]
-                .iter()
-                .enumerate()
-                .map(|(n, t)| MenuItem {
-                    glyph: Glyph::None,
-                    text: (*t).into(),
-                    on: false,
-                    act: Act::FilterBy(n as u8),
-                })
-                .collect();
-                self.menu(About::Nothing, "Filter by", "filter", items);
-            }
+            Act::Board(b) => self.set_board(b),
+            Act::View(id) => self.open_view(id),
+            Act::FilterMenu => self.filter_menu(),
             Act::FilterBy(n) => self.filter_by(n),
-            Act::SetFilter(f) => {
-                self.view = if f.is_empty() {
-                    "All".into()
-                } else {
-                    String::new()
-                };
-                self.filter = f;
-                self.cur = self.first();
-            }
-            Act::ClearFilter => self.apply(Act::SetFilter(Filter::default())),
-            Act::SaveView => {
-                if !self.can_save_view() {
-                    return self.warn(
-                        "Remove the unsupported filter to save this view.",
-                        ToastAct::None,
-                    );
-                }
-                let parts = self.filter_names();
-                let name = parts
-                    .iter()
-                    .map(|p| p.rsplit(": ").next().unwrap_or(p))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let view = SavedView {
-                    board: self.board,
-                    name: name.clone(),
-                    filter: self.filter.clone(),
-                    caption: parts.join(", "),
-                };
-                self.change(format!("View “{name}” saved"), |db| {
-                    db.views.insert(0, view)
-                });
-                let input = sync::view_input(&name, &self.filter, self.board, &self.db);
-                self.send("view.save", None, input);
-                self.view = name;
-            }
+            Act::SetFilter(f) => self.set_filter(f),
+            // A saved view without its filter is another list.
+            Act::ClearFilter if self.saved().is_some() => self.open_view("All".into()),
+            Act::ClearFilter => self.set_filter(Filter::default()),
+            Act::SaveView => self.save_view(|_| ()),
             Act::ProjectTab(t) => {
                 self.ptab = t;
                 self.cur = self.first();
@@ -4361,120 +4285,6 @@ impl State {
         }
     }
 
-    fn filter_by(&mut self, n: u8) {
-        let f = self.filter.clone();
-        let with = |g: &dyn Fn(&mut Filter)| {
-            let mut x = f.clone();
-            g(&mut x);
-            Act::SetFilter(x)
-        };
-        let item = |glyph, text: &str, act| MenuItem {
-            glyph,
-            text: text.into(),
-            on: false,
-            act,
-        };
-        let (title, items) = match n {
-            0 => (
-                "Status",
-                St::ORDER
-                    .map(|s| item(Glyph::Ring(s), s.name(), with(&|f| f.st = Some(s))))
-                    .to_vec(),
-            ),
-            1 => (
-                "Project",
-                self.db
-                    .projects
-                    .iter()
-                    .map(|p| {
-                        item(
-                            Glyph::Bead(p.bead),
-                            &p.name,
-                            with(&|f| f.project = Some(p.id.clone())),
-                        )
-                    })
-                    .collect(),
-            ),
-            2 => (
-                "Assignee",
-                vec![
-                    item(
-                        Glyph::Icon(&icons::USERS),
-                        "People",
-                        with(&|f| f.agent = Some(false)),
-                    ),
-                    item(
-                        Glyph::Icon(&icons::BOLT),
-                        "Agents",
-                        with(&|f| f.agent = Some(true)),
-                    ),
-                ],
-            ),
-            3 => (
-                "Label",
-                self.db
-                    .labels()
-                    .iter()
-                    .map(|l| item(Glyph::None, l, with(&|f| f.label = Some(l.clone()))))
-                    .collect(),
-            ),
-            4 => return self.apply(with(&|f| f.draft = true)),
-            _ => return self.apply(with(&|f| f.high = true)),
-        };
-        self.menu(About::Nothing, title, "filter", items);
-    }
-    pub fn can_save_view(&self) -> bool {
-        self.live.is_none()
-            || (self.filter.st.is_none_or(|s| s.writes().is_some())
-                && self
-                    .filter
-                    .label
-                    .as_ref()
-                    .is_none_or(|l| self.db.label_ids.contains_key(l))
-                && self
-                    .filter
-                    .project
-                    .as_ref()
-                    .is_none_or(|p| self.db.project(p).is_some_and(|p| p.remote.is_some())))
-    }
-    /// Names of the active filter parts, in chip order.
-    pub fn filter_names(&self) -> Vec<String> {
-        self.filter_parts().into_iter().map(|p| p.0).collect()
-    }
-    /// Chips with the filter that remains when the chip is removed.
-    pub fn filter_parts(&self) -> Vec<(String, Filter)> {
-        let f = &self.filter;
-        let mut out = vec![];
-        let mut add = |name: String, g: &dyn Fn(&mut Filter)| {
-            let mut x = f.clone();
-            g(&mut x);
-            out.push((name, x));
-        };
-        if let Some(s) = f.st {
-            add(format!("Status: {}", s.name()), &|f| f.st = None);
-        }
-        if let Some(p) = &f.project {
-            let name = self.db.project(p).map_or(p.as_str(), |p| &p.name);
-            add(format!("Project: {name}"), &|f| f.project = None);
-        }
-        if let Some(a) = f.agent {
-            add(
-                format!("Assignee: {}", if a { "Agents" } else { "People" }),
-                &|f| f.agent = None,
-            );
-        }
-        if let Some(l) = &f.label {
-            add(format!("Label: {l}"), &|f| f.label = None);
-        }
-        if f.draft {
-            add("Agent drafts".into(), &|f| f.draft = false);
-        }
-        if f.high {
-            add("High and urgent".into(), &|f| f.high = false);
-        }
-        out
-    }
-
     // ── Command palette ────────────────────────────────────────────────────
 
     /// The actions for what is open, selected or under the cursor, then those of the app.
@@ -4614,6 +4424,7 @@ impl State {
             this = "Type a day: friday, jan 8, in 2 weeks";
         }
         here.splice(0..0, self.due_typed(&q));
+        here.extend(self.values(&actions::current(self), &hit));
         group(this, here);
         // `z42` and `Z 42` mean the issue as well.
         let number = zack_proto::Ref::typed_issue(raw).map(|n| format!("Z-{n}"));
@@ -4678,6 +4489,9 @@ impl State {
                 })
                 .collect(),
         );
+        for (title, items) in self.places_named(&hit) {
+            group(title, items);
+        }
         let agents = self.db.agents.iter().filter(|a| hit(&a.id));
         group(
             "Agents",

@@ -221,7 +221,7 @@ fn enter_takes_the_name_after_an_at_and_sends_nothing() {
 fn the_list_comes_back_as_it_was_left() {
     let dir = std::env::temp_dir().join(format!("zack-list-{}", uuid::Uuid::new_v4()));
     let again = || State::mock().with_prefs(dir.join("theme"));
-    let shown = |s: &State| (s.board, s.group, s.sort);
+    let shown = |s: &State| (s.shape().board, s.shape().group, s.shape().sort);
     let mut ui = Ui::new();
     ui.0.state = again();
     for (act, want) in [
