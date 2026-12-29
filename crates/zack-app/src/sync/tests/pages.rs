@@ -3,6 +3,15 @@ use super::*;
 use crate::document::edit::{Caret, Spot};
 use crate::state::wiki::Do;
 
+#[test]
+fn a_page_names_its_agent_as_the_editor() {
+    let db = project(rows(), today(), None);
+    let page = db.page("payments").unwrap();
+    assert!(page.editor.starts_with("codex-hetzner (agent), "));
+    assert_eq!(db.page_author(U1), "Leo");
+    assert_eq!(db.page_author("leo"), "Someone");
+}
+
 /// Types at the start of the page, a moment before the window would save it.
 fn type_words(ui: &mut Window, text: &str) {
     ui.update(|s, tx| {

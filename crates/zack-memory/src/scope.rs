@@ -44,13 +44,6 @@ impl Viewer {
             epoch,
         })
     }
-    /// A private grant lets an agent read. Changing private knowledge stays with its owner.
-    pub fn may_change(&self, private: bool) -> Result<(), ErrorCode> {
-        if private && self.actor != self.reader {
-            return Err(ErrorCode::Forbidden);
-        }
-        Ok(())
-    }
 }
 
 /// Whether somebody takes part in the request `$r`: they asked, were asked or picked it up, or it is
@@ -437,6 +430,12 @@ pub(crate) struct Caller {
     pub owner: Option<Id>,
     /// An explicit grant, paused while the owner requires approval.
     pub pages: bool,
+}
+impl Caller {
+    /// Reading the owner's private knowledge and changing it need separate grants.
+    pub fn may_change_private(&self, viewer: &Viewer) -> bool {
+        self.kind == ActorKind::Human || self.pages && self.owner == Some(viewer.reader)
+    }
 }
 pub(crate) async fn caller(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Caller, ErrorCode> {
     let row: Option<(String, Option<Id>, serde_json::Value)> = sqlx::query_as(

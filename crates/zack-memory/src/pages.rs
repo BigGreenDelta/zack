@@ -194,7 +194,7 @@ pub async fn save(
     let stored = lock(tx, viewer, input.id).await?;
     if stored.as_ref().is_some_and(|s| s.scope == Scope::Private)
         && caller.kind == ActorKind::Agent
-        && (!caller.pages || input.scope != Scope::Private)
+        && (!caller.may_change_private(viewer) || input.scope != Scope::Private)
     {
         // Never put an existing private page on a shared review card.
         return Err(ErrorCode::Forbidden);
@@ -229,7 +229,7 @@ pub async fn save(
     let owner = if caller.kind == ActorKind::Agent {
         let owner = caller.owner.ok_or(ErrorCode::Forbidden)?;
         if !caller.pages
-            || input.scope == Scope::Private && viewer.reader != owner
+            || input.scope == Scope::Private && !caller.may_change_private(viewer)
             || stored.as_ref().is_some_and(|s| s.needs_review(owner, input.scope))
         {
             let value = suggest(tx, viewer, input, stored, owner).await?;

@@ -140,3 +140,75 @@ async fn private_pages_need_both_the_switch_and_this_connections_grant() {
     desk.switch(&desk.cookie, me, "ask").await.is(303);
     desk.refused(&granted, 403, "page.save", own("2")).await;
 }
+
+#[tokio::test]
+async fn the_agent_signs_the_version_and_the_owner_can_undo_it() {
+    let desk = Desk::new().await;
+    let agent = private_connection(&desk).await;
+    let me = agent.id("actor_id");
+    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    let id = Id::new_v4();
+    let input = |rev| page(id, rev, "handbook", "private");
+    desk.ok(&desk.person, "page.save", input("0")).await;
+    let mut edit = input("1");
+    let proof = json!({"source_ref":"wiki:handbook", "note":"From the original", "quote":"Text after 0"});
+    edit["evidence"] = proof.clone();
+    edit["evidence"]["quote"] = json!("Missing");
+    desk.refused(&agent, 400, "page.save", edit.clone()).await;
+    let mut shared = page(Id::new_v4(), "0", "public", "workspace");
+    shared["evidence"] = proof.clone();
+    desk.refused(&agent, 403, "page.save", shared).await;
+    edit["evidence"] = proof;
+    let key = key();
+    let save = async || agent.op(&desk.lab, "page.save", edit.clone(), &key).await.is(200).json();
+    let written = save().await;
+    let event = written["event_id"].as_str().unwrap().parse::<Id>().unwrap();
+    assert_eq!(save().await["event_id"], written["event_id"]);
+    let history = async || desk.ok(&desk.person, "page.history", json!({"page":id})).await;
+    let versions = history().await;
+    let latest = &versions["items"][0];
+    assert_eq!(latest["author"], me.to_string());
+    assert_eq!(latest["evidence"]["source_ref"], format!("page:{id}"));
+    let browser = desk.lab.get("/wiki/handbook", &desk.cookie).await.is(200);
+    assert!(browser.body.contains("Codex (agent)"));
+    let sync = async |device: &Device| device.read(&desk.lab, "/api/v1/sync?since=0&limit=500").await.is(200).body;
+    assert!(sync(&desk.person).await.contains(&format!("\"author\":\"{me}\"")));
+    assert!(!sync(&desk.agent).await.contains("handbook"));
+    desk.undo(&agent, event).await.is(403);
+    desk.undo(&desk.person, event).await.is(200);
+    let versions = history().await;
+    assert_eq!(versions["items"][0]["markdown"], "Text after 0");
+    assert_eq!(versions["items"][0]["rev"], "3");
+    assert_eq!(versions["items"][1]["author"], me.to_string());
+    desk.undo(&desk.person, event).await.is(409);
+    let new = page(Id::new_v4(), "0", "fresh", "workspace");
+    let made = desk.op(&agent, "page.save", new).await.is(200).json();
+    let event = made["event_id"].as_str().unwrap().parse().unwrap();
+    desk.undo(&desk.person, event).await.is(200);
+    desk.refused(&desk.person, 404, "page.get", json!({"ref":"wiki:fresh"})).await;
+}
+
+#[tokio::test]
+async fn private_facts_need_the_same_permission_and_a_visible_source() {
+    let desk = Desk::new().await;
+    let agent = private_connection(&desk).await;
+    let me = agent.id("actor_id");
+    let id = Id::new_v4();
+    desk.ok(&desk.person, "page.save", page(id, "0", "guide", "private")).await;
+    let fact = || json!({"id":Id::new_v4(), "page":id, "kind":"fact", "text":"A private fact",
+        "source_ref":"wiki:guide", "valid_from":Utc::now()});
+    desk.refused(&agent, 403, "fact.record", fact()).await;
+    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    desk.refused(&desk.agent, 404, "fact.record", fact()).await;
+    let mut bad = fact();
+    bad["source_ref"] = json!("wiki:missing");
+    desk.refused(&agent, 404, "fact.record", bad).await;
+    let saved = desk.ok(&agent, "fact.record", fact()).await;
+    assert_eq!(saved["author"], me.to_string());
+    let list = json!({"page":id});
+    let known = desk.ok(&desk.person, "fact.list", list.clone()).await;
+    assert_eq!(known["items"][0]["id"], saved["id"]);
+    desk.refused(&desk.agent, 404, "fact.list", list).await;
+    desk.switch(&desk.cookie, me, "ask").await.is(303);
+    desk.refused(&agent, 403, "fact.record", fact()).await;
+}

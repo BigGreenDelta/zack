@@ -982,6 +982,14 @@ impl Db {
     pub fn is_human(&self, id: &str) -> bool {
         self.person(id).is_some_and(|w| w.human)
     }
+    /// Page versions name their writer by actor ID, never by handle.
+    pub(crate) fn page_author(&self, id: &str) -> String {
+        match self.who.iter().find(|w| is(w.remote.as_ref(), id)) {
+            Some(w) if w.human => w.name.clone(),
+            Some(w) => format!("{} (agent)", w.name),
+            None => "Someone".into(),
+        }
+    }
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().map(|p| &**p).find(|p| p.id == id)
     }
