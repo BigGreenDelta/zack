@@ -561,7 +561,7 @@ fn a_menu_in_the_inspector_is_for_the_issue_it_shows() {
     assert_eq!(d.title(), "Status, Z-201");
     d.wait(0.5);
     d.keys("1");
-    d.wrote("issue.update", &["Z-201"]);
+    d.wrote("issue.transition", &["Z-201"]);
 }
 
 /// The contact c3 as the server has it now, and something else that changed.
