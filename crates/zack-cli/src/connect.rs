@@ -185,9 +185,12 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         (summary(&reports, &cleaned, &skills), runner)
     };
     let width = lines.iter().map(|l| l.name.len()).max().unwrap_or(0);
-    for Line { name, ok, text, .. } in &lines {
+    for line in &lines {
+        let Line { name, ok, text, .. } = line;
+        // The app shows this in a line of a few words. What was cleaned up stands in the terminal.
+        let brief = text.replacen(&line.removed, "", 1);
         say(
-            json!({"event":"client","name":name,"ok":ok,"text":text}),
+            json!({"event":"client","name":name,"ok":ok,"text":brief}),
             format!("  {name:width$}  {text}"),
         )?;
     }
@@ -317,6 +320,8 @@ struct Line {
     name: &'static str,
     ok: bool,
     text: String,
+    /// The part of `text` that says what was cleaned up.
+    removed: String,
     /// It starts Zack from its next start on.
     new: bool,
     connected: bool,
@@ -388,12 +393,16 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
             }
             let removed = mine().map(|r| r.removed).sum::<usize>()
                 + cleaned().map(|c| c.removed).sum::<usize>();
-            match removed {
-                0 => {}
-                1 => parts.push("1 old entry removed".into()),
-                n => parts.push(format!("{n} old entries removed")),
-            }
-            let mut text = parts.join(", ");
+            let removed = match removed {
+                0 => String::new(),
+                1 => "1 old entry removed".into(),
+                n => format!("{n} old entries removed"),
+            };
+            let removed = match parts.is_empty() || removed.is_empty() {
+                true => removed,
+                false => format!(", {removed}"),
+            };
+            let mut text = parts.join(", ") + &removed;
             let skill = format!("{name} skill");
             let own = skills.iter().filter(|r| r.name == skill && !r.ok());
             let useful = connected && old.is_empty();
@@ -411,6 +420,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 name,
                 ok: ok && (useful || !connected),
                 text,
+                removed,
                 new: useful && changed,
                 connected: useful,
             }

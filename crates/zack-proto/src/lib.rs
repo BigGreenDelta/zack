@@ -23,13 +23,3 @@ pub use registry::{
 };
 pub use types::*;
 pub use web::*;
-
-/// What approving means, the same words on every card. The sentence starts with who it is, and
-/// each key then says whether that agent receives it.
-pub const fn may_use(keys: usize) -> &'static str {
-    if keys == 1 {
-        "may use this key"
-    } else {
-        "may use these keys"
-    }
-}
