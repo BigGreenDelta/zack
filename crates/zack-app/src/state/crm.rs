@@ -693,7 +693,9 @@ fn touch(db: &mut Db, r: &RecordId, note: &Note, now: At) {
     let spoke = note.kind != NoteKind::Note;
     let set = |last: &mut Option<At>, contacted: &mut Option<At>| {
         *last = Some(now);
-        *contacted = Some(now).filter(|_| spoke).or(*contacted);
+        if spoke {
+            *contacted = Some(now);
+        }
     };
     match r.kind {
         CrmKind::Contact => {

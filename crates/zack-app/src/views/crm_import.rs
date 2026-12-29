@@ -417,11 +417,11 @@ fn problems(s: &State, run: &ImportRun) -> Option<El> {
     let t = &s.t;
     let one = |p: &ImportProblem| {
         // Without a name it is told by its kind and its number over there.
-        let number = p
+        let mut number = p
             .outside
             .iter()
             .map(|n| format!("{} · {n}", kind_name(p.of)));
-        let name = p.name.clone().or(number.last());
+        let name = p.name.clone().or(number.next_back());
         let name = name.unwrap_or_else(|| kind_name(p.of).into());
         let why = p.why.map(|why| why_not(s, p.of, why, p.with.as_deref()));
         is_here(s, &name, vec![why.unwrap_or_else(|| p.says.clone())], None)

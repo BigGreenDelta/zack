@@ -411,7 +411,7 @@ fn two_of_one_become_one_and_two_again() {
     ui.run(Act::Crm(CrmAct::Merge(Merge::With(a.clone()))));
     assert!(ui.says("Who is the same as Test Person?"));
     // Without a word whoever shares an address stands there.
-    assert_eq!(crm_merge::choices(ui.s()), [b.clone()]);
+    assert_eq!(crm_merge::choices(ui.s()), std::slice::from_ref(&b));
     ui.click("merge-choice-0");
     let both = |ui: &Ui| (ui.s().crm.merge.keep.clone(), ui.s().crm.merge.gone.clone());
     let now = both(&ui);

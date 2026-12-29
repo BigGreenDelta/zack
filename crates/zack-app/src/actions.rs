@@ -181,7 +181,7 @@ fn work(s: &State, id: &str) -> Vec<Row> {
         who: vec![w.id.clone()],
         ..Filter::default()
     };
-    let show = lists::Do::Show(filter).into();
+    let show = lists::Do::Show(filter.into()).into();
     let new = lists::Do::New(Group::Who(w.id.clone())).into();
     let mut out = vec![row(
         &icons::ISSUES,

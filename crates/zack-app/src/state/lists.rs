@@ -208,7 +208,7 @@ pub enum Do {
     Step(i32),
     PickAll(Vec<String>),
     /// All Issues with nothing but this filter.
-    Show(Filter),
+    Show(Box<Filter>),
     /// A new issue that starts in this group.
     New(Group),
     Archive(Vec<String>),
@@ -1782,7 +1782,7 @@ impl State {
             }
             Do::Show(f) => {
                 self.open_view("All".into());
-                self.filter = f;
+                self.filter = *f;
                 self.cur = self.first();
             }
             Do::New(g) => {
@@ -1993,7 +1993,7 @@ impl State {
         let show = |set: &dyn Fn(&mut Filter)| {
             let mut f = Filter::default();
             set(&mut f);
-            Act::from(Do::Show(f))
+            Act::from(Do::Show(f.into()))
         };
         let views = d.views.iter().filter(|v| hit(&v.name)).map(|v| {
             let icon = Glyph::Icon(Self::view_icon(&v.icon));

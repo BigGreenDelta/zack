@@ -23,9 +23,8 @@ const WIDE: f32 = 900.0;
 const LONG: i64 = 14;
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
-    match s.screen {
-        Screen::CrmImport => return crm_import::view(s, room),
-        _ => {}
+    if s.screen == Screen::CrmImport {
+        return crm_import::view(s, room);
     }
     let t = &s.t;
     let away = s.crm.lists.tab == Tab::Archive;
