@@ -5,13 +5,13 @@
 #[path = "common/script.rs"]
 mod script;
 // `way_out` needs some more of it.
+#[cfg(target_os = "linux")]
+#[path = "common/keyring.rs"]
+mod keyring;
 #[allow(dead_code)]
 #[cfg_attr(unix, path = "common/unix.rs")]
 #[cfg_attr(windows, path = "common/windows.rs")]
 mod system;
-#[cfg(target_os = "linux")]
-#[path = "common/keyring.rs"]
-mod keyring;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{Value, json};
@@ -301,7 +301,8 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let home = Temp::new();
-        let store = Store::open(home.0.join("z")).unwrap();
+        let mut store = Store::open(home.0.join("z")).unwrap();
+        store.file_store = true;
         Self {
             home,
             store,
@@ -369,6 +370,9 @@ impl Bench {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if self.store.file_store {
+            command.env("ZACK_CREDENTIAL_STORE", "file");
+        }
         system::prepare(&mut command);
         command
     }
@@ -3578,6 +3582,7 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
         let mut command = bench.command(args);
         command
             .env_clear()
+            .env("ZACK_CREDENTIAL_STORE", "file")
             .env("HOME", &home.0)
             .env("ZACK_HOME", root)
             .env(

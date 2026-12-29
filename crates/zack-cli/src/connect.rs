@@ -937,6 +937,7 @@ async fn abandoned() {
     }
 }
 async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<String> {
+    zack_credentials::check(store.file_store).map_err(Error::invalid)?;
     let label = options.label.clone().unwrap_or_else(device_label);
     // The app asks for its own sign-in and waits for the browser itself.
     let back = (!options.json).then(Back::open).flatten();
@@ -1106,7 +1107,7 @@ async fn keep(store: &Store, origin: &str, request: &Request, token: TokenReply)
         .map_or_else(|| new_profile_id(origin), |p| p.profile_id.clone());
     let lock: ProfileLock = store.lock(&new.profile_id).await?;
     // Read again under the lock, because a running listener may just have moved a cursor.
-    let known = known.and_then(|_| lock.load().ok());
+    let known = known.map(|_| lock.load()).transpose()?;
     let same = known
         .as_ref()
         .is_some_and(|p| p.connection_id == new.connection_id);

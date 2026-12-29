@@ -116,6 +116,7 @@ pub struct Store {
     profiles: Dir,
     closed: Vec<PathBuf>,
     made: Vec<PathBuf>,
+    pub file_store: bool,
 }
 /// Released when dropped or when the process dies, so a crash never leaves it stale.
 pub struct Lock {
@@ -133,6 +134,7 @@ impl Lock {
 pub struct ProfileLock {
     lock: Lock,
     id: String,
+    file_store: bool,
 }
 impl ProfileLock {
     pub fn dir(&self) -> &Dir {
@@ -145,7 +147,7 @@ impl ProfileLock {
         if profile.profile_id != self.id {
             return Err(Error::invalid("This lock belongs to another profile."));
         }
-        save(self.dir(), profile)
+        save(self.dir(), profile, self.file_store)
     }
 }
 
@@ -182,8 +184,9 @@ fn load(dir: &Dir, id: &str) -> Result<Profile> {
     zack_credentials::open(&mut value).map_err(Error::invalid)?;
     serde_json::from_value(value).map_err(|_| invalid())
 }
-fn save(dir: &Dir, profile: &Profile) -> Result<()> {
-    let profile = zack_credentials::seal(serde_json::json!(profile), false).map_err(Error::invalid)?;
+fn save(dir: &Dir, profile: &Profile, file: bool) -> Result<()> {
+    let profile =
+        zack_credentials::seal(serde_json::json!(profile), file).map_err(Error::invalid)?;
     // Sized up front, so growth leaves no stray copy of a token behind.
     let mut bytes = Zeroizing::new(Vec::with_capacity(16 * 1024));
     serde_json::to_writer(&mut *bytes, &profile).map_err(|_| Error::invalid("profile encoding"))?;
@@ -261,6 +264,7 @@ impl Store {
             profiles,
             closed,
             made,
+            file_store: zack_credentials::file_requested(),
         })
     }
     /// Folders above the store that only now nobody but the user can write to.
@@ -326,7 +330,11 @@ impl Store {
     }
     /// For a profile nobody else uses yet. Later changes go through `ProfileLock::save`.
     pub fn save(&self, profile: &Profile) -> Result<()> {
-        save(&self.make_profile_dir(&profile.profile_id)?, profile)
+        save(
+            &self.make_profile_dir(&profile.profile_id)?,
+            profile,
+            self.file_store,
+        )
     }
     pub async fn lock(&self, id: &str) -> Result<ProfileLock> {
         loop {
@@ -337,6 +345,7 @@ impl Store {
                 return Ok(ProfileLock {
                     lock,
                     id: id.into(),
+                    file_store: self.file_store,
                 });
             }
         }

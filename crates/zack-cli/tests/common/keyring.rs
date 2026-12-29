@@ -1,12 +1,15 @@
 //! Run only inside the disposable Secret Service created by scripts/test-keyring.sh.
 use super::*;
 
-fn isolated() {
+fn isolated() -> Bench {
     assert_eq!(
         std::env::var("ZACK_TEST_PRIVATE_KEYRING").as_deref(),
         Ok("1")
     );
     assert!(!zack_credentials::file_requested());
+    let mut bench = Bench::new();
+    bench.store.file_store = false;
+    bench
 }
 
 fn metadata(path: &Path) -> Value {
@@ -32,8 +35,7 @@ fn legacy(bench: &Bench, origin: &str) -> PathBuf {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "scripts/test-keyring.sh"]
 async fn migrate_once_across_processes() {
-    isolated();
-    let bench = Bench::new();
+    let bench = isolated();
     let mock = bench.mock(rotating()).await;
     let path = legacy(&bench, &mock.origin);
     check_rotation(&bench, &mock).await;
@@ -46,8 +48,7 @@ async fn migrate_once_across_processes() {
 #[tokio::test]
 #[ignore = "scripts/test-keyring.sh"]
 async fn interrupted_file_replace_preserves_the_successor() {
-    isolated();
-    let bench = Bench::new();
+    let bench = isolated();
     let dir = bench.store.dir(PROFILE).unwrap();
     let path = dir.join("profile.json");
     let freeze = dir.clone();
@@ -77,4 +78,84 @@ async fn interrupted_file_replace_preserves_the_successor() {
         .await
         .unwrap();
     assert_eq!(mock.to("/oauth/token").len(), 1);
+}
+
+async fn server() -> Mock {
+    Mock::start(None, |call| match &*call.target {
+        "/oauth/device/code" => device(&format!("http://{}", call.headers["host"])),
+        "/oauth/token" => tokens(1),
+        "/oauth/revoke" => Answer::Json(200, json!({})),
+        "/api/v1/op/prime" => ok(brief(41)),
+        "/api/v1/op/directory" => ok(json!({"items":[{"name":"test laptop"}]})),
+        _ => refused(404, "not_found"),
+    })
+    .await
+}
+
+#[tokio::test]
+async fn absent_bus_requires_explicit_file_storage() {
+    let bench = Bench::new();
+    let mock = server().await;
+    let args = ["connect", "--url", &mock.origin, "--no-daemon"];
+    let run = async |args: &[&str]| {
+        bench
+            .command(args)
+            .env_remove("ZACK_CREDENTIAL_STORE")
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/no-such-test-bus")
+            .output()
+            .await
+            .unwrap()
+    };
+    let failed = run(&args).await;
+    assert!(!failed.status.success());
+    assert!(err(&failed).contains("--store file"));
+    assert!(err(&failed).contains("ZACK_CREDENTIAL_STORE=file"));
+    assert!(bench.store.list().unwrap().is_empty());
+    assert!(mock.to("/oauth/device/code").is_empty());
+    let result = run(&[&args[..], &["--store", "file"]].concat()).await;
+    assert!(result.status.success(), "{}", err(&result));
+    let id = bench.store.select(None).unwrap();
+    assert!(
+        bench.store.load(&id).unwrap().credential_store == Some(zack_credentials::Storage::File)
+    );
+    assert!(run(&["prime"]).await.status.success());
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn locked_keyring_keeps_the_reference_and_fails_closed() {
+    let bench = isolated();
+    let mock = server().await;
+    let args = ["connect", "--url", &mock.origin, "--no-daemon"];
+    let result = bench.zack(&args, "").await;
+    assert!(result.status.success(), "{}", err(&result));
+    let id = bench.store.select(None).unwrap();
+    let path = bench.store.dir(&id).unwrap().join("profile.json");
+    let before = metadata(&path);
+    let locked = std::process::Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.secrets",
+            "--object-path",
+            "/org/freedesktop/secrets",
+            "--method",
+            "org.freedesktop.Secret.Service.Lock",
+            "['/org/freedesktop/secrets/collection/login']",
+        ])
+        .output()
+        .unwrap();
+    assert!(locked.status.success(), "{}", err(&locked));
+    let result = bench
+        .command(&["prime"])
+        .env("ZACK_CREDENTIAL_STORE", "file")
+        .output()
+        .await
+        .unwrap();
+    assert!(err(&result).contains("keyring"), "{}", err(&result));
+    assert_ne!(result.status.code(), Some(77));
+    let new = isolated().zack(&args, "").await;
+    assert!(err(&new).contains("--store file"));
+    assert_eq!(before, metadata(&path));
 }

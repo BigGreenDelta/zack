@@ -70,6 +70,9 @@ pub enum Command {
         /// Server to use. Default: the one this computer is connected to.
         #[arg(long)]
         url: Option<String>,
+        /// Allow plaintext credentials in this profile instead of the system keyring.
+        #[arg(long, value_parser = ["file"])]
+        store: Option<String>,
         /// Sign in with another account.
         #[arg(long)]
         switch: bool,
@@ -472,6 +475,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
     };
     match cli.command {
         Command::Connect {
+            store: storage,
             url,
             switch,
             json,
@@ -479,7 +483,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             label,
         } => {
             let homes = adapters::Homes::from_env()?;
-            let store = Store::from_env_for_setup(&homes.home)?;
+            let mut store = Store::from_env_for_setup(&homes.home)?;
+            store.file_store |= storage.is_some();
             let options = connect::Options {
                 url,
                 mode: if switch {
