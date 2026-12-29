@@ -78,6 +78,18 @@ pub fn page(link: &str) -> Option<Id> {
     let id = link.strip_prefix("/originals/")?;
     id.parse().ok().filter(|p: &Id| p.to_string() == id)
 }
+/// Where version 1 kept its files. Texts of then still link there.
+pub fn old_path(file: Id) -> String {
+    format!("/api/v1/files/{file}")
+}
+/// The file of version 1 that a link means. A question or a mark behind the address says nothing.
+pub fn old(link: &str) -> Option<Id> {
+    let id = link.split(['?', '#']).next()?;
+    let id = id.strip_prefix("/api/v1/files/")?;
+    id.parse()
+        .ok()
+        .filter(|p: &Id| p.to_string() == id.to_lowercase())
+}
 
 #[cfg(test)]
 mod tests {

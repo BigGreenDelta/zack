@@ -1107,6 +1107,8 @@ pub struct Work {
     pub settled: bool,
     /// It ended after its day was closed, so it is in no sum of that week.
     pub late: bool,
+    /// It came over from version 1.
+    pub old: bool,
     /// Something of it is only on this computer so far.
     pub unsent: bool,
     /// Nobody knows when it began, because the clock was ahead. It waits here for an answer.

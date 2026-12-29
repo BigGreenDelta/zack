@@ -4613,6 +4613,7 @@ fn project_rows(
                 locked: d["locked"] == true || holds,
                 settled: d["settled"] == true || settles,
                 late: d["late"] == true,
+                old: d["old"] == true,
                 unsent: d["unsent"] == true,
                 asks: d["asks"] == true,
                 author: mine(&d["author"]),

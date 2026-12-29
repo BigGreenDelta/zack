@@ -15,6 +15,7 @@ mod mentions;
 pub mod migrate_v1;
 pub mod now;
 pub mod nudge;
+pub mod old_files;
 pub mod parts;
 pub mod projects;
 pub mod ready;

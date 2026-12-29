@@ -156,7 +156,13 @@ pub async fn attach(client: &Client, on: &str, files: &[std::path::PathBuf]) -> 
 }
 /// `zack file <id> --to shot.png`
 pub async fn file(client: &Client, id: Id, to: Option<std::path::PathBuf>) -> Result<()> {
-    let bytes = client.get(&format!("/attachments/{id}")).await?;
+    let bytes = match client.get(&format!("/attachments/{id}")).await {
+        // Pages and comments from version 1 name its files.
+        Err(e) if e.api_code() == Some(ErrorCode::NotFound) => {
+            client.get(&zack_proto::original::old_path(id)).await?
+        }
+        got => got?,
+    };
     let to = to.unwrap_or_else(|| id.to_string().into());
     let shown = to.display().to_string();
     // What is there already belongs to somebody.

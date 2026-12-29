@@ -12,13 +12,16 @@ use axum::{
 use serde::Deserialize;
 use std::{fmt::Write, sync::Arc, time::Duration};
 use zack_core::attachments::{self, MOST, New, Subject};
+use zack_core::old_files;
 use zack_proto::{ErrorCode, Id};
 
 pub fn routes() -> Router<Arc<App>> {
-    Router::new().route(
-        "/attachments/{file}",
-        routing::get(send).put(keep).delete(remove),
-    )
+    Router::new()
+        .route(
+            "/attachments/{file}",
+            routing::get(send).put(keep).delete(remove),
+        )
+        .route("/api/v1/files/{file}", routing::get(send_old))
 }
 
 #[derive(Deserialize)]
@@ -99,10 +102,55 @@ async fn send(
         return Err(ErrorCode::Forbidden.into());
     }
     let (name, mime, data) = attachments::read(&app.core, caller.principal, file).await?;
+    let sandbox = "default-src 'none'; sandbox";
+    answer(&name, &mime, data, "attachment", sandbox)
+}
+
+/// A file from version 1, at the address that texts of then link to. A browser shows pictures and PDF,
+/// as v1 did, and saves everything else.
+async fn send_old(
+    State(app): AppRef,
+    Path(file): Path<String>,
+    request: Request,
+) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let caller = auth::authenticate(&app, &parts, &body).await?;
+    if !caller.reads() {
+        return Err(ErrorCode::Forbidden.into());
+    }
+    let file = file.parse().map_err(|_| ErrorCode::NotFound)?;
+    let (name, mime, data) = old_files::read(&app.core, caller.principal, file).await?;
+    let kind = mime.split(';').next().unwrap_or_default().trim();
+    let kind = kind.to_ascii_lowercase();
+    let (how, policy) = match &*kind {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" => {
+            ("inline", "default-src 'none'; sandbox")
+        }
+        // Browsers do not show a PDF in a sandbox. Their reader is no page of this server.
+        "application/pdf" => (
+            "inline",
+            "default-src 'none'; object-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
+        ),
+        _ => ("attachment", "default-src 'none'; sandbox"),
+    };
+    let mime = match HeaderValue::from_str(&mime) {
+        Ok(_) if kind.contains('/') => &*mime,
+        _ => "application/octet-stream",
+    };
+    answer(&name, mime, data, how, policy)
+}
+
+fn answer(
+    name: &str,
+    mime: &str,
+    data: Vec<u8>,
+    how: &str,
+    policy: &'static str,
+) -> Result<Response, Problem> {
     let mut reply = Response::new(Body::from(data));
     let headers = reply.headers_mut();
     let value = |v: &str| HeaderValue::from_str(v).map_err(|_| ErrorCode::Unavailable);
-    headers.insert(header::CONTENT_TYPE, value(&mime)?);
+    headers.insert(header::CONTENT_TYPE, value(mime)?);
     let mut escaped = String::new();
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
@@ -112,11 +160,11 @@ async fn send(
         }
     }
     // A file never acts as a page of this server.
-    let how = format!("attachment; filename*=UTF-8''{escaped}");
+    let how = format!("{how}; filename*=UTF-8''{escaped}");
     headers.insert(header::CONTENT_DISPOSITION, value(&how)?);
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'; sandbox"),
+        HeaderValue::from_static(policy),
     );
     headers.insert(
         header::CACHE_CONTROL,

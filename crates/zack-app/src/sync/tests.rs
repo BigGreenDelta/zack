@@ -1477,6 +1477,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         f.more.push(question);
         f.rev += 1;
         (200, json!({"id": id, "name": name}))
+    } else if line.starts_with("GET /api/v1/files/") {
+        (404, json!({"error": {"code": "not_found"}}))
     } else if line == NOW {
         match &f.live {
             Some(live) => (200, json!({"at": Utc::now(), "sessions": live})),

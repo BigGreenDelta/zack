@@ -3939,6 +3939,7 @@
   "voice.fetching": "Holt die Datei…",
   "voice.field_gone": "Das Feld ist weg, deine Worte warten als Entwurf. {{keys}} findet ihn.",
   "voice.file_too_large": "Diese Datei ist zu groß.",
+  "voice.file_without_name": "Datei",
   "voice.first_finish": "Nicht hinzugefügt. Erst sind die Dokumente für {{name}} dran.",
   "voice.first_finish_the_wiki": "Nicht hinzugefügt. Erst sind die Dokumente für das Wiki dran.",
   "voice.in_your_downloads": "{{name}} ist in deinen Downloads",

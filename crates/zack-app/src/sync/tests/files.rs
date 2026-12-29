@@ -2,6 +2,7 @@
 use super::*;
 use crate::state::adding::{Add, Stage};
 use std::path::PathBuf;
+use zack_proto::original;
 
 fn paper(name: &str) -> PathBuf {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -59,6 +60,26 @@ fn a_document_becomes_a_page_with_its_file() {
         ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
         assert!(!there(&ui.state));
     }
+}
+/// A link of version 1 to a file asks the server for it.
+#[test]
+fn a_file_of_version_1_is_fetched_from_its_old_address() {
+    use crate::document::inline::Style;
+    let (fake, _device, mut ui) = open_window();
+    let path = original::old_path(Id::new_v4());
+    let link = Style::Link(format!("{path}?play=1"));
+    ui.update(|s, tx| s.open_link(link, tx));
+    let said = |s: &State, words: &str| s.toast.as_ref().is_some_and(|t| t.text == words);
+    wait(&mut ui, "the answer", |s| {
+        said(s, "The server does not have this file.")
+    });
+    let f = fake.lock().unwrap();
+    let asked = format!("GET {path}");
+    assert_eq!(f.seen.iter().filter(|s| s.line == asked).count(), 1);
+    drop(f);
+    let none = Style::Link("/api/v1/files/x".into());
+    ui.update(|s, tx| s.open_link(none, tx));
+    assert!(said(&ui.state, "Zack cannot open this link"));
 }
 /// What the server does not take stays in the dialog with everything in it.
 #[test]

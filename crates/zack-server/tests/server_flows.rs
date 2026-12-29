@@ -65,6 +65,8 @@ mod mentions;
 mod now;
 #[path = "server_flows/nudge.rs"]
 mod nudge;
+#[path = "server_flows/old_files.rs"]
+mod old_files;
 #[path = "server_flows/originals.rs"]
 mod originals;
 #[path = "server_flows/ready.rs"]
