@@ -1101,3 +1101,46 @@ fn a_page_that_was_moved_stays_where_it_was_put() {
     let p = s.db.page_by(P1).unwrap();
     assert_eq!((&*p.id, p.parent.as_deref()), ("gone/c3", Some("a1")));
 }
+
+#[test]
+fn a_released_server_gets_page_edits_without_a_review_in_the_way() {
+    let (fake, device, mut ui) = released_window();
+    ui.update(|s, tx| s.run(Act::OpenPage("payments".into()), tx));
+    let shown = words(&mut ui);
+    let page = ui
+        .state
+        .db
+        .page("payments")
+        .unwrap()
+        .remote
+        .clone()
+        .unwrap();
+    let review = Act::Wiki(Do::Review(page, zack_proto::PageAction::Check));
+    ui.update(|s, tx| s.run(review, tx));
+    type_words(&mut ui, "Typed ");
+    ui.update(|s, _| s.wiki_save());
+    wait(&mut ui, "the page write", |_| {
+        let f = fake.lock().unwrap();
+        f.seen.iter().any(|s| s.line.contains("/op/page."))
+    });
+    let sent = asked(&fake, "old-token");
+    assert!(!sent.iter().any(|l| l.ends_with("page.review")), "{sent:?}");
+    assert!(sent.iter().any(|l| l.ends_with("page.save")), "{sent:?}");
+    wait(&mut ui, "no waiting edits", |_| kept(&device) == (0, 0));
+    for label in [t!("wiki.check"), t!("wiki.request_review"), t!("wiki.fix")] {
+        assert!(!shown.iter().any(|word| word == label));
+    }
+
+    // The same window learns when the server is updated.
+    {
+        let mut f = fake.lock().unwrap();
+        f.released = false;
+        f.title = "Updated".into();
+        f.rev += 1;
+    }
+    round_now(&mut ui);
+    wait(&mut ui, "server update", |s| {
+        s.db.issue("Z-42").is_some_and(|i| i.title == "Updated") && s.queued == 0
+    });
+    assert!(words(&mut ui).iter().any(|w| w == t!("wiki.check")));
+}

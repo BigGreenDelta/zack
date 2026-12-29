@@ -1599,6 +1599,9 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             409,
             json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
+    } else if f.released && line.ends_with("/op/page.review") {
+        let error = json!({"code":"invalid_input","message":"page.review is not an operation.","next_step":"Read ops."});
+        (400, json!({"error":error}))
     } else if let Some(why) = f.older.then(|| too_new_for(&line, &body)).flatten() {
         let error = json!({"code": "invalid_input", "message": why, "next_step": "Read ops."});
         (400, json!({ "error": error }))

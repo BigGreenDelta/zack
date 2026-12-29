@@ -786,13 +786,7 @@ fn title(s: &State) -> El {
             status += t!("wiki.fixed");
         }
         e = e.child(flow(status, META, t.ink2).mt(6.0));
-        if s.live.is_some()
-            && !s.needs_proof()
-            && !s.wiki_unsaved()
-            && !s.disputed()
-            && s.kept().is_none()
-            && s.queued == 0
-        {
+        if s.can_review_page() {
             let button =
                 |label, action| ghost(t, label, t.ink2, act(Do::Review(remote.clone(), action)));
             let mut buttons = row().gap(8.0).child(button(t!("wiki.check"), Check));

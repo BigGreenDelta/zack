@@ -506,6 +506,15 @@ impl State {
     pub fn needs_proof(&self) -> bool {
         self.live.is_some() && self.db.person(&self.db.me).is_some_and(|p| !p.human)
     }
+    pub fn can_review_page(&self) -> bool {
+        self.live.is_some()
+            && zack_proto::names(&self.db.additions, zack_proto::PAGE_REVIEW)
+            && !self.needs_proof()
+            && !self.wiki_unsaved()
+            && !self.disputed()
+            && self.kept().is_none()
+            && self.queued == 0
+    }
     pub fn disputed(&self) -> bool {
         !self.wiki.ed.disputes.is_empty() || self.wiki.their_title.is_some()
     }
@@ -1225,11 +1234,7 @@ impl State {
                 self.page_step(Did::Archived(Box::new(p), below), text);
             }
             Do::Review(page, action) => {
-                if !self.wiki_unsaved()
-                    && !self.disputed()
-                    && !self.needs_proof()
-                    && self.kept().is_none()
-                    && self.queued == 0
+                if self.can_review_page()
                     && self.db.page(&self.page).and_then(|p| p.remote.as_ref()) == Some(&page)
                     && let Some(live) = &mut self.live
                 {
