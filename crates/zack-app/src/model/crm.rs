@@ -602,10 +602,7 @@ impl<'a> Customer<'a> {
         match (self.deal, self.firm) {
             (Some(d), _) => RecordId::new(CrmKind::Deal, &*d.id),
             (_, Some(c)) => RecordId::new(CrmKind::Company, &*c.id),
-            _ => RecordId::new(
-                CrmKind::Contact,
-                self.people.first().map_or("", |c| &c.id),
-            ),
+            _ => RecordId::new(CrmKind::Contact, self.people.first().map_or("", |c| &c.id)),
         }
     }
     /// Everything it is made of, its own record first.
@@ -769,9 +766,7 @@ impl Db {
         let (stage, people) = (None, vec![]);
         if let Some(d) = self.deal(id) {
             let all = d.companies.iter().flatten();
-            let firm = all
-                .filter_map(|c| self.company(&c.to_string()))
-                .next();
+            let firm = all.filter_map(|c| self.company(&c.to_string())).next();
             let all = d.contacts.iter().flatten();
             let mut people: Vec<&Contact> =
                 all.filter_map(|c| self.contact(&c.to_string())).collect();
@@ -783,16 +778,31 @@ impl Db {
             let stage = self.deal_stage(d);
             let stage = stage.filter(|x| self.stage(&x.id.to_string()).is_some());
             let deal = Some(d);
-            return Some(Customer { deal, stage, firm, people });
+            return Some(Customer {
+                deal,
+                stage,
+                firm,
+                people,
+            });
         }
         let deal = None;
         if let Some(c) = self.company(id) {
             let (firm, people) = (Some(c), self.people_of(id));
-            return Some(Customer { deal, stage, firm, people });
+            return Some(Customer {
+                deal,
+                stage,
+                firm,
+                people,
+            });
         }
         let people = [people, vec![self.contact(id)?]].concat();
         let firm = None;
-        Some(Customer { deal, stage, firm, people })
+        Some(Customer {
+            deal,
+            stage,
+            firm,
+            people,
+        })
     }
     /// The row that shows a record: a person stands with the company, and both with their open deal.
     pub fn row_of(&self, r: &RecordId) -> Option<RecordId> {

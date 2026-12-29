@@ -30,7 +30,11 @@ pub fn header_end(s: &State, head: El, width: f32) -> El {
     let tab = |name: &str, x: bool| (name.to_string(), on == x, act(ContactAct::Tab(x)));
     let mut tabs = vec![
         tab(t!("state.issues"), false),
-        tab(t!("state.contacts"), true),
+        // A server before 1.1 has only the people.
+        match s.has_crm() {
+            true => tab(t!("crm_app.customers"), true),
+            false => tab(t!("state.contacts"), true),
+        },
     ];
     if s.open.is_some() && width < TIGHT {
         tabs.retain(|x| x.1);

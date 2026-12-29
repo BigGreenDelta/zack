@@ -31,6 +31,7 @@ pub mod crm_import;
 pub mod crm_lists;
 pub mod crm_merge;
 pub mod crm_record;
+mod customer;
 mod drafts;
 pub mod files;
 mod flick;
@@ -651,6 +652,8 @@ pub struct Draft {
     took: String,
     /// By their ID.
     pub labels: Vec<String>,
+    /// The customer it is for.
+    pub about: Vec<RecordId>,
     /// What a template adds once it is created.
     pub more: templates::More,
 }
@@ -995,6 +998,7 @@ fn draft() -> Draft {
         due: None,
         took: String::new(),
         labels: vec![],
+        about: vec![],
         more: templates::More::default(),
     }
 }
@@ -1254,7 +1258,9 @@ impl State {
             .collect()
     }
     fn first(&self) -> String {
-        self.ids().first().map_or_else(String::new, |id| (*id).into())
+        self.ids()
+            .first()
+            .map_or_else(String::new, |id| (*id).into())
     }
     pub fn is_board(&self) -> bool {
         let board = matches!(self.screen, Screen::Issues | Screen::My) || self.on_customers();
@@ -2604,9 +2610,7 @@ impl State {
             self.item = db.inbox.first().map(|a| a.id.clone());
         }
         let crm = self.has_crm();
-        let here = |id: &String| {
-            db.issue(id).is_some() || crm && db.customer_at(id).is_some()
-        };
+        let here = |id: &String| db.issue(id).is_some() || crm && db.customer_at(id).is_some();
         self.sel.retain(here);
         self.open.take_if(|id| !here(id));
         if let Some(Overlay::Peek { id }) = &self.ov
@@ -3940,6 +3944,7 @@ impl State {
                 | Act::DraftSet(..)
                 | Act::DraftDay(_)
                 | Act::DraftTake
+                | Act::Props(props::Do::DraftCustomer)
                 | Act::DraftLabels
                 | Act::DraftLabel(_)
                 | Act::Spread
@@ -4268,6 +4273,7 @@ impl State {
                 self.commit_inspector();
                 self.drop_emptied();
                 self.open = None;
+                crm_record::opened(self);
             }
             Act::Pick(id) => {
                 if !self.sel.remove(&id) {
@@ -4986,6 +4992,9 @@ impl State {
                 self.draft.title = TextEdit::new(title);
                 self.draft.project = self.proj.clone().unwrap_or_default();
                 self.draft.who = self.db.me.clone();
+                if let Some(r) = self.record() {
+                    self.draft_for(&r);
+                }
                 self.ov = Some(Overlay::NewIssue);
             }
             Act::DraftMenu(Prop::Private) => {
@@ -5381,6 +5390,13 @@ impl State {
                 return self.warn(NO_PERSON, ToastAct::None);
             }
         }
+        if !d.private
+            && let Some(r) = self.draft_hides()
+        {
+            let name = self.db.record_name(r).unwrap_or_default();
+            let why = t!("linear-edit.share_first", a = name);
+            return self.warn(why, ToastAct::None);
+        }
         self.ov = None;
         self.seq += 1;
         let (id, remote) = self.new_issue_id();
@@ -5408,6 +5424,7 @@ impl State {
                 .collect(),
             side: self.side,
             private: d.private,
+            about: d.about.clone(),
             remote: remote.clone(),
             ..Issue::new(&id, &title, stored)
         };
@@ -5427,6 +5444,9 @@ impl State {
         }
         if d.private {
             fields["scope"] = json!("private");
+        }
+        if !d.about.is_empty() {
+            fields["about"] = json!(crate::model::about(&d.about));
         }
         // Unlike a patch, absent create fields must be omitted.
         fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());

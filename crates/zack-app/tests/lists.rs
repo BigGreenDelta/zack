@@ -792,3 +792,95 @@ fn a_letter_costs_one_look_at_each_marked_issue() {
     eprintln!("labels of 5000 issues: {rows:.2} ms, one search for each: {each:.2} ms");
     assert!(rows * 3.0 < each, "{rows} ms, {each} ms");
 }
+
+// ── Customers ──────────────────────────────────────────────────────────────
+
+/// Z-1 for a firm, Z-2 for somebody who works there, Z-3 for another firm, Z-4 for nobody.
+fn sales() -> (State, [String; 2], String) {
+    let mut s = plain(4);
+    let db = &s.db;
+    let mut people = db.contacts.iter();
+    let who = people.find(|c| !c.companies.is_empty()).unwrap();
+    let (firm, who) = (who.companies[0].clone(), who.id.clone());
+    let mut others = db.companies.iter().filter(|c| c.id != firm);
+    let other = others.next().unwrap().id.clone();
+    for (id, kind, to) in [
+        ("Z-1", CrmKind::Company, &firm),
+        ("Z-2", CrmKind::Contact, &who),
+        ("Z-3", CrmKind::Company, &other),
+    ] {
+        s.db.issue_mut(id).unwrap().about = vec![RecordId::new(kind, to)];
+    }
+    (s, [firm, other], who)
+}
+#[test]
+fn a_filter_asks_for_customers() {
+    let (mut s, [firm, other], who) = sales();
+    let mut asked = |f: Filter| {
+        s.apply(Act::SetFilter(f));
+        ids(&s).join(" ")
+    };
+    let has = |yes| Filter {
+        customer: Some(yes),
+        ..Filter::default()
+    };
+    let of = |all: &[&String]| Filter {
+        customers: all.iter().map(|id| id.to_string()).collect(),
+        ..Filter::default()
+    };
+    assert_eq!(asked(has(true)), "Z-1 Z-2 Z-3");
+    assert_eq!(asked(has(false)), "Z-4");
+    assert_eq!(asked(of(&[&firm])), "Z-1 Z-2");
+    assert_eq!(asked(of(&[&who])), "Z-2");
+    assert_eq!(asked(of(&[&who, &other])), "Z-2 Z-3");
+
+    // By mouse, and the chip says it.
+    let (s, ..) = sales();
+    let mut ui = Ui::new(s);
+    ui.run(Act::FilterBy(11));
+    let Some(Overlay::Menu(m)) = &ui.s().ov else {
+        panic!("no menu")
+    };
+    let words: Vec<_> = m.items.iter().map(|i| i.text.clone()).collect();
+    assert_eq!(words[..2], ["Has a customer", "Without a customer"]);
+    assert_eq!(words.len(), 4, "only who has an issue: {words:?}");
+    let (first, name) = (m.items[2].act.clone(), words[2].clone());
+    ui.run(first);
+    let parts = ui.s().filter_parts();
+    assert_eq!(parts[0].name, format!("Customer: {name}"));
+}
+#[test]
+fn a_drag_gives_an_issue_to_another_customer() {
+    let (mut s, [firm, other], _) = sales();
+    s.apply(Act::GroupBy(By::Customer));
+    let groups = s.groups();
+    assert_eq!(groups.len(), 3);
+    assert_eq!(groups.last().unwrap().0, Group::Customer(String::new()));
+    let mut ui = Ui::new(s);
+    let to = Group::Customer(other.clone());
+    ui.drop("row-Z-1", &format!("group-{}", to.key()), false);
+    assert!(ui.s().holds(&to, ui.issue("Z-1")));
+    ui.run(Act::Undo { sure: false });
+    assert!(ui.s().holds(&Group::Customer(firm), ui.issue("Z-1")));
+    let nobody = Group::Customer(String::new());
+    ui.run(Do::Put(vec!["Z-3".into()], vec![nobody], None));
+    assert!(ui.issue("Z-3").about.is_empty());
+    // A new issue of the group is for its customer.
+    ui.run(Act::Undo { sure: false });
+    ui.run(Do::New(to));
+    assert_eq!(
+        ui.s().draft.about,
+        [RecordId::new(CrmKind::Company, &other)]
+    );
+
+    // Everybody would read the name of one that is private.
+    let (mut s, [_, other], _) = sales();
+    let c = s.db.companies.iter_mut().find(|c| c.id == other).unwrap();
+    Arc::make_mut(c).is.scope = zack_proto::Scope::Private;
+    s.lift = Some("Z-1".into());
+    let aim = |to| Aim {
+        to: vec![to],
+        at: None,
+    };
+    assert!(!s.may_drop(&aim(Group::Customer(other))));
+}

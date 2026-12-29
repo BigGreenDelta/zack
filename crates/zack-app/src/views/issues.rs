@@ -200,12 +200,10 @@ pub(crate) fn arranged(s: &State) -> Vec<Entry> {
     } else {
         t!("linear-lists.then_group_by")
     };
+    let groups = s.divisions();
     vec![
-        Entry::more(
-            t!("issues.group_by"),
-            all(&By::GROUPS, x.group, Act::GroupBy),
-        ),
-        Entry::more(lanes, all(&By::GROUPS, x.lanes, |by| Do::Lanes(by).into())),
+        Entry::more(t!("issues.group_by"), all(&groups, x.group, Act::GroupBy)),
+        Entry::more(lanes, all(&groups, x.lanes, |by| Do::Lanes(by).into())),
         Entry::more(t!("issues.sort_by"), all(&By::SORTS, x.sort, Act::SortBy)),
         Entry::Line,
         Entry::act(
@@ -403,6 +401,7 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
                 Some(p) => bead(t, p.bead),
                 None => ic(&icons::PROJECT, 14.0, t.ink3),
             },
+            Group::Customer(_) => ic(&icons::USERS, 14.0, t.ink3),
             Group::All => ic(&icons::LIST, 14.0, t.ink3),
             Group::Milestone(_) => ic(&icons::MILESTONE, 14.0, t.ink3),
             Group::Cycle(_) => ic(&icons::CYCLE, 14.0, t.ink3),
@@ -556,9 +555,9 @@ impl Head {
         )
     }
     /// A column folded to its edge. `e` is the empty column with what it does on a drop.
-    pub fn rail(self, t: &Tokens, e: El) -> El {
+    pub fn rail(self, t: &Tokens, e: El, width: f32) -> El {
         let rail = e
-            .w(RAIL)
+            .w(width)
             .py(9.0)
             .gap(6.0)
             .items_center()
@@ -580,7 +579,7 @@ impl Head {
         focusable(rail, t)
     }
     /// A column with its cards. Only one that `folds` can go back to its edge.
-    pub fn column(self, t: &Tokens, e: El, folds: bool, cards: El) -> El {
+    pub fn column(self, t: &Tokens, e: El, folds: bool, least: f32, cards: El) -> El {
         let mut head = row()
             .h(32.0)
             .px(8.0)
@@ -600,10 +599,10 @@ impl Head {
                 .label(t!("issues.hide", name = zack_i18n::lower(&self.name)))
                 .on_press(on(self.fold));
         }
-        // Equal shares of the panel, never narrower than 216.
+        // Equal shares of the panel, down to the least of `share`.
         e.w(0.0)
             .grow(1.0)
-            .min_w(216.0)
+            .min_w(least)
             .min_h(0.0)
             .child(head)
             .child(cards)
@@ -701,6 +700,32 @@ fn kin(s: &State, i: &Issue, roomy: bool) -> Vec<El> {
     }
     out
 }
+/// Whom the issue is for, in the room that nobody else needs: the title and what stands behind it
+/// stay whole. Where only a letter or two of the name would be left, it is not there. Where the group
+/// says it, nobody has to say it again.
+fn customer(s: &State, i: &Issue, high: f32) -> Option<El> {
+    const ICON: f32 = 13.0;
+    const GAP: f32 = 5.0;
+    let t = &s.t;
+    let x = s.shape();
+    if x.group == By::Customer || x.lanes == By::Customer {
+        return None;
+    }
+    let name = s.customer_name(i)?;
+    let whole = rune::text::measure(name, &[], META, None).0.ceil() + ICON + GAP;
+    let e = row()
+        .w(whole.min(96.0))
+        .grow(1.0)
+        .h(high)
+        .gap(GAP)
+        .items_center()
+        .child(ic(&icons::USERS, ICON, t.ink3))
+        .child(cut(name, META, t.ink3));
+    // What does not fit behind the post goes to a second line, and that one is cut away.
+    let e = row().flex_wrap().child(el().w(1.0).h(high)).child(e);
+    let e = e.w(0.0).min_w(0.0).grow(1.0).h(high).clip_rounded(0.0);
+    Some(e.key("customer"))
+}
 /// How many of its sub-issues are done.
 fn progress(s: &State, i: &Issue) -> Option<El> {
     let t = &s.t;
@@ -791,7 +816,9 @@ pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
     if depth == 0 {
         e = e.children(kin(s, i, roomy));
     }
-    e = e.child(gap());
+    let whose = customer(s, i, 18.0).filter(|_| !tight);
+    let whose = whose.map(|e| low(e.h(19.0)));
+    e = e.child(whose.unwrap_or_else(gap));
     if i.draft && !tight {
         e = e.child(approve(s, i));
     } else if roomy && (line.is_none() || width >= LABELS) {
@@ -865,6 +892,9 @@ fn said(s: &State, i: &Issue) -> String {
     if let Some(line) = s.lives.issue(i) {
         label = format!("{label}, {}", line.said);
     }
+    if let Some(name) = s.customer_name(i) {
+        label = format!("{label}, {name}");
+    }
     label
 }
 /// What a row and a card do.
@@ -901,6 +931,8 @@ fn approve(s: &State, i: &Issue) -> El {
 
 /// A folded column, wide enough for "Verloren".
 const RAIL: f32 = 58.0;
+/// The same of customers, wide enough for "Gewonnen".
+const WIDE_RAIL: f32 = 72.0;
 pub(super) fn columns(key: &str) -> El {
     row()
         .key(key)
@@ -1002,9 +1034,16 @@ pub(super) fn grip(s: &State, e: El, id: &str, label: Option<String>) -> El {
 }
 
 /// What a column of `n` gets in this room. `rails` of them are folded to their edge.
-fn share(width: f32, n: usize, rails: usize) -> f32 {
-    let inner = width - 24.0 - 8.0 * (n as f32 - 1.0) - RAIL * rails as f32;
-    (inner / n.saturating_sub(rails).max(1) as f32).max(216.0)
+fn share(s: &State, width: f32, n: usize, rails: usize) -> f32 {
+    let inner = width - 24.0 - 8.0 * (n as f32 - 1.0) - rail(s) * rails as f32;
+    (inner / n.saturating_sub(rails).max(1) as f32).max(least(s))
+}
+fn rail(s: &State) -> f32 {
+    if s.on_customers() { WIDE_RAIL } else { RAIL }
+}
+/// The least a column gets. The usual five stages and the two folded ones fit a laptop.
+fn least(s: &State) -> f32 {
+    if s.on_customers() { 198.0 } else { 216.0 }
 }
 /// Why the lifted card cannot go to this column. It says so before it is dropped.
 fn refused(s: &State, g: &Group) -> Option<&'static str> {
@@ -1019,7 +1058,7 @@ fn board(s: &State, width: f32) -> El {
     }
     let customers = s.on_customers();
     let rails = groups.iter().filter(|(g, _)| s.folded(g)).count();
-    let line = share(width, groups.len(), rails) - 8.0 - 28.0;
+    let line = share(s, width, groups.len(), rails) - 8.0 - 28.0;
     let columns_ = groups.into_iter().enumerate();
     columns("board").children(columns_.map(|(at, (g, list))| {
         let folds = match &g {
@@ -1043,9 +1082,12 @@ fn board(s: &State, width: f32) -> El {
         e = actions::menu(e, On::Group(g.clone()));
         let mut head = group_head(s, g, list.len());
         head.refuses = refuses;
-        head.sum = customers.then(|| s.crm_sum(&list)).flatten();
+        // An amount is never cut, so a narrow column has none.
+        head.sum = (customers && line >= 190.0)
+            .then(|| s.crm_sum(&list))
+            .flatten();
         if folded {
-            return head.rail(t, e);
+            return head.rail(t, e, rail(s));
         }
         let of = list.len();
         let cards = list.into_iter().zip(0..);
@@ -1078,7 +1120,7 @@ fn board(s: &State, width: f32) -> El {
             Some(new) => col().grow(1.0).min_h(0.0).child(new).child(cards),
             None => cards,
         };
-        head.column(t, e, folds, cards)
+        head.column(t, e, folds, least(s), cards)
     }))
 }
 
@@ -1086,7 +1128,7 @@ fn board(s: &State, width: f32) -> El {
 fn laned(s: &State, width: f32, groups: Vec<(Group, Vec<usize>)>) -> El {
     let t = &s.t;
     let rails = groups.iter().filter(|(g, _)| s.folded(g)).count();
-    let wide = share(width, groups.len(), rails);
+    let wide = share(s, width, groups.len(), rails);
     let columns_: Rc<[(Group, bool)]> = groups
         .iter()
         .map(|(g, _)| (g.clone(), s.folded(g)))
@@ -1289,7 +1331,7 @@ fn card(s: &State, i: &Issue, line: f32, height: Option<f32>) -> El {
                 .children(questions(s, i))
                 .children(github_byline(t, i))
                 .children(elsewhere(s, i).map(|who| cut(who, META, t.ink3)))
-                .child(gap())
+                .child(customer(s, i, 16.0).unwrap_or_else(gap))
                 .child(badge(s, &i.who)),
         )
         .child(

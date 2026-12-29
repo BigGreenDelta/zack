@@ -2,6 +2,7 @@
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod access;
 mod agents;
+mod crm;
 pub mod digest;
 mod folders;
 pub(crate) mod github;
@@ -90,8 +91,9 @@ const CARD: usize = PAGE_LIMIT - FRAME;
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
-    let [css, now] = [CSS, now::CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
-    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}' 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+    let [css, now, crm, name] =
+        [CSS, now::CSS, crm::CSS, crm::NAME_CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
+    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}' 'sha256-{crm}' 'sha256-{name}' 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         .parse()
         .expect("policy characters")
 });
@@ -147,6 +149,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(files())
         .merge(help::routes())
         .merge(phone::routes())
+        .merge(crm::routes())
         .merge(now::routes())
         .merge(push::routes())
         .route("/marks.css", routing::get(mark::sheet))

@@ -1,6 +1,6 @@
 //! An open customer, in the panel of an issue: its name and facts, what comes next, its people, what
 //! happened, and the box to write in.
-use super::crm::stage_ring;
+use super::crm::{LATER, stage_ring};
 use super::inspector::{self, empty_chip, entry, happened, line, prop_chip, section_with};
 use super::widgets::*;
 use crate::actions::{self, On};
@@ -10,7 +10,7 @@ use crate::state::crm_field as field;
 use crate::state::crm_lists;
 use crate::state::crm_record::{Adding, Do, Write, field_icon, read_plan, typeable};
 use crate::state::{Act, Prop, State};
-use rune::{El, TextStyle, col, el, row, text_input};
+use rune::{El, TextStyle, col, row, text_input};
 use zack_i18n::worded;
 use zack_proto::crm_fields::{Holds, Known};
 
@@ -24,7 +24,7 @@ pub(super) fn view(s: &State) -> Option<El> {
     let more = icon_button(t, &icons::MORE, t!("contacts.more"), Do::Menu.into());
     let more = actions::menu(more.key("record-more"), On::Customers(vec![r.id.clone()]));
     let head = head(t)
-        .children(lock(t, s.is_private(&r)))
+        .children(lock(t, s.db.is_private_customer(&r)))
         .child(gap())
         .child(more)
         .child(inspector::close(t));
@@ -128,9 +128,15 @@ fn chips(s: &State, c: &Customer) -> El {
     // What is known of a person stands with the person.
     let firm = c.firm.map(|f| RecordId::new(CrmKind::Company, &*f.id));
     let deal = c.deal.map(|_| main.clone());
-    for on in deal.into_iter().chain(firm) {
-        e = e.children(facts(s, &on));
+    let on = deal.into_iter().chain(firm);
+    let mut all: Vec<El> = on.flat_map(|on| facts(s, &on)).collect();
+    let more = rest(s, Adding::Fact, all.len());
+    // The one somebody types in stays, wherever it is.
+    let typing = s.crm.record.open_field().is_some();
+    if !typing {
+        all.truncate(few(s, Adding::Fact, all.len()));
     }
+    e = e.children(all).children(more.filter(|_| !typing));
     let plus = icon_button(t, &icons::PLUS, t!("linear-edit.all_properties"), {
         Do::Plus(main).into()
     });
@@ -151,15 +157,17 @@ fn facts(s: &State, r: &RecordId) -> Vec<El> {
         }
         let said = s.fact_said(&f, &data);
         // Money, a page and an address say themselves what they are.
-        let plain = matches!(&*key, "cents" | "website" | "domain" | "address");
+        let plain = matches!(&*key, "cents" | "website" | "domain" | "address" | "phone");
         let label = format!("{}: {said}", field::name(&f));
-        let said = if plain { said } else { format!("{} {said}", field::name(&f)) };
+        let said = said.trim_start_matches("https://").to_owned();
+        let said = if plain {
+            said
+        } else {
+            format!("{} {said}", field::name(&f))
+        };
         let act = Do::Edit(r.clone(), key.clone().into_owned()).into();
         let key_ = format!("field-{key}");
-        let mark = match &*key {
-            "cents" => el(),
-            key => ic(field_icon(key), 14.0, t.ink3),
-        };
+        let mark = ic(field_icon(&key), 14.0, t.ink3);
         let chip = prop_chip(s, key_, label, mark, &said, act);
         all.push(chip.max_w(280.0));
     }
@@ -251,7 +259,11 @@ fn few(s: &State, what: Adding, all: usize) -> usize {
     }
 }
 fn count(n: usize) -> String {
-    if n > FEW { n.to_string() } else { String::new() }
+    if n > FEW {
+        n.to_string()
+    } else {
+        String::new()
+    }
 }
 fn steps(s: &State, c: &Customer) -> El {
     let t = &s.t;
@@ -313,7 +325,7 @@ fn person(s: &State, p: &Contact) -> Vec<El> {
         .items_center()
         .child(cut(&p.name, BODY, t.ink))
         .children(lock(t, p.private))
-        .child(cut(&p.role, BODY, t.ink3))
+        .child(cut(&p.role, BODY, t.ink3).shrink_by(LATER))
         .child(gap())
         .children(phone.map(|x| txt(x, num(META), t.ink3)))
         .role("button")
@@ -409,7 +421,11 @@ fn history(s: &State, c: &Customer) -> El {
     if s.past.events.is_empty()
         && let Some((d, x)) = c.deal.zip(c.stage)
     {
-        let words = txt(t!("crm_box.in_stage", stage = x.name.to_string()), BODY, t.ink2);
+        let words = txt(
+            t!("crm_box.in_stage", stage = x.name.to_string()),
+            BODY,
+            t.ink2,
+        );
         let at = d.stage_since;
         let e = entry(s, stage_ring(s, Some(x)), words, None, &at.to_rfc3339());
         all.push((Some(at), e));
@@ -487,5 +503,7 @@ fn note(s: &State, n: &Note) -> El {
     let at = n.at.to_rfc3339();
     let label = format!("{kind} {}", worded(&ago(&at)));
     let e = entry(s, mark, words, more, &at).hover_group();
-    e.key(format!("entry-{}", n.id)).role("article").label(label)
+    e.key(format!("entry-{}", n.id))
+        .role("article")
+        .label(label)
 }

@@ -52,6 +52,7 @@ impl Names for Reader {
                 "saved_view" => "My week",
                 "page" => "Release notes",
                 "contact" => "Acme",
+                "company" if thing == id(32) => "Flowers",
                 "key_collection" => "deploy",
                 "connector" => "GitHub",
                 _ => return None,
@@ -187,6 +188,18 @@ fn examples() -> Vec<(Event, &'static str)> {
         (
             update(json!([["assignee", who(MIRA), null]])),
             "Mira stepped back from it",
+        ),
+        (
+            update(json!([["about", null, {"contacts": [who(31)], "companies": [who(32)]}]])),
+            "Mira set the customer to Flowers",
+        ),
+        (
+            update(json!([["about", {"companies": [who(32)]}, {"contacts": [who(31)]}]])),
+            "Mira set the customer to Acme",
+        ),
+        (
+            update(json!([["about", {"companies": [who(32)]}, null]])),
+            "Mira removed the customer",
         ),
         (
             update(json!([["due_on", null, due]])),

@@ -184,14 +184,18 @@ impl State {
             let mut all = c.records();
             all.retain(|r| {
                 let person = self.db.contact(&r.id);
-                r.kind != CrmKind::Contact || person.is_some_and(|p| here(p, &named) || r.id == named)
+                r.kind != CrmKind::Contact
+                    || person.is_some_and(|p| here(p, &named) || r.id == named)
             });
             away.extend(all);
         }
         away.sort();
         away.dedup();
         let msg = match ids {
-            [one] => t!("contacts.removed", name = contacts::brief(&self.customer_named(one))),
+            [one] => t!(
+                "contacts.removed",
+                name = contacts::brief(&self.customer_named(one))
+            ),
             all => tn!("crm_app.records_removed", all.len()),
         };
         let gone = |r| (r, json!({"archived": true}));
@@ -408,16 +412,27 @@ impl State {
         all: Vec<(RecordId, Value, Option<Seen>)>,
     ) {
         let mut all = all;
-        all.retain(|(r, patch, _)| {
+        all.retain(|(r, patch, seen)| {
             let some = patch.as_object().is_some_and(|p| !p.is_empty());
-            some && self.db.record_name(r).is_some()
+            // Somebody typed on one that is gone by now: the server refuses it, and that is a question.
+            some && (seen.is_some() || self.db.record_name(r).is_some())
         });
         if all.is_empty() {
             return;
         }
         let now = self.now();
         // What the server knows of them is asked first: one that is archived is gone after the change.
-        let known: Vec<Remote> = all.iter().map(|(r, ..)| self.record_known(r)).collect();
+        let known = |(r, _, seen): &(RecordId, Value, Option<Seen>)| {
+            let gone = self.db.record_name(r).is_none();
+            let rev = seen.as_ref().and_then(Seen::rev).filter(|_| gone);
+            let known = self.record_known(r);
+            rev.map(|rev| Remote {
+                id: r.id.clone(),
+                rev,
+            })
+            .unwrap_or(known)
+        };
+        let known: Vec<Remote> = all.iter().map(known).collect();
         self.change(msg, |db| {
             for (r, patch, _) in &all {
                 patch_record(db, r, patch, now);

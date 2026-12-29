@@ -1755,7 +1755,8 @@ fn the_empty_contact_list_keeps_both_layouts_in_a_narrow_window() {
     let mut ui = Ui::sized(390.0, 844.0);
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.rest();
-    let [x, y, w, h] = ui.words("Contacts");
+    // The sidebar is closed in a window this narrow.
+    let [x, y, w, h] = ui.words("Customers");
     ui.0.pointer_down(x + w * 0.5, y + h * 0.5);
     ui.0.pointer_up(x + w * 0.5, y + h * 0.5);
     ui.rest();
@@ -1780,19 +1781,19 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     let mut ui = Ui::new();
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.0.frame(0.0);
+    // The sidebar has the same word further down.
     let tabs = |ui: &Ui| {
-        let all = ui.0.elements();
-        all.iter()
-            .filter(|e| e.text.as_deref() == Some("Contacts"))
-            .count()
+        let all = ui.0.elements().into_iter();
+        let head = all.filter(|e| e.rect[1] < 40.0 && e.text.as_deref() == Some("Customers"));
+        head.map(|e| e.rect).collect::<Vec<_>>()
     };
-    assert_eq!(tabs(&ui), 1, "nobody looks for them in a menu");
+    assert_eq!(tabs(&ui).len(), 1, "nobody looks for them in a menu");
     ui.0.update(|s, _| s.db.off = vec![zack_proto::parts::Part::Contacts]);
     ui.0.frame(0.0);
-    assert_eq!(tabs(&ui), 0, "the team turned them off");
+    assert!(tabs(&ui).is_empty(), "the team turned them off");
     ui.0.update(|s, _| s.db.off = vec![]);
     ui.0.frame(0.0);
-    let [x, y, w, h] = ui.words("Contacts");
+    let [x, y, w, h] = tabs(&ui)[0];
     ui.0.pointer_down(x + w * 0.5, y + h * 0.5);
     ui.0.pointer_up(x + w * 0.5, y + h * 0.5);
     ui.0.frame(1.0 / 60.0);
@@ -1836,11 +1837,14 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     ui.keys(&mail);
     ui.key(Key::Enter);
     assert_eq!(ui.s().db.contacts.len(), count);
-    assert_eq!(ui.s().db.contact(&id).unwrap().project, "importer");
+    let db = &ui.s().db;
+    let row = db.row_of(&RecordId::new(CrmKind::Contact, &*id)).unwrap();
+    let came = db.customer_at(&row.id).unwrap();
+    assert_eq!(came.project(db), "importer");
 
     ui.0.update(|s, tx| s.run(Act::Contact(ContactAct::Tab(false)), tx));
     ui.0.frame(0.0);
-    assert_eq!(tabs(&ui), 1);
+    assert_eq!(tabs(&ui).len(), 1);
     assert!(ui.has("project-menu"), "it can still be archived");
 }
 
@@ -1970,7 +1974,10 @@ fn long_and_missing_contact_fields_stay_inside_the_window() {
             ui.0.frame(0.0);
             for e in ui.0.elements() {
                 let key = e.key.as_deref().unwrap_or_default();
-                if key.starts_with("row-") || key == "comment" || key.starts_with("go-") {
+                // The columns of a board go on to the side, and none is wider for a long name.
+                if board && key.starts_with("row-") {
+                    assert!(e.rect[2] <= 260.0, "{key} is wider than its column");
+                } else if key.starts_with("row-") || key == "comment" || key.starts_with("go-") {
                     assert!(e.rect[0] + e.rect[2] <= w, "{key} leaves a {w} window");
                 }
             }

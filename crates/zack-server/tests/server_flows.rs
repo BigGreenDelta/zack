@@ -61,6 +61,8 @@ mod agent_rights;
 mod company;
 #[path = "server_flows/crm_mail.rs"]
 mod crm_mail;
+#[path = "server_flows/crm_phone.rs"]
+mod crm_phone;
 #[path = "server_flows/help.rs"]
 mod help;
 #[path = "server_flows/house.rs"]
@@ -3358,8 +3360,9 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     let (view, who) = (Id::new_v4(), device.text("actor_id"));
     let mut input = json!({"id": view, "expected": "0", "name": "Mine", "layout": "list",
-        "visibility": "workspace", "filter": {"assignees": [who], "due": "week", "ready": true},
-        "display": {"sort": "manual"}, "icon": "bolt"});
+        "visibility": "workspace", "filter": {"assignees": [who], "due": "week", "ready": true,
+            "customer": true, "customers": [who]},
+        "display": {"sort": "manual", "group": "customer"}, "icon": "bolt"});
     let made = device.op(&lab, "view.save", input.clone(), "older-view-0000001");
     assert_eq!(made.await.is(200).json()["data"]["icon"], "bolt");
 
@@ -3400,13 +3403,17 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     let new = row(device.read(&lab, sync).await.is(200).json());
     assert_eq!(
         new["filter"],
-        json!({"status": ["todo"], "assignees": [who], "due": "week", "ready": true})
+        json!({"status": ["todo"], "assignees": [who], "due": "week", "ready": true,
+            "customer": true, "customers": [who]})
     );
     assert_eq!(
         (&new["name"], &new["icon"]),
         (&json!("Renamed"), &json!("bolt"))
     );
-    assert_eq!(new["display"], json!({"sort": "manual"}));
+    assert_eq!(
+        new["display"],
+        json!({"sort": "manual", "group": "customer"})
+    );
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ use super::issues::{layouts, rows_or_cards};
 use super::widgets::*;
 use super::{Room, crm_import, crm_merge};
 use crate::icons;
-use crate::model::{Customer, DealStage, Issue};
+use crate::model::{Customer, Deal, DealStage, Issue, StageKind};
 use crate::state::crm::{CrmAct, Sheet};
 use crate::state::crm_field::{cash, stage_glyph};
 use crate::state::crm_lists::{Do, Tab};
@@ -15,6 +15,8 @@ use rune::{Cx, El, Tx, col, row, text_input};
 
 /// How high the line is that adds one. A row of the list is as high.
 pub(super) const ROW: f32 = 36.0;
+/// Grey words give their room to the name before it.
+pub(super) const LATER: f32 = 1000.0;
 /// From here on a row has room for the project as well.
 const WIDE: f32 = 900.0;
 /// Somebody a card has not heard from for so many days is worth a word.
@@ -36,7 +38,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
         tabs.retain(|x| x.1);
     }
     let tools = tools(s, room.list() >= WIDE).into_iter().collect();
-    let left = room.list() - 280.0;
+    let beside = if room.covered > 0.0 { 190.0 } else { 280.0 };
+    let left = room.list() - beside;
     let head = header_in(&s.t, t!("crm_app.customers"), tabs, tools, left);
     let page = col().grow(1.0).min_h(0.0);
     let page = page.child(head.pr(10.0 + room.covered));
@@ -53,7 +56,12 @@ pub(super) fn tools(s: &State, words: bool) -> Option<El> {
     let part = |i, name: &str, board| {
         let now = s.is_board() == board;
         let ink = if now { s.t.ink } else { s.t.ink3 };
-        (Some(ic(i, 14.0, ink)), name.to_string(), now, Act::Board(board))
+        (
+            Some(ic(i, 14.0, ink)),
+            name.to_string(),
+            now,
+            Act::Board(board),
+        )
     };
     let parts = vec![
         part(&icons::LIST, t!("contacts.list"), false),
@@ -69,7 +77,9 @@ pub(super) fn list(s: &State, cx: &mut Cx<State>, room: Room) -> Vec<El> {
     let line = (!s.is_board()).then(|| add_line(s).mr(room.covered));
     let list = scroll("issues").role("listbox");
     let list = list.label(t!("crm_app.customers"));
-    line.into_iter().chain(rows_or_cards(s, cx, room, list)).collect()
+    line.into_iter()
+        .chain(rows_or_cards(s, cx, room, list))
+        .collect()
 }
 
 /// One line of typing adds one, several pasted ones add one each.
@@ -82,7 +92,7 @@ fn add_line(s: &State) -> El {
 pub(super) fn add_card(s: &State) -> Option<El> {
     let on = s.crm.lists.adding || !s.crm.lists.add.text.trim().is_empty();
     let e = blank_card(&s.t).border(1.0, s.t.accent.mark);
-    on.then(|| adding(s, e.child(row().flex_wrap().gap(6.0).items_center())))
+    on.then(|| adding(s, e.gap(6.0)))
 }
 fn adding(s: &State, e: El) -> El {
     let t = &s.t;
@@ -111,7 +121,9 @@ fn adding(s: &State, e: El) -> El {
         let e = e.child(there.role("status")).children(anyway);
         return e.child(ghost(t, t!("actions.open"), t.ink2, Do::Add.into()));
     }
-    match (typed, local.add.focused || s.is_board()) {
+    match (typed, local.add.focused) {
+        // A card is as wide as its column, and has no end to put a key at.
+        _ if s.is_board() => e,
         (true, _) => e.children(caps(t, "ret", false)),
         (_, false) => e.children(caps(t, "N", false)),
         _ => e,
@@ -134,11 +146,22 @@ pub(super) fn stage_ring(s: &State, stage: Option<&DealStage>) -> El {
     let ring = stage.and_then(|x| glyph(s, &stage_glyph(&s.db, x)));
     ring.unwrap_or_else(|| ic(&icons::RING_BACKLOG, 14.0, s.t.ink3))
 }
-/// The grey words behind the name: which deal it is, unless it is called the same, and the person.
-fn more(c: &Customer) -> Vec<String> {
-    let deal = c.deal.map(|d| &d.name).filter(|name| **name != c.name());
-    let person = c.person().map(|p| &p.name);
-    deal.into_iter().chain(person).cloned().collect()
+/// The grey words behind the name: which deal it is, if there is another one, and the person.
+fn more(s: &State, c: &Customer) -> Vec<String> {
+    let open = |d: &Deal| {
+        s.db.deal_stage(d)
+            .is_some_and(|x| x.kind == StageKind::Open)
+    };
+    let several = c.firm.zip(c.deal).is_some_and(|(firm, own)| {
+        let all = s.db.deals_of(&firm.id);
+        all.iter().any(|d| d.id != own.id && open(d))
+    });
+    let deal = c.deal.filter(|d| several && d.name != c.name()).map(|d| {
+        let name = d.name.strip_prefix(c.name()).unwrap_or(&d.name);
+        name.trim_start_matches([',', ' ', ':', '-']).to_owned()
+    });
+    let person = c.person().map(|p| p.name.clone());
+    deal.into_iter().chain(person).collect()
 }
 /// How many more steps are open behind the first.
 fn further(s: &State, steps: &[&Issue]) -> Option<El> {
@@ -146,16 +169,16 @@ fn further(s: &State, steps: &[&Issue]) -> Option<El> {
     let e = txt(format!("+{more}"), num(META), s.t.ink3);
     Some(low(e).label(tn!("crm_table.more_steps", more)))
 }
-fn label(c: &Customer, steps: &[&Issue]) -> String {
+fn label(s: &State, c: &Customer, steps: &[&Issue]) -> String {
     let step = steps.first().map(|i| i.title.clone());
     let step = step.unwrap_or_else(|| t!("crm_table.no_next_step").into());
     let name = [c.name().to_string()].into_iter();
     let stage = c.stage.map(|x| x.name.to_string());
-    let all: Vec<_> = name.chain(more(c)).chain(stage).chain([step]).collect();
+    let all: Vec<_> = name.chain(more(s, c)).chain(stage).chain([step]).collect();
     all.join(", ")
 }
 fn private(s: &State, c: &Customer) -> Option<El> {
-    lock(&s.t, s.is_private(&c.main()))
+    lock(&s.t, s.db.is_private_customer(&c.main()))
 }
 /// A row of the list.
 pub(super) fn line(s: &State, c: &Customer, width: f32) -> El {
@@ -166,7 +189,7 @@ pub(super) fn line(s: &State, c: &Customer, width: f32) -> El {
     let who = who
         .child(cut(c.name(), MEDIUM, t.ink))
         .children(private(s, c))
-        .child(cut(more(c).join(" · "), BODY, t.ink3));
+        .child(cut(more(s, c).join(" · "), BODY, t.ink3).shrink_by(LATER));
     let mut e = blank_row(s, &main.id).child(who);
     let next = steps.first();
     let due = next.and_then(|i| i.due.as_ref().map(|d| due_text(s, d, META)));
@@ -198,7 +221,7 @@ pub(super) fn line(s: &State, c: &Customer, width: f32) -> El {
         e = e.child(age(t, &last.unwrap_or_default()));
     }
     let name = c.name();
-    let e = end_row(e, s, (&main.id, name), label(c, &steps));
+    let e = end_row(e, s, (&main.id, name), label(s, c, &steps));
     grip(s, e, &main.id, Some(name.into()))
 }
 /// A card of the board. `room` is what a line of it has.
@@ -207,7 +230,8 @@ pub(super) fn card(s: &State, c: &Customer, room: f32) -> El {
     let main = c.main();
     let steps = c.steps(&s.db);
     let sum = c.deal.and_then(|d| Some(cash(d.cents?, &d.currency)));
-    let under: Vec<String> = more(c).into_iter().chain(sum).collect();
+    // The name gives way, the amount does not.
+    let under: Vec<String> = sum.into_iter().chain(more(s, c)).collect();
     let owner = c.owner(&s.db);
     let title = para(clamp(c.name(), room - 28.0, 2.0), MEDIUM, t.ink).max_lines(2);
     let first = row()
@@ -229,7 +253,9 @@ pub(super) fn card(s: &State, c: &Customer, room: f32) -> El {
         }
         None => step.child(cut(t!("crm_table.no_next_step"), BODY, t.ink3)),
     };
-    let last = c.contacted().filter(|at| (s.now() - *at).num_days() >= LONG);
+    let last = c
+        .contacted()
+        .filter(|at| (s.now() - *at).num_days() >= LONG);
     let last = last.map(|at| zack_i18n::worded(&ago(&at.to_rfc3339())).into_owned());
     let last = last.map(|at| t!("crm_table.last_contact", at = at));
     let e = blank_card(t)
@@ -237,7 +263,7 @@ pub(super) fn card(s: &State, c: &Customer, room: f32) -> El {
         .children((!under.is_empty()).then(|| cut(under.join(" · "), BODY, t.ink3)))
         .child(step)
         .children(last.map(|x| cut(x, META, t.ink3).mt(4.0)));
-    end_card(e, s, (&main.id, c.name()), label(c, &steps))
+    end_card(e, s, (&main.id, c.name()), label(s, c, &steps))
 }
 
 // ── What more than one page draws ──────────────────────────────────────────

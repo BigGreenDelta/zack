@@ -13,6 +13,7 @@ pub enum By {
     Priority,
     Who,
     Project,
+    Customer,
     Milestone,
     Cycle,
     Label,
@@ -25,11 +26,12 @@ pub enum By {
     Title,
 }
 impl By {
-    pub const GROUPS: [By; 10] = [
+    pub const GROUPS: [By; 11] = [
         By::Status,
         By::Priority,
         By::Who,
         By::Project,
+        By::Customer,
         By::Milestone,
         By::Cycle,
         By::Label,
@@ -58,6 +60,7 @@ impl By {
             By::Priority => t!("actions.priority"),
             By::Who => t!("state.assignee_2"),
             By::Project => t!("actions.project"),
+            By::Customer => t!("customer.customer"),
             By::Milestone => t!("card.milestone"),
             By::Cycle => t!("card.cycle"),
             By::Label => t!("state.label_2"),
@@ -69,12 +72,13 @@ impl By {
             By::Title => t!("inspector.title"),
         }
     }
-    const WIRE: [(By, wire::By); 14] = [
+    const WIRE: [(By, wire::By); 15] = [
         (By::None, wire::By::None),
         (By::Status, wire::By::Status),
         (By::Priority, wire::By::Priority),
         (By::Who, wire::By::Assignee),
         (By::Project, wire::By::Project),
+        (By::Customer, wire::By::Customer),
         (By::Milestone, wire::By::Milestone),
         (By::Cycle, wire::By::Cycle),
         (By::Label, wire::By::Label),
@@ -113,6 +117,7 @@ pub enum Group {
     Priority(u8),
     Who(String),
     Project(String),
+    Customer(String),
     Milestone(String),
     Cycle(String),
     Label(String),
@@ -136,6 +141,7 @@ impl Group {
             Group::Priority(_) => By::Priority,
             Group::Who(_) => By::Who,
             Group::Project(_) => By::Project,
+            Group::Customer(_) => By::Customer,
             Group::Milestone(_) => By::Milestone,
             Group::Cycle(_) => By::Cycle,
             Group::Label(_) => By::Label,
@@ -147,6 +153,7 @@ impl Group {
         match self {
             Group::Who(x)
             | Group::Project(x)
+            | Group::Customer(x)
             | Group::Milestone(x)
             | Group::Cycle(x)
             | Group::Label(x)
@@ -283,7 +290,7 @@ pub struct Lists {
     pub form: Form,
 }
 /// The menus of a filter.
-fn filters() -> [&'static str; 11] {
+fn filters() -> [&'static str; 12] {
     [
         t!("actions.status"),
         t!("actions.project"),
@@ -296,8 +303,12 @@ fn filters() -> [&'static str; 11] {
         t!("card.milestone"),
         t!("card.cycle"),
         t!("widgets.private"),
+        t!("customer.customer"),
     ]
 }
+/// The customer stands beside the project.
+const FILTERS: [u8; 12] = [0, 1, 11, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+const CUSTOMER: u8 = 11;
 /// The part of a filter that has no menu.
 const NO_MENU: u8 = u8::MAX;
 /// One chip above a list.
@@ -317,6 +328,12 @@ fn flip<T: PartialEq>(all: &mut Vec<T>, x: T) {
 
 impl State {
     // ── How a list looks ───────────────────────────────────────────────────
+
+    /// What can divide a list here.
+    pub fn divisions(&self) -> Vec<By> {
+        let there = |by: &By| *by != By::Customer || self.has_crm();
+        By::GROUPS.into_iter().filter(there).collect()
+    }
 
     /// The saved view that is on screen.
     pub fn saved(&self) -> Option<&SavedView> {
@@ -420,6 +437,7 @@ impl State {
             Group::Priority(p) => format!("priority:{}", PRIORITY_WIRE[*p as usize]),
             Group::Who(w) => format!("assignee:{}", d.lasting_person(w)),
             Group::Project(p) => format!("project:{}", d.lasting_project(p)),
+            Group::Customer(c) => format!("customer:{c}"),
             Group::Milestone(m) => format!("milestone:{m}"),
             Group::Cycle(c) => format!("cycle:{c}"),
             Group::Label(l) => format!("label:{}", d.label_ids.get(l).unwrap_or(l)),
@@ -436,6 +454,7 @@ impl State {
             By::Priority => Group::Priority(i.prio),
             By::Who => Group::Who(d.person(&i.who).map_or("", |w| &w.id).into()),
             By::Project => Group::Project(d.project(&i.project).map_or("", |p| &p.id).into()),
+            By::Customer => Group::Customer(self.customer_of(i).map_or(String::new(), |r| r.id)),
             By::Milestone => Group::Milestone(i.milestone.clone()),
             By::Cycle => Group::Cycle(i.cycle.clone()),
             By::Label => {
@@ -496,6 +515,11 @@ impl State {
             By::Priority => (0..5).rev().map(Group::Priority).collect(),
             By::Who => ids(d.who.iter().map(|w| &w.id).collect(), Group::Who),
             By::Project => ids(d.projects.iter().map(|p| &p.id).collect(), Group::Project),
+            By::Customer => {
+                let all = d.customers_of(d.issues.iter().map(|i| &**i));
+                let all = all.iter().filter(|_| self.has_crm()).map(|r| &r.id);
+                ids(all.collect(), Group::Customer)
+            }
             By::Milestone => {
                 let all = d.projects.iter().flat_map(|p| p.milestones());
                 ids(all.map(|m| &m.id).collect(), Group::Milestone)
@@ -551,6 +575,7 @@ impl State {
                 By::Priority => 4 - i.prio.min(4) as usize,
                 By::Who => of(&i.who),
                 By::Project => of(&i.project),
+                By::Customer => self.customer_of(i).map_or(last, |r| of(&r.id)),
                 By::Milestone => of(&i.milestone),
                 By::Cycle => of(&i.cycle),
                 By::Label => i.labels.iter().map(of).min().unwrap_or(last),
@@ -577,6 +602,12 @@ impl State {
                 .project(p)
                 .map_or(t!("lists.no_project"), |p| &p.name)
                 .into(),
+            Group::Customer(c) => {
+                let name = d
+                    .customer(c)
+                    .and_then(|r| d.record_name(&r).map(str::to_owned));
+                name.unwrap_or_else(|| t!("customer.none").into())
+            }
             Group::Milestone(m) => match d.milestone(m) {
                 // Two projects may both have a "Launch".
                 Some((p, m)) if self.proj.is_none() => format!("{}, {}", m.name, p.name),
@@ -622,7 +653,7 @@ impl State {
                 (p.is_none(), p.map(|p| p.name.to_lowercase()))
             }),
             By::Due => pool.sort_by_key(|(_, i)| i.due.as_ref().map_or(i32::MAX, |d| d.day)),
-            By::Milestone | By::Cycle | By::Label | By::Parent => {
+            By::Customer | By::Milestone | By::Cycle | By::Label | By::Parent => {
                 let kinds = self.every_group(by);
                 let at = self.seats(by, &kinds);
                 pool.sort_by_key(|(_, i)| at(i));
@@ -769,7 +800,7 @@ impl State {
             .collect()
     }
     /// The IDs of the rows, issues or customers, in the order they are drawn.
-    pub(super) fn ids(&self) -> Vec<&str> {
+    pub fn ids(&self) -> Vec<&str> {
         if !self.on_customers() {
             return self.ordered().into_iter().map(|i| &*i.id).collect();
         }
@@ -812,6 +843,11 @@ impl State {
                 Some(t!("linear-lists.refuses_has_sub_issues"))
             }
             Group::Project(_) => None,
+            Group::Customer(c) => {
+                let r = d.customer(c)?;
+                let hides = !i.private && d.is_private_customer(&r);
+                hides.then_some(t!("customer.private"))
+            }
             Group::Milestone(m) if m.is_empty() => None,
             Group::Milestone(m) => {
                 let (p, _) = d.milestone(m)?;
@@ -1020,6 +1056,11 @@ impl State {
                     patch[field] = Value::Null;
                 }
             }
+            Group::Customer(c) => {
+                let to = d.customer(c).map(|r| d.as_customer(&r));
+                patch["about"] = json!(to.as_deref().map(crate::model::about));
+                i.about = to.unwrap_or_default();
+            }
             Group::Milestone(m) => {
                 i.milestone.clone_from(m);
                 patch["milestone"] = id(d.milestone(m).and_then(|m| m.1.remote.as_ref()));
@@ -1199,9 +1240,11 @@ impl State {
     // ── Filters and saved views ────────────────────────────────────────────
 
     pub(super) fn filter_menu(&mut self) {
-        let items = (0..).zip(filters()).map(|(n, text)| MenuItem {
+        let names = filters();
+        let there = |n: &u8| *n != CUSTOMER || self.has_crm();
+        let items = FILTERS.into_iter().filter(there).map(|n| MenuItem {
             glyph: Glyph::None,
-            text: text.into(),
+            text: names[usize::from(n)].into(),
             on: false,
             act: Act::FilterBy(n),
         });
@@ -1313,6 +1356,37 @@ impl State {
                 });
                 all.collect()
             }
+            CUSTOMER => {
+                let kind = |glyph, text, yes: bool| {
+                    item(glyph, text, f.customer == Some(yes), &|f| {
+                        f.customer = (f.customer != Some(yes)).then_some(yes);
+                        if !yes {
+                            f.customers.clear();
+                        }
+                    })
+                };
+                let mut out = vec![
+                    kind(icon(&icons::USERS), t!("customer.has"), true),
+                    kind(icon(&icons::X), t!("customer.without"), false),
+                ];
+                // Only who has an issue: anybody else would leave an empty list.
+                let mut all = d.customers_of(d.issues.iter().map(|i| &**i));
+                let more = f.customers.iter().filter_map(|id| d.customer(id));
+                let more: Vec<_> = more.filter(|r| !all.contains(r)).collect();
+                all.extend(more);
+                out.extend(all.iter().map(|r| {
+                    let glyph = icon(match r.kind {
+                        CrmKind::Company => &icons::COMPANY,
+                        _ => &icons::USER,
+                    });
+                    let on = f.customers.contains(&r.id);
+                    item(glyph, d.record_name(r).unwrap_or_default(), on, &|f| {
+                        flip(&mut f.customers, r.id.clone());
+                        f.customer = f.customer.filter(|yes| *yes);
+                    })
+                }));
+                out
+            }
             _ => vec![item(Glyph::None, "", false, &|f| f.private = !f.private)],
         };
         // A part that is only on or off needs no menu.
@@ -1321,7 +1395,7 @@ impl State {
         {
             return self.apply(only.act.clone());
         }
-        let title = filters()[usize::from(n).min(10)];
+        let title = filters()[usize::from(n).min(11)];
         if items.is_empty() {
             let text = t!(
                 "linear-lists.there_is_none_yet",
@@ -1377,6 +1451,26 @@ impl State {
             let name = ids(&f.project, Group::Project);
             add(1, t!("linear-lists.filter_project", name = name), &|f| {
                 f.project.clear()
+            });
+        }
+        if let Some(yes) = f.customer {
+            let name = match yes {
+                true => t!("customer.has"),
+                false => t!("customer.without"),
+            };
+            add(CUSTOMER, name.into(), &|f| f.customer = None);
+        }
+        if !f.customers.is_empty() {
+            let name = |id: &String| match self.db.customer(id) {
+                Some(_) => self.group_name(&Group::Customer(id.clone())),
+                // Somebody else shared a view with one of their own.
+                None => t!("customer.not_visible").into(),
+            };
+            let mut all: Vec<_> = f.customers.iter().map(name).collect();
+            all.dedup();
+            let name = all.join(", ");
+            add(CUSTOMER, t!("customer.filter", name = name), &|f| {
+                f.customers.clear()
             });
         }
         if let Some(a) = f.agent {
@@ -1653,6 +1747,11 @@ impl State {
                     Group::Who(w) if !w.is_empty() => self.draft.who = w,
                     Group::Project(p) if !p.is_empty() => self.draft.project = p,
                     Group::Priority(p) => self.draft.prio = p,
+                    Group::Customer(c) => {
+                        if let Some(r) = self.db.customer(&c) {
+                            self.draft_for(&r);
+                        }
+                    }
                     _ => {}
                 }
             }

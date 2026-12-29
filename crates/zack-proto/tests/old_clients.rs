@@ -257,3 +257,20 @@ fn old_replicas_drop_unrepresentable_contacts_notes_and_new_kinds() {
     leave_out("search", "key-call,2026-12", &mut hits);
     assert_eq!(hits["items"], json!([{"source":{"ref":"issue:i"}}]));
 }
+
+/// It would stop at a word it does not know, and lose every view.
+#[test]
+fn a_view_by_customer_has_no_groups_for_an_older_client() {
+    let view = json!({"id":"v","filter":{"customer":true,"status":["todo"]},
+        "display":{"group":"customer","lanes":"status","sort":"customer"}});
+    let page = json!({"objects":[{"kind":"saved_view","data":view}]});
+    let mut old = page.clone();
+    leave_out_of_page("key-call,2026-12", &mut old);
+    assert_eq!(
+        old["objects"][0]["data"],
+        json!({"id":"v","filter":{"status":["todo"]},"display":{"lanes":"status"}})
+    );
+    let mut current = page.clone();
+    leave_out_of_page(&knows(), &mut current);
+    assert_eq!(current, page);
+}

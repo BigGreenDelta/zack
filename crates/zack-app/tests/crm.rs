@@ -315,7 +315,13 @@ fn the_board_adds_on_its_first_column() {
     assert!(!ui.has("crm-line"));
     ui.keys("n");
     let first = ui.0.elements();
-    let rect = |key: &str| first.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+    let rect = |key: &str| {
+        first
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap()
+            .rect
+    };
     let column = rect(&format!("col-{}", ui.s().groups()[0].0.key()));
     let line = rect("crm-line");
     assert!(line[0] >= column[0] && line[0] + line[2] <= column[0] + column[2]);

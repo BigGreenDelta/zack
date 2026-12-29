@@ -130,9 +130,9 @@ impl State {
                 return;
             }
             // What is due first stands first, and what nobody has planned anything for stands last.
-            let next = steps.first().map_or(i32::MAX, |i| {
-                i.due.as_ref().map_or(i32::MAX - 1, |d| d.day)
-            });
+            let next = steps
+                .first()
+                .map_or(i32::MAX, |i| i.due.as_ref().map_or(i32::MAX - 1, |d| d.day));
             let stage = c.stage();
             let at_stage = stages.iter_mut().find(|g| g.0 == stage);
             if let Some((_, all)) = at_stage {
@@ -156,15 +156,21 @@ impl State {
         }
         let group = |(id, mut all): (String, Vec<(i32, String, usize)>)| {
             all.sort();
-            (Group::Stage(id), all.into_iter().map(|r| r.2).collect::<Vec<_>>())
+            (
+                Group::Stage(id),
+                all.into_iter().map(|r| r.2).collect::<Vec<_>>(),
+            )
         };
         let mut groups: Vec<_> = stages.into_iter().map(group).collect();
         groups.pop_if(|g| g.1.is_empty());
         Deck { groups, rows }
     }
-    /// There is a customer at all, on this page or not.
+    /// There is a customer at all, in this tab or not. A project counts its own.
     pub fn has_customers(&self) -> bool {
         let db = &self.db;
+        if self.crm_project().is_some() {
+            return !self.crm_deck().rows.is_empty();
+        }
         !(db.deals.is_empty() && db.companies.is_empty() && db.contacts.is_empty())
     }
     /// Together what the deals of a stage are worth. Nothing as long as one of them has no amount.
@@ -316,7 +322,9 @@ pub(super) fn value_items(s: &State, field: &'static str, ids: &[String]) -> Vec
     // Something to take away is offered only if there is something.
     let some = now.iter().find(|v| !is_empty(v)).cloned();
     let private = ids.iter().filter_map(|id| s.db.customer_at(id));
-    let private = private.into_iter().any(|c| s.is_private(&c.main()));
+    let private = private
+        .into_iter()
+        .any(|c| s.db.is_private_customer(&c.main()));
     let offers = s.field_choices(&known, &some.unwrap_or_default(), private);
     let offers = offers.into_iter();
     offers.map(|c| item(c.glyph, c.text, c.value)).collect()
@@ -350,7 +358,10 @@ fn set(s: &mut State, field: &str, ids: &[String], value: Value) {
     let list = |v: Value| v.as_array().cloned().unwrap_or_default();
     // One of several comes to all of them, unless all have it. Then it goes.
     let plural = matches!(known.holds(), Holds::Many(_) | Holds::Choices) && !value.is_array();
-    let away = plural && ids.iter().all(|id| list(s.field_now(field, id)).contains(&value));
+    let away = plural
+        && ids
+            .iter()
+            .all(|id| list(s.field_now(field, id)).contains(&value));
     let mut changes = vec![];
     for id in ids {
         let now = s.field_now(field, id);
@@ -422,7 +433,11 @@ impl State {
         let msg = match ids {
             [one] => {
                 let name = brief(&self.customer_named(one));
-                t!("contacts.moved_to", name = name, name2 = to.name.to_string())
+                t!(
+                    "contacts.moved_to",
+                    name = name,
+                    name2 = to.name.to_string()
+                )
             }
             ids => {
                 let stage = t!("crm_rules.stage");
@@ -543,7 +558,10 @@ pub fn read_line(text: &str, person: bool) -> Line {
         let form = names.remove(n);
         names[n - 1] = format!("{}, {form}", names[n - 1]);
     }
-    let user = out.email.split_once('@').map(|m| (fold(m.0), is_free_mail(m.1)));
+    let user = out
+        .email
+        .split_once('@')
+        .map(|m| (fold(m.0), is_free_mail(m.1)));
     let theirs = |name: &str| {
         let name = fold(name);
         let mut words = name.split_whitespace();
@@ -683,7 +701,9 @@ fn add_typed(s: &mut State, anyway: bool) {
         s.crm.lists.already = None;
         // Somebody without a project comes into the one that is open.
         let row = s.db.row_of(&on).map_or(on.id.clone(), |r| r.id);
-        let free = s.db.customer_at(&row).is_some_and(|c| c.project(&s.db).is_empty());
+        let free =
+            s.db.customer_at(&row)
+                .is_some_and(|c| c.project(&s.db).is_empty());
         if let Some(p) = s.crm_project().filter(|_| free).map(String::from) {
             s.crm_put(vec![row], &[Group::Project(p)]);
         }
@@ -718,7 +738,13 @@ fn add_typed(s: &mut State, anyway: bool) {
     // Somebody new is seen, also in a group that was folded and behind another tab.
     let row = new.last().and_then(|r| s.db.row_of(r)).map(|r| r.id);
     let row = row.unwrap_or_default();
-    if !s.crm_deck().rows.iter().enumerate().any(|(n, _)| s.row_at(n) == Some(&*row)) {
+    if !s
+        .crm_deck()
+        .rows
+        .iter()
+        .enumerate()
+        .any(|(n, _)| s.row_at(n) == Some(&*row))
+    {
         s.crm.lists.tab = Tab::All;
     }
     if let Some(g) = s.group_at(&row).filter(|g| s.folded(g)) {
@@ -803,7 +829,10 @@ pub(super) fn key(s: &mut State, e: &rune::KeyEvent, typing: bool, tx: &mut Tx) 
         return false;
     }
     let plain = e.mods == rune::Mods::default();
-    if plain && s.open.is_none() && matches!(&e.key, rune::Key::Text(t) if matches!(&**t, "n" | "N")) {
+    if plain
+        && s.open.is_none()
+        && matches!(&e.key, rune::Key::Text(t) if matches!(&**t, "n" | "N"))
+    {
         s.pointer = false;
         tx.instant();
         s.run(Act::Crm(CrmAct::Add), tx);
@@ -825,15 +854,36 @@ mod tests {
         for (text, want) in [
             (
                 "Example GmbH, Anna Berg, anna@example.com, 030 5550199",
-                ["Example GmbH", "Anna Berg", "anna@example.com", "030 5550199", ""],
+                [
+                    "Example GmbH",
+                    "Anna Berg",
+                    "anna@example.com",
+                    "030 5550199",
+                    "",
+                ],
             ),
-            ("Example, Inc., Tom Reed, Buyer", ["Example, Inc.", "Tom Reed", "", "", "Buyer"]),
+            (
+                "Example, Inc., Tom Reed, Buyer",
+                ["Example, Inc.", "Tom Reed", "", "", "Buyer"],
+            ),
             ("Example GmbH", ["Example GmbH", "", "", "", ""]),
-            ("Example GmbH, +49 30 5550199", ["Example GmbH", "", "", "+49 30 5550199", ""]),
+            (
+                "Example GmbH, +49 30 5550199",
+                ["Example GmbH", "", "", "+49 30 5550199", ""],
+            ),
             // One name and an address: whose it is says who is meant.
-            ("Anna Berg <anna.berg@example.com>", ["", "Anna Berg", "anna.berg@example.com", "", ""]),
-            ("Anna Berg, ab81@gmail.com", ["", "Anna Berg", "ab81@gmail.com", "", ""]),
-            ("Example, info@example.com", ["Example", "info@example.com", "info@example.com", "", ""]),
+            (
+                "Anna Berg <anna.berg@example.com>",
+                ["", "Anna Berg", "anna.berg@example.com", "", ""],
+            ),
+            (
+                "Anna Berg, ab81@gmail.com",
+                ["", "Anna Berg", "ab81@gmail.com", "", ""],
+            ),
+            (
+                "Example, info@example.com",
+                ["Example", "info@example.com", "info@example.com", "", ""],
+            ),
             ("  ,, ", ["", "", "", "", ""]),
         ] {
             assert_eq!(read(text, false), want, "{text}");

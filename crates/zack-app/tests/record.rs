@@ -226,7 +226,14 @@ fn the_plus_offers_what_is_empty() {
 fn a_call_and_what_comes_next_are_one_step() {
     let r = deal(&State::mock(), true);
     let mut ui = Ui::on(&r);
-    let steps = |ui: &Ui| ui.s().db.customer_at(&r.id).unwrap().steps(&ui.s().db).len();
+    let steps = |ui: &Ui| {
+        ui.s()
+            .db
+            .customer_at(&r.id)
+            .unwrap()
+            .steps(&ui.s().db)
+            .len()
+    };
     let (notes, had) = (ui.s().db.notes.len(), steps(&ui));
     assert!(!ui.has("record-then"), "only as soon as somebody writes");
     ui.act(Do::Write(Write::Call));
@@ -308,7 +315,10 @@ fn half_typed_words_wait_with_their_customer() {
     assert_eq!(x.write, Write::Note);
     ui.open(&a);
     let x = &ui.s().crm.record;
-    assert_eq!((&*ui.s().comment.text, &*x.then.text), ("Half a thought", "Call"));
+    assert_eq!(
+        (&*ui.s().comment.text, &*x.then.text),
+        ("Half a thought", "Call")
+    );
     assert_eq!(x.write, Write::Meeting);
     ui.run(Act::Comment);
     let has = |r: &RecordId| {
@@ -326,7 +336,12 @@ fn an_entry_can_be_corrected_and_removed() {
     ui.keys("Likes blue");
     ui.send();
     let all = ui.s().db.notes_of(&r.id);
-    let id = all.iter().find(|n| n.text == "Likes blue").unwrap().id.clone();
+    let id = all
+        .iter()
+        .find(|n| n.text == "Likes blue")
+        .unwrap()
+        .id
+        .clone();
     let note = |ui: &Ui| ui.s().db.notes.by_id(&id).cloned();
     assert!(ui.has(&format!("entry-{id}")));
     ui.act(Do::More(id.clone()));
@@ -356,7 +371,15 @@ fn an_entry_can_be_corrected_and_removed() {
 fn a_person_and_a_step_are_added_with_one_line() {
     let r = deal(&State::mock(), true);
     let mut ui = Ui::on(&r);
-    let firm = ui.s().db.customer_at(&r.id).unwrap().firm.unwrap().id.clone();
+    let firm = ui
+        .s()
+        .db
+        .customer_at(&r.id)
+        .unwrap()
+        .firm
+        .unwrap()
+        .id
+        .clone();
     let had = ui.s().db.people_of(&firm).len();
     ui.click("add-Person");
     ui.keys("Anna Berg, anna.berg@example.com, 030 5550199");
@@ -364,13 +387,21 @@ fn a_person_and_a_step_are_added_with_one_line() {
     let all = ui.s().db.people_of(&firm);
     assert_eq!(all.len(), had + 1);
     let anna = all.iter().find(|c| c.name == "Anna Berg").unwrap();
-    assert_eq!((&*anna.email, &*anna.phone), ("anna.berg@example.com", "030 5550199"));
+    assert_eq!(
+        (&*anna.email, &*anna.phone),
+        ("anna.berg@example.com", "030 5550199")
+    );
     // The caret waits for the next one, and an empty line goes.
     assert!(ui.s().crm.record.line.focused);
     ui.key(Key::Enter);
     assert!(!ui.has("record-line"));
     // Whoever has that address already is the same person.
-    let known = ui.s().db.contacts.iter().find(|c| !c.email.is_empty() && !c.companies.iter().any(|id| *id == firm));
+    let known = ui
+        .s()
+        .db
+        .contacts
+        .iter()
+        .find(|c| !c.email.is_empty() && !c.companies.iter().any(|id| *id == firm));
     let (id, mail) = known.map(|c| (c.id.clone(), c.email.clone())).unwrap();
     let count = ui.s().db.contacts.len();
     ui.act(Do::New(Adding::Person));
@@ -400,7 +431,9 @@ fn a_number_is_one_press_away() {
     let s = State::mock();
     let has = |d: &&Arc<Rec<Deal>>| {
         let c = s.db.customer_at(&d.id).unwrap();
-        c.people.first().is_some_and(|p| !p.phone.is_empty() && !p.email.is_empty())
+        c.people
+            .first()
+            .is_some_and(|p| !p.phone.is_empty() && !p.email.is_empty())
     };
     let d = s.db.deals.iter().find(has).unwrap();
     let p = s.db.customer_at(&d.id).unwrap().people[0].clone();
@@ -416,7 +449,15 @@ fn a_number_is_one_press_away() {
 fn another_deal_is_another_row() {
     let r = deal(&State::mock(), true);
     let mut ui = Ui::on(&r);
-    let firm = ui.s().db.customer_at(&r.id).unwrap().firm.unwrap().id.clone();
+    let firm = ui
+        .s()
+        .db
+        .customer_at(&r.id)
+        .unwrap()
+        .firm
+        .unwrap()
+        .id
+        .clone();
     ui.act(Do::Deal);
     let new = ui.s().record().unwrap();
     assert_ne!(new, r);
@@ -475,10 +516,20 @@ fn fits(width: f32) {
     for r in deals.into_iter().chain([company, new, worst]) {
         ui.open(&r);
         ui.act(Do::Write(Write::Unreached));
-        for key in ["comment", "record-write", "record-then", "issue-title", "prop-more", "add-Step"] {
+        for key in [
+            "comment",
+            "record-write",
+            "record-then",
+            "issue-title",
+            "prop-more",
+            "add-Step",
+        ] {
             let [x, _, w, _] = ui.rect(key);
             let [left, _, room, _] = ui.rect("inspector");
-            assert!(x >= left && x + w <= left + room, "{key} of {r:?} at {width}");
+            assert!(
+                x >= left && x + w <= left + room,
+                "{key} of {r:?} at {width}"
+            );
         }
         let [_, _, w, _] = ui.rect("record-then");
         assert!(w >= 120.0, "the next step has {w} at {width}");

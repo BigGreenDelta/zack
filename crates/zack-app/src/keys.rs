@@ -617,16 +617,16 @@ fn list(s: &mut State, k: &K, shift: bool, tx: &mut Tx) -> bool {
     };
     let d = step(k);
     if d != 0 {
-        let order = s.order();
+        let order = s.ids();
         if order.is_empty() {
             return true;
         }
-        let place = |id: &String| order.iter().position(|x| x == id);
+        let place = |id: &String| order.iter().position(|x| *x == id.as_str());
         // An issue of a customer can lie over the list, and it is no row of it.
         let open = s.open.as_ref().filter(|id| place(id).is_some());
         let from = open.unwrap_or(&s.cur).clone();
         let at = place(&from).map_or(-1, |n| n as i32);
-        let next = order[(at + d).clamp(0, order.len() as i32 - 1) as usize].clone();
+        let next = order[(at + d).clamp(0, order.len() as i32 - 1) as usize].to_owned();
         if shift {
             s.sel.extend((at >= 0).then_some(from));
             s.sel.insert(next.clone());

@@ -123,6 +123,7 @@ impl State {
             "who": self.db.lasting_person(&d.who), "lead": self.db.lasting_person(&d.lead),
             "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof,
             "line": d.line, "due": d.due, "took": d.took, "labels": d.labels,
+            "about": crate::model::about(&d.about),
             "more": d.more.value()})
     }
     fn draft_of(&self, d: &Value) -> Draft {
@@ -147,6 +148,7 @@ impl State {
                 .map(Some),
             took: s("took").into(),
             labels: texts(&d["labels"]),
+            about: crate::model::read_about(&d["about"]),
             more: templates::More::read(&d["more"]),
             replaces: d["key"].as_str().map(String::from),
             proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
@@ -513,6 +515,7 @@ impl State {
             private: s("scope") == "private",
             due: s("due_on").parse().ok().map(Some),
             labels: texts(&f["labels"]),
+            about: crate::model::read_about(&f["about"]),
             more: templates::More::default(),
             prio: prio.unwrap_or(0) as u8,
             who: self
@@ -871,7 +874,12 @@ mod tests {
         fn(&mut State, TextEdit),
     );
     fn fields() -> Vec<Field> {
-        let field = |name: &str| vec![person("lena"), on_page(Rec::Edit(contact("lena"), name.into()))];
+        let field = |name: &str| {
+            vec![
+                person("lena"),
+                on_page(Rec::Edit(contact("lena"), name.into())),
+            ]
+        };
         let on = |act| vec![person("lena"), on_page(act)];
         let issue = || vec![Act::Open("Z-58".into())];
         let page = || vec![Act::OpenPage("payments".into())];

@@ -259,6 +259,9 @@ pub struct Seen {
 }
 
 impl Seen {
+    pub(crate) fn rev(&self) -> Option<String> {
+        self.row.as_ref().map(|r| r.rev.to_string())
+    }
     /// For a change that waits on the disk.
     pub(crate) fn written(&self) -> Value {
         json!({"row": self.row.as_deref(), "restores": self.restores})
@@ -3611,6 +3614,13 @@ pub fn view_input(v: &SavedView, db: &Db) -> Value {
         let i = db.issue(up).and_then(|i| i.remote.as_ref());
         q["parent"] = json!(i.map_or(up, |r| &r.id));
     }
+    if let Some(yes) = f.customer {
+        q["customer"] = json!(yes);
+    }
+    if !f.customers.is_empty() {
+        let ids = f.customers.iter().map(|id| crate::model::wire_id(id));
+        q["customers"] = json!(ids.collect::<Vec<_>>());
+    }
     let mut input = json!({"id": v.id, "expected": "0", "name": v.name, "filter": q,
         "layout": if v.shape.board { "board" } else { "list" },
         "visibility": if v.private { "private" } else { "workspace" },
@@ -3694,6 +3704,8 @@ fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView 
             let up = db.issue(id);
             up.map_or(id, |i| &i.id).into()
         }),
+        customer: f["customer"].as_bool(),
+        customers: list("customers"),
     };
     let text = |k: &str| r.data[k].as_str().unwrap_or_default().to_string();
     let display = serde_json::from_value(r.data["display"].clone()).unwrap_or_default();

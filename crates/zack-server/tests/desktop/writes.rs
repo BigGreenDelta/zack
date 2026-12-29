@@ -1001,6 +1001,84 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
 /// Keep the window and its undo stack, but start sync with an empty connection pool.
 /// A failed pull alone leaves other sockets usable. With the relay down the new
 /// worker cannot confirm the login, so it queues edits without attempting a POST.
+/// A new customer without a connection survives a restart. If two people choose one at the same time,
+/// the second is told.
+#[tokio::test]
+async fn a_customer_is_chosen_without_a_connection() {
+    use zack_app::model::{CrmKind, RecordId};
+    use zack_app::state::props;
+    let stack = Stack::new().await;
+    stack.op("crm.setup", json!({})).await;
+    let firms = [Id::new_v4(), Id::new_v4()];
+    for (id, name) in firms.iter().zip(["Flowers", "Bikes"]) {
+        let input = json!({"id": id, "expected": "0", "name": name});
+        stack.op("company.save", input).await;
+    }
+    for title in ["One", "Two"] {
+        stack.issue(title).await;
+    }
+    let (key, tokens) = stack.desktop().await;
+    let (port, proxy) = relay(&stack.origin, 0).await;
+    let login = sync::Login {
+        origin: format!("http://127.0.0.1:{port}"),
+        token: text(&tokens["access_token"]).into(),
+        key: Some(key),
+        profile: None,
+    };
+    let home = Temp::new();
+    let file = home.0.join("replica.sqlite3");
+    let mut ui = window(&login, &file);
+    until(&mut ui, "all of it", |s| {
+        s.db.issue("Z-2").is_some() && s.db.companies.len() == 2 && s.has_crm()
+    })
+    .await;
+    let name = |s: &State, id: &str| -> Option<String> {
+        s.customer_name(s.db.issue(id)?).map(str::to_owned)
+    };
+
+    disconnect(&mut ui, proxy, &login, &file).await;
+    until(&mut ui, "the issues", |s| s.db.issue("Z-2").is_some()).await;
+    let new = props::Do::NewCustomer(vec!["Z-1".into()], "Books".into());
+    ui.state.apply(Act::Props(new));
+    let mine = RecordId::new(CrmKind::Company, firms[0].to_string());
+    let set = props::Do::Customer(vec!["Z-2".into()], Some(mine));
+    ui.state.apply(Act::Props(set));
+    until(&mut ui, "all queued", |s| s.offline && s.queued == 4).await;
+    let base = ui.state.db.issue("Z-2").unwrap().remote.clone().unwrap();
+    drop(ui);
+    let theirs = json!({"about": {"companies": [firms[1]]}});
+    let input = json!({"id": base.id, "expected": base.rev, "patch": theirs});
+    stack.op("issue.update", input).await;
+
+    let (_, _proxy) = relay(&stack.origin, port).await;
+    ui = window(&login, &file);
+    // As with the project, theirs stays and mine is one press away.
+    let end = Instant::now() + Duration::from_secs(25);
+    let again = loop {
+        assert!(Instant::now() < end, "nobody was told");
+        ui.update(|s, tx| {
+            s.poll(0., tx);
+        });
+        if let Some(act @ ToastAct::Retry(_)) = ui.state.toast.as_ref().map(|t| t.act.clone()) {
+            break act;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    assert_eq!(name(&ui.state, "Z-1").as_deref(), Some("Books"));
+    assert_eq!(name(&ui.state, "Z-2").as_deref(), Some("Bikes"));
+    let ToastAct::Retry(key) = again else {
+        unreachable!()
+    };
+    ui.state.apply(Act::Retry(key));
+    until(&mut ui, "mine after all", |s| {
+        s.queued == 0 && name(s, "Z-2").as_deref() == Some("Flowers")
+    })
+    .await;
+    let sql = "SELECT count(*) FROM issues i JOIN companies c ON c.id=ANY(i.about_companies) \
+         JOIN deals d ON c.id=ANY(d.companies) WHERE i.workspace_id=$1 AND number=1 AND c.name='Books'";
+    assert_eq!(stack.count(sql).await, 1);
+}
+
 async fn disconnect(
     ui: &mut Window,
     proxy: tokio::task::JoinHandle<()>,

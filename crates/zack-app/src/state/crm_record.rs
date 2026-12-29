@@ -9,7 +9,6 @@ use crate::sync::{No, Seen};
 use chrono::{NaiveDate, NaiveTime};
 use rune::{Key, KeyEvent};
 use std::collections::HashMap;
-use zack_proto::Scope;
 use zack_proto::crm_fields::{self, Holds, Known};
 
 /// What somebody writes down.
@@ -45,6 +44,8 @@ impl Write {
 pub enum Adding {
     Step,
     Person,
+    /// Only shown whole or in part: a field is added with the "+" of the facts.
+    Fact,
 }
 
 #[derive(Clone, Debug)]
@@ -181,7 +182,12 @@ impl Local {
 /// The parts of an address that is shown and typed as one.
 const PLACE: [&str; 4] = ["address", "zip", "city", "country"];
 /// Fields with a place of their own on the panel, or that nobody types.
-const ELSEWHERE: [&str; 17] = [
+const ELSEWHERE: [&str; 22] = [
+    "kind",
+    "lead",
+    "lifecycle",
+    "priority",
+    "probability",
     "name",
     "companies",
     "contacts",
@@ -214,7 +220,10 @@ pub(super) fn act(s: &mut State, act: Do) {
         Do::Put(on, name, value) => s.put_field(&on, &name, field::patch(&name, value)),
         Do::Turn(on, name, value) => {
             let data = s.record_data(&on).unwrap_or_default();
-            let mut all = field::value(&data, &name).as_array().cloned().unwrap_or_default();
+            let mut all = field::value(&data, &name)
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             match all.iter().position(|v| *v == value) {
                 Some(at) => drop(all.remove(at)),
                 None => all.push(value),
@@ -252,7 +261,11 @@ pub(super) fn act(s: &mut State, act: Do) {
             // The words are of whoever wrote them. The server refuses them from anybody else.
             let fix = s.db.is_mine(&n.who);
             let fix = fix.then(|| item(&icons::PEN, t!("contacts.edit"), Do::Fix(id.clone())));
-            let away = item(&icons::ARCHIVE, t!("contacts.remove"), Do::Forget(id.clone()));
+            let away = item(
+                &icons::ARCHIVE,
+                t!("contacts.remove"),
+                Do::Forget(id.clone()),
+            );
             let away = s.may_forget(&n).then_some(away);
             let items = fix.into_iter().chain(away).collect();
             s.menu(About::Nothing, "", &format!("entry-more-{id}"), items);
@@ -353,7 +366,9 @@ pub(super) fn act(s: &mut State, act: Do) {
             };
             let mut deal = s.deal_for(&c);
             // Two rows of one company are told apart by it.
-            let more = s.db.deals_of(&c.named().map_or(String::new(), |r| r.id)).len();
+            let more =
+                s.db.deals_of(&c.named().map_or(String::new(), |r| r.id))
+                    .len();
             if more > 0 {
                 deal["name"] = json!(format!("{} {}", c.name(), more + 1));
             }
@@ -402,6 +417,7 @@ fn add_typed(s: &mut State) {
     match what {
         Adding::Step => s.plan_step(&r.id, &typed),
         Adding::Person => s.add_person(&r.id, &typed),
+        Adding::Fact => {}
     }
     // The next one can be typed at once.
     s.crm.focus = Some("record-line".into());
@@ -453,7 +469,13 @@ pub(super) fn follow(s: &mut State) {
         s.crm.record.fix_was.clone_from(&n.text);
         s.crm.record.fix_seen = s.live.as_ref().map(|h| h.seen("note.save", &n.id));
     }
-    let Some((r, name)) = s.crm.record.open.as_ref().map(|o| (o.on.clone(), o.name.clone())) else {
+    let Some((r, name)) = s
+        .crm
+        .record
+        .open
+        .as_ref()
+        .map(|o| (o.on.clone(), o.name.clone()))
+    else {
         return;
     };
     let own = s.record_fields(r.kind);
@@ -486,7 +508,10 @@ pub(super) fn edited(s: &State) -> Option<Value> {
     let typed = x.text.text.trim();
     let own = s.record_fields(open.on.kind);
     let f = field::find(open.on.kind, &open.name, &own)?;
-    let patch = s.fact_read(&f, typed).ok().filter(|_| typed != open.was.trim())?;
+    let patch = s
+        .fact_read(&f, typed)
+        .ok()
+        .filter(|_| typed != open.was.trim())?;
     Some(as_edit(&open.on, patch, open.seen.as_ref()))
 }
 fn as_edit(on: &RecordId, patch: Value, seen: Option<&Seen>) -> Value {
@@ -648,7 +673,11 @@ pub(super) fn from_before(s: &mut State, v: &Value) {
     if let Some(words) = words {
         s.comments.insert(id.clone(), TextEdit::new(words));
     }
-    let write = if v["meeting"] == true { Write::Meeting } else { Write::Note };
+    let write = if v["meeting"] == true {
+        Write::Meeting
+    } else {
+        Write::Note
+    };
     let write = Write::ALL.iter().position(|w| *w == write);
     let half = json!({"write": write, "then": v["step"], "fix": v["fix"]});
     bring_back(s, json!({ id: half }));
@@ -694,7 +723,10 @@ pub(super) fn answered(s: &mut State, key: &str, said: Result<Value, No>) {
 pub(super) fn write_down(s: &mut State) {
     let Some(r) = s.record() else { return };
     let x = &s.crm.record;
-    let (text, then) = (s.comment.text.trim().to_owned(), x.then.text.trim().to_owned());
+    let (text, then) = (
+        s.comment.text.trim().to_owned(),
+        x.then.text.trim().to_owned(),
+    );
     let write = x.write;
     let nothing = text.is_empty() && write != Write::Unreached;
     if nothing && then.is_empty() {
@@ -754,12 +786,7 @@ impl State {
 
     /// The fields of a record that say something, or those that do not. What has its own place on the
     /// panel is not among them.
-    pub fn facts<'a>(
-        &self,
-        r: &RecordId,
-        own: &'a [model::Field],
-        filled: bool,
-    ) -> Vec<Known<'a>> {
+    pub fn facts<'a>(&self, r: &RecordId, own: &'a [model::Field], filled: bool) -> Vec<Known<'a>> {
         let data = self.record_data(r).unwrap_or_default();
         let says = |f: &Known| {
             let name = f.name();
@@ -772,7 +799,10 @@ impl State {
         let reach = |f: &Known| r.kind == CrmKind::Contact && REACH.contains(&&*f.name());
         let all = crm_fields::all(r.kind, own).into_iter();
         let all = all.filter(|f| f.edits() && !ELSEWHERE.contains(&&*f.name()) && !domain(f));
-        all.filter(|f| (says(f) || reach(f)) == filled).collect()
+        // What a deal is about stands in its history, and nobody asks for a reason before it is lost.
+        let quiet = |f: &Known| r.kind == CrmKind::Deal && matches!(&*f.name(), "about" | "reason");
+        all.filter(|f| (says(f) || reach(f)) == filled && (filled || !quiet(f)))
+            .collect()
     }
     /// What a fact says. An address is one, although it is kept in parts.
     pub fn fact_said(&self, f: &Known, data: &Value) -> String {
@@ -858,7 +888,12 @@ impl State {
         let seen = self.record_seen(r);
         self.crm.record.text = text;
         let on = r.clone();
-        self.crm.record.open = Some(Open { on, name, was, seen });
+        self.crm.record.open = Some(Open {
+            on,
+            name,
+            was,
+            seen,
+        });
         self.crm.focus = Some("record-field".into());
     }
     fn put_field(&mut self, r: &RecordId, name: &str, patch: Value) {
@@ -928,9 +963,12 @@ impl State {
         let main = c.main();
         let named = c.deal.and_then(|d| d.contacts.as_ref()).map_or(1, Vec::len);
         let most = c.people.len().min(named.max(1));
-        let few = Customer { people: c.people[..most].to_vec(), ..c };
+        let few = Customer {
+            people: c.people[..most].to_vec(),
+            ..c
+        };
         let mut all = few.records();
-        all.retain(|x| self.is_private(&main) || !self.is_private(x));
+        all.retain(|x| self.db.is_private_customer(&main) || !self.db.is_private_customer(x));
         all.sort();
         all
     }
@@ -943,7 +981,7 @@ impl State {
         let title: String = what.chars().take(180).collect();
         let desc = if title == what { String::new() } else { what };
         let (main, project) = (c.main(), c.project(&self.db));
-        let private = self.is_private(&main);
+        let private = self.db.is_private_customer(&main);
         let task = Issue {
             about: self.concerns(id),
             task: Some(TaskKind::Todo),
@@ -971,7 +1009,9 @@ impl State {
         if l.person.is_empty() {
             return;
         }
-        let deal = c.deal.map(|d| (d.id.clone(), d.contacts.clone().unwrap_or_default()));
+        let deal = c
+            .deal
+            .map(|d| (d.id.clone(), d.contacts.clone().unwrap_or_default()));
         let firm = c.firm.map(|c| model::wire_id(&c.id));
         let main = self.record_data(&c.main()).unwrap_or_default();
         let mail = |c: &&Arc<Contact>| {
@@ -998,7 +1038,9 @@ impl State {
                     let new = json!({"name": name, "email": some(&l.email), "role": some(&l.role),
                         "phone": some(&l.phone), "companies": firm.map(|f| [f]),
                         "owner": main["owner"], "scope": main["scope"]});
-                    let new = s.new_records(msg.clone(), vec![(CrmKind::Contact, new)]).pop();
+                    let new = s
+                        .new_records(msg.clone(), vec![(CrmKind::Contact, new)])
+                        .pop();
                     new.map(|r| r.id).unwrap_or_default()
                 }
             };
@@ -1010,16 +1052,6 @@ impl State {
             }
         });
     }
-    /// Only some people see it.
-    pub(crate) fn is_private(&self, r: &RecordId) -> bool {
-        let (db, id) = (&self.db, &r.id);
-        match r.kind {
-            CrmKind::Contact => db.contact(id).is_some_and(|c| c.private),
-            CrmKind::Company => db.company(id).is_some_and(|c| c.scope == Scope::Private),
-            CrmKind::Deal => db.deal(id).is_some_and(|d| d.scope == Scope::Private),
-            CrmKind::Task => db.issue(id).is_some_and(|i| i.private),
-        }
-    }
     /// The deal of the open customer was lost, and nobody wrote anything down since.
     pub fn asks_why(&self) -> bool {
         let c = self.record().and_then(|r| self.db.customer_at(&r.id));
@@ -1027,7 +1059,10 @@ impl State {
             return false;
         };
         let lost = c.stage.is_some_and(|x| x.kind == StageKind::Lost) && d.reason.is_none();
-        lost && self.timeline(&c).first().is_none_or(|n| n.at < d.stage_since)
+        lost && self
+            .timeline(&c)
+            .first()
+            .is_none_or(|n| n.at < d.stage_since)
     }
 }
 fn address(data: &Value) -> String {

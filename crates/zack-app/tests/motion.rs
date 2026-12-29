@@ -373,7 +373,10 @@ fn a_dragged_card_leaves_a_hollow_and_keeps_the_cursor() {
             ui.0.pointer_move(x, y);
             ui.0.frame(DT);
         }
-        assert_eq!(ui.0.state.cur, own, "the cursor went to what the card passes");
+        assert_eq!(
+            ui.0.state.cur, own,
+            "the cursor went to what the card passes"
+        );
         assert_eq!(see(&ui), Some(0.4), "{own} leaves no hollow");
         ui.send(Key::Escape);
         ui.0.pointer_up(tx, ty);

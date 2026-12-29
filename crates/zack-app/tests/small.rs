@@ -96,7 +96,10 @@ fn a_list_ends_where_the_panel_over_it_begins() {
         ("contacts", contacts([lena()]), "inspector", "issues"),
         (
             "contact board",
-            [Act::Board(true)].into_iter().chain(contacts([lena()])).collect(),
+            contacts([])
+                .into_iter()
+                .chain([Act::Board(true), Act::Crm(lena())])
+                .collect(),
             "inspector",
             "board",
         ),

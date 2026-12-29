@@ -289,10 +289,11 @@ fn the_past_of_an_import_comes_in_pages() {
     );
     // Without a server the page is there, says so, and asks again on a press.
     fake.lock().unwrap().down = true;
+    ui.update(|s, tx| s.run(Act::Close, tx));
     ui.update(|s, tx| {
-        s.run(Act::Close, tx);
-        s.run(Act::Crm(CrmAct::Open(r)), tx);
+        s.poll(0.0, tx);
     });
+    ui.update(|s, tx| s.run(Act::Crm(CrmAct::Open(r)), tx));
     wait(&mut ui, "no answer", |s| s.crm.record.failed());
 }
 
@@ -336,9 +337,14 @@ fn a_lost_deal_asks_nothing_and_takes_the_reason_from_the_box() {
         s.comment = TextEdit::new("Too expensive");
         s.run(Act::Comment, tx);
     });
-    wait(&mut ui, "written down", |_| !bodies(&fake, "note.save").is_empty());
+    wait(&mut ui, "written down", |_| {
+        !bodies(&fake, "note.save").is_empty()
+    });
     let note = &bodies(&fake, "note.save")[0];
-    assert_eq!((&note["text"], &note["about"]["deals"]), (&json!("Too expensive"), &json!([DEAL])));
+    assert_eq!(
+        (&note["text"], &note["about"]["deals"]),
+        (&json!("Too expensive"), &json!([DEAL]))
+    );
 }
 
 /// Offline a deal goes on by two stages, and somebody else gives it another name. The server gets
@@ -354,12 +360,14 @@ fn every_step_of_a_deal_arrives() {
         });
     }
     wait(&mut ui, "both queued", |s| s.queued == 2);
-    let before = bodies(&fake, "deal.save").len();
     elsewhere(&fake, deal("5", json!({"name": "Six terminals"})));
-    {
+    let before = {
+        // Counted as the server comes back: until then every try is another one.
         let mut f = fake.lock().unwrap();
         (f.down, f.refuse) = (false, true);
-    }
+        let tried = f.seen.iter().filter(|s| s.line.ends_with("/op/deal.save"));
+        tried.count()
+    };
     round_now(&mut ui);
     wait(&mut ui, "an empty queue", |s| s.queued == 0);
     assert!(!ui.state.deciding());

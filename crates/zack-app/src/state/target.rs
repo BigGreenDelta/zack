@@ -29,11 +29,7 @@ pub enum About {
 impl State {
     /// IDs of the rows of the list or board on screen, in the order they are drawn.
     fn rows(&self) -> Vec<&str> {
-        if self.is_list() {
-            self.ids()
-        } else {
-            vec![]
-        }
+        if self.is_list() { self.ids() } else { vec![] }
     }
     /// What a key acts on: the issue or the customer that is open, else the row under the cursor. The
     /// pointer moves the cursor, and what is open stays.

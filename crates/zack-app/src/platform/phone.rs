@@ -27,7 +27,11 @@ fn start(link: &str) -> Option<()> {
 }
 #[cfg(windows)]
 fn start(link: &str) -> Option<()> {
-    Command::new("explorer.exe").arg(link).spawn().ok().map(drop)
+    Command::new("explorer.exe")
+        .arg(link)
+        .spawn()
+        .ok()
+        .map(drop)
 }
 
 #[cfg(test)]
