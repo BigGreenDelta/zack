@@ -131,7 +131,7 @@ zack crm import companies.csv contacts.csv deals.csv
 
 Own fields and pipelines are made by an admin, so on the command line, which works as your agent, they have to be there already. In the window of Zack an admin gets them with the import.
 
-You see first what would be new, what changes and what stays out, and nothing is written before you say yes. Nothing that a person wrote in Zack is replaced. You can import again at any time, and nothing comes twice. `zack crm import --undo RUN` takes a whole import back, except for what somebody changed since.
+You see first what would be new, what changes and what stays out, and nothing is written before you say yes. Nothing that a person wrote or emptied in Zack is replaced. You can import again at any time, and nothing comes twice. `zack crm import --undo RUN` takes a whole import back, except for what somebody changed since.
 
 ## Settings
 

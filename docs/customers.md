@@ -26,7 +26,9 @@ A computer that still runs 1.0 goes on showing its contacts with their stages, a
 
 Under **Contacts**, choose **Import from HubSpot**. Either Zack reads the account with a key that you [keep in Zack](keys.md), or you drop the files of an export: contacts, companies, deals, notes and tasks, as CSV or as a zip, in English or German. Files of other programs work as well, and you say which column is what. Lead status and lifecycle stage stay out, because the stage of a customer is its deal. If you want them, name a field of your own for them.
 
-You see first what is new, what changes and what stays out. Nothing that a person wrote in Zack is replaced, the same file twice adds nothing, and an import can be taken back as a whole.
+You see first what is new, what changes and what stays out. Nothing that a person wrote in Zack is replaced, what somebody emptied stays empty, the same file twice adds nothing, and an import can be taken back as a whole. A line that fits two of your records changes neither, and the list says so.
+
+A table that `zack export` wrote knows its records by their **Record ID**. Change it and bring it back, and exactly those records change. An import for the team touches nothing private, and a private one touches nothing of the team.
 
 Two entries for one person become one with **Merge**. That can be undone, too.
 

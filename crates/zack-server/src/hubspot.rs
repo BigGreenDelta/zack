@@ -41,11 +41,14 @@ const LONG: usize = 5000;
 /// Which company another one belongs to. Zack has no place for it.
 const PARENT: &str = "hs_parent_company_id";
 /// Fields that HubSpot brings along and people fill in, without a place here.
-const BY_HAND: [&str; 4] = [
+const BY_HAND: [&str; 7] = [
     "lifecyclestage",
     "hs_lead_status",
     "dealtype",
     "hs_priority",
+    "industry",
+    "numberofemployees",
+    "linkedin_company_page",
 ];
 
 pub(crate) async fn run(app: Arc<App>, mut stop: watch::Receiver<bool>) {
