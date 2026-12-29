@@ -76,7 +76,9 @@ pub(super) async fn spoken(app: &App, ws: Id, bot: &Secret, message: &Value) -> 
             match name(app, ws, bot, id).await {
                 Some(name) => drop(names.insert(id.to_owned(), name)),
                 // Slack is not asked while sending is off.
-                None if !app.slack.sends() => drop(names.insert(id.to_owned(), String::new())),
+                None if !app.slack.sends() => {
+                    names.insert(id.to_owned(), words::someone().to_owned());
+                }
                 None => {}
             }
         }
@@ -271,17 +273,16 @@ async fn say(app: &App, person: &Person, channel: &str, text: &str) -> Result<()
 }
 pub(super) async fn stop(app: &App, person: &Person, sent: Sent<'_>) -> Result<String, String> {
     let late = |e| busy(e).to_owned();
-    if !matches!(person.role.as_str(), "owner" | "admin") {
-        let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
-        pressed(&mut tx, person, sent.press).await.map_err(late)?;
-        tx.commit().await.map_err(|e| late(db(e)))?;
-        return Err(words::admins_stop().into());
-    }
     let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
     hold(&mut tx, person.connector, sent.channel, true)
         .await
         .map_err(late)?;
-    let project = match pressed(&mut tx, person, sent.press).await.map_err(late)? {
+    let fresh = pressed(&mut tx, person, sent.press).await.map_err(late)?;
+    if !matches!(person.role.as_str(), "owner" | "admin") {
+        tx.commit().await.map_err(|e| late(db(e)))?;
+        return Err(words::admins_stop().into());
+    }
+    let project = match fresh {
         true => {
             let who = (person.ws, person.actor, None);
             let done = end(app, tx, who, person.connector, sent.channel).await;
