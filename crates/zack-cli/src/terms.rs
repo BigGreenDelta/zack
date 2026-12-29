@@ -121,6 +121,15 @@ impl Allowed {
         let seat = seat.clone();
         Ok(Self { seat, args })
     }
+    /// A new session for an issue that a person gave to it. It has the person's own settings, and may
+    /// edit and commit in its folder on top. What would ask a person is refused.
+    pub fn first(seat: &Seat) -> Self {
+        const FIRST: &str = "--permission-mode=acceptEdits;--allowedTools;Bash(git add:*);Bash(git commit:*);mcp__zack";
+        Self {
+            seat: seat.clone(),
+            args: FIRST.split(';').map(String::from).collect(),
+        }
+    }
     /// What the client is told about the limits.
     pub fn args(&self) -> &[String] {
         &self.args

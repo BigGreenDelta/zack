@@ -345,6 +345,8 @@ pub enum CardKind {
     Takeover,
     Key,
     Decay,
+    /// Finished work that waits for the person who accepts it.
+    Review,
 }
 record! {
     pub struct Card {
@@ -358,6 +360,8 @@ record! {
         pub changes: Vec<Change>,
         pub target: Option<Target>,
         pub expires_at: Option<Time>,
+        /// How many open issues wait behind the one of this card. Only `inbox.list` counts them.
+        pub waiting: Option<u32>,
         pub url: String,
     }
 }
@@ -632,6 +636,8 @@ record! {
         pub cycle: Option<Id>,
         pub scope: Option<Scope>,
         pub side: Option<Side>,
+        /// Only what somebody could start now, or only the rest.
+        pub ready: Option<bool>,
     }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -781,6 +787,10 @@ issues! {
     pub status: Status,
     pub creator: Id,
     pub expires_at: Option<Time>,
+    // An open issue blocks this one. No description in the schema: `issue.update` is near its limit.
+    pub blocked: Option<bool>,
+    // Somebody could start this now.
+    pub ready: Option<bool>,
     pub updated_at: Time,
     /// Only there, as `true`, on an archived one.
     pub archived: Option<bool>,
@@ -2271,6 +2281,10 @@ pub struct RequestAnswerInput {
     pub id: Id,
     pub expected: Rev,
     pub reply: Reply,
+    /// Whoever answers was shown that everyone who can see the issue reads this. Only then the answer
+    /// also becomes a comment there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
 }
 pub type RequestAnswerOutput = Request;
 #[derive(Serialize, Deserialize, JsonSchema)]

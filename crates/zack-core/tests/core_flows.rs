@@ -9,6 +9,10 @@ use zack_proto::{ErrorCode::*, *};
 use zack_vault::VaultRoot;
 
 mod common;
+#[path = "core_flows/ready.rs"]
+mod ready;
+#[path = "core_flows/runner.rs"]
+mod runner;
 #[path = "core_flows/time.rs"]
 mod time;
 

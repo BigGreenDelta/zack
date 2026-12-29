@@ -2,6 +2,7 @@
 pub use super::motion::{self, Held};
 use crate::icons;
 use crate::model::*;
+use crate::platform::anywhere;
 use crate::state::{Act, Glyph, State};
 pub use crate::sync::ago;
 use crate::theme::{Bead, Status, Tokens};
@@ -376,6 +377,7 @@ pub fn caps(t: &Tokens, keys: &str) -> Vec<El> {
         "copy" => vec![cap(t, Cap::T("Ctrl C"), false)],
         "Shift V" if cfg!(target_os = "macos") => vec![pair(&icons::SHIFT, "V")],
         "Shift V" => vec![cap(t, Cap::T("Shift V"), false)],
+        "anywhere" => vec![cap(t, Cap::T(anywhere::KEYS), false)],
         "ret" => vec![cap(t, Cap::I(&icons::REPLY), false)],
         "cmd ret" if cfg!(target_os = "macos") => {
             vec![

@@ -561,7 +561,8 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         theme = theme.children(caps(t, "Shift V"));
     }
     let more = [agents, theme, presence(s, mini)];
-    let low = height < 520.0;
+    let timer = time::timer(s, mini);
+    let low = height < if timer.is_some() { 620.0 } else { 520.0 };
     let mut dock = vec![];
     if low {
         places = places.child(el().h(12.0)).children(more);
@@ -569,7 +570,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         dock.extend(more);
     }
     e = e.child(places).child(el().h(8.0));
-    e = e.children(time::timer(s, mini));
+    e = e.children(timer);
     if let Some(offer) = s.shell.update.offer() {
         use crate::platform::update::{Offer, take};
         let v = offer.version();

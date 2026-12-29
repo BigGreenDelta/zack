@@ -768,21 +768,23 @@ impl Client {
         .collect();
         let query = form(&pairs);
         let target = format!("/api/v1/ops?{}", String::from_utf8_lossy(&query));
-        let (_, bytes) = self
-            .fetch(&Request {
-                method: Method::GET,
-                target: &target,
-                body: b"",
-                headers: vec![],
-                timeout: Some(TIMEOUT),
-            })
-            .await?;
-        let body = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))?;
         Ok(Reply {
-            body,
+            body: self.route(Method::GET, &target).await?,
             staged: false,
         })
+    }
+    /// A route that is no operation.
+    pub async fn route(&self, method: Method, target: &str) -> Result<Value> {
+        let request = Request {
+            method,
+            target,
+            body: b"",
+            headers: vec![],
+            timeout: Some(TIMEOUT),
+        };
+        let (_, bytes) = self.fetch(&request).await?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
     }
     /// Sends one request through Zack. Never repeated on its own, because the service may
     /// have acted on a request whose answer was lost.

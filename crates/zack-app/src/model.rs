@@ -195,6 +195,8 @@ pub struct Issue {
     pub draft: bool,
     /// A question was closed or a key declined, so the work cannot go on.
     pub unmet: bool,
+    /// The server says an open issue blocks this. It also counts those we may not see.
+    pub held: bool,
     pub act: Vec<Activity>,
     pub remote: Option<Remote>,
     /// Of a draft: the ID the issue has once somebody approves it.
@@ -223,6 +225,7 @@ impl Issue {
             stand: None,
             draft: false,
             unmet: false,
+            held: false,
             act: vec![],
             remote: None,
             becomes: String::new(),
@@ -387,6 +390,8 @@ pub enum AskKind {
     Single,
     Keys,
     Multi,
+    /// Finished work to accept or send back.
+    Review,
     /// A change that somebody suggests. It is approved or rejected, never answered in words.
     Proposal,
     /// Something to know that cannot be answered here.
@@ -513,6 +518,8 @@ pub struct Ask {
     /// Only for a suggestion.
     pub suggested: Option<Suggested>,
     pub keys: Vec<KeyAsk>,
+    /// Facts of finished work: name, value, and whose word it is or where it leads.
+    pub facts: Vec<(&'static str, String, String)>,
     pub minutes: Option<u16>,
     pub remote: Option<Remote>,
     /// Exact connection or actor a key grant is bound to.
@@ -970,6 +977,13 @@ impl Db {
     pub fn issue(&self, id: &str) -> Option<&Issue> {
         self.issues.iter().map(|i| &**i).find(|i| i.is(id))
     }
+    /// Who else reads an answer to this. The card shows these words, and only then the answer may
+    /// become a comment.
+    pub fn readers(&self, a: &Ask) -> Option<String> {
+        let i = self.issue(&a.issue).filter(|i| !i.private)?;
+        matches!(a.kind, AskKind::Single | AskKind::Multi | AskKind::Review)
+            .then(|| format!("Everyone who can see {} can read this.", i.id))
+    }
     pub fn issue_mut(&mut self, id: &str) -> Option<&mut Issue> {
         self.issues.row(|i| i.is(id)).map(Arc::make_mut)
     }
@@ -1168,7 +1182,7 @@ impl Db {
                 || (i.stored == Stored::InReview && i.who == self.me)
             {
                 St::Needs
-            } else if i.unmet || blocked.contains(i.id.as_str()) {
+            } else if i.unmet || i.held || blocked.contains(i.id.as_str()) {
                 St::Blocked
             } else {
                 plain

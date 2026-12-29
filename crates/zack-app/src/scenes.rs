@@ -331,6 +331,15 @@ pub static SCENES: &[Scene] = &[
         runs(s, 1);
         time(s, []);
     }),
+    ("time-mini", |s| {
+        runs(s, 1);
+        time(s, []);
+        at(s, [Act::Mini]);
+    }),
+    ("time-open", |s| {
+        time(s, []);
+        at(s, [Act::Open("Z-42".into())]);
+    }),
     ("time-doubt", |s| {
         runs(s, 11);
         time(s, []);

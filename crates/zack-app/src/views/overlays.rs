@@ -156,6 +156,9 @@ fn palette(s: &State, size: (f32, f32), pick: &str) -> El {
                     .children(caps(t, "ret"))
                     .child(low(txt(verb, META, t.ink2)).ml(-4.0));
             }
+            if s.shell.anywhere && matches!(&i.act, Act::New(title) if title.is_empty()) {
+                e = e.children(caps(t, "anywhere"));
+            }
             e.children(caps(t, i.keys))
                 .key(format!("pal-{id}"))
                 .role("option")
@@ -1378,6 +1381,9 @@ fn shortcuts(s: &State, size: (f32, f32)) -> El {
         all(&app).into_iter().partition(|r| r.1.starts_with("G "));
     go.iter_mut().for_each(|r| r.1 = &r.1[2..]);
     every.insert(0, ("Search or run".into(), "cmd"));
+    if s.shell.anywhere {
+        every.insert(1, ("New issue from any program".into(), "anywhere"));
+    }
     every.push(("Close".into(), "Esc"));
     let fixed = |(title, rows): (&'static str, &[(&str, &'static str)])| {
         (title, rows.iter().map(|r| (r.0.into(), r.1)).collect())

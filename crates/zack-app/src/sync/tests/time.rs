@@ -201,6 +201,9 @@ fn only_admins_have_the_week_of_the_team_and_what_it_is_worth() {
     s.apply(Act::Time(TimeAct::Team(true)));
     let people = |s: &State| s.time_lines().iter().filter(|l| l.whole).count();
     assert_eq!(people(&s), 4);
+    let lines = s.time_lines();
+    let keys: std::collections::HashSet<_> = lines.iter().map(|l| l.key()).collect();
+    assert_eq!(keys.len(), lines.len());
     let all = s.time_total(false);
     assert!(all.cents["EUR"] > 0 && all.billable < all.total());
     // The hours of agents are in no sum of people.

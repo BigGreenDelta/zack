@@ -65,11 +65,6 @@ pub struct Spot {
     pub project: String,
     pub issue: String,
 }
-impl Spot {
-    pub fn key(&self) -> String {
-        format!("{} {} {}", self.who, self.project, self.issue)
-    }
-}
 /// One line of the week. In that of the team a person has one, and one for each project.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Line {
@@ -81,6 +76,16 @@ pub struct Line {
     pub cents: BTreeMap<String, i64>,
 }
 impl Line {
+    /// The line of a person and what they did without a project are about the same.
+    pub fn key(&self) -> String {
+        let Spot {
+            who,
+            project,
+            issue,
+        } = &self.spot;
+        let whole = if self.whole { "all" } else { "one" };
+        format!("{whole} {who} {project} {issue}")
+    }
     pub fn total(&self) -> i64 {
         self.cells.iter().sum()
     }

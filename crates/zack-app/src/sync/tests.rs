@@ -20,6 +20,7 @@ const A1: &str = "00000000-0000-4000-8000-000000000002";
 const P1: &str = "00000000-0000-4000-8000-000000000003";
 const I1: &str = "00000000-0000-4000-8000-000000000004";
 const I2: &str = "00000000-0000-4000-8000-000000000005";
+const S9: &str = "00000000-0000-4000-8000-00000000009f";
 const I9: &str = "00000000-0000-4000-8000-000000000006";
 const R1: &str = "00000000-0000-4000-8000-000000000007";
 const S1: &str = "00000000-0000-4000-8000-000000000008";
@@ -970,6 +971,8 @@ struct Fake {
     /// Answers to every pull, if there are any: the first without a cursor, number n for cursor "n".
     /// Status 0 hangs up instead.
     pages: Vec<(u16, Value)>,
+    /// What `inbox.list` answers. It is a read, so `seen` does not list it.
+    cards: Vec<Value>,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
     /// How the hits of a search were found.
@@ -1061,6 +1064,10 @@ impl Fake {
                 "creator":actor,"updated_at":AT}), &input["fields"]),
             "issue.update" => (previous().unwrap(), &input["patch"]),
             "issue.transition" => (previous().unwrap(), input),
+            "request.answer" => {
+                let asked = self.more.iter().cloned().chain(rows()).find(|r| r.id == id);
+                (asked.unwrap().data, &Value::Null)
+            }
             "issue.comment" => (json!({"author":actor,"at":AT}), input),
             "request.ask" => (json!({"url":"/request","kind":"ask","state":"pending","from":actor,"issue":input["issue"],
                 "card":{"id":id,"rev":"1","kind":"question","requester":actor,"subject":format!("request:{id}"),
@@ -1197,6 +1204,9 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         r.data["title"] = json!(f.title);
         r.rev = f.rev.to_string();
         r.data["rev"] = json!(r.rev);
+        if !f.cards.is_empty() {
+            r.data["status"] = json!("in_review");
+        }
         wire(&r)
     };
     let (status, reply) = if let Some((status, code)) = refusal {
@@ -1253,6 +1263,9 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             json!({"mode": "delta", "frames": frames, "through": f.rev.to_string(),
                 "high_water": f.rev.to_string(), "epoch": "1", "more": false}),
         )
+    } else if line.ends_with("/op/inbox.list") {
+        let data = json!({"items": f.cards, "total_count": f.cards.len()});
+        (200, json!({"data": data, "seq": f.rev.to_string()}))
     } else if line.ends_with("/search") {
         let by = f.found_by;
         let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}, "found_by": by});
@@ -1290,11 +1303,12 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let more = std::mem::take(&mut f.then_denied);
         f.denied.extend(more);
     }
-    f.seen.push(Seen {
+    let read = refusal.is_none() && line.ends_with("/op/inbox.list");
+    f.seen.extend((!read).then(|| Seen {
         line,
         head,
         body: serde_json::from_slice(&body).unwrap_or_default(),
-    });
+    }));
     let ahead = f.ahead;
     drop(f);
     if status == 0 {
@@ -4006,6 +4020,287 @@ fn a_link_opened_offline_waits_for_the_next_list() {
         ui.state.toast
     );
     assert!(ui.state.shell.link.is_none());
+}
+
+/// Finished work, as `inbox.list` hands it out.
+fn review(waiting: u32) -> Value {
+    let change = |field: &str, after: Value| json!({"subject": format!("issue:{I1}"), "field": field, "after": after});
+    json!({"id": I1, "rev": "4", "kind": "review", "subject": format!("issue:{I1}"), "requester": A1,
+    "recipient": U1, "summary": "Verify webhooks", "url": "/issues/Z-42", "waiting": waiting,
+    "changes": [
+        change("status", json!("done")),
+        change("stand", json!({"goal": "Safe webhooks", "done": "Built it", "next": "Look at it", "where": "branch webhooks"})),
+        change("proof", json!({"by": "agent", "note": "All checks pass", "source_ref": format!("comment:{I9}"),
+            "cites": "a comment by Codex: All green"})),
+        change("pr", json!({"url": "https://github.com/acme/shop/pull/7", "number": 7, "state": "open"})),
+    ]})
+}
+fn finished_window() -> (Arc<Mutex<Fake>>, Device, Window) {
+    let (origin, fake) = serve();
+    fake.lock().unwrap().cards = vec![review(2)];
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "the card", |s| s.ask(I1).is_some());
+    face(&mut ui, I1);
+    (fake, device, ui)
+}
+/// The person walks to a card and has it before them for a moment.
+fn face(ui: &mut Window, card: &str) {
+    ui.update(|s, tx| s.run(Act::Item(card.into()), tx));
+    for secs in [0.0, 1.0 / 60.0, 0.0, 0.5, 0.0] {
+        ui.frame(secs);
+    }
+}
+fn say_what_is_missing(ui: &mut Window) {
+    ui.update(|s, tx| {
+        let card = s.card(s.ask(I1).unwrap());
+        s.write(&card).insert("The test is missing");
+        s.run(Act::Reply(I1.into()), tx);
+    });
+}
+/// Address and body of the writes that arrived.
+fn wrote(f: &Mutex<Fake>) -> Vec<(String, Value)> {
+    let f = f.lock().unwrap();
+    let posts = f.seen.iter().filter(|s| s.line.starts_with("POST"));
+    let name = |line: &str| line.rsplit_once('/').unwrap().1.to_string();
+    posts.map(|s| (name(&s.line), s.body.clone())).collect()
+}
+
+#[test]
+fn finished_work_is_the_first_card_and_says_whose_word_its_proof_is() {
+    let (_fake, _device, ui) = finished_window();
+    let s = &ui.state;
+    // Two issues wait for it, and none for the question.
+    let order: Vec<&str> = s.db.inbox.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(order, [I1, Q1]);
+    let ask = s.ask(I1).unwrap();
+    assert_eq!((ask.kind, ask.issue.as_str()), (AskKind::Review, "Z-42"));
+    assert_eq!(
+        (ask.q.as_str(), ask.from.as_str()),
+        ("Verify webhooks", "codex-hetzner")
+    );
+    // The sound of a new card rings only for the person it waits for.
+    assert_eq!(ask.asked, "leo");
+    let facts: Vec<(&str, &str, &str)> = ask
+        .facts
+        .iter()
+        .map(|(k, v, more)| (*k, v.as_str(), more.as_str()))
+        .collect();
+    let pr = "https://github.com/acme/shop/pull/7";
+    assert_eq!(
+        facts,
+        [
+            (
+                "Proof",
+                "All checks pass",
+                "Only the agent says so, citing a comment by Codex: All green"
+            ),
+            ("Where", "branch webhooks", ""),
+            ("Pull request", "#7, open", pr),
+        ]
+    );
+}
+
+#[test]
+fn accept_moves_finished_work_to_done() {
+    let (fake, _device, mut ui) = finished_window();
+    ui.update(|s, tx| s.run(Act::Choose(I1.into(), 0), tx));
+    wait(&mut ui, "the write", |_| !wrote(&fake).is_empty());
+    let all = wrote(&fake);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].0, "issue.transition");
+    assert_eq!(
+        (&all[0].1["id"], &all[0].1["status"]),
+        (&json!(I1), &json!("done"))
+    );
+}
+
+#[test]
+fn an_answer_says_whether_the_card_named_its_readers() {
+    let (origin, fake) = serve();
+    // The same question on an issue that nobody else reads.
+    let mut issue = rows().into_iter().find(|r| r.id == I1).unwrap();
+    issue.id = I9.into();
+    for (key, value) in [("id", I9), ("scope", "private")] {
+        issue.data[key] = json!(value);
+    }
+    issue.data["number"] = json!(50);
+    let mut ask = rows().into_iter().find(|r| r.id == Q1).unwrap();
+    ask.id = S9.into();
+    let subject = format!("request:{S9}");
+    for (at, value) in [
+        ("/id", S9),
+        ("/issue", I9),
+        ("/card/id", S9),
+        ("/card/subject", subject.as_str()),
+    ] {
+        *ask.data.pointer_mut(at).unwrap() = json!(value);
+    }
+    fake.lock().unwrap().more = vec![issue, ask];
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "both questions", |s| {
+        s.ask(Q1).is_some() && s.ask(S9).is_some()
+    });
+    for (n, (card, told)) in [(Q1, json!(true)), (S9, Value::Null)]
+        .into_iter()
+        .enumerate()
+    {
+        face(&mut ui, card);
+        let line = words(&mut ui).iter().any(|w| w.contains("can read this"));
+        assert_eq!(line, told == true);
+        ui.update(|s, tx| s.run(Act::Choose(card.into(), 0), tx));
+        wait(&mut ui, "the write", |_| wrote(&fake).len() > n);
+        let (op, input) = wrote(&fake).pop().unwrap();
+        assert_eq!(
+            (op.as_str(), &input["id"]),
+            ("request.answer", &json!(card))
+        );
+        assert_eq!(input["told"], told);
+    }
+}
+
+#[test]
+fn accept_counts_only_for_the_proof_that_was_read() {
+    let (fake, _device, mut ui) = finished_window();
+    {
+        let mut f = fake.lock().unwrap();
+        f.cards[0]["changes"][2]["after"]["note"] = json!("Half of the checks pass");
+        f.rev += 1;
+    }
+    round_now(&mut ui);
+    wait(&mut ui, "the new proof", |s| {
+        s.ask(I1)
+            .is_some_and(|a| a.facts[0].1 == "Half of the checks pass")
+    });
+    ui.update(|s, tx| s.run(Act::Choose(I1.into(), 0), tx));
+    assert!(toasted(&ui.state, "just changed"));
+    assert!(wrote(&fake).is_empty());
+    face(&mut ui, I1);
+    ui.update(|s, tx| s.run(Act::Choose(I1.into(), 0), tx));
+    wait(&mut ui, "the write", |_| !wrote(&fake).is_empty());
+}
+
+/// Somebody else sent it back meanwhile, and the agent handed in something new.
+#[test]
+fn accept_is_never_repeated_for_newer_work() {
+    let (fake, _device, mut ui) = finished_window();
+    {
+        let mut f = fake.lock().unwrap();
+        f.rev = 7;
+        f.refuse = true;
+    }
+    ui.update(|s, tx| s.run(Act::Choose(I1.into(), 0), tx));
+    wait(&mut ui, "the refusal", |s| toasted(s, "changed this first"));
+    round_now(&mut ui);
+    let all = wrote(&fake);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(all[0].1["expected"], "4", "the revision of the card");
+}
+
+#[test]
+fn work_goes_back_with_the_sentence_first() {
+    let (fake, _device, mut ui) = finished_window();
+    // Without a sentence it stays.
+    ui.update(|s, tx| s.run(Act::Reply(I1.into()), tx));
+    assert!(toasted(&ui.state, "one sentence") && ui.state.ask(I1).is_some());
+    say_what_is_missing(&mut ui);
+    wait(&mut ui, "both writes", |_| wrote(&fake).len() > 1);
+    let all = wrote(&fake);
+    let names: Vec<&str> = all.iter().map(|w| w.0.as_str()).collect();
+    assert_eq!(names, ["issue.comment", "issue.transition"]);
+    assert_eq!(
+        (&all[0].1["issue"], &all[0].1["body"]),
+        (&json!(I1), &json!("The test is missing"))
+    );
+    assert_eq!(
+        (&all[1].1["id"], &all[1].1["status"]),
+        (&json!(I1), &json!("todo"))
+    );
+}
+
+#[test]
+fn work_never_goes_back_without_its_sentence() {
+    let (fake, device, mut ui) = finished_window();
+    deny(&fake, "/op/issue.comment", 400, "invalid_input");
+    say_what_is_missing(&mut ui);
+    wait(&mut ui, "the refusal", |s| toasted(s, "Not saved"));
+    wait(&mut ui, "the card again", |s| s.ask(I1).is_some());
+    round_now(&mut ui);
+    wait(&mut ui, "an empty queue", |_| kept(&device).0 == 0);
+    let all = wrote(&fake);
+    assert!(all.iter().all(|w| w.0 == "issue.comment"), "{all:?}");
+
+    // The words stand in the field again, and sending them once more takes the work along.
+    assert_eq!(ui.state.reply[I1].text, "The test is missing");
+    fake.lock().unwrap().denied.clear();
+    face(&mut ui, I1);
+    ui.update(|s, tx| s.run(Act::Reply(I1.into()), tx));
+    wait(&mut ui, "both writes", |_| {
+        wrote(&fake).len() > all.len() + 1
+    });
+    let names: Vec<String> = wrote(&fake).into_iter().map(|w| w.0).collect();
+    assert_eq!(names[all.len()..], ["issue.comment", "issue.transition"]);
+    wait(&mut ui, "nothing left over", |_| kept(&device) == (0, 0));
+}
+
+/// The disk refuses the sentence, what became of it, or the move. The move never goes out alone.
+#[test]
+fn a_full_disk_never_leaves_the_move_alone() {
+    for full in [
+        "INSERT ON pending WHEN NEW.op='issue.comment'",
+        "INSERT ON conflicts WHEN NEW.key<>'drafts'",
+        "INSERT ON pending WHEN NEW.op='issue.transition'",
+    ] {
+        let (fake, device, mut ui) = finished_window();
+        deny(&fake, "/op/issue.comment", 400, "invalid_input");
+        let path = device.0.join("replica.sqlite3");
+        let disk = rusqlite::Connection::open(&path).unwrap();
+        disk.execute_batch(&format!(
+            "CREATE TRIGGER full BEFORE {full} BEGIN SELECT RAISE(ABORT,'full'); END"
+        ))
+        .unwrap();
+        say_what_is_missing(&mut ui);
+        write_to(&mut ui);
+        // The edit gets through, or the sentence is asked for again and again, or it came back.
+        // A move only the memory holds says so at once. What counts is after the server's no.
+        let back = if full.contains("transition") {
+            "Not saved: "
+        } else {
+            "Not saved"
+        };
+        wait(&mut ui, "the next round", |s| {
+            toasted(s, back)
+                || wrote(&fake).len() > 1
+                || wrote(&fake).iter().any(|w| w.0 == "issue.update")
+        });
+        let left = store::unsent(&path).unwrap();
+        assert!(left.iter().all(|p| p.op != "issue.transition"), "{full}");
+        // With room again, what only the memory still held goes out.
+        disk.execute_batch("DROP TRIGGER full").unwrap();
+        write_to(&mut ui);
+        wait(&mut ui, "an empty queue", |_| {
+            kept(&device).0 == 0
+                && wrote(&fake)
+                    .iter()
+                    .filter(|w| w.0 == "issue.update")
+                    .count()
+                    > 1
+        });
+        let all = wrote(&fake);
+        assert!(all.iter().all(|w| w.0 != "issue.transition"), "{all:?}");
+    }
+}
+
+#[test]
+fn finished_work_is_neither_snoozed_nor_dismissed() {
+    let (fake, _device, mut ui) = finished_window();
+    for act in [Act::SnoozeMenu(I1.into()), Act::Dismiss(I1.into())] {
+        ui.update(|s, tx| s.run(act, tx));
+        assert!(toasted(&ui.state, "send it back"));
+        assert!(ui.state.ask(I1).is_some() && ui.state.ov.is_none());
+    }
+    assert!(wrote(&fake).is_empty());
 }
 
 #[test]

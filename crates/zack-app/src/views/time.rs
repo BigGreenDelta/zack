@@ -98,13 +98,20 @@ pub fn view(s: &State, room: super::Room) -> El {
         };
         body = body.child(empty(&s.t, title, hint, None));
     } else {
-        body = body
-            .child(days(s, c))
-            .child(grid(lines, c))
-            .child(sum(s, &s.time_total(false), "Total", c))
-            .children((agents.total() > 0).then(|| sum(s, &agents, "Agents", c)))
-            .children(day(s, width, false))
-            .children(day(s, width, true));
+        let mut parts = vec![Part::Days];
+        parts.extend(lines.into_iter().map(Part::Line));
+        parts.push(Part::Sum(s.time_total(false), false));
+        if agents.total() > 0 {
+            parts.push(Part::Sum(agents, true));
+        }
+        for agent in [false, true] {
+            let all = s.time_entries(agent);
+            if !all.is_empty() || !agent {
+                parts.push(Part::Day(agent));
+            }
+            parts.extend(all.iter().map(|w| Part::Entry(w.id.clone())));
+        }
+        body = body.child(list(parts, c, width));
     }
     let mut e = col().grow(1.0).min_h(0.0).child(head_line(s, c, room));
     if let Some(found) = &s.time.brought {
@@ -113,6 +120,49 @@ pub fn view(s: &State, room: super::Room) -> El {
         e = e.child(add_line(s, width).mr(room.covered));
     }
     e.child(body)
+}
+
+/// What stands below each other: the week, then the chosen day.
+enum Part {
+    Days,
+    Line(Line),
+    /// Everything of the week in one line, of people or of agents.
+    Sum(Line, bool),
+    /// The heading of the day, of people's time or the own work of agents.
+    Day(bool),
+    Entry(String),
+}
+/// Only what is near the window is built.
+fn list(parts: Vec<Part>, c: Columns, width: f32) -> El {
+    let parts = Rc::new(parts);
+    let of = parts.clone();
+    let key = |p: &Part| match p {
+        Part::Days => "time-days".into(),
+        Part::Line(l) => format!("time-line-{}", l.key()),
+        Part::Sum(_, agent) => format!("time-sum-{agent}"),
+        Part::Day(agent) => format!("time-list-{agent}"),
+        Part::Entry(id) => format!("time-{id}"),
+    };
+    col()
+        .key("time-list")
+        .growth(GrowthSpec::default())
+        .virtual_rows(
+            parts.len(),
+            ROW,
+            move |_: &State, n| of.get(n).map(key).unwrap_or_default().into(),
+            move |s: &State, n| match parts.get(n) {
+                Some(Part::Days) => days(s, c),
+                Some(Part::Line(l)) => line(s, l, c),
+                Some(Part::Sum(l, agent)) => sum(s, l, *agent, c),
+                Some(Part::Day(agent)) => day(s, *agent),
+                Some(Part::Entry(id)) => {
+                    let w = s.db.work.iter().find(|w| w.id == *id);
+                    w.map_or_else(el, |w| entry(s, w, width))
+                }
+                None => el(),
+            },
+        )
+        .scroll_anchor_off_top()
 }
 
 fn head_line(s: &State, c: Columns, room: super::Room) -> El {
@@ -317,22 +367,6 @@ fn days(s: &State, c: Columns) -> El {
     }
     e
 }
-/// Only what is near the window is built.
-fn grid(lines: Vec<Line>, c: Columns) -> El {
-    let lines = Rc::new(lines);
-    let of = lines.clone();
-    let key = move |l: &Line| format!("time-line-{}", l.spot.key());
-    col()
-        .key("time-grid")
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            lines.len(),
-            ROW,
-            move |_: &State, n| of.get(n).map(key).unwrap_or_default().into(),
-            move |s: &State, n| lines.get(n).map_or_else(el, |l| line(s, l, c)),
-        )
-        .scroll_anchor_off_top()
-}
 fn number_cell(minutes: i64, w: f32, style: TextStyle, ink: Color) -> El {
     let text = if minutes == 0 {
         String::new()
@@ -504,10 +538,9 @@ fn typed_cell(s: &State, l: &Line, n: usize, c: Columns) -> El {
         t,
     )
 }
-/// Everything of the week in one line.
-fn sum(s: &State, l: &Line, name: &str, c: Columns) -> El {
+fn sum(s: &State, l: &Line, agents: bool, c: Columns) -> El {
     let t = &s.t;
-    let agents = name == "Agents";
+    let name = if agents { "Agents" } else { "Total" };
     let (style, ink) = if agents {
         (BODY, t.ink3)
     } else {
@@ -526,7 +559,7 @@ fn sum(s: &State, l: &Line, name: &str, c: Columns) -> El {
             t.ink3,
         )));
     }
-    let mut e = frame().key(format!("time-sum-{agents}")).child(words);
+    let mut e = frame().child(words);
     for n in c.days() {
         e = e.child(number_cell(l.cells[n], c.wide, style, ink));
     }
@@ -544,56 +577,26 @@ fn sum(s: &State, l: &Line, name: &str, c: Columns) -> El {
 
 // ── The day ────────────────────────────────────────────────────────────────
 
-/// What the chosen day is made of, people's time or the own work of agents.
-fn day(s: &State, width: f32, agent: bool) -> Option<El> {
+/// What the chosen day comes to, people's time or the own work of agents.
+fn day(s: &State, agent: bool) -> El {
     let t = &s.t;
-    let all = s.time_entries(agent);
-    if all.is_empty() && agent {
-        return None;
-    }
-    let now = s.now();
-    let total: i64 = all.iter().map(|w| w.minutes(now)).sum();
-    let date = s.time_day().format("%A, %B %-d").to_string();
-    let title = if agent { "Agents".to_string() } else { date };
+    let (all, now) = (s.time_entries(agent), s.now());
+    let title = match agent {
+        true => "Agents".to_string(),
+        false => s.time_day().format("%A, %B %-d").to_string(),
+    };
     let note = match all.is_empty() {
         true => "Nothing yet".into(),
-        false => hours(total),
+        false => hours(all.iter().map(|w| w.minutes(now)).sum()),
     };
-    let ids: Rc<Vec<String>> = Rc::new(all.iter().map(|w| w.id.clone()).collect());
-    let of = ids.clone();
-    let rows = col()
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            ids.len(),
-            ROW,
-            move |_: &State, n| {
-                of.get(n)
-                    .map(|id| format!("time-{id}"))
-                    .unwrap_or_default()
-                    .into()
-            },
-            move |s: &State, n| {
-                let w = ids
-                    .get(n)
-                    .and_then(|id| s.db.work.iter().find(|w| w.id == *id));
-                w.map_or_else(el, |w| entry(s, w, width))
-            },
-        )
-        .scroll_anchor_off_top();
-    let head = row()
+    row()
         .px(16.0)
-        .mt(if agent { 16.0 } else { 28.0 })
-        .mb(4.0)
+        .pt(if agent { 16.0 } else { 28.0 })
+        .pb(4.0)
         .gap(8.0)
         .items_center()
         .child(txt(title, BOLD, t.ink).role("heading"))
-        .child(txt(note, num(BODY), t.ink3));
-    Some(
-        col()
-            .key(format!("time-list-{agent}"))
-            .child(head)
-            .child(rows),
-    )
+        .child(txt(note, num(BODY), t.ink3))
 }
 fn entry(s: &State, w: &Work, width: f32) -> El {
     let t = &s.t;
