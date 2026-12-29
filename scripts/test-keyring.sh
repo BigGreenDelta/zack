@@ -16,3 +16,11 @@ dbus-run-session -- bash -ec '
     cargo test --locked -p zack-app --lib keyring_ -- --ignored
     cargo test --locked -p zack-cli --test cli_flows keyring::locked -- --ignored
 '
+# This test locks its collection, so give it a private session of its own.
+export XDG_DATA_HOME="$home/offline" XDG_RUNTIME_DIR="$home/runtime"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+dbus-run-session -- bash -ec '
+    head -c 32 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+    export ZACK_TEST_PRIVATE_KEYRING=1
+    cargo test --locked -p zack-app --lib locked_store_during_an_offline_edit -- --ignored
+'

@@ -667,7 +667,7 @@ impl Login {
     }
 
     fn read_profile(path: &std::path::Path, previous: Option<&Self>) -> Result<Self, String> {
-        // An unreadable file can be temporary. A missing or locked credential must stop access.
+        // An unreadable file can be temporary. A missing or invalid credential ends access.
         let read = || {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -683,8 +683,20 @@ impl Login {
         {
             return Err(t!("credentials.desktop").into());
         }
-        zack_credentials::open(&mut v)?;
-        Self::from_fields(path, &v).or_else(|e| previous.cloned().ok_or(e))
+        match zack_credentials::open(&mut v) {
+            Ok(()) => Self::from_fields(path, &v).or_else(|e| previous.cloned().ok_or(e)),
+            Err(e @ zack_credentials::Error::Unavailable) => previous
+                .filter(|login| {
+                    let id = login.identity();
+                    v["workspace_id"] == id.workspace_id
+                        && v["actor_id"] == id.actor_id
+                        && v["connection_id"] == id.connection_id
+                        && v["origin"] == id.origin
+                })
+                .cloned()
+                .ok_or_else(|| e.into()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn from_fields(path: &std::path::Path, v: &Value) -> Result<Self, String> {
