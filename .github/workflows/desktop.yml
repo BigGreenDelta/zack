@@ -1,7 +1,7 @@
 name: Desktop
 
 # Builds the packages people download and uses them on real desktops: a Mac, Windows and Linux.
-# The artifact `mac-desktop` holds pictures of the real window, a film and report.txt.
+# The artifact `mac-desktop` holds the disk image and pictures of the glass.
 on:
   push:
     branches: [main]
@@ -48,14 +48,12 @@ jobs:
           echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
       - run: cargo build --locked --release -p zack-app -p zack-cli
       - run: scripts/desktop/package.sh macos target/release/zack-app target/release/zack
-      - name: Look at it and use it
+      # Looking at the whole app is a job of the release, on Apple silicon: the image of the Intel Macs
+      # answers no question about a window.
+      - name: Its glass
         run: |
           ditto -x -k dist/Zack-macos.zip /Applications
-          scripts/desktop/capture-macos.sh /Applications/Zack.app dist/Zack.dmg shots
-        timeout-minutes: 12
-      - name: Its glass
-        if: always()
-        run: scripts/desktop/capture-glass.sh /Applications/Zack.app shots/glass
+          scripts/desktop/capture-glass.sh /Applications/Zack.app shots/glass
         timeout-minutes: 10
       - uses: actions/upload-artifact@v7
         if: always()
