@@ -796,3 +796,6 @@ mod chats;
 
 #[path = "migrate_v1/archives.rs"]
 mod archives;
+
+#[path = "migrate_v1/search.rs"]
+mod search;
