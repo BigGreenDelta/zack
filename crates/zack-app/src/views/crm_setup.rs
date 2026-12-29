@@ -54,11 +54,11 @@ pub fn view(s: &State, room: Room) -> El {
         .max_w(WIDTH)
         .child(row().px(8.0).child(parts))
         .children(note)
-        .children(match x.tab {
+        .child(col().key(format!("setup-{:?}", x.tab)).children(match x.tab {
             Tab::Fields => fields(s, narrow),
             Tab::Pipelines => pipelines(s, narrow),
             Tab::General => general(s),
-        });
+        }));
     col()
         .grow(1.0)
         .min_h(0.0)
@@ -68,7 +68,8 @@ pub fn view(s: &State, room: Room) -> El {
 
 /// The words above a part of the page, and what can be done with it.
 fn part(t: &Tokens, name: &str, more: Vec<El>) -> El {
-    table_title(t, name).mt(12.0).child(gap()).children(more)
+    let e = table_title(t, name).mt(12.0).child(gap()).children(more);
+    e.key(format!("part-{name}"))
 }
 fn hint(t: &Tokens, text: &str) -> El {
     para(text, META, t.ink3).px(8.0).pb(8.0)
@@ -302,10 +303,11 @@ fn stage(s: &State, all: &[(String, String, Holds)], x: &DealStage) -> El {
         says.push(t!("crm_day.needs", names = needs.join(", ")));
     }
     says.extend(x.on_enter.iter().flatten().map(|a| does(s, all, a)));
-    let says = match says.is_empty() {
-        true => stage_kind(x.kind).to_string(),
-        false => says.join(" · "),
-    };
+    // Two teams name them differently, so the kind is said unless the name says it.
+    if says.is_empty() && x.name != stage_kind(x.kind) {
+        says.push(stage_kind(x.kind).to_string());
+    }
+    let says = (!says.is_empty()).then(|| para(says.join(" · "), META, t.ink3).max_lines(2));
     let count = s.db.deals.iter().filter(|d| d.stage == x.id).count();
     let body = row()
         .gap(10.0)
@@ -317,7 +319,7 @@ fn stage(s: &State, all: &[(String, String, Holds)], x: &DealStage) -> El {
                 .w(0.0)
                 .min_w(0.0)
                 .child(cut(&*x.name, MEDIUM, t.ink))
-                .child(para(says, META, t.ink3).max_lines(2)),
+                .children(says),
         )
         .child(txt(tn!("crm_day.deals", count), num(META), t.ink3));
     line(s, format!("stage-{}", x.id), &x.name, body, Do::Stage(Some(x.id)))
@@ -332,25 +334,23 @@ fn pipelines(s: &State, narrow: bool) -> Vec<El> {
         let id = p.id.clone();
         (None, p.name.clone(), on_(p), act(Do::Pipeline(id)))
     });
-    let new = edits.then(|| add(t, "pipeline-new", t!("crm_day.new_pipeline"), Do::NewPipeline));
-    let head = if narrow { col().items_start() } else { row().items_center() };
-    let mut head = head.px(8.0).pt(16.0).pb(4.0).gap(10.0);
+    let new = || add(t, "pipeline-new", t!("crm_day.new_pipeline"), Do::NewPipeline);
+    let mut new = edits.then(new);
+    let mut out = vec![];
     // With a single one there is nothing to choose, and its name stands below.
     if all.len() > 1 {
         let parts = segments(t, t!("crm_day.pipelines"), parts.collect());
-        head = head.child(parts.shrink().min_w(0.0));
-    }
-    let head = match narrow {
-        true => head,
-        false => head.child(gap()),
-    };
-    let mut out = vec![];
-    if all.len() > 1 || edits {
-        out.push(head.children(new));
+        let (head, new) = match narrow {
+            true => (col().items_start(), new.take()),
+            false => (row().items_center().justify_between(), new.take()),
+        };
+        let head = head.px(8.0).pt(16.0).gap(10.0);
+        out.push(head.child(parts.shrink().min_w(0.0)).children(new));
     }
     let Some(p) = now else {
         let text = t!("crm_day.no_pipelines");
         out.push(row().px(8.0).py(20.0).child(para(text, BODY, t.ink3)));
+        out.extend(new.map(|b| row().px(8.0).child(b)));
         return out;
     };
     if edits {
@@ -363,15 +363,16 @@ fn pipelines(s: &State, narrow: bool) -> Vec<El> {
             .on_edit(|s: &mut State| &mut s.crm.setup.name)
             .on_submit(save);
         let more = icon_button(t, &icons::MORE, t!("contacts.more"), act(Do::PipelineMenu));
-        out.push(
-            row()
-                .px(8.0)
-                .py(8.0)
-                .gap(8.0)
-                .items_center()
-                .child(field(t, input, edit.focused).grow(1.0).w(0.0).max_w(360.0))
-                .child(more.key("pipeline-more")),
-        );
+        let name = row()
+            .gap(8.0)
+            .items_center()
+            .child(field(t, input, edit.focused).grow(1.0).w(0.0).max_w(360.0))
+            .child(more.key("pipeline-more"));
+        let line = match narrow {
+            true => col().items_stretch().child(name).children(new.map(|b| row().child(b))),
+            false => row().items_center().child(name.grow(1.0).w(0.0)).children(new),
+        };
+        out.push(line.px(8.0).pt(16.0).pb(4.0).gap(10.0));
     } else {
         out.push(part(t, &p.name, vec![]));
     }
@@ -584,7 +585,7 @@ fn form(
     let all = col()
         .min_h(0.0)
         .child(head)
-        .child(pane("setup-form").child(body))
+        .child(pane("setup-form").shrink().child(body))
         .children(wrong)
         .child(foot)
         .child(leave(t));
@@ -665,8 +666,12 @@ fn field_form(s: &State, size: (f32, f32)) -> El {
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.crm.setup.field.group)
         .on_submit(enter());
+    let group = col()
+        .gap(5.0)
+        .child(field(t, group, f.group.focused))
+        .child(para(t!("crm_day.group_means"), META, t.ink3));
     body = body
-        .child(labeled(t, t!("crm_day.group"), field(t, group, f.group.focused)))
+        .child(labeled(t, t!("crm_day.group"), group))
         .child(tickable(
             t,
             "field-required",

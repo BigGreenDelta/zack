@@ -104,7 +104,7 @@ fn near(s: &State, l: &Line) -> Option<String> {
     })
 }
 /// The mark and the name of a block, and what its head says at the end.
-fn block_head(s: &State, b: &Block) -> (El, String, Option<El>) {
+fn block_head(s: &State, b: &Block, width: f32) -> (El, String, Option<El>) {
     let t = &s.t;
     let icon = |i| ic(i, 14.0, t.ink3);
     match &b.of {
@@ -131,7 +131,11 @@ fn block_head(s: &State, b: &Block) -> (El, String, Option<El>) {
             let name = s.db.record_name(r).unwrap_or_default().to_string();
             let next = b.lines.iter().find(|l| l.day.is_some());
             let late = next.is_some_and(|l| l.when == When::Overdue);
-            let day = next.and_then(|l| near(s, l));
+            let day = next.and_then(|l| match l.when {
+                // The name and the stage need the room of the weekday.
+                When::Week | When::Later if width < TIGHT => l.day.map(|d| s.say_day(d)),
+                _ => near(s, l),
+            });
             let day = day.map(|d| txt(d, num(META), if late { t.needs.ink } else { t.ink2 }));
             let stage = s.task_stage(r);
             let more = row()
@@ -150,7 +154,7 @@ fn groups(s: &State, blocks: Vec<Block>, width: f32) -> El {
     let groups = blocks.into_iter().map(|b| {
         let key = b.key();
         let folded = s.crm.tasks.folded(&key);
-        let (mark, name, more) = block_head(s, &b);
+        let (mark, name, more) = block_head(s, &b, width);
         let of = b.lines;
         let head = Head {
             key: format!("tasks-{key}"),

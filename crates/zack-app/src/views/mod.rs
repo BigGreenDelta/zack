@@ -513,7 +513,9 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             i,
             name,
             keys,
-            s.screen == to && !(to == Screen::Projects && s.proj.is_some()),
+            s.screen == to && !(to == Screen::Projects && s.proj.is_some())
+                // How customers work is a page of the settings.
+                || s.screen == Screen::CrmSetup && to == Screen::Settings,
             Act::Go(to),
         )
     };

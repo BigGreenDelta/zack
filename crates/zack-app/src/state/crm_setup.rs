@@ -315,9 +315,18 @@ pub fn cents(text: &str) -> Option<i64> {
     Some(whole.parse::<i64>().ok()? * 100 + part)
 }
 fn amount(cents: i64) -> String {
+    let (group, point) = if zack_i18n::now() == 0 { (',', '.') } else { ('.', ',') };
+    let digits = (cents / 100).to_string();
+    let mut text = String::new();
+    for (n, c) in digits.chars().enumerate() {
+        if n > 0 && (digits.len() - n).is_multiple_of(3) {
+            text.push(group);
+        }
+        text.push(c);
+    }
     match cents % 100 {
-        0 => (cents / 100).to_string(),
-        rest => format!("{}.{rest:02}", cents / 100),
+        0 => text,
+        rest => format!("{text}{point}{rest:02}"),
     }
 }
 
@@ -1126,6 +1135,8 @@ fn drop_stage(s: &mut State) {
     // The one before it is the usual answer.
     s.crm.setup.stage.to = stage_homes(s).first().map(|x| x.0);
     open(s, Sheet::Deals);
+    // The button that led here is gone, and Enter moves them.
+    s.crm.focus = Some("setup-save".into());
 }
 /// The stages that take the deals of the one that goes: of the same kind, the nearest first.
 pub fn stage_homes(s: &State) -> Vec<(Id, String)> {
@@ -1446,6 +1457,10 @@ mod tests {
         ];
         for (text, is) in all {
             assert_eq!(cents(text), is, "{text}");
+        }
+        // What the page shows reads as the same again.
+        for n in [0, 5, 99_900, 100_000, 2_500_050, 123_456_789] {
+            assert_eq!(cents(&amount(n)), Some(n), "{}", amount(n));
         }
     }
 }

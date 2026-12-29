@@ -850,6 +850,7 @@ pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
             move |s: &State, n| ids.get(n).map_or_else(el, |id| deal(s, id, n, wide)),
         );
         pane("report-behind")
+            .shrink()
             .role("listbox")
             .label(title.clone())
             .px(8.0)

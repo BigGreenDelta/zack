@@ -64,6 +64,12 @@ impl Ui {
 #[test]
 fn the_tasks_stand_by_day_and_mine_come_first() {
     let mut ui = Ui::at(Screen::Tasks, 1440.0);
+    ui.0.update(|s, _| {
+        let day = Some(s.db.date(s.db.timeline.today + 1));
+        let c = std::sync::Arc::make_mut(&mut s.db.contacts[20]);
+        (c.next_step, c.next_on, c.owner) = ("Send the offer".into(), day, "mara".into());
+    });
+    ui.settle();
     let mine = ui.s().task_lines();
     assert!(ui.whens().is_sorted(), "{mine:?}");
     let who = |s: &State, id: &str| s.db.issue(id).unwrap().who.clone();
@@ -383,6 +389,19 @@ fn a_stage_says_what_it_asks_for_and_what_it_does() {
     assert_eq!(ui.s().setup_pipeline().unwrap().stages[at - 1].id, made.id);
 }
 
+/// However much is in it, and however low the window: what a dialog is for stays in sight.
+#[test]
+fn a_long_dialog_keeps_its_buttons() {
+    use crm_setup::{Do, Doing};
+    let mut ui = Ui::at(Screen::CrmSetup, 390.0);
+    ui.setup(Do::Show(Tab::Pipelines));
+    ui.setup(Do::Stage(None));
+    (0..6).for_each(|_| ui.setup(Do::AddAction(Doing::Task)));
+    let (_, y) = ui.0.find("setup-save").unwrap();
+    // It starts at 14 % of the height and takes at most 72 % of it.
+    assert!((700.0..774.0).contains(&y), "{y}");
+}
+
 #[test]
 fn goals_and_the_name_are_saved_when_somebody_leaves_them() {
     let mut ui = Ui::at(Screen::CrmSetup, 1440.0);
@@ -429,4 +448,12 @@ fn the_settings_lead_there_and_back() {
     assert!(ui.has("crm-setup"));
     ui.run(Act::Settings(Set::Show(Page::Team)));
     assert_eq!((ui.s().screen, ui.s().settings.page), (Screen::Settings, Page::Team));
+}
+/// The page is the last one of the strip, so a narrow window has to move there.
+#[test]
+fn a_narrow_window_shows_which_page_of_the_settings_is_open() {
+    let mut ui = Ui::at(Screen::Inbox, 390.0);
+    ui.run(Act::Go(Screen::CrmSetup));
+    let (x, _) = ui.0.find("tab-on").unwrap();
+    assert!((60.0..390.0).contains(&x), "{x}");
 }

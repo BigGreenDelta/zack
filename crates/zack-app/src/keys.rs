@@ -235,6 +235,10 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return true;
     }
+    // So it is with the fields and stages of customers.
+    if arrow && only_alt && s.screen == Screen::CrmSetup && s.crm_key(e, false, tx) {
+        return true;
+    }
     if e.mods.cmd || e.mods.ctrl || e.mods.alt {
         return false;
     }

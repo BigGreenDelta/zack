@@ -1080,7 +1080,7 @@ mod tests {
             ("Call Anna tomorrow 14:30", "Call Anna", Some(day(12, 17)), "14:30", "call"),
             ("Anna morgen um 9 Uhr anrufen", "Anna anrufen", Some(day(12, 17)), "09:00", "call"),
             ("Mail the offer on Friday at 2pm", "Mail the offer", Some(day(12, 18)), "14:00", "email"),
-            ("Um 10 am Freitag Vertrag prüfen", "", None, "", ""),
+            ("Vertrag prüfen um 10 am Freitag", "Vertrag prüfen", Some(day(12, 18)), "10:00", "todo"),
             ("Order 3 terminals", "Order 3 terminals", None, "", "todo"),
             ("Send 14.30 back", "Send 14.30 back", None, "", "todo"),
             ("Friday 10:00", "", Some(day(12, 18)), "10:00", "todo"),
@@ -1089,11 +1089,6 @@ mod tests {
         ];
         for (text, title, on, time, kind) in all {
             let is = read(text, today);
-            if title.is_empty() && on.is_none() {
-                // Whatever is made of it, "am Freitag" is no morning.
-                assert_eq!((is.day, &*is.time), (Some(day(12, 18)), ""), "{text}: {is:?}");
-                continue;
-            }
             assert_eq!((&*is.title, is.day, &*is.time), (title, on, time), "{text}");
             let is = json!(is.kind.unwrap_or(TaskKind::Todo));
             assert_eq!(is, kind, "{text}");
