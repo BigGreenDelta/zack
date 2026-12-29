@@ -1832,11 +1832,57 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
 }
 
 #[test]
-fn a_next_step_is_an_ordinary_issue() {
+fn the_contact_keeps_the_follow_up_without_creating_an_issue() {
     let mut ui = scene("contacts-list");
     ui.click("contact-sofia");
     let issues = ui.s().db.issues.len();
-    ui.type_into("contact-step", "Send the offer on Friday");
+    ui.type_into("contact-role", "Buyer");
+    ui.type_into("contact-website", "shop.example");
+    ui.type_into("contact-step", "Call on Friday");
+    ui.rest();
+    let contact = ui.contact("Sofia Marin");
+    assert_eq!(contact.role, "Buyer");
+    assert_eq!(contact.website, "shop.example");
+    assert_eq!(contact.next_step, "Call");
+    assert_eq!(contact.next_on.unwrap().to_string(), "2027-01-01");
+    assert!(contact.next.is_empty());
+    assert_eq!(ui.s().db.issues.len(), issues);
+    ui.key(Key::Escape);
+    ui.rest();
+    assert_eq!(
+        ui.s().stage_lists()[Stage::Lead as usize]
+            .first()
+            .unwrap()
+            .name,
+        "Sofia Marin"
+    );
+    ui.click("contact-sofia");
+    ui.rest();
+    ui.click("contact-edit-step");
+    ui.rest();
+    assert_eq!(ui.s().contacts.step.text, "Call 2027-01-01");
+    ui.0.update(|s, _| s.contacts.step = rune::TextEdit::new("Send quote"));
+    ui.rest();
+    ui.click("contact-save-step");
+    ui.rest();
+    let contact = ui.contact("Sofia Marin");
+    assert_eq!(contact.next_step, "Send quote");
+    assert!(contact.next_on.is_none());
+    ui.click("contact-clear-step");
+    ui.rest();
+    assert!(ui.contact("Sofia Marin").next_step.is_empty());
+    assert!(ui.has("contact-step"));
+    assert_eq!(ui.s().db.issues.len(), issues);
+}
+
+#[test]
+fn a_next_step_can_still_be_an_ordinary_issue() {
+    let mut ui = scene("contacts-list");
+    ui.click("contact-sofia");
+    let issues = ui.s().db.issues.len();
+    ui.click("contact-step");
+    ui.keys("Send the offer on Friday");
+    ui.click("contact-create-issue");
     let s = ui.s();
     assert_eq!(s.db.issues.len(), issues + 1);
     let step = s.db.issue(&ui.contact("Sofia Marin").next).unwrap();
@@ -1861,7 +1907,9 @@ fn only_a_product_tells_sales_from_product_work() {
         s.db.contact_mut("lena").unwrap().next.clear();
     });
     ui.0.frame(0.0);
-    ui.type_into("contact-step", "Call back");
+    ui.click("contact-step");
+    ui.keys("Call back");
+    ui.click("contact-create-issue");
     let step = ui.s().db.issue(&ui.contact("Lena Vogt").next).unwrap();
     assert_eq!(step.side, Side::Product);
 }

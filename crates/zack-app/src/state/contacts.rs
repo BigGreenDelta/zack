@@ -165,7 +165,14 @@ impl Contacts {
         self.shut();
     }
     pub(super) fn details(&self) -> [&TextEdit; WIRE.len()] {
-        [&self.name, &self.company, &self.email, &self.phone, &self.role, &self.website]
+        [
+            &self.name,
+            &self.company,
+            &self.email,
+            &self.phone,
+            &self.role,
+            &self.website,
+        ]
     }
     fn typed(&self) -> [String; WIRE.len()] {
         self.details().map(|e| e.text.trim().to_string())
@@ -183,7 +190,14 @@ impl Contacts {
     fn load(&mut self, c: &Contact) {
         self.was = fields(c).map(String::from);
         let new = self.was.clone().map(TextEdit::new);
-        [self.name, self.company, self.email, self.phone, self.role, self.website] = new;
+        [
+            self.name,
+            self.company,
+            self.email,
+            self.phone,
+            self.role,
+            self.website,
+        ] = new;
     }
     /// Which fields somebody typed in.
     fn touched(&self) -> [bool; WIRE.len()] {
@@ -561,7 +575,10 @@ impl State {
         for (n, c) in all.filter(|(_, c)| c.project == project) {
             let next = ahead.get(c.next.as_str()).copied();
             let due = next.and_then(|i| self.db.issues[i].due.as_ref());
-            let day = due.map(|d| d.day).or_else(|| c.next_on.map(|day| self.due_on(day).day)).unwrap_or(i32::MAX);
+            let day = due
+                .map(|d| d.day)
+                .or_else(|| c.next_on.map(|day| self.due_on(day).day))
+                .unwrap_or(i32::MAX);
             lists[c.stage as usize].push(((day, c.name.to_lowercase(), &c.id), (n, next)));
         }
         lists.map(|mut l| {
@@ -591,7 +608,12 @@ impl State {
             .contacts
             .iter()
             .map(|c| &**c)
-            .filter(|c| hit(&format!("{} {} {} {} {} {}", c.name, c.company, c.email, c.role, c.website, c.next_step)))
+            .filter(|c| {
+                hit(&format!(
+                    "{} {} {} {} {} {}",
+                    c.name, c.company, c.email, c.role, c.website, c.next_step
+                ))
+            })
             .collect();
         found.sort_by_key(|c| !c.name.to_lowercase().starts_with(q));
         found
@@ -677,7 +699,14 @@ impl State {
         }
         let name = brief(new[0].as_ref().unwrap_or(&c.name));
         self.save_contact(&c, t!("state.edited", name = name), patch, |c| {
-            let all = [&mut c.name, &mut c.company, &mut c.email, &mut c.phone, &mut c.role, &mut c.website];
+            let all = [
+                &mut c.name,
+                &mut c.company,
+                &mut c.email,
+                &mut c.phone,
+                &mut c.role,
+                &mut c.website,
+            ];
             for (old, new) in all.into_iter().zip(new) {
                 if let Some(new) = new {
                     *old = new;
@@ -928,7 +957,13 @@ impl State {
     }
 
     fn follow_up(&mut self, clear: bool) {
-        let Some(c) = self.contacts.open.as_deref().and_then(|id| self.db.contact(id)).cloned() else {
+        let Some(c) = self
+            .contacts
+            .open
+            .as_deref()
+            .and_then(|id| self.db.contact(id))
+            .cloned()
+        else {
             return;
         };
         if self.db.next_step(&c).is_some() {
@@ -1238,7 +1273,12 @@ impl State {
                 self.send_contact(&c, json!({"archived": true}));
             }
             EditFollowUp => {
-                if let Some(c) = self.contacts.open.as_deref().and_then(|id| self.db.contact(id)) {
+                if let Some(c) = self
+                    .contacts
+                    .open
+                    .as_deref()
+                    .and_then(|id| self.db.contact(id))
+                {
                     let mut line = c.next_step.clone();
                     if let Some(date) = c.next_on {
                         line.push_str(&format!(" {date}"));

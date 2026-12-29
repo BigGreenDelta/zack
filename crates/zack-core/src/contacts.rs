@@ -352,7 +352,9 @@ pub async fn contact_save(
     let role = input.role.unwrap_or_else(|| kept(|c| &c.role));
     let website = input.website.unwrap_or_else(|| kept(|c| &c.website));
     let next_step = filled(input.next_step.unwrap_or_else(|| kept(|c| &c.next_step)));
-    let next_on = input.next_on.unwrap_or_else(|| next_step.as_ref().and_then(|_| old?.next_on));
+    let next_on = input
+        .next_on
+        .unwrap_or_else(|| next_step.as_ref().and_then(|_| old?.next_on));
     if let Some(old) = old {
         if !rights::keeps(tx, &viewer, old).await? {
             return Err(Forbidden);
