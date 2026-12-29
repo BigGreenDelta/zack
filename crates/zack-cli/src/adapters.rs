@@ -126,11 +126,14 @@ impl Launch {
     }
     /// What Claude Code runs when it asks its person something, see `window`.
     fn hook(&self) -> Self {
-        let args = self.args.iter().enumerate();
-        let args = args.map(|(n, arg)| if n == 0 { "hook".into() } else { arg.clone() });
+        // Without the `--code` of earlier versions, or `is_handler` would not know it again.
+        let rest = self.args.iter().skip(1).filter(|arg| *arg != "--code");
         Self {
             command: self.command.clone(),
-            args: args.collect(),
+            args: std::iter::once(&"hook".into())
+                .chain(rest)
+                .cloned()
+                .collect(),
         }
     }
 }
@@ -588,10 +591,12 @@ fn install_client(
         ..known
     });
     let known = before.as_ref();
-    // Only Gemini CLI has hooks and servers in one file. One edit, so that the copy is the file
-    // as it was.
-    let hooks = legacy::old_hooks("Gemini CLI");
-    let gone = |at: &[&str], value: &Value| name == "Gemini CLI" && hooks(at, value);
+    // Two files have an entry of today and hooks of version 1. One edit, so that the copy is the
+    // file as it was.
+    let had = [("Gemini CLI", "Gemini CLI"), (QUESTIONS, "Claude Code")];
+    let had = had.into_iter().find(|(now, _)| *now == name);
+    let hooks = had.map(|(_, old)| legacy::old_hooks(old));
+    let gone = |at: &[&str], value: &Value| hooks.as_ref().is_some_and(|old| old(at, value));
     let mine = RefCell::new(Installed {
         client: name.into(),
         launch: launch.clone(),
@@ -627,6 +632,9 @@ fn install_client(
             _ => (text.to_owned(), 0),
         };
         removed.set(hooks);
+        let mut data = data.clone();
+        jsonc::prune_value(&mut data, &mut vec![], &gone);
+        let data = &data;
         let entry = client.find(data);
         old_names.set(old_list(&entry));
         let wrote = known.is_some_and(|k| k.wrote(launch));

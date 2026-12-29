@@ -3476,6 +3476,7 @@ fn a_version_one_home_is_cleaned_and_connected() {
         names,
         [
             "Claude Code",
+            "Questions of Claude Code",
             "Codex",
             "Cursor",
             "Antigravity",
@@ -3534,7 +3535,17 @@ fn a_version_one_home_is_cleaned_and_connected() {
     );
     let value = zack_cli::jsonc::parse(&settings).unwrap().to_value();
     let events: Vec<_> = value["hooks"].as_object().unwrap().keys().collect();
-    assert_eq!(events, ["PreToolUse", "Stop", "UserPromptSubmit"]);
+    let kept = [
+        "PermissionRequest",
+        "PreToolUse",
+        "Stop",
+        "UserPromptSubmit",
+    ];
+    assert_eq!(events, kept);
+    // The one of version 1 went, and the new one came.
+    let asks = &value["hooks"]["PermissionRequest"];
+    assert_eq!(asks.as_array().unwrap().len(), 1, "{asks}");
+    assert_eq!(asks[0]["hooks"][0]["command"], EXE);
     let claude = zack_cli::jsonc::parse(&text(".claude.json"))
         .unwrap()
         .to_value();
@@ -3562,7 +3573,7 @@ fn a_version_one_home_is_cleaned_and_connected() {
     // Taking everything back leaves the person's files and nothing of ours.
     let reports = remove_clients(&bench.store);
     let gone = |g: &&Gone| g.text.contains(" disconnected");
-    assert_eq!(reports.iter().filter(gone).count(), 7, "{reports:?}");
+    assert_eq!(reports.iter().filter(gone).count(), 8, "{reports:?}");
     assert!(reports.iter().all(|g| !g.stays), "{reports:?}");
     let left = tree(home);
     for (path, bytes) in &left {
@@ -4081,8 +4092,8 @@ async fn connect_reports_as_json_and_takes_everything_back() {
         .map(|e| e["event"].as_str().unwrap())
         .collect();
     assert_eq!(kinds[..2], ["waiting", "signed_in"]);
-    assert_eq!(kinds[2..9], ["client"; 7]);
-    assert_eq!(kinds[9..], ["done"]);
+    assert_eq!(kinds[2..10], ["client"; 8]);
+    assert_eq!(kinds[10..], ["done"]);
     assert!(events[0]["device_code"].is_string() && events[0]["link"].is_string());
     assert_eq!(events[2]["name"], "Claude Code");
     assert_eq!(events[2]["text"], "connected");
