@@ -399,6 +399,10 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
         ],
     ),
     (
+        "saved-chats",
+        &[(&["fact.", "row.fact"], &["source", "quote"])],
+    ),
+    (
         NEWEST,
         &[
             (

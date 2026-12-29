@@ -1997,12 +1997,13 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
     .execute(&pool)
     .await
     .unwrap();
-    // Exercise today's writer on both sides of 0008. Install only its derived
-    // indexes here so the pre-0008 audience still comes from 0007.
+    // Exercise today's writer on both sides of 0008. Install the derived indexes
+    // and private citation tables here so the pre-0008 audience still comes from 0007.
     for file in [
         "0020_link_mentions.sql",
         "0021_search_candidates.sql",
         "0022_search_backfill.sql",
+        "9011_saved_chats.sql",
     ] {
         sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
             .execute(&pool)
