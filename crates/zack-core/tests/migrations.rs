@@ -554,3 +554,53 @@ fn a_migration_that_changes_rows_lifts_the_wall() {
     }
     assert!(changes >= 10, "{changes}");
 }
+
+/// Search is planned badly without them, see `zack_core::run_migrations`.
+#[tokio::test]
+async fn new_and_restored_databases_get_numbers_about_their_tables()
+-> Result<(), Box<dyn std::error::Error>> {
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        return Ok(());
+    };
+    let name = format!("zack_numbers_{}", uuid::Uuid::new_v4().simple());
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await?;
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(url.parse::<PgConnectOptions>()?.database(&name))
+        .await?;
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let known = "SELECT reltuples>=0 FROM pg_class WHERE oid='search_postings'::regclass";
+    zack_core::run_migrations(&pool, &migrations).await?;
+    assert!(
+        sqlx::query_scalar::<_, bool>(known)
+            .fetch_one(&pool)
+            .await?
+    );
+    // A rewritten table is as unknown as one that a restore made.
+    sqlx::raw_sql("TRUNCATE search_postings")
+        .execute(&pool)
+        .await?;
+    assert!(
+        !sqlx::query_scalar::<_, bool>(known)
+            .fetch_one(&pool)
+            .await?
+    );
+    zack_core::run_migrations(&pool, &migrations).await?;
+    assert!(
+        sqlx::query_scalar::<_, bool>(known)
+            .fetch_one(&pool)
+            .await?
+    );
+    pool.close().await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&admin)
+        .await?;
+    Ok(())
+}

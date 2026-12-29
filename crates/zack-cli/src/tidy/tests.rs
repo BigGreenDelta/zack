@@ -9,6 +9,11 @@ use std::{
 const OLD: &str = "#!/bin/sh\necho 0.1.0\n";
 const NEW: &str = "#!/bin/sh\necho 1.0.0\n";
 const VERSION_1: &str = "[Desktop Entry]\nType=Application\nName=Zack\nExec=zack-desktop %u\nIcon=io.github.duozokker.zack\nCategories=Office;\nTerminal=false\nMimeType=x-scheme-handler/zack;\n";
+/// The command of version 1, from its last release and from its first days.
+const NODE: [&str; 2] = [
+    "#!/usr/bin/env node\n/*! Zack is MIT-licensed. `zack --licenses` prints the licence. */\nvar a;\n",
+    "#!/usr/bin/env node\n/*! Third-party notices for Zack's bundled agent skills\n## MIT License */\n",
+];
 const BIN: &str = ".local/bin/zack";
 
 fn plist(id: &str, program: &str) -> String {
@@ -150,7 +155,14 @@ fn an_app_is_zack_by_its_program_and_its_identifier() {
 fn only_the_bytes_and_the_folder_of_a_release_are_ours() {
     let pc = Computer::new();
     assert!(is_zack(&pc.put("zack", OLD)) && is_zack(&pc.link("a", "zack")));
-    for text in ["", NEW, "#!/bin/sh\n# X-Zack-Proof\necho 0.1.0\n"] {
+    for text in NODE {
+        assert!(is_zack(&pc.put("zack.mjs", text)), "{text}");
+        assert!(is_zack(&pc.link("node_modules/.bin/zack", "zack.mjs")));
+        fs::remove_file(pc.at("node_modules/.bin/zack")).unwrap();
+    }
+    let about = "#!/usr/bin/env node\n// Talks to Zack is MIT-licensed. \n";
+    let mine = ["", NEW, "#!/bin/sh\n# X-Zack-Proof\necho 0.1.0\n", about];
+    for text in mine.into_iter().chain([&NODE[0][1..], &NODE[0][..40]]) {
         assert!(
             !is_zack(&pc.put("mine/zack", text)) && !is_zack(&pc.at("mine")),
             "{text}"
@@ -313,6 +325,26 @@ fn an_install_that_fails_leaves_everything_as_it_was() {
     assert_eq!((pc.read(BIN), pc.trash().len()), (NEW.into(), 1));
 }
 
+/// Everybody who had version 1 has it in the very place where the new one goes.
+#[test]
+fn the_command_of_version_1_makes_room_for_the_new_one() {
+    for text in NODE {
+        let pc = Computer::new();
+        pc.put(BIN, text);
+        pc.put("bin/zack", text);
+        pc.install(NEW).unwrap();
+        assert_eq!((pc.read(BIN), pc.trash()), (NEW.into(), names_of(2)));
+        assert!(!pc.at("bin/zack").exists());
+        assert_eq!(pc.read(".local/share/Trash/files/zack"), text);
+        pc.install(NEW).unwrap();
+        assert_eq!(pc.trash(), names_of(2));
+    }
+}
+fn names_of(copies: usize) -> Vec<String> {
+    let more = (2..=copies).map(|n| format!("zack.{n}"));
+    ["zack".into()].into_iter().chain(more).collect()
+}
+
 #[test]
 fn a_command_of_somebody_else_stops_the_install() {
     let pc = Computer::new();
@@ -322,6 +354,8 @@ fn a_command_of_somebody_else_stops_the_install() {
         why.contains("is not from this installer, so nothing"),
         "{why}"
     );
+    let at = pc.at(BIN).display().to_string();
+    assert!(why.ends_with(&format!(" '{at}' '{at}-old'")), "{why}");
     assert!(pc.read(BIN).contains("X-Zack-Proof"));
 }
 

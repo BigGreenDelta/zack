@@ -5,7 +5,7 @@ use crate::{
     Tx,
     index::FOLDED,
     scope::{OBJECTS, Viewer, open},
-    search::{ASKED, Found, QUERY, SCORE, named, split_query, vector_literal},
+    search::{ASKED, Found, KEPT, QUERY, SCORE, named, split_query, vector_literal},
     wire::db,
 };
 use zack_proto::*;
@@ -376,6 +376,7 @@ async fn found_among(
     .bind(vector_literal(&question.unit))
     .bind(f64::from(question.floor))
     .bind(most)
+    .persistent(KEPT)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

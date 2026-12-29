@@ -2,7 +2,8 @@
 //! trash. Texts, sign-ins and data stay.
 //!
 //! Nothing is guessed. A copy is an app with Zack's identifier or the program of version 1, a file
-//! that has the bytes of a release, a folder as such a release was packed, or a link to one of these.
+//! that has the bytes of a release or begins as the command of version 1 did, a folder as such a
+//! release was packed, or a link to one of these.
 //! Everything else is somebody's, whatever its name is, and nobody hears about it.
 //!
 //! It looks at the places where people put apps, and asks the system for more. It never walks
@@ -19,7 +20,8 @@ use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     collections::BTreeSet,
-    env, fs, io,
+    env, fs,
+    io::{self, Read},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
@@ -47,6 +49,12 @@ const RELEASED: &[&str] = &[
     // `tests::OLD`
     #[cfg(test)]
     "87147912c1d1d0c26ba0c06b914f4c224319f46699fd2b7f11ec79c1dfda0274",
+];
+/// How the command of version 1 began, a file for Node. It replaced itself with every update, so
+/// nobody knows all its bytes. The last one is from its first days.
+const COMMAND_1: [&str; 2] = [
+    "#!/usr/bin/env node\n/*! Zack is MIT-licensed. ",
+    "#!/usr/bin/env node\n/*! Third-party notices for Zack's bundled agent skills\n",
 ];
 const ENTRY: &str = "io.github.duozokker.zack.desktop";
 /// The menu entry of version 1 for Linux, which never changed.
@@ -98,6 +106,12 @@ fn has(file: &Path, digests: &[&str]) -> bool {
     let plain = fs::symlink_metadata(file).is_ok_and(|m| m.is_file());
     plain && fs::read(file).is_ok_and(|bytes| digests.contains(&&*digest(&bytes)))
 }
+fn is_command_1(file: &Path) -> bool {
+    let plain = fs::symlink_metadata(file).is_ok_and(|m| m.is_file());
+    let mut head = vec![];
+    let mut read = || fs::File::open(file)?.take(100).read_to_end(&mut head);
+    plain && read().is_ok() && COMMAND_1.iter().any(|c| head.starts_with(c.as_bytes()))
+}
 /// A folder with everything that a release had in it and nothing else.
 fn is_unpacked(dir: &Path) -> bool {
     let all = fs::read_dir(dir).and_then(Iterator::collect::<io::Result<Vec<_>>>);
@@ -114,7 +128,11 @@ fn is_unpacked(dir: &Path) -> bool {
 pub fn is_zack(path: &Path) -> bool {
     let itself = |path: &Path| match is_dir(path) {
         true => is_app(path) || is_unpacked(path),
-        false => has(path, RELEASED) || name(path) == ENTRY && has(path, &[ENTRY_1]),
+        false => {
+            has(path, RELEASED)
+                || is_command_1(path)
+                || name(path) == ENTRY && has(path, &[ENTRY_1])
+        }
     };
     match path.is_symlink() {
         true => fs::canonicalize(path).is_ok_and(|to| to.ancestors().any(itself)),
@@ -213,9 +231,9 @@ impl<'a> Tidy<'a> {
             _ if self.is_open(at) => return Err(open()),
             _ => return Ok(true),
         };
-        let at = at.display();
+        let (at, mv) = (at.display(), if cfg!(windows) { "mv" } else { "mv -i" });
         Err(Error::invalid(format!(
-            "{at} {why}, so nothing was installed. Move it away, then run this again"
+            "{at} {why}, so nothing was installed. Move it away, then run this again:\n  {mv} '{at}' '{at}-old'"
         )))
     }
     /// Puts something new in a place. The old one goes to the trash in one step right before that, and
@@ -299,8 +317,11 @@ impl<'a> Tidy<'a> {
     fn commands(&self, but: &Path) -> BTreeSet<PathBuf> {
         let path = env::var_os("PATH").unwrap_or_default();
         let dirs = env::split_paths(&path).filter(|dir| dir.is_absolute());
+        let dirs = dirs.chain(["/usr/local/bin".into()]);
+        // A test has a home of its own. The commands of this computer are none of its business.
+        let dirs = dirs.filter(|_| !cfg!(test));
         let usual = [".local/bin", "bin", ".cargo/bin"].map(|dir| self.home.join(dir));
-        let dirs = dirs.chain(usual).chain(["/usr/local/bin".into()]);
+        let dirs = dirs.chain(usual);
         let dirs = dirs.filter(|dir| !self.is_elsewhere(dir));
         let all = dirs.map(|dir| place(&dir.join(COMMAND)));
         all.filter(|at| *at != place(but) && !self.is_source(at) && is_zack(at))

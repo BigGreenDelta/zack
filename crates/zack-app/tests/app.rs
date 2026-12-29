@@ -1753,7 +1753,7 @@ impl Ui {
 }
 
 #[test]
-fn a_project_shows_contacts_once_it_has_one() {
+fn a_project_shows_contacts_before_it_has_one() {
     let mut ui = Ui::new();
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.0.frame(0.0);
@@ -1763,11 +1763,12 @@ fn a_project_shows_contacts_once_it_has_one() {
             .filter(|e| e.text.as_deref() == Some("Contacts"))
             .count()
     };
-    assert_eq!(
-        tabs(&ui),
-        0,
-        "a project without contacts says nothing of them"
-    );
+    assert_eq!(tabs(&ui), 1, "nobody looks for them in a menu");
+    ui.0.update(|s, _| s.db.off = vec![zack_proto::parts::Part::Contacts]);
+    ui.0.frame(0.0);
+    assert_eq!(tabs(&ui), 0, "the team turned them off");
+    ui.0.update(|s, _| s.db.off = vec![]);
+    ui.0.frame(0.0);
     ui.click("project-menu");
     ui.key(Key::Enter);
     ui.0.frame(1.0 / 60.0);
@@ -1799,7 +1800,7 @@ fn a_project_shows_contacts_once_it_has_one() {
         s.run(Act::Contact(ContactAct::Tab(false)), tx)
     });
     ui.0.frame(0.0);
-    assert_eq!(tabs(&ui), 1, "from now on the tab is there");
+    assert_eq!(tabs(&ui), 1);
     assert!(ui.has("project-menu"), "it can still be archived");
 }
 
