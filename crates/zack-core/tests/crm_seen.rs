@@ -856,15 +856,20 @@ async fn renumber_keeps_the_same_search_document() {
 async fn punctuation_keeps_matches_scoped_and_exclusions_intact() {
     let l = Lab::new().await;
     let [id, hidden] = std::array::from_fn(|_| Id::new_v4());
-    for (id, scope) in [(id, "workspace"), (hidden, "private")] {
-        l.ok(
+    // A hidden contact does not prevent somebody else adding the same address.
+    for (who, id, scope) in [(l.owner, hidden, "private"), (l.other, id, "workspace")] {
+        l.call(
+            who,
             "contact.save",
             json!({
                 "id":id,"expected":"0","scope":scope,"name":"Arden-Pierce","phone":"+493065478239",
-                "email":"nora.arden+sales@cedarworks.test"
+                "email":"nora.arden+sales@cedarworks.test", "companies":[]
             }),
+            Id::new_v4(),
+            true,
         )
-        .await;
+        .await
+        .unwrap();
     }
     for query in [
         "Arden-Pierce",
@@ -893,4 +898,34 @@ async fn punctuation_keeps_matches_scoped_and_exclusions_intact() {
         )
         .await;
     assert_eq!(excluded["total_count"], 0);
+}
+
+#[tokio::test]
+async fn asking_by_id_gives_no_hint_of_a_private_customer_or_activity() {
+    let l = Lab::new().await;
+    let [company, deal, note] = std::array::from_fn(|_| Id::new_v4());
+    l.ok(
+        "company.save",
+        json!({"id":company,"expected":"0","scope":"private","name":"Builder"}),
+    )
+    .await;
+    l.ok(
+        "deal.save",
+        json!({"id":deal,"expected":"0","scope":"private","name":"Offer","companies":[company]}),
+    )
+    .await;
+    l.ok("note.save", json!({"id":note,"expected":"0","about":{"companies":[company],"deals":[deal]},"text":"Called"})).await;
+    for (op, id) in [
+        ("company.list", company),
+        ("deal.list", deal),
+        ("note.list", note),
+    ] {
+        let ask = |id| l.call(l.other, op, json!({"id":id}), Id::new_v4(), true);
+        let own = l.ok(op, json!({"id":id})).await;
+        let row = &own["items"][0];
+        assert_eq!(row.get("company").unwrap_or(row)["id"], json!(id), "{op}");
+        let hidden = ask(id).await.unwrap();
+        assert_eq!(hidden, ask(Id::new_v4()).await.unwrap(), "{op}");
+        assert_eq!(hidden["total_count"], 0, "{op}");
+    }
 }
