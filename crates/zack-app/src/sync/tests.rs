@@ -4395,11 +4395,19 @@ fn review(waiting: u32) -> Value {
 fn finished_window() -> (Arc<Mutex<Fake>>, Device, Window) {
     let (origin, fake) = serve();
     fake.lock().unwrap().cards = vec![review(2)];
-    let device = Device::new(&origin);
+    let device = device_of_leo(&origin, &fake);
     let mut ui = window(&device);
     wait(&mut ui, "the card", |s| s.ask(I1).is_some());
     face(&mut ui, I1);
     (fake, device, ui)
+}
+/// A device of the person that the cards of these rows are for.
+fn device_of_leo(origin: &str, fake: &Mutex<Fake>) -> Device {
+    let ids = [1, U1.parse::<Id>().unwrap().as_u128(), 3];
+    fake.lock().unwrap().who.insert("old-token".into(), ids);
+    let device = Device::new(origin);
+    device.sign_in_as(origin, "old-token", ids);
+    device
 }
 /// The person walks to a card and has it before them for a moment.
 fn face(ui: &mut Window, card: &str) {
@@ -4498,7 +4506,7 @@ fn an_answer_says_whether_the_card_named_its_readers() {
         *ask.data.pointer_mut(at).unwrap() = json!(value);
     }
     fake.lock().unwrap().more = vec![issue, ask];
-    let device = Device::new(&origin);
+    let device = device_of_leo(&origin, &fake);
     let mut ui = window(&device);
     wait(&mut ui, "both questions", |s| {
         s.ask(Q1).is_some() && s.ask(S9).is_some()
@@ -4828,7 +4836,7 @@ fn act(ui: &mut Window, a: ContactAct) {
 fn with_lena() -> (Arc<Mutex<Fake>>, Device, Window) {
     let (origin, fake) = serve();
     fake.lock().unwrap().more = vec![lena("3", "Vogt Flowers")];
-    let device = Device::new(&origin);
+    let device = device_of_leo(&origin, &fake);
     let mut ui = window(&device);
     wait(&mut ui, "the contact", |s| s.db.contact(C1).is_some());
     ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
@@ -5582,7 +5590,7 @@ fn a_no_with_a_reason_can_become_a_house_rule() {
 fn files_reach_the_question_before_the_answer_does() {
     use crate::state::clips::Clip;
     let (origin, fake) = serve();
-    let device = Device::new(&origin);
+    let device = device_of_leo(&origin, &fake);
     let mut ui = window(&device);
     wait(&mut ui, "the question", |s| s.ask(Q1).is_some());
     let folder = std::env::temp_dir().join(format!("zack-clips-{}", uuid::Uuid::new_v4()));
