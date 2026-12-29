@@ -289,7 +289,9 @@ impl Computer {
         let steps = steps.to_str().unwrap();
         let mut ssh = self.ssh(&["-v", "-E", steps], to, line).await;
         let began = Instant::now();
-        let run = tokio::time::timeout(Duration::from_secs(60), ssh.output()).await;
+        // The first one to a new Windows took 19 s on GitHub, and 53 s beside the 50 MB. The next ones took 0.1 s.
+        let limit = Duration::from_secs(if cfg!(windows) { 180 } else { 60 });
+        let run = tokio::time::timeout(limit, ssh.output()).await;
         println!("{line:.40}: {:?}", began.elapsed());
         run.unwrap_or_else(|_| {
             let steps = fs::read(steps).unwrap_or_default();
