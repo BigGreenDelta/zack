@@ -334,10 +334,9 @@ fn named(db: &Db, what: Points, id: &str) -> String {
         Points::Label => (db.labels.iter())
             .find(|l| l.id == id || wire_id(&l.id).to_string() == id)
             .map(|l| l.name.clone()),
-        Points::Pipeline => id.parse().ok().and_then(|id| {
-            let found = db.pipeline(&id).map(|p| p.name.clone());
-            found
-        }),
+        Points::Pipeline => (id.parse().ok())
+            .and_then(|id| db.pipeline(&id))
+            .map(|p| p.name.clone()),
         Points::Stage => (db.pipelines.iter())
             .flat_map(|p| p.is.stages.iter())
             .find(|s| s.id.to_string() == id)

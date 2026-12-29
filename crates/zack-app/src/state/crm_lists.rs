@@ -1219,13 +1219,12 @@ fn edit(s: &mut State, id: &str, field: &str) {
     s.crm.focus = Some("crm-cell".into());
 }
 fn place_of(db: &Db, of: CrmKind, id: &str) -> Option<usize> {
-    let n = match of {
+    match of {
         CrmKind::Contact => db.contacts.iter().position(|c| c.id == id),
         CrmKind::Company => db.companies.iter().position(|c| c.id == id),
         CrmKind::Deal => db.deals.iter().position(|d| d.id == id),
         CrmKind::Task => None,
-    };
-    n
+    }
 }
 /// The currency of the amounts of a record. The sums of a company have the one they were made of.
 pub fn currency_of<'a>(s: &'a State, record: Record<'a>) -> &'a str {
