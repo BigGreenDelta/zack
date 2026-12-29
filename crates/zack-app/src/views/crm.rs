@@ -5,11 +5,12 @@ use super::issues::{WORDS, chips, filter_button, layouts, rows_or_cards};
 use super::widgets::*;
 use super::{Room, crm_import};
 use crate::icons;
-use crate::model::{Customer, Deal, DealStage, Issue, StageKind};
+use crate::model::{Customer, Deal, DealStage, Issue, St, StageKind};
 use crate::state::crm_field::{cash, stage_glyph};
 use crate::state::crm_lists::{Do, Tab};
 use crate::state::{Act, Screen, State, ToastAct};
 use crate::theme::Tokens;
+use chrono::{DateTime, Local, Utc};
 use rune::{Cx, El, Tx, col, row, text_input};
 use zack_i18n::worded;
 
@@ -197,7 +198,7 @@ pub(super) fn nothing(s: &State) -> El {
 /// Where a deal stands: how far it is, or how it ended. A dashed ring for none.
 pub(super) fn stage_ring(s: &State, stage: Option<&DealStage>) -> El {
     let ring = stage.and_then(|x| glyph(s, &stage_glyph(&s.db, x)));
-    ring.unwrap_or_else(|| ic(&icons::RING_BACKLOG, 14.0, s.t.ink3))
+    ring.unwrap_or_else(|| super::widgets::ring(&s.t, St::Backlog))
 }
 /// The name of a stage while somebody writes another one, where it stands.
 pub(super) fn stage_name(s: &State, stage: &str) -> Option<El> {
@@ -294,7 +295,16 @@ pub(super) fn line(s: &State, c: &Customer, width: f32) -> El {
         let owner = c.owner(&s.db);
         let owner = (!owner.is_empty()).then(|| badge(s, &owner));
         e = e.child(row().w(18.0).children(owner));
-        e = e.child(age(t, &s.since(c.contacted())));
+        let last = c.last(&s.db, s.now());
+        let e_ = age(t, &s.since(last));
+        let full = |at: DateTime<Utc>| {
+            let day = at.with_timezone(&Local).format("%b %-d, %Y").to_string();
+            t!("crm_table.last_contact", at = worded(&day))
+        };
+        e = e.child(match last {
+            Some(at) => e_.help(full(at)),
+            None => e_,
+        });
     }
     let name = c.name();
     let e = end_row(e, s, (&main.id, name), label(s, c, &steps));
@@ -338,7 +348,7 @@ pub(super) fn card(s: &State, c: &Customer, room: f32) -> El {
         None => step.child(cut(t!("crm_table.no_next_step"), BODY, t.ink3)),
     };
     let last = c
-        .contacted()
+        .last(&s.db, s.now())
         .filter(|at| (s.now() - *at).num_days() >= LONG);
     let last = last.map(|at| worded(&s.since(Some(at))).into_owned());
     let last = last.map(|at| t!("crm_table.last_contact", at = at));

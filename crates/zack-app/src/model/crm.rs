@@ -638,12 +638,39 @@ impl<'a> Customer<'a> {
         deal.or_else(|| Some(person()?.project.clone()))
             .unwrap_or_default()
     }
-    /// The last call, mail or meeting with any of them.
-    pub fn contacted(&self) -> Option<DateTime<Utc>> {
-        let deal = self.deal.and_then(|d| d.contacted);
-        let firm = self.firm.and_then(|c| c.contacted);
-        let people = self.people.iter().map(|c| c.contacted);
-        people.chain([deal, firm]).max().flatten()
+    /// What its history is about: all that it is made of, and its other deals, also closed ones.
+    fn past(&self, db: &Db) -> Vec<RecordId> {
+        let mut all = self.records();
+        let deals = self.named().map(|r| db.deals_of(&r.id));
+        let deals = deals.into_iter().flatten();
+        all.extend(deals.map(|d| RecordId::new(CrmKind::Deal, &*d.id)));
+        all
+    }
+    /// What was said and written down with them, newest first. The history shows it.
+    pub fn notes(&self, db: &'a Db) -> Vec<&'a Note> {
+        let mut seen = HashSet::new();
+        let past = self.past(db);
+        let all = past.iter().flat_map(|r| db.notes_of(&r.id));
+        let mut all: Vec<_> = all.filter(|n| seen.insert(&*n.id)).collect();
+        all.sort_by_key(|n| std::cmp::Reverse(n.at));
+        all
+    }
+    /// When the newest of it was that has happened by now. The row counts from here.
+    pub fn last(&self, db: &Db, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let past = self.past(db);
+        let here = past.iter().filter_map(|r| {
+            let mut notes = db.notes_of(&r.id).into_iter();
+            notes.find(|n| n.at <= now).map(|n| n.at)
+        });
+        // Of what an import brought the server knows the day. The history asks for that of the
+        // company with its people, or of the one person.
+        let theirs = |p: &&&Contact| match self.firm {
+            Some(f) => p.companies.contains(&f.id.to_string()),
+            None => self.people.first().is_some_and(|x| x.id == p.id),
+        };
+        let people = self.people.iter().filter(theirs).filter_map(|p| p.last);
+        let firm = self.firm.and_then(|f| f.last);
+        here.chain(people).chain(firm).max()
     }
     /// The open issues about it, the next one first. What names another deal belongs to that one.
     pub fn steps(&self, db: &'a Db) -> Vec<&'a Issue> {

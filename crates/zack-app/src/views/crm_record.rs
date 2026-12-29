@@ -1,11 +1,11 @@
 //! An open customer, in the panel of an issue: its name and facts, what comes next, its people, what
 //! happened, and the box to write in.
 use super::crm::{LATER, stage_ring};
-use super::inspector::{self, empty_chip, entry, happened, line, prop_chip, section_with};
+use super::inspector::{self, chip_in, empty_chip, entry, happened, line, prop_chip, section_with};
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
-use crate::model::{Company, Contact, CrmKind, Customer, Direction, Note, NoteKind, RecordId};
+use crate::model::{Company, Contact, CrmKind, Customer, Direction, Note, NoteKind, RecordId, St};
 use crate::state::crm_field as field;
 use crate::state::crm_lists;
 use crate::state::crm_merge;
@@ -17,8 +17,6 @@ use zack_proto::crm_fields::{Holds, Known};
 
 /// So many steps or people are there at once. The rest is one press away.
 const FEW: usize = 5;
-/// So many facts beside the stage, the person in charge, the project and the amount.
-const FACTS: usize = 3;
 
 pub(super) fn view(s: &State) -> Option<El> {
     let t = &s.t;
@@ -79,7 +77,8 @@ fn then(s: &State) -> Option<El> {
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.crm.record.then)
         .on_submit(on(Act::Comment));
-    let e = field(t, input, x.then.focused).mt(6.0);
+    // What stands here becomes the next step above, and looks like one.
+    let e = field_after(t, Some(ring(t, St::Todo)), input, x.then.focused).mt(6.0);
     Some(e.children(planned(s, &x.then.text)))
 }
 /// The day and the time that were read out of the line.
@@ -178,16 +177,14 @@ fn facts(s: &State, r: &RecordId) -> Vec<(u8, El)> {
         // Money, a page and an address say themselves what they are.
         let plain = matches!(&*key, "cents" | "website" | "domain" | "address");
         let label = format!("{}: {said}", field::name(&f));
-        let said = said.trim_start_matches("https://").to_owned();
-        let said = if plain {
-            said
-        } else {
-            format!("{} {said}", field::name(&f))
-        };
+        let said = cut(said.trim_start_matches("https://"), META_M, t.ink2);
+        let name = (!plain).then(|| txt(field::name(&f), META_M, t.ink3));
+        let said = row().gap(5.0).min_w(0.0).children(name).child(said);
         let act = Do::Edit(r.clone(), key.clone().into_owned()).into();
         let key_ = format!("field-{key}");
-        let mark = ic(field_icon(&key), 14.0, t.ink3);
-        let chip = prop_chip(s, key_, label, mark, &said, act);
+        // The team's own have no picture of their own.
+        let mark = (place != 1).then(|| ic(field_icon(&key), 14.0, t.ink3));
+        let chip = chip_in(s, key_, label, mark, said, act);
         all.push((place, chip.max_w(280.0)));
     }
     // One that says nothing yet stands there as soon as somebody types in it.
@@ -270,15 +267,17 @@ fn rest(s: &State, what: Adding, all: usize) -> Option<El> {
     let most = most(what);
     let words = match shown {
         true => t!("crm_app.less").to_string(),
+        false if what == Adding::Person => tn!("crm_box.more_people", all.checked_sub(most)?),
         false => tn!("crm_box.more", all.checked_sub(most)?),
     };
     let e = ghost(t, &words, t.ink3, Do::All(what).into());
     let e = e.key(format!("all-{what:?}"));
     let e = if what == Adding::Fact { e } else { e.ml(-8.0) };
-    (all > most).then(|| row().child(e))
+    (all > most).then(|| row().min_h(26.0).items_center().child(e))
 }
+/// Of the facts only the stage, the person in charge, the project and the amount are there at once.
 fn most(what: Adding) -> usize {
-    if what == Adding::Fact { FACTS } else { FEW }
+    if what == Adding::Fact { 0 } else { FEW }
 }
 fn few(s: &State, what: Adding, all: usize) -> usize {
     match s.crm.record.all.contains(&what) {

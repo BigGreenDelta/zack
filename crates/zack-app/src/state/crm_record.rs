@@ -836,6 +836,10 @@ impl State {
         let Some((f, data)) = field::find(r.kind, &name, &own).zip(self.record_data(r)) else {
             return;
         };
+        // What somebody fills in stays in sight.
+        if r.kind != CrmKind::Contact && !["cents", "phone"].contains(&&*name) {
+            self.crm.record.all.insert(Adding::Fact);
+        }
         let v = field::value(&data, &name);
         if f.holds() == Holds::Yesno {
             return self.put_field(r, &name, field::patch(&name, json!(*v != true)));
@@ -916,22 +920,12 @@ impl State {
         }
         self.crm.record.past.asked = self.crm_ask(Asker::Record, "note.list", input);
     }
-    /// What happened with a customer, newest first. What names only another deal belongs there.
-    pub fn timeline(&self, c: &Customer) -> Vec<&Note> {
-        let all = c.records();
-        let mut notes: Vec<&Note> = vec![];
-        for r in &all {
-            notes.extend(self.db.notes_of(&r.id));
-        }
+    /// What happened with the open customer, newest first, with what an import brought.
+    pub fn timeline<'a>(&'a self, c: &Customer<'a>) -> Vec<&'a Note> {
+        let mut notes = c.notes(&self.db);
+        let mut seen: HashSet<&str> = notes.iter().map(|n| &*n.id).collect();
         let older = self.crm.record.past.notes.iter();
-        notes.extend(older.filter(|n| self.db.notes.by_id(&n.id).is_none()));
-        let own = c.deal.map(|d| &*d.id);
-        let mut seen = HashSet::new();
-        notes.retain(|n| {
-            let mut deals = n.about.iter().filter(|r| r.kind == CrmKind::Deal);
-            let mine = deals.clone().next().is_none() || deals.any(|r| Some(&*r.id) == own);
-            mine && seen.insert(&*n.id)
-        });
+        notes.extend(older.filter(|n| seen.insert(&n.id)));
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));
         notes
     }
@@ -1046,10 +1040,13 @@ impl State {
             return false;
         };
         let lost = c.stage.is_some_and(|x| x.kind == StageKind::Lost) && d.reason.is_none();
-        lost && self
-            .timeline(&c)
-            .first()
-            .is_none_or(|n| n.at < d.stage_since)
+        // What was said about another deal does not tell why.
+        let other = |n: &Note| {
+            let mut deals = n.about.iter().filter(|r| r.kind == CrmKind::Deal);
+            deals.clone().next().is_some() && deals.all(|r| r.id != d.id)
+        };
+        let mut notes = self.timeline(&c).into_iter().filter(|n| !other(n));
+        lost && notes.next().is_none_or(|n| n.at < d.stage_since)
     }
 }
 fn address(data: &Value) -> String {

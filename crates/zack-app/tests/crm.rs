@@ -346,6 +346,18 @@ fn a_card_goes_to_another_stage_by_hand_and_by_menu() {
     assert!(ui.s().lift.is_none());
     ui.keys("z");
     assert_eq!(ui.deal(&id).stage, stages[0]);
+    // A stage folded to its edge takes a card and stays folded, as Done does with issues.
+    let won = stage(stages[3]);
+    assert!(ui.s().folded(&won) && ui.s().folded(&stage("")));
+    let edge = ui.at(&format!("col-{}", won.key()));
+    ui.drag(ui.at(&format!("row-{id}")), edge);
+    assert_eq!(ui.deal(&id).stage, stages[3]);
+    assert!(ui.s().folded(&won));
+    ui.keys("z");
+    // Nobody loses a deal by a drop.
+    let none = ui.at(&format!("col-{}", stage("").key()));
+    ui.drag(ui.at(&format!("row-{id}")), none);
+    assert_eq!(ui.deal(&id).stage, stages[0]);
     // Two at once, with the menu of an issue's status.
     ui.run(Act::Close);
     let two = ui.ids(0)[..2].to_vec();
@@ -462,6 +474,80 @@ fn a_project_shows_whose_deal_or_person_it_has() {
     });
     ui.settle();
     assert!(here(ui.s(), &deal));
+}
+
+/// The row counts from the newest entry that the history beside it shows, whatever that is about.
+#[test]
+fn the_row_counts_from_the_newest_entry_of_the_history() {
+    let agree = |s: &State| {
+        let deck = s.crm_deck();
+        let rows = deck.groups.iter().flat_map(|g| &g.1);
+        for c in rows.filter_map(|n| s.db.customer_at(deck.id(&s.db, *n)?)) {
+            let shown = s.timeline(&c).into_iter().map(|n| n.at);
+            let shown = shown.filter(|at| *at <= s.now()).max();
+            assert_eq!(c.last(&s.db, s.now()), shown, "{}", c.name());
+        }
+    };
+    let mut ui = Ui::customers(false);
+    agree(ui.s());
+    // A company with an open deal and a closed one, and somebody who works there.
+    let s = ui.s();
+    let mut open = s.db.deals.iter().filter_map(|d| s.db.customer_at(&d.id));
+    let (row, closed, person) = open
+        .find_map(|c| {
+            let (deal, firm) = (c.deal?, c.firm?);
+            let mut others = s.db.deals_of(&firm.id).into_iter();
+            let other = others.find(|d| d.id != deal.id && d.closed.is_some())?;
+            let person = c.people.last()?.id.clone();
+            deal.closed
+                .is_none()
+                .then(|| (deal.id.clone(), other.id.clone(), person))
+        })
+        .unwrap();
+    let hours = |n| s.now() - chrono::TimeDelta::hours(n);
+    let about = [
+        (
+            RecordId::new(CrmKind::Deal, &*closed),
+            NoteKind::Call,
+            hours(9),
+        ),
+        (
+            RecordId::new(CrmKind::Contact, &*person),
+            NoteKind::Email,
+            hours(6),
+        ),
+        (
+            RecordId::new(CrmKind::Deal, &*row),
+            NoteKind::Note,
+            hours(3),
+        ),
+    ];
+    for (n, (r, kind, at)) in about.into_iter().enumerate() {
+        let note = Note {
+            kind,
+            about: vec![r],
+            ..Note::blank(&format!("said-{n}"), at)
+        };
+        ui.0.update(|s, _| s.db.notes.push(note.into()));
+        agree(ui.s());
+        let c = ui.s().db.customer_at(&row).unwrap();
+        assert_eq!(c.last(&ui.s().db, ui.s().now()), Some(at));
+    }
+    // What is planned has not happened yet.
+    let soon = ui.s().now() + chrono::TimeDelta::hours(5);
+    let r = RecordId::new(CrmKind::Deal, &*row);
+    let note = Note {
+        kind: NoteKind::Meeting,
+        about: vec![r],
+        ..Note::blank("planned", soon)
+    };
+    ui.0.update(|s, _| s.db.notes.push(note.into()));
+    agree(ui.s());
+    ui.settle();
+    // Under the pointer it says what it is, and the whole day.
+    let all = ui.0.elements();
+    let mut says = all.iter().filter_map(|e| e.help.as_deref());
+    assert!(says.any(|x| x.starts_with("Last contact: Dec ") && x.ends_with(", 2026")));
 }
 
 /// The sample is what somebody sees first, and the pictures are taken of it.

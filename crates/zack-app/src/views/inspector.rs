@@ -300,13 +300,13 @@ pub(super) fn line(s: &State, id: &str) -> El {
 
 /// A property with its value. Pressing it opens the choices.
 pub(super) fn prop_chip(s: &State, key: String, name: String, g: El, l: &str, act: Act) -> El {
-    chip_in(s, key, name, g, cut(l, META_M, s.t.ink2), act)
+    chip_in(s, key, name, Some(g), cut(l, META_M, s.t.ink2), act)
 }
 /// The same, still empty.
 pub(super) fn empty_chip(s: &State, key: String, name: String, g: El, l: &str, act: Act) -> El {
-    chip_in(s, key, name, g, txt(l, META_M, s.t.ink3), act)
+    chip_in(s, key, name, Some(g), txt(l, META_M, s.t.ink3), act)
 }
-fn chip_in(s: &State, key: String, name: String, g: El, l: El, act: Act) -> El {
+pub(super) fn chip_in(s: &State, key: String, name: String, g: Option<El>, l: El, act: Act) -> El {
     let t = &s.t;
     let e = row()
         .h(26.0)
@@ -316,7 +316,7 @@ fn chip_in(s: &State, key: String, name: String, g: El, l: El, act: Act) -> El {
         .radius(6.0)
         .border(1.0, t.line)
         .hover_fill(t.hover)
-        .child(g)
+        .children(g)
         .child(l);
     focusable(
         e.max_w_full()
