@@ -1,8 +1,17 @@
 // Zack's part of the agent: the first screen and, with `zack agent --on`, hands on another computer.
 // Everything here runs at home. With a visit, `read`, `write`, `edit`, `bash`, `ls`, `!` and `@` go through the
 // socket of `zack agent` and never fall back to this computer: no connection is an error.
-import { createBashTool, createEditTool, createLsTool, createReadTool, createWriteTool } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import {
+	createBashToolDefinition,
+	createEditToolDefinition,
+	createLocalPowerShellOperations,
+	createLsToolDefinition,
+	createPowerShellToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
+	getShellConfig,
+} from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { realpathSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
@@ -12,26 +21,45 @@ import path from "node:path";
 const visit = process.env.ZACK_AGENT_VISIT && JSON.parse(process.env.ZACK_AGENT_VISIT);
 
 export default function (pi) {
+	// Windows has PowerShell, and Bash only from Git.
+	const bash = visit || process.platform !== "win32" || hasBash();
 	pi.on("session_start", (_event, ctx) => {
-		if (ctx.mode === "tui") ctx.ui.setHeader((_tui, theme) => ({ render: (width) => header(ctx, theme, width), invalidate() {} }));
+		if (!visit && process.platform === "win32") {
+			const other = bash ? "powershell" : "bash";
+			pi.setActiveTools(pi.getActiveTools().filter((name) => name !== other));
+		}
+		if (ctx.mode !== "tui") return;
+		const shown = (lines) => (_tui, theme) => ({ render: (width) => wrapped(lines(theme), width), invalidate() {} });
+		ctx.ui.setHeader(shown((theme) => header(theme, bash)));
+		// Above the editor, where it stays in sight also in a small window.
+		ctx.ui.setWidget("zack", shown((theme) => first(ctx, theme)));
 	});
+	if (!bash) pi.on("user_bash", () => ({ operations: createLocalPowerShellOperations() }));
 	if (visit) work(pi);
 }
-
-function header(ctx, theme, width) {
-	const where = visit ? `on ${visit.on}` : "on this computer";
-	const lines = [`${theme.bold("Zack")} ${theme.fg("muted", where)}`];
-	if (ctx.modelRegistry.getAvailable().length === 0) {
-		lines.push(
-			"First choose who does the thinking, once: type /login and press Enter.",
-			"With a ChatGPT plan take OpenAI. Your browser opens, and the sign-in stays on this computer.",
-		);
-	} else {
-		lines.push("Write what you want done and press Enter.");
+function hasBash() {
+	try {
+		return !!getShellConfig();
+	} catch {
+		return false;
 	}
-	lines.push(theme.fg("muted", "Esc stops it · /model changes the model · /new starts over · Ctrl+D ends"));
+}
+
+const wrapped = (lines, width) => lines.flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width - 2)).map((part) => ` ${part}`));
+function header(theme, bash) {
+	const lines = ["", `${theme.bold("Zack")} ${theme.fg("muted", visit ? `on ${visit.on}` : "on this computer")}`];
 	if (visit) lines.push(theme.fg("muted", `What the agent opens on ${visit.on} is sent to the company of the model. This talk is not kept.`));
-	return ["", ...lines.map((line) => truncateToWidth(` ${line}`, width)), ""];
+	if (!bash) lines.push(theme.fg("muted", "Commands, also yours with !, run in PowerShell. With Git for Windows they run in Bash."));
+	lines.push(theme.fg("muted", "Esc stops it · /model changes the model · /new starts over · clear input, then Ctrl+D ends"), "");
+	return lines;
+}
+/** What to do first, until there is a model. */
+function first(ctx, theme) {
+	if (ctx.modelRegistry.getAvailable().length > 0) return [];
+	return [
+		theme.bold("Type /login and press Enter to choose who does the thinking, once."),
+		"For ChatGPT, choose Sign in with an account, then OpenAI. Your browser opens, and the sign-in stays on this computer.",
+	];
 }
 
 // --- the line to `zack agent` ---
@@ -43,45 +71,54 @@ const frame = (kind, bytes) => {
 	return Buffer.concat([head, bytes]);
 };
 
-/** One request on a line of its own. Closing the line stops it over there. */
-function ask(request, { payload, onData, signal } = {}) {
-	return new Promise((resolve, reject) => {
-		const line = connect(visit.socket);
+/** What the person may read as it is. Any other error is one of the line. */
+class Told extends Error {}
+
+/** One request on a line of its own: its parts as they come, then its result. Closing the line stops it over there. */
+async function* parts(request, { payload, signal } = {}) {
+	if (signal?.aborted) throw new Error("aborted");
+	const line = connect(visit.socket);
+	const abort = () => line.destroy(new Error("aborted"));
+	signal?.addEventListener("abort", abort, { once: true });
+	try {
+		line.write(frame("q", Buffer.from(JSON.stringify(request))));
+		line.write(frame("d", payload ?? Buffer.alloc(0)));
 		let rest = Buffer.alloc(0);
-		const settle = (act, value) => {
-			signal?.removeEventListener("abort", abort);
-			line.destroy();
-			act(value);
-		};
-		const abort = () => settle(reject, new Error("aborted"));
-		if (signal?.aborted) return abort();
-		signal?.addEventListener("abort", abort, { once: true });
-		line.on("connect", () => {
-			line.write(frame("q", Buffer.from(JSON.stringify(request))));
-			line.write(frame("d", payload ?? Buffer.alloc(0)));
-		});
-		line.on("data", (bytes) => {
+		for await (const bytes of line) {
 			rest = Buffer.concat([rest, bytes]);
 			while (rest.length >= 5 && rest.length >= 4 + rest.readUInt32BE(0)) {
 				const end = 4 + rest.readUInt32BE(0);
 				const kind = rest.toString("latin1", 4, 5);
 				const body = Buffer.from(rest.subarray(5, end));
 				rest = rest.subarray(end);
-				if (kind === "o") onData?.(body);
-				else if (kind === "r") return settle(resolve, JSON.parse(body.toString()));
-				else return settle(reject, failure(JSON.parse(body.toString())));
+				if (kind === "o") yield body;
+				else if (kind === "r") return JSON.parse(body.toString());
+				else throw failure(JSON.parse(body.toString()));
 			}
-		});
-		line.on("error", () => settle(reject, new Error(`No connection to ${visit.on}.`)));
-		line.on("close", () => settle(reject, new Error(`No connection to ${visit.on}.`)));
-	});
+		}
+		throw new Error("closed");
+	} catch (error) {
+		if (signal?.aborted) throw new Error("aborted");
+		throw error instanceof Told ? error : new Error(`No connection to ${visit.on}.`);
+	} finally {
+		signal?.removeEventListener("abort", abort);
+		line.destroy();
+	}
 }
 const failure = ({ code, message }) =>
-	Object.assign(new Error(code === "ended" ? `The work on ${visit.on} is over.` : message), { code });
+	Object.assign(new Told(code === "ended" ? `The work on ${visit.on} is over.` : message), { code });
+async function ask(request, { onData, ...options } = {}) {
+	const all = parts(request, options);
+	while (true) {
+		const { value, done } = await all.next();
+		if (done) return value;
+		onData?.(value);
+	}
+}
 async function content(request, signal) {
-	const parts = [];
-	await ask(request, { signal, onData: (bytes) => parts.push(bytes) });
-	return Buffer.concat(parts);
+	const got = [];
+	await ask(request, { signal, onData: (bytes) => got.push(bytes) });
+	return Buffer.concat(got);
 }
 
 /** Pi knows this only for files of this computer. */
@@ -95,6 +132,47 @@ function picture(bytes) {
 
 // --- the tools ---
 
+/** The largest file that crosses the line as a whole. */
+const LARGEST = 64 * 1024 * 1024;
+
+/** Reads a text only as far as the tool can show it, 2000 lines or 50 KB, and then corrects what the tool says about the
+    lines behind that: nobody counted them. */
+function beginning(file, { offset, limit }, signal) {
+	const from = Math.max(0, (offset ?? 1) - 1);
+	const until = from + Math.min(limit ?? Infinity, 2001);
+	let cut = false;
+	return {
+		async *read() {
+			let [lines, shown, enough] = [0, 0, false];
+			for await (const bytes of parts({ op: "read", path: file }, { signal })) {
+				// Only another part says that there is more.
+				if (enough) {
+					cut = true;
+					return;
+				}
+				yield bytes;
+				if (lines >= from) shown += bytes.length;
+				for (let at = bytes.indexOf(10); at >= 0; at = bytes.indexOf(10, at + 1)) lines++;
+				enough = lines >= until || shown > 100 * 1024;
+			}
+		},
+		told(result) {
+			const text = result.content[0];
+			if (result.content.length > 1 || text?.type !== "text") return result;
+			const { truncation } = result.details ?? {};
+			if (truncation?.firstLineExceedsLimit) {
+				text.text = `[Line ${from + 1} is longer than 50 KB, the most that read shows.]`;
+			} else if (cut) {
+				text.text = text.text
+					.replace(/\[\d+ more lines in file\. (Use offset=\d+ to continue\.\])$/, "[More lines in file. $1")
+					.replace(/(\[Showing lines \d+-\d+) of \d+(.*\])$/, "$1$2");
+				if (truncation) truncation.totalLines = "many";
+			}
+			return { ...result, structuredContent: text.text };
+		},
+	};
+}
+
 function work(pi) {
 	const far = visit.os === "windows" ? path.win32 : path.posix;
 	const there = (name = ".") => far.resolve(visit.home, name.replace(/^~(?=$|[\\/])/, () => visit.home));
@@ -103,7 +181,9 @@ function work(pi) {
 	const skills = path.join(homedir(), ".agents", "skills");
 	const inside = (folder, file) => file.startsWith(folder + path.sep);
 	const atHome = (name) => {
-		const file = path.resolve(name.replace(/^~(?=$|[\\/])/, () => homedir()));
+		// Any other name is one over there.
+		if (!/^~[\\/]/.test(name) && !path.isAbsolute(name)) return;
+		const file = path.resolve(name.replace(/^~/, () => homedir()));
 		try {
 			if (inside(visit.tmp, file)) return inside(realpathSync(visit.tmp), realpathSync(file)) && file;
 			if (!inside(skills, file)) return;
@@ -113,17 +193,18 @@ function work(pi) {
 	};
 
 	// The tools hand over a path as this computer would complete it, so each call brings its own.
-	const files = (file, signal) => {
-		let bytes;
-		const readFile = () => (bytes ??= content({ op: "read", path: file }, signal));
-		return {
-			access: () => ask({ op: "lstat", path: file }, { signal }),
-			readFile,
-			detectImageMimeType: async () => picture(await readFile()),
-			writeFile: (_path, text) => ask({ op: "write", path: file }, { payload: Buffer.from(text), signal }),
-			mkdir: async () => {},
-		};
-	};
+	const files = (file, signal) => ({
+		access: () => ask({ op: "lstat", path: file }, { signal }),
+		// For pictures and for edits, which need all of it.
+		readFile: async () => {
+			const bytes = await content({ op: "read", path: file, max: LARGEST + 1 }, signal);
+			if (bytes.length > LARGEST) throw new Error(`${file} is larger than 64 MiB. Work on a part of it.`);
+			return bytes;
+		},
+		detectImageMimeType: async () => picture(await content({ op: "read", path: file, max: 12 }, signal)),
+		writeFile: (_path, text) => ask({ op: "write", path: file }, { payload: Buffer.from(text), signal }),
+		mkdir: async () => {},
+	});
 	const shell = {
 		exec: async (command, _cwd, { onData, signal, timeout }) => {
 			const timeoutMs = timeout ? Math.ceil(timeout * 1000) : undefined;
@@ -136,27 +217,27 @@ function work(pi) {
 		},
 	};
 	const replace = (make, operations) => {
-		const tool = make(visit.home);
 		pi.registerTool({
-			...tool,
-			execute: (id, params, signal, onUpdate) =>
-				make(visit.home, { operations: operations(params, signal) }).execute(id, params, signal, onUpdate),
+			...make(visit.home, { exposeSessionEnvironment: false }),
+			execute: (id, params, signal, ...rest) =>
+				make(visit.home, { operations: operations(params, signal) }).execute(id, params, signal, ...rest),
 		});
 	};
-	const read = createReadTool(visit.home);
 	pi.registerTool({
-		...read,
-		execute: (id, params, signal, onUpdate) => {
+		...createReadToolDefinition(visit.home),
+		execute: async (id, params, signal, ...rest) => {
 			const home = atHome(params.path);
-			if (home) return createReadTool(visit.tmp).execute(id, { ...params, path: home }, signal, onUpdate);
-			const operations = files(there(params.path), signal);
-			return createReadTool(visit.home, { operations }).execute(id, params, signal, onUpdate);
+			if (home) return createReadToolDefinition(visit.tmp).execute(id, { ...params, path: home }, signal, ...rest);
+			const file = there(params.path);
+			const part = beginning(file, params, signal);
+			const operations = { ...files(file, signal), createReadStream: part.read };
+			return part.told(await createReadToolDefinition(visit.home, { operations }).execute(id, params, signal, ...rest));
 		},
 	});
-	replace(createWriteTool, (params, signal) => files(there(params.path), signal));
-	replace(createEditTool, (params, signal) => files(there(params.path), signal));
-	replace(createBashTool, () => shell);
-	replace(createLsTool, (params) => {
+	replace(createWriteToolDefinition, (params, signal) => files(there(params.path), signal));
+	replace(createEditToolDefinition, (params, signal) => files(there(params.path), signal));
+	replace(visit.shell === "powershell" ? createPowerShellToolDefinition : createBashToolDefinition, () => shell);
+	replace(createLsToolDefinition, (params) => {
 		const root = there(params.path);
 		let kinds;
 		return {
@@ -197,7 +278,7 @@ function work(pi) {
 	const left = () => Math.max(0, Math.ceil((visit.ends - Date.now()) / 60000));
 	pi.on("input", (_event, ctx) => {
 		if (!over) return { action: "continue" };
-		ctx.ui.notify(`The work on ${visit.on} is over. Ctrl+D closes this window.`, "warning");
+		ctx.ui.notify(`The work on ${visit.on} is over. Clear input, then Ctrl+D closes this.`, "warning");
 		return { action: "handled" };
 	});
 	pi.on("session_start", (_event, ctx) => {
@@ -208,7 +289,7 @@ function work(pi) {
 				dispose: () => clearInterval(timer),
 				invalidate() {},
 				render: (width) => {
-					const state = over ? "the work is over · Ctrl+D closes" : `${left()} min left · Ctrl+D ends it`;
+					const state = over ? "the work is over · clear input, then Ctrl+D closes" : `${left()} min left · clear input, then Ctrl+D ends it`;
 					const look = visit.level === "look" ? " · only looking" : "";
 					const model = ctx.model ? ` · ${ctx.model.id}` : "";
 					return [truncateToWidth(` ${theme.fg("accent", visit.on)}${look} · ${state}${theme.fg("muted", model)}`, width)];

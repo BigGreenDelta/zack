@@ -143,6 +143,10 @@ pub fn bind(path: &Path) -> Result<Listener> {
 }
 /// The name goes with its last process.
 pub fn unbind(_: &Path) {}
+pub fn bind_in(folder: &Path) -> Result<Listener> {
+    bind(&line_in(folder))
+}
+pub fn unbind_in(_: &Path) {}
 /// Whether the other side is a process of this user.
 pub fn same_user(line: &Line) -> bool {
     match line {

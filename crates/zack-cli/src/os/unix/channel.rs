@@ -20,9 +20,35 @@ pub async fn connect(path: &Path) -> io::Result<Line> {
 pub async fn accept(listener: &mut Listener) -> io::Result<Line> {
     listener.accept().await.map(|(line, _)| line)
 }
-/// The place of a line that belongs to this folder.
+/// The place of a line that belongs to this folder. The name of a socket has room for about 100 bytes, so that of a
+/// folder far down gets a folder of its own.
 pub fn line_in(folder: &Path) -> std::path::PathBuf {
-    folder.join("line")
+    let line = folder.join("line");
+    match line.as_os_str().len() < 100 {
+        true => line,
+        false => {
+            let name = folder.file_name().unwrap_or_default().to_string_lossy();
+            format!("/tmp/zack-agent-{name}/line").into()
+        }
+    }
+}
+/// Listens at `line_in` of a folder that has a name nobody could guess.
+pub fn bind_in(folder: &Path) -> Result<Listener> {
+    let line = line_in(folder);
+    if let Some(own) = line.parent().filter(|own| *own != folder) {
+        // Fails if it is there already, so it belongs to nobody else.
+        let mut private = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private.create(own).at(own.display())?;
+    }
+    bind(&line)
+}
+pub fn unbind_in(folder: &Path) {
+    let line = line_in(folder);
+    unbind(&line);
+    if let Some(own) = line.parent().filter(|own| *own != folder) {
+        let _ = take(own, Ours::Empty);
+    }
 }
 /// Whether somebody listens on this socket file.
 pub fn answers(path: &Path) -> bool {

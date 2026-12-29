@@ -28,8 +28,10 @@ use windows_sys::{
     Win32::{
         Foundation::{OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING},
         Storage::FileSystem::{
-            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_RENAME_INFO, FILE_SHARE_DELETE,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, GetFileInformationByHandle, SYNCHRONIZE,
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_NORMAL, FILE_BASIC_INFO,
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
+            GetFileInformationByHandle, GetFileInformationByHandleEx, SYNCHRONIZE,
         },
         System::IO::IO_STATUS_BLOCK,
     },
@@ -234,6 +236,29 @@ pub fn identity(file: &File) -> io::Result<(u64, u64)> {
     }
     let number = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
     Ok((info.dwVolumeSerialNumber.into(), number))
+}
+/// Whether this is a folder, and what changes with every change of it, also with one that nobody wants seen: the file on
+/// the disk, its size and its times.
+pub fn stamp(path: &Path) -> io::Result<(bool, String)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let mut basic = FILE_BASIC_INFO::default();
+    let size = size_of::<FILE_BASIC_INFO>() as u32;
+    // SAFETY: the handle is open, and `basic` is where the answer of this size goes.
+    let known = unsafe {
+        let into = (&raw mut basic).cast();
+        GetFileInformationByHandleEx(file.as_raw_handle(), FileBasicInfo, into, size)
+    };
+    if known == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let meta = file.metadata()?;
+    let times = (basic.LastWriteTime, basic.ChangeTime);
+    let stamp = format!("{:?}", (identity(&file)?, meta.len(), times));
+    Ok((meta.is_dir(), stamp))
 }
 /// Where a path leads behind all links, in the form that people and other programs know.
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
