@@ -1730,7 +1730,7 @@
   "web.no_picture_yet": "Noch kein Bild",
   "web.open_browsers": "Offene Browser",
   "web.stop": "Stoppen",
-  "web.what_these_browsers_are": "Damit nutzen deine Agenten das öffentliche Web. Niemand ist darin angemeldet, und nichts aus deinem eigenen Browser ist darin. Jeder endet von selbst nach 15 Minuten ohne Nutzung, spätestens nach einer Stunde.",
+  "web.what_these_browsers_are": "Damit nutzen deine Agenten das öffentliche Web. Niemand ist dort angemeldet, und mit deinem eigenen Browser haben sie nichts zu tun. Jeder endet von selbst nach 15 Minuten ohne Nutzung, spätestens nach einer Stunde.",
   "webhooks.ask_the_administrator_to_configure": "Wer den Server betreibt, muss dort Slack OAuth einrichten.",
   "webhooks.manage_direct_messages_and_quiet": "Direktnachrichten und Ruhezeiten stellst du unter /slack ein.",
   "webhooks.slack_connected": "Slack ist verbunden",

@@ -105,7 +105,8 @@ sed -i 's|^ZACK_WEB_BROWSER=.*|ZACK_WEB_BROWSER=1|' .env
 ./up.sh > /dev/null || fail "ZACK_WEB_BROWSER=1"
 { has 'COMPOSE_PROFILES=browser' && [ "$(now)" = 'browser ' ] && web 2 true && tells true; } || fail "no browser"
 case $(docker compose ps --format '{{.Ports}}' browser) in *'->'*) fail "a port of the browser is open" ;; esac
-browser() { docker compose exec -T browser bash -c 'curl -s -X "$1" -H "Authorization: Bearer $SONDE_API_TOKEN" -H "Content-Type: application/json" ${3:+-d "$3"} "http://127.0.0.1:7317/api/sessions$2"' - "$@"; }
+if docker compose exec -T browser bash -c 'exec 3<>/dev/tcp/db/5432' 2>/dev/null; then fail "the browser reaches the database"; fi
+browser() { docker compose exec -T zack sh -c 'curl -s -X "$1" -H "Authorization: Bearer $ZACK_WEB_TOKEN" -H "Content-Type: application/json" ${3:+-d "$3"} "http://web:7317/api/sessions$2"' - "$@"; }
 session=$(browser POST '' '{}' | grep -o 'sess_[a-z0-9]*' | head -1)
 [ -n "$session" ] || fail "Chromium does not start in its container"
 for inside in http://searxng:8080/ http://zack:3000/ http://169.254.169.254/latest/ http://127.0.0.1:7317/; do

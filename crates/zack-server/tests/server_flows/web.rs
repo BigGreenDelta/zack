@@ -726,6 +726,25 @@ async fn a_browser_stays_on_the_public_web() {
     {
         here.refused(&format!("e{n}"), input, "invalid_input").await;
     }
+    // It can send a form, so an agent that has to ask first has none. The next act notices.
+    let session = here.open("g1", "https://shop.test/").await;
+    let switch = async |commit: bool| {
+        let sql = "UPDATE actors SET policy=$2 WHERE id=$1";
+        let query = sqlx::query(sql).bind(agent.id("actor_id"));
+        let query = query.bind(json!({ "commit": commit }));
+        query.execute(&lab.pool).await.unwrap();
+    };
+    switch(false).await;
+    let before = sonde.seen().len();
+    let look = json!({ "act": "look", "session": session });
+    let error = here.refused("g2", look, "forbidden").await;
+    assert!(error.to_string().contains("Require my approval"), "{error}");
+    here.refused("g3", open("https://shop.test/"), "forbidden")
+        .await;
+    assert_eq!(sonde.seen().len(), before);
+    let close = json!({ "act": "close", "session": session });
+    assert!(!here.act("g4", close).await.1);
+    switch(true).await;
     // It is a write, so whoever may only read has none.
     sqlx::query(
         "UPDATE connections SET scopes='{read}' WHERE workspace_id=$1 AND client_id='zack-cli'",

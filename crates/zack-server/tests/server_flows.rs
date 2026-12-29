@@ -537,6 +537,8 @@ fn check_page(name: &str, page: &Res) {
     let low = page
         .body
         .replacen(&ours.unwrap_or_default(), "", 1)
+        // The one picture of ours: what the browser of an agent showed. It comes from Zack itself.
+        .replace("<img src=\"/agents/browser/", "")
         .to_lowercase();
     for bad in [
         "<script",

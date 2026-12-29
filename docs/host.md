@@ -90,6 +90,7 @@ Agents can search the web and read public pages through Zack, without an account
 Some pages only work in a browser: they build their text by themselves, or want a click. Set `ZACK_WEB_BROWSER=1` in `deploy/.env` and run `up.sh` again. Sonde then starts with Chromium. That image has 1.5 GB, and it may take 2 GB of memory for itself, so the server should have 8 GB. To turn it off, empty the line and run `up.sh` again.
 
 - An agent opens a page in a browser of its own, clicks, types and reads. It is not your browser: nobody is signed in there, and Zack never types a key of yours into it.
+- An agent for which you chose **Require my approval** has no browser, because it could send a form without you.
 - It reaches only the public web. It ends after 15 minutes without use, and after an hour at the latest. An agent has two at most, a workspace four.
 - You see each one at the top of `/agents`: whose it is, where it is and what it showed last. **Stop** ends it at once.
 - With a Sonde of your own, `ZACK_WEB_BROWSER=1` says that it runs a browser.

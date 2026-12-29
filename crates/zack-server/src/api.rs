@@ -492,16 +492,21 @@ async fn repeated(app: &App, caller: &Caller, wanted: Option<&Outline>, error: &
         error.next_step = format!("Wait for the decision on proposal {first}.");
     }
 }
+/// Closed to an agent whose person wants to approve what it does.
+pub(crate) fn switched(app: &App) -> ApiError {
+    let message =
+        "Your person turned on “Require my approval” for you, and this cannot wait for one.";
+    let mut error = problem(ErrorCode::Forbidden, Some(message.into()));
+    error.next_step = format!(
+        "Ask them to do it, or to change the switch at {}/agents.",
+        app.core.public_origin
+    );
+    error
+}
 /// What an agent has to do instead, where the bare code would leave it guessing.
 fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
     if code == ErrorCode::Forbidden && why() == Some(Why::Switch) {
-        error.message =
-            "Your person turned on “Require my approval” for you, and this cannot wait for one."
-                .into();
-        error.next_step = format!(
-            "Ask them to do it, or to change the switch at {}/agents.",
-            app.core.public_origin
-        );
+        *error = switched(app);
         return;
     }
     if why() == Some(Why::Link) {

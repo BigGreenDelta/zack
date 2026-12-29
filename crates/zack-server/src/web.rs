@@ -13,8 +13,9 @@ use reqwest::{Method, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{borrow::Cow, fmt::Write, sync::Arc, time::Duration};
+use zack_core::{Principal, access::Viewer, rights};
 use zack_proto::{
-    ApiError, ErrorCode, Id, Kind, Operation, UNTRUSTED, WEB_BROWSE, WEB_SEARCH, WebAccess,
+    ApiError, ErrorCode, Id, Kind, Operation, UNTRUSTED, WEB_BROWSE, WEB_SEARCH, WebAccess, WebAct,
     WebBrowseInput, WebOutput, WebReadInput, WebSearchInput,
 };
 
@@ -369,6 +370,12 @@ fn in_time(limiter: &Limiter, workspace: Id, actor: Id) -> Result<(), ApiError> 
         })
 }
 
+/// Whether the person of an agent lets it act without asking. Looked up for every act.
+async fn alone(app: &App, p: Principal) -> Result<bool, ErrorCode> {
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let viewer = Viewer::load(&mut tx, p).await?;
+    Ok(viewer.allowed(rights::ACT))
+}
 /// Runs one of them. `key` is there for a write. The log gets who, what and the host of a page, never a query, the rest
 /// of an address or anything that came back.
 pub(crate) async fn answer(
@@ -401,6 +408,10 @@ pub(crate) async fn answer(
     if op.name == WEB_BROWSE {
         let input: WebBrowseInput = serde_json::from_slice(input).map_err(|_| wrong())?;
         input.validate().map_err(|_| wrong())?;
+        // It can send a form, and nobody could approve that beforehand.
+        if input.act != WebAct::Close && !alone(app, p).await? {
+            return Err(api::switched(app));
+        }
         let _seat = web.open.enter(p.workspace, p.actor)?;
         let who = (p.workspace, p.actor);
         let (host, done) = web.browse(who, input, key.unwrap_or_default()).await;

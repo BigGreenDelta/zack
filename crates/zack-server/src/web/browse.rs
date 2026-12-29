@@ -91,8 +91,8 @@ impl Browsers {
             let mine: Vec<_> = mine.iter().map(|b| b.id.to_string()).collect();
             return Err(refuse(
                 ErrorCode::RateLimited,
-                &format!("You have {} browsers open.", mine.len()),
-                &format!("Go on in one or close one: {}.", mine.join(", ")),
+                format!("You have {} browsers open.", mine.len()),
+                format!("Go on in one or close one: {}.", mine.join(", ")),
             ));
         }
         if theirs.count() >= MOST[1] || running.len() >= MOST[2] {
