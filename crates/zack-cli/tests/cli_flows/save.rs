@@ -509,3 +509,18 @@ async fn broken_utf8_does_not_block_later_speech() {
     assert!(save(&bench).output().await.unwrap().status.success());
     assert_eq!(mock.op("saved.add")[0].json()["title"], "Still here");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn finds_chat_in_a_linked_project_directory() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    bench.home.write(CLAUDE, &log(&[speech(1, "Linked")]));
+    let project = bench.home.0.join(".claude/projects/demo");
+    let target = bench.home.0.join("elsewhere");
+    fs::rename(&project, &target).unwrap();
+    std::os::unix::fs::symlink(target, project).unwrap();
+    assert!(save(&bench).output().await.unwrap().status.success());
+    assert_eq!(mock.op("saved.add")[0].json()["title"], "Linked");
+}

@@ -35,7 +35,7 @@ fn files(root: &Path, depth: usize, visit: &mut impl FnMut(PathBuf) -> Result<()
     for entry in entries {
         let entry = entry.at("Cannot list chat logs")?;
         let kind = entry.file_type().at("Cannot inspect chat log")?;
-        if depth > 0 && kind.is_dir() {
+        if depth > 0 && (kind.is_dir() || (kind.is_symlink() && entry.path().is_dir())) {
             files(&entry.path(), depth - 1, visit)?;
         } else if depth == 0 && kind.is_file() {
             visit(entry.path())?;
