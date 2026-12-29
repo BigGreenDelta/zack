@@ -112,6 +112,13 @@ fn never_null(schema: &mut schemars::Schema) {
         }
     }
 }
+#[macro_use]
+mod crm;
+mod crm_import;
+mod crm_report;
+pub use crm::*;
+pub use crm_import::*;
+pub use crm_report::*;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Row {
@@ -138,6 +145,8 @@ pub enum EntityKind {
     Actor,
     Comment,
     Contact,
+    Company,
+    Deal,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -603,12 +612,13 @@ pub enum Stage {
     Lost,
 }
 record! {
-    /// A person or a company that a project talks to.
+    /// A person whom the team talks to.
     pub struct Contact {
         pub id: Id,
         pub rev: Rev,
-        pub project: Id,
+        pub project: Option<Id>,
         pub name: String,
+        /// The name of the main company, or what somebody wrote there.
         pub company: Option<String>,
         pub email: Option<String>,
         pub phone: Option<String>,
@@ -619,6 +629,30 @@ record! {
         pub scope: Scope,
         pub creator: Id,
         pub archived: bool,
+        /// What they do there.
+        pub title: Option<String>,
+        /// Further addresses.
+        pub emails: Option<Vec<String>>,
+        pub mobile: Option<String>,
+        /// The first one is the main one.
+        pub companies: Option<Vec<Id>>,
+        pub website: Option<String>,
+        pub linkedin: Option<String>,
+        pub address: Option<String>,
+        pub zip: Option<String>,
+        pub city: Option<String>,
+        pub country: Option<String>,
+        pub lifecycle: Option<Lifecycle>,
+        pub lead: Option<LeadStatus>,
+        /// Asked for no more mail.
+        pub no_mail: Option<bool>,
+        pub fields: Option<FieldValues>,
+        /// Where they came from, like `hubspot`.
+        pub source: Option<String>,
+        /// The last thing that happened, and the last call, mail or meeting.
+        pub last: Option<Time>,
+        pub contacted: Option<Time>,
+        pub created: Option<Time>,
     }
 }
 #[derive(
@@ -628,20 +662,35 @@ record! {
 pub enum NoteKind {
     Note,
     Meeting,
+    Call,
+    Email,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-/// One entry in the timeline of a contact. `[[Z-12]]` and `[[page-name]]` in the text are links.
-pub struct ContactNote {
-    pub id: Id,
-    pub rev: Rev,
-    pub contact: Id,
-    pub kind: NoteKind,
-    pub at: Time,
-    pub text: String,
-    pub attendees: Vec<String>,
-    pub author: Id,
-    pub archived: bool,
+record! {
+    /// What was said or done with a customer. `[[Z-12]]` and `[[page-name]]` in the text are links.
+    pub struct ContactNote {
+        pub id: Id,
+        pub rev: Rev,
+        /// The first contact it is about.
+        pub contact: Option<Id>,
+        pub kind: NoteKind,
+        pub at: Time,
+        pub text: String,
+        pub attendees: Vec<String>,
+        pub author: Id,
+        pub archived: bool,
+        /// Everybody and everything it is about.
+        pub about: Option<About>,
+        pub title: Option<String>,
+        /// How a call or a meeting ended, like `connected`.
+        pub outcome: Option<String>,
+        pub direction: Option<Direction>,
+        pub minutes: Option<u32>,
+        /// Of a mail.
+        pub from: Option<String>,
+        pub to: Option<Vec<String>>,
+        pub pinned: Option<bool>,
+        pub source: Option<String>,
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -888,6 +937,10 @@ record! {
         pub stand: Option<Stand>,
         pub due_on: Option<Date>,
         pub planned_on: Option<Date>,
+        // The customers it is about, and what kind of work with them it is. `due_time` is `14:30`.
+        pub about: Option<About>,
+        pub task: Option<TaskKind>,
+        pub due_time: Option<Short<5>>,
     }
     pub struct Patch {
         #[serde(
@@ -918,6 +971,9 @@ record! {
         pub stand: Option<Option<Stand>>,
         pub due_on: Option<Option<Date>>,
         pub planned_on: Option<Option<Date>>,
+        pub about: Option<Option<About>>,
+        pub task: Option<Option<TaskKind>>,
+        pub due_time: Option<Option<Short<5>>>,
         pub renew_backlog: Option<bool>,
         pub archived: Option<bool>,
         pub position: Option<f64>,
@@ -1004,6 +1060,9 @@ issues! {
     pub archived: Option<bool>,
     // Its place in the order set by hand. Without one its number counts.
     pub position: Option<f64>,
+    pub about: Option<About>,
+    pub task: Option<TaskKind>,
+    pub due_time: Option<String>,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -1850,6 +1909,12 @@ replica_kinds! {
     "pr_link" => PrLink,
     "contact" => Contact,
     "contact_note" => ContactNote,
+    "company" => Company,
+    "deal" => Deal,
+    "crm_pipeline" => Pipeline,
+    "crm_field" => Field,
+    "crm_view" => CrmView,
+    "crm_settings" => CrmSettings,
     "time_project" => TimeProject,
     "time_lock" => TimeLock,
     "time_entry" => TimeEntry,
@@ -1969,6 +2034,12 @@ pub enum PublicDto {
     PrLink(Box<PrLink>),
     Contact(Box<Contact>),
     ContactNote(Box<ContactNote>),
+    Company(Box<Company>),
+    Deal(Box<Deal>),
+    Pipeline(Box<Pipeline>),
+    Field(Box<Field>),
+    CrmView(Box<CrmView>),
+    CrmSettings(Box<CrmSettings>),
     WorkspaceParts(Box<WorkspaceParts>),
     TimeProject(Box<TimeProject>),
     TimeLock(Box<TimeLock>),
@@ -2205,6 +2276,15 @@ record! {
         pub id: Option<Id>,
         pub stage: Option<Stage>,
         pub archived: Option<bool>,
+        /// Words in the name, the addresses and the other fields.
+        pub text: Option<Short<200>>,
+        pub rules: Option<Rules>,
+        pub sort: Option<Vec<Sort>>,
+        pub company: Option<Id>,
+        pub owner: Option<Id>,
+        /// Nothing happened for so many days.
+        #[schemars(range(min = 1, max = 3650))]
+        pub quiet_days: Option<u32>,
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,
         pub cursor: Option<String>,
@@ -2216,13 +2296,13 @@ record! {
     pub struct ContactSaveInput {
         pub id: Id,
         pub expected: Rev,
-        /// A new contact needs a project and a name.
-        pub project: Option<Id>,
+        pub project: Option<Option<Id>>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
             deserialize_with = "optional_text::<_, 180>"
         )]
+        /// A new contact needs this or a mail address.
         #[schemars(with = "String", length(min = 1, max = 180))]
         pub name: Option<String>,
         #[serde(
@@ -2252,6 +2332,25 @@ record! {
         pub next: Option<Option<Id>>,
         pub scope: Option<Scope>,
         pub archived: Option<bool>,
+        pub title: Option<Option<Short<160>>>,
+        #[schemars(length(max = 20))]
+        pub emails: Option<Vec<Short<254>>>,
+        pub mobile: Option<Option<Short<60>>>,
+        /// The first one is the main one.
+        #[schemars(length(max = 20))]
+        pub companies: Option<Vec<Id>>,
+        pub website: Option<Option<Short<500>>>,
+        pub linkedin: Option<Option<Short<500>>>,
+        pub address: Option<Option<Short<300>>>,
+        pub zip: Option<Option<Short<30>>>,
+        pub city: Option<Option<Short<160>>>,
+        pub country: Option<Option<Short<160>>>,
+        pub lifecycle: Option<Option<Lifecycle>>,
+        pub lead: Option<Option<LeadStatus>>,
+        pub no_mail: Option<bool>,
+        pub fields: Option<FieldPatch>,
+        /// A person told you to replace what a person wrote by hand.
+        pub told: Option<bool>,
     }
 }
 pub type ContactSaveOutput = Contact;
@@ -2260,8 +2359,11 @@ record! {
     pub struct NoteSaveInput {
         pub id: Id,
         pub expected: Rev,
-        /// A new note needs a contact and a text.
+        /// A new note needs a text or a title, and somebody it is about: this contact, or `about`.
         pub contact: Option<Id>,
+        /// With `companies` or `deals` left out, a new one is also about the main company and the
+        /// open deals of its contacts. An empty list keeps it from that.
+        pub about: Option<About>,
         /// A new note is a plain one.
         pub kind: Option<NoteKind>,
         /// When it happened. A new note without it happened now.
@@ -2276,6 +2378,18 @@ record! {
         #[schemars(length(max = 50))]
         pub attendees: Option<Option<Vec<String>>>,
         pub archived: Option<bool>,
+        pub title: Option<Option<Short<300>>>,
+        /// Of a call: `connected`, `no_answer`, `busy`, `voicemail`, `wrong_number`. Of a meeting:
+        /// `planned`, `done`, `moved`, `no_show`, `canceled`.
+        pub outcome: Option<Option<Short<80>>>,
+        pub direction: Option<Option<Direction>>,
+        #[schemars(range(max = 10_000))]
+        pub minutes: Option<Option<u32>>,
+        /// Of a mail.
+        pub from: Option<Option<Short<254>>>,
+        #[schemars(length(max = 100))]
+        pub to: Option<Option<Vec<Short<254>>>>,
+        pub pinned: Option<bool>,
     }
 }
 pub type NoteSaveOutput = ContactNote;

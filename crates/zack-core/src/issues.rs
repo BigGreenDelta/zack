@@ -43,13 +43,25 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         ready: row.get::<bool, _>("ready").then_some(true),
         archived: row.get::<bool, _>("archived").then_some(true),
         position: Some(row.get("place")).filter(|p| *p != 0.0),
+        about: about(row.get("about_contacts"), row.get("about_companies"), row.get("about_deals")),
+        task: row.maybe("task")?,
+        due_time: row.get("due_time"),
     })
+}
+/// Nothing is left out as nothing.
+pub(crate) fn about(contacts: Vec<Id>, companies: Vec<Id>, deals: Vec<Id>) -> Option<About> {
+    let about = About {
+        contacts: Some(contacts).filter(|c| !c.is_empty()),
+        companies: Some(companies).filter(|c| !c.is_empty()),
+        deals: Some(deals).filter(|d| !d.is_empty()),
+    };
+    (!about.is_empty()).then_some(about)
 }
 macro_rules! issue_columns {
     () => {
         concat!("i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
          i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
-         i.position::float8 AS place,
+         i.position::float8 AS place,i.about_contacts,i.about_companies,i.about_deals,i.task,i.due_time,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels,",
          issue_blocked!()," AS blocked,",issue_ready!()," AS ready")
     };
@@ -561,6 +573,9 @@ const LIST: &str = concat!(
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
          f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,0::float8,
+         ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'about'->'contacts','[]')) x),
+         ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'about'->'companies','[]')) x),
+         ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'about'->'deals','[]')) x),f->>'task',NULLIF(f->>'due_time',''),
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x),false,false
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
@@ -939,6 +954,7 @@ async fn write(
            cycle_id=$11,scope=$12,stand=$13,due_on=$14,planned_on=$15,status=$16,expires_at=$17,evidence=$18,
            review_at=CASE WHEN $16<>'in_review' THEN NULL WHEN status='in_review' THEN review_at ELSE clock_timestamp() END,
            archived_at=CASE WHEN $20 THEN COALESCE(archived_at,now()) END,position=$21,
+           about_contacts=$22,about_companies=$23,about_deals=$24,task=$25,due_time=$26,
            rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 AND rev=$19",
     )
     .bind(viewer.workspace)
@@ -962,6 +978,11 @@ async fn write(
     .bind(i.rev.get())
     .bind(i.archived == Some(true))
     .bind(i.position.unwrap_or(0.0))
+    .bind(i.about.as_ref().map(About::contacts).unwrap_or_default())
+    .bind(i.about.as_ref().map(About::companies).unwrap_or_default())
+    .bind(i.about.as_ref().map(About::deals).unwrap_or_default())
+    .bind(i.task.as_ref().map(wire))
+    .bind(&i.due_time)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -1040,6 +1061,9 @@ async fn from_fields(
         ready: None,
         archived: None,
         position: None,
+        about: f.about.clone().filter(|a| !a.is_empty()),
+        task: f.task,
+        due_time: f.due_time.clone().and_then(Short::filled),
     })
 }
 
@@ -1443,6 +1467,15 @@ async fn candidate(
         ($($field:ident)*) => { $(if let Some(v) = &p.$field { i.$field = v.clone(); })* };
     }
     take!(body project side assignee parent milestone cycle stand due_on planned_on);
+    if let Some(about) = &p.about {
+        i.about = about.clone().filter(|a| !a.is_empty());
+    }
+    if let Some(task) = p.task {
+        i.task = task;
+    }
+    if let Some(time) = &p.due_time {
+        i.due_time = time.clone().and_then(Short::filled);
+    }
     if let Some(title) = &p.title {
         i.title.clone_from(title);
     }

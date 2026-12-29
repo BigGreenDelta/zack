@@ -516,6 +516,9 @@ fn fields(
         stand: None,
         due_on: None,
         planned_on: None,
+        about: None,
+        task: None,
+        due_time: None,
     }
 }
 

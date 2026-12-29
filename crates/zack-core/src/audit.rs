@@ -540,7 +540,10 @@ async fn undo_save(
         "contact_note" => {
             let note = contacts::notes(tx, viewer, &[id]).await?.pop();
             let audience = match &note {
-                Some(n) => contacts::audience(tx, workspace, n.contact).await?,
+                Some(ContactNote {
+                    contact: Some(on), ..
+                }) => contacts::audience(tx, workspace, *on).await?,
+                Some(_) => return Err(Unavailable),
                 None => Audience::default(),
             };
             ("contact_notes", note.map(|v| json(&v)), audience)

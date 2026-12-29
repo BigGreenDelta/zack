@@ -541,7 +541,7 @@ impl Book {
         notes.sort_by_key(|(id, note)| (note.at, *id));
         for row in data.each::<Contact>("contact") {
             let (id, contact) = row?;
-            let (owner, from) = self.owner("project", Some(contact.project));
+            let (owner, from) = self.owner("project", contact.project);
             let head = [
                 Some(contact.name),
                 contact.company,
@@ -555,7 +555,7 @@ impl Book {
             let next = contact.next.map(|next| format!("issue:{next}"));
             let next = next.and_then(|next| self.to(&from, &next));
             entry.extend(next.map(|next| format!(" · next: {next}")));
-            for (_, note) in notes.iter().filter(|(_, note)| note.contact == id) {
+            for (_, note) in notes.iter().filter(|(_, note)| note.contact == Some(id)) {
                 let with = plain(&note.attendees.join(", "));
                 let text = self.markdown(&from, &note.text);
                 entry.push_str(&format!(

@@ -589,7 +589,8 @@ macro_rules! canonical {
 }
 fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
-        MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave TimeList TimeSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
+        MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave NoteList CompanyList CompanySave DealList DealSave
+        CrmSetup CrmSave CrmMerge CrmReport CrmImport TimeList TimeSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment TalkRead ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
@@ -845,7 +846,13 @@ async fn replayed(
             json(&fact)
         }
         // These answer with the subject alone, which was checked, and with what everybody may know.
+        // A shared customer names nothing private, see `crm`.
         Input::NoteSave(_)
+        | Input::CompanySave(_)
+        | Input::DealSave(_)
+        | Input::CrmSave(_)
+        | Input::CrmMerge(_)
+        | Input::CrmImport(_)
         | Input::ProjectSave(_)
         | Input::MilestoneSave(_)
         | Input::CycleSave(_)
@@ -868,6 +875,11 @@ async fn replayed(
         | Input::EventList(_)
         | Input::ProjectList(_)
         | Input::ContactList(_)
+        | Input::NoteList(_)
+        | Input::CompanyList(_)
+        | Input::DealList(_)
+        | Input::CrmSetup(_)
+        | Input::CrmReport(_)
         | Input::TimeList(_)
         | Input::IssueList(_)
         | Input::IssueGet(_)

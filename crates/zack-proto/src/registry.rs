@@ -138,6 +138,16 @@ registry! {
 "contact.list",ContactList,ContactListInput,ContactListOutput,Read,Public,true;
 "contact.save",ContactSave,ContactSaveInput,ContactSaveOutput,Write,Public,true;
 "note.save",NoteSave,NoteSaveInput,NoteSaveOutput,Write,Public,true;
+"note.list",NoteList,NoteListInput,NoteListOutput,Read,Public,true;
+"company.list",CompanyList,CompanyListInput,CompanyListOutput,Read,Public,true;
+"company.save",CompanySave,CompanySaveInput,CompanySaveOutput,Write,Public,true;
+"deal.list",DealList,DealListInput,DealListOutput,Read,Public,true;
+"deal.save",DealSave,DealSaveInput,DealSaveOutput,Write,Public,true;
+"crm.setup",CrmSetup,CrmSetupInput,CrmSetupOutput,Read,Public,true;
+"crm.save",CrmSave,CrmSaveInput,CrmSaveOutput,Write,Public,true;
+"crm.merge",CrmMerge,CrmMergeInput,CrmMergeOutput,Destructive,Public,true;
+"crm.report",CrmReport,CrmReportInput,CrmReportOutput,Read,Public,true;
+"crm.import",CrmImport,CrmImportInput,CrmImportOutput,Write,Public,false;
 "time.list",TimeList,TimeListInput,TimeListOutput,Read,Public,true;
 "time.save",TimeSave,TimeSaveInput,TimeSaveOutput,Write,Public,true;
 "issue.list",IssueList,IssueListInput,IssueListOutput,Read,Public,true;
@@ -317,6 +327,9 @@ impl Input {
             EventList(v) => v.limit,
             ProjectList(v) => v.limit,
             ContactList(v) => v.limit,
+            CompanyList(v) => v.limit,
+            DealList(v) => v.limit,
+            NoteList(v) => v.limit,
             TimeList(v) => v.limit,
             IssueList(v) => v.limit,
             IssueGet(v) => v.limit,
@@ -374,14 +387,25 @@ impl Input {
             PageSave(v) if v.markdown.len() > 256 * 1024 => return Err(ErrorCode::TooLarge),
             ProjectSave(v) => v.side.is_none() || v.tier == Tier::Produkt,
             CycleSave(v) => v.start < v.end,
-            NoteSave(v) => {
-                let one = |a: &String| !a.trim().is_empty() && a.chars().count() <= 180;
-                v.text.as_ref().is_none_or(|t| !t.trim().is_empty())
-                    && v.attendees
-                        .iter()
-                        .flatten()
-                        .all(|all| all.len() <= 50 && all.iter().all(one))
+            NoteSave(v) => v.valid(),
+            NoteList(v) => v.valid(),
+            ContactList(v) => v.valid(),
+            ContactSave(v) => v.valid(),
+            CompanyList(v) => v.valid(),
+            CompanySave(v) => v.valid(),
+            DealList(v) => v.valid(),
+            DealSave(v) => v.valid(),
+            CrmSave(v) => v.valid(),
+            CrmMerge(v) => v.keep != v.gone && v.of != CrmKind::Task,
+            CrmReport(v) => !matches!((v.from, v.to), (Some(a), Some(b)) if b < a),
+            CrmImport(v) => v.valid(),
+            IssueCreate(v) => {
+                crate::dto::task_valid(v.fields.about.as_ref(), v.fields.due_time.as_ref())
             }
+            IssueUpdate(v) => crate::dto::task_valid(
+                v.patch.about.as_ref().and_then(|a| a.as_ref()),
+                v.patch.due_time.as_ref().and_then(|t| t.as_ref()),
+            ),
             TimeList(v) => {
                 !matches!((v.from, v.to), (Some(a), Some(b)) if b < a)
                     && v.company.as_ref().is_none_or(|c| c.chars().count() <= 160)

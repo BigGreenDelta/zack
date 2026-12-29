@@ -31,7 +31,44 @@ fn contact(row: &PgRow) -> Result<Contact, ErrorCode> {
         scope: row.code("scope")?,
         creator: row.get("creator_id"),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
+        title: row.get("title"),
+        emails: some(row.get("emails")),
+        mobile: row.get("mobile"),
+        companies: some(row.get("companies")),
+        website: row.get("website"),
+        linkedin: row.get("linkedin"),
+        address: row.get("address"),
+        zip: row.get("zip"),
+        city: row.get("city"),
+        country: row.get("country"),
+        lifecycle: maybe(row, "lifecycle")?,
+        lead: maybe(row, "lead")?,
+        no_mail: row.get::<bool, _>("no_mail").then_some(true),
+        fields: values(row)?,
+        source: row.get("source"),
+        last: row.get("last_at"),
+        contacted: row.get("contacted_at"),
+        created: Some(row.get("created_at")),
     })
+}
+/// An empty list is left out.
+pub(crate) fn some<T>(list: Vec<T>) -> Option<Vec<T>> {
+    (!list.is_empty()).then_some(list)
+}
+/// A word of the wire in a column that can be empty.
+pub(crate) fn maybe<T: serde::de::DeserializeOwned>(
+    row: &PgRow,
+    name: &str,
+) -> Result<Option<T>, ErrorCode> {
+    let word: Option<String> = row.get(name);
+    word.map(|w| serde_json::from_value(w.into()).map_err(|_| Unavailable))
+        .transpose()
+}
+/// The own fields of a contact, a company or a deal.
+pub(crate) fn values(row: &PgRow) -> Result<Option<FieldValues>, ErrorCode> {
+    let all: serde_json::Value = row.get("fields");
+    let all: FieldValues = serde_json::from_value(all).map_err(|_| Unavailable)?;
+    Ok((!all.is_empty()).then_some(all))
 }
 /// Whether the next step is an issue that this viewer cannot open. Alias `k`, with the binds of
 /// `contact_visible`.
@@ -60,6 +97,19 @@ fn note(row: &PgRow) -> Result<ContactNote, ErrorCode> {
         attendees: row.get("attendees"),
         author: row.get("author_id"),
         archived: row.get::<Option<Time>, _>("archived_at").is_some(),
+        about: Some(About {
+            contacts: some(row.get("contacts")),
+            companies: some(row.get("companies")),
+            deals: some(row.get("deals")),
+        }),
+        title: row.get("title"),
+        outcome: row.get("outcome"),
+        direction: maybe(row, "direction")?,
+        minutes: row.get::<Option<i32>, _>("minutes").map(|m| m as u32),
+        from: row.get("sender"),
+        to: some(row.get("receivers")),
+        pinned: row.get::<bool, _>("pinned").then_some(true),
+        source: row.get("source"),
     })
 }
 
@@ -258,7 +308,7 @@ async fn timeline(
     let mut said: HashMap<Id, (Vec<ContactNote>, u32)> = HashMap::new();
     for row in &rows {
         let note = note(row)?;
-        let entry = said.entry(note.contact).or_default();
+        let entry = said.entry(row.get("contact_id")).or_default();
         entry.1 = total(std::slice::from_ref(row))?;
         entry.0.push(note);
     }
@@ -285,8 +335,7 @@ pub async fn contact_save(
     }
     guard(input.expected, old.map(|c| c.rev))?;
     // What the save leaves out stays as it is.
-    let project = input.project.or(old.map(|c| c.project));
-    let project = project.ok_or(InvalidInput)?;
+    let project = input.project.unwrap_or(old.and_then(|c| c.project));
     let name = input.name.or(old.map(|c| c.name.clone()));
     let name = name.ok_or(InvalidInput)?;
     let stage = input.stage.or(old.map(|c| c.stage)).unwrap_or(Stage::Lead);
@@ -316,11 +365,13 @@ pub async fn contact_save(
         return Err(Forbidden);
     }
     let moved = old.is_none_or(|c| c.project != project);
-    let place = projects(tx, workspace, &[project]).await?.pop();
-    // What is there stays editable. Nothing new comes into an archived project.
-    let closed = place.ok_or(NotFound)?.archived && moved;
-    if closed && !crate::projects::quiet(tx, workspace, project).await? {
-        return Err(InvalidInput);
+    if let Some(project) = project {
+        let place = projects(tx, workspace, &[project]).await?.pop();
+        // What is there stays editable. Nothing new comes into an archived project.
+        let closed = place.ok_or(NotFound)?.archived && moved;
+        if closed && !crate::projects::quiet(tx, workspace, project).await? {
+            return Err(InvalidInput);
+        }
     }
     if let Some(owner) = owner {
         let given = old.and_then(|c| c.owner) != Some(owner);
@@ -362,7 +413,7 @@ pub async fn contact_save(
         .ok_or(InvalidInput)?;
         // A step that was deleted since stands in nobody's way. Any other belongs to the project,
         // and what everybody sees cannot point at what only some may know.
-        let elsewhere = (new || moved) && place != Some(project);
+        let elsewhere = (new || moved) && project.is_some() && place != project;
         let secret = (new || turned) && private && scope == Scope::Workspace;
         if live && (elsewhere || secret) {
             return Err(InvalidInput);
@@ -451,7 +502,8 @@ async fn may_remove(
     if wrote(tx, viewer, note).await? {
         return Ok(true);
     }
-    let on = stored(tx, viewer.workspace, &[note.contact]).await?.pop();
+    let on = note.contact.ok_or(NotFound)?;
+    let on = stored(tx, viewer.workspace, &[on]).await?.pop();
     let on = on.ok_or(NotFound)?;
     let keeper = accountable(tx, viewer.workspace, on.owner.unwrap_or(on.creator)).await?;
     Ok(viewer.human && keeper == viewer.owner)
@@ -471,7 +523,7 @@ pub async fn note_save(
     }
     let old = before.as_ref();
     // What the save leaves out stays as it is.
-    let on = input.contact.or(old.map(|n| n.contact));
+    let on = input.contact.or(old.and_then(|n| n.contact));
     let on = on.ok_or(InvalidInput)?;
     let on = contacts(tx, &viewer, &[on]).await?.pop().ok_or(NotFound)?;
     guard(input.expected, old.map(|n| n.rev))?;
@@ -489,7 +541,7 @@ pub async fn note_save(
     };
     if let Some(old) = old {
         // A note stays where it was written.
-        if old.contact != on.id {
+        if old.contact != Some(on.id) {
             return Err(InvalidInput);
         }
         let same = old.kind == kind
@@ -514,8 +566,8 @@ pub async fn note_save(
         }
     }
     let row = sqlx::query(
-        "INSERT INTO contact_notes(workspace_id,id,contact_id,author_id,kind,at,text,attendees,archived_at)
-         VALUES($1,$2,$3,$4,$5,COALESCE($6,now()),$7,$8,CASE WHEN $9 THEN now() END)
+        "INSERT INTO contact_notes(workspace_id,id,contact_id,contacts,author_id,kind,at,text,attendees,archived_at)
+         VALUES($1,$2,$3,ARRAY[$3::uuid],$4,$5,COALESCE($6,now()),$7,$8,CASE WHEN $9 THEN now() END)
          ON CONFLICT(workspace_id,id) DO UPDATE SET kind=excluded.kind,at=COALESCE($6,contact_notes.at),text=excluded.text,
            attendees=excluded.attendees,archived_at=CASE WHEN $9 THEN COALESCE(contact_notes.archived_at,now()) END,
            rev=contact_notes.rev+1,updated_at=now() RETURNING *",

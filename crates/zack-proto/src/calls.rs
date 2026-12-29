@@ -362,7 +362,7 @@ pub fn release_says(who: &str, host: Option<&Host>) -> String {
 /// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
 /// The newest addition. A server that does not name it is older than this version.
-pub const NEWEST: &str = "2026-12";
+pub const NEWEST: &str = "crm";
 /// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
 /// of record. A field is its name, or `parent.name` where the name alone means something else too. The
 /// parent of what a suggestion holds in `input` is its operation, as in `project.save.color`.
@@ -399,7 +399,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
         ],
     ),
     (
-        NEWEST,
+        "2026-12",
         &[
             (
                 &["directory", "session.", "row.actor", "row.agent_session"],
@@ -458,6 +458,52 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
             ),
         ],
     ),
+    (
+        NEWEST,
+        &[
+            (
+                &["contact.", "row.contact"],
+                &[
+                    "title",
+                    "emails",
+                    "mobile",
+                    "companies",
+                    "website",
+                    "linkedin",
+                    "address",
+                    "zip",
+                    "city",
+                    "country",
+                    "lifecycle",
+                    "lead",
+                    "no_mail",
+                    "fields",
+                    "source",
+                    "last",
+                    "contacted",
+                    "created",
+                ],
+            ),
+            (
+                &["contact.", "note.", "row.contact_note"],
+                &[
+                    "about",
+                    "title",
+                    "outcome",
+                    "direction",
+                    "minutes",
+                    "from",
+                    "to",
+                    "pinned",
+                    "source",
+                ],
+            ),
+            (
+                &["issue.", "proposal.", "row.issue", "row.proposal"],
+                &["about", "task", "due_time"],
+            ),
+        ],
+    ),
 ];
 /// What this version knows, for that header.
 pub fn knows() -> String {
@@ -490,9 +536,28 @@ pub fn is_field(field: &str, parent: &str, name: &str) -> bool {
         None => field == name,
     }
 }
+/// Whether a program from before the CRM can read this record at all. For it every contact has a
+/// project, and a note is about a contact and is a note or a meeting.
+fn was_there(kind: &str, data: &serde_json::Value) -> bool {
+    match kind {
+        "contact" => data.get("project").is_some(),
+        "contact_note" => {
+            data.get("contact").is_some() && matches!(data["kind"].as_str(), Some("note" | "meeting"))
+        }
+        _ => true,
+    }
+}
 /// Leaves out of an answer what its reader did not name. `place` is the operation, or `row.` and
 /// the kind of the record.
 pub fn leave_out(place: &str, known: &str, answer: &mut serde_json::Value) {
+    let items = answer.get_mut("items").and_then(|i| i.as_array_mut());
+    if let Some(items) = items.filter(|_| place == "contact.list" && !names(known, NEWEST)) {
+        items.retain(|item| was_there("contact", &item["contact"]));
+        for notes in items.iter_mut().filter_map(|i| i.pointer_mut("/notes/items")) {
+            let notes = notes.as_array_mut().into_iter();
+            notes.for_each(|all| all.retain(|note| was_there("contact_note", note)));
+        }
+    }
     fn strip(value: &mut serde_json::Value, parent: &str, fields: &[&str]) {
         match value {
             serde_json::Value::Object(all) => {
@@ -523,13 +588,22 @@ pub fn leave_out_of_page(known: &str, page: &mut serde_json::Value) {
             leave_out(&place, known, data);
         }
     };
+    let old = !names(known, NEWEST);
+    let fits = |row: &Value| was_there(row["kind"].as_str().unwrap_or_default(), &row["data"]);
     if let Some(all) = page.get_mut("objects").and_then(Value::as_array_mut) {
+        all.retain(|row| !old || fits(row));
         all.iter_mut().for_each(row);
     }
     let frames = page.get_mut("frames").and_then(Value::as_array_mut);
     for frame in frames.into_iter().flatten() {
         let changes = frame.get_mut("changes").and_then(Value::as_array_mut);
         for change in changes.into_iter().flatten() {
+            // It may have been readable before.
+            if old && change.get("row").is_some_and(|row| !fits(row)) {
+                let gone = &change["row"];
+                *change = serde_json::json!({"type": "remove", "kind": gone["kind"],
+                    "id": gone["id"], "rev": gone["rev"]});
+            }
             change.get_mut("row").into_iter().for_each(row);
         }
     }

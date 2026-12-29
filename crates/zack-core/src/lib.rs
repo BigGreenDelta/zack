@@ -6,6 +6,7 @@ pub mod auth;
 mod backlinks;
 pub mod connectors;
 pub mod contacts;
+pub mod crm;
 mod index;
 pub use index::{announce_made, catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
@@ -426,6 +427,24 @@ impl Core {
                 serde_json::to_value(contacts::contact_save(tx, call, *v).await?)
             }
             Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
+            Input::NoteList(v) => serde_json::to_value(crm::notes::note_list(tx, call, *v).await?),
+            Input::CompanyList(v) => {
+                serde_json::to_value(crm::companies::company_list(tx, call, *v).await?)
+            }
+            Input::CompanySave(v) => {
+                serde_json::to_value(crm::companies::company_save(tx, call, *v).await?)
+            }
+            Input::DealList(v) => serde_json::to_value(crm::deals::deal_list(tx, call, *v).await?),
+            Input::DealSave(v) => serde_json::to_value(crm::deals::deal_save(tx, call, *v).await?),
+            Input::CrmSetup(v) => serde_json::to_value(crm::setup::crm_setup(tx, call, *v).await?),
+            Input::CrmSave(v) => serde_json::to_value(crm::setup::crm_save(tx, call, *v).await?),
+            Input::CrmMerge(v) => serde_json::to_value(crm::merge::crm_merge(tx, call, *v).await?),
+            Input::CrmReport(v) => {
+                serde_json::to_value(crm::report::crm_report(tx, call, *v).await?)
+            }
+            Input::CrmImport(v) => {
+                serde_json::to_value(crm::import::crm_import(tx, call, *v).await?)
+            }
             Input::TimeList(v) => serde_json::to_value(time::time_list(tx, call, *v).await?),
             Input::TimeSave(v) => serde_json::to_value(time::time_save(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
