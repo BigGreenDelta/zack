@@ -95,7 +95,8 @@ async fn commit(dir: &Path, head: &str, index: &Path) -> Result<Snapshot> {
     ];
     let git = async |args: &[&str]| git_with(dir, &env, args).await;
     whole(dir, &env).await?;
-    git(&["add", "--all", ":/"]).await?;
+    let ends = ends(dir, &env).await?;
+    git(&["-c", ends, "add", "--all", ":/"]).await?;
     let mut held: Vec<String> = vec![];
     loop {
         let tree = git(&["write-tree"]).await?;
@@ -120,6 +121,51 @@ async fn commit(dir: &Path, head: &str, index: &Path) -> Result<Snapshot> {
         let paths: Vec<&str> = found.iter().map(String::as_str).collect();
         git(&[&args[..], &paths].concat()).await?;
         held.extend(found);
+    }
+}
+/// How git reads the files of this folder. Where it wrote them with CRLF itself, as Git for Windows
+/// does, a CRLF is an LF of the repository, or every line of a changed file would be a change. The
+/// folder shows that: files that nobody touched have CRLF, the repository has LF, and no rule says so.
+async fn ends(dir: &Path, env: &[(&str, &str)]) -> Result<&'static str> {
+    let touched = names(dir, env, &["diff-files", "--name-only", "-z"]).await?;
+    let touched: BTreeSet<String> = touched.into_iter().collect();
+    let all = names(dir, env, &["ls-files", "--eol", "-z"]).await?;
+    let wrote = all.iter().any(|line| {
+        let (said, name) = line.split_once('\t').unwrap_or_default();
+        let said: Vec<&str> = said.split_whitespace().collect();
+        said == ["i/lf", "w/crlf", "attr/"] && !touched.contains(name)
+    });
+    Ok(match wrote {
+        true => "core.autocrlf=input",
+        false => "core.autocrlf=false",
+    })
+}
+/// Nothing in this folder is missing in its last commit.
+async fn clean(dir: &Path) -> Result<bool> {
+    const ASK: [&str; 3] = ["status", "--porcelain", "--untracked-files=all"];
+    if git(dir, &ASK).await?.is_empty() {
+        return Ok(true);
+    }
+    let how = ["-c", ends(dir, &[]).await?];
+    Ok(git(dir, &[&how[..], &ASK].concat()).await?.is_empty())
+}
+/// Whether git on this computer writes CRLF by itself. What Zack asks git for does not count.
+async fn writes_crlf(dir: &Path) -> bool {
+    let set = async |name: &str| {
+        let ask = ["config", "--show-scope", "--get-all", name];
+        let all = git(dir, &ask).await.unwrap_or_default();
+        let theirs = all.lines().filter_map(|line| line.split_once('\t'));
+        let last = theirs.filter(|(scope, _)| *scope != "command").last();
+        last.map_or(String::new(), |(_, value)| value.to_lowercase())
+    };
+    match &*set("core.autocrlf").await {
+        "true" | "yes" | "on" | "1" => true,
+        "input" => false,
+        _ => match &*set("core.eol").await {
+            "crlf" => true,
+            "lf" => false,
+            _ => cfg!(windows),
+        },
     }
 }
 /// A commit would have all of it. Asked before git reads one file, because a filter is a program.
@@ -171,10 +217,7 @@ async fn lost(
     #[cfg(windows)]
     let _ = index;
     // This computer writes them like that by itself, and a checkout elsewhere does it in its own way.
-    let set = async |name: &str| git(dir, &["config", "--get", name]).await;
-    let own = cfg!(windows)
-        || set("core.autocrlf").await.is_ok_and(|v| v == "true")
-        || set("core.eol").await.is_ok_and(|v| v == "crlf");
+    let own = writes_crlf(dir).await;
     for line in names(dir, env, &["ls-files", "--eol", "-z"]).await? {
         // What the repository has, what the folder has, which rule says so.
         let Some((said, name)) = line.split_once('\t') else {
@@ -358,10 +401,11 @@ pub async fn settle(dir: &Path, repo: &Path, branch: &str, commits: bool) -> Res
     if on(dir).await.as_deref() != Some(branch) {
         return no(format!("it is not on its branch {branch}"));
     }
-    let clean = git(dir, &CLEAN).await?.is_empty();
+    let clean = clean(dir).await?;
     if !clean && !commits {
         return no("not all of it is in a commit");
     }
+    let ends = ends(dir, &[]).await?;
     if !clean {
         let all = snapshot(dir).await?;
         if let Some(name) = all.held.first() {
@@ -371,16 +415,17 @@ pub async fn settle(dir: &Path, repo: &Path, branch: &str, commits: bool) -> Res
             return no(format!("git cannot keep {what}"));
         }
         // It has all that the index had, so nothing is lost with this.
-        git(dir, &["reset", "--quiet", "--mixed", &all.commit]).await?;
+        let reset = ["-c", ends, "reset", "--quiet", "--mixed", &all.commit];
+        git(dir, &reset).await?;
     }
     if let Some(name) = skipped(dir, &[]).await?.first() {
         return no(format!("nobody knows of {}", skips(name)));
     }
     // Refuses if something came in between.
     let shown = dir.to_string_lossy();
-    git(repo, &["worktree", "remove", &shown]).await.map(drop)
+    let remove = ["-c", ends, "worktree", "remove", &shown];
+    git(repo, &remove).await.map(drop)
 }
-const CLEAN: [&str; 3] = ["status", "--porcelain", "--untracked-files=all"];
 
 // ---- the folder where it goes on ----
 
@@ -397,7 +442,7 @@ pub async fn is_still(dir: &Path, repo: &Path, branch: &str, commit: Option<&str
         return Ok(());
     };
     let head = git(dir, &["rev-parse", "HEAD"]).await?;
-    let clean = git(dir, &CLEAN).await?.is_empty() && skipped(dir, &[]).await?.is_empty();
+    let clean = clean(dir).await? && skipped(dir, &[]).await?.is_empty();
     match head == commit && clean {
         true => Ok(()),
         false => no("its folder is not what was handed over any more"),
@@ -620,6 +665,7 @@ mod tests {
         let place = place(repo, 7, Some(&handed(Some(commit)))).await;
         place.map(|(dir, _)| dir)
     }
+    /// git as the person has it, with all that is set on this computer.
     async fn run(dir: &Path, args: &str) -> String {
         let who = [
             "-c",
@@ -629,8 +675,139 @@ mod tests {
             "-c",
             "protocol.file.allow=always",
         ];
-        let args: Vec<&str> = who.into_iter().chain(args.split(' ')).collect();
-        git(dir, &args).await.unwrap()
+        let mut command = std::process::Command::new("git");
+        let command = crate::terms::clean(&mut command).current_dir(dir);
+        let said = command.args(who).args(args.split(' ')).output().unwrap();
+        let why = String::from_utf8_lossy(&said.stderr);
+        assert!(said.status.success(), "{args}: {why}");
+        String::from_utf8_lossy(&said.stdout).trim().to_owned()
+    }
+
+    /// Everything here once more for a person whose git changes the ends of lines, as Git for Windows
+    /// does, and for one whose git does not.
+    #[test]
+    fn no_setting_of_the_person_changes_a_file() {
+        for set in ["true", "false"] {
+            let home = std::env::temp_dir().join(format!("zack-git-{}", zack_proto::Id::new_v4()));
+            fs::create_dir_all(home.join("git")).unwrap();
+            let all = format!("[core]\n\tautocrlf = {set}\n\teol = crlf\n");
+            fs::write(home.join("git/config"), all).unwrap();
+            let said = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["handover::tests::", "--skip", "no_setting_of_the_person"])
+                .env("XDG_CONFIG_HOME", &home)
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            fs::remove_dir_all(&home).unwrap();
+            let text = String::from_utf8_lossy(&said.stdout);
+            assert!(said.status.success(), "autocrlf={set}\n{text}");
+            assert!(!text.contains("running 0 tests"), "{text}");
+        }
+    }
+
+    /// From a computer to another one and back. Each of them has its own way with the ends of lines.
+    #[tokio::test]
+    async fn the_ends_of_lines_stay_between_two_systems() {
+        const LINUX: &str = "-c core.autocrlf=false -c core.eol=lf";
+        const WINDOWS: &str = "-c core.autocrlf=true";
+        const WITH: &str = "* text=auto\n*.cmd text eol=crlf\n*.raw -text\n";
+        let kinds = [
+            ("lf", "one\nmore\nlast\n"),
+            ("crlf", "one\r\nmore\r\nlast\r\n"),
+            ("mixed", "one\r\nmore\nlast\n"),
+            ("crlf.raw", "one\r\nmore\r\nlast\r\n"),
+        ];
+        for (from, to) in [(LINUX, WINDOWS), (WINDOWS, LINUX), (WINDOWS, WINDOWS)] {
+            for rules in ["", WITH] {
+                let said = format!("{from} to {to}, {rules:?}");
+                let two = Two::new().await;
+                run(&two.old, "config core.autocrlf false").await;
+                for (name, text) in kinds {
+                    two.write(name, text);
+                }
+                two.write("a.cmd", "one\nmore\nlast\n");
+                run(&two.old, "add .").await;
+                two.write(".gitattributes", rules);
+                run(&two.old, "add .gitattributes").await;
+                run(&two.old, "commit -q -m Ends").await;
+                run(&two.old, "push -q origin HEAD:main").await;
+                for (name, how) in [("from", from), ("to", to)] {
+                    run(&two.root, &format!("clone -q {how} o {name}")).await;
+                    let dir = two.root.join(name);
+                    for one in how.split("-c ").filter(|one| !one.is_empty()) {
+                        let (key, value) = one.trim().split_once('=').unwrap();
+                        run(&dir, &format!("config {key} {value}")).await;
+                    }
+                    // Whoever wants to be warned is not in the way, and nor are rules of their own.
+                    run(&dir, "config core.safecrlf true").await;
+                    let own = two.root.join("own-rules");
+                    fs::write(&own, "* text eol=crlf\n").unwrap();
+                    let set = ["config", "core.attributesFile", &own.to_string_lossy()];
+                    git(&dir, &set).await.unwrap();
+                }
+                let (old, new) = (two.root.join("from"), two.root.join("to"));
+                let head = run(&old, "rev-parse HEAD").await;
+                let read = |dir: &Path, name: &str| fs::read_to_string(dir.join(name)).unwrap();
+                let wrote = |name: &str| read(&old, name).contains("\r\n");
+                assert_eq!(wrote("lf"), from == WINDOWS, "{said}");
+                // Written again with the same bytes: nothing to do.
+                for (name, _) in kinds {
+                    fs::write(old.join(name), read(&old, name)).unwrap();
+                }
+                fs::write(old.join("kept"), read(&old, "kept")).unwrap();
+                let same = snapshot(&old).await.unwrap();
+                assert_eq!((same.commit, same.lost), (head.clone(), vec![]), "{said}");
+
+                // One line of each file, and the others stay as they are.
+                let change = |dir: &Path, word: &str, new: &str| {
+                    for (name, _) in kinds.iter().chain([&("a.cmd", "")]) {
+                        let text = read(dir, name).replace(word, new);
+                        fs::write(dir.join(name), text).unwrap();
+                    }
+                };
+                change(&old, "more", "changed");
+                let before: Vec<_> = kinds.iter().map(|(name, _)| read(&old, name)).collect();
+                let made = snapshot(&old).await.unwrap();
+                assert!(made.lost.is_empty(), "{said}: {:?}", made.lost);
+                let lines = format!("diff --numstat {head} {}", made.commit);
+                let lines = run(&old, &lines).await;
+                assert_eq!(lines.matches("1\t1\t").count(), 5, "{said}: {lines}");
+                let after: Vec<_> = kinds.iter().map(|(name, _)| read(&old, name)).collect();
+                assert_eq!(after, before, "{said}");
+                send(&old, &made.commit, 7, "run").await.unwrap();
+                let there = arrive(&new, &made.commit).await.unwrap();
+                for (name, text) in kinds {
+                    let text = text.replace("more", "changed");
+                    assert_eq!(read(&there, name), text, "{said}: {name}");
+                }
+                let cmd = match rules {
+                    "" => "one\nchanged\nlast\n",
+                    _ => "one\r\nchanged\r\nlast\r\n",
+                };
+                assert_eq!(read(&there, "a.cmd"), cmd, "{said}");
+                // Looked at a second time it is still that folder.
+                assert_eq!(arrive(&new, &made.commit).await.unwrap(), there, "{said}");
+
+                // And back.
+                change(&there, "last", "end");
+                fs::write(there.join("fresh.raw"), "a\r\nb\n").unwrap();
+                let back = snapshot(&there).await.unwrap();
+                assert!(back.lost.is_empty(), "{said}: {:?}", back.lost);
+                send(&there, &back.commit, 7, "run").await.unwrap();
+                let home = arrive(&old, &back.commit).await.unwrap();
+                for (name, text) in kinds {
+                    let text = text.replace("more", "changed").replace("last", "end");
+                    assert_eq!(read(&home, name), text, "{said}: {name}");
+                }
+                assert_eq!(read(&home, "fresh.raw"), "a\r\nb\n", "{said}");
+                // The person's own folder is as it was, and so is how their git treats it.
+                let after: Vec<_> = kinds.iter().map(|(name, _)| read(&old, name)).collect();
+                assert_eq!(after, before, "{said}");
+                run(&old, "config --unset core.attributesFile").await;
+                run(&old, "checkout -q -f HEAD").await;
+                assert_eq!(wrote("lf"), from == WINDOWS, "{said}");
+            }
+        }
     }
 
     #[tokio::test]
@@ -936,6 +1113,9 @@ mod tests {
     #[tokio::test]
     async fn what_git_cannot_carry_is_named() {
         let two = Two::new().await;
+        for set in ["core.autocrlf false", "core.eol lf"] {
+            run(&two.old, &format!("config {set}")).await;
+        }
         two.write(".gitattributes", "*.txt text\n*.cmd text eol=crlf\n");
         two.write("a.txt", "one\r\ntwo\n");
         // In the repository already, and only its line ends are different here.

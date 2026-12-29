@@ -26,6 +26,14 @@ pub(crate) async fn names(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Re
         .collect::<Result<_, _>>()
         .map_err(|_| Error::invalid("a file has a name that is not text"))
 }
+/// Files keep their bytes, whatever this computer does with the ends of their lines. Only the rules of
+/// the repository count.
+const BYTES: [&str; 4] = [
+    "core.autocrlf=false",
+    "core.eol=lf",
+    "core.safecrlf=false",
+    "core.attributesFile=",
+];
 /// Every byte it says.
 pub(crate) async fn raw(
     dir: &Path,
@@ -44,6 +52,11 @@ pub(crate) async fn raw(
         "submodule.recurse=false",
     ] {
         command.args(["-c", set]);
+    }
+    // Who asks for the rules wants to know those of this computer too: one of them can name a program.
+    if args.first() != Some(&"check-attr") {
+        command.env("GIT_ATTR_NOSYSTEM", "1");
+        command.args(BYTES.iter().flat_map(|set| ["-c", set]));
     }
     command
         .args(args)
