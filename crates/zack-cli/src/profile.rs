@@ -380,7 +380,7 @@ fn try_lock(dir: &Dir, file: File) -> Result<Result<Lock, File>> {
         Err(TryLockError::Error(e)) => Err(e).at("profile lock"),
     }
 }
-async fn wait_lock(dir: &Dir, name: &str, wait: Duration) -> Result<Lock> {
+pub(crate) async fn wait_lock(dir: &Dir, name: &str, wait: Duration) -> Result<Lock> {
     let mut file = dir.private_file(name, Access::Lock)?;
     let deadline = Instant::now() + wait;
     loop {
