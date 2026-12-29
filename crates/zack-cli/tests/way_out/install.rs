@@ -572,11 +572,11 @@ fn after_an_install_there_is_one_zack_and_the_older_ones_are_in_the_trash() {
         let said = life.ok(&[]);
         let (places, trash) = match system {
             "Darwin" => (
-                &[APP, "Applications/Zack.app", "Downloads/Zack.app"][..],
+                &[APP, COMMAND, "Applications/Zack.app", "Downloads/Zack.app"][..],
                 ".Trash",
             ),
             _ => (
-                &["Downloads/Zack", "opt/Zack"][..],
+                &[COMMAND, "Downloads/Zack", "opt/Zack"][..],
                 ".local/share/Trash/files",
             ),
         };
