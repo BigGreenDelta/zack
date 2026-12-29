@@ -562,6 +562,10 @@ async fn save(
     let changes = diff(&subject, start.as_ref(), Some(&json(&saved)?));
     frame.event("deal.save", vec![subject], changes, true, audience);
     frame.upsert("deal", saved.id, saved.rev);
+    let linked = old.is_none_or(|d| d.companies != saved.companies || d.contacts != saved.contacts);
+    if past.is_none() && !saved.archived && (moved || linked) {
+        lift(tx, workspace, &saved, state, &mut frame).await?;
+    }
     frame.stage(tx, call.auth).await?;
     if enters {
         act(tx, call, &viewer, stage, &saved, today).await?;
@@ -803,6 +807,26 @@ async fn crowded(tx: &mut Tx<'_>, workspace: Id, deal: &Deal) -> Result<bool, Er
     .await
     .map_err(db)
 }
+/// The id, the new revision, whether it is private, and who made it.
+pub(crate) type Follows = (Id, i64, bool, Id);
+/// Records that changed only with something else. Each is news for those who see it.
+pub(crate) async fn follow(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    kind: &str,
+    rows: Vec<Follows>,
+    frame: &mut Frame,
+) -> Result<(), ErrorCode> {
+    for (id, rev, private, creator) in rows {
+        let scope = match private {
+            true => Scope::Private,
+            false => Scope::Workspace,
+        };
+        let audience = links::circle(tx, workspace, scope, creator).await?;
+        frame.follow(kind, id, Rev::new(rev)?, audience);
+    }
+    Ok(())
+}
 /// New numbers for a stage, in the order in which everybody sees it. `saved` is the deal of the
 /// running save, which has its new revision already.
 pub(crate) async fn renumber(
@@ -812,10 +836,10 @@ pub(crate) async fn renumber(
     saved: Option<Id>,
     frame: &mut Frame,
 ) -> Result<(), ErrorCode> {
-    let rows: Vec<(Id, i64)> = sqlx::query_as(
+    let mut rows: Vec<Follows> = sqlx::query_as(
         "WITH n AS (SELECT id,$3*row_number() OVER (ORDER BY position,id) AS place FROM deals WHERE workspace_id=$1 AND stage_id=$2)
          UPDATE deals d SET position=n.place,updated_at=now(),rev=CASE WHEN d.id IS NOT DISTINCT FROM $4 THEN rev ELSE rev+1 END
-         FROM n WHERE d.workspace_id=$1 AND d.id=n.id AND d.position<>n.place RETURNING d.id,d.rev",
+         FROM n WHERE d.workspace_id=$1 AND d.id=n.id AND d.position<>n.place RETURNING d.id,d.rev,d.scope='private',d.creator_id",
     )
     .bind(workspace)
     .bind(stage)
@@ -824,8 +848,42 @@ pub(crate) async fn renumber(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    for (id, rev) in rows.into_iter().filter(|(id, _)| Some(*id) != saved) {
-        frame.follow("deal", id, Rev::new(rev)?, Audience::workspace());
+    rows.retain(|row| Some(row.0) != saved);
+    follow(tx, workspace, "deal", rows, frame).await
+}
+
+/// Whoever has a deal is an opportunity, and a customer once one is won. It only goes forward, and
+/// `other` is somebody's decision. A private deal changes nothing that others see.
+async fn lift(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    deal: &Deal,
+    state: StageKind,
+    frame: &mut Frame,
+) -> Result<(), ErrorCode> {
+    let to = match state {
+        StageKind::Won => Lifecycle::Customer,
+        _ => Lifecycle::Opportunity,
+    };
+    for (kind, table, ids) in [
+        ("contact", "contacts", &deal.contacts),
+        ("company", "companies", &deal.companies),
+    ] {
+        let Some(ids) = ids else { continue };
+        let rows: Vec<Follows> = sqlx::query_as(&format!(
+            "WITH way AS (SELECT '{{subscriber,lead,marketing_lead,sales_lead,opportunity,customer,evangelist,other}}'::text[] AS steps)
+             UPDATE {table} t SET lifecycle=$3,rev=rev+1,updated_at=now() FROM way WHERE t.workspace_id=$1 AND t.id=ANY($2)
+               AND COALESCE(array_position(steps,t.lifecycle),0)<array_position(steps,$3) AND ($4 OR t.scope='private')
+             RETURNING t.id,t.rev,t.scope='private',t.creator_id"
+        ))
+        .bind(workspace)
+        .bind(ids)
+        .bind(wire(&to))
+        .bind(deal.scope == Scope::Workspace)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        follow(tx, workspace, kind, rows, frame).await?;
     }
     Ok(())
 }

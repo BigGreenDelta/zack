@@ -994,15 +994,15 @@ async fn rehome(
                 "Say in moved to which other stage they go. It has to be open, won or lost like this one.",
             ));
         };
-        let rows: Vec<(Id, i64)> = sqlx::query_as(
+        let rows: Vec<super::deals::Follows> = sqlx::query_as(
             "WITH place AS (SELECT COALESCE(max(position),0) AS after FROM deals WHERE workspace_id=$1 AND stage_id=$4),
               goes AS (SELECT id,row_number() OVER (ORDER BY position,id) AS n FROM deals
                 WHERE workspace_id=$1 AND pipeline_id=$2 AND stage_id=$3),
               went AS (UPDATE deals d SET stage_id=$4,position=place.after+1000*goes.n,rev=rev+1,updated_at=now()
-                FROM goes,place WHERE d.workspace_id=$1 AND d.id=goes.id RETURNING d.id,d.rev,d.state),
+                FROM goes,place WHERE d.workspace_id=$1 AND d.id=goes.id RETURNING d.id,d.rev,d.state,d.scope='private' AS private,d.creator_id),
               line AS (INSERT INTO deal_moves(workspace_id,deal_id,from_pipeline,from_stage,pipeline_id,stage_id,state,actor_id)
                 SELECT $1,id,$2,$3,$2,$4,state,$5 FROM went)
-             SELECT id,rev FROM went ORDER BY id",
+             SELECT id,rev,private,creator_id FROM went ORDER BY id",
         )
         .bind(viewer.workspace)
         .bind(saved.id)
@@ -1012,9 +1012,7 @@ async fn rehome(
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
-        for (id, rev) in rows {
-            frame.follow("deal", id, Rev::new(rev)?, Audience::workspace());
-        }
+        super::deals::follow(tx, viewer.workspace, "deal", rows, frame).await?;
     }
     Ok(())
 }
