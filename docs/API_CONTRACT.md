@@ -302,11 +302,12 @@ An agent works for the person who owns it. It does its own work alone. What belo
 | put an issue below another one | the upper one belongs to its person's side | suggestion to the owner of the upper one |
 | change title or body | only this agent wrote them, or `commit` is explicitly `true` and its person owns the issue | suggestion |
 | cancel an issue | made by this agent and assigned to it or to nobody. Evidence names the reason. Taking an issue first does not help | suggestion to the person behind the creator |
+| save a wiki page | only with an explicit grant on this connection, for a new page or one belonging to its person. A private page also needs private access. House rules, fixed pages, changes of scope, archiving and restoring are excluded | suggestion with evidence, or refused for an existing private page or archive action |
 | save a project or label | new, or it belongs to its person: the lead, otherwise whoever made it | suggestion to that person |
 | save a contact | new, or its person or nobody looks after it | `forbidden`, leave a note on it |
 | save time | for its person, and only what it wrote itself, never as billable. It may stop the timer of its person | `forbidden` |
 
-The owner restricts an agent with an explicit `false` in its policy. A policy that is not set means yes. Only the signed-in owner can change it, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights.
+The owner restricts an agent with an explicit `false` in its policy. An unset restriction means yes. Saving wiki pages directly is an opt-in. It needs `pages:<connection id>: true` in the agent's policy and stops while `commit: false` is set. No other connection inherits it. Only the signed-in owner can change it, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights.
 
 `commit: false` is the switch "Require my approval". One gate checks it before every operation, and an operation that nobody opened is closed. The agent may still:
 
