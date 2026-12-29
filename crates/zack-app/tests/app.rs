@@ -1442,6 +1442,26 @@ fn what_is_open_about_the_agents_stays_in_sight() {
     }
     assert!(!Ui::new().has("agents-open"));
 }
+/// Whoever sits here sees on every screen that an agent works on this computer, with a button that ends it.
+#[test]
+fn an_agent_from_another_computer_stays_in_sight() {
+    let mut s = State::mock();
+    s.agents_here = vec![zack_app::signin::Visitor {
+        name: "web-1".into(),
+        profile: "one".into(),
+    }];
+    let mut ui = Ui::of(s, 960.0, 600.0);
+    for screen in [Screen::Issues, Screen::Agents, Screen::Inbox] {
+        ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
+        ui.0.frame(0.0);
+        let text = "An agent from web-1 works on this computer";
+        assert_eq!(ui.label("agent-here-web-1"), text);
+        ui.words("Stop");
+    }
+    ui.0.update(|s, _| s.agents_here.clear());
+    ui.0.frame(0.0);
+    assert!(!ui.has("agent-here-web-1"));
+}
 #[test]
 fn an_older_cache_with_unsent_edits_stays_in_sight_until_hidden() {
     let mut s = State::mock();

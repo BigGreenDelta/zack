@@ -39,9 +39,12 @@ pub fn settings() -> Result<Arc<server::Config>, russh::Error> {
 
 /// Everything that runs for this visitor.
 type Works = Arc<Mutex<Vec<End>>>;
+/// Hears all of it whenever more begins.
+type Tell = Arc<dyn Fn(&[End]) + Send + Sync>;
 struct Visitor {
     host: Arc<dyn Host>,
     works: Works,
+    tell: Tell,
     /// Ends with the visitor.
     tasks: JoinSet<()>,
 }
@@ -52,11 +55,13 @@ pub async fn serve(
     host: Arc<dyn Host>,
     stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     ended: impl Future<Output = ()>,
+    tell: Tell,
 ) -> bool {
     let works = Works::default();
     let visitor = Visitor {
         host,
         works: works.clone(),
+        tell,
         tasks: JoinSet::new(),
     };
     let all = || std::mem::take(&mut *works.lock().unwrap_or_else(PoisonError::into_inner));
@@ -106,7 +111,8 @@ impl server::Handler for Visitor {
     ) -> Result<(), Self::Error> {
         reply.accept().await;
         let (host, works) = (self.host.clone(), self.works.clone());
-        self.tasks.spawn(session(channel, host, works));
+        let tell = self.tell.clone();
+        self.tasks.spawn(session(channel, host, works, tell));
         Ok(())
     }
     /// `ssh -L`, only to this computer itself. Whoever has a shell here reaches the rest anyway, and
@@ -186,7 +192,7 @@ impl server::Handler for Visitor {
 fn passes(name: &str) -> bool {
     name == "LANG" || name == "COLORTERM" || name.starts_with("LC_")
 }
-async fn session(mut channel: Channel<Msg>, host: Arc<dyn Host>, works: Works) {
+async fn session(mut channel: Channel<Msg>, host: Arc<dyn Host>, works: Works, began: Tell) {
     let mut what = Start::default();
     loop {
         match channel.wait().await {
@@ -229,10 +235,11 @@ async fn session(mut channel: Channel<Msg>, host: Arc<dyn Host>, works: Works) {
                 resize,
                 end,
             } = work;
-            works
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(end);
+            {
+                let mut works = works.lock().unwrap_or_else(PoisonError::into_inner);
+                works.push(end);
+                began(&works);
+            }
             let said = tell(output, ended, &write);
             tokio::pin!(said);
             tokio::select! {

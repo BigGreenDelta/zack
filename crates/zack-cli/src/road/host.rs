@@ -1,5 +1,6 @@
 //! What answers on the computer that is visited. The road knows only the trait `Host`, so another
 //! program can take this over later.
+use super::here::Group;
 use crate::{os, profile::var, terms};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use std::{
@@ -111,6 +112,8 @@ pub struct Work {
     pub resize: Box<dyn Fn(Size) + Send + Sync>,
     pub end: End,
 }
+/// Set for all that runs in a visit.
+pub const VISIT: &str = "ZACK_ROAD_VISIT";
 /// Ends the work with everything it started, however this is lost.
 pub struct End {
     pid: u32,
@@ -170,13 +173,16 @@ impl End {
             held: os::hold(pid)?,
         })
     }
+    /// Enough to end it from another process.
+    pub fn group(&self) -> Group {
+        Group {
+            pid: self.pid,
+            born: self.born.clone(),
+            terminal: self.terminal.clone(),
+        }
+    }
     fn end(&self, hard: bool) {
-        os::end_session(
-            self.pid,
-            self.born.as_deref(),
-            self.terminal.as_deref(),
-            hard,
-        );
+        self.group().end(hard);
         self.held.end();
     }
 }
@@ -212,10 +218,8 @@ fn surroundings(env: Vec<(String, String)>) -> Vec<(OsString, OsString)> {
             }
         }
     }
-    all.extend(
-        env.into_iter()
-            .map(|(name, value)| (name.into(), value.into())),
-    );
+    let env = env.into_iter().chain([(VISIT.into(), "1".into())]);
+    all.extend(env.map(|(name, value)| (name.into(), value.into())));
     all
 }
 

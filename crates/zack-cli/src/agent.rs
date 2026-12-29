@@ -165,7 +165,7 @@ impl Way {
     ) -> Result<Self> {
         let seconds = time.as_secs().to_string();
         let line = ["zack", "hands", level.as_str(), &seconds].map(str::to_owned);
-        let mut ssh = road::ssh_to(store, id, exe, on, &line)?;
+        let mut ssh = road::ssh_to(store, id, exe, on, true, &line)?;
         // Ctrl+C in this terminal is not for the way.
         let mut ssh = os::own_group(&mut ssh)
             .stdin(Stdio::piped())

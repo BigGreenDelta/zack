@@ -60,6 +60,15 @@ pub fn hold(_: u32) -> std::io::Result<Held> {
 pub fn session_of(pid: u32) -> Option<String> {
     born(pid)
 }
+/// Ends this process at once and nothing with it.
+pub fn end_one(pid: u32, born: Option<&str>) {
+    if let Some(id) = c_int::try_from(pid).ok().filter(|id| *id > 1)
+        && super::born(pid).as_deref() == born
+    {
+        // SAFETY: it only sends a signal.
+        unsafe { kill(id, 9) };
+    }
+}
 /// Tells everything in the session of a process to end. Whatever left the session on purpose goes on.
 pub fn end_session(pid: u32, born: Option<&str>, terminal: Option<&Path>, hard: bool) {
     let signal = if hard { 9 } else { 1 };

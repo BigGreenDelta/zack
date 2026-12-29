@@ -244,14 +244,22 @@ pub fn open_reader(path: &str, no_follow: bool) -> Result<File, Failure> {
     Ok(file)
 }
 
-/// Whether another file can take the place of this one without losing another name of it.
-pub fn is_replaceable(file: &File) -> bool {
+fn about(file: &File) -> Option<BY_HANDLE_FILE_INFORMATION> {
     // SAFETY: an all-zero struct is valid.
     let mut of: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: an open handle and a struct for the call to fill.
-    let known =
-        unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut of) } != FALSE;
-    known && of.nNumberOfLinks == 1
+    let known = unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut of) };
+    (known != FALSE).then_some(of)
+}
+/// Whether another file can take the place of this one without losing another name of it.
+pub fn is_replaceable(file: &File) -> bool {
+    about(file).is_some_and(|of| of.nNumberOfLinks == 1)
+}
+/// The number of the file itself, whatever it is called.
+#[cfg(test)]
+pub fn index(path: &str) -> (u32, u32) {
+    let of = about(&File::open(path).unwrap()).unwrap();
+    (of.nFileIndexHigh, of.nFileIndexLow)
 }
 
 /// `put_in_place` keeps the rights itself.

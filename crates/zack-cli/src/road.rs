@@ -2,6 +2,7 @@
 //! can say yes and what can go wrong.
 pub mod flow;
 pub mod gate;
+pub mod here;
 pub mod host;
 pub mod join;
 pub mod log;
@@ -253,6 +254,30 @@ async fn say(store: &Store, id: &str, exe: &Path, what: Value) -> Result<Value> 
         None => Ok(reply),
     }
 }
+/// How long the listener may take to stop what runs here.
+const STOPS: u64 = 3;
+/// Closes this computer, or only keeps agents out. That also works when the listener hangs or does not run.
+async fn shut(store: &Store, id: &str, exe: &Path, agents: bool) -> Result<()> {
+    let what = match agents {
+        true => json!({"agents":false}),
+        false => json!({"close":true}),
+    };
+    let request = json!({"type":"computers","do":what});
+    match daemon::ask_for(&store.socket(id), &request, STOPS).await {
+        Ok(reply) if reply["error"].is_null() => return Ok(()),
+        // One of another version, or there is nothing to close.
+        Ok(_) => return say(store, id, exe, what).await.map(drop),
+        Err(_) => {}
+    }
+    let dir = store.profile_dir(id)?;
+    // Without the server it takes longer to answer, but it has done it.
+    if !here::is_shut(&dir, agents) {
+        here::shut(&dir, agents).await?;
+        // The server hears it from a new one. If that does not start, it counts here all the same.
+        let _ = listener(store, id, exe).await;
+    }
+    Ok(())
+}
 pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
     match what {
         Do::Add { to, name } => add(store, id, exe, to, name).await,
@@ -284,7 +309,7 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
             Ok(())
         }
         Do::Close(None) => {
-            say(store, id, exe, json!({"close":true})).await?;
+            shut(store, id, exe, false).await?;
             print_line(
                 "Closed. Nobody gets to this computer until you run zack computer open here.",
             )
@@ -317,7 +342,10 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
             if allowed {
                 person("let agents work on a computer")?;
             }
-            say(store, id, exe, json!({"agents":allowed})).await?;
+            match allowed {
+                true => drop(say(store, id, exe, json!({"agents":true})).await?),
+                false => shut(store, id, exe, true).await?,
+            }
             print_line(match allowed {
                 true => {
                     "Your agents may work here now, from your other computers. To end that: zack computer agents off"
@@ -379,15 +407,13 @@ fn list(all: &Value) -> String {
         text += &format!("{name:width$}  {}\n", notes.join(", "));
     }
     for visit in all["visits"].as_array().unwrap_or(&none) {
-        text += &format!(
-            "\n{}{} is on this computer now.",
-            if visit["agent"] == true {
-                "An agent from "
-            } else {
-                ""
-            },
-            visit["name"].as_str().unwrap_or_default()
-        );
+        let name = visit["name"].as_str().unwrap_or_default();
+        text += &match visit["agent"] == true {
+            true => format!(
+                "\nAn agent from {name} works on this computer now. To stop it: zack computer agents off"
+            ),
+            false => format!("\n{name} is on this computer now."),
+        };
     }
     if let Some(why) = all["problem"].as_str() {
         text += &format!("\nThis list may be old: {why}");
@@ -587,8 +613,15 @@ fn ready(done: &Value) -> String {
 
 // ---- Going there ----
 
-/// What `ssh` runs to get to a computer. It speaks with `ssh` on its input and output.
-pub async fn to(store: &Store, id: &str, exe: &Path, name: &str) -> Result<Infallible> {
+/// What `ssh` runs to get to a computer. It speaks with `ssh` on its input and output. `agent`: one works there, also
+/// when a person started it.
+pub async fn to(
+    store: &Store,
+    id: &str,
+    exe: &Path,
+    name: &str,
+    agent: bool,
+) -> Result<Infallible> {
     let name = name.strip_suffix(".zack").unwrap_or(name);
     let socket = listener(store, id, exe).await?;
     let line = os::connect(&socket).await;
@@ -600,7 +633,7 @@ pub async fn to(store: &Store, id: &str, exe: &Path, name: &str) -> Result<Infal
     let (read, mut write) = line.into_split();
     let mut read = BufReader::new(read);
     let gone = |_| Error::invalid("The listener stopped.");
-    let request = json!({"type":"road","to":name,"agent":is_agent()});
+    let request = json!({"type":"road","to":name,"agent":agent || is_agent()});
     write
         .write_all(format!("{request}\n").as_bytes())
         .await
@@ -629,7 +662,7 @@ pub async fn to(store: &Store, id: &str, exe: &Path, name: &str) -> Result<Infal
 /// `zack on web-2 -- command`: the same as `ssh`, for agents and scripts, also without the entry in the
 /// settings of `ssh`.
 pub async fn on(store: &Store, id: &str, exe: &Path, name: &str, command: &[String]) -> Result<u8> {
-    let ssh = ssh_to(store, id, exe, name_of(name)?, command)?;
+    let ssh = ssh_to(store, id, exe, name_of(name)?, false, command)?;
     let status = tokio::process::Command::from(ssh).status().await;
     Ok(os::exit_code(status.map_err(no_ssh)?))
 }
@@ -643,12 +676,14 @@ pub fn name_of(typed: &str) -> Result<&str> {
         "{name:?} is no name of a computer. Run zack computer list."
     )))
 }
-/// The `ssh` that goes to a computer. `zack agent --on` speaks over its input and output.
+/// The `ssh` that goes to a computer. `zack agent --on` speaks over its input and output, as an `agent`, so that the
+/// other computer lets it in only if agents may work there.
 pub fn ssh_to(
     store: &Store,
     id: &str,
     exe: &Path,
     name: &str,
+    agent: bool,
     command: &[String],
 ) -> Result<std::process::Command> {
     let config = ssh::write(store, exe)?;
@@ -658,7 +693,7 @@ pub fn ssh_to(
     };
     let mut ssh = std::process::Command::new(os::program("ssh"));
     // What stands here comes before what the file says. Only this call goes with this sign-in.
-    let proxy = format!("ProxyCommand={}", ssh::proxy(exe, Some(id))?);
+    let proxy = format!("ProxyCommand={}", ssh::proxy(exe, Some(id), agent)?);
     ssh.arg("-F").arg(config).args(["-o", &proxy]);
     ssh.arg(format!("{name}.zack"));
     if !command.is_empty() {

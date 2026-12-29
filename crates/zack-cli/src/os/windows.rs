@@ -34,7 +34,7 @@ pub use process::{
     process, started, tie,
 };
 pub use terminal::{Terminal, has_terminal, person};
-pub use visit::{Held, end_session, hold, own_session, session_of, shell, shell_line};
+pub use visit::{Held, end_one, end_session, hold, own_session, session_of, shell, shell_line};
 
 use super::Stop;
 

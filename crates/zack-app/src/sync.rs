@@ -2,6 +2,7 @@
 //! `GET /api/v1/stream` hints, and sends local writes in order with an idempotency key. The UI thread only
 //! exchanges messages with it and never waits.
 use crate::model::*;
+use crate::signin::{self, Visitor};
 use crate::state::Snooze;
 use crate::store::{self, Delta, Identity, Legacy, Pending, Row, Store};
 use crate::theme::Bead;
@@ -48,6 +49,8 @@ pub enum News {
     VaultUnavailable(bool),
     /// The computers that reach each other. None if they could not be asked for.
     Computers(Option<Vec<Computer>>),
+    /// The agents from other computers that work on this one.
+    AgentsHere(Vec<Visitor>),
     Link {
         offline: bool,
         queued: usize,
@@ -203,6 +206,8 @@ pub struct Handle {
     tx: chan::UnboundedSender<Cmd>,
     /// The text of the open search. Only the latest matters, and it never causes a pull.
     query: watch::Sender<String>,
+    /// The sign-ins on this computer whose agents have to go.
+    stops: chan::UnboundedSender<String>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
@@ -223,6 +228,7 @@ impl Handle {
             agents: None,
             tx,
             query: watch::channel(String::new()).0,
+            stops: chan::unbounded_channel().0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
@@ -391,6 +397,10 @@ impl Handle {
     }
     pub fn computers(&mut self, open: bool) {
         self.submit(Cmd::Computers(open));
+    }
+    /// No agents on this computer any more.
+    pub fn stop_agents(&mut self, profile: String) {
+        let _ = self.stops.send(profile);
     }
     pub fn take(&mut self, what: Take, computer: Id) {
         self.submit(Cmd::Take(what, computer));
@@ -714,7 +724,9 @@ pub fn start(
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
     let profile = login.profile.as_ref();
-    let agents = profile.and_then(|p| crate::signin::still_open(&p.path));
+    let agents = profile.and_then(|p| signin::still_open(&p.path));
+    let root = profile.and_then(|p| p.path.parent()?.parent().map(Into::into));
+    let (stops, stopped) = chan::unbounded_channel();
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
@@ -732,13 +744,17 @@ pub fn start(
             let (found, woken) = (out.clone(), wake.clone());
             let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
-            let find = find(w.logins.subscribe(), w.http.clone(), queries, move |n| {
+            let tell = move |n| {
                 if found.send((0, n, Frame::default())).is_ok() {
                     (woken.lock().unwrap_or_else(|e| e.into_inner()))();
                 }
-            });
+            };
+            let find = find(w.logins.subscribe(), w.http.clone(), queries, tell.clone());
             rt.block_on(async {
                 tokio::spawn(find);
+                if let Some(root) = root {
+                    tokio::spawn(agents_here(root, stopped, tell));
+                }
                 w.run().await;
             });
             w.store.close();
@@ -750,12 +766,45 @@ pub fn start(
         agents,
         tx,
         query,
+        stops,
         hurry,
         rx,
         sent: 0,
         frame: Frame::default(),
         reported_stop: false,
     })
+}
+
+/// How often it looks who works on this computer.
+const HERE: std::time::Duration = std::time::Duration::from_secs(2);
+/// Tells which agents work on this computer, and sends them away when the person says so.
+async fn agents_here(
+    root: std::path::PathBuf,
+    mut stops: chan::UnboundedReceiver<String>,
+    tell: impl Fn(News),
+) {
+    let mut last = vec![];
+    loop {
+        let at = root.clone();
+        let now = tokio::task::spawn_blocking(move || signin::agents_here(&at)).await;
+        let now = now.unwrap_or_default();
+        if now != last {
+            last.clone_from(&now);
+            tell(News::AgentsHere(now));
+        }
+        let profile = tokio::select! {
+            () = tokio::time::sleep(HERE) => continue,
+            stop = stops.recv() => stop,
+        };
+        let Some(profile) = profile else { return };
+        let at = root.clone();
+        let done = tokio::task::spawn_blocking(move || signin::stop_agents(&at, &profile)).await;
+        if !done.unwrap_or(false) {
+            let text =
+                "The agent was not stopped. Run this in a terminal: zack computer agents off";
+            tell(News::Warn(text.into()));
+        }
+    }
 }
 
 struct Worker {

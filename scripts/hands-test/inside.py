@@ -67,9 +67,9 @@ def person(log, link, code):
 
 
 def ssh(zack, *args):
-    program, *rest = args[-1].split()
-    assert program == "zack" and args[-2] == "--", args
-    sys.exit(subprocess.run([zack, *rest]).returncode)
+    program, *rest = json.loads(args[-1].removeprefix("zack-words "))
+    assert program == "zack" and args[-2] == "--" and any("road to --agent" in arg for arg in args), args
+    sys.exit(subprocess.run([zack, *rest], env=os.environ | {"ZACK_ROAD_VISIT": "1"}).returncode)
 
 
 def model(port, log):
