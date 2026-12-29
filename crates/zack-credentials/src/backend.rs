@@ -10,7 +10,7 @@ enum Action<'a> {
 const SERVICE: &str = "zack-profile";
 
 #[cfg(target_os = "linux")]
-fn apply(account: &str, action: Action) -> Result<Vec<u8>, secret_service::Error> {
+fn apply(account: &str, action: Action) -> Result<Option<Vec<u8>>, secret_service::Error> {
     use secret_service::{EncryptionType, Error, blocking::SecretService};
     use std::collections::HashMap;
 
@@ -26,36 +26,49 @@ fn apply(account: &str, action: Action) -> Result<Vec<u8>, secret_service::Error
         }
         Action::Read | Action::Delete => {
             let items = collection.search_items(attrs)?;
+            if items.is_empty() {
+                // Only an empty search on an unlocked collection proves absence.
+                collection.ensure_unlocked()?;
+                return Ok(None);
+            }
             let [item] = items.as_slice() else {
                 return Err(Error::NoResult);
             };
             item.ensure_unlocked()?;
             if matches!(action, Action::Read) {
-                return item.get_secret();
+                return item.get_secret().map(Some);
             }
             item.delete()?;
         }
     }
-    Ok(vec![])
+    Ok(Some(vec![]))
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn apply(account: &str, action: Action) -> Result<Vec<u8>, keyring::Error> {
+fn apply(account: &str, action: Action) -> Result<Option<Vec<u8>>, keyring::Error> {
     let entry = keyring::Entry::new(SERVICE, account)?;
     match action {
         Action::Check => match entry.get_secret() {
             Err(keyring::Error::NoEntry) | Ok(_) => {}
             Err(error) => return Err(error),
         },
-        Action::Read => return entry.get_secret(),
+        Action::Read => {
+            return match entry.get_secret() {
+                Err(keyring::Error::NoEntry) => Ok(None),
+                result => result.map(Some),
+            };
+        }
         Action::Write(bytes) => entry.set_secret(bytes)?,
-        Action::Delete => entry.delete_credential()?,
+        Action::Delete => match entry.delete_credential() {
+            Err(keyring::Error::NoEntry) => return Ok(None),
+            result => result?,
+        },
     }
-    Ok(vec![])
+    Ok(Some(vec![]))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-fn apply(_: &str, _: Action) -> Result<Vec<u8>, ()> {
+fn apply(_: &str, _: Action) -> Result<Option<Vec<u8>>, ()> {
     Err(())
 }
 
@@ -65,7 +78,9 @@ pub fn check() -> Result<(), &'static str> {
         .map_err(|_| super::SETUP)
 }
 pub fn get(account: &str) -> Result<Vec<u8>, &'static str> {
-    apply(account, Action::Read).map_err(|_| UNAVAILABLE)
+    apply(account, Action::Read)
+        .map_err(|_| UNAVAILABLE)?
+        .ok_or(super::MISSING)
 }
 pub fn put(account: &str, bytes: &[u8]) -> Result<(), &'static str> {
     apply(account, Action::Write(bytes))

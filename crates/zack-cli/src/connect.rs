@@ -90,7 +90,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     let origin = normalize_origin(&match &options.url {
         Some(url) => url.clone(),
         None => match store.select(None) {
-            Ok(id) => store.load(&id)?.origin.clone(),
+            Ok(id) => store.load_for_setup(&id)?.origin.clone(),
             Err(_) => home_server(store).ok_or_else(|| {
                 Error::invalid(
                     "Which Zack server? Name its address: zack connect --url https://zack.example.com",
@@ -124,8 +124,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         e => e,
     };
     let mut offline = None;
-    let known = match reusable(store, &origin).await {
-        _ if options.mode == Mode::Switch => None,
+    let known = match reusable(store, &origin, options.mode).await {
         // The files on this machine can be repaired without the server.
         Err(Error::Network(why)) if options.mode == Mode::Repair => {
             offline = Some(why);
@@ -485,7 +484,7 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
             (lock, profile)
         } else {
             let lock = store.lock(&id).await?;
-            let profile = lock.load()?;
+            let profile = lock.load_for_setup()?;
             (lock, profile)
         };
         if let Err(e) = revoke(&profile).await {
@@ -758,7 +757,7 @@ async fn revoke(profile: &Profile) -> Result<()> {
 fn signed_in(store: &Store, origin: &str) -> Result<Vec<String>> {
     let mut found = vec![];
     for id in store.list()? {
-        let profile = store.load(&id)?;
+        let profile = store.load_for_setup(&id)?;
         if profile.origin == origin && profile.signed_in() {
             found.push(id);
         }
@@ -766,8 +765,12 @@ fn signed_in(store: &Store, origin: &str) -> Result<Vec<String>> {
     Ok(found)
 }
 /// A profile that still authenticates. Only a definitive sign-out leads to a new sign-in.
-async fn reusable(store: &Store, origin: &str) -> Result<Option<String>> {
+async fn reusable(store: &Store, origin: &str, mode: Mode) -> Result<Option<String>> {
     let mut found = signed_in(store, origin)?;
+    // Check access before asking for approval, even when replacing the sign-in.
+    if mode == Mode::Switch {
+        return Ok(None);
+    }
     // The one that the agents use now comes first.
     let current = store.select(None).ok();
     found.sort_by_key(|id| Some(id) != current.as_ref());
@@ -1066,9 +1069,9 @@ fn wants_app(store: &Store, options: &Options) -> bool {
     let signed_in = || {
         let dir = store.home().child(APP_DIR).ok()?;
         let bytes = dir.read_private("profile.json").ok()?;
-        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        let mut value: Value = serde_json::from_slice(&bytes).ok()?;
         Some(
-            value["credential_store"]["keyring"].is_string()
+            zack_credentials::open_for_setup(&mut value).is_err()
                 || value["refresh_token"]
                     .as_str()
                     .is_some_and(|s| !s.is_empty()),
@@ -1131,7 +1134,7 @@ async fn keep(store: &Store, origin: &str, request: &Request, token: TokenReply)
         .map_or_else(|| new_profile_id(origin), |p| p.profile_id.clone());
     let lock: ProfileLock = store.lock(&new.profile_id).await?;
     // Read again under the lock, because a running listener may just have moved a cursor.
-    let known = known.map(|_| lock.load()).transpose()?;
+    let known = known.map(|_| lock.load_for_setup()).transpose()?;
     let same = known
         .as_ref()
         .is_some_and(|p| p.connection_id == new.connection_id);
@@ -1153,7 +1156,7 @@ async fn keep(store: &Store, origin: &str, request: &Request, token: TokenReply)
 /// Signing in again keeps the profile id, so client entries and the briefing cursor stay valid.
 fn previous(store: &Store, origin: &str, workspace: Id, actor: Id) -> Result<Option<Profile>> {
     for id in store.list()? {
-        let p = store.load(&id)?;
+        let p = store.load_for_setup(&id)?;
         if p.origin == origin && p.workspace_id == workspace && p.actor_id == actor {
             return Ok(Some(p));
         }

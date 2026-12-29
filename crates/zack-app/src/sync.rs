@@ -511,7 +511,11 @@ impl Login {
         let file = self.profile.as_ref().map(|p| Self::from_profile(&p.path));
         let new = match file {
             Some(Ok(new)) => new,
-            Some(Err(e)) if strict || e == zack_credentials::UNAVAILABLE => {
+            Some(Err(e))
+                if strict
+                    || e == zack_credentials::UNAVAILABLE
+                    || e == zack_credentials::MISSING =>
+            {
                 return Err(Fail::Later(e));
             }
             _ => self.clone(),

@@ -1,11 +1,16 @@
 //! The desktop owns only app/profile.json. Agent profiles are read by Login, never renewed here.
 use super::*;
 
-pub(super) fn read(path: &Path) -> Option<Value> {
-    let mut v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+fn metadata(path: &Path) -> Option<Value> {
+    let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     if v["credential_store"]["keyring"].is_string() && v["profile_id"] != "app" {
         return None;
     }
+    Some(v)
+}
+
+pub(super) fn read(path: &Path) -> Option<Value> {
+    let mut v = metadata(path)?;
     zack_credentials::open(&mut v).ok()?;
     Some(v)
 }
@@ -22,7 +27,9 @@ pub(super) fn install(path: &Path, profile: Value) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
     let old = if path.exists() {
-        Some(read(path).ok_or(zack_credentials::UNAVAILABLE)?)
+        let mut old = metadata(path).ok_or("Invalid desktop sign-in.")?;
+        zack_credentials::open_for_setup(&mut old)?;
+        Some(old)
     } else {
         None
     };
@@ -74,6 +81,12 @@ fn keyring_keeps_person_and_agent_separate() {
     persist(&app, &mut person).unwrap();
     assert_eq!(Login::from_profile(&app).unwrap().token, "renewed");
     assert_eq!(Login::from_profile(&path).unwrap().token, "agent");
+    zack_credentials::retire(&person, &Value::Null).unwrap();
+    assert!(Login::from_profile(&app).is_err());
+    person.as_object_mut().unwrap().remove("credential_store");
+    person["connection_id"] = json!(uuid::Uuid::new_v4());
+    install(&app, person).unwrap();
+    assert_eq!(Login::from_profile(&app).unwrap().token, "renewed");
     for file in [app, path] {
         let value: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         assert!(value["credential_store"]["keyring"].is_string());

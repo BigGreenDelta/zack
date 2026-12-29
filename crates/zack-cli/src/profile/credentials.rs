@@ -52,7 +52,7 @@ impl ProfileLock {
         if v["credential_store"]["keyring"].is_string() && v["profile_id"] != APP_DIR {
             return Err(Error::invalid("This is not the desktop sign-in."));
         }
-        zack_credentials::open(&mut v).map_err(Error::invalid)?;
+        zack_credentials::open_for_setup(&mut v).map_err(Error::invalid)?;
         serde_json::from_value(v).map_err(|_| Error::invalid("Invalid desktop sign-in."))
     }
 

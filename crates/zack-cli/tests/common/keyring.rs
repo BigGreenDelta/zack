@@ -148,6 +148,63 @@ async fn absent_bus_requires_explicit_file_storage() {
 
 #[tokio::test]
 #[ignore = "scripts/test-keyring.sh"]
+async fn missing_entry_allows_reconnect_and_disconnect() {
+    let bench = isolated();
+    let mock = server().await;
+    let result = bench
+        .zack(&["connect", "--url", &mock.origin, "--no-daemon"], "")
+        .await;
+    assert!(result.status.success(), "{}", err(&result));
+    let id = bench.store.select(None).unwrap();
+    let path = bench.store.dir(&id).unwrap().join("profile.json");
+    let remove = || zack_credentials::retire(&metadata(&path), &Value::Null).unwrap();
+    remove();
+    let failed = bench.zack(&["prime"], "").await;
+    assert!(err(&failed).contains("zack connect"), "{}", err(&failed));
+    for args in [
+        &["connect", "--no-daemon"][..],
+        &["connect", "--switch", "--no-daemon"],
+    ] {
+        let result = bench.zack(args, "").await;
+        assert!(result.status.success(), "{}", err(&result));
+        assert_eq!(bench.store.list().unwrap(), [id.clone()]);
+        assert!(bench.store.load(&id).unwrap().signed_in());
+        remove();
+    }
+    let gone = bench.zack(&["disconnect"], "").await;
+    assert!(gone.status.success(), "{}{}", out(&gone), err(&gone));
+    assert!(!path.exists());
+    assert!(mock.to("/oauth/revoke").is_empty());
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
+async fn interrupted_disconnect_can_finish_without_revoking_twice() {
+    let bench = isolated();
+    let dir = bench.store.dir(PROFILE).unwrap();
+    let freeze = dir.clone();
+    let mock = Mock::start(None, move |_| {
+        chmod(&freeze, 0o500);
+        Answer::Json(200, json!({}))
+    })
+    .await;
+    bench.sign_in(&mock.origin, 900);
+    let mut profile = bench.store.load(PROFILE).unwrap();
+    profile.credential_store = None;
+    bench.store.save(&profile).unwrap();
+    let failed = bench.zack(&["disconnect"], "").await;
+    chmod(&dir, 0o700);
+    assert!(!failed.status.success());
+    let path = dir.join("profile.json");
+    assert!(zack_credentials::open(&mut metadata(&path)).is_err());
+    let gone = bench.zack(&["disconnect"], "").await;
+    assert!(gone.status.success(), "{}{}", out(&gone), err(&gone));
+    assert!(!path.exists());
+    assert_eq!(mock.to("/oauth/revoke").len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "scripts/test-keyring.sh"]
 async fn locked_keyring_keeps_the_reference_and_fails_closed() {
     let bench = isolated();
     let mock = server().await;
@@ -172,6 +229,11 @@ async fn locked_keyring_keeps_the_reference_and_fails_closed() {
         .output()
         .unwrap();
     assert!(locked.status.success(), "{}", err(&locked));
+    let switch = bench
+        .zack(&[&args[..], &["--switch", "--store", "file"]].concat(), "")
+        .await;
+    assert!(err(&switch).contains("keyring"));
+    assert_eq!(mock.to("/oauth/device/code").len(), 1);
     let result = bench
         .command(&["prime"])
         .env("ZACK_CREDENTIAL_STORE", "file")

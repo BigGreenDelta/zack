@@ -6,7 +6,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-pub const UNAVAILABLE: &str = "The system keyring is locked, unavailable or missing this sign-in. Unlock it and try again in the same user session.";
+pub const UNAVAILABLE: &str = "The system keyring is locked or unavailable. Unlock it and try again in the same user session.";
+pub const MISSING: &str =
+    "This sign-in is missing from the system keyring. Run zack connect to sign in again.";
 const SETUP: &str = "The system keyring is locked or unavailable. Unlock it, or explicitly allow a plaintext profile with zack connect --store file or ZACK_CREDENTIAL_STORE=file.";
 const INVALID: &str = "The keyring entry does not belong to this profile.";
 const FIELDS: [&str; 3] = ["access_token", "refresh_token", "proof_private_key_b64"];
@@ -73,6 +75,19 @@ pub fn open(profile: &mut Value) -> Result<(), &'static str> {
     }
     profile["refresh_unknown_since"] = entry["refresh_unknown_since"].take();
     Ok(())
+}
+
+/// Only a new sign-in or disconnect may proceed without the old entry.
+pub fn open_for_setup(profile: &mut Value) -> Result<(), &'static str> {
+    match open(profile) {
+        Err(MISSING) => {
+            for k in FIELDS {
+                profile[k] = "".into();
+            }
+            Ok(())
+        }
+        result => result,
+    }
 }
 
 /// Consume a copy for the file writer. The caller publishes it only after this succeeds.

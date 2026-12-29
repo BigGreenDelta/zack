@@ -143,7 +143,10 @@ impl ProfileLock {
         self.lock.dir()
     }
     pub fn load(&self) -> Result<Profile> {
-        load(self.dir(), &self.id)
+        load(self.dir(), &self.id, zack_credentials::open)
+    }
+    pub(crate) fn load_for_setup(&self) -> Result<Profile> {
+        load(self.dir(), &self.id, zack_credentials::open_for_setup)
     }
     pub fn save(&self, profile: &Profile) -> Result<()> {
         if profile.profile_id != self.id {
@@ -169,7 +172,11 @@ pub(crate) fn is_profile(bytes: &[u8]) -> bool {
     }
     serde_json::from_value::<Profile>(value).is_ok()
 }
-fn load(dir: &Dir, id: &str) -> Result<Profile> {
+fn load(
+    dir: &Dir,
+    id: &str,
+    open: fn(&mut serde_json::Value) -> Result<(), &'static str>,
+) -> Result<Profile> {
     let bytes = match dir.read_private(PROFILE) {
         Err(e) if e.is_not_found() => return Err(unknown(id)),
         bytes => bytes?,
@@ -183,7 +190,7 @@ fn load(dir: &Dir, id: &str) -> Result<Profile> {
             path.display()
         )));
     }
-    zack_credentials::open(&mut value).map_err(Error::invalid)?;
+    open(&mut value).map_err(Error::invalid)?;
     serde_json::from_value(value).map_err(|_| invalid())
 }
 fn save(dir: &Dir, profile: &Profile, file: bool) -> Result<()> {
@@ -329,7 +336,10 @@ impl Store {
         Ok(ids)
     }
     pub fn load(&self, id: &str) -> Result<Profile> {
-        load(&self.profile_dir(id)?, id)
+        load(&self.profile_dir(id)?, id, zack_credentials::open)
+    }
+    pub(crate) fn load_for_setup(&self, id: &str) -> Result<Profile> {
+        load(&self.profile_dir(id)?, id, zack_credentials::open_for_setup)
     }
     /// For a profile nobody else uses yet. Later changes go through `ProfileLock::save`.
     pub fn save(&self, profile: &Profile) -> Result<()> {
