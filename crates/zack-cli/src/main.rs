@@ -1,7 +1,16 @@
 use clap::Parser;
 use std::process::ExitCode;
 
+/// Windows gives the first thread 1 MiB, and signing in needs more. Elsewhere it has 8.
 fn main() -> ExitCode {
+    if !cfg!(windows) {
+        return work();
+    }
+    let large = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
+    let done = large.spawn(work).map(|work| work.join());
+    done.ok().and_then(Result::ok).unwrap_or(ExitCode::FAILURE)
+}
+fn work() -> ExitCode {
     #[cfg(windows)]
     {
         let help = || drop(<zack_cli::Cli as clap::CommandFactory>::command().print_help());

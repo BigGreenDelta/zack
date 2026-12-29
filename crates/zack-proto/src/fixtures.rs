@@ -62,9 +62,9 @@ mod tests {
             let own = listed.filter(|op| op.tool() == tool["name"].as_str());
             let own: Vec<_> = own.map(|op| op.name).collect();
             assert_eq!(names(tool), own);
-            let reads = names(tool)
-                .iter()
-                .all(|n| operation(n).is_some_and(|op| op.kind == Kind::Read));
+            let reads = described()
+                .filter(|op| own.contains(&op.name))
+                .all(|op| op.kind == Kind::Read);
             assert_eq!(tool["annotations"]["readOnlyHint"] == true, reads);
             assert_eq!(tool["annotations"]["destructiveHint"] == false, reads);
         }

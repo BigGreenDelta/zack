@@ -114,7 +114,7 @@ impl Agent {
     /// The words of a call that failed.
     async fn fails(&mut self, on: &str, job: &str, tool: &str, args: Value) -> String {
         let said = self.uses(on, job, tool, args).await;
-        assert_eq!(said["isError"], true, "{said}");
+        assert_eq!(said["isError"], true, "{job}, {tool}: {said}");
         text(&said["content"][0]["text"]).to_owned()
     }
 }
@@ -366,6 +366,12 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         "{page}"
     );
     stack.stops(&page).await;
+    // The word goes from the browser over the server to that computer.
+    let until = Instant::now() + Duration::from_secs(3);
+    while b.says(&["screen", "list"]).await.contains(job) {
+        assert!(Instant::now() < until, "a stop in a browser takes too long");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let over = agent.fails("b", job, "computer", json!({})).await;
     assert!(over.contains("stopped this"), "{over}");
     agent.until("b", "free").await;

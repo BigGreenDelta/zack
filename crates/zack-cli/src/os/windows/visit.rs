@@ -55,7 +55,7 @@ mod tests {
             time::{Duration, Instant},
         };
         // The one in the middle ends at once, so nobody can find the last one by its parents.
-        let line = "$p = Start-Process -PassThru -WindowStyle Hidden powershell '-NoProfile','-Command','(Start-Process -PassThru -WindowStyle Hidden ping \"-n 60 127.0.0.1\").Id | Out-File -Encoding ascii $env:ZACK_LEFT; exit'; $p.WaitForExit(); Start-Sleep 60";
+        let line = "$p = Start-Process -PassThru -WindowStyle Hidden powershell '-NoProfile','-Command','(Start-Process -PassThru -WindowStyle Hidden ping ''-n 60 127.0.0.1'').Id | Out-File -Encoding ascii $env:ZACK_LEFT; exit'; $p.WaitForExit(); Start-Sleep 60";
         let note = std::env::temp_dir().join(format!("zack-left-{}", std::process::id()));
         let mut shell = Command::new(shell());
         shell.args(shell_line(line)).env("ZACK_LEFT", &note);

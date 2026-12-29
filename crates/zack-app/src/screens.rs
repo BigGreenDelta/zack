@@ -147,10 +147,7 @@ fn run(word: &Value) -> Result<String, String> {
         false => {
             let why = text(&done.stderr);
             let last = why.lines().next_back().unwrap_or_default();
-            Err(match last.split_once(": ") {
-                Some(("Error", why)) => why.to_owned(),
-                _ => last.to_owned(),
-            })
+            Err(last.to_owned())
         }
     }
 }
