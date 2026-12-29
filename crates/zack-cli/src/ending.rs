@@ -47,7 +47,8 @@ impl Ending {
         Self {
             why,
             at,
-            until: until.filter(|until| *until < at + LONGEST),
+            // One that is over already says nothing about when to go on.
+            until: until.filter(|until| *until > at && *until < at + LONGEST),
             said: plain.take(200).collect(),
         }
     }
@@ -284,6 +285,14 @@ mod tests {
         let mut line: Value = serde_json::from_str(CLAUDE.lines().next().unwrap()).unwrap();
         line["quotaLimits"]["resetsAt"] = json!(9_999_999_999_i64);
         let ending = claude(&line).unwrap();
+        assert_eq!((ending.why, ending.until), (Why::Limit, None));
+        line["quotaLimits"]["resetsAt"] = json!(0);
+        let ending = claude(&line).unwrap();
+        assert_eq!(ending.free(), ending.at + chrono::Duration::hours(1));
+        let mut said: Vec<Value> = serde_json::from_str(OPENCODE).unwrap();
+        said[0]["error"]["type"] = json!("provider.quota");
+        said[0]["error"]["retryAfterMs"] = json!(0);
+        let ending = opencode(&said).unwrap();
         assert_eq!((ending.why, ending.until), (Why::Limit, None));
         line.as_object_mut().unwrap().remove("quotaLimits");
         assert_eq!(claude(&line).unwrap().why, Why::Limit);

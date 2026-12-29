@@ -147,9 +147,6 @@ pub(crate) struct Run {
     /// How often that was since a person said something.
     #[serde(default)]
     again: u32,
-    /// When it went on for the last time. What its record said before that is over.
-    #[serde(default)]
-    turn: Option<Time>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Rest {
@@ -330,9 +327,9 @@ impl Runner {
             if theirs.is_ok_and(|p| p.signed_in()) {
                 return Ok(IDLE);
             }
-            // Nobody comes back for it.
+            // Nobody comes back for it. What rests here is another one.
             end(self.client.store(), run).await?;
-            return self.over();
+            return self.free();
         }
         // Only with a free place somebody can go on.
         if run.is_none() {
@@ -417,7 +414,6 @@ impl Runner {
             failed: None,
             rest: None,
             again: 0,
-            turn: None,
         };
         self.save(&run)?;
         // Of two computers one gets it. If the answer is lost, the next look at it says who.
@@ -460,7 +456,7 @@ impl Runner {
             }
             Presence::Idle if !known.asked => {
                 let ending = ending::of(&run.seat).await.flatten();
-                let new = |e: &Ending| run.turn.is_none_or(|turn| e.at >= turn);
+                let new = |e: &Ending| run.since.is_none_or(|since| e.at >= since);
                 match ending.filter(new) {
                     None if !run.open => NOT_BEGUN.into(),
                     None => "It ended without handing in.".into(),
@@ -718,8 +714,8 @@ impl Runner {
         };
         let note = |client: String| {
             run.seat.server = Some(client.clone());
-            run.client = Some(client);
-            (run.rest, run.turn) = (None, Some(crate::now()));
+            (run.client, run.since) = (Some(client), Some(crate::now()));
+            run.rest = None;
             self.save(run)?;
             Ok(!self.stopped())
         };
@@ -1322,6 +1318,9 @@ impl Runner {
         }
         // Without a network it is still there, and all profiles share this place.
         let _ = own::remove(&place(store)?, RUN);
+        for runner in &all {
+            let _ = own::remove(&runner.dir, RESTS);
+        }
         let here = if left.is_empty() { "" } else { " here" };
         Ok(format!("Stopped{here}.{left}"))
     }
@@ -1408,7 +1407,6 @@ mod tests {
             failed: None,
             rest: None,
             again: 0,
-            turn: None,
         }
     }
 

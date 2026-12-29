@@ -184,7 +184,7 @@ fn selected(s: &mut State, t: Theme) {
 }
 /// A session that a person opened stopped at the limit of its account.
 fn limit(_: &mut Db, a: &mut Ask) {
-    a.q = "Claude Code on MacBook Pro reached its usage limit until 14:20.".into();
+    a.q = "Codex on Mac mini reached its usage limit until 14:20.".into();
     a.cx.clear();
     let options = ["Go on at 14:20", "Give it to codex-hetzner", "Leave it"];
     for (opt, text) in a.opts.iter_mut().zip(options) {

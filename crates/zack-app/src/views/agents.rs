@@ -130,7 +130,8 @@ fn agents(s: &State) -> El {
             None => cut(a.state.name(), num(BODY), t.ink),
         };
         let mut state = row().child(dot).child(words);
-        if !a.on.is_empty() {
+        // In a narrow window the time of a limit needs the whole place.
+        if !a.on.is_empty() && a.account(&s.db).is_none() {
             state = state.child(link(t, &a.on, t.ink2, Act::Open(a.on.clone())));
         }
         let machine = match &a.t3 {

@@ -487,8 +487,8 @@ pub struct Agent {
 }
 impl Agent {
     /// "Limited until 14:20" or "Signed out", as long as that is so.
-    fn account(&self) -> Option<String> {
-        let halted = self.halted.filter(|h| h.holds(chrono::Utc::now()))?;
+    pub fn account(&self, db: &Db) -> Option<String> {
+        let halted = self.halted.filter(|h| h.holds(db.now()))?;
         Some(match halted {
             Halted::LimitedUntil(at) => t!("resume.limited_until", at = crate::sync::moment(at)),
             Halted::SignedOut => t!("resume.signed_out").into(),
@@ -497,12 +497,11 @@ impl Agent {
     /// Why nothing happens there: its account, or "Quiet for 6 min" instead of "Working". That it is
     /// stuck would be a guess.
     pub fn quiet(&self, db: &Db) -> Option<String> {
-        if let Some(account) = self.account() {
+        if let Some(account) = self.account(db) {
             return Some(account);
         }
-        let (then, since) = db.clock.0?;
-        let now = then + chrono::TimeDelta::from_std(since.elapsed()).ok()?;
-        let min = (now - self.heard?).num_minutes();
+        db.clock.0?;
+        let min = (db.now() - self.heard?).num_minutes();
         let time = match min {
             ..5 => return None,
             5..60 => t!("model.min", min = min),
@@ -1143,6 +1142,13 @@ pub fn date_key(s: &str) -> (usize, u32) {
 }
 
 impl Db {
+    /// The time by the server's clock, or by the one of this computer before the server said it.
+    pub fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        let passed = |since: std::time::Instant| chrono::TimeDelta::from_std(since.elapsed()).ok();
+        let server = self.clock.0;
+        let server = server.and_then(|(then, since)| Some(then + passed(since)?));
+        server.unwrap_or_else(chrono::Utc::now)
+    }
     pub fn empty() -> Self {
         Self {
             me: String::new(),
