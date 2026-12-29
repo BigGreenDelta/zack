@@ -7,7 +7,7 @@ use crate::{
     },
     commands, daemon,
     dir::Dir,
-    door::{Ours, own, take},
+    door::{Ours, take},
     error::{Context, Error, Result},
     legacy::{self, Cleaned},
     loopback::{self, Back},
@@ -1022,10 +1022,8 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
                 Some(token) => token,
                 None => decided(origin, &app, Duration::ZERO, options.second).await?,
             };
-            let profile = profile(origin, &app, token, new_profile_id(origin))?;
-            let bytes = Zeroizing::new(json!(profile).to_string().into_bytes());
-            let dir = store.home().private_child(APP_DIR)?;
-            own::write(&dir, "profile.json", &bytes)
+            let profile = profile(origin, &app, token, APP_DIR.into())?;
+            store.app_lock().await?.save(&profile)
         };
         if let Err(e) = kept.await {
             commands::print_line(&format!("The app will ask you to sign in. {e}"))?;
@@ -1050,7 +1048,13 @@ fn wants_app(store: &Store, options: &Options) -> bool {
     let signed_in = || {
         let dir = store.home().child(APP_DIR).ok()?;
         let bytes = dir.read_private("profile.json").ok()?;
-        Some(serde_json::from_slice::<Profile>(&bytes).ok()?.signed_in())
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        Some(
+            value["credential_store"]["keyring"].is_string()
+                || value["refresh_token"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()),
+        )
     };
     beside
         && !options.json

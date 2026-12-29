@@ -11,5 +11,6 @@ dbus-run-session -- bash -ec '
     head -c 32 /dev/urandom | base64 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
     export ZACK_TEST_PRIVATE_KEYRING=1
     cargo test --locked -p zack-cli --test cli_flows keyring:: -- --ignored --skip keyring::locked
+    cargo test --locked -p zack-app --lib keyring_keeps_person_and_agent_separate -- --ignored
     cargo test --locked -p zack-cli --test cli_flows keyring::locked -- --ignored
 '
