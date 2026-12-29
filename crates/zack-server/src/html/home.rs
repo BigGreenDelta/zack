@@ -1120,7 +1120,7 @@ pub(super) async fn issue_page(
         ""
     };
     let mut main = format!(
-        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}{asked}</article><section class=\"card\" id=\"comments\"><h2>{w0}</h2>{write}",
+        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><p><a href=\"/issues/{id}/details\">{details}</a> · <a href=\"/issues/{id}/edit\">{task}</a></p><dl>{}</dl>{}{}{moves}{asked}</article><section class=\"card\" id=\"comments\"><h2>{w0}</h2>{write}",
         note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),
@@ -1131,6 +1131,8 @@ pub(super) async fn issue_page(
         } else {
             String::new()
         },
+        details = t!("edit.details"),
+        task = t!("edit.task"),
         w0 = t!("home.comments")
     );
     if let Some(first) = comments.first() {
@@ -1141,6 +1143,24 @@ pub(super) async fn issue_page(
             let at: Time = comment.get("created_at");
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
             let origin = comment.get::<Option<&str>, _>("github_origin");
+            let mut details = ago(at);
+            if comment.get::<i64, _>("rev") > 1 {
+                let _ = write!(
+                    details,
+                    " · {}",
+                    t!("edit.edited", at = ago(comment.get("updated_at")))
+                );
+            }
+            if comment.get::<Id, _>("author_id") == p.actor
+                && !origin.is_some_and(|key| key.starts_with("in:"))
+            {
+                let key: Id = comment.get("id");
+                let _ = write!(
+                    details,
+                    r#" · <a href="/issues/{id}/comments/{key}">{}</a>"#,
+                    t!("contacts.edit")
+                );
+            }
             let body: &str = comment.get("body");
             // Only a comment received through the connector can replace the member's name.
             let (author, text) = match origin {
@@ -1167,7 +1187,7 @@ pub(super) async fn issue_page(
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
                 cut(author, 80),
-                ago(at),
+                details,
                 piece.html,
                 if piece.full {
                     part(full)

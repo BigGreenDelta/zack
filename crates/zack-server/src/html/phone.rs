@@ -14,6 +14,8 @@ use zack_proto::{
     runner::Halted,
 };
 
+mod edit;
+mod task;
 mod today;
 const TODAY: &str = "/today";
 const FIND: &str = "/find";
@@ -23,6 +25,11 @@ const TEXT: usize = 4_000;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
+        .merge(edit::routes())
+        .route(
+            "/issues/{id}/edit",
+            routing::get(task::edit).post(task::edit),
+        )
         .route(TODAY, routing::get(today::show).post(today::sign_in))
         .route(FIND, routing::get(find).post(find_post))
         .route(NEW, routing::get(blank).post(create))
@@ -365,7 +372,37 @@ pub(super) async fn forms(
 
 // Writing
 
+/// A tab in Markdown can start a code block. Keep it across a round trip through a form.
+fn editable(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .split('\t')
+        .map(tagless)
+        .collect::<Vec<_>>()
+        .join("&#9;")
+}
+
+// Remember what was shown without sending a second copy of a long description.
+// This only selects fields. The operation still checks access and the revision.
+fn fingerprint(field: &str, value: &str) -> String {
+    let mut shown = editable(value);
+    if field == "title" {
+        shown.retain(|c| c != '\n');
+    }
+    hex::encode(sha256(shown.as_bytes()))
+}
+
+fn original(field: &str, value: &str) -> String {
+    let hash = fingerprint(field, value);
+    format!(r#"<input type="hidden" name="base_{field}" value="{hash}">"#)
+}
+
 impl Form {
+    fn unchanged(&self, field: &str, value: &str) -> bool {
+        self.ticks
+            .get(&format!("base_{field}"))
+            .is_some_and(|base| *base == fingerprint(field, value))
+    }
+
     /// What somebody typed, for a form that comes back.
     pub(super) fn kept(&self) -> String {
         let empty = String::new();
@@ -381,10 +418,23 @@ impl Form {
             ("by", &self.by),
         ];
         let fields = fields.into_iter().filter(|(_, value)| !value.is_empty());
+        let bases = [
+            "base_title",
+            "base_text",
+            "base_goal",
+            "base_done",
+            "base_next",
+            "base_where",
+            "base_open",
+        ];
+        let bases = bases
+            .into_iter()
+            .filter_map(|key| self.ticks.get(key).map(|v| (key, v)));
+        let fields = fields.chain(task::kept(self)).chain(bases);
         fields.fold(String::new(), |out, (name, value)| {
             out + &format!(
                 "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
-                tagless(value)
+                editable(value)
             )
         })
     }
@@ -400,9 +450,10 @@ pub(super) async fn back_in(
     let reply = door.post(app, parts, form).await;
     let cookie = reply.headers().get(header::SET_COOKIE).cloned();
     let typed = [&form.title, &form.text, &form.answer];
-    let Some(cookie) =
-        cookie.filter(|_| reply.status() == 303 && typed.iter().any(|t| !t.is_empty()))
-    else {
+    let Some(cookie) = cookie.filter(|_| {
+        reply.status() == 303
+            && (typed.iter().any(|t| !t.is_empty()) || task::kept(form).next().is_some())
+    }) else {
         return Ok(reply);
     };
     parts.headers.insert(header::COOKIE, cookie.clone());

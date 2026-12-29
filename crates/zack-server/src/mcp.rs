@@ -110,7 +110,7 @@ impl Basis {
             _ => match op.split_once('.').map_or(op, |(kind, _)| kind) {
                 "event" | "project" | "milestone" | "cycle" | "label" | "view" | "contact"
                 | "note" | "time" | "issue" | "proposal" | "page" | "fact" | "request"
-                | "connector" => Self::Records,
+                | "comment" | "connector" => Self::Records,
                 // The answer of `key.call` is no record of this place.
                 "key" if op != KEY_CALL => Self::Records,
                 _ => Self::Unknown,

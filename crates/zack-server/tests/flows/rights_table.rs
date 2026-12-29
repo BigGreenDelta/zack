@@ -1086,12 +1086,18 @@ GET /ask/{token} hers: 200 404 200 200 200
 GET /ask/{token}/files/{file} hers: 404 404 404 404 404
 GET /wiki/{*slug} hers: 404 200 404 200 200
 GET /issues/{id} hers: 404 200 404 200 200
+GET /issues/{id}/details hers: 404 200 404 200 200
+GET /issues/{id}/edit hers: 404 200 404 200 200
+GET /issues/{id}/comments/{comment} hers: 404 200 404 200 200
 GET /approve/{id} hers: 404 200 404 200 200
 GET /requests/{id} hers: 303 303 303 303 303
 GET /agents/browser/{id} hers: 404 404 404 404 404
 GET /help/{id} hers: 404 404 404 200 200
 GET /approve/{id} her draft: 404 200 404 200 200
 POST /issues/{id} hers: 404 303 404 403 403
+POST /issues/{id}/details hers: 404 303 404 403 403
+POST /issues/{id}/edit hers: 404 303 404 403 403
+POST /issues/{id}/comments/{comment} hers: 404 303 404 403 403
 POST /wiki/{*slug} hers: 303 303 303 403 403
 POST /approve/{id} hers: 404 303 404 403 403
 POST /runner her computer: 404 303 404 403 403
@@ -1588,6 +1594,15 @@ fn ways(w: &World) -> Vec<Way> {
         ),
         ("/wiki/{*slug}", at("/wiki/hers")),
         ("/issues/{id}", format!("/issues/{}", id("issue"))),
+        (
+            "/issues/{id}/details",
+            format!("/issues/{}/details", id("issue")),
+        ),
+        ("/issues/{id}/edit", format!("/issues/{}/edit", id("issue"))),
+        (
+            "/issues/{id}/comments/{comment}",
+            format!("/issues/{}/comments/{}", id("issue"), id("comment")),
+        ),
         ("/approve/{id}", format!("/approve/{}", id("asked"))),
         ("/requests/{id}", format!("/requests/{}", id("asked"))),
         (
@@ -1615,6 +1630,24 @@ fn ways(w: &World) -> Vec<Way> {
             "hers",
             format!("/issues/{}", id("issue")),
             at("action=comment&text=x"),
+        ),
+        (
+            "/issues/{id}/details",
+            "hers",
+            format!("/issues/{}/details", id("issue")),
+            at("title=Correction&rev=1"),
+        ),
+        (
+            "/issues/{id}/edit",
+            "hers",
+            format!("/issues/{}/edit", id("issue")),
+            at("action=handover&goal=goal&done=&next=&where=&open=&rev=2"),
+        ),
+        (
+            "/issues/{id}/comments/{comment}",
+            "hers",
+            format!("/issues/{}/comments/{}", id("issue"), id("comment")),
+            at("text=Correction&rev=1"),
         ),
         (
             "/wiki/{*slug}",
