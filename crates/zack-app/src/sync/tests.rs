@@ -6,6 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
 mod archive;
+mod files;
 mod pages;
 
 mod kept;
@@ -1246,6 +1247,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             json!({"mode": "snapshot", "objects": objects, "through": f.rev.to_string(),
                 "high_water": f.rev.to_string(), "epoch": "1", "more": false}),
         )
+    } else if line.starts_with("PUT /originals/") {
+        (if f.down { 503 } else { 200 }, json!({}))
     } else if line.starts_with("GET") {
         let mut frame = json!({"seq": f.rev.to_string(), "event_ids": [], "signals": [],
             "changes": [{"type": "upsert", "row": issue(&f)}]});
@@ -3482,6 +3485,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         agents: None,
         tx,
         query: watch::channel(String::new()).0,
+        files: chan::unbounded_channel().0,
         rx,
         sent: 0,
         frame: Frame::default(),
@@ -4401,6 +4405,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         legacy: vec![],
         tx,
         query: watch::channel(String::new()).0,
+        files: chan::unbounded_channel().0,
         rx,
         sent: 0,
         frame: Frame::default(),
