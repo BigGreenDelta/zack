@@ -51,7 +51,7 @@ Names only. `BETTER_AUTH_URL`, `SLACK_*` and the other v1 names are **not** read
 | `ZACK_LOCAL_ONLY` | in a container with a `localhost` origin | `1` confirms that the port is published on `127.0.0.1` only, as in `deploy/compose.yml`. Then requests for `localhost` that come through Docker count as local. Without it they get 403. It does nothing for an `https://` origin. Never set it when the port is open to the network |
 | `RESEND_API_KEY`, `RESEND_FROM` | for sign-in codes | Same as v1. [Links](#people) work without mail. A second device, or the same one after 30 days, needs a code |
 | `PORT` | set by Railway | Default 3000 |
-| `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET` |
+| `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` | for Slack | v1: `SLACK_SIGNING_SECRET`. The app itself: [Slack](slack.md) |
 | `ZACK_GITHUB_WEBHOOK_SECRET` | for GitHub | new |
 | `ZACK_RELEASE_BASE_URL`, `ZACK_RELEASE_PUBLIC_KEY` | for `/install.sh` and `/install.ps1` | See [Desktop and CLI releases](#desktop-and-cli-releases) |
 | `ZACK_SEARCH_MODEL_DIR` | no | Folder with the [search model](#search-by-meaning). Default `/app/model`, where the image keeps it. `off` searches by words only |

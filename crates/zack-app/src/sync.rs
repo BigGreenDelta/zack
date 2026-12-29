@@ -80,6 +80,9 @@ pub enum News {
     Warn(String),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
+    /// What was said elsewhere about the project with this id: the newest lines and how many there
+    /// are. None if it could not be asked for.
+    Heard(String, Option<(Vec<Heard>, u32)>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -95,6 +98,8 @@ enum Cmd {
     Undo(Vec<String>),
     /// The proof of an issue is not part of the replica.
     Look(String),
+    /// Nor is what was said about a project elsewhere.
+    Listen(String),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -374,6 +379,10 @@ impl Handle {
     /// Answered by [`News::Proof`].
     pub fn look(&mut self, issue: String) {
         self.submit(Cmd::Look(issue));
+    }
+    /// Answered by [`News::Heard`].
+    pub fn listen(&mut self, project: String) {
+        self.submit(Cmd::Listen(project));
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -732,6 +741,7 @@ struct Worker {
     hurry: Arc<Notify>,
     /// Issues whose proof the window waits for. A round asks for them at its end.
     looks: Vec<String>,
+    listens: Vec<String>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -848,6 +858,7 @@ impl Worker {
             seen: 0,
             cmds,
             looks: Vec::new(),
+            listens: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1247,6 +1258,10 @@ impl Worker {
                 let found = if ok { self.proof(&issue).await } else { None };
                 self.tell(News::Proof(issue, found));
             }
+            for project in std::mem::take(&mut self.listens) {
+                let found = if ok { self.heard(&project).await } else { None };
+                self.tell(News::Heard(project, found));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1512,6 +1527,11 @@ impl Worker {
             }
             // That asks the server, and the end of the round does.
             Cmd::Look(issue) => self.looks.push(issue),
+            Cmd::Listen(project) => {
+                if !self.listens.contains(&project) {
+                    self.listens.push(project);
+                }
+            }
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -1846,6 +1866,33 @@ impl Worker {
         }
         let rows = self.store.rows().ok()?;
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
+    }
+
+    async fn heard(&mut self, project: &str) -> Option<(Vec<Heard>, u32)> {
+        let body = json!({"id": project, "sources": true, "limit": 100});
+        let body = body.to_string().into_bytes();
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let reply = self.receiving(login.post(&http, "project.list", None, None, body));
+        let mut reply = reply.await.ok()?;
+        if !self.shown {
+            return None;
+        }
+        let said = reply["data"]["items"][0]["sources"].take();
+        // An older server knows nothing of this, and then there is nothing to show.
+        if said.is_null() {
+            return Some((vec![], 0));
+        }
+        let said: zack_proto::Lines = serde_json::from_value(said).ok()?;
+        let lines = said.items.into_iter().map(|l| Heard {
+            id: l.id.to_string(),
+            source: l.source,
+            kind: l.kind,
+            at: ago(&l.at.to_rfc3339()),
+            author: l.author.unwrap_or_default(),
+            title: l.title,
+            link: l.link,
+        });
+        Some((lines.collect(), said.total_count))
     }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {

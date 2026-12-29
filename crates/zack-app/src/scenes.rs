@@ -1,5 +1,5 @@
 //! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
-use crate::model::{Ask, AskKind, Db, Suggested};
+use crate::model::{Ask, AskKind, Db, Heard, Suggested};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
 use crate::state::*;
@@ -182,6 +182,57 @@ fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
     at(s, acts.map(Act::Contact));
 }
 
+fn heard(s: &mut State, all: bool) {
+    use zack_proto::{SourceKind as Kind, SourceOf as Of};
+    at(s, [Act::OpenProject("checkout".into())]);
+    let said = [
+        (
+            Of::Slack,
+            Kind::Message,
+            "4m",
+            "Mara",
+            "The new payment page is live for ten percent of visitors",
+        ),
+        (Of::Slack, Kind::File, "4m", "Mara", "Checkout, final.pdf"),
+        (Of::Slack, Kind::Huddle, "3h", "", "Huddle notes: refunds"),
+        (
+            Of::Mail,
+            Kind::Mail,
+            "1d",
+            "Lena Hofmann",
+            "Which cards can our customers pay with from January on?",
+        ),
+        (
+            Of::Recording,
+            Kind::Call,
+            "2d",
+            "Jonas",
+            "Call with the bank about the second signature",
+        ),
+        (Of::Google, Kind::Page, "5d", "Mara", "Prices 2027"),
+        (
+            Of::Slack,
+            Kind::Message,
+            "6d",
+            "Jonas",
+            "Safari still asks twice for the address",
+        ),
+    ];
+    let lines = said.iter().enumerate().map(|(n, x)| Heard {
+        id: n.to_string(),
+        source: x.0,
+        kind: x.1,
+        at: x.2.into(),
+        author: x.3.into(),
+        title: x.4.into(),
+        link: Some("https://example.com/said".into()),
+    });
+    let lines = lines.collect();
+    let project = s.db.project("checkout").map(|p| Said::new(p, lines));
+    s.heard = project;
+    at(s, [Act::AllHeard(all)]);
+}
+
 type Scene = (&'static str, fn(&mut State));
 
 pub static SCENES: &[Scene] = &[
@@ -244,6 +295,11 @@ pub static SCENES: &[Scene] = &[
         s.connect_studio();
     }),
     ("projects-overview", |s| projects(s, PTab::Overview)),
+    ("project-heard", |s| heard(s, false)),
+    ("project-heard-light", |s| {
+        theme(s, Theme::Light);
+        heard(s, true);
+    }),
     ("projects-roadmap", |s| projects(s, PTab::Roadmap)),
     ("projects-archive", |s| {
         let issue = s.db.issues.iter().find(|i| !i.draft);

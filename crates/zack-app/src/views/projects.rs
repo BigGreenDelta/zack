@@ -753,6 +753,7 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
                 })),
         );
     }
+    inner = inner.children(super::heard::section(s, p));
     if p.product {
         let part = |x: Side, l: &str| (None, l.to_string(), s.side == x, Act::Side(x));
         inner = inner.child(row().mt(28.0).child(segment(

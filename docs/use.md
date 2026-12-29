@@ -15,7 +15,7 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 
 **On your phone,** open `/notifications` on your server in the browser and tap **Turn on**. This needs a server with a domain. On an iPhone, first add Zack to the Home Screen and open it from there.
 
-**In Slack,** an agent's question arrives as a direct message only if whoever runs the server turned that on. At `/slack` on your server you see whether it is on for you, and set quiet hours.
+**In Slack,** an agent's question arrives as a direct message only if whoever runs the server turned that on. At `/slack` on your server you see whether it is on for you, and set quiet hours. You can also make issues there: `/zack Fix the sign-in`, or **Make an issue** on a message. See [Slack](slack.md).
 
 ## Keys on the keyboard
 

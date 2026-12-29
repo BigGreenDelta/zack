@@ -1,6 +1,7 @@
 //! Frame: sidebar, main panel, and the layers above it.
 pub mod agents;
 pub mod contacts;
+pub mod heard;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;

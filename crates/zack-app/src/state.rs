@@ -1,7 +1,7 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
 use crate::look::{Look, file};
-use crate::model::*;
+use crate::model::{lasting, *};
 use crate::signin::{self, Step};
 use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
@@ -386,6 +386,8 @@ pub enum Act {
     Sample,
     Retry(String),
     OpenUrl(String),
+    /// All lines of what was said elsewhere, or a few.
+    AllHeard(bool),
     Contact(ContactAct),
 }
 
@@ -495,6 +497,32 @@ pub enum Looked {
     Asked,
     Failed,
     At(Option<Proof>),
+}
+/// What was said elsewhere about the open project, as far as the server has told.
+#[derive(Clone, Debug, Default)]
+pub struct Said {
+    /// What never changes about the project.
+    project: String,
+    /// It was asked for since the page opened.
+    asked: bool,
+    pub failed: bool,
+    /// The newest ones, and how many there are.
+    pub lines: Option<(Vec<Heard>, u32)>,
+    pub all: bool,
+}
+impl Said {
+    pub fn of(&self, p: &Project) -> bool {
+        self.project == lasting(p.remote.as_ref(), &p.id)
+    }
+    pub fn new(p: &Project, lines: Vec<Heard>) -> Self {
+        let total = lines.len() as u32;
+        Self {
+            project: lasting(p.remote.as_ref(), &p.id).into(),
+            asked: true,
+            lines: Some((lines, total)),
+            ..Self::default()
+        }
+    }
 }
 pub const ACCESS: [u16; 5] = [15, 30, 60, 480, 1440];
 pub fn access_label(min: u16) -> String {
@@ -608,6 +636,7 @@ pub struct State {
     refused_proof: Option<String>,
     /// What stands behind the open issue, at this version of it.
     pub proof: Option<(Remote, Looked)>,
+    pub heard: Option<Said>,
     pub draft: Draft,
     /// Dialogs somebody closed with text in them, the latest last, as [`drafts`] writes them down.
     laid: Vec<Value>,
@@ -800,6 +829,7 @@ impl State {
             awaiting_proof: vec![],
             refused_proof: None,
             proof: None,
+            heard: None,
             draft: draft(),
             laid: vec![],
             brought: false,
@@ -1689,6 +1719,29 @@ impl State {
         }
     }
 
+    /// Asks what was said elsewhere about the open project, once each time it opens. The old lines
+    /// stay until the new ones are there.
+    fn listen(&mut self) {
+        let open = self.proj.as_deref().and_then(|p| self.db.project(p));
+        let Some(p) = open.filter(|_| self.screen == Screen::Projects) else {
+            if let Some(h) = &mut self.heard {
+                h.asked = false;
+            }
+            return;
+        };
+        if !self.heard.as_ref().is_some_and(|h| h.of(p)) {
+            self.heard = Some(Said {
+                project: lasting(p.remote.as_ref(), &p.id).into(),
+                ..Said::default()
+            });
+        }
+        if let (Some(live), Some(h), Some(_)) = (&mut self.live, &mut self.heard, &p.remote)
+            && !std::mem::replace(&mut h.asked, true)
+        {
+            live.listen(h.project.clone());
+        }
+    }
+
     /// The dialog on screen, also while one of its menus is open.
     fn dialog(&self) -> Option<&Overlay> {
         match &self.ov {
@@ -2126,6 +2179,11 @@ impl State {
         self.tidy(place);
         self.repair();
         self.wiki_sync();
+        // Something changed in the workspace, and that can be one of these lines.
+        if let Some(h) = &mut self.heard {
+            h.asked = false;
+        }
+        self.listen();
     }
 
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
@@ -2556,6 +2614,10 @@ impl State {
                         self.proof = None;
                         self.look();
                     }
+                    if !offline && let Some(h) = self.heard.as_mut().filter(|h| h.failed) {
+                        (h.failed, h.asked) = (false, false);
+                        self.listen();
+                    }
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
                 sync::News::UnknownDelivery {
@@ -2682,6 +2744,14 @@ impl State {
                 sync::News::Proof(id, found) => {
                     if let Some((_, p)) = self.proof.as_mut().filter(|(r, _)| r.id == id) {
                         *p = found.map_or(Looked::Failed, Looked::At);
+                    }
+                }
+                sync::News::Heard(project, found) => {
+                    if let Some(h) = self.heard.as_mut().filter(|h| h.project == project) {
+                        h.failed = found.is_none();
+                        if found.is_some() {
+                            h.lines = found;
+                        }
                     }
                 }
                 sync::News::Kept(k) => self.wiki_kept(k),
@@ -3057,6 +3127,7 @@ impl State {
         self.wiki_save();
         self.act(self.named(act));
         self.wiki_sync();
+        self.listen();
         self.tidy(place);
     }
     fn act(&mut self, act: Act) {
@@ -4068,6 +4139,11 @@ impl State {
                 self.toast = None;
             }
             Act::OpenUrl(_) => {}
+            Act::AllHeard(all) => {
+                if let Some(h) = &mut self.heard {
+                    h.all = all;
+                }
+            }
             Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;

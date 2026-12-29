@@ -290,7 +290,7 @@ impl Issue {
             || self.draft && !id.is_empty() && self.becomes == id
     }
 }
-fn lasting<'a>(remote: Option<&'a Remote>, id: &'a str) -> &'a str {
+pub(crate) fn lasting<'a>(remote: Option<&'a Remote>, id: &'a str) -> &'a str {
     remote.map_or(id, |r| &r.id)
 }
 fn is(remote: Option<&Remote>, id: &str) -> bool {
@@ -704,6 +704,19 @@ impl Stage {
             Stage::Lost => "lost",
         }
     }
+}
+
+/// One thing somebody said about a project in another place. Its words are theirs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Heard {
+    pub id: String,
+    pub source: zack_proto::SourceOf,
+    pub kind: zack_proto::SourceKind,
+    /// Since then, "3d".
+    pub at: String,
+    pub author: String,
+    pub title: String,
+    pub link: Option<String>,
 }
 
 /// One entry in the timeline of a contact.
