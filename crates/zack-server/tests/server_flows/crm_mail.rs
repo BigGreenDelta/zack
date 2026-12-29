@@ -377,24 +377,30 @@ async fn a_forwarded_mail_comes_in_from_whoever_wrote_it() {
     assert_eq!(post.contacts().await, ["ada@example.com"]);
     assert_eq!(
         post.notes().await[1],
-        "note|-|mara@example.test|Fwd: Call|ada@example.com|mara"
+        "note|-|mara@example.test||Fwd: Call|ada@example.com|mara"
     );
 }
 
 #[tokio::test]
 async fn a_private_contact_of_somebody_else_stays_theirs() {
     let post = Post::new().await;
-    let theirs = Id::new_v4();
-    sqlx::query(
-        "INSERT INTO contacts(workspace_id,id,creator_id,name,email,stage,scope)
-         VALUES($1,$2,$3,'Ada of Jon','ada@example.com','lead','private')",
-    )
-    .bind(post.lab.ws)
-    .bind(theirs)
-    .bind(post.jon)
-    .execute(&post.lab.pool)
-    .await
-    .unwrap();
+    let (theirs, mine) = (Id::new_v4(), Id::new_v4());
+    for (id, whose, address) in [
+        (theirs, post.jon, "ada@example.com"),
+        (mine, post.mara, "bo@example.com"),
+    ] {
+        sqlx::query(
+            "INSERT INTO contacts(workspace_id,id,creator_id,name,email,stage,scope)
+             VALUES($1,$2,$3,'Held alone',$4,'lead','private')",
+        )
+        .bind(post.lab.ws)
+        .bind(id)
+        .bind(whose)
+        .bind(address)
+        .execute(&post.lab.pool)
+        .await
+        .unwrap();
+    }
     assert_eq!(post.deliver(&offer()).await, "filed");
     let about: Vec<Id> = sqlx::query_scalar(
         "SELECT unnest(contacts) FROM contact_notes WHERE workspace_id=$1 AND author_id=$2",
@@ -404,7 +410,10 @@ async fn a_private_contact_of_somebody_else_stays_theirs() {
     .fetch_all(&post.lab.pool)
     .await
     .unwrap();
-    assert!(about.len() == 2 && !about.contains(&theirs), "{about:?}");
+    assert!(
+        about.len() == 2 && about.contains(&mine) && !about.contains(&theirs),
+        "{about:?}"
+    );
 }
 
 #[tokio::test]
@@ -445,10 +454,10 @@ async fn the_settings_say_where_mail_goes_and_a_new_address_ends_the_old() {
     let mut without = Core::new(post.lab.core.pool.clone(), Some(root()));
     without.public_origin = ORIGIN.into();
     assert_eq!(mail::address(&without, post.lab.ws).await.unwrap(), None);
-    let stored = "SELECT count(*) FROM mail_boxes WHERE address IS NULL";
+    let stored = "SELECT count(*) FROM mail_boxes WHERE workspace_id=$1 AND address IS NULL";
     assert_eq!(post.lab.count(stored).await, 1);
     let bumped = format!(
-        "SELECT count(*) FROM crm_settings WHERE rev>{}",
+        "SELECT count(*) FROM crm_settings WHERE workspace_id=$1 AND rev>{}",
         rev.as_str().unwrap()
     );
     assert_eq!(post.lab.count(&bumped).await, 1);

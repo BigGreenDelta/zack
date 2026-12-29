@@ -5,9 +5,10 @@
 //! who sent it. So rights, history, sync and the company from a mail address are those of a person
 //! who typed it.
 
-use crate::access::{Get, db, refuse, scope_tx};
+use crate::access::{Get, Viewer, db, refuse, scope_tx};
+use crate::contacts::with_address;
 use crate::sync::{Frame, Origin, hint, next_seq};
-use crate::{Core, Envelope, HOLD, Tx, contact_visible, parts};
+use crate::{Core, Envelope, HOLD, Tx, parts};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -244,9 +245,10 @@ pub async fn land(core: &Core, workspace: Id, mail: Mail) -> Result<Landed, Erro
         written: 0,
         hints: Vec::new(),
     };
+    let viewer = Viewer::load(&mut tx, principal).await?;
     let mut about = Vec::new();
     for person in &filing.people {
-        let id = match find(&mut tx, principal, &person.address).await? {
+        let id = match known(&mut tx, &viewer, &person.address).await? {
             Some(id) => id,
             None => {
                 let id = Id::new_v4();
@@ -261,7 +263,7 @@ pub async fn land(core: &Core, workspace: Id, mail: Mail) -> Result<Landed, Erro
         }
     }
     for address in &filing.named {
-        if let Some(id) = find(&mut tx, principal, address).await?
+        if let Some(id) = known(&mut tx, &viewer, address).await?
             && !about.contains(&id)
             && about.len() < PEOPLE
         {
@@ -449,28 +451,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The contact with this address that the member sees. A shared one before a private one, so the
-/// team sees what happened.
-async fn find(
-    tx: &mut Tx<'_>,
-    principal: crate::Principal,
-    address: &str,
-) -> Result<Option<Id>, ErrorCode> {
-    sqlx::query_scalar(concat!(
-        "SELECT k.id FROM contacts k WHERE k.workspace_id=$1
-           AND (lower(k.email)=$5 OR EXISTS(SELECT FROM unnest(k.emails) other WHERE lower(other)=$5))
-           AND ",
-        contact_visible!(),
-        " ORDER BY k.archived_at IS NOT NULL,k.scope='private',k.created_at,k.id LIMIT 1"
-    ))
-    .bind(principal.workspace)
-    .bind(principal.actor)
-    .bind(principal.actor)
-    .bind(true)
-    .bind(address)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db)
+/// The contact with this address that the member sees, a shared one first, so the team sees what
+/// happened.
+async fn known(tx: &mut Tx<'_>, viewer: &Viewer, address: &str) -> Result<Option<Id>, ErrorCode> {
+    let address = [address.to_owned()];
+    Ok(with_address(tx, viewer, &address, Id::nil())
+        .await?
+        .map(|(id, _)| id))
 }
 
 /// An identity of the member for this one mail. It signs nobody in and ends with the transaction.
