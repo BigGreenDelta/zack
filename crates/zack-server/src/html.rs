@@ -1734,9 +1734,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     }
     if let Some(batch) = row.get::<Option<Id>, _>("batch") {
         let batch = sqlx::query(&format!(
-            "SELECT b.id,b.rev,b.refs,b.minutes,b.show,b.issue_id,b.two_yeses OR EXISTS(SELECT FROM jsonb_array_elements(b.refs) k
-                      JOIN key_collections c ON c.workspace_id=$1 AND c.slug=split_part(k->>'ref','/',1)
-                      WHERE c.archived_at IS NULL AND c.two_yeses) AS two,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
+            "SELECT b.id,b.rev,b.refs,b.minutes,b.show,b.issue_id,CASE WHEN b.issue_id IS NOT NULL AND {standing}=2 THEN 'For a private issue' ELSE b.reason END AS reason,
                     b.target_actor_id,b.target_connection_id,
                     a.name,a.handle,o.name AS person,coalesce(a.owner_id=$2,false) AS own,
                     coalesce(c.host,c.device_label) AS computer,
@@ -1767,8 +1765,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
             let names = refs.iter().map(|r| r.r#ref.to_string());
             found.keys = names.zip(says).collect();
             found.minutes = u16::try_from(batch.get::<i32, _>("minutes")).ok();
-            if batch.get("two") {
-                found.two = Some(two(&mut tx, workspace, me, batch.get("id")).await?);
+            let id = batch.get("id");
+            if zack_vault::leases::needs_two(&mut tx, workspace, id).await? {
+                found.two = Some(two(&mut tx, workspace, me, id).await?);
             }
             found.target = Some(Target {
                 actor: to,

@@ -386,7 +386,7 @@ pub(crate) async fn batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Batc
         leases,
         show: row.get("show"),
         says: vec![],
-        two_yeses: row.get("two_yeses"),
+        two_yeses: zack_vault::leases::needs_two(tx, workspace, id).await?,
         yeses: zack_vault::leases::yeses(tx, workspace, id).await?,
     };
     let to = batch.target.actor;
@@ -416,6 +416,32 @@ pub(crate) async fn masked(
             .card
             .take()
             .map(|c| key_card(&batch, c.requester, c.recipient));
+    }
+    Ok(batch)
+}
+/// Decides about keys. The first of two yeses puts the card before somebody else, so whoever had it
+/// before has to drop it, unless they see it for another reason.
+pub(crate) async fn grant_keys(
+    tx: &mut Tx<'_>,
+    root: &zack_vault::VaultRoot,
+    auth: AuthContext,
+    frame: &mut Frame,
+    input: KeyGrantInput,
+) -> Result<Batch, ErrorCode> {
+    let asked = "SELECT target_id FROM requests WHERE workspace_id=$1 AND id=$2";
+    let before: Option<Id> = sqlx::query_scalar(asked)
+        .bind(auth.workspace)
+        .bind(input.id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?
+        .flatten();
+    let batch = zack_vault::leases::grant(tx, root, auth, input).await?;
+    if let (Some(before), Some(card)) = (before, &batch.card)
+        && card.recipient != before
+    {
+        let audience = Audience::private(before, before);
+        frame.remove("request", batch.id, batch.rev, audience);
     }
     Ok(batch)
 }
@@ -1986,7 +2012,7 @@ pub async fn request_answer(
             target,
             minutes,
         };
-        let b = zack_vault::leases::grant(tx, root, call.auth, grant).await?;
+        let b = grant_keys(tx, root, call.auth, &mut frame, grant).await?;
         r.key_batch = Some(b.id);
         granted = Some(b);
     }

@@ -114,6 +114,122 @@ async fn two_people_release_a_key_and_one_does_not() {
         "{}",
         page.body
     );
+    // Whoever leaves later still released it.
+    lab.enabled(&mara, false).await;
+    let page = lab.get(&path, &noor.cookie).await.is(200);
+    assert!(
+        page.body.contains("You and mara approved this."),
+        "{}",
+        page.body
+    );
+}
+
+/// The requests that a computer holds, kept as the app keeps them.
+struct Copy<'a> {
+    of: &'a Device,
+    rows: std::collections::BTreeMap<String, Value>,
+    seq: String,
+    epoch: String,
+}
+impl<'a> Copy<'a> {
+    async fn new(lab: &Lab, of: &'a Device) -> Self {
+        let mut copy = Self {
+            of,
+            rows: Default::default(),
+            seq: "0".into(),
+            epoch: String::new(),
+        };
+        copy.pull(lab).await;
+        copy
+    }
+    async fn pull(&mut self, lab: &Lab) {
+        let mut path = format!("/api/v1/sync?since={}&limit=500", self.seq);
+        if !self.epoch.is_empty() {
+            path += &format!("&epoch={}", self.epoch);
+        }
+        let page = self.of.read(lab, &path).await.is(200).json();
+        assert_eq!(page["more"], false);
+        let deltas = page["frames"].as_array().into_iter().flatten();
+        let deltas = deltas.flat_map(|frame| frame["changes"].as_array().unwrap());
+        for change in deltas {
+            let gone = change["type"] == "remove";
+            let row = if gone { change } else { &change["row"] };
+            if row["kind"] == "request" {
+                let id = row["id"].as_str().unwrap();
+                match gone {
+                    true => self.rows.remove(id),
+                    false => self.rows.insert(id.into(), row["data"].clone()),
+                };
+            }
+        }
+        for row in page["objects"].as_array().into_iter().flatten() {
+            if row["kind"] == "request" {
+                let id = row["id"].as_str().unwrap().into();
+                self.rows.insert(id, row["data"].clone());
+            }
+        }
+        self.seq = page["through"].as_str().unwrap().into();
+        self.epoch = page["epoch"].as_str().unwrap().into();
+    }
+    /// Goes on from what it has, and must end where a computer without anything begins.
+    async fn follows(&mut self, lab: &Lab) {
+        self.pull(lab).await;
+        assert_eq!(self.rows, Copy::new(lab, self.of).await.rows);
+    }
+}
+
+#[tokio::test]
+async fn the_card_moves_to_the_second_person_on_every_computer() {
+    let lab = Lab::new().await;
+    let mut both = [
+        Person::new(&lab, "mara", "owner").await,
+        Person::new(&lab, "noor", "owner").await,
+    ];
+    // Whoever has the lower id is asked first. The agent belongs to the other one, so the first has
+    // no other part in the request.
+    both.sort_by_key(|p| p.id);
+    let [first, second] = &both;
+    let agent = lab.on(second, "Codex", "studio").await;
+    let me = agent.id("actor_id");
+    let approvers = [first.id, second.id];
+    let id = lab.shared(second, "pay", &[me], &approvers).await;
+    lab.stored(second, "pay/TOKEN").await;
+    let app = "Zack for Mac";
+    let mine = lab.connect(&first.cookie, app, "zack-app").await;
+    let theirs = lab.connect(&second.cookie, app, "zack-app").await;
+
+    // It is asked for under the old rule, and the rule comes while the card waits.
+    let path = wants(&lab, &agent, &["pay/TOKEN".into()]).await;
+    let request = path.rsplit('/').next().unwrap().to_owned();
+    lab.rule(second, id, "pay", &[me], &approvers, true)
+        .await
+        .is(200);
+    let mut here = Copy::new(&lab, &mine).await;
+    let mut there = Copy::new(&lab, &theirs).await;
+    assert_eq!(here.rows[&request]["card"]["recipient"], json!(first.id));
+
+    lab.says_yes(first, &path).await;
+    here.follows(&lab).await;
+    there.follows(&lab).await;
+    assert!(!here.rows.contains_key(&request), "the card is done here");
+    let access = |card: &Value| {
+        assert_eq!(card["recipient"], json!(second.id));
+        let after = &card["changes"][0]["after"];
+        assert_eq!(after["two_yeses"], true, "{after}");
+        assert_eq!(after["yeses"], json!([first.id]));
+    };
+    access(&there.rows[&request]["card"]);
+    let inbox = theirs.op(&lab, "inbox.list", json!({}), "inbox").await;
+    let inbox = inbox.is(200).json();
+    let items = inbox["data"]["items"].as_array().unwrap();
+    let card = items.iter().find(|item| item["id"] == request.as_str());
+    access(card.unwrap_or_else(|| panic!("{inbox}")));
+
+    lab.says_yes(second, &path).await;
+    here.follows(&lab).await;
+    there.follows(&lab).await;
+    assert_eq!(there.rows[&request]["state"], "approved");
+    assert_eq!(lab.count(LEASES).await, 1);
 }
 
 #[tokio::test]
@@ -164,6 +280,8 @@ async fn a_no_an_hour_or_a_person_who_left_ends_or_voids_a_first_yes() {
     assert_eq!(lab.count(LEASES).await, 0);
     lab.says_yes(&ida, &path).await;
     assert_eq!(lab.count(LEASES).await, 1);
+    let page = lab.get(&path, &mara.cookie).await.is(200);
+    assert!(page.body.contains("You and ida approved this."));
     // With one person left nobody can ask, and that person gets out alone.
     lab.enabled(&ida, false).await;
     let input = json!({ "refs": [{ "ref": key[0], "version": "1" }], "minutes": 60, "reason": "To deploy",
@@ -233,6 +351,9 @@ async fn the_rule_needs_two_people_to_begin_and_to_end() {
     let page = lab.get("/keys", &noor.cookie).await.is(200);
     check_page("keys, somebody wants to end two yeses", &page);
     assert!(page.body.contains("mara wants one yes to be enough"));
+    let asks = json!({ "collection": "pay" });
+    let list = agent.op(&lab, "key.list", asks.clone(), "list").await;
+    assert_eq!(list.json()["data"]["items"][0]["ending"], json!(mara.id));
     let (_, rev, ..) = lab.rights("pay").await;
     let rev = rev.to_string();
     let at = page.body.find("wants one yes").unwrap();
@@ -251,6 +372,8 @@ async fn the_rule_needs_two_people_to_begin_and_to_end() {
     // An hour later the question is gone.
     lab.exec("UPDATE key_collections SET end_asked_at=now()-interval '61 minutes' WHERE workspace_id=$1 AND end_asked_by IS NOT NULL")
         .await;
+    let list = agent.op(&lab, "key.list", asks, "later").await.is(200);
+    assert_eq!(list.json()["data"]["items"][0]["ending"], Value::Null);
     lab.submit("/keys/collections", &noor.cookie, &fields)
         .await
         .is(409);
@@ -518,6 +641,11 @@ async fn an_ssh_key_is_entered_by_its_person_and_confirmed_by_another() {
     assert_eq!(lab.count(confirmed).await, 1);
     let page = lab.get(PATH, &noor.cookie).await.is(200);
     assert!(page.body.contains("Confirmed, ada"));
+    // The same key once more changes nothing, whatever name stands behind it.
+    save(&noor, &line(1).replace("noor@laptop", "desk"))
+        .await
+        .is(303);
+    assert_eq!(lab.count(confirmed).await, 1);
     // Another key starts again, and what an admin looked at before does not confirm it.
     save(&noor, &line(2)).await.is(303);
     assert_eq!(lab.count(confirmed).await, 0);

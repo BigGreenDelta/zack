@@ -58,7 +58,8 @@ pub async fn list(
     };
     let rows = sqlx::query(
         "WITH visible AS (
-        SELECT c.*, count(*) OVER () AS total FROM key_collections c
+        SELECT c.*, CASE WHEN c.end_asked_at>clock_timestamp()-interval '1 hour' THEN c.end_asked_by END AS ending,
+          count(*) OVER () AS total FROM key_collections c
         WHERE workspace_id=$1 AND archived_at IS NULL
           AND ($2=owner_id OR $2=ANY(visible_to||writers||approvers))
           AND ($3::text IS NULL OR slug=$3)
@@ -97,7 +98,7 @@ pub async fn list(
                 writers: row.get("writers"),
                 approvers: row.get("approvers"),
                 two_yeses: row.get("two_yeses"),
-                ending: row.get("end_asked_by"),
+                ending: row.get("ending"),
                 keys: vec![],
                 leases: vec![],
             },

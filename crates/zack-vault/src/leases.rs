@@ -157,12 +157,13 @@ fn two_yeses(keys: &Policies) -> bool {
     keys.values().any(|p| p.two_yeses)
 }
 
-/// Somebody who may decide about all of these keys, other than `but`.
+/// Somebody who may decide about all of these keys, other than `but`. `now` stays if they still can.
 async fn approver(
     tx: &mut Tx<'_>,
     workspace: Id,
     keys: &Policies,
     but: &[Id],
+    now: Option<Id>,
 ) -> Result<Id, ErrorCode> {
     let candidates: Vec<_> = keys
         .values()
@@ -176,28 +177,47 @@ async fn approver(
     sqlx::query_scalar(
         "SELECT id FROM actors WHERE workspace_id=$1 AND id=ANY($2) AND enabled AND
             kind='human'
-        AND archived_at IS NULL ORDER BY id LIMIT 1 FOR SHARE",
+        AND archived_at IS NULL ORDER BY id IS DISTINCT FROM $3,id LIMIT 1 FOR SHARE",
     )
     .bind(workspace)
     .bind(candidates)
+    .bind(now)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?
     .ok_or(Forbidden)
 }
 
-/// Who said yes to this batch, the first one first. The yes of somebody who left, or who does not
-/// approve all of its keys any more, is worth nothing.
+/// Whether this batch needs two people: it was asked for under that rule, or it is still undecided
+/// and the rule came since.
+pub async fn needs_two(tx: &mut Tx<'_>, workspace: Id, batch: Id) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT b.two_yeses OR b.state='pending' AND EXISTS(
+            SELECT FROM jsonb_array_elements(b.refs) k JOIN key_collections c ON c.workspace_id=$1
+            AND c.slug=split_part(k->>'ref','/',1) WHERE c.archived_at IS NULL AND c.two_yeses)
+        FROM key_batches b WHERE b.workspace_id=$1 AND b.id=$2",
+    )
+    .bind(workspace)
+    .bind(batch)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+/// Who said yes to this batch, the first one first. While it is undecided, the yes of somebody who
+/// left, or who does not approve all of its keys any more, is worth nothing. Once it is released,
+/// these are the people who released it, whatever became of them.
 pub async fn yeses(tx: &mut Tx<'_>, workspace: Id, batch: Id) -> Result<Vec<Id>, ErrorCode> {
     sqlx::query_scalar(
         "SELECT y.actor_id FROM key_yeses y
         JOIN key_batches b ON b.workspace_id=y.workspace_id AND b.id=y.batch_id
         JOIN actors a ON a.workspace_id=y.workspace_id AND a.id=y.actor_id
-        WHERE y.workspace_id=$1 AND y.batch_id=$2 AND a.kind='human' AND a.enabled AND
-            a.archived_at IS NULL
+        WHERE y.workspace_id=$1 AND y.batch_id=$2 AND CASE WHEN b.agreed IS NOT NULL
+        THEN a.id=ANY(b.agreed)
+        ELSE a.kind='human' AND a.enabled AND a.archived_at IS NULL
         AND NOT EXISTS(SELECT FROM jsonb_array_elements(b.refs) k WHERE NOT EXISTS(
             SELECT FROM key_collections c WHERE c.workspace_id=$1 AND c.archived_at IS NULL
-            AND c.slug=split_part(k->>'ref','/',1) AND a.id=ANY(c.approvers)))
+            AND c.slug=split_part(k->>'ref','/',1) AND a.id=ANY(c.approvers))) END
         ORDER BY y.said_at,y.actor_id",
     )
     .bind(workspace)
@@ -226,19 +246,27 @@ async fn second_yes(
     .map_err(db)?;
     let yeses = yeses(tx, auth.workspace, batch.id).await?;
     if yeses.len() > 1 {
+        sqlx::query("UPDATE key_batches SET agreed=$3 WHERE workspace_id=$1 AND id=$2")
+            .bind(auth.workspace)
+            .bind(batch.id)
+            .bind(yeses)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
         return Ok(true);
     }
     // The same person twice is still one.
     if said.rows_affected() != 1 {
         return Err(InvalidTransition);
     }
-    let next = approver(tx, auth.workspace, keys, &yeses).await?;
+    let asked = batch.card.as_ref().map(|card| card.recipient);
+    let next = approver(tx, auth.workspace, keys, &yeses, asked).await?;
     let end = batch
         .expires_at
         .min(now(tx).await? + chrono::Duration::hours(1));
     // The revision of the request stays in lockstep with its batch.
     let moved = sqlx::query(
-        "WITH b AS (UPDATE key_batches SET deadline=$3,rev=rev+1,updated_at=clock_timestamp()
+        "WITH b AS (UPDATE key_batches SET deadline=$3,two_yeses=true,rev=rev+1,updated_at=clock_timestamp()
             WHERE workspace_id=$1 AND id=$2 AND state='pending')
         UPDATE requests SET deadline=$3,target_id=$4,snoozed_until=NULL,rev=rev+1,updated_at=clock_timestamp()
         WHERE workspace_id=$1 AND id=$2 AND kind='key' AND state='pending' AND rev=$5",
@@ -403,7 +431,7 @@ async fn load_batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<ReviewRow,
         leases,
         show: row.get("show"),
         says: vec![],
-        two_yeses: row.get("two_yeses"),
+        two_yeses: needs_two(tx, workspace, id).await?,
         yeses: yeses(tx, workspace, id).await?,
     };
     batch.says = says(tx, workspace, batch.target.actor, &batch.refs, batch.show).await?;
@@ -515,11 +543,11 @@ pub async fn request(
     }
     current(&keys, &input.refs)?;
     connection(tx, auth.workspace, input.target).await?;
-    let recipient = approver(tx, auth.workspace, &keys, &[]).await?;
+    let recipient = approver(tx, auth.workspace, &keys, &[], None).await?;
     let two = two_yeses(&keys);
     if two {
         // Nobody asks for what one person alone could never release.
-        approver(tx, auth.workspace, &keys, &[recipient]).await?;
+        approver(tx, auth.workspace, &keys, &[recipient], None).await?;
     }
     let ctx = context(auth, actor.human, now(tx).await?, Rev::ZERO, Rev::ZERO);
     let (State::Batch { deadline, .. }, _) = vault::step(

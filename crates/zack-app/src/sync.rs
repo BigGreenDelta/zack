@@ -4243,9 +4243,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             });
             all.collect()
         };
-        // Some keys need the yes of two people.
+        // Some keys need the yes of two people. It stands on the card itself: the button for keys
+        // only says that it opens the browser.
         let yeses = access["yeses"].as_array().into_iter().flatten();
-        let yeses: Vec<_> = yeses.map(&person).collect();
+        let yeses: Vec<_> = yeses.map(|id| db.name(&person(id)).to_owned()).collect();
         let two = match (access["two_yeses"] == true, yeses.is_empty()) {
             (false, _) => String::new(),
             (true, true) => t!("trust.two_people_have_to_say").into(),
@@ -4274,7 +4275,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             ),
             AskKind::Handoff => (
                 s(&card["summary"]),
-                work(),
+                match two.is_empty() {
+                    true => work(),
+                    false => format!("{}\n\n{two}", work()),
+                },
                 vec![
                     opt(
                         t!("demo.release_with_key").into(),
@@ -4290,9 +4294,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             ),
             AskKind::Keys => (
                 s(&card["summary"]),
-                String::new(),
+                two,
                 vec![
-                    opt(t!("actions.approve").into(), &two),
+                    opt(t!("actions.approve").into(), ""),
                     opt(
                         t!("demo.decline").into(),
                         t!("sync.the_issue_stays_blocked"),

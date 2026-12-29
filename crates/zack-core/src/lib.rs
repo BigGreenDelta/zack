@@ -485,7 +485,10 @@ impl Core {
                         ErrorCode::NotFound
                     });
                 }
-                let batch = zack_vault::leases::grant(tx, root()?, auth, *v).await?;
+                let mut frame = sync::Frame::default();
+                let batch = requests::grant_keys(tx, root()?, auth, &mut frame, *v).await?;
+                sync::batch_changed(tx, auth.workspace, &mut frame, "key.grant", &batch).await?;
+                frame.stage(tx, auth).await?;
                 serde_json::to_value(requests::masked(tx, &viewer, batch).await?)
             }
             Input::KeyExtend(v) => {
