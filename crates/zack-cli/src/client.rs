@@ -769,16 +769,16 @@ impl Client {
         let query = form(&pairs);
         let target = format!("/api/v1/ops?{}", String::from_utf8_lossy(&query));
         Ok(Reply {
-            body: self.route(Method::GET, &target).await?,
+            body: self.route(Method::GET, &target, b"").await?,
             staged: false,
         })
     }
     /// A route that is no operation.
-    pub async fn route(&self, method: Method, target: &str) -> Result<Value> {
+    pub async fn route(&self, method: Method, target: &str, body: &[u8]) -> Result<Value> {
         let request = Request {
             method,
             target,
-            body: b"",
+            body,
             headers: vec![],
             timeout: Some(TIMEOUT),
         };

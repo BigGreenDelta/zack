@@ -73,9 +73,40 @@ pub struct Ask {
     pub woken: Option<Time>,
     #[serde(default)]
     pub left: Left,
-    /// The server has it. Without that it may never have got there.
+    /// The server has it. Without that it may never have got there. Of an issue: nobody has to write
+    /// its Stand any more.
     #[serde(default)]
     pub known: bool,
+    /// The Stand of an issue is written, since the last time that somebody asked for one.
+    #[serde(default)]
+    pub stand: bool,
+    /// Of an issue that never began here: nothing of it is in the folder.
+    #[serde(default)]
+    pub bare: bool,
+    /// A person gave the issue to another agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaves: Option<Leaves>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Leaves {
+    pub since: Time,
+    /// That one is at it already.
+    pub gone: bool,
+    /// The session was told, or cannot be.
+    pub told: bool,
+    /// What goes over. From here on nothing in the folder counts any more, also after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out: Option<Out>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Out {
+    /// All its files, or its notes only.
+    pub commit: Option<String>,
+    pub noted: bool,
+    /// Where the commit is on the remote.
+    pub branch: Option<String>,
+    /// What stays here, for the person.
+    pub words: Option<String>,
 }
 impl Ask {
     /// The session can still get the news.
@@ -246,6 +277,9 @@ impl Asks {
             woken: None,
             left: Left::No,
             known: false,
+            stand: false,
+            bare: false,
+            leaves: None,
         })?;
         Ok(true)
     }
@@ -443,10 +477,14 @@ impl Asks {
         };
         match op {
             "issue.transition" if input["status"] == "in_progress" => {
+                // Whoever had it before this session has nothing to do with it any more.
+                self.forget(issue);
                 let _ = self.begin(issue, Role::Stand, false, seat.clone());
             }
             "issue.transition" => self.forget(issue),
-            "issue.update" if input["patch"]["stand"].is_object() => self.forget(issue),
+            "issue.update" if input["patch"]["stand"].is_object() => {
+                let _ = self.change(issue, |ask| (ask.known, ask.stand) = (true, true));
+            }
             _ => {}
         }
     }

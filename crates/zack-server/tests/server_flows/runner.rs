@@ -106,7 +106,7 @@ async fn a_person_allows_one_folder_and_the_issue_may_start() {
     let shop = Shop::new().await;
     assert_eq!(
         shop.work().await,
-        json!({ "on": false, "issues": [], "known": null })
+        json!({ "on": false, "hands_over": true, "issues": [], "known": null, "leaving": [], "offers": [] })
     );
     // Looking at the question decides nothing.
     let page = shop
@@ -301,4 +301,13 @@ async fn a_computer_switches_only_itself_off() {
     shop.signed(&shop.agent, "GET", "/api/v1/runner?issue=x")
         .await
         .is(400);
+}
+
+#[tokio::test]
+async fn only_a_signed_agent_says_that_a_run_leaves() {
+    let shop = Shop::new().await;
+    // A person's own app is no computer that works, and it has to say which run.
+    let path = "/api/v1/runner/left";
+    shop.signed(&shop.app, "POST", path).await.is(403);
+    shop.signed(&shop.agent, "POST", path).await.is(400);
 }

@@ -24,8 +24,15 @@ macro_rules! issue_blocked {
 #[macro_export]
 macro_rules! issue_ready {
     () => {
+        concat!("(i.status='todo' AND ", $crate::issue_free!(), ")")
+    };
+}
+/// Whether nothing holds issue alias `i` up, whoever has it.
+#[macro_export]
+macro_rules! issue_free {
+    () => {
         concat!(
-            "(i.status='todo' AND ",
+            "(",
             $crate::issue_live!(),
             " AND NOT ",
             $crate::issue_blocked!(),

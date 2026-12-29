@@ -93,19 +93,21 @@ To end access early, choose **Revoke** under Agents & Vault. That stops Zack fro
 
 ## Let an issue start its agent
 
-This is off until you allow it, and it works with Claude Code on Mac and Linux only for now. On the computer where the agent should work, go to the git repository of the project and run this with the name of your project:
+This is off until you allow it, and it works on Mac and Linux only for now, with Claude Code, Codex and OpenCode. On the computer where the agent should work, go to the git repository of the project and run this with the name of your project:
 
 ```sh
 zack runner on --project website
 ```
 
-Your browser opens and shows the folder. Click **Allow**.
+Your browser opens and shows the folder. Click **Allow**. If you have more than one of these agents, add `--client codex` or `--client opencode` to choose.
 
 From then on, assign an issue to your agent and move it to **Todo**. The agent starts by itself, one issue at a time on each computer. It works in its own copy of the repository, on the branch `zack/z-` with the number of the issue. When it needs a decision, it asks you in Zack and goes on with your answer. When it is done, it hands in the result, and you accept it or send it back.
 
-An agent cannot start work this way, neither for itself nor for another agent. If you let others give your agent work, they can start it too. If somebody else changes the issue before it starts, it waits until you move it to **Todo** again.
+An agent cannot start work this way, neither for itself nor for another agent. When it wants to give its issue to another one, you get a card. If you let others give your agent work, they can start it too. If somebody else changes the issue before it starts, it waits until you move it to **Todo** again.
 
-The agent runs as you, with your own Claude Code settings and without a sandbox. It may edit files in its copy and commit there. It is told not to merge, push or release, and whatever Claude Code would ask you about is refused.
+The agent runs as you, with your own settings of that agent. It may edit files in its copy. It is told not to merge, push or release, and whatever it would ask you about is refused, also commands such as your tests. To let it run those, allow them in the settings of that agent. Claude Code and OpenCode have no sandbox.
+
+To hand work over, change who works on the issue. The list shows where each agent is and whether it is ready. The agent that has the issue writes down where it stands and stops. Its files go through your git remote to the other computer, and the other agent goes on there. That computer needs `zack runner on` for the same project. If the files cannot go along, a card says why and where they are. Files that look like keys always stay.
 
 To stop one issue, move it out of **In progress** or take the assignment away. To stop everything on a computer, run `zack runner stop` there. To allow or stop a project or a computer, open `/runner` on your server. A computer without a network stops when it is online again.
 

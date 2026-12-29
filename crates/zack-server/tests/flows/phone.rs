@@ -233,3 +233,58 @@ async fn an_issue_is_sorted_and_closed_on_the_phone() {
     }
     press("status:nonsense", "").await.is(400);
 }
+
+/// Where an agent is and whether it can begin, before somebody gives it the issue.
+#[tokio::test]
+async fn the_choice_says_where_an_agent_is() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex on Studio", "zack-cli").await;
+    let id = lab.put_issue(mara, 1, "Ink", "workspace").await;
+    let shows = async |text: &str| {
+        let page = lab.get(&format!("/issues/{id}"), &cookie).await.is(200);
+        let option = format!("<option value=\"{}\">", agent.id("actor_id"));
+        let after = page.body.split(&option).nth(1).expect("the agent");
+        let name = after.split("</option>").next().unwrap();
+        assert!(name.ends_with(text) && !name.contains("agent of"), "{name}");
+    };
+    shows(" · Codex on Studio · offline").await;
+    let (connection, session) = (agent.id("connection_id"), Id::new_v4());
+    for (change, text) in [
+        (
+            format!(
+                "INSERT INTO agent_sessions(workspace_id,connection_id,session_id,state,listener,last_seen,acked_seq)
+                 SELECT $1,'{connection}','{session}','idle',true,now(),0"
+            ),
+            "starts by hand",
+        ),
+        // Everything that the runner asks for itself.
+        (
+            "WITH p AS (INSERT INTO projects(workspace_id,slug,name,tier,starts_work) VALUES($1,'pay','Pay','firma',true) RETURNING id)
+             UPDATE issues SET project_id=(SELECT id FROM p) WHERE workspace_id=$1".into(),
+            "starts by hand",
+        ),
+        (
+            format!(
+                "INSERT INTO work_folders(workspace_id,connection_id,project_id,creator_id,folder)
+                 SELECT $1,'{connection}',id,'{mara}','/pay' FROM projects WHERE workspace_id=$1"
+            ),
+            "starts by hand",
+        ),
+        (
+            "UPDATE connections SET starts_work=true WHERE workspace_id=$1".into(),
+            "ready",
+        ),
+        (
+            "UPDATE agent_sessions SET state='working' WHERE workspace_id=$1".into(),
+            "working",
+        ),
+        (
+            "UPDATE agent_sessions SET last_seen=now()-interval '2 minutes' WHERE workspace_id=$1".into(),
+            "offline",
+        ),
+    ] {
+        lab.exec(&change).await;
+        shows(&format!(" · Codex on Studio · {text}")).await;
+    }
+}

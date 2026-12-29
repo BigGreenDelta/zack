@@ -610,6 +610,9 @@ pub struct State {
     refused_proof: Option<String>,
     /// What stands behind the open issue, at this version of it.
     pub proof: Option<(Remote, Looked)>,
+    /// Where the agents are, and what about.
+    places: Vec<zack_proto::runner::Place>,
+    placing: Option<sync::Asked>,
     pub draft: Draft,
     /// Dialogs somebody closed with text in them, the latest last, as [`drafts`] writes them down.
     laid: Vec<Value>,
@@ -807,6 +810,8 @@ impl State {
             awaiting_proof: vec![],
             refused_proof: None,
             proof: None,
+            places: vec![],
+            placing: None,
             draft: draft(),
             laid: vec![],
             brought: false,
@@ -1510,7 +1515,7 @@ impl State {
             Prop::Who => (
                 t!("actions.assign_to"),
                 self.helpers()
-                    .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
+                    .map(|w| item(Glyph::Badge(w.id.clone()), &self.placed(w), &w.id))
                     .collect(),
             ),
             Prop::Project => (
@@ -1558,6 +1563,56 @@ impl State {
                     })
                     .to_vec(),
             ),
+        }
+    }
+    /// An agent with where it is and whether it can take this now, as far as the server said so.
+    fn placed(&self, w: &Who) -> String {
+        let is = |id: String| w.remote.as_ref().is_some_and(|r| r.id == id);
+        let place = self.places.iter().find(|p| is(p.agent.to_string()));
+        place.map_or(w.name.clone(), |p| format!("{} · {}", w.name, p.words()))
+    }
+    /// Asks where the agents are as long as somebody chooses between them.
+    pub(crate) fn find_places(&mut self) {
+        let want = match &self.ov {
+            Some(Overlay::Menu(m)) => match (&m.about, m.items.first().map(|i| &i.act)) {
+                (About::Issues(Prop::Who, ids), _) => match &ids[..] {
+                    [one] => self.db.issue(one).and_then(|i| i.remote.as_ref()),
+                    _ => None,
+                }
+                .map(|r| sync::Asked::Issue(r.id.clone())),
+                (_, Some(Act::DraftSet(Prop::Who, _))) => {
+                    let project = self.db.projects.iter().find(|p| p.id == self.draft.project);
+                    let project = project.and_then(|p| p.remote.as_ref());
+                    project.map(|r| sync::Asked::Project(r.id.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if want != self.placing {
+            self.places.clear();
+            if let Some(live) = &mut self.live {
+                live.places(want.clone());
+            }
+            self.placing = want;
+        }
+    }
+    /// The names in the open menu, after an answer.
+    fn name_places(&mut self) {
+        let Some(Overlay::Menu(m)) = &self.ov else {
+            return;
+        };
+        let name = |item: &MenuItem| {
+            let Glyph::Badge(id) = &item.glyph else {
+                return None;
+            };
+            self.db.person(id).map(|w| self.placed(w))
+        };
+        let names: Vec<_> = m.items.iter().map(name).collect();
+        if let Some(Overlay::Menu(m)) = &mut self.ov {
+            for (item, name) in m.items.iter_mut().zip(names) {
+                item.text = name.unwrap_or(std::mem::take(&mut item.text));
+            }
         }
     }
     /// People, and the agents that are here.
@@ -2453,6 +2508,7 @@ impl State {
         self.offer_proof();
         self.offer_conflict();
         self.follow_menu(heard, tx);
+        self.find_places();
         self.after_caret(caret, tx);
         changed |= self.keep_hint();
         if self.newcomer != newcomer {
@@ -2685,6 +2741,12 @@ impl State {
                 sync::News::Found(..) if self.locked.is_some() => {}
                 sync::News::Found(query, hits) => self.found = (query, hits),
                 sync::News::Warn(text) => self.warn(text, ToastAct::None),
+                sync::News::Places(about, places) => {
+                    if self.placing.as_ref() == Some(&about) {
+                        self.places = places;
+                        self.name_places();
+                    }
+                }
                 sync::News::Proof(id, found) => {
                     if let Some((_, p)) = self.proof.as_mut().filter(|(r, _)| r.id == id) {
                         *p = found.map_or(Looked::Failed, Looked::At);

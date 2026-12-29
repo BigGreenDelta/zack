@@ -21,7 +21,7 @@ pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 use zack_i18n::worded;
 pub use zack_proto::origin::canonical as canonical_origin;
-use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, proof};
+use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, proof, runner::Place};
 
 mod suggestion;
 const CHANGED_DECISION: &str =
@@ -79,6 +79,8 @@ pub enum News {
     Found(String, Vec<Hit>),
     /// Something did not happen. It is said as a warning.
     Warn(String),
+    /// Where the agents are, for what [`Handle::places`] asked about.
+    Places(Asked, Vec<Place>),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
@@ -88,6 +90,12 @@ pub enum News {
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
 }
+/// The issue that somebody wants to give away, or the project of a new one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Issue(String),
+    Project(String),
+}
 enum Cmd {
     Vault(bool),
     Write(Pending, Option<String>, Seen),
@@ -96,6 +104,8 @@ enum Cmd {
     Undo(Vec<String>),
     /// The proof of an issue is not part of the replica.
     Look(String),
+    /// Where the agents are, again and again until somebody says that it is enough.
+    Places(Option<Asked>),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -375,6 +385,10 @@ impl Handle {
     /// Answered by [`News::Proof`].
     pub fn look(&mut self, issue: String) {
         self.submit(Cmd::Look(issue));
+    }
+    /// Answered by [`News::Places`], also when it changes, until this is called with None.
+    pub fn places(&mut self, about: Option<Asked>) {
+        self.submit(Cmd::Places(about));
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -739,6 +753,8 @@ struct Worker {
     hurry: Arc<Notify>,
     /// Issues whose proof the window waits for. A round asks for them at its end.
     looks: Vec<String>,
+    /// What an open menu waits for. Silence is no news, so every round asks for it.
+    places: Option<Asked>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -855,6 +871,7 @@ impl Worker {
             seen: 0,
             cmds,
             looks: Vec::new(),
+            places: None,
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1253,6 +1270,11 @@ impl Worker {
                 let found = if ok { self.proof(&issue).await } else { None };
                 self.tell(News::Proof(issue, found));
             }
+            if let Some(about) = self.places.clone().filter(|_| ok)
+                && let Some(found) = self.find_places(&about).await
+            {
+                self.tell(News::Places(about, found));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1268,7 +1290,11 @@ impl Worker {
             }
             // A closed window should not stay closed for a minute after the CLI renewed the token.
             wait = if ok { 1 } else { (wait * 2).min(60) };
-            let pause = if ok { 60 } else { wait };
+            let pause = match ok {
+                true if self.places.is_some() => 20,
+                true => 60,
+                false => wait,
+            };
             let pause = tokio::time::sleep(std::time::Duration::from_secs(pause));
             tokio::pin!(pause);
             loop {
@@ -1518,6 +1544,7 @@ impl Worker {
             }
             // That asks the server, and the end of the round does.
             Cmd::Look(issue) => self.looks.push(issue),
+            Cmd::Places(about) => self.places = about,
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -1851,6 +1878,22 @@ impl Worker {
         }
         let rows = self.store.rows().ok()?;
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
+    }
+
+    async fn find_places(&mut self, about: &Asked) -> Option<Vec<Place>> {
+        let (name, id) = match about {
+            Asked::Issue(id) => ("issue", id),
+            Asked::Project(id) => ("project", id),
+        };
+        let id: Id = id.parse().ok()?;
+        let target = format!("/api/v1/runner/places?{name}={id}");
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let r = http.get(login.url(&target).ok()?);
+        let r = login.sign(r, "GET", &target, b"");
+        let found = self.receiving(reply(r.timeout(std::time::Duration::from_secs(30))));
+        // An older server does not know. Then the menu has only the names.
+        let found = found.await.ok()?;
+        serde_json::from_value(found).ok().filter(|_| self.shown)
     }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {

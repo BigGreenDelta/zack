@@ -4,7 +4,10 @@
 use super::{home::*, *};
 use axum::extract::Query;
 use serde_json::json;
-use zack_core::access::{self, Why};
+use zack_core::{
+    access::{self, Why},
+    runner,
+};
 use zack_proto::{
     EntityKind, Fields, FoundBy, IssueCommentInput, IssueCreateInput, IssueTransitionInput,
     IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status,
@@ -166,14 +169,21 @@ async fn hits(app: &App, caller: &Caller, q: &str) -> Result<String, ErrorCode> 
 // Forms
 
 /// Who can take an issue and where it can go: the field, the id and the name. What is chosen now is always among it.
+/// An agent says where it is and whether it can take this one now, by the same rule as in the app.
 async fn choices(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
+    issue: Option<Id>,
     chosen: [&str; 2],
 ) -> Result<Vec<(String, Id, String)>, ErrorCode> {
-    sqlx::query_as(
+    let project = chosen[1].parse().ok();
+    let places = match issue.or(project) {
+        Some(_) => runner::places(tx, viewer, issue, project).await?,
+        None => vec![],
+    };
+    let mut all: Vec<(String, Id, String)> = sqlx::query_as(
         "(SELECT 'assignee' AS field,a.id,a.name||' @'||a.handle||coalesce(', agent of '||o.name,'') AS name FROM actors a
-          LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id AND a.kind='agent'
+          LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id AND o.id<>$2 AND a.kind='agent'
           WHERE a.workspace_id=$1 AND (a.enabled AND a.archived_at IS NULL OR a.id::text=$3)
           ORDER BY a.id::text=$3 DESC,a.id=$2 DESC,coalesce(a.owner_id=$2,false) DESC,a.kind='agent',lower(a.name),a.id LIMIT 50)
          UNION ALL
@@ -187,18 +197,29 @@ async fn choices(
     .bind(chosen[1])
     .fetch_all(&mut **tx)
     .await
-    .map_err(db)
+    .map_err(db)?;
+    for (_, id, name) in &mut all {
+        if let Some(place) = places.iter().find(|place| place.agent == *id) {
+            *name = format!("{name} · {}", place.words());
+        }
+    }
+    Ok(all)
 }
 /// Assignee, project and priority, with what `form` has chosen.
-async fn fields(tx: &mut Tx<'_>, viewer: &Viewer, form: &Form) -> Result<String, ErrorCode> {
-    let all = choices(tx, viewer, [&form.assignee, &form.project]).await?;
+async fn fields(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    issue: Option<Id>,
+    form: &Form,
+) -> Result<String, ErrorCode> {
+    let all = choices(tx, viewer, issue, [&form.assignee, &form.project]).await?;
     let select = |label: &str, field: &str, chosen: &str, options: &[(String, &str)]| {
-        let mut out = Bounded::new(3_500);
+        let mut out = Bounded::new(4_500);
         for (id, name) in options {
             let on = if id == chosen { " selected" } else { "" };
             out.push(&format!(
                 "<option value=\"{id}\"{on}>{}</option>",
-                cut(name, 60)
+                cut(name, 90)
             ));
         }
         format!(
@@ -287,7 +308,7 @@ pub(super) async fn forms(
         "{form}{}</form><details{}><summary>{w0}</summary>{form}<div class=\"moves\">{moves}</div></form>{form}{}<button name=\"action\" value=\"save\">{w1}</button></form></details>",
         button("done", "p", t!("phone.mark_as_done")),
         if status == "triage" { " open" } else { "" },
-        fields(tx, viewer, &now).await?,
+        fields(tx, viewer, Some(id), &now).await?,
         w0 = t!("actions.sort"),
         w1 = t!("phone.save")
     );
@@ -493,7 +514,7 @@ async fn new_page(
         opening(app, caller, NEW),
         tagless(&form.title),
         tagless(&form.text.replace("\r\n", "\n")),
-        fields(&mut tx, &viewer, form).await?,
+        fields(&mut tx, &viewer, None, form).await?,
         w0 = t!("actions.new_issue"),
         w1 = t!("inspector.title"),
         w2 = t!("overlays.details"),

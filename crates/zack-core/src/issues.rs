@@ -1067,26 +1067,28 @@ async fn record(
     before: Option<&Loaded>,
     after: &Loaded,
 ) -> Result<(), ErrorCode> {
-    record_with(tx, call, op, before, after, false).await
+    record_with(tx, call, op, before, after, None).await
 }
-/// `cited`: this move brought its own proof. The history says so even if the words did not change.
+/// `more` is part of the history also where the issue itself does not show it.
 async fn record_with(
     tx: &mut Tx<'_>,
     call: Call<'_>,
     op: &str,
     before: Option<&Loaded>,
     after: &Loaded,
-    cited: bool,
+    more: Option<(&str, Option<serde_json::Value>, Option<serde_json::Value>)>,
 ) -> Result<(), ErrorCode> {
     let subject = object("issue", after.issue.id);
     let old = before.map(Loaded::snapshot).transpose()?;
     let mut changes = diff(&subject, old.as_ref(), Some(&after.snapshot()?));
-    if cited && !changes.iter().any(|c| c.field == "evidence") {
+    if let Some((field, before, after)) = more
+        && !changes.iter().any(|c| c.field == field)
+    {
         changes.push(Change {
             subject: subject.clone(),
-            field: "evidence".into(),
-            before: before.and_then(|b| b.evidence.clone()),
-            after: after.evidence.clone(),
+            field: field.into(),
+            before,
+            after,
         });
     }
     // The stricter of both audiences keeps text written in private out of the shared history.
@@ -1106,7 +1108,8 @@ async fn record_with(
         bump_epoch(tx, call.auth.workspace).await?;
     }
     let mut frame = Frame::default();
-    let event = frame.event(op, vec![subject.clone()], changes, true, audience);
+    let undoable = op != crate::runner::LEFT;
+    let event = frame.event(op, vec![subject.clone()], changes, undoable, audience);
     frame.upsert("issue", after.issue.id, after.issue.rev);
     if let Some(parent) = before.and_then(|b| b.issue.parent)
         && after.issue.parent != Some(parent)
@@ -1507,6 +1510,11 @@ pub async fn issue_update(
     // The whole patch waits for review, no part of it applies early.
     let protected = !viewer.human && !old.editable(&viewer) || rewords || keeper.is_some();
     let mut decides = protected.then_some(keeper.unwrap_or(old.owner));
+    // Its own work ends with this, so a person hears of it before that. A colleague's yes is one.
+    if moves && !viewer.human && decides.or(asked).is_none() {
+        let runs = Box::pin(crate::runner::runs(tx, &viewer, input.id)).await?;
+        decides = runs.then_some(viewer.owner);
+    }
     let parent = input.patch.parent.flatten();
     let parent = parent.filter(|_| input.patch.parent != Some(old.issue.parent));
     let hidden = private || input.patch.scope == Some(Scope::Private);
@@ -1620,8 +1628,19 @@ pub async fn issue_transition(
         blocked,
         proof,
     };
+    // The computer that had it does not answer, so this one begins it anew.
+    let again = !viewer.human
+        && (old.issue.status, status) == (Status::InProgress, Status::InProgress)
+        && Box::pin(crate::runner::tasks(tx, &viewer))
+            .await?
+            .iter()
+            .any(|(t, _)| t.id == input.id);
     let state = fsm::issue::State {
-        status: old.issue.status,
+        status: if again {
+            Status::Todo
+        } else {
+            old.issue.status
+        },
         expires_at: old.issue.expires_at,
     };
     // The only input it judges is the proof.
@@ -1663,11 +1682,52 @@ pub async fn issue_transition(
         None => None,
     };
     let saved = store(tx, &viewer, &issue, evidence.as_ref()).await?;
+    // This move brought its own proof. The history says so even if the words did not change.
     let cited = proves && input.evidence.is_some();
-    record_with(tx, call, "issue.transition", Some(&old), &saved, cited).await?;
+    let more = match cited {
+        true => Some(("evidence", old.evidence.clone(), saved.evidence.clone())),
+        false => again.then(|| ("status", None, Some("in_progress".into()))),
+    };
+    record_with(tx, call, "issue.transition", Some(&old), &saved, more).await?;
+    if !viewer.human && status == Status::InProgress && (again || old.issue.status != status) {
+        Box::pin(crate::runner::begin(tx, call, input.id)).await?;
+    }
+    if hands_in {
+        // Whoever has a result has begun, also if its computer could not say so.
+        crate::runner::arrived(tx, call.auth, input.id, None).await?;
+    }
     Ok(Saved::Done(saved.issue))
 }
-
+/// Back to `todo` for the agent that a person gave it to. `Core::leave` checked who asks.
+pub(crate) async fn hand_over(tx: &mut Tx<'_>, call: Call<'_>, id: Id) -> Result<(), ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let old = lock(tx, &viewer, id).await?;
+    let mut issue = old.issue.clone();
+    issue.status = Status::Todo;
+    let saved = store(tx, &viewer, &issue, old.evidence.as_ref()).await?;
+    record(tx, call, crate::runner::LEFT, Some(&old), &saved).await
+}
+/// The person behind the new one said yes to what the agent `from` offered. It is the same as if they
+/// had picked it.
+pub(crate) async fn give(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    id: Id,
+    [from, to]: [Id; 2],
+) -> Result<(), ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let old = lock(tx, &viewer, id).await?;
+    if old.issue.assignee != Some(from) || old.issue.status != Status::InProgress {
+        return Err(InvalidTransition);
+    }
+    let input =
+        serde_json::json!({ "id": id, "expected": old.issue.rev, "patch": { "assignee": to } });
+    match issue_update(tx, call, unjson(input)?).await? {
+        IssueOrProposal::Issue { .. } => Ok(()),
+        // One yes is all there is on that card.
+        IssueOrProposal::Proposal { .. } => Err(Forbidden),
+    }
+}
 pub async fn issue_relate(
     tx: &mut Tx<'_>,
     call: Call<'_>,

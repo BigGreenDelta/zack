@@ -5216,3 +5216,59 @@ fn quiet_goes_on_while_somebody_looks() {
         }
     }
 }
+
+/// The choice of who works on an issue says where an agent is and whether it can take it, as the
+/// server says at that moment, and asks for nothing once it is closed.
+#[test]
+fn the_choice_says_where_an_agent_is() {
+    use zack_proto::runner::{Place, Readiness};
+    let db = project(rows(), today(), Some(U1.parse().unwrap()));
+    let issue = db.issues.iter().find(|i| i.remote.is_some()).unwrap();
+    let (issue, remote) = (issue.id.clone(), issue.remote.clone().unwrap().id);
+    let agent = db.person("codex-hetzner").unwrap().remote.clone().unwrap();
+    let (me, name) = (
+        db.name(&db.me).to_owned(),
+        db.name("codex-hetzner").to_owned(),
+    );
+    let mut s = State::new(db, crate::theme::Theme::Dark, crate::theme::Accent::Steel);
+    let texts = |s: &State| -> Vec<String> {
+        let Some(crate::state::Overlay::Menu(m)) = &s.ov else {
+            return vec![];
+        };
+        m.items.iter().map(|i| i.text.clone()).collect()
+    };
+    let mut tx = rune::Tx::default();
+    s.run(Act::PropMenu(crate::state::Prop::Who, vec![issue]), &mut tx);
+    s.find_places();
+    assert!(texts(&s).contains(&name));
+    let says = |state| {
+        let computers = vec!["Laptop".to_owned(), "Studio".to_owned()];
+        let agent = agent.id.parse().unwrap();
+        vec![Place {
+            agent,
+            state,
+            computers,
+        }]
+    };
+    let about = Asked::Issue(remote);
+    let hears = |s: &mut State, about: &Asked, state| {
+        s.receive(vec![News::Places(about.clone(), says(state))], 100.0);
+    };
+    for (state, words) in [
+        (Readiness::Ready, "ready"),
+        (Readiness::ByHand, "starts by hand"),
+        (Readiness::Offline, "offline"),
+    ] {
+        hears(&mut s, &about, state);
+        let now = texts(&s);
+        let line = format!("{name} · Laptop, Studio · {words}");
+        assert!(now.contains(&line) && now.contains(&me), "{now:?}");
+    }
+    // An answer about something else, and one that comes after the menu was closed.
+    hears(&mut s, &Asked::Issue("other".into()), Readiness::Ready);
+    assert!(texts(&s).iter().any(|t| t.ends_with("offline")));
+    s.ov = None;
+    s.find_places();
+    hears(&mut s, &about, Readiness::Ready);
+    assert!(s.ov.is_none());
+}
