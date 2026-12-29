@@ -84,7 +84,7 @@ fn cmd_k_finds_the_same_actions_and_runs_them_on_the_selection() {
     let two: Vec<String> = ui.s().sel.iter().cloned().collect();
     assert!(two.len() == 2 && two.contains(&first));
     ui.act(Act::Palette);
-    ui.keys("delete");
+    ui.keys("cancel");
     let found = ui.s().results();
     let found: Vec<&str> = found.iter().flatten().map(|i| i.text.as_str()).collect();
     assert_eq!(found[0], "Cancel 2 issues");

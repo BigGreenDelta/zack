@@ -1657,7 +1657,8 @@ impl State {
             all.any(|i| !f(i).is_empty())
         };
         let hidden = |id: &String| self.db.issue(id).is_some_and(|i| i.private);
-        if p == Prop::Who && ids.iter().any(hidden) {
+        let private = ids.iter().any(hidden);
+        if p == Prop::Who && private {
             self.only_me(&mut items);
         }
         let none = |glyph, text: &str, act| MenuItem {
@@ -1667,7 +1668,7 @@ impl State {
             act,
         };
         let nothing = String::new;
-        if p == Prop::Who && set(|i| &i.who) {
+        if p == Prop::Who && !private && set(|i| &i.who) {
             let act = Act::Assign(ids.to_vec(), nothing());
             items.push(none(Glyph::Badge(nothing()), t!("lists.nobody"), act));
         }
