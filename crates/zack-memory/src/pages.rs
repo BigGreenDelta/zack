@@ -167,6 +167,13 @@ struct Stored {
     project: Option<Id>,
 }
 
+impl Stored {
+    /// A page can still need review even when the agent may write for its owner.
+    fn needs_review(&self, owner: Id, scope: Scope) -> bool {
+        self.owner != owner || self.scope != scope
+    }
+}
+
 pub async fn save(
     tx: &mut Tx<'_>,
     auth: AuthContext,
@@ -185,6 +192,13 @@ pub async fn save(
     let viewer = &Viewer::load(tx, auth).await?;
     let caller = scope::caller(tx, viewer).await?;
     let stored = lock(tx, viewer, input.id).await?;
+    if stored.as_ref().is_some_and(|s| s.scope == Scope::Private)
+        && caller.kind == ActorKind::Agent
+        && (!caller.pages || input.scope != Scope::Private)
+    {
+        // Never put an existing private page on a shared review card.
+        return Err(ErrorCode::Forbidden);
+    }
     if input.archived.is_some() && caller.kind == ActorKind::Agent {
         return Err(ErrorCode::Forbidden);
     }
@@ -212,11 +226,19 @@ pub async fn save(
     if let Some(project) = input.project.filter(|_| !back) {
         scope::resolve(tx, viewer, &object_ref("project", project)).await?;
     }
-    if caller.kind == ActorKind::Agent {
+    let owner = if caller.kind == ActorKind::Agent {
         let owner = caller.owner.ok_or(ErrorCode::Forbidden)?;
-        let value = suggest(tx, viewer, input, stored, owner).await?;
-        return Ok(PageOrProposal::Proposal { value });
-    }
+        if !caller.pages
+            || input.scope == Scope::Private && viewer.reader != owner
+            || stored.as_ref().is_some_and(|s| s.needs_review(owner, input.scope))
+        {
+            let value = suggest(tx, viewer, input, stored, owner).await?;
+            return Ok(PageOrProposal::Proposal { value });
+        }
+        owner
+    } else {
+        viewer.actor
+    };
     let evidence = match &input.evidence {
         Some(evidence) => Some(verify(tx, viewer, evidence, input.scope == Scope::Private).await?),
         None => None,
@@ -229,7 +251,7 @@ pub async fn save(
         return Err(ErrorCode::Forbidden);
     }
     let moved = stored.is_some_and(|s| s.project != input.project || s.archived);
-    write(tx, viewer, &input, evidence).await?;
+    write(tx, viewer, owner, &input, evidence).await?;
     // An archived page leaves the index with its audit entry.
     if input.archived != Some(true) {
         index::refresh(tx, viewer.workspace, EntityKind::Page, input.id).await?;
@@ -328,7 +350,6 @@ async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Option<Stored>
     if private && owner != viewer.reader {
         return Err(ErrorCode::NotFound);
     }
-    viewer.may_change(private)?;
     Ok(Some(Stored {
         archived,
         rev,
@@ -341,6 +362,7 @@ async fn lock(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Option<Stored>
 async fn write(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
+    owner: Id,
     input: &PageSaveInput,
     evidence: Option<Proof>,
 ) -> Result<(), ErrorCode> {
@@ -348,7 +370,7 @@ async fn write(
     // audience of this save.
     let sql = if input.expected == Rev::ZERO {
         "INSERT INTO pages(workspace_id,id,slug,title,markdown,project_id,purpose,scope,owner_id,author_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)"
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$10,$9)"
     } else {
         "UPDATE pages SET slug=$3,title=$4,markdown=$5,project_id=$6,purpose=$7,scope=$8,author_id=$9,
          archived_at=CASE WHEN $10 THEN now() END,rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2"
@@ -364,7 +386,7 @@ async fn write(
         .bind(word(input.scope))
         .bind(viewer.actor);
     let query = if input.expected == Rev::ZERO {
-        query
+        query.bind(owner)
     } else {
         query.bind(input.archived == Some(true))
     };
@@ -408,7 +430,7 @@ async fn verify(
     })
 }
 
-/// An agent cannot publish. It freezes the whole save for a human reviewer: the page
+/// Freeze the whole save for a human reviewer: the page
 /// owner, or its own owner for a new page.
 async fn suggest(
     tx: &mut Tx<'_>,

@@ -435,19 +435,22 @@ pub(crate) async fn is_private(
 pub(crate) struct Caller {
     pub kind: ActorKind,
     pub owner: Option<Id>,
+    /// An explicit grant, paused while the owner requires approval.
+    pub pages: bool,
 }
 pub(crate) async fn caller(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Caller, ErrorCode> {
-    let row: Option<(String, Option<Id>)> = sqlx::query_as(
-        "SELECT kind,owner_id FROM actors WHERE workspace_id=$1 AND id=$2 AND enabled AND archived_at IS NULL",
+    let row: Option<(String, Option<Id>, serde_json::Value)> = sqlx::query_as(
+        "SELECT kind,owner_id,policy FROM actors WHERE workspace_id=$1 AND id=$2 AND enabled AND archived_at IS NULL",
     )
     .bind(viewer.workspace)
     .bind(viewer.actor)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    let (kind, owner) = row.ok_or(ErrorCode::Forbidden)?;
+    let (kind, owner, policy) = row.ok_or(ErrorCode::Forbidden)?;
     Ok(Caller {
         kind: unword(kind)?,
         owner,
+        pages: policy["pages"] == true && policy.get("commit").is_none_or(|set| *set == true),
     })
 }

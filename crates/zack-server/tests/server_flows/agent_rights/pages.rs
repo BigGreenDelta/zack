@@ -38,3 +38,105 @@ async fn only_the_signed_in_owner_can_allow_page_changes() {
     desk.switch(&desk.cookie, me, "suggest").await.is(303);
     assert_eq!(policy().await, json!({}));
 }
+
+fn page(id: Id, rev: &str, slug: &str, scope: &str) -> Value {
+    json!({"id":id, "expected":rev, "slug":slug, "title":slug, "scope":scope,
+        "markdown":format!("Text after {rev}"), "purpose":"knowledge"})
+}
+
+/// The same agent on a second installation with the private checkbox selected.
+async fn private_connection(desk: &Desk) -> Device {
+    let lab = &desk.lab;
+    let key = keypair();
+    let asked = lab.request_device(&key, "Codex", "zack-cli").await;
+    let path = link(&asked);
+    let csrf = lab.get(&path, &desk.cookie).await.is(200).hidden("csrf");
+    let press = [
+        ("csrf", csrf.as_str()),
+        ("action", "approve"),
+        ("code", asked["user_code"].as_str().unwrap()),
+        ("private", "1"),
+    ];
+    lab.submit(&path, &desk.cookie, &press).await.is(303);
+    let code = asked["device_code"].as_str().unwrap();
+    let tokens = lab.poll(&key, "zack-cli", code, VERIFIER).await.is(200).json();
+    let device = Device { key, tokens };
+    assert_eq!(device.id("actor_id"), desk.agent.id("actor_id"));
+    device
+}
+
+#[tokio::test]
+async fn the_switch_is_for_new_pages_and_the_owners_pages_only() {
+    let desk = Desk::new().await;
+    let agent = &desk.agent;
+    let me = agent.id("actor_id");
+    let (other, _, colleague, _) = desk.colleague().await;
+    let source = desk.issue(&desk.person, "Schedule").await;
+    let proposal = async |mut input: Value, to: Id| {
+        input["evidence"] = cites(&source);
+        let card = desk.staged(agent, "page.save", input).await;
+        assert_eq!(card["kind"], "proposal");
+        assert_eq!(card["recipient"], to.to_string());
+    };
+    proposal(page(Id::new_v4(), "0", "first", "workspace"), desk.owner).await;
+    let id = Id::new_v4();
+    let own = |rev| page(id, rev, "plan", "workspace");
+    desk.ok(&desk.person, "page.save", own("0")).await;
+    proposal(own("1"), desk.owner).await;
+    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    let saved = desk.ok(agent, "page.save", own("1")).await;
+    assert_eq!(saved["type"], "page");
+    assert_eq!(saved["value"]["author"], me.to_string());
+    assert_eq!(saved["value"]["rev"], "2");
+    let stale = desk.refused(agent, 409, "page.save", own("1")).await;
+    assert_eq!(stale["code"], "stale_revision");
+    proposal(page(id, "2", "plan", "private"), desk.owner).await;
+    let theirs = Id::new_v4();
+    desk.ok(&colleague, "page.save", page(theirs, "0", "other", "workspace")).await;
+    proposal(page(theirs, "1", "other", "workspace"), other).await;
+    for archive in [true, false] {
+        let mut input = own("2");
+        input["archived"] = json!(archive);
+        desk.refused(agent, 403, "page.save", input).await;
+    }
+    let fresh = Id::new_v4();
+    desk.ok(agent, "page.save", page(fresh, "0", "new", "workspace")).await;
+    let owner: Id = sqlx::query_scalar("SELECT owner_id FROM pages WHERE id=$1")
+        .bind(fresh).fetch_one(&desk.lab.pool).await.unwrap();
+    assert_eq!(owner, desk.owner);
+    desk.switch(&desk.cookie, me, "ask").await.is(303);
+    proposal(page(fresh, "1", "new", "workspace"), desk.owner).await;
+}
+
+#[tokio::test]
+async fn private_pages_need_both_the_switch_and_this_connections_grant() {
+    let desk = Desk::new().await;
+    let granted = private_connection(&desk).await;
+    let (_, _, colleague, _) = desk.colleague().await;
+    let id = Id::new_v4();
+    let own = |rev| page(id, rev, "notes", "private");
+    desk.ok(&desk.person, "page.save", own("0")).await;
+    desk.refused(&granted, 403, "page.save", own("1")).await;
+    let me = granted.id("actor_id");
+    desk.switch(&desk.cookie, me, "pages").await.is(303);
+    desk.refused(&desk.agent, 404, "page.save", own("1")).await;
+    let fresh = page(Id::new_v4(), "0", "draft", "private");
+    desk.refused(&desk.agent, 400, "page.save", fresh.clone()).await;
+    desk.ok(&granted, "page.save", fresh).await;
+    let saved = desk.ok(&granted, "page.save", own("1")).await;
+    assert_eq!(saved["value"]["author"], me.to_string());
+    let get = json!({"ref":"wiki:notes"});
+    let read = desk.ok(&desk.person, "page.get", get.clone()).await;
+    assert_eq!(read["markdown"], "Text after 1");
+    for device in [&desk.agent, &colleague] {
+        desk.refused(device, 404, "page.get", get.clone()).await;
+    }
+    let mut share = page(id, "2", "notes", "workspace");
+    share["evidence"] = cites(&desk.issue(&desk.person, "Schedule").await);
+    desk.refused(&granted, 403, "page.save", share).await;
+    let theirs = Id::new_v4();
+    desk.ok(&colleague, "page.save", page(theirs, "0", "other", "private")).await;
+    desk.refused(&granted, 404, "page.save", page(theirs, "1", "other", "private")).await;
+    desk.switch(&desk.cookie, me, "ask").await.is(303);
+    desk.refused(&granted, 403, "page.save", own("2")).await;
+}
