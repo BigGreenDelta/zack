@@ -9,6 +9,8 @@
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
+mod extensions;
+mod files;
 mod issue_keys;
 pub use issue_keys::{import_issue_keys, validate_issue_prefixes};
 pub mod rest;
@@ -30,6 +32,8 @@ use zack_vault::{
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TableReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<&'static str>,
     pub read: u64,
     /// Rows written, or rows a real run would write.
     pub imported: u64,
@@ -233,7 +237,8 @@ async fn read(
 ) -> Result<Source, String> {
     let schema = |e: sqlx::Error| fail("reading the v1 schema", &e);
     let tables: Vec<String> = sqlx::query_scalar(
-        "SELECT table_name::text FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' ORDER BY 1",
+        "SELECT table_name::text FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE'
+         UNION SELECT tablename::text FROM pg_tables WHERE schemaname=current_schema() AND starts_with(tablename,'ours_') ORDER BY 1",
     )
     .fetch_all(&mut *connection)
     .await
@@ -248,8 +253,10 @@ async fn read(
             missing.join(", ")
         ));
     }
+    let mut values = HashMap::new();
+    extensions::read(connection, &tables, &mut values, report).await?;
     for table in &tables {
-        if READ.contains(&table.as_str()) {
+        if READ.contains(&table.as_str()) || extensions::known(table) {
             continue;
         }
         let quoted = format!("\"{}\"", table.replace('"', "\"\""));
@@ -266,7 +273,6 @@ async fn read(
             report.block(table, "", "this table is unknown and holds data");
         }
     }
-    let mut values = HashMap::new();
     for table in READ.iter().chain(REST) {
         if !tables.iter().any(|t| t == table) {
             continue;
@@ -289,6 +295,7 @@ async fn read(
         }
         values.insert(*table, rows);
     }
+    extensions::prepare(&mut values, report)?;
     let tables: HashSet<String> = tables.into_iter().collect();
     let finished = if tables.contains("event") {
         finished(connection).await?
@@ -1073,7 +1080,7 @@ impl Mapper<'_> {
         );
     }
 
-    fn docs(&mut self) -> Result<(), String> {
+    fn docs(&mut self) -> Result<HashSet<Id>, String> {
         let mut versions: HashMap<Id, Vec<&Value>> = HashMap::new();
         for v in self.source.rows("doc_version") {
             if let Some(doc) = uuid(v, "doc_id") {
@@ -1205,7 +1212,7 @@ impl Mapper<'_> {
                 .skip("doc_version", "versions of pages that were not imported");
         }
         self.suggestions(&pages)?;
-        self.facts(&pages)
+        Ok(pages)
     }
 
     /// v1 let pages begin as drafts, and nothing proves which old texts and names were ever published.
@@ -1234,6 +1241,53 @@ impl Mapper<'_> {
             })
             .filter_map(|e| Some((uuid(e, "id")?, e)))
             .collect();
+        // Reading a fact also checks its source. Keep references to private or archived
+        // records as text so a link cannot narrow the audience the fact had in v1.
+        let open: HashSet<_> = self
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(item.table, "issues" | "pages")
+                    && item.row["archived_at"].is_null()
+                    && item.row["scope"] != "private"
+            })
+            .map(|item| &item.target)
+            .collect();
+        let mut sources = HashMap::new();
+        for item in &self.items {
+            let alias = match item.table {
+                "issues" if open.contains(&item.target) => {
+                    let n = &item.row["number"];
+                    sources.insert(format!("ZCK-{n}"), item.target.clone());
+                    format!("Z-{n}")
+                }
+                "pages" if open.contains(&item.target) => {
+                    format!("wiki:{}", item.row["slug"].as_str().unwrap_or_default())
+                }
+                "projects" => format!("project:{}", item.row["slug"].as_str().unwrap_or_default()),
+                "actors" => item.target.to_string(),
+                "comments"
+                    if item.row["archived_at"].is_null()
+                        && uuid(&item.row, "issue_id")
+                            .is_some_and(|id| open.contains(&object("issue", id))) =>
+                {
+                    item.target.to_string()
+                }
+                _ => continue,
+            };
+            sources.insert(alias, item.target.clone());
+            sources.insert(item.target.to_string(), item.target.clone());
+            if matches!(item.source, "doc" | "task") {
+                sources.insert(format!("{}:{}", item.source, item.id), item.target.clone());
+            }
+        }
+        for (&id, entry) in &accepted {
+            if !uuid(entry, "doc_id").is_some_and(|page| open.contains(&object("page", page))) {
+                continue;
+            }
+            sources.insert(format!("entry:{id}"), object("fact", id));
+            sources.insert(format!("fact:{id}"), object("fact", id));
+        }
         // v2 lets a fact replace one other. The latest predecessor keeps the link.
         let mut latest: HashMap<Id, (Time, Id)> = HashMap::new();
         for (id, e) in &accepted {
@@ -1274,10 +1328,14 @@ impl Mapper<'_> {
                 self.report
                     .note("facts that ended without a link to their replacement");
             }
+            let label = text(e, "source");
+            let reference = text(e, "source_ref");
+            let source = reference.or(label).and_then(|r| sources.get(r.trim()));
             let origin: Vec<String> = [
-                ("Source", text(e, "source")),
-                ("Reference", text(e, "source_ref")),
-                ("Quote", text(e, "quote")),
+                (
+                    "Reference",
+                    reference.filter(|_| source.is_none() && reference != label),
+                ),
                 ("Said by", text(e, "said_by")),
             ]
             .into_iter()
@@ -1288,7 +1346,8 @@ impl Mapper<'_> {
                 body = format!("{body}\n\n{}", origin.join("\n"));
             }
             let row = json!({"id":id,"created_at":e["created_at"],"updated_at":e["created_at"],"rev":1,"page_id":page,
-                "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":object("page",page),"valid_from":from,
+                "author_id":e["actor_id"],"text":body,"kind":e["kind"],"source_ref":source.cloned().unwrap_or_else(|| object("page",page)),"valid_from":from,
+                "source":label,"quote":text(e, "quote"),
                 "valid_until":until,"superseded_by":linked});
             self.push("doc_entry", e, id, "memory_facts", object("fact", id), row);
         }
@@ -1542,6 +1601,7 @@ async fn run(
         previous: previous.as_deref(),
     };
     let Mapped { items, plan, lead } = map(&source, &mut report, Some(keys), contacts_only)?;
+    extensions::check_workspace(&source, target_pool, &mut report).await?;
     let workspace = report.workspace;
     report.rest.workspace = Some(workspace);
     report.rest.dry_run = dry_run;
@@ -1575,7 +1635,7 @@ async fn run(
             scope_tx(&mut tx, workspace, None)
                 .await
                 .map_err(code(what))?;
-            compare(&mut tx, &mut report, items, contacts_only).await?;
+            compare(&mut tx, &mut report, items, contacts_only, &plan).await?;
         }
         None => {
             for item in items.iter().filter(|i| !i.table.is_empty()) {
@@ -1657,8 +1717,9 @@ fn map<'a>(
     mapper.actors()?;
     mapper.projects()?;
     // Pages reserve their names before a long draft may ask for one.
-    mapper.docs()?;
+    let pages = mapper.docs()?;
     mapper.tasks()?;
+    mapper.facts(&pages)?;
     if contacts_only {
         // The rest was only read to know what the contacts refer to.
         let report = &mut *mapper.report;
@@ -1673,6 +1734,10 @@ fn map<'a>(
         mapper.keys(workspace, keys)?;
     }
     mapper.contacts()?;
+    let actors = extensions::check_access(&mut mapper)?;
+    if !contacts_only {
+        extensions::map(&mut mapper)?;
+    }
     let mut archive = archive::plan(&mapper, source);
     if contacts_only {
         archive.keep_contacts();
@@ -1684,6 +1749,7 @@ fn map<'a>(
         lead: mapper.lead,
         items: mapper.items,
         plan: rest::Plan {
+            actors,
             extras: mapper.extras,
             archive,
         },
@@ -1710,6 +1776,7 @@ async fn compare(
     report: &mut MigrationReport,
     items: Vec<Item>,
     contacts_only: bool,
+    plan: &rest::Plan<'_>,
 ) -> Result<(Vec<Item>, Vec<Rotation>), String> {
     let known: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
         "SELECT source_table,source_id,digest FROM migration_map WHERE workspace_id=$1 AND source_instance=$2",
@@ -1768,6 +1835,7 @@ async fn compare(
     if contacts_only {
         fit(tx, report, &mut fresh).await?;
     }
+    extensions::check_target(tx, report, plan, &fresh).await?;
     Ok((fresh, rotations))
 }
 
@@ -1965,7 +2033,7 @@ async fn apply(
     .await
     .map_err(begin)?;
 
-    let (items, rotations) = compare(&mut tx, report, items, contacts_only).await?;
+    let (items, rotations) = compare(&mut tx, report, items, contacts_only, &plan).await?;
     if let Some(copy) = &report.rest.copy {
         let other = rest::another_copy(&mut tx, workspace, copy, &[rest::REPAIR]).await?;
         report.blockers.extend(other);
@@ -1974,7 +2042,23 @@ async fn apply(
         return tx.rollback().await.map_err(begin);
     }
     let instance = report.source_instance.clone();
-    put(&mut tx, snapshot, workspace, &instance, &items).await?;
+    // The mapper emits projects before issues. A repeat can start with an
+    // issue if its project already exists, or have only reservations left.
+    let split = items
+        .iter()
+        .position(|i| i.table == "issues")
+        .unwrap_or(items.len());
+    let (before, after) = items.split_at(split);
+    put(&mut tx, snapshot, workspace, &instance, before).await?;
+    let keys = if contacts_only {
+        0
+    } else {
+        extensions::restore_keys(&mut tx, workspace, plan.archive.source).await?
+    };
+    put(&mut tx, snapshot, workspace, &instance, after).await?;
+    files::attach(&mut tx, workspace, &items)
+        .await
+        .map_err(begin)?;
     for r in &rotations {
         rotate(&mut tx, report, r)
             .await
@@ -1983,7 +2067,7 @@ async fn apply(
     find(&mut tx, workspace, &items).await?;
 
     rest::fill(&mut tx, snapshot, workspace, plan, &mut report.rest).await?;
-    let rows = (items.len() + rotations.len()) as u64 + report.rest.changes();
+    let rows = (items.len() + rotations.len()) as u64 + report.rest.changes() + keys;
     if rows == 0 {
         tx.rollback().await.map_err(begin)?;
     } else {
@@ -2013,18 +2097,10 @@ async fn put(
         let mut row = item.row.clone();
         row["workspace_id"] = json!(workspace);
         if item.table == "files" {
-            let data: Vec<u8> = sqlx::query_scalar("SELECT data FROM file WHERE id=$1::uuid")
-                .bind(&item.id)
-                .fetch_one(&mut *snapshot)
+            files::copy(tx, snapshot, row)
                 .await
                 .map_err(|e| fail(&what, &e))?;
-            if let Some(fields) = row.as_object_mut() {
-                fields.remove("sha");
-            }
-            insert(tx, item.table, &row, Some(data))
-                .await
-                .map_err(|e| fail(&what, &e))?;
-        } else if !item.table.is_empty() {
+        } else if !item.table.is_empty() && item.table != "migration_map" {
             insert(tx, item.table, &row, None)
                 .await
                 .map_err(|e| fail(&what, &e))?;

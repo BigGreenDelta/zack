@@ -8,7 +8,11 @@ use zack_core::{Core, Envelope, Output, Principal, access::PRIVATE_SCOPE, sweep,
 use zack_proto::{ErrorCode::*, *};
 use zack_vault::VaultRoot;
 
+#[path = "core_flows/comment_edit.rs"]
+mod comment_edit;
 mod common;
+#[path = "core_flows/files.rs"]
+mod files;
 
 const ROOT: [u8; 32] = [7; 32];
 
@@ -861,6 +865,16 @@ async fn withdrawn_pages_take_everything_along() {
             "target":{"actor":w.bob.actor,"connection":w.bob.connection}});
         assert_eq!(w.err(w.bob, "key.request", input).await, NotFound);
     }
+}
+
+#[test]
+fn dispatch_keeps_the_callers_future_small() {
+    // Measure the return type without opening a database or polling the future.
+    fn bytes<F: Future>(_: impl FnOnce(&'static Core, Principal, Envelope, Instant) -> F) -> usize {
+        size_of::<F>()
+    }
+    let size = bytes(Core::dispatch);
+    assert!(size <= 1024, "dispatch future takes {size} bytes");
 }
 
 // ---- Audit ----
@@ -5485,6 +5499,34 @@ async fn today_and_next_follow_the_person_across_the_date_line() {
 }
 
 #[tokio::test]
+async fn reviewing_a_page_keeps_only_current_suggestions_approvable() {
+    for action in ["check", "fix", "unfix", "due"] {
+        let w = World::new().await;
+        let page = id();
+        w.page(w.ada, &page, "0", "Guide", "workspace").await;
+        let suggest = async |expected: &str| {
+            let input = json!({"id":page,"expected":expected,"slug":"guide","title":"Guide",
+                "markdown":"Better words","purpose":"knowledge","scope":"workspace",
+                "evidence":{"note":"Read","source_ref":format!("page:{page}")}});
+            let p = w.ok(w.ada_agent, "page.save", input).await;
+            json!({"id":p["value"]["id"],"expected":"1","decision":"approve"})
+        };
+        let stale = suggest("1").await;
+        w.page(w.ada, &page, "1", "New guide", "workspace").await;
+        let current = suggest("2").await;
+        w.ok(
+            w.ada,
+            "page.review",
+            json!({"id":page,"expected":"2","action":action}),
+        )
+        .await;
+        assert_eq!(w.err(w.ada, "proposal.resolve", stale).await, StaleRevision);
+        let approved = w.ok(w.ada, "proposal.resolve", current).await;
+        assert_eq!(approved["proposal"]["state"], "accepted");
+    }
+}
+
+#[tokio::test]
 async fn next_skips_work_an_agent_handed_in_for_review() {
     let w = World::new().await;
     let agent = w.bob_agent;
@@ -5523,6 +5565,50 @@ async fn next_skips_work_an_agent_handed_in_for_review() {
     let review = w.ok(w.bob, "issue.next", json!({})).await;
     assert_eq!(review["issue"]["id"], first["id"]);
     assert_eq!(review["issue"]["status"], "in_review");
+}
+
+#[tokio::test]
+async fn direct_wiki_edits_only_resolve_private_project_keys_with_the_grant() {
+    let w = World::new().await;
+    let agent = w.ada_agent;
+    let project = id();
+    let fields = json!({"id":project,"expected":"0","name":"App","slug":"app",
+        "tier":"firma","health":"unknown","archived":false,"prefix":"APP"});
+    w.ok(w.ada, "project.save", fields).await;
+    let open = w
+        .issue_with(w.ada, json!({"title":"Open","project":project}))
+        .await;
+    let hidden = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Hidden","project":project,"scope":"private"}),
+        )
+        .await;
+    let page = id();
+    let save = |rev: &str| {
+        json!({"id":page,"expected":rev,"title":"Notes","slug":"notes",
+            "purpose":"knowledge","scope":"workspace","markdown":format!("Edit {rev}: [[APP-1]] [[APP-2]]")})
+    };
+    w.policy(agent, json!({"pages":true})).await;
+    w.trust(agent, true).await;
+    let first = w.ok(agent, "page.save", save("0")).await;
+    let shared = format!("issue:{}", s(&open["id"]));
+    let private = s(&hidden["id"]);
+    assert_eq!(first["type"], "page");
+    assert_eq!(
+        first["value"]["links"],
+        json!([shared, format!("issue:{private}")])
+    );
+    w.trust(agent, false).await;
+    let second = w.ok(agent, "page.save", save("1")).await;
+    assert_eq!(second["type"], "page");
+    assert_eq!(second["value"]["links"], json!([shared]));
+    assert!(!second.to_string().contains(private));
+    for key in ["APP-2", "APP-99"] {
+        let mut input = save("2");
+        input["evidence"] = json!({"source_ref":key,"note":"Source"});
+        assert_eq!(w.err(agent, "page.save", input).await, NotFound);
+    }
 }
 
 #[tokio::test]
@@ -5733,4 +5819,66 @@ async fn project_keys_reject_reserved_prefixes_before_writing_numbers() {
             .unwrap();
         assert_eq!(count, 0);
     }
+}
+
+#[tokio::test]
+async fn undo_after_a_check_restores_the_words_but_does_not_certify_them() {
+    let w = World::new().await;
+    let page = id();
+    w.page(w.ada, &page, "0", "Guide", "workspace").await;
+    let check = async |expected: &str| {
+        w.ok(
+            w.bob,
+            "page.review",
+            json!({"id":page,"expected":expected,"action":"check"}),
+        )
+        .await
+    };
+    check("1").await;
+    w.page(w.ada, &page, "1", "New guide", "workspace").await;
+    let edit = w.last_event(w.ada, "page.save").await;
+    let checked = check("2").await;
+    w.undo(w.ada, &edit).await.unwrap();
+    let now = w.ok(w.bob, "page.get", json!({"ref":"wiki:guide"})).await;
+    assert_eq!(now["markdown"], "Guide says so");
+    assert_eq!(now["review"]["checked_at"], checked["review"]["checked_at"]);
+    assert_eq!(now["review"]["due"], true);
+}
+
+#[tokio::test]
+async fn a_review_reaches_only_readers_and_a_retry_rechecks_access() {
+    let w = World::new().await;
+    let page = id();
+    w.page(w.ada, &page, "0", "Guide", "workspace").await;
+    let before = snapshot(&w, w.bob, 100).await;
+    let key = id();
+    let check = json!({"id":page,"expected":"1","action":"check"});
+    assert_eq!(
+        w.err(w.bob_agent, "page.review", check.clone()).await,
+        Forbidden
+    );
+    let reviewed = w.again(w.bob, "page.review", &key, &check).await.unwrap();
+    assert_eq!(reviewed["rev"], "1");
+    let event = w.last_event(w.ada, "page.review").await;
+    assert_eq!(event["undoable"], false);
+    assert!(event.to_string().contains("checked_at"));
+    let after = delta(&w, w.bob, &before).await.unwrap();
+    assert_eq!(after.rows, snapshot(&w, w.bob, 100).await.rows);
+    let row = &after.rows[&("page".into(), page.parse().unwrap())];
+    assert!(row.to_string().contains("checked_at"));
+    w.page(w.ada, &page, "1", "Guide", "private").await;
+    assert_eq!(
+        w.again(w.bob, "page.review", &key, &check).await,
+        Err(NotFound)
+    );
+    assert_eq!(
+        w.err(w.bob, "page.history", json!({"page":page})).await,
+        NotFound
+    );
+    assert!(
+        !w.ok(w.bob, "event.list", json!({}))
+            .await
+            .to_string()
+            .contains("checked_at")
+    );
 }

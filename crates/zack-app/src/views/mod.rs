@@ -1,6 +1,7 @@
 //! Frame: sidebar, main panel, and the layers above it.
 pub mod agents;
 pub mod contacts;
+mod files;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;
@@ -234,6 +235,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(m) = crate::platform::context::view(s, size) {
         root = root.child(m);
     }
+    root = root.children(files::large(s, size));
     crate::platform::glass::below(s, size, root)
 }
 

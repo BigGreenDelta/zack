@@ -324,6 +324,7 @@ fn comment(row: &PgRow) -> Result<Comment, ErrorCode> {
         body: row.get("body"),
         evidence: row.document("evidence")?,
         at: row.get("created_at"),
+        edited_at: (row.get::<i64, _>("rev") > 1).then(|| row.get("updated_at")),
     })
 }
 pub(crate) async fn comments(
@@ -1966,6 +1967,63 @@ pub async fn issue_comment(
     Ok(saved)
 }
 
+/// Editing never replaces evidence or a pull request binding. Read through the same
+/// projection as issue.get so a source that went private stays out of the reply.
+pub async fn comment_edit(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    input: CommentEditInput,
+) -> Result<Comment, ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let mut saved = comments(tx, &viewer, &[input.id])
+        .await?
+        .pop()
+        .ok_or(NotFound)?;
+    let on = lock(tx, &viewer, saved.issue).await?;
+    if saved.author != viewer.actor {
+        return Err(Forbidden);
+    }
+    if input.expected != saved.rev {
+        return Err(StaleRevision);
+    }
+    if input.body.trim().is_empty() || input.body == saved.body {
+        return Err(wrong("body"));
+    }
+    let before = json(&saved)?;
+    let row = sqlx::query(
+        "UPDATE comments SET body=$5,rev=rev+1,updated_at=clock_timestamp()
+         WHERE workspace_id=$1 AND id=$2 AND author_id=$3 AND rev=$4 AND archived_at IS NULL
+         RETURNING rev,updated_at",
+    )
+    .bind(viewer.workspace)
+    .bind(saved.id)
+    .bind(viewer.actor)
+    .bind(input.expected.get())
+    .bind(&input.body)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or(StaleRevision)?;
+    saved.rev = row.rev_of("rev")?;
+    saved.edited_at = Some(row.get("updated_at"));
+    saved.body = input.body;
+    refresh(tx, call.auth.into(), EntityKind::Comment, saved.id).await?;
+
+    let subject = object("comment", saved.id);
+    let changes = diff(&subject, Some(&before), Some(&json(&saved)?));
+    let mut frame = Frame::default();
+    frame.upsert("comment", saved.id, saved.rev);
+    frame.event(
+        "comment.edit",
+        vec![subject, object("issue", saved.issue)],
+        changes,
+        false,
+        on.audience(),
+    );
+    frame.stage(tx, call.auth).await?;
+    Ok(saved)
+}
+
 // ---- Proposals ----
 
 fn proposal(row: &PgRow) -> Result<Proposal, ErrorCode> {
@@ -2038,6 +2096,7 @@ macro_rules! proposal_visible {
         )
     };
 }
+pub(crate) use proposal_visible;
 pub(crate) async fn proposals(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -2287,6 +2346,7 @@ pub async fn proposal_resolve(
             applied
         }
     };
+    crate::files::approved(tx, viewer.workspace, p.id, &applied.r#ref).await?;
     Ok(Resolution {
         proposal: resolved,
         applied: Some(applied),

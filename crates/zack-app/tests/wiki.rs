@@ -204,6 +204,16 @@ fn the_first_save_of_a_new_page_leaves_caret_and_menu_alone() {
 }
 
 #[test]
+fn the_link_menu_accepts_either_spelling() {
+    let mut ui = Ui::of("Start\n");
+    ui.0.state.db.page_mut("refunds").unwrap().name = "Отчёт".into();
+    ui.enter(0);
+    ui.write(" [[отчет");
+    assert_eq!(ui.0.state.wiki_choices()[0].0, "Отчёт");
+    assert_eq!(ui.0.state.wiki_choices().len(), 1);
+}
+
+#[test]
 fn the_menu_at_the_caret_makes_blocks_and_links() {
     let mut ui = Ui::of("Start\n");
     ui.enter(0);
@@ -999,4 +1009,53 @@ fn the_insert_menu_shows_that_it_goes_on_and_follows_the_keys() {
     ui.frames();
     let row = edges(&ui, &format!("choice-{last}")).unwrap();
     assert!(row.0 >= top && row.1 <= end, "{row:?} in {top} to {end}");
+}
+
+#[test]
+fn follow_a_fact_and_return_through_the_review_list() {
+    use zack_app::model::{Fact, FactLink};
+    let mut ui = Ui::live("Invoices");
+    ui.change(|db| {
+        let page = db.page_mut("payments").unwrap();
+        page.review = Some(zack_proto::PageReview {
+            checked_at: None,
+            checked_by: None,
+            fixed: true,
+            due: true,
+        });
+        page.facts = vec![Fact {
+            text: "Check signatures".into(),
+            source: "Callback guide".into(),
+            link: Some(FactLink::Page("webhooks".into())),
+            quote: Some("Verify the message".into()),
+            byline: "decision · Lee · 2026-03-02".into(),
+            ..Fact::default()
+        }];
+    });
+    let due = format!("due-{}", ui.0.state.db.page("payments").unwrap().key());
+    let all = ui.0.elements();
+    for text in [
+        "Due for review",
+        "Verify the message",
+        "2026-03-02",
+        "Unfix",
+    ] {
+        assert!(
+            all.iter()
+                .any(|e| e.text.as_deref().is_some_and(|s| s.contains(text))),
+            "{text}"
+        );
+    }
+    let [x, y, w, h] = all
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Callback guide"))
+        .unwrap()
+        .rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    ui.0.pointer_down(x, y);
+    ui.0.pointer_up(x, y);
+    ui.frames();
+    assert_eq!(ui.0.state.page, "webhooks");
+    ui.click(&due);
+    assert_eq!(ui.0.state.page, "payments");
 }

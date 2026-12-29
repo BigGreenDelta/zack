@@ -505,10 +505,10 @@ macro_rules! canonical {
 fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueToday IssueNext IssueGet IssueCreate IssueUpdate IssueTransition
-        IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
+        IssueRelate IssueComment CommentEdit FileAdd FileGet ProposalList ProposalResolve PageGet PageSave PageReview PageDue PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
-        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave)
+        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave SavedAdd SavedList SavedGet SavedMark SavedDelete)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
 }
@@ -635,6 +635,10 @@ async fn replayed(
     result: serde_json::Value,
 ) -> Result<serde_json::Value, ErrorCode> {
     match input {
+        Input::SavedAdd(_) | Input::SavedMark(_) => {
+            crate::saved::check_receipt(tx, viewer, unjson(result.clone())?).await?;
+            Ok(result)
+        }
         Input::SessionBeat(_) => {
             let mut session: AgentSession = unjson(result)?;
             if let Some(issue) = session.issue
@@ -654,7 +658,7 @@ async fn replayed(
                 json(&IssueOrProposal::Issue { value: issue })
             }
         },
-        Input::IssueComment(_) => {
+        Input::IssueComment(_) | Input::CommentEdit(_) => {
             let mut comment: Comment = unjson(result)?;
             redact(tx, viewer, &mut comment.evidence).await?;
             json(&comment)
@@ -750,12 +754,15 @@ async fn replayed(
             json(&fact)
         }
         // These answer with the subject alone, which was checked, and with what everybody may know.
-        Input::NoteSave(_)
+        Input::FileAdd(_)
+        | Input::NoteSave(_)
+        | Input::PageReview(_)
         | Input::ProjectSave(_)
         | Input::MilestoneSave(_)
         | Input::CycleSave(_)
         | Input::LabelSave(_)
         | Input::ViewSave(_)
+        | Input::SavedDelete(_)
         | Input::ConnectorSave(_)
         | Input::KeyCollection(_)
         | Input::KeySet(_)
@@ -773,12 +780,16 @@ async fn replayed(
         | Input::EventList(_)
         | Input::ProjectList(_)
         | Input::ContactList(_)
+        | Input::SavedList(_)
+        | Input::SavedGet(_)
         | Input::IssueList(_)
         | Input::IssueToday(_)
         | Input::IssueNext(_)
+        | Input::FileGet(_)
         | Input::IssueGet(_)
         | Input::ProposalList(_)
         | Input::PageGet(_)
+        | Input::PageDue(_)
         | Input::PageHistory(_)
         | Input::FactList(_)
         | Input::RequestList(_)

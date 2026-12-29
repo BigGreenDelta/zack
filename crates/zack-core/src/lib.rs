@@ -4,6 +4,7 @@ pub mod auth;
 mod backlinks;
 pub mod connectors;
 pub mod contacts;
+mod files;
 mod index;
 pub use index::{catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
@@ -12,6 +13,7 @@ pub mod migrate_v1;
 pub mod projects;
 pub mod requests;
 pub mod rights;
+pub mod saved;
 pub mod sweep;
 pub mod sync;
 use sqlx::{
@@ -35,6 +37,7 @@ pub struct Core {
     pub model: std::sync::OnceLock<std::sync::Arc<dyn zack_memory::meaning::Model>>,
     pub public_origin: String,
     pub dev_mode: bool,
+    pub file_limit: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -118,6 +121,7 @@ impl Core {
             model: std::sync::OnceLock::new(),
             public_origin: "http://127.0.0.1:3000".into(),
             dev_mode: false,
+            file_limit: 50 * 1024 * 1024,
         }
     }
 
@@ -156,7 +160,9 @@ impl Core {
             }
             self.with_tx(principal, envelope, restores).await
         };
-        tokio::time::timeout_at(deadline, work)
+        // Keep the largest operation out of every caller's future. In debug builds,
+        // repeated dispatches in one async function can exhaust a 2 MiB stack.
+        tokio::time::timeout_at(deadline, Box::pin(work))
             .await
             .map_err(|_| ErrorCode::Unavailable)?
     }
@@ -259,6 +265,7 @@ impl Core {
         let creates = wanted.is_some_and(|w| w.creates());
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
+        let links = files::links(&input);
         let output = match self.route(tx, call, input, None).await {
             // The first one reserved the id of this new record. That it exists is the answer.
             Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
@@ -266,6 +273,9 @@ impl Core {
             }
             output => output?,
         };
+        if let Some(links) = links {
+            files::attach(tx, p, links, &output).await?;
+        }
         if twin.is_some() && waits(&output) {
             return Err(ErrorCode::InvalidTransition);
         }
@@ -277,8 +287,9 @@ impl Core {
         if sync::progress(tx, p.workspace).await? == start {
             sync::after(tx, p, seen, &output).await?;
         }
-        // A repeated heartbeat changes no shared state, so it wakes nobody.
-        let quiet = op == "session.beat" && sync::progress(tx, p.workspace).await? == start;
+        // A repeated heartbeat or a private upload changes no shared state.
+        let quiet = matches!(op, "session.beat" | "file.add")
+            && sync::progress(tx, p.workspace).await? == start;
         let event = if quiet {
             None
         } else {
@@ -352,6 +363,13 @@ impl Core {
                 serde_json::to_value(contacts::contact_save(tx, call, *v).await?)
             }
             Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
+            Input::FileAdd(v) => serde_json::to_value(files::add(tx, call, *v).await?),
+            Input::FileGet(v) => serde_json::to_value(files::get(tx, call, *v).await?),
+            Input::SavedAdd(v) => serde_json::to_value(saved::add(tx, auth, *v).await?),
+            Input::SavedList(v) => serde_json::to_value(saved::list(tx, auth, *v).await?),
+            Input::SavedGet(v) => serde_json::to_value(saved::get(tx, auth, *v).await?),
+            Input::SavedDelete(v) => serde_json::to_value(saved::delete(tx, auth, *v).await?),
+            Input::SavedMark(v) => serde_json::to_value(saved::mark(tx, auth, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::IssueToday(v) => serde_json::to_value(issues::plan::today(tx, call, *v).await?),
             Input::IssueNext(v) => serde_json::to_value(issues::plan::next(tx, call, *v).await?),
@@ -368,6 +386,9 @@ impl Core {
             Input::IssueRelate(v) => {
                 serde_json::to_value(issues::issue_relate(tx, call, *v).await?)
             }
+            Input::CommentEdit(v) => {
+                serde_json::to_value(issues::comment_edit(tx, call, *v).await?)
+            }
             Input::IssueComment(v) => {
                 serde_json::to_value(issues::issue_comment(tx, call, *v).await?)
             }
@@ -381,6 +402,10 @@ impl Core {
             Input::PageSave(v) => {
                 serde_json::to_value(zack_memory::pages::save(tx, auth, *v).await?)
             }
+            Input::PageReview(v) => {
+                serde_json::to_value(zack_memory::pages::review(tx, auth, *v).await?)
+            }
+            Input::PageDue(v) => serde_json::to_value(zack_memory::pages::due(tx, auth, *v).await?),
             Input::PageHistory(v) => {
                 serde_json::to_value(zack_memory::pages::history(tx, auth, *v).await?)
             }

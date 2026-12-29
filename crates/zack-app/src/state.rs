@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::card::Card;
 
 pub(crate) mod caret;
+mod comments;
 pub mod contacts;
 mod drafts;
 pub mod lists;
@@ -301,6 +302,9 @@ pub enum Act {
     Discard(String),
     UndoActivity(String, usize),
     EditComment(String),
+    Revise(String),
+    SaveComment(String),
+    CancelComment(String),
     Comment,
     /// Writes the n-th name of [`State::mentions`] into the comment.
     Mention(usize),
@@ -525,6 +529,7 @@ type Undo = (Option<Before>, Option<String>, Vec<String>, Vec<wiki::Did>);
 
 pub struct State {
     pub db: Db,
+    pub(crate) files: crate::files::Files,
     pub t: Look,
     pub screen: Screen,
     /// Selected inbox entry.
@@ -592,6 +597,7 @@ pub struct State {
     /// The suggestion that is shown in full, and what it said then.
     full: Option<(String, Card)>,
     pub comment: TextEdit,
+    pub(crate) revisions: HashMap<String, comments::Revision>,
     /// The marked name under the "@" of a comment.
     pub mention: Option<usize>,
     /// The issue `comment` is about, and unsent comments on others. See [`State::thread`].
@@ -633,7 +639,7 @@ pub struct State {
     /// What this window last gave the store. `None` if there was nothing.
     drafts_last: Option<Value>,
     /// The login ended, but not everything typed is on the disk yet.
-    closing: Option<String>,
+    pub(crate) closing: Option<String>,
     /// What was typed when it ended. The store may answer with something older.
     typed_last: Option<Value>,
     editing_comment: Option<String>,
@@ -786,6 +792,7 @@ impl State {
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
+            revisions: HashMap::new(),
             mention: Some(0),
             comment_on: String::new(),
             comments: HashMap::new(),
@@ -797,6 +804,7 @@ impl State {
             inspector_of: None,
             title_edit: TextEdit::default(),
             desc_edit: TextEdit::default(),
+            files: Default::default(),
             question: TextEdit::default(),
             source_ref: TextEdit::default(),
             evidence: TextEdit::default(),
@@ -1163,6 +1171,7 @@ impl State {
         // Pages have an undo of their own, and what is final belongs to no step.
         let last = ["request.", "key.", "proposal."];
         if !page
+            && op != "comment.edit"
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
@@ -2391,6 +2400,8 @@ impl State {
         let caret = self.before_caret();
         let news = self.drain();
         let heard = self.receive(news, now);
+        changed |= self.poll_files(now, tx);
+        changed |= self.poll_upload(tx);
         if heard {
             // Nobody asked for it, so it is simply there. A workspace that closes is gone with it.
             tx.instant();
@@ -2494,12 +2505,16 @@ impl State {
         for n in news {
             match n {
                 sync::News::Db(db) => {
+                    self.files.recheck();
                     (self.locked, self.closing) = (None, None);
                     self.replace_db(*db);
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
-                sync::News::Locked(text) => closed |= self.close(text),
+                sync::News::Locked(text) => {
+                    self.files.reset();
+                    closed |= self.close(text);
+                }
                 sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Link {
                     offline,
@@ -3489,11 +3504,19 @@ impl State {
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
             }
+            Act::Revise(id) => self.revise(id),
+            Act::SaveComment(id) => self.save_comment(&id),
+            Act::CancelComment(id) => {
+                self.revisions.remove(&id);
+            }
             Act::EditComment(id) => {
                 self.apply(Act::Open(id));
                 self.toast = None;
             }
             Act::Comment => {
+                if self.uploading(crate::files::Field::Comment).is_some() {
+                    return self.warn("Wait for the file or cancel the upload.", ToastAct::None);
+                }
                 let (Some(id), text) = (self.open.clone(), self.comment.text.trim().to_string())
                 else {
                     return;
@@ -3924,6 +3947,9 @@ impl State {
                 _ => self.draft.target = v,
             },
             Act::Create => {
+                if self.uploading(crate::files::Field::NewIssue).is_some() {
+                    return self.warn("Wait for the file or cancel the upload.", ToastAct::None);
+                }
                 let d = self.draft.clone();
                 let title = d.title.text.trim().to_string();
                 if title.is_empty() {
@@ -4434,12 +4460,20 @@ impl State {
     /// Palette rows: `Err` is a group title.
     pub fn results(&self) -> Vec<PalRow> {
         let raw = self.query.text.trim();
-        let q = raw.to_lowercase();
+        let fold = |text: &str| {
+            let lower = text.to_lowercase();
+            if lower.contains('ё') {
+                lower.replace('ё', "е")
+            } else {
+                lower
+            }
+        };
+        let q = fold(raw);
         // Of several words each is a whole one, the last may still be typed: "on" is not in
         // "notifications".
         let last = q.split_whitespace().count().saturating_sub(1);
         let hit = |t: &str| {
-            let t = t.to_lowercase();
+            let t = fold(t);
             let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
             q.split_whitespace().enumerate().all(|(n, w)| {
                 t.match_indices(w).any(|(at, _)| {
@@ -4523,7 +4557,7 @@ impl State {
             .filter(|i| numbered(i) || hit(&format!("{} {}", i.number(), i.title)))
             .collect();
         // The whole name comes before names that contain it, or six of those would hide it.
-        let whole = |name: &str| name.trim().to_lowercase() == q;
+        let whole = |name: &str| fold(name.trim()) == q;
         issues.sort_by_key(|i| (!numbered(i), !whole(&i.title)));
         let sure = issues.first().is_some_and(|i| numbered(i));
         issues.truncate(6);
@@ -4533,11 +4567,8 @@ impl State {
             .map(|i| row(i, Act::Open(i.lasting().into())))
             .collect();
         let mut contacts = self.contact_results(&q, &hit);
-        let named = |items: &[PalItem]| {
-            items
-                .first()
-                .is_some_and(|c| c.text.to_lowercase().starts_with(&q))
-        };
+        let named =
+            |items: &[PalItem]| items.first().is_some_and(|c| fold(&c.text).starts_with(&q));
         if named(&cmds) {
             group(app, cmds);
             group("Issues", issues);
@@ -4765,7 +4796,7 @@ fn answer(
                                 date: "Dec 27".into(),
                                 text: o,
                                 source: "Your decision, Z-38".into(),
-                                superseded: None,
+                                ..Fact::default()
                             },
                         );
                     }
@@ -4824,7 +4855,7 @@ fn answer(
                             date: "Dec 27".into(),
                             text,
                             source: "Your decision, Z-61".into(),
-                            superseded: None,
+                            ..Fact::default()
                         },
                     );
                 }

@@ -76,6 +76,9 @@ macro_rules! record {
         record! { @ $head { $($done)* $(#[$at])* pub $name: $type, } $($rest)* }
     };
 }
+mod saved;
+pub use saved::*;
+
 /// Takes back the `null` that schemars adds to the schema of an `Option`.
 fn never_null(schema: &mut schemars::Schema) {
     use serde_json::Value;
@@ -770,6 +773,7 @@ record! {
         pub body: String,
         pub evidence: Option<Proof>,
         pub at: Time,
+        pub edited_at: Option<Time>,
     }
 }
 /// Whose word a proof is.
@@ -906,7 +910,44 @@ pub enum Purpose {
     Knowledge,
     Procedure,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAction {
+    Check,
+    Due,
+    Fix,
+    Unfix,
+}
 record! {
+    pub struct PageReview {
+        pub checked_at: Option<Time>,
+        pub checked_by: Option<Id>,
+        pub fixed: bool,
+        pub due: bool,
+    }
+    pub struct PageDueInput {
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    pub struct DuePage {
+        pub id: Id,
+        pub rev: Rev,
+        pub slug: String,
+        pub title: String,
+        pub review: PageReview,
+    }
+    pub struct PageReviewInput {
+        pub id: Id,
+        pub expected: Rev,
+        /// Only a person may check a page, flag it for review, fix it or unfix it.
+        pub action: PageAction,
+    }
+    pub struct PageReviewOutput {
+        pub id: Id,
+        pub rev: Rev,
+        pub review: PageReview,
+    }
     pub struct Page {
         pub id: Id,
         pub rev: Rev,
@@ -921,6 +962,7 @@ record! {
         pub updated_at: Time,
         pub links: Vec<Ref>,
         pub backlinks: Vec<Ref>,
+        pub review: Option<PageReview>,
     }
     pub struct PageVersion {
         pub page: Id,
@@ -932,6 +974,7 @@ record! {
         pub author: Id,
         pub at: Time,
         pub evidence: Option<Proof>,
+        pub review: Option<PageReview>,
     }
 }
 #[derive(
@@ -953,6 +996,8 @@ record! {
         pub kind: FactKind,
         pub text: String,
         pub source_ref: Ref,
+        pub source: Option<String>,
+        pub quote: Option<String>,
         pub author: Id,
         pub valid_from: Time,
         pub valid_until: Option<Time>,
@@ -1934,6 +1979,15 @@ record! {
 }
 pub type IssueCommentOutput = Comment;
 record! {
+    pub struct CommentEditInput {
+        pub id: Id,
+        pub expected: Rev,
+        #[serde(deserialize_with = "text::<_, 4000>")]
+        #[schemars(length(max = 4000))]
+        pub body: String,
+    }
+}
+record! {
     pub struct ProposalListInput {
         pub subject: Option<Ref>,
         pub state: Option<ProposalState>,
@@ -1989,6 +2043,7 @@ record! {
     }
 }
 pub type PageHistoryOutput = List<PageVersion>;
+pub type PageDueOutput = List<DuePage>;
 record! {
     pub struct FactListInput {
         pub page: Id,
@@ -2009,6 +2064,12 @@ record! {
         #[schemars(length(max = 4000))]
         pub text: String,
         pub source_ref: Ref,
+        /// A short label for the source. Defaults to its title when recorded.
+        #[schemars(length(min = 1, max = 400))]
+        pub source: Option<String>,
+        /// Exact words from the source title or text.
+        #[schemars(length(min = 1, max = 4000))]
+        pub quote: Option<String>,
         pub valid_from: Time,
         pub valid_until: Option<Time>,
         pub supersedes: Option<VersionedRef>,
@@ -2292,3 +2353,40 @@ pub struct ConnectorSaveInput {
     pub enabled: bool,
 }
 pub type ConnectorSaveOutput = Connector;
+
+/// The raw bytes in one full part. The last part may be shorter.
+pub const FILE_PART: u32 = 192 * 1024;
+
+record! {
+    /// Send name on the first call, then id and the returned byte offset.
+    pub struct FileAddInput {
+        pub name: Option<String>,
+        pub id: Option<Id>,
+        pub offset: Option<u32>,
+        /// Standard base64. Send 196608 bytes per call except on the last.
+        #[schemars(length(max = 262144))]
+        pub data: String,
+        pub last: bool,
+    }
+    pub struct FileAddOutput {
+        pub id: Id,
+        pub offset: u32,
+        /// Save this Markdown in an issue, comment or page with the same connection.
+        pub markdown: Option<String>,
+    }
+    pub struct FileGetInput {
+        pub id: Id,
+        /// Start at zero and follow next until absent.
+        pub offset: Option<u32>,
+        /// Bytes to return. MCP reads up to 3072 bytes at a time.
+        #[schemars(range(min = 1, max = 196608))]
+        pub limit: Option<u32>,
+    }
+    pub struct FileGetOutput {
+        pub name: String,
+        pub mime: String,
+        pub size: u32,
+        pub data: String,
+        pub next: Option<u32>,
+    }
+}

@@ -313,9 +313,8 @@ pub async fn event_undo(
             if !viewer.human && comment.author != viewer.actor {
                 return Err(Forbidden);
             }
-            if comment.rev != Rev::from(1) {
-                return Err(StaleRevision);
-            }
+            // Undo the posting, including any corrections by its author. Archive the
+            // current text so the withdrawal and the earlier edits stay in history.
             let audience = crate::issues::lock(tx, &viewer, comment.issue)
                 .await?
                 .audience();
@@ -395,7 +394,14 @@ async fn undo_page(
         .await?
         .ok_or(StaleRevision)?;
     // The version is one of the changes, so any later text edit already conflicts here.
-    let old = reverted(current.clone(), changes)?;
+    // A save can mark a checked page due. Undo saves the earlier text under
+    // today's review policy, even if someone has since checked the edit.
+    let text_changes: Vec<_> = changes
+        .iter()
+        .filter(|c| c.field != "review")
+        .cloned()
+        .collect();
+    let old = reverted(current.clone(), &text_changes)?;
     if !viewer.human {
         return Err(Forbidden);
     }

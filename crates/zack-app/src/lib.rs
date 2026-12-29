@@ -3,6 +3,7 @@ pub mod actions;
 pub mod app;
 pub mod demo;
 pub mod document;
+pub(crate) mod files;
 pub mod icons;
 pub mod keys;
 pub mod look;

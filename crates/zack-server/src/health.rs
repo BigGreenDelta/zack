@@ -24,7 +24,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// One table that requests need from each migration that adds some.
-const TABLES: [&str; 20] = [
+const TABLES: [&str; 24] = [
     "actors",
     "connections",
     "auth_challenges",
@@ -45,6 +45,10 @@ const TABLES: [&str; 20] = [
     "contact_notes",
     "key_calls",
     "invites",
+    "issue_keys",
+    "file_parts",
+    "saved_chats",
+    "deleted_saved_sessions",
 ];
 /// Asks for the schema and the rights of the login that serves requests. That login
 /// may not read the migration table, so 0006 and 0007 are known by the constraints
@@ -53,9 +57,15 @@ const READY: &str = "SELECT (SELECT count(restores) FROM workspaces WHERE false)
     AND (SELECT bool_and(coalesce(has_table_privilege(to_regclass(t)::oid,'SELECT')
         AND has_table_privilege(to_regclass(t)::oid,'INSERT'),false)) FROM unnest($1::text[]) t)
     AND (SELECT count(audience_verified) FROM page_versions WHERE false)=0
+    -- 9004 adds review state to pages and their versions, and citations to facts.
+    AND (SELECT count(review) FROM pages WHERE false)=0
+    AND (SELECT count(review) FROM page_versions WHERE false)=0
+    AND (SELECT count(source) + count(quote) FROM memory_facts WHERE false)=0
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('memory_facts')
         AND conname='memory_facts_source_check')
     AND to_regclass('postings_by_term') IS NOT NULL
+    AND (SELECT count(ts_ru) FROM search_documents WHERE false)=0
+    AND to_regprocedure('zack_russian(text)') IS NOT NULL
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('connectors')
         AND conname='connectors_type_check')
     AND EXISTS(SELECT FROM pg_attribute WHERE attrelid=to_regclass('notification_outbox') AND attname='slack_redacted')";

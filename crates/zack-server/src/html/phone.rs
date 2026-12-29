@@ -10,8 +10,13 @@ use zack_proto::{
     IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status,
 };
 
+mod edit;
+mod task;
 mod today;
 const TODAY: &str = "/today";
+const UPLOAD: &str = include_str!("attach.js");
+const PICKER: &str = r#"<label class="f" hidden data-attach>Attach a file<input type="file"><output role="status"></output></label>"#;
+
 const FIND: &str = "/find";
 const NEW: &str = "/issues/new";
 const TITLE: usize = 180;
@@ -20,6 +25,11 @@ const TEXT: usize = 4_000;
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route(TODAY, routing::get(today::show).post(today::sign_in))
+        .merge(edit::routes())
+        .route(
+            "/issues/{id}/edit",
+            routing::get(task::edit).post(task::edit),
+        )
         .route(FIND, routing::get(find).post(find_post))
         .route(NEW, routing::get(blank).post(create))
         .route("/issues/{id}", routing::get(issue).post(issue_post))
@@ -46,7 +56,17 @@ pub(super) fn shell(status: u16, title: &str, here: &str, extra: usize, main: &s
     });
     let main = format!("{main}<nav>{}</nav>", tabs.concat());
     let class = " class=\"wide tabs\"";
-    sized(PAGE_LIMIT + extra, status, title, class, "", &main)
+    let mut reply = sized(PAGE_LIMIT + extra, status, title, class, "", &main);
+    if main.contains(PICKER) {
+        let hash = STANDARD.encode(sha256(UPLOAD.as_bytes()));
+        let policy = POLICY.to_str().expect("policy characters");
+        let policy = format!("{policy}; connect-src 'self'; script-src 'sha256-{hash}'");
+        reply.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            policy.parse().expect("policy characters"),
+        );
+    }
+    reply
 }
 
 // Find
@@ -80,14 +100,15 @@ async fn find(State(app): AppRef, Query(look): Query<Look>, request: Request) ->
             ("triage", "Triage"),
             ("closed", "Closed"),
             ("wiki", "Wiki"),
+            ("review", "Due for review"),
         ];
         let known = lists.iter().find(|(show, _)| *show == look.show);
         let show = known.map_or("open", |(show, _)| show);
         let found = if !q.is_empty() {
             drop(tx);
             hits(&app, &caller, &q).await?
-        } else if show == "wiki" {
-            pages(&mut tx, &viewer, look.from.max(0)).await?
+        } else if matches!(show, "wiki" | "review") {
+            pages(&mut tx, &viewer, show, look.from.max(0)).await?
         } else {
             issues(&mut tx, &viewer, show, look.from.max(0)).await?
         };
@@ -239,7 +260,7 @@ async fn fields(tx: &mut Tx<'_>, viewer: &Viewer, form: &Form) -> Result<String,
         + &date("Planned for", "planned_on", &form.planned_on)
         + &date("Due date", "due_on", &form.due_on))
 }
-fn opening(app: &App, caller: &Caller, path: &str) -> String {
+pub(super) fn opening(app: &App, caller: &Caller, path: &str) -> String {
     format!(
         "<form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"by\" value=\"{}\">",
         csrf(app, &holder(caller), path),
@@ -261,7 +282,7 @@ pub(super) async fn forms(
         row.get::<i64, _>("rev")
     );
     let comment = format!(
-        "{open}<textarea class=\"t\" name=\"text\" rows=\"2\" required aria-label=\"Comment\" placeholder=\"Comment\">\n{}</textarea><button name=\"action\" value=\"comment\">Send</button></form>",
+        "{open}<textarea class=\"t\" name=\"text\" rows=\"2\" required aria-label=\"Comment\" placeholder=\"Comment\">\n{}</textarea>{PICKER}<script>{UPLOAD}</script><button name=\"action\" value=\"comment\">Send</button></form>",
         tagless(typed)
     );
     let status: &str = row.get("status");
@@ -303,7 +324,37 @@ pub(super) async fn forms(
 
 // Writing
 
+/// A tab in Markdown can start a code block. Keep it across a round trip through a form.
+fn editable(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .split('\t')
+        .map(tagless)
+        .collect::<Vec<_>>()
+        .join("&#9;")
+}
+
+// Remember what was shown without sending a second copy of a long description.
+// This only selects fields. The operation still checks access and the revision.
+fn fingerprint(field: &str, value: &str) -> String {
+    let mut shown = editable(value);
+    if field == "title" {
+        shown.retain(|c| c != '\n');
+    }
+    hex::encode(sha256(shown.as_bytes()))
+}
+
+fn original(field: &str, value: &str) -> String {
+    let hash = fingerprint(field, value);
+    format!(r#"<input type="hidden" name="base_{field}" value="{hash}">"#)
+}
+
 impl Form {
+    fn unchanged(&self, field: &str, value: &str) -> bool {
+        self.ticks
+            .get(&format!("base_{field}"))
+            .is_some_and(|base| *base == fingerprint(field, value))
+    }
+
     /// What somebody typed, for a form that comes back.
     pub(super) fn kept(&self) -> String {
         let empty = String::new();
@@ -319,10 +370,23 @@ impl Form {
             ("by", &self.by),
         ];
         let fields = fields.into_iter().filter(|(_, value)| !value.is_empty());
+        let bases = [
+            "base_title",
+            "base_text",
+            "base_goal",
+            "base_done",
+            "base_next",
+            "base_where",
+            "base_open",
+        ];
+        let bases = bases
+            .into_iter()
+            .filter_map(|key| self.ticks.get(key).map(|v| (key, v)));
+        let fields = fields.chain(task::kept(self)).chain(bases);
         fields.fold(String::new(), |out, (name, value)| {
             out + &format!(
                 "<input type=\"hidden\" name=\"{name}\" value=\"{}\">",
-                tagless(value)
+                editable(value)
             )
         })
     }
@@ -338,9 +402,10 @@ pub(super) async fn back_in(
     let reply = door.post(app, parts, form).await;
     let cookie = reply.headers().get(header::SET_COOKIE).cloned();
     let typed = [&form.title, &form.text, &form.answer];
-    let Some(cookie) =
-        cookie.filter(|_| reply.status() == 303 && typed.iter().any(|t| !t.is_empty()))
-    else {
+    let Some(cookie) = cookie.filter(|_| {
+        reply.status() == 303
+            && (typed.iter().any(|t| !t.is_empty()) || task::kept(form).next().is_some())
+    }) else {
         return Ok(reply);
     };
     parts.headers.insert(header::COOKIE, cookie.clone());
@@ -497,7 +562,7 @@ async fn new_page(
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let main = format!(
-        "<article class=\"card\">{}<h1>New issue</h1>{}<label class=\"f\">Title<input class=\"t\" name=\"title\" value=\"{}\" required enterkeyhint=\"next\"></label><label class=\"f\">Details<textarea class=\"t\" name=\"text\" rows=\"4\">\n{}</textarea></label>{}<button class=\"p\">Create</button></form></article>",
+        "<article class=\"card\">{}<h1>New issue</h1>{}<label class=\"f\">Title<input class=\"t\" name=\"title\" value=\"{}\" required enterkeyhint=\"next\"></label><label class=\"f\">Details<textarea class=\"t\" name=\"text\" rows=\"4\">\n{}</textarea></label>{PICKER}<script>{UPLOAD}</script>{}<button class=\"p\">Create</button></form></article>",
         note(message),
         opening(app, caller, NEW),
         tagless(&form.title),

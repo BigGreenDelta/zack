@@ -301,7 +301,7 @@ impl Cell {
                 .map(|q| json!({ "query": q }))
                 .to_vec(),
             "directory" | "project.list" | "inbox.list" | "proposal.list" | "request.list"
-            | "issue.list" | "issue.today" | "issue.next" => vec![json!({})],
+            | "issue.list" | "issue.today" | "issue.next" | "page.due" => vec![json!({})],
             "event.list" => vec![json!({"limit":100}), json!({ "subject": this })],
             "contact.list" => vec![
                 json!({"project":self.project}),
@@ -309,6 +309,7 @@ impl Cell {
                 json!({"id":self.id}),
                 json!({"id":self.root.1}),
             ],
+            "file.get" => vec![json!({"id":self.id})],
             "issue.get" => vec![
                 json!({"ref":format!("issue:{}", self.board)}),
                 json!({"ref":format!("issue:{}", self.id)}),
@@ -320,6 +321,8 @@ impl Cell {
                 json!({"ref":format!("page:{}", self.id)}),
                 json!({"ref":format!("page:{}", self.root.1)}),
             ],
+            "saved.list" => vec![json!({"query":self.word})],
+            "saved.get" => vec![json!({"id":self.id})],
             "page.history" => [self.page, self.id].map(|p| json!({ "page": p })).to_vec(),
             "fact.list" => [self.page, self.root.1]
                 .map(|p| json!({"page":p,"history":true}))

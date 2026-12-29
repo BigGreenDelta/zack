@@ -22,6 +22,7 @@ pub enum Do {
     Rename(String),
     Move(String, Option<String>),
     Archive(String),
+    Review(Remote, zack_proto::PageAction),
     /// Close or open the list of versions.
     History,
     More,
@@ -1011,6 +1012,7 @@ impl State {
             parent: parent.map(Into::into),
             editor: "you, now".into(),
             md: md.clone(),
+            review: Default::default(),
             facts: vec![],
             back: vec![],
             remote,
@@ -1071,6 +1073,17 @@ impl State {
                 let text = format!("{} archived", p.name);
                 self.drop_page(&page);
                 self.page_step(Did::Archived(Box::new(p), below), text);
+            }
+            Do::Review(page, action) => {
+                if !self.wiki_unsaved()
+                    && !self.disputed()
+                    && !self.needs_proof()
+                    && let Some(live) = &mut self.live
+                {
+                    // Send exactly the revision on screen, without merging into a text edit.
+                    let input = json!({"id":page.id, "expected":page.rev, "action":action});
+                    live.send("page.review", page.rev, input);
+                }
             }
             Do::History => {
                 self.wiki_save();
@@ -1348,6 +1361,14 @@ impl State {
         };
         let mut items = vec![];
         if b.is_prose() {
+            if b.text.contains("/api/v1/files/") {
+                items.push(MenuItem {
+                    glyph: Glyph::None,
+                    text: "Edit text".into(),
+                    on: false,
+                    act: Act::Wiki(Do::Write(id)),
+                });
+            }
             for (kind, name) in [
                 (Kind::Text, "Text"),
                 (Kind::Heading(1), "Heading 1"),
@@ -1574,18 +1595,22 @@ impl State {
         else {
             return false;
         };
+        let Some(action) = self.wiki_link(m.style) else {
+            return false;
+        };
         self.pointer = true;
-        match m.style {
-            inline::Style::Page(p) if self.db.page(&p).is_some() => {
-                self.run(Act::OpenPage(p), tx);
-            }
-            inline::Style::Issue(i) if self.db.issue(&i).is_some() => self.run(Act::Open(i), tx),
-            inline::Style::Link(u) if u.starts_with("http") || u.starts_with("mailto:") => {
-                self.run(Act::OpenUrl(u), tx);
-            }
-            _ => return false,
-        }
+        self.run(action, tx);
         true
+    }
+    pub(crate) fn wiki_link(&self, style: inline::Style) -> Option<Act> {
+        match style {
+            inline::Style::Page(p) if self.db.page(&p).is_some() => Some(Act::OpenPage(p)),
+            inline::Style::Issue(i) if self.db.issue(&i).is_some() => Some(Act::Open(i)),
+            inline::Style::Link(u) if u.starts_with("http") || u.starts_with("mailto:") => {
+                Some(Act::OpenUrl(u))
+            }
+            _ => None,
+        }
     }
     /// The mouse went on into another block with its button down.
     pub fn wiki_dragged(&mut self, block: u64, held: bool, tx: &mut Tx) {
@@ -1618,6 +1643,9 @@ impl State {
     // ── Clipboard ──────────────────────────────────────────────────────────
 
     pub fn wiki_paste(&mut self, c: &ClipboardContent, tx: &mut Tx) -> bool {
+        if self.paste_picture(crate::files::Field::Page(self.wiki.ed.focus), c) {
+            return true;
+        }
         let focused = self.wiki.ed.focus;
         if focused.is_none() && self.wiki.ed.picked.is_none() {
             return false;
@@ -1727,7 +1755,8 @@ impl State {
         let (Some(p), Some(q)) = (&self.wiki.popup, self.popup_query()) else {
             return vec![];
         };
-        let query = q.trim().to_lowercase();
+        let fold = |s: &str| s.to_lowercase().replace('ё', "е");
+        let query = fold(q.trim());
         if p.kind == Pop::Block {
             let kind = |k| Choice::Block(Some(k));
             let all = [
@@ -1787,7 +1816,7 @@ impl State {
         }
         let mut out = vec![];
         let score = |name: &str| {
-            let name = name.to_lowercase();
+            let name = fold(name);
             match name.find(&query) {
                 Some(0) => Some(0),
                 Some(_) => Some(1),
@@ -1839,7 +1868,7 @@ impl State {
                 let key = i.number().to_owned();
                 (i.title.clone(), key.clone(), Choice::Issue(key))
             }));
-            let exact = |x: &(String, String, Choice)| x.0.to_lowercase() == query;
+            let exact = |x: &(String, String, Choice)| fold(&x.0) == query;
             if !out.iter().any(exact) {
                 let name = q.trim().to_string();
                 out.push((

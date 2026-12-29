@@ -137,6 +137,31 @@ fn dress(s: &State, e: El, text: &str, style: TextStyle, at: Option<(usize, usiz
     e
 }
 
+/// A file splits the paragraph into selectable text runs outside the editor.
+fn file_words(s: &State, text: &str) -> El {
+    let mut e = dress(
+        s,
+        flow(text, READ, s.t.ink).selectable(true),
+        text,
+        READ,
+        None,
+    );
+    let mut links = std::collections::HashMap::new();
+    for m in inline::marks(text) {
+        if let Some(action) = s.wiki_link(m.style) {
+            let id = m.all.start.to_string();
+            e = e.link(rune::Link::new(m.all, id.clone()));
+            links.insert(id, action);
+        }
+    }
+    e.on_link(move |s: &mut State, id, tx| {
+        if let Some(action) = links.get(id) {
+            s.pointer = true;
+            s.run(action.clone(), tx);
+        }
+    })
+}
+
 /// Colours of code. Only the accent and shades of ink: every other colour means a state here.
 fn code(t: &Tokens, lang: &str, text: &str) -> Vec<Span> {
     thread_local!(static LEXER: RefCell<Highlighter> = RefCell::new(Highlighter::new()));
@@ -183,6 +208,9 @@ fn input(s: &State, spot: Spot, text: String, style: TextStyle, label: &str) -> 
         .on_input_change(move |s: &mut State, tx| s.wiki_typed(spot, tx))
         .on_input_selection(move |s: &mut State, _| s.wiki_moved(spot))
         .on_input_press(move |s: &mut State, p, tx| s.wiki_press(spot, p, tx))
+        .on_drop_files(move |s: &mut State, paths, _| {
+            s.drop_file(crate::files::Field::Page(Some(spot)), paths)
+        })
         .on_input_paste(|s: &mut State, c, tx| s.wiki_paste(c, tx))
         .on_focus_change(move |s: &mut State, on, tx| s.wiki_focused(spot, on, tx));
     match b.map(|b| &b.kind) {
@@ -375,6 +403,16 @@ pub fn row(s: &State, b: &Block, n: usize, column: f32) -> El {
                 .on_press(on(act(Do::Write(id))))
                 .children(chips)
         }
+        _ if !here
+            && let Some(preview) =
+                super::super::files::body(s, &b.text, &format!("wiki-{id}"), |text| {
+                    file_words(s, text)
+                }) =>
+        {
+            preview.on_drop_files(move |s: &mut State, paths, _| {
+                s.drop_file(crate::files::Field::Page(Some(spot)), paths)
+            })
+        }
         _ => match inline::image(&b.text).filter(|_| !here) {
             Some((url, alt)) => image(s, b, &url, &alt),
             None => {
@@ -512,7 +550,7 @@ fn rule(s: &State, id: u64) -> El {
         .on_press(on(act(Do::Pick(id))))
 }
 
-/// Images are only named: loading one tells its server who reads this page and when.
+/// Outside images are only named: loading one tells its server who reads this page and when.
 fn image(s: &State, b: &Block, url: &str, alt: &str) -> El {
     let t = &s.t;
     let id = b.id;

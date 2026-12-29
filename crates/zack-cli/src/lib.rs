@@ -13,6 +13,7 @@ pub mod document;
 pub mod door;
 pub mod error;
 pub mod export_workspace;
+pub mod files;
 pub mod jsonc;
 pub mod keys;
 pub mod legacy;
@@ -114,6 +115,11 @@ pub enum Command {
     },
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
+    /// Attach or download a file.
+    File {
+        #[command(subcommand)]
+        action: files::Action,
+    },
     /// Compact briefing.
     Prime {
         /// "last" or a sequence number.
@@ -168,6 +174,9 @@ pub enum Command {
     /// list, get, create, update, transition, relate, comment.
     #[command(override_help = commands::namespace_help("issue"))]
     Issue(OpArgs),
+    /// Edit a comment you wrote.
+    #[command(override_help = commands::namespace_help("comment"))]
+    Comment(OpArgs),
     /// list, save.
     #[command(override_help = commands::namespace_help("project"))]
     Project(OpArgs),
@@ -544,6 +553,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 daemon::lasting(&status)?;
             }
         }
+        Command::File { action } => files::run(&open()?, action).await?,
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
         Command::Prime { since, project } => {
             let since =
@@ -588,6 +598,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 false => commands::local_ops(name, kind, output)?,
             }
         }
+        Command::Comment(op) => commands::words(open, &word_args("comment", op)).await?,
         Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,
         Command::Project(op) => commands::words(open, &word_args("project", op)).await?,
         Command::Page(op) => commands::words(open, &word_args("page", op)).await?,

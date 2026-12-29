@@ -68,7 +68,9 @@ fn commands(s: &State, k: &K, e: &KeyEvent, tx: &Tx) -> bool {
     if e.is_command('k') {
         true
     } else if tx.text_focused() && !layer {
-        let line = tx.focused().is_some_and(|f| LINES.contains(&f));
+        let line = tx
+            .focused()
+            .is_some_and(|f| LINES.contains(&f) || f.starts_with("revision-"));
         matches!(k, K::Esc) || (matches!(k, K::Enter) && (e.mods.cmd || !line))
     } else {
         step(k) == 0 && !matches!(k, K::Left | K::Right | K::Tab | K::Other)
@@ -101,6 +103,13 @@ fn passes(e: &KeyEvent, tx: &Tx) -> bool {
 /// `on_key_capture`: true means the key is used up.
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let k = key(e);
+    if s.files.large.is_some() {
+        if matches!(k, K::Esc) {
+            tx.instant();
+            s.files.large = None;
+        }
+        return !passes(e, tx);
+    }
     if s.ov.is_none()
         && let Some(w) = &s.welcome
     {

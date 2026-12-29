@@ -16,6 +16,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
+pub(crate) mod files;
 mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
@@ -177,6 +178,7 @@ type Unstored = (Pending, Option<String>, Seen);
 
 /// The UI's end of the worker.
 pub struct Handle {
+    pub(crate) files: Option<files::Connection>,
     pub origin: String,
     /// Older caches next to the replica that still hold unsent edits.
     pub legacy: Vec<Legacy>,
@@ -204,6 +206,7 @@ impl Handle {
             legacy: vec![],
             agents: None,
             tx,
+            files: None,
             query: watch::channel(String::new()).0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
@@ -283,8 +286,15 @@ impl Handle {
     /// The row `op` would write.
     pub(crate) fn seen(&self, op: &str, id: &str) -> Seen {
         let row = store::replacement(op).and_then(|kind| self.frame.row(kind, id));
+        let mut row = row.cloned();
+        // Only the body is editable. Do not copy a quoted source into a draft.
+        if op == "comment.edit"
+            && let Some(comment) = &mut row
+        {
+            Arc::make_mut(comment).data = json!({"body":comment.data["body"]});
+        }
         Seen {
-            row: row.cloned(),
+            row,
             restores: self.frame.restores.clone(),
             waited: false,
         }
@@ -650,12 +660,19 @@ pub fn start(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
+    let (logins, confirmed) = watch::channel(None);
+    let files = files::Connection {
+        runtime: rt.handle().clone(),
+        logins: confirmed,
+        http: http.clone(),
+    };
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
             let (found, woken) = (out.clone(), wake.clone());
             let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
+            w.logins = logins;
             let find = find(w.logins.subscribe(), w.http.clone(), queries, move |n| {
                 if found.send((0, n, Frame::default())).is_ok() {
                     (woken.lock().unwrap_or_else(|e| e.into_inner()))();
@@ -669,6 +686,7 @@ pub fn start(
         })
         .map_err(|e| e.to_string())?;
     Ok(Handle {
+        files: Some(files),
         origin,
         legacy: legacy.unwrap_or_default(),
         agents,
@@ -1369,6 +1387,8 @@ impl Worker {
         }
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
+            && p.op != "comment.edit"
+            && p.op != "page.review"
             && let Some(id) = p.input["id"].as_str()
             && let Some((from, to)) = self.own_revs.get(&(p.kind().into(), id.into()))
             && from.iter().any(|rev| p.input["expected"] == *rev)
@@ -1605,7 +1625,8 @@ impl Worker {
                     let rev = own_revision(&p, &v).filter(|_| !page);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
                     self.leases_dirty |= p.op.starts_with("key.");
-                    let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
+                    let undoable = !p.op.starts_with("key.")
+                        && !matches!(p.op.as_str(), "event.undo" | "comment.edit");
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(
                             p.key.clone(),
@@ -2499,6 +2520,7 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
+            "comment.edit" => set(&mut rows, "body", p.input["body"].clone()),
             "page.save" | "contact.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
@@ -3028,6 +3050,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             who: person(&c.data["author"]),
             text: s(&c.data["body"]),
             at: s(&c.data["at"]),
+            comment: remote(c).filter(|r| {
+                r.rev != "0" && actor.is_some_and(|id| c.data["author"] == id.to_string())
+            }),
+            edited: clock(&c.data["edited_at"]),
             say: true,
             ..Activity::default()
         });
@@ -3513,6 +3539,20 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         };
         slugs.insert(&r.id, name);
     }
+    // Use the same unambiguous local names as the tree, even for two pages with one slug.
+    let fact_link = |source: &str| {
+        let (kind, id) = source.split_once(':')?;
+        let parent = |field: &str| all(kind).find(|r| r.id == id)?.data[field].as_str();
+        Some(match kind {
+            "page" => FactLink::Page(slugs.get(id)?.clone()),
+            "fact" => FactLink::Page(slugs.get(parent("page")?)?.clone()),
+            "issue" => FactLink::Issue(numbered(ids.get(id)?)),
+            "comment" => FactLink::Issue(numbered(ids.get(parent("issue")?)?)),
+            "project" => FactLink::Project(projects.get(id)?.clone()),
+            "contact" => FactLink::Contact(id.to_owned()),
+            _ => return None,
+        })
+    };
     for r in all("page") {
         let d = &r.data;
         let mut facts: Vec<(String, Fact)> = all("fact")
@@ -3520,11 +3560,32 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .map(|f| {
                 let at = s(&f.data["valid_from"]);
                 let day = |v: &Value| v.as_str().and_then(date).map(short);
+                let reference = s(&f.data["source_ref"]);
+                let author = person(&f.data["author"]);
+                let source = f.data["source"]
+                    .as_str()
+                    .or_else(|| {
+                        let page = reference.strip_prefix("page:")?;
+                        all("page").find(|r| r.id == page)?.data["title"].as_str()
+                    })
+                    .or_else(|| db.person(&author).map(|p| p.name.as_str()));
                 let fact = Fact {
                     date: day(&f.data["valid_from"]).unwrap_or_default(),
                     text: s(&f.data["text"]),
-                    source: person(&f.data["author"]),
-                    superseded: day(&f.data["valid_until"]),
+                    source: source.unwrap_or("Source").into(),
+                    link: fact_link(&reference),
+                    quote: f.data["quote"].as_str().map(String::from),
+                    byline: format!(
+                        "{} · {} · {}",
+                        s(&f.data["kind"]),
+                        db.name(&author),
+                        at.get(..10).unwrap_or(&at)
+                    ),
+                    superseded: f.data["valid_until"]
+                        .as_str()
+                        .and_then(|end| end.parse::<zack_proto::Time>().ok())
+                        .filter(|end| *end <= Utc::now())
+                        .map(|end| short(end.date_naive())),
                 };
                 (at, fact)
             })
@@ -3565,6 +3626,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 ago(d["updated_at"].as_str().unwrap_or_default())
             ),
             md: s(&d["markdown"]),
+            review: serde_json::from_value(d["review"].clone()).ok(),
             facts: facts.into_iter().map(|f| f.1).collect(),
             back,
             remote: remote(r),

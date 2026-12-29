@@ -7,6 +7,7 @@ pub(crate) mod mark;
 mod people;
 mod phone;
 pub(crate) mod push;
+mod saved;
 
 use crate::{
     App, AppRef, Problem,
@@ -91,6 +92,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/", routing::get(home::home).post(home::home_post))
         .route("/login", routing::get(home::home).post(home::home_post))
         .route("/logout", routing::post(home::logout))
+        .route("/saved/{id}/delete", routing::post(saved::delete))
         .merge(people::routes())
         .route(
             "/wiki/{*slug}",
@@ -297,6 +299,7 @@ pub(crate) fn redirect(to: &str) -> Response {
 }
 fn failed(code: ErrorCode) -> Response {
     let (title, body) = match code {
+        ErrorCode::CursorExpired => ("This link expired", "Return to the list for a fresh link."),
         ErrorCode::RateLimited => ("Too many attempts", "Wait a few minutes, then try again."),
         ErrorCode::InvalidInput => (
             "This form is incomplete",

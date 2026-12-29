@@ -286,8 +286,10 @@ impl Pending {
     }
 
     pub(crate) fn is_save(&self) -> bool {
-        matches!(self.op.as_str(), "contact.save" | "note.save")
-            || !full_fields(&self.op).is_empty()
+        matches!(
+            self.op.as_str(),
+            "contact.save" | "note.save" | "comment.edit"
+        ) || !full_fields(&self.op).is_empty()
     }
 
     /// A page that says itself what it started from. It is merged by block, see `sync/pages.rs`, and its
@@ -386,7 +388,7 @@ impl Pending {
         let mut parts = match self.op.as_str() {
             "issue.update" => vec![&v["patch"]["title"], &v["patch"]["body"]],
             "issue.create" => vec![&v["fields"]["title"], &v["fields"]["body"]],
-            "issue.comment" => vec![&v["body"]],
+            "issue.comment" | "comment.edit" => vec![&v["body"]],
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
             "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
@@ -500,6 +502,7 @@ impl Pending {
 pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("issue.update", "issue"),
     ("issue.transition", "issue"),
+    ("comment.edit", "comment"),
     ("page.save", "page"),
     ("project.save", "project"),
     ("contact.save", "contact"),
@@ -949,6 +952,11 @@ impl Store {
             }
             for edit in earlier.query_map([id], pending_row)? {
                 let edit = edit?;
+                // Another window can be editing the same comment from the same revision.
+                // A queued body is no proof that this writer saw it.
+                if p.op == "comment.edit" || edit.kind() != p.kind() {
+                    continue;
+                }
                 let Some(patch) = edit.patch() else { continue };
                 for (k, v) in &mut fields {
                     if let Some(previous) = patch.get(k) {
@@ -1090,7 +1098,7 @@ impl Store {
                 }
             }
         }
-        if p.has_command() {
+        if p.has_command() || p.op == "comment.edit" {
             return Ok(Resolution::Compare);
         }
         let mut later = self.db.prepare_cached(
@@ -1100,7 +1108,8 @@ impl Store {
         )?;
         for next in later.query_map(params![p.key, p.subject()], pending_row)? {
             let next = next?;
-            if let Some(newer) = next.patch()
+            if next.kind() == p.kind()
+                && let Some(newer) = next.patch()
                 && fields.keys().all(|k| newer.get(k).is_some())
             {
                 return Ok(Resolution::Done(
@@ -1309,6 +1318,7 @@ impl Store {
             tx.execute(
                 "UPDATE pending SET base_rev=?3,input=json_set(input,'$.expected',?3)
                 WHERE order_no > (SELECT order_no FROM pending WHERE key=?4)
+                AND op NOT IN ('comment.edit','page.review') AND (SELECT op FROM pending WHERE key=?4)<>'comment.edit'
                 AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
                 params![id, from, to, key],
             )?;
@@ -1687,8 +1697,8 @@ mod tests {
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
-        let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
-        let other_rows = "actor agent_session label milestone cycle saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
+        let other_writes = "session.beat event.undo milestone.save cycle.save label.save view.save issue.create issue.relate issue.comment file.add proposal.resolve page.review fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save saved.add saved.mark saved.delete";
+        let other_rows = "actor agent_session label milestone cycle saved_view issue_relation pr_link proposal request fact memory_edge key_collection connector";
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
         assert_eq!(
@@ -1711,6 +1721,7 @@ mod tests {
             let (field, first, last) = match op {
                 "issue.update" => ("title", "First", "Last"),
                 "issue.transition" => ("status", "todo", "done"),
+                "comment.edit" => ("body", "First", "Last"),
                 "project.save" => ("name", "First", "Last"),
                 "page.save" => ("markdown", "First", "Last"),
                 "contact.save" => ("company", "First", "Last"),
@@ -1759,7 +1770,8 @@ mod tests {
                 .unwrap();
             s.push(&edit(last, "2")).unwrap();
             let pending = s.pending().unwrap();
-            assert_eq!(pending[1].input["expected"], "1", "{op}");
+            let expected = if op == "comment.edit" { "2" } else { "1" };
+            assert_eq!(pending[1].input["expected"], expected, "{op}");
             assert!(matches!(
                 s.resolve(&pending[1], Some("2")).unwrap(),
                 Resolution::Compare
@@ -1773,6 +1785,56 @@ mod tests {
                 Some("0")
             );
         }
+    }
+
+    #[test]
+    fn a_receipt_never_advances_a_second_comment_edit_without_consent() {
+        let mut store = Store::open(None).unwrap();
+        let mut comment = row(A, "1");
+        comment.kind = "comment".into();
+        comment.data["body"] = json!("Original");
+        store.replace(MAIN, &[comment], "1", "1").unwrap();
+        for key in ["First", "Second"] {
+            store
+                .push(&Pending {
+                    op: "comment.edit".into(),
+                    key: key.into(),
+                    base_rev: "1".into(),
+                    input: json!({"id":A,"expected":"1","body":key}),
+                })
+                .unwrap();
+        }
+        let first = store.pending().unwrap().remove(0);
+        assert!(matches!(
+            store.resolve(&first, None).unwrap(),
+            Resolution::Compare
+        ));
+        store.settle("First", None, Some((A, "1", "2"))).unwrap();
+        let second = store.pending().unwrap().remove(0);
+        assert_eq!(second.input["expected"], "1");
+        assert!(matches!(
+            store.resolve(&second, Some("2")).unwrap(),
+            Resolution::Compare
+        ));
+    }
+
+    #[test]
+    fn a_review_never_follows_a_receipt_to_an_unseen_revision() {
+        let mut store = Store::open(None).unwrap();
+        for action in ["fix", "check"] {
+            store
+                .push(&Pending {
+                    op: "page.review".into(),
+                    key: action.into(),
+                    base_rev: "1".into(),
+                    input: json!({"id":A,"expected":"1","action":action}),
+                })
+                .unwrap();
+        }
+        store.settle("fix", None, Some((A, "1", "2"))).unwrap();
+        let pending = store.pending().unwrap();
+        assert_eq!(pending[0].base_rev, "1");
+        assert_eq!(pending[0].input["expected"], "1");
     }
 
     #[test]

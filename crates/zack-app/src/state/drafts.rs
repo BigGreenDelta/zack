@@ -197,7 +197,7 @@ impl State {
         let fields = [self.edited_issue(), self.edited_contact()];
         let mut fields: Vec<_> = fields.into_iter().flatten().collect();
         fields.extend(self.unfinished.iter().cloned());
-        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply),
+        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "revisions": self.revision_drafts(), "refused": refused, "answers": typed_in(&self.reply),
             "dialogs": dialogs, "proofs": proofs, "fields": fields})
     }
 
@@ -228,7 +228,11 @@ impl State {
                     all.add(kind, &[&v.to_string()]);
                 }
             }
-            for (kind, of) in [("comment", "comments"), ("answer", "answers")] {
+            for (kind, of) in [
+                ("comment", "comments"),
+                ("comment correction", "revisions"),
+                ("answer", "answers"),
+            ] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
                     all.add(kind, &[id, &words.to_string()]);
                 }
@@ -307,6 +311,7 @@ impl State {
             return;
         };
         self.drafts_last = Some(d.clone());
+        self.restore_revisions(&d["revisions"]);
         let list = |k: &str| d[k].as_array().cloned().unwrap_or_default();
         for (of, to) in [
             ("comments", &mut self.comments),
@@ -946,6 +951,18 @@ mod tests {
             }
         }
         assert!(lost.is_empty(), "{}:\n{}", lost.len(), lost.join("\n"));
+    }
+    #[test]
+    fn a_comment_correction_without_a_disk_is_asked_about() {
+        let mut s = State::mock();
+        s.live = Some(sync::Handle::ended());
+        s.restore_revisions(&json!({"id":{"rev":"2","body":"Correction"}}));
+        let warning = s.unsent().unwrap();
+        assert_eq!(warning.words(), "comment correction is");
+        s.revisions.get_mut("id").unwrap().text = TextEdit::new("Another correction");
+        assert_ne!(s.unsent(), Some(warning));
+        s.revisions.clear();
+        assert_eq!(s.unsent(), None);
     }
     /// Nothing works on the disk any more. Then only the window has a page, and it says so wherever
     /// somebody went since.

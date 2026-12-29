@@ -1061,6 +1061,11 @@ impl Fake {
             "issue.update" => (previous().unwrap(), &input["patch"]),
             "issue.transition" => (previous().unwrap(), input),
             "issue.comment" => (json!({"author":actor,"at":AT}), input),
+            "comment.edit" => {
+                let mut edited = previous().unwrap();
+                edited["edited_at"] = json!(AT);
+                (edited, input)
+            }
             "request.ask" => (json!({"url":"/request","kind":"ask","state":"pending","from":actor,"issue":input["issue"],
                 "card":{"id":id,"rev":"1","kind":"question","requester":actor,"subject":format!("request:{id}"),
                     "summary":"Question","changes":[],"url":"/request","recipient":input["to"]},
@@ -3460,6 +3465,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         legacy: vec![],
         agents: None,
         tx,
+        files: None,
         query: watch::channel(String::new()).0,
         rx,
         sent: 0,
@@ -3753,6 +3759,50 @@ fn on_screen(ui: &mut Window, text: &str) -> bool {
         let texts = [&e.text, &e.label];
         texts.into_iter().flatten().any(|t| t.contains(text))
     })
+}
+
+#[test]
+fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
+    let (origin, fake) = serve();
+    let comment = |id, author| {
+        row(
+            "comment",
+            id,
+            "3",
+            json!({"id":id,"author":author,"rev":"3","issue":I1,"body":"Original","at":AT,
+                "evidence":{"note":"See","source_ref":format!("page:{G1}"),"quote":"Only in the source"}}),
+        )
+    };
+    let device = Device::new(&origin);
+    let ids = [1, U1.parse::<uuid::Uuid>().unwrap().as_u128(), 3];
+    device.sign_in_as(&origin, "old-token", ids);
+    {
+        let mut f = fake.lock().unwrap();
+        f.who.insert("old-token".into(), ids);
+        f.more = vec![comment(C1, U1), comment(I9, A1)];
+    }
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    ui.update(|s, tx| {
+        s.run(Act::Open("Z-42".into()), tx);
+        s.comment = rune::TextEdit::new("Another reply");
+        s.run(Act::Revise(I9.into()), tx);
+        assert!(s.revisions.is_empty());
+        s.run(Act::Revise(C1.into()), tx);
+        let edit = s.revisions.get_mut(C1).unwrap();
+        assert_eq!(edit.text.text, "Original");
+        edit.text = rune::TextEdit::new("Correction");
+        let base = s.live.as_ref().unwrap().seen("comment.edit", C1).written();
+        assert_eq!(base["row"]["data"], json!({"body":"Original"}));
+    });
+    assert!(on_screen(&mut ui, "Edit comment"));
+    ui.update(|s, tx| s.run(Act::SaveComment(C1.into()), tx));
+    wait(&mut ui, "edit", |_| {
+        !sent::<Value>(&fake, "comment.edit").is_empty()
+    });
+    let edits = sent::<Value>(&fake, "comment.edit");
+    assert_eq!(edits, [json!({"id":C1,"expected":"3","body":"Correction"})]);
+    assert_eq!(ui.state.comment.text, "Another reply");
 }
 
 /// A comment the disk refused keeps the window open wherever the person goes, until it is saved.
@@ -4098,6 +4148,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         agents: None,
         legacy: vec![],
         tx,
+        files: None,
         query: watch::channel(String::new()).0,
         rx,
         sent: 0,
@@ -4512,6 +4563,11 @@ fn transport_fixtures_use_the_operation_contract_and_object_revisions() {
             "issue.comment",
             json!({"id":R1,"issue":I1,"body":"Comment"}),
             Some("1"),
+        ),
+        (
+            "comment.edit",
+            json!({"id":R1,"expected":"1","body":"Revised"}),
+            Some("2"),
         ),
         (
             "issue.relate",
@@ -4972,4 +5028,37 @@ fn project_edits_keep_or_explicitly_clear_the_issue_prefix() {
             .parse(sent.to_string().as_bytes(), false)
             .unwrap();
     }
+}
+
+#[test]
+fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
+    let row = |kind: &str, id: &str, data| Row {
+        kind: kind.into(),
+        id: id.into(),
+        rev: "1".into(),
+        data,
+    };
+    let rows = vec![
+        row("page", "one", json!({"slug":"notes","title":"Notes"})),
+        row("page", "two", json!({"slug":"plan","title":"Plan"})),
+        row("fact", "old", json!({"page":"one","source_ref":"page:two"})),
+        row(
+            "fact",
+            "three",
+            json!({"page":"one","source_ref":"page:two","source":"The plan",
+            "kind":"decision","quote":"Open in April","valid_from":"2026-03-01T00:00:00Z",
+                "valid_until":"2099-03-01T00:00:00Z"}),
+        ),
+    ];
+    let db = project(rows, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(), None);
+    let fact = &db.page("notes").unwrap().facts[0];
+    let old = &db.page("notes").unwrap().facts[1];
+    assert_eq!(old.source, "Plan");
+    assert_eq!(old.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.superseded, None);
+    assert_eq!(fact.source, "The plan");
+    assert_eq!(fact.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.quote.as_deref(), Some("Open in April"));
+    assert!(fact.byline.contains("decision"));
+    assert!(fact.byline.contains("2026-03-01"));
 }
