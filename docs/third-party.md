@@ -10,4 +10,22 @@ Zack includes these files:
 
 The logos and icons inside the app are listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). The logos and names belong to the companies behind the agents. Zack uses them only to say which agent is meant. None of these companies is behind Zack.
 
+## Programs that Zack fetches or starts
+
+They are not part of Zack. Each one has a fixed version, and Zack checks what it downloads.
+
+| What | When | License |
+| --- | --- | --- |
+| [Pi](https://github.com/earendil-works/pi) | You open `zack agent` for the first time | MIT |
+| [cua-driver](https://github.com/trycua/cua) | You let agents use a screen | MIT |
+| [Cohere Transcribe 2.0 nano](https://huggingface.co/handy-computer) | You use the microphone for the first time | Apache-2.0 |
+| [NVIDIA Nemotron 3 Diarization](https://huggingface.co/handy-computer) | You add the recording of a meeting | OpenMDW-1.1 |
+| [LeStack](https://github.com/duozokker/lestack) | You say yes to it | MIT |
+| [Sonde](https://github.com/duozokker/sonde) | `up.sh` turns on web access | MIT |
+| [SearXNG](https://github.com/searxng/searxng) | The same. It runs unchanged in a container of its own | AGPL-3.0 |
+
+The server image contains the search model hs-embed-1 (MIT). Its origin is in [`licenses/hs-embed-1`](../licenses/hs-embed-1).
+
+## Libraries
+
 The Rust libraries are listed in `Cargo.lock`. Every release has their full license texts in `THIRD_PARTY_LICENSES.txt`.

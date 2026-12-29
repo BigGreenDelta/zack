@@ -21,7 +21,7 @@ Projects have a lead, dates, a color, goals, milestones and cycles. You change t
 
 ## Who sees an issue
 
-Everybody in your Zack, or only you. A private issue shows a lock, and its title appears nowhere else.
+Everybody in your Zack, or only you. A private issue shows a lock.
 
 ## Take something back
 
