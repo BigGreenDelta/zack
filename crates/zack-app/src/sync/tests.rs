@@ -1874,10 +1874,22 @@ fn a_new_sign_in_of_the_same_person_keeps_the_workspace() {
             assert!(!locked(n), "the workspace closed");
             titled(n, "Typed afterwards")
         });
+        // The window shows a write before it is sent. And the first one may already have been tried
+        // while the server was down: then it comes a second time with the same key.
+        let keys = || {
+            let f = fake.lock().unwrap();
+            let writes = f.seen.iter().filter(|s| s.line.ends_with("issue.update"));
+            let keys: std::collections::HashSet<_> =
+                writes.map(|s| s.head["idempotency-key"].clone()).collect();
+            keys.len()
+        };
+        let end = Instant::now() + Wait::from_secs(10);
+        while keys() < 2 && Instant::now() < end {
+            std::thread::sleep(Wait::from_millis(5));
+        }
         let sent = posts(&fake);
         assert_eq!(sent.last().unwrap().0, "Bearer new-token", "{sent:?}");
-        let writes = sent.iter().filter(|p| p.1.ends_with("issue.update"));
-        assert_eq!(writes.count(), 2, "{sent:?}");
+        assert_eq!(keys(), 2, "{sent:?}");
     }
 }
 
