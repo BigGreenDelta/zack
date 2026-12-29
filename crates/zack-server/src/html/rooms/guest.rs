@@ -114,11 +114,6 @@ async fn entered(app: &App, parts: &Parts, token: &str) -> Result<(Id, Room, Gra
         .ok_or(ErrorCode::NotFound)?;
     Ok((workspace, room, grant))
 }
-async fn last(app: &App, workspace: Id, link: Id) -> Result<i32, ErrorCode> {
-    let mut tx = app.scoped(workspace, Id::nil()).await?;
-    let found = rooms::enter(&mut tx, workspace, link).await?;
-    found.map(|(room, _)| room.last).ok_or(ErrorCode::NotFound)
-}
 /// Only shows. Chat previews and mail scanners open every link they see.
 pub(super) async fn show(
     State(app): AppRef,
@@ -129,8 +124,9 @@ pub(super) async fn show(
     let ask = Query::<Ask>::try_from_uri(&parts.uri).map_or_else(|_| Ask::default(), |q| q.0);
     let run = async {
         let (workspace, mut room, grant) = entered(&app, &parts, &token).await?;
+        let reader = Reader::Link(workspace, grant.id);
         if let Some(seen) = ask.news {
-            let now = news(&app, seen, async || last(&app, workspace, grant.id).await).await?;
+            let now = news(&app, seen, reader).await?;
             return Ok(say(200, now.to_string()));
         }
         // A helper is a program, whatever it says it accepts.
@@ -138,7 +134,7 @@ pub(super) async fn show(
             return page(&app, &parts, workspace, &room, &grant, 200, None, "").await;
         }
         if let Some(seen) = ask.after {
-            room.last = news(&app, seen, async || last(&app, workspace, grant.id).await).await?;
+            room.last = news(&app, seen, reader).await?;
         }
         plain(&app, workspace, &room, &grant, ask.after).await
     };
@@ -479,6 +475,28 @@ fn worded(parts: &Parts, body: &[u8]) -> Result<String, ErrorCode> {
     }
     Ok(text.into())
 }
+/// `once` names the form of a page. A program has none.
+async fn send(
+    app: &App,
+    workspace: Id,
+    link: Id,
+    text: &str,
+    once: Option<Id>,
+) -> Result<i32, ErrorCode> {
+    let limit = Duration::from_secs(600);
+    app.limiter.hit(format!("ask/{link}"), SENDS, limit)?;
+    let place = format!("{}{PATH}/", app.core.public_origin);
+    app.core
+        .room_say(
+            workspace,
+            By::Link(link),
+            text,
+            once,
+            once.is_none(),
+            &place,
+        )
+        .await
+}
 pub(super) async fn answer(
     State(app): AppRef,
     Path(token): Path<String>,
@@ -488,18 +506,9 @@ pub(super) async fn answer(
     let request = Request::from_parts(parts.clone(), body);
     let run = async {
         let (workspace, room, grant) = entered(&app, &parts, &token).await?;
-        let place = format!("{}{PATH}/", app.core.public_origin);
-        let send = async |text: &str, once, program| {
-            let limit = std::time::Duration::from_secs(600);
-            app.limiter.hit(format!("ask/{}", grant.id), SENDS, limit)?;
-            let by = By::Link(grant.id);
-            app.core
-                .room_say(workspace, by, text, once, program, &place)
-                .await
-        };
         if !from_page(&parts) {
             let (parts, body) = crate::read(request).await.map_err(|p| p.0.code)?;
-            let n = send(&worded(&parts, &body)?, None, true).await?;
+            let n = send(&app, workspace, grant.id, &worded(&parts, &body)?, None).await?;
             let address = address(&app, workspace, grant.id);
             let body = format!(
                 "Sent as message {n}.\n\nTo wait for the next message, up to {} seconds each time:\ncurl -sS '{address}?after={n}'\n",
@@ -514,7 +523,7 @@ pub(super) async fn answer(
         let (parts, form) = submitted(&app, request).await?;
         let typed = form.text.replace("\r\n", "\n");
         let t = Tongue::of(&parts);
-        let again = async |status, message| {
+        let again = |status, message: &'static str| {
             page(
                 &app,
                 &parts,
@@ -525,7 +534,6 @@ pub(super) async fn answer(
                 Some(message),
                 &typed,
             )
-            .await
         };
         if !pre_cookie(&app, &parts).is_some_and(|pre| csrf_valid(&app, pre, &path, &form.csrf)) {
             let message = t.say(
@@ -535,7 +543,7 @@ pub(super) async fn answer(
             return again(403, message).await;
         }
         let once = Some(form.challenge.ok_or(ErrorCode::InvalidInput)?);
-        match send(&typed, once, false).await {
+        match send(&app, workspace, grant.id, &typed, once).await {
             Ok(_) => Ok(redirect(&path)),
             Err(ErrorCode::InvalidInput) => {
                 again(

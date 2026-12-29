@@ -281,6 +281,15 @@ async fn it_ends_by_hand_by_time_with_the_issue_and_with_the_host() {
             "{name}"
         );
     }
+    // A host who comes back does not bring the old links back.
+    let a = Asked::new().await;
+    for enabled in [
+        "UPDATE actors SET enabled=false WHERE workspace_id=$1 AND kind='human'",
+        "UPDATE actors SET enabled=true WHERE workspace_id=$1 AND kind='human'",
+    ] {
+        a.lab.exec(enabled).await;
+        a.read(&a.link).await.is(404);
+    }
     let a = Asked::new().await;
     // Open again does not mean asked again.
     a.lab

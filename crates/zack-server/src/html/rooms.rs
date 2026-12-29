@@ -66,18 +66,38 @@ fn opened(app: &App, workspace: Id, token: &str) -> Option<Id> {
 
 // Both sides
 
-/// The number of the last message, as soon as it is above `seen` or the wait is over. `look` checks
-/// each time whether this somebody still gets in.
-async fn news(
-    app: &App,
-    seen: i32,
-    look: impl AsyncFn() -> Result<i32, ErrorCode>,
-) -> Result<i32, ErrorCode> {
+/// Who waits for the next message in a room.
+#[derive(Clone, Copy)]
+enum Reader {
+    /// The workspace and the link.
+    Link(Id, Id),
+    Host(Principal, Id),
+}
+impl Reader {
+    /// The number of the last message, if this somebody still gets in.
+    async fn last(self, app: &App) -> Result<i32, ErrorCode> {
+        let room = match self {
+            Self::Link(workspace, link) => {
+                let mut tx = app.scoped(workspace, Id::nil()).await?;
+                let found = rooms::enter(&mut tx, workspace, link).await?;
+                found.ok_or(ErrorCode::NotFound)?.0
+            }
+            Self::Host(p, id) => {
+                let mut tx = app.scoped(p.workspace, p.actor).await?;
+                let viewer = Viewer::load(&mut tx, p).await?;
+                rooms::mine(&mut tx, &viewer, id).await?
+            }
+        };
+        Ok(room.last)
+    }
+}
+/// The number of the last message, as soon as it is above `seen` or the wait is over.
+async fn news(app: &App, seen: i32, reader: Reader) -> Result<i32, ErrorCode> {
     let mut hints = app.core.subscribe_hints();
     let end = tokio::time::Instant::now() + WAIT;
     let seat = SEATS.try_acquire();
     loop {
-        let last = look().await?;
+        let last = reader.last(app).await?;
         let now = tokio::time::Instant::now();
         let stopping = app
             .config
@@ -690,18 +710,8 @@ async fn one(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respon
         let Ok(ask) = Query::<Ask>::try_from_uri(&parts.uri) else {
             return room_page(&app, &caller, id, 200, None, "").await;
         };
-        let p = caller.principal;
-        let last = async || {
-            let mut tx = app.scoped(p.workspace, p.actor).await?;
-            let viewer = Viewer::load(&mut tx, p).await?;
-            rooms::mine(&mut tx, &viewer, id)
-                .await
-                .map(|room| room.last)
-        };
-        Ok(plain(
-            "text/plain; charset=utf-8",
-            news(&app, ask.news, last).await?.to_string(),
-        ))
+        let last = news(&app, ask.news, Reader::Host(caller.principal, id)).await?;
+        Ok(plain("text/plain; charset=utf-8", last.to_string()))
     };
     run.await.unwrap_or_else(home::unread)
 }

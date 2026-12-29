@@ -121,11 +121,14 @@ CREATE FUNCTION zack_end_room() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
 END $$;
 CREATE TRIGGER end_room AFTER UPDATE OF ended_at ON rooms
     FOR EACH ROW WHEN (OLD.ended_at IS NULL AND NEW.ended_at IS NOT NULL) EXECUTE FUNCTION zack_end_room();
--- Opening the issue or the project again does not bring its rooms back.
+-- Opening the issue or the project again does not bring its rooms back, and neither does a host who returns.
 CREATE FUNCTION zack_end_rooms_of() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
     IF TG_TABLE_NAME='issues' THEN
         UPDATE rooms SET ended_at=clock_timestamp()
             WHERE workspace_id=NEW.workspace_id AND issue_id=NEW.id AND ended_at IS NULL;
+    ELSIF TG_TABLE_NAME='actors' THEN
+        UPDATE rooms SET ended_at=clock_timestamp()
+            WHERE workspace_id=NEW.workspace_id AND host_id=NEW.id AND ended_at IS NULL;
     ELSE
         UPDATE rooms SET ended_at=clock_timestamp()
             WHERE workspace_id=NEW.workspace_id AND project_id=NEW.id AND ended_at IS NULL;
@@ -137,3 +140,6 @@ CREATE TRIGGER end_rooms AFTER UPDATE OF status,archived_at ON issues
     EXECUTE FUNCTION zack_end_rooms_of();
 CREATE TRIGGER end_rooms AFTER UPDATE OF archived_at ON projects
     FOR EACH ROW WHEN (NEW.archived_at IS NOT NULL) EXECUTE FUNCTION zack_end_rooms_of();
+CREATE TRIGGER end_rooms AFTER UPDATE OF enabled,archived_at ON actors
+    FOR EACH ROW WHEN (NEW.kind='human' AND (NOT NEW.enabled OR NEW.archived_at IS NOT NULL))
+    EXECUTE FUNCTION zack_end_rooms_of();
