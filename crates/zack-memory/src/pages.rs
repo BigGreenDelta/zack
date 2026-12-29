@@ -230,7 +230,9 @@ pub async fn save(
         let owner = caller.owner.ok_or(ErrorCode::Forbidden)?;
         if !caller.pages
             || input.scope == Scope::Private && !caller.may_change_private(viewer)
-            || stored.as_ref().is_some_and(|s| s.needs_review(owner, input.scope))
+            || stored
+                .as_ref()
+                .is_some_and(|s| s.needs_review(owner, input.scope))
         {
             let value = suggest(tx, viewer, input, stored, owner).await?;
             return Ok(PageOrProposal::Proposal { value });

@@ -5766,13 +5766,18 @@ async fn agents_that_wake_each_other_stop_at_one_card() {
 #[tokio::test]
 async fn page_save_says_whether_it_changed_the_page_in_the_cli_and_stdio() {
     let bench = Bench::new();
-    let mock = bench.mock(|call| {
-        if call.json()["slug"] == "draft" {
-            Answer::Json(202, json!({"data":{"kind":"proposal", "recipient":Id::from_u128(9)}, "seq":"8"}))
-        } else {
-            ok(json!({"type":"page","value":{"markdown":"a".repeat(9000)}}))
-        }
-    }).await;
+    let mock = bench
+        .mock(|call| {
+            if call.json()["slug"] == "draft" {
+                Answer::Json(
+                    202,
+                    json!({"data":{"kind":"proposal", "recipient":Id::from_u128(9)}, "seq":"8"}),
+                )
+            } else {
+                ok(json!({"type":"page","value":{"markdown":"a".repeat(9000)}}))
+            }
+        })
+        .await;
     bench.sign_in(&mock.origin, 900);
     for (slug, outcome) in [("draft", "suggested"), ("guide", "saved")] {
         let input = json!({"id":Id::new_v4(), "expected":"0", "slug":slug, "title":slug,

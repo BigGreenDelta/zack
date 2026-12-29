@@ -7,9 +7,15 @@ const PATH: &str = "/agents";
 
 pub(super) async fn show(State(app): AppRef, request: Request) -> Response {
     let (parts, _) = request.into_parts();
+    let start = parts
+        .uri
+        .query()
+        .and_then(|q| q.strip_prefix("start="))
+        .and_then(|n| n.parse::<u32>().ok())
+        .unwrap_or_default();
     let run = async {
         match person(&app, &parts).await? {
-            Some(caller) => list(&app, &caller, 200, None).await,
+            Some(caller) => list(&app, &caller, start, 200, None).await,
             None => Ok(home::front(PATH).show(&app, &parts, 200, None)),
         }
     };
@@ -19,6 +25,7 @@ pub(super) async fn show(State(app): AppRef, request: Request) -> Response {
 async fn list(
     app: &App,
     caller: &Caller,
+    start: u32,
     status: u16,
     message: Option<&str>,
 ) -> Result<Response, ErrorCode> {
@@ -27,16 +34,18 @@ async fn list(
     let agents = sqlx::query(
         "SELECT id,name,policy FROM actors
          WHERE workspace_id=$1 AND owner_id=$2 AND kind='agent' AND enabled AND archived_at IS NULL
-         ORDER BY name,id LIMIT 101",
+         ORDER BY name,id LIMIT 101 OFFSET $3",
     )
     .bind(p.workspace)
     .bind(p.actor)
+    .bind(i64::from(start))
     .fetch_all(&mut *tx)
     .await
     .map_err(db)?;
     drop(tx);
     let token = csrf(app, &holder(caller), PATH);
     let mut rows = Bounded::new(CARD - 1_000);
+    let mut shown = 0;
     for agent in agents.iter().take(100) {
         let policy = agent.get("policy");
         let (creates, finishes) = (
@@ -74,11 +83,13 @@ async fn list(
         )) {
             break;
         }
+        shown += 1;
     }
     let more = if rows.full || agents.len() > 100 {
-        "<p class=\"fine\">Only the first agents are shown.</p>"
+        let next = start.saturating_add(shown);
+        format!("<p class=\"more\"><a href=\"?start={next}\">More agents</a></p>")
     } else {
-        ""
+        String::new()
     };
     let rows = if rows.html.is_empty() {
         "<p>No agent is connected for you yet.</p>".into()
@@ -101,14 +112,18 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
         };
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
             let message = "This page was open too long. Decide again.";
-            return list(&app, &caller, 403, Some(message)).await;
+            return list(&app, &caller, 0, 403, Some(message)).await;
         }
         let agent = form.agent.ok_or(ErrorCode::InvalidInput)?;
         // Working alone is the default, so allowing it clears what restricted it.
         let issues = &["commit", "complete"][..];
         let pages = &["pages"][..];
         let (op, clear, policy) = match form.action.as_str() {
-            "ask" => ("agent.restrict", issues, serde_json::json!({ "commit": false })),
+            "ask" => (
+                "agent.restrict",
+                issues,
+                serde_json::json!({ "commit": false }),
+            ),
             "alone" => ("agent.allow", issues, serde_json::json!({})),
             "pages" => ("agent.allow", pages, serde_json::json!({ "pages": true })),
             "suggest" => ("agent.restrict", pages, serde_json::json!({})),
