@@ -570,23 +570,25 @@ async fn health_tells_the_truth() {
     drop(held);
 
     // Shadow the migrated table on every probe connection without disturbing other tests.
-    let old = PgPoolOptions::new()
-        .max_connections(1)
-        .after_connect(|conn, _| {
-            Box::pin(async move {
-                sqlx::query("CREATE TEMP TABLE page_versions(id uuid)")
-                    .execute(conn)
-                    .await?;
-                Ok(())
+    for table in ["page_versions", "search_documents"] {
+        let old = PgPoolOptions::new()
+            .max_connections(1)
+            .after_connect(move |conn, _| {
+                Box::pin(async move {
+                    sqlx::query(&format!("CREATE TEMP TABLE {table}(id uuid)"))
+                        .execute(conn)
+                        .await?;
+                    Ok(())
+                })
             })
-        })
-        .connect(&std::env::var("DATABASE_URL").unwrap())
-        .await
-        .unwrap();
-    lab.restarted(Core::new(old, None), ServerConfig::default())
-        .get("/api/health", "")
-        .await
-        .is(503);
+            .connect(&std::env::var("DATABASE_URL").unwrap())
+            .await
+            .unwrap();
+        lab.restarted(Core::new(old, None), ServerConfig::default())
+            .get("/api/health", "")
+            .await
+            .is(503);
+    }
 
     let dead = PgPoolOptions::new()
         .acquire_timeout(Duration::from_millis(300))
