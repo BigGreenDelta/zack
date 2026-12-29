@@ -293,6 +293,8 @@ fn filters() -> [&'static str; 11] {
         t!("widgets.private"),
     ]
 }
+/// The part of a filter that has no menu.
+const NO_MENU: u8 = u8::MAX;
 /// One chip above a list.
 pub struct Part {
     /// The menu it came from.
@@ -890,6 +892,24 @@ impl State {
         }
         out
     }
+    /// The fields that belong to the project an issue leaves for `to`. A closed milestone is not in
+    /// the list here, and stays behind as well.
+    pub(super) fn leaves(&self, i: &Issue, to: &str) -> Vec<&'static str> {
+        let d = &self.db;
+        let there = d.milestone(&i.milestone).is_some_and(|m| m.0.id == to);
+        let cycle = d.cycles.iter().find(|c| c.id == i.cycle);
+        let theirs = cycle.is_some_and(|c| !c.project.is_empty() && c.project != to);
+        let product = d.project(to).is_some_and(|p| p.product);
+        [
+            (!i.milestone.is_empty() && !there, "milestone"),
+            (theirs, "cycle"),
+            (!i.parent.is_empty(), "parent"),
+            (i.sided && !product, "side"),
+        ]
+        .into_iter()
+        .filter_map(|(gone, field)| gone.then_some(field))
+        .collect()
+    }
     /// Gives an issue what belonging to a group means, and says how the server is told.
     fn belong(&self, i: &mut Issue, g: &Group, patch: &mut Value) -> Option<Stored> {
         let d = &self.db;
@@ -912,15 +932,9 @@ impl State {
             Group::Project(p) => {
                 i.project.clone_from(p);
                 patch["project"] = self.project_id(p);
-                // Both belong to the project it leaves.
-                if d.milestone(&i.milestone).is_some_and(|m| m.0.id != *p) {
-                    i.milestone.clear();
-                    patch["milestone"] = Value::Null;
-                }
-                let cycle = d.cycles.iter().find(|c| c.id == i.cycle);
-                if cycle.is_some_and(|c| !c.project.is_empty() && c.project != *p) {
-                    i.cycle.clear();
-                    patch["cycle"] = Value::Null;
+                for field in self.leaves(i, p) {
+                    i.leave(field);
+                    patch[field] = Value::Null;
                 }
             }
             Group::Milestone(m) => {
@@ -966,6 +980,10 @@ impl State {
         let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
         let ids: Vec<String> = ids.into_iter().filter(ready).collect();
         let places = at.map_or(vec![], |at| self.places(&ids, &at));
+        self.arrange(ids, to, places);
+    }
+    /// The same with every new place known.
+    fn arrange(&mut self, ids: Vec<String>, to: Vec<Group>, places: Vec<(String, f64)>) {
         let (me, live) = (self.db.me.clone(), self.live.is_some());
         let mut steps = vec![];
         let mut fields = false;
@@ -1066,27 +1084,28 @@ impl State {
         let actions::On::Issues(ids) = actions::current(self) else {
             return;
         };
-        let groups = self.groups();
+        // Each group moves its own, and all of it is one step to take back.
+        let (mut moved, mut places) = (vec![], vec![]);
         let id = |n: &usize| self.db.issues[*n].id.clone();
-        let list = groups
-            .iter()
-            .map(|g| g.1.iter().map(id).collect::<Vec<_>>());
-        let Some(list) = list.into_iter().find(|l| ids.iter().any(|i| l.contains(i))) else {
-            return;
-        };
-        let ids: Vec<_> = list.iter().filter(|i| ids.contains(i)).cloned().collect();
-        let edge = if by < 0 { ids.first() } else { ids.last() };
-        let at = edge.and_then(|e| list.iter().position(|i| i == e));
-        let to = at.and_then(|n| n.checked_add_signed(by as isize));
-        let Some(to) = to.and_then(|n| list.get(n)).cloned() else {
-            return;
-        };
-        let lane = |id: &String| self.db.issue(id).and_then(|i| self.lane_of(i));
-        if lane(&to) != edge.and_then(lane) {
+        let lane = |n: &usize| self.lane_of(&self.db.issues[*n]);
+        for (_, list) in self.groups() {
+            for list in list.chunk_by(|a, b| lane(a) == lane(b)) {
+                let list: Vec<String> = list.iter().map(id).collect();
+                let ids: Vec<_> = list.iter().filter(|i| ids.contains(i)).cloned().collect();
+                let edge = if by < 0 { ids.first() } else { ids.last() };
+                let at = edge.and_then(|e| list.iter().position(|i| i == e));
+                let to = at.and_then(|n| n.checked_add_signed(by as isize));
+                if let Some(to) = to.and_then(|n| list.get(n)) {
+                    places.extend(self.places(&ids, &(to.clone(), by > 0)));
+                    moved.extend(ids);
+                }
+            }
+        }
+        if moved.is_empty() {
             return;
         }
         let marked = self.sel.clone();
-        self.move_to(ids, vec![], Some((to, by > 0)));
+        self.arrange(moved, vec![], places);
         // The next step moves the same ones.
         self.sel = marked;
     }
@@ -1331,6 +1350,29 @@ impl State {
         if f.private {
             add(10, t!("widgets.private").into(), &|f| f.private = false);
         }
+        // Only an agent asks for these, so there is no menu for them.
+        if let Some(yes) = f.ready {
+            let name = match yes {
+                true => t!("linear-lists.filter_ready"),
+                false => t!("linear-lists.filter_not_ready"),
+            };
+            add(NO_MENU, name.into(), &|f| f.ready = None);
+        }
+        if let Some(side) = f.side {
+            let name = match side {
+                Side::Sales => t!("projects.sales"),
+                Side::Product => t!("model.product"),
+            };
+            add(NO_MENU, name.into(), &|f| f.side = None);
+        }
+        if let Some(up) = &f.parent {
+            let name = self.db.called(up);
+            add(
+                NO_MENU,
+                t!("linear-lists.filter_parent", name = name),
+                &|f| f.parent = None,
+            );
+        }
         out
     }
     /// What a view shows, in words.
@@ -1393,6 +1435,7 @@ impl State {
             owner: self.db.me.clone(),
             filter,
             shape: self.shape().clone(),
+            kept: None,
             remote: None,
         }
     }

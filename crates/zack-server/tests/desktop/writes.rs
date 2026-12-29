@@ -811,6 +811,33 @@ async fn lists_are_arranged() {
     write(&stack, &mut ui, &file, Act::Undo { sure: false }).await;
     assert_eq!(ui.state.db.views.len(), 1);
     assert_eq!(stack.count(kept).await, 1);
+
+    // An agent asks for more than the window has a menu for, and for a table.
+    let first = stack.op("issue.get", json!({"ref": id(1)})).await;
+    let second = stack.op("issue.get", json!({"ref": id(2)})).await;
+    let input = json!({"id": first["id"], "expected": first["rev"], "to": second["id"],
+        "relation": "blocks", "remove": false});
+    stack.op("issue.relate", input).await;
+    let theirs = Id::new_v4().to_string();
+    let input = json!({"id": theirs, "expected": "0", "name": "Next", "layout": "table",
+        "visibility": "workspace", "filter": {"ready": true}});
+    stack.op("view.save", input).await;
+    until(&mut ui, "the view of an agent", |s| {
+        s.db.views.len() == 2 && s.db.issue("Z-2").is_some_and(|i| i.held)
+    })
+    .await;
+    ui.state.apply(Act::View(theirs.clone()));
+    let mut shown = ui.state.order();
+    shown.sort();
+    let listed = stack.op("issue.list", json!({"view": theirs})).await;
+    let listed = listed["items"].as_array().unwrap().len();
+    assert_eq!((shown, listed), (vec![id(1), id(3)], 2));
+    ui.state.apply(Do::Form(Some(theirs)).into());
+    ui.state.lists.form.name.text = "Up next".into();
+    write(&stack, &mut ui, &file, Do::Named.into()).await;
+    let same = "SELECT count(*) FROM saved_views WHERE workspace_id=$1 AND name='Up next'
+        AND layout='table' AND filter='{\"ready\": true}'::jsonb";
+    assert_eq!(stack.count(same).await, 1);
 }
 
 async fn write(stack: &Stack, ui: &mut Window, file: &Path, act: Act) {

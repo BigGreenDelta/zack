@@ -52,7 +52,7 @@ pub enum Do {
     /// The row of the open window with this `id`.
     Run(String),
     /// Gives the label to all, or takes it away when all have it.
-    Label(Vec<String>, String),
+    Label(Arc<[String]>, String),
     NewLabel(Vec<String>, String),
     Rename(String, String),
     /// Empty takes it away, here and in the next two.
@@ -78,10 +78,15 @@ impl Do {
     /// See `State::named`.
     pub(super) fn named(self, db: &Db) -> Self {
         let one = |id: String| db.issue(&id).map_or(id, |i| i.id.clone());
-        let all = |ids: Vec<String>| ids.into_iter().map(one).collect();
+        let all = |ids: Vec<String>| -> Vec<String> {
+            let found = db.many(&ids);
+            let both = ids.iter().zip(found);
+            both.map(|(id, i)| i.map_or(id, |i| &i.id).clone())
+                .collect()
+        };
         match self {
             Do::Open(k, i) => Do::Open(k, all(i)),
-            Do::Label(i, v) => Do::Label(all(i), v),
+            Do::Label(i, v) => Do::Label(all(i.to_vec()).into(), v),
             Do::NewLabel(i, v) => Do::NewLabel(all(i), v),
             Do::Milestone(i, v) => Do::Milestone(all(i), v),
             Do::Cycle(i, v) => Do::Cycle(all(i), v),
@@ -465,7 +470,7 @@ impl State {
     }
     /// The issues of `ids` that have properties. A draft waits for a yes or a no first.
     fn settable(&self, ids: &[String]) -> Vec<&Issue> {
-        let all = ids.iter().filter_map(|i| self.db.issue(i));
+        let all = self.db.many(ids).into_iter().flatten();
         all.filter(|i| !i.draft).collect()
     }
     /// Days until it is canceled, once that is worth a word.
@@ -624,11 +629,12 @@ impl State {
             Kind::All => self.every(ids, &list),
             Kind::Planned => self.start_days(ids, &list, find),
             Kind::Labels => {
+                let all: Arc<[String]> = ids.into();
                 let found = |l: &&Label| l.name.to_lowercase().contains(&low);
                 let labels = self.db.labels.iter().filter(found);
                 let mut out: Vec<Choice> = labels
                     .map(|l| {
-                        let act = Do::Label(ids.to_vec(), l.id.clone());
+                        let act = Do::Label(all.clone(), l.id.clone());
                         Choice {
                             has: count(&|i| i.labels.contains(&l.name)),
                             ..Choice::new(&l.id, Mark::Tick, &l.name, act)
@@ -967,7 +973,7 @@ impl State {
         match act {
             Do::Open(kind, ids) => self.open_sheet(kind, ids),
             Do::Run(id) => self.run_choice(&id),
-            Do::Label(ids, id) => self.set_label(ids, &id),
+            Do::Label(ids, id) => self.set_label(ids.to_vec(), &id),
             Do::NewLabel(ids, name) => self.new_label(ids, name),
             Do::Rename(id, name) => self.rename_label(&id, name),
             Do::Milestone(ids, to) => {
@@ -1042,7 +1048,8 @@ impl State {
     }
     /// The issues a change is about: no drafts, and none that has it already.
     fn those(&self, mut ids: Vec<String>, f: impl Fn(&Issue) -> bool) -> Vec<String> {
-        ids.retain(|x| self.db.issue(x).is_some_and(|i| !i.draft && f(i)));
+        let mut all = self.db.many(&ids).into_iter();
+        ids.retain(|_| all.next().flatten().is_some_and(|i| !i.draft && f(i)));
         ids
     }
     /// One change of all these issues, as one undo step, and what the server is told about each.

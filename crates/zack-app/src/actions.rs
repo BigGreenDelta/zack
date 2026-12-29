@@ -338,7 +338,11 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     }
     if ids.len() > 1 {
         let name = tn!("linear-lists.archive_issues", ids.len());
-        out.push(away(&name, lists::Do::Archive(ids).into()));
+        // "delete" finds Cancel first, as it does for one issue.
+        out.push(Row {
+            also: "",
+            ..away(&name, lists::Do::Archive(ids).into())
+        });
     }
     let running = |i: &&&Issue| s.db.takes(i, Stored::Canceled);
     let ids = lasting(found.iter().filter(running));
