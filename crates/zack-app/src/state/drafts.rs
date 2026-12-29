@@ -880,6 +880,10 @@ mod tests {
             ("phone", contact(None), "+49 30 5550 199", |s, e| {
                 s.contacts.phone = e;
             }),
+            ("role", contact(None), W, |s, e| s.contacts.role = e),
+            ("website", contact(None), "shop.example", |s, e| {
+                s.contacts.website = e
+            }),
             ("step", contact(None), W, |s, e| s.contacts.step = e),
             ("note", contact(None), W, |s, e| s.contacts.note = e),
             (

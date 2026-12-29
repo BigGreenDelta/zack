@@ -1325,7 +1325,10 @@ impl Fake {
             }
         }
         if op == "contact.save" {
-            for field in ["name", "company", "email", "phone"] {
+            for field in crate::store::CONTACT_FIELDS
+                .into_iter()
+                .chain(["next_step"])
+            {
                 if let Some(text) = row[field].as_str().map(str::trim) {
                     row[field] = json!((!text.is_empty()).then_some(text));
                 }
@@ -4994,6 +4997,46 @@ fn with_lena() -> (Arc<Mutex<Fake>>, Device, Window) {
     wait(&mut ui, "the contact", |s| s.db.contact(C1).is_some());
     ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
     (fake, device, ui)
+}
+
+#[test]
+fn a_contact_follow_up_syncs_without_an_issue() {
+    let (fake, _device, mut ui) = with_lena();
+    act(&mut ui, ContactAct::Open(C1.into()));
+    fake.lock().unwrap().down = true;
+    ui.update(|s, _| {
+        s.contacts.role = TextEdit::new("Buyer");
+        s.contacts.website = TextEdit::new("shop.example");
+        s.commit_inspector();
+    });
+    ui.update(|s, tx| {
+        s.contacts.step = TextEdit::new("Anrufen am 8.1.2027");
+        s.run(Act::Contact(ContactAct::SaveFollowUp), tx);
+    });
+    wait(&mut ui, "contact edits queued", |s| s.queued == 2);
+    fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    wait(&mut ui, "saved on contact", |s| {
+        s.queued == 0
+            && s.db.contact(C1).is_some_and(|c| {
+                c.next.is_empty()
+                    && c.next_step == "Anrufen"
+                    && c.next_on.is_some_and(|d| d.to_string() == "2027-01-08")
+                    && c.role == "Buyer"
+                    && c.website == "shop.example"
+            })
+    });
+    assert!(sent::<Value>(&fake, "issue.create").is_empty());
+    act(&mut ui, ContactAct::ClearFollowUp);
+    wait(&mut ui, "cleared", |s| {
+        s.queued == 0
+            && s.db
+                .contact(C1)
+                .is_some_and(|c| c.next_step.is_empty() && c.next_on.is_none() && c.role == "Buyer")
+            && sent::<Value>(&fake, "contact.save")
+                .iter()
+                .any(|v| v.get("next_step") == Some(&Value::Null))
+    });
 }
 
 #[test]
