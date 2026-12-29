@@ -1716,6 +1716,10 @@ pub static SCENES: &[Scene] = &[
         let row = s.open.clone().unwrap_or_default();
         at(s, [List::Set("stage", vec![row], json!(lost)).into()]);
     }),
+    ("crm-record-fields", |s| {
+        let all = crm_record::Do::All(crm_record::Adding::Fact);
+        record(s, in_sight, [all]);
+    }),
     ("crm-record-plus", |s| {
         let on = in_sight(s);
         record(s, in_sight, [crm_record::Do::Plus(on)]);

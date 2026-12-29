@@ -836,6 +836,10 @@ impl State {
         let Some((f, data)) = field::find(r.kind, &name, &own).zip(self.record_data(r)) else {
             return;
         };
+        // What somebody fills in stays in sight.
+        if r.kind != CrmKind::Contact && !["cents", "phone"].contains(&&*name) {
+            self.crm.record.all.insert(Adding::Fact);
+        }
         let v = field::value(&data, &name);
         if f.holds() == Holds::Yesno {
             return self.put_field(r, &name, field::patch(&name, json!(*v != true)));
