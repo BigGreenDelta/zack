@@ -492,6 +492,8 @@ async fn ours(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respo
         let again = path_for(visit.contact.as_ref().map(|c| c.0));
         let again = format!("<a href=\"{again}\">{}</a>", t!("visit.new_link"));
         let end = t!("visit.end");
+        // Access is the one place that ends things, also without the live connection.
+        let to = access::PATH;
         let mut main = format!(
             "<article class=\"card\" data-socket=\"{}/api/v1/help/{}/watch\" data-copied=\"{}\" data-rest=\"{}\" data-real=\"{}\" data-fit=\"{}\"><div class=\"note\" role=\"status\" data-away hidden>{}</div>",
             sockets(&app),
@@ -536,12 +538,12 @@ async fn ours(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respo
         );
         let _ = write!(
             main,
-            "<section data-view=\"failed\" hidden><h1 role=\"status\">{}</h1><p>{}</p><form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"button\" class=\"p\" data-again>{}</button><button name=\"action\" value=\"end:{}\" data-stop>{end}</button></form></section><section data-view=\"full\" hidden><h1 role=\"status\">{}</h1><p>{}</p></section></article><script>{OURS}</script>",
+            "<section data-view=\"failed\" hidden><h1 role=\"status\">{}</h1><p>{}</p><form method=\"post\" action=\"{to}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"button\" class=\"p\" data-again>{}</button><button name=\"action\" value=\"{}\" data-stop>{end}</button></form></section><section data-view=\"full\" hidden><h1 role=\"status\">{}</h1><p>{}</p></section></article><script>{OURS}</script>",
             t!("visit.no_connection_to_zack"),
             t!("visit.this_page_tried_six_times_some"),
-            csrf(&app, &holder(&caller), PATH),
+            csrf(&app, &holder(&caller), access::PATH),
             t!("visit.try_again"),
-            visit.id,
+            access::ends(zack_proto::access::What::Visit, visit.id, visit.id),
             t!("visit.four_windows_show_this_already"),
             t!("visit.close_one_of_them_then_reload")
         );
