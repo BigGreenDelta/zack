@@ -1055,6 +1055,8 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         }
         Overlay::Evidence | Overlay::Question { .. } => vec![send()],
         Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys => vec![],
+        // Nothing to add before a file is chosen.
+        Overlay::Adding => vec![],
     };
     let open = |ov: &Overlay| {
         let mut ui = Ui::new();
