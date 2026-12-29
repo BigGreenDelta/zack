@@ -138,6 +138,10 @@ impl State {
     }
     /// Whoever added a file may take it away, and a person also what an agent added.
     pub fn removes(&self, x: &Item) -> bool {
+        // In the sample everything is yours.
+        if self.live.is_none() {
+            return true;
+        }
         let by = x.file.by.to_string();
         let who = self.db.who.iter();
         let mut who = who.filter(|w| w.remote.as_ref().is_some_and(|r| r.id == by));

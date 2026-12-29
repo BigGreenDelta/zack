@@ -1153,7 +1153,7 @@
   "linear-edit.to": "{{a}} bis {{b}}",
   "linear-edit.to_2": "{{name}} bis {{a}}",
   "linear-edit.to_days": "{{a}} bis {{b}}, {{n}} Tage",
-  "linear-edit.todo_note_notiz_private": "todo notiz privat",
+  "linear-edit.todo_note_notiz_private": "neues issue new todo notiz privat",
   "linear-edit.took_it_out_of_the_issue": "hat es aus dem Issue darüber genommen",
   "linear-edit.two_days_please_like_jan_4": "Es braucht zwei Tage, etwa 4. jan bis 17. jan",
   "linear-edit.type_the_new_name": "Tipp den neuen Namen",

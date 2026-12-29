@@ -2369,6 +2369,7 @@ fn the_key_from_any_program_keeps_an_open_form() {
     let mut ui = Ui::new();
     from_anywhere(&mut ui);
     ui.keys("Call the bank");
+    ui.click("new-more");
     ui.click("new-details");
     ui.keys("Before noon");
     from_anywhere(&mut ui);

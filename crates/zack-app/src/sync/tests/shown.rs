@@ -851,11 +851,20 @@ fn a_workspace_that_closes_late_breaks_a_reply_off() {
 /// The app hangs while the workspace closes and opens again, so both arrive in one poll.
 #[test]
 fn a_workspace_that_closes_and_opens_at_once_breaks_a_reply_off() {
-    let mut typing = Desk::new("i2");
-    typing.keys("ryes");
-    let mut withdrawn = Desk::broken_off();
-    withdrawn.wait(1.0);
-    for (what, mut d) in [("typing", typing), ("withdrawn", withdrawn)] {
+    let typing = || {
+        let mut d = Desk::new("i2");
+        d.keys("ryes");
+        d
+    };
+    let withdrawn = || {
+        let mut d = Desk::broken_off();
+        d.wait(1.0);
+        d
+    };
+    // One after the other: two whole windows are more than the stack of a test holds.
+    let ways: [(&str, fn() -> Desk); 2] = [("typing", typing), ("withdrawn", withdrawn)];
+    for (what, desk) in ways {
+        let mut d = desk();
         d.tell(News::Locked("Signed out".into()));
         d.tell(News::Db(Box::new(d.db.clone())));
         d.poll(Ok(()));
