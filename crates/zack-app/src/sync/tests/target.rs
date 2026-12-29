@@ -159,6 +159,26 @@ fn a_menu_changes_what_is_marked_and_stands_there() {
 }
 
 #[test]
+fn planning_keeps_the_other_fields_out_of_the_write() {
+    let mut d = Desk::issues(false);
+    d.at("Z-200");
+    d.keys("xt");
+    assert_eq!(d.title(), "Plan for, Z-200");
+    assert!(d.ui.find("bulk-Plan").is_some());
+    let today = d.ui.state.today();
+    d.keys("1");
+    let writes = d.sent();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0, "issue.update");
+    assert_eq!(writes[0].1["id"], "Z-200");
+    assert_eq!(writes[0].1["patch"], json!({"planned_on":today}));
+    d.keys("t6");
+    let writes = d.sent();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].1["patch"], json!({"planned_on":null}));
+}
+
+#[test]
 fn a_menu_goes_with_its_target() {
     let gone = |d: &mut Db| d.issues.retain(|i| i.id != "Z-200");
     let moved = |d: &mut Db| {

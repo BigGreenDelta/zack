@@ -4914,3 +4914,62 @@ fn quiet_goes_on_while_somebody_looks() {
         }
     }
 }
+
+#[test]
+fn today_carries_my_open_work_and_shows_a_deadline_only_once() {
+    use crate::state::lists::Group;
+    let mut data = rows();
+    for r in data.iter_mut().filter(|r| r.kind == "issue") {
+        r.data["planned_on"] = json!("2026-12-26");
+    }
+    let mut s = State::mock();
+    s.db = project(data, today(), U1.parse().ok());
+    s.apply(Act::Go(Screen::Today));
+    assert_eq!(s.order(), ["Z-44"]);
+    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Carried);
+    let ids = || vec!["Z-44".into()];
+    s.apply(Act::Plan(ids(), Some(today())));
+    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Planned);
+    s.apply(Act::Due(ids(), Some(today())));
+    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Deadline);
+    assert_eq!(s.order(), ["Z-44"]);
+    s.apply(Act::Plan(ids(), today().succ_opt()));
+    s.apply(Act::Due(ids(), None));
+    assert!(s.order().is_empty());
+    s.apply(Act::Plan(ids(), Some(today())));
+    s.apply(Act::Cancel(ids()));
+    assert!(s.order().is_empty());
+}
+
+#[test]
+fn project_edits_keep_or_explicitly_clear_the_issue_prefix() {
+    let old = Row {
+        kind: "project".into(),
+        id: P1.into(),
+        rev: "3".into(),
+        data: json!({"name":"App","slug":"app","tier":"firma","health":"unknown",
+                     "archived":false,"prefix":"ALPHA"}),
+    };
+    for (edit, want) in [
+        (json!({"health":"on_track"}), Some("ALPHA")),
+        (json!({"prefix":"BETA"}), Some("BETA")),
+        (json!({"prefix":null}), None),
+    ] {
+        let mut pending = Pending {
+            op: "project.save".into(),
+            input: edit,
+            base_rev: "3".into(),
+            key: "change".into(),
+        };
+        pending.input["id"] = json!(P1);
+        pending.input["expected"] = json!("3");
+        complete(&mut pending, Some(&old));
+        let sent = pending.request();
+        assert_eq!(sent.get("prefix"), want.map(|s| json!(s)).as_ref());
+        assert_eq!(sent["name"], "App");
+        zack_proto::operation("project.save")
+            .unwrap()
+            .parse(sent.to_string().as_bytes(), false)
+            .unwrap();
+    }
+}

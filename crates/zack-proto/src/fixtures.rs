@@ -1,5 +1,5 @@
 //! Everything an agent is told before it asks. The limits stand in `what_an_agent_reads_stays_small`.
-pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
+pub const MCP_TOOLS_LIST_JSON: &str = r##"{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}"##;
 
 pub const BASE_SKILL_MD: &str = r##"---
 name: zack
@@ -21,8 +21,8 @@ pub fn instructions(woken: bool) -> String {
     )
 }
 
-/// What an agent has to send with a page, in `ops` and in the refusal.
-pub const PAGE_PROOF: &str = "An agent sends evidence: a note and as source_ref an issue, comment, page, fact, project or contact it can read. A request is no source. A quote is word for word from the source.";
+/// What an agent can send with a page, in `ops` and in the refusal.
+pub const PAGE_PROOF: &str = "A suggestion needs evidence. A direct save needs none. Give a note and as source_ref an issue, comment, page, fact, project or contact you can read. A request is no source. A quote is word for word from the source.";
 
 /// The answer to a tool of an earlier version.
 pub const OLD_TOOL: &str = "Zack has two tools now: zack_read and zack_write. Start a new session.";

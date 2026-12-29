@@ -5,6 +5,21 @@ use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The CLI and MCP show what happened even when the page or card is too large to show.
+pub fn page_outcome(op: &str, reply: &mut Value) {
+    if op == "page.save" {
+        let data = &reply["data"];
+        let outcome = if data["kind"] == "proposal" {
+            "suggested"
+        } else if data["type"] == "page" {
+            "saved"
+        } else {
+            return;
+        };
+        reply["page_save"] = outcome.into();
+    }
+}
+
 /// A longer value is cut on the short card, and a card with more lines than this ends early.
 const VALUE: usize = 600;
 const LINES: usize = 20;
@@ -275,6 +290,7 @@ const ISSUE: Fields = &[
 ];
 const MOVE: Fields = &[("status", "Status", Text)];
 const PROJECT: Fields = &[
+    ("prefix", "Issue prefix", Text),
     ("name", "Name", Text),
     ("slug", "Slug", Text),
     ("tier", "Tier", Text),
@@ -354,6 +370,13 @@ fn leaves(v: &Value, at: &mut Path, out: &mut BTreeMap<Path, Value>) {
     }
 }
 
+pub fn issue_key(row: &Value) -> Option<String> {
+    row["key"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| row["number"].as_u64().map(|n| format!("Z-{n}")))
+}
+
 /// Which record this is about, in a way that no second one shares: names and titles repeat.
 fn which(op: &str, input: &Value, now: &Value) -> Line {
     let id = input["id"].as_str().unwrap_or_default();
@@ -367,7 +390,7 @@ fn which(op: &str, input: &Value, now: &Value) -> Line {
             ("Page", slug.map(path))
         }
         "label.save" => ("Label", None),
-        _ => ("Issue", now["number"].as_u64().map(|n| format!("Z-{n}"))),
+        _ => ("Issue", issue_key(now)),
     };
     Line {
         field: field.into(),

@@ -44,13 +44,6 @@ impl Viewer {
             epoch,
         })
     }
-    /// A private grant lets an agent read. Changing private knowledge stays with its owner.
-    pub fn may_change(&self, private: bool) -> Result<(), ErrorCode> {
-        if private && self.actor != self.reader {
-            return Err(ErrorCode::Forbidden);
-        }
-        Ok(())
-    }
 }
 
 /// Whether somebody takes part in the request `$r`: they asked, were asked or picked it up, or it is
@@ -352,6 +345,24 @@ async fn page_by_slug(
     Ok(found.or_else(|| slug.parse().ok()))
 }
 
+/// Only an identifier. The caller checks standing before using or returning the issue.
+pub async fn issue_id(tx: &mut Tx<'_>, workspace: Id, key: &Ref) -> Result<Option<Id>, ErrorCode> {
+    let query = match key {
+        Ref::Issue(n) => {
+            sqlx::query_scalar("SELECT id FROM issues WHERE workspace_id=$1 AND number=$2")
+                .bind(workspace)
+                .bind(i64::from(*n))
+        }
+        Ref::IssueKey(name) => sqlx::query_scalar(
+            "SELECT issue_id FROM issue_aliases WHERE workspace_id=$1 AND key=$2",
+        )
+        .bind(workspace)
+        .bind(name),
+        _ => return Err(ErrorCode::InvalidInput),
+    };
+    query.fetch_optional(&mut **tx).await.map_err(db)
+}
+
 /// Resolves a reference the viewer may see. Hidden and missing are both `NotFound`.
 pub(crate) async fn resolve(
     tx: &mut Tx<'_>,
@@ -359,16 +370,10 @@ pub(crate) async fn resolve(
     reference: &Ref,
 ) -> Result<Object, ErrorCode> {
     let (kind, id) = match reference {
-        Ref::Issue(number) => {
-            let id =
-                sqlx::query_scalar("SELECT id FROM issues WHERE workspace_id=$1 AND number=$2")
-                    .bind(viewer.workspace)
-                    .bind(i64::from(*number))
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(db)?;
-            ("issue".to_owned(), id)
-        }
+        Ref::Issue(_) | Ref::IssueKey(_) => (
+            "issue".to_owned(),
+            issue_id(tx, viewer.workspace, reference).await?,
+        ),
         Ref::Wiki(slug) => ("page".to_owned(), page_by_slug(tx, viewer, slug).await?),
         Ref::Object { kind, id } => (kind.clone(), Some(*id)),
     };
@@ -435,19 +440,28 @@ pub(crate) async fn is_private(
 pub(crate) struct Caller {
     pub kind: ActorKind,
     pub owner: Option<Id>,
+    /// An explicit grant, paused while the owner requires approval.
+    pub pages: bool,
+}
+impl Caller {
+    /// Reading the owner's private knowledge and changing it need separate grants.
+    pub fn may_change_private(&self, viewer: &Viewer) -> bool {
+        self.kind == ActorKind::Human || self.pages && self.owner == Some(viewer.reader)
+    }
 }
 pub(crate) async fn caller(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Caller, ErrorCode> {
-    let row: Option<(String, Option<Id>)> = sqlx::query_as(
-        "SELECT kind,owner_id FROM actors WHERE workspace_id=$1 AND id=$2 AND enabled AND archived_at IS NULL",
+    let row: Option<(String, Option<Id>, serde_json::Value)> = sqlx::query_as(
+        "SELECT kind,owner_id,policy FROM actors WHERE workspace_id=$1 AND id=$2 AND enabled AND archived_at IS NULL",
     )
     .bind(viewer.workspace)
     .bind(viewer.actor)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    let (kind, owner) = row.ok_or(ErrorCode::Forbidden)?;
+    let (kind, owner, policy) = row.ok_or(ErrorCode::Forbidden)?;
     Ok(Caller {
         kind: unword(kind)?,
         owner,
+        pages: policy["pages"] == true && policy.get("commit").is_none_or(|set| *set == true),
     })
 }

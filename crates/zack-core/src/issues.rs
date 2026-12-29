@@ -32,6 +32,8 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         stand: row.document("stand")?,
         due_on: row.get("due_on"),
         planned_on: row.get("planned_on"),
+        key: row.get("issue_key"),
+        aliases: row.get("aliases"),
         number: u32::try_from(row.get::<i64, _>("number")).map_err(|_| Unavailable)?,
         status: row.code("status")?,
         creator: row.get("creator_id"),
@@ -44,9 +46,26 @@ macro_rules! issue_columns {
     () => {
         "i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
          i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
+         nullif(zack_issue_key(i),'Z-'||i.number) AS issue_key,
+         (SELECT array_agg(a.key ORDER BY a.key) FROM issue_aliases a
+          WHERE a.workspace_id=i.workspace_id AND a.issue_id=i.id) AS aliases,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels"
     };
 }
+
+// Starting an issue and recommending it must agree on what still blocks it.
+macro_rules! blocked_issues {
+    () => {
+        concat!(
+            "SELECT r.to_id FROM issue_relations r JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.from_id
+             WHERE r.workspace_id=$1 AND r.relation='blocks' AND i.status NOT IN ('done','canceled') AND ",
+            issue_live!(),
+            " AND ",
+            issue_visible!()
+        )
+    };
+}
+pub(crate) mod plan;
 
 /// A locked issue with the facts its guards need.
 pub(crate) struct Loaded {
@@ -61,6 +80,11 @@ impl Loaded {
     /// The audited projection. It includes the proof, which the public record leaves out.
     pub fn snapshot(&self) -> Result<serde_json::Value, ErrorCode> {
         let mut value = json(&self.issue)?;
+        // A move can be undone, a reserved name cannot.
+        if let Some(fields) = value.as_object_mut() {
+            fields.remove("key");
+            fields.remove("aliases");
+        }
         if let Some(proof) = &self.evidence {
             value["evidence"] = proof.clone();
         }
@@ -460,7 +484,7 @@ const LIST: &str = concat!(
        -- A pending draft has fields but no number and no revision yet.
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
-         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,
+         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,NULL,NULL,
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x)
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
@@ -907,6 +931,8 @@ async fn from_fields(
         due_on: f.due_on,
         planned_on: f.planned_on,
         number: 0,
+        key: None,
+        aliases: None,
         status: Status::Triage,
         creator,
         expires_at: None,
@@ -1280,7 +1306,9 @@ pub async fn issue_create(
     )?;
     let saved = insert(tx, &viewer, &issue, input.evidence.as_ref()).await?;
     record(tx, call, "issue.create", None, &saved).await?;
-    Ok(IssueOrProposal::Issue { value: saved.issue })
+    Ok(IssueOrProposal::Issue {
+        value: Box::new(saved.issue),
+    })
 }
 
 /// The issue after a partial change. An explicit null clears, an absent field stays.
@@ -1465,7 +1493,9 @@ pub async fn issue_update(
         return Err(wrong("evidence"));
     }
     record(tx, call, "issue.update", Some(&old), &saved).await?;
-    Ok(IssueOrProposal::Issue { value: saved.issue })
+    Ok(IssueOrProposal::Issue {
+        value: Box::new(saved.issue),
+    })
 }
 
 pub async fn issue_transition(
@@ -1495,13 +1525,9 @@ pub async fn issue_transition(
         (_, to) => Event::Move(to),
     };
     let blocked = sqlx::query_scalar(concat!(
-        "SELECT EXISTS(SELECT FROM issue_relations r JOIN issues i ON i.workspace_id=r.workspace_id AND i.id=r.from_id
-          WHERE r.workspace_id=$1 AND r.to_id=$5 AND r.relation='blocks'
-            AND i.status NOT IN ('done','canceled') AND ",
-        issue_live!(),
-        " AND ",
-        issue_visible!(),
-        ")"
+        "SELECT EXISTS(",
+        blocked_issues!(),
+        " AND r.to_id=$5)"
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)

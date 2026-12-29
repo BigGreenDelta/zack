@@ -8,13 +8,15 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - Replies are `{data:T,seq:Seq,event_id?:Id}` or `{error:{code:ErrorCode,message:str,next_step:str,retry_after_ms?:uint,current_rev?:Rev}}`. A staged mutation returns HTTP 202 with `data:Card`. A pending key batch already contains its card. Every call derives workspace, actor and caller connection from auth. Reject unknown fields, wrong variants and duplicate JSON keys in requests, including nested patches. Clients ignore unfamiliar response fields and skip unknown replica kinds while advancing the checkpoint. Fetch a new snapshot when support for a kind is added. A successful response with data and a valid sequence acknowledges the write even if the payload has grown.
 - Every write or destructive call carries `Idempotency-Key` (16–128 opaque ASCII characters), or MCP `idempotency_key`. Generate before first send and persist through retries. Match canonical typed input and operation within the authenticated connection. The same key with changed input returns 409. Recheck access on replay. Secret-bearing calls have special receipts below. Reads cannot advance delivery state.
 - Every snapshot and delta includes `restores` as a decimal string, initially `"0"`. Older servers omit it. Only restoring a backup changes it. A queued REST write may include `If-Zack-Restore` with the original value. Under the workspace lock a different restore generation rejects fresh work with HTTP 410 `cursor_expired`, even if the revision matches. Keep the edit for review and reload the snapshot. Never silently substitute the new generation. An authorized replay still returns its receipt. A malformed or repeated header is HTTP 400 `invalid_input`. Omitting the header preserves existing behavior.
-- Types use snake_case, UTC RFC 3339 `Time`, ISO calendar `Date`, UUID `Id`, JSON UTF-8 `str`, boolean `bool`, u32 `uint`, and decimal strings for nonnegative i64 `Seq` and `Rev`. Fields marked `?` may be omitted. `T[]` is an array. A record below includes exactly the listed fields, including any explicitly inherited fields. `Ref` is `kind:uuid` or the stable aliases `Z-<number>` and `wiki:<slug>`. `VersionedRef={ref:Ref,rev:Rev}`.
+- Types use snake_case, UTC RFC 3339 `Time`, ISO calendar `Date`, UUID `Id`, JSON UTF-8 `str`, boolean `bool`, u32 `uint`, and decimal strings for nonnegative i64 `Seq` and `Rev`. Fields marked `?` may be omitted. `T[]` is an array. A record below includes exactly the listed fields, including any explicitly inherited fields. `Ref` is `kind:uuid` or the stable aliases `Z-<number>`, `<PREFIX>-<number>` and `wiki:<slug>`. `VersionedRef={ref:Ref,rev:Rev}`.
 - `V` expands to `id:Id,expected:Rev` on an existing row. `S` uses the same fields with expected zero for create and positive for full replacement. Create IDs are client-generated UUIDs. `P` expands to `limit?:uint,cursor?:str`. List defaults to 25, range 1–100. `List<T>={items:T[],cursor?:str,total_count:uint}`. Bind opaque keyset cursors to principal, filter and sort. Sort by ID unless a more specific order is given. Count after visibility checks. For `event.list`, `total_count` counts the returned page plus one if another visible entry follows. Page nested collections through their parent when specified. Reject stale cursors with recovery below.
 - Kinds are `read`, `write`, `destructive`. The latter requires explicit human confirmation on the exact revision or a reviewed card. Operational acknowledgments and ephemeral dispatch metadata do not authorize any other action.
 
+A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting with a letter. Zack stores it in uppercase. Z and ZCK name workspace numbers. For example, `zack project save --name App --slug app --tier firma --health unknown --prefix APP` starts at APP-1. A project save replaces the whole record. Omit the prefix to show Z numbers again. A prefix stays with its first project. Each issue keeps its workspace `number` and every project number it ever held. Display `key` when present, otherwise `Z-<number>`. All project keys in `aliases` remain valid after moves and renames.
+
 ## Registry
 
-52 operations. 19 reads, 29 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+54 operations. 21 reads, 29 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -27,7 +29,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 7 | `event.list` | read | `subject?:Ref,P` | `List<Event>` | zack_read |
 | 8 | `event.undo` | destructive | `event_id:Id` | `Event` | zack_write |
 | 9 | `project.list` | read | `id?:Id,archived?:bool,P` | `List<ProjectDetail>` | zack_read |
-| 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,evidence?:Proof` | `Project` | zack_write |
+| 10 | `project.save` | write | `S,name:str,slug:str,prefix?:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,evidence?:Proof` | `Project` | zack_write |
 | 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date` | `Milestone` | zack_write |
 | 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date` | `Cycle` | zack_write |
 | 13 | `label.save` | write | `S,name:str,color:str,evidence?:Proof` | `Label` | zack_write |
@@ -70,6 +72,14 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 50 | `key.receive` | destructive | `V` | `Secret` | none |
 | 51 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
 | 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
+| 53 | `issue.today` | read | `zone?:str,P` | `{day:Date,items:Issue[],cursor?:str,total_count:uint}` | zack_read |
+| 54 | `issue.next` | read | `zone?:str` | `{issue?:Issue,reason:str}` | zack_read |
+
+`issue.next` picks one open assignment with no visible open prerequisite. It skips `in_review` assignments for agents while a person can still receive their own review work. Overdue work comes first, then work due today, in progress, carried over, planned for today, without a plan and planned for later. Priority, due date, planned day and issue number break ties. The reason names the group or explains an empty result. Neither read changes an assignment or starts work. Two sessions of the same agent can receive the same issue because there is no per-session claim.
+
+`issue.today` lists the caller's open assignments due or overdue, planned for today, then carried over from earlier days. Each appears once, in issue number order within its group.
+
+Both reads use the person's time zone from quiet hours (UTC by default). An agent follows its owner's day and sees only its own assignments. Pass a time zone name such as `Europe/Berlin` in `zone` to override it for one read. A Today cursor expires when the local day changes.
 
 ## Shared records
 
@@ -96,7 +106,7 @@ Proof = {note:str,source_ref:Ref,quote?:str}
 Tier = firma | produkt | beratung
 Side = sales | produkt
 Health = on_track | at_risk | off_track | unknown
-Project = Row + {name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,
+Project = Row + {name:str,slug:str,prefix?:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,
   health:Health,archived:bool}
 Milestone = Row + {project:Id,name:str,due_on?:Date}
 Cycle = Row + {project?:Id,name:str,start:Date,end:Date}
@@ -119,7 +129,7 @@ Fields = {title:str,body?:str,project?:Id,side?:Side,priority?:Priority,assignee
   labels?:Id[],milestone?:Id,cycle?:Id,scope?:Scope,stand?:Stand,due_on?:Date,planned_on?:Date}
 Patch = partial Fields + {renew_backlog?:bool,archived?:bool}
 Mode = draft | commit
-Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,updated_at:Time,archived?:true}
+Issue = Row + Fields + {number:uint,key?:str,aliases?:str[],status:Status,creator:Id,expires_at?:Time,updated_at:Time,archived?:true}
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
 Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}
@@ -228,7 +238,9 @@ An agent works for the person who owns it. It does its own work alone. What belo
 | finish an issue | assigned to this agent, with evidence. If the issue requires a review it goes to `in_review` instead of `done`. Moving it there directly also needs the assignment, and the evidence whenever a person has to finish it | `forbidden`, take it first |
 | take an issue | assigned to its person or to nobody and made on their side, also if a colleague assigned it to them. Assigned to another agent of the same person as long as that one has not started | suggestion: to the person of both agents if the other one is `in_progress`, to whoever holds it if that is somebody else's side, otherwise to the person behind the creator |
 | stop work, so move an issue out of `in_progress` | assigned to this agent, or to its person or nobody | the same suggestion as for taking it. Canceling has its own row |
-| change who may see something: the scope of a contact, issue or page, the visibility of a view | never, also with the private grant | `forbidden`, the person it belongs to does it. A page is a suggestion to them like every other text |
+| change who may see something: the scope of a contact, issue or page, the visibility of a view | never, also with the private grant | a suggestion for a shared page, otherwise `forbidden` or hidden |
+| save a wiki page | with "Allow changing wiki pages", a new page or one its person owns, with the same scope. A private page also needs the private grant on this connection | a suggestion with evidence. An existing private page stays hidden or refuses the edit. Only a person archives or restores |
+| record a fact | on a shared page, or on its person's private page with both the wiki switch and the private grant. A readable source is required | `forbidden` or hidden |
 | create an issue | in the workspace. A private one needs the private grant | draft for its person |
 | put an issue below another one | the upper one belongs to its person's side | suggestion to the owner of the upper one |
 | change title or body | only this agent wrote them, or `commit` is explicitly `true` and its person owns the issue | suggestion |
@@ -236,7 +248,9 @@ An agent works for the person who owns it. It does its own work alone. What belo
 | save a project or label | new, or it belongs to its person: the lead, otherwise whoever made it | suggestion to that person |
 | save a contact | new, or its person or nobody looks after it | `forbidden`, leave a note on it |
 
-The owner restricts an agent with an explicit `false` in its policy. A policy that is not set means yes. Only the signed-in owner can change it, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights.
+Only the signed-in owner can change an agent's policy, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights. Creating and finishing issues are allowed by default. Saving pages directly is off until the owner sets `pages: true`. Requiring approval with `commit: false` takes precedence over that grant.
+
+The person owns a new page. The agent signs the version and the event. Its person can undo the page save with `event.undo` while the version is current and no dependency prevents it. Recording a fact is a separate write without undo.
 
 `commit: false` is the switch "Require my approval". One gate checks it before every operation, and an operation that nobody opened is closed. The agent may still:
 
@@ -299,7 +313,7 @@ What an agent reads before it asks is static: the exact `tools/list` result obje
 `/mcp` and `zack mcp`:
 
 ```json
-{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
+{"tools":[{"name":"zack_read","description":"Read Zack. ops with {\"name\":op} shows the input of op.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["prime","ops","search","directory","inbox.list","event.list","project.list","contact.list","issue.list","issue.today","issue.next","issue.get","proposal.list","page.get","page.history","fact.list","request.list","request.wait","key.list","key.get","connector.list"]},"input":{"type":"object"}},"required":["op"]},"annotations":{"readOnlyHint":true,"destructiveHint":false}},{"name":"zack_write","description":"Change Zack. Text only, never a secret. Repeat a lost call with the same idempotency_key.","inputSchema":{"type":"object","properties":{"op":{"type":"string","enum":["event.undo","project.save","milestone.save","cycle.save","label.save","view.save","contact.save","note.save","issue.create","issue.update","issue.transition","issue.relate","issue.comment","page.save","fact.record","request.ask","request.handoff","request.claim","request.answer","request.deliver","request.stop","key.collection","key.request","key.ssh","key.call"]},"input":{"type":"object"},"idempotency_key":{"type":"string"}},"required":["op","input"]}}]}
 ```
 
 The instruction, for a session that Zack can wake:
@@ -319,7 +333,8 @@ Zack holds this team's issues, decisions, approvals and knowledge. Start with za
 - Above 8,000 UTF-8 bytes for the whole tool result, store full JSON privately and return `{file,count,fields,preview_rows}` under the limit. Use a scoped MCP resource URI on HTTP, an owner-only file on stdio. Resource access, limits and deletion are in [Connector Spec](CONNECTOR_SPEC.md). Apply the threshold before JSON-RPC framing.
 - `zack mcp --code` of an older entry starts the same tools. `zack connect` and `zack doctor` write the entry anew without it.
 - A tool of an earlier version answers with the names of the two. Where Codex or Gemini CLI has a list of tools with such a name, `zack connect` and `zack doctor` say so and leave the list to the person.
-- A page from an agent is a proposal and needs `evidence`. The source is an issue, comment, page, fact, project or contact that the agent can read, not a request.
+- For `page.save`, the CLI and both MCP transports report `page_save: "saved"` for a published version and `page_save: "suggested"` for a card awaiting review, including in large-result previews. The HTTP operation returns a page (200) or a review card (202).
+- A page suggestion needs `evidence`. On a direct save evidence is optional and checked when given. Cite a readable issue, comment, page, fact, project or contact. Only a direct private save may cite a private source.
 
 Example tool arguments for a restart and an idempotent comment.
 

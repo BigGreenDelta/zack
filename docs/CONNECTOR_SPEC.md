@@ -17,7 +17,7 @@ All adapters share [the operation registry](API_CONTRACT.md) and [the same state
 | GET, POST `/connect/:id`, `/approve/:id` | Server-rendered sign-in and device consent or typed decision. GET only displays, and says nothing about the request before the sign-in. POST checks origin, CSRF, actor, nonce, revision and expiry. |
 | GET, POST `/keys`, `/keys/collections` | A person stores a key, and makes or changes a collection. |
 | GET, POST `/` | The start page. It also lists where this person and their agents are signed in, and signs one out. |
-| GET, POST `/find`, `/issues/new`, `/issues/:id`, GET `/wiki/:name` | The phone companion: plain pages and forms without script. POST checks origin, CSRF and revision and runs the same operations as every other client. |
+| GET, POST `/today`, `/find`, `/issues/new`, `/issues/:id`, GET `/wiki/:name` | The phone companion: plain pages and forms without script. POST checks origin, CSRF and revision and runs the same operations as every other client. |
 | GET, POST `/notifications`, GET `/sw.js` | Web Push for one browser, off by default. A message says who is waiting and never what about. |
 | GET `/download`, `/setup.md`, `/install.sh`, `/install.ps1` | Platform release links, concise instructions, and installers for the signed app and CLI, for a shell and for PowerShell, that also update, sign in and uninstall. |
 | GET `/api/slack/install`, `/api/slack/callback` | Admin-bound OAuth state and verified installation. |

@@ -1395,13 +1395,6 @@ impl State {
             return;
         }
         let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let who = |id: &Value| {
-            let p = self.db.who.iter().find(|w| {
-                let r = w.remote.as_ref().map(|r| r.id.as_str());
-                r == id.as_str()
-            });
-            p.map_or_else(|| "Someone".into(), |w| w.name.clone())
-        };
         let list: Vec<Version> = found
             .as_ref()
             .ok()
@@ -1412,7 +1405,7 @@ impl State {
                 rev: s(&v["rev"]),
                 title: s(&v["title"]),
                 md: s(&v["markdown"]),
-                who: who(&v["author"]),
+                who: self.db.page_author(&s(&v["author"])),
                 at: sync::ago(v["at"].as_str().unwrap_or_default()),
                 what: String::new(),
             })
@@ -1830,24 +1823,22 @@ impl State {
                 .iter()
                 .map(|i| &**i)
                 // A link is a number, and a new issue gets its own from the server.
-                .filter(|i| !i.draft && i.number() == i.id)
+                .filter(|i| !i.draft && i.id.starts_with("Z-"))
                 .filter_map(|i| {
                     let short = i.id.trim_start_matches("Z-") == query;
-                    let s = if short {
+                    let s = if short || i.numbered(&query) {
                         Some(0)
                     } else {
-                        score(&i.id).or(score(&i.title))
+                        score(i.number()).or(score(&i.title))
                     };
                     Some((s?, i))
                 })
                 .collect();
             issues.sort_by_key(|x| x.0);
-            out.extend(
-                issues
-                    .into_iter()
-                    .take(5)
-                    .map(|(_, i)| (i.title.clone(), i.id.clone(), Choice::Issue(i.id.clone()))),
-            );
+            out.extend(issues.into_iter().take(5).map(|(_, i)| {
+                let key = i.number().to_owned();
+                (i.title.clone(), key.clone(), Choice::Issue(key))
+            }));
             let exact = |x: &(String, String, Choice)| x.0.to_lowercase() == query;
             if !out.iter().any(exact) {
                 let name = q.trim().to_string();

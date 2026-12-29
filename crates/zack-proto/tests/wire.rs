@@ -29,6 +29,8 @@ fn decimal_wire() {
 fn references_and_names() {
     for s in [
         "Z-12",
+        "ALPHA-12",
+        "B2-1",
         "wiki:how-to/ship",
         "issue:00000000-0000-4000-8000-000000000001",
     ] {
@@ -36,6 +38,9 @@ fn references_and_names() {
     }
     for s in [
         "Z-0",
+        "AA-01",
+        "X-1",
+        "A_1-1",
         "Z--1",
         "Z-+1",
         "wiki:",
@@ -85,8 +90,8 @@ fn patches_distinguish_omission_and_clear() {
 }
 #[test]
 fn registry_is_closed_and_complete() {
-    assert_eq!(OPERATIONS.len(), 52);
-    for (kind, n) in [(Kind::Read, 19), (Kind::Write, 29), (Kind::Destructive, 4)] {
+    assert_eq!(OPERATIONS.len(), 54);
+    for (kind, n) in [(Kind::Read, 21), (Kind::Write, 29), (Kind::Destructive, 4)] {
         assert_eq!(OPERATIONS.iter().filter(|o| o.kind == kind).count(), n)
     }
     for op in OPERATIONS {
