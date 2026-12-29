@@ -380,20 +380,36 @@ pub(crate) async fn token(
     rejected: Option<&Zeroizing<String>>,
 ) -> Result<Zeroizing<String>, Trouble> {
     let mut tx = app.scoped(workspace, Id::nil()).await?;
-    let (id, account) = load(app, &mut tx, workspace, person, purpose).await?;
+    let (id, account) = load(app, &mut tx, workspace, person, purpose, false).await?;
     drop(tx);
     if let Some(token) = account.token(rejected) {
         return Ok(token);
     }
     // One of them renews it, the others wait and read it.
-    let _turn = app.hub.renewal(id).lock_owned().await;
+    let turn = app.hub.renewal(id).lock_owned().await;
+    let (app, rejected) = (app.clone(), rejected.cloned());
+    // In a task of its own, so that a new token is saved even when nobody waits for it any more.
+    tokio::spawn(async move {
+        let _turn = turn;
+        renewed(&app, workspace, person, purpose, rejected.as_ref()).await
+    })
+    .await
+    .map_err(|_| ErrorCode::Unavailable)?
+}
+async fn renewed(
+    app: &App,
+    workspace: Id,
+    person: Id,
+    purpose: Purpose,
+    rejected: Option<&Zeroizing<String>>,
+) -> Result<Zeroizing<String>, Trouble> {
     let mut tx = app.scoped(workspace, Id::nil()).await?;
-    let (id, mut account) = load(app, &mut tx, workspace, person, purpose).await?;
+    // Another server that renews it at the same moment waits here.
+    let (id, mut account) = load(app, &mut tx, workspace, person, purpose, true).await?;
     if let Some(token) = account.token(rejected) {
         return Ok(token);
     }
     let client = whole_client(app, &mut tx, workspace).await?;
-    drop(tx);
     let (client, secret) = client.ok_or(Trouble::SignIn)?;
     let sent = [
         ("grant_type", "refresh_token"),
@@ -405,7 +421,6 @@ pub(crate) async fn token(
         Ok(answer) => answer,
         Err(trouble) => {
             if matches!(trouble, Trouble::SignIn) {
-                let mut tx = app.scoped(workspace, Id::nil()).await?;
                 sqlx::query(
                     "UPDATE google_accounts SET refused=true WHERE workspace_id=$1 AND id=$2",
                 )
@@ -434,9 +449,20 @@ pub(crate) async fn token(
         &binding(workspace, person, id, ACCOUNT),
         &account,
     )?;
-    let mut tx = app.scoped(workspace, Id::nil()).await?;
-    save(&mut tx, workspace, id, envelope).await?;
-    tx.commit().await.map_err(db)?;
+    let (epoch, parts) = (envelope.epoch, envelope.parts());
+    let mut last = kept(tx, workspace, id, epoch, &parts).await;
+    // Google may have replaced the old one, so this one must not get lost.
+    for _ in 0..2 {
+        if last.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        last = match app.scoped(workspace, Id::nil()).await {
+            Ok(tx) => kept(tx, workspace, id, epoch, &parts).await,
+            Err(code) => Err(code),
+        };
+    }
+    last?;
     Ok(Zeroizing::new(account.access))
 }
 async fn load(
@@ -445,11 +471,13 @@ async fn load(
     workspace: Id,
     person: Id,
     purpose: Purpose,
+    lock: bool,
 ) -> Result<(Id, Account), Trouble> {
-    let row = sqlx::query(
+    let lock = if lock { " FOR UPDATE" } else { "" };
+    let row = sqlx::query(&format!(
         "SELECT id,epoch,envelope FROM google_accounts
-         WHERE workspace_id=$1 AND actor_id=$2 AND purpose=$3 AND NOT refused",
-    )
+         WHERE workspace_id=$1 AND actor_id=$2 AND purpose=$3 AND NOT refused{lock}"
+    ))
     .bind(workspace)
     .bind(person)
     .bind(purpose.slug())
@@ -465,17 +493,28 @@ async fn save(
     tx: &mut Tx<'_>,
     workspace: Id,
     id: Id,
-    envelope: zack_vault::crypto::Envelope,
+    epoch: i64,
+    parts: &[Vec<u8>],
 ) -> Result<(), ErrorCode> {
     sqlx::query("UPDATE google_accounts SET epoch=$3,envelope=$4 WHERE workspace_id=$1 AND id=$2")
         .bind(workspace)
         .bind(id)
-        .bind(envelope.epoch)
-        .bind(envelope.parts())
+        .bind(epoch)
+        .bind(parts)
         .execute(&mut **tx)
         .await
         .map_err(db)?;
     Ok(())
+}
+async fn kept(
+    mut tx: Tx<'_>,
+    workspace: Id,
+    id: Id,
+    epoch: i64,
+    parts: &[Vec<u8>],
+) -> Result<(), ErrorCode> {
+    save(&mut tx, workspace, id, epoch, parts).await?;
+    tx.commit().await.map_err(db)
 }
 
 /// One request to Google. `SignIn` when the sign-in is over, `Rejected` when it does not take Zack itself.
@@ -511,7 +550,9 @@ pub(crate) async fn sign_out(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     oauth::lock_workspace(&mut tx, p.workspace).await?;
-    let account = load(app, &mut tx, p.workspace, p.actor, purpose).await.ok();
+    let account = load(app, &mut tx, p.workspace, p.actor, purpose, false)
+        .await
+        .ok();
     forget(&mut tx, p.workspace, purpose, Some(p.actor)).await?;
     let more: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM google_accounts WHERE workspace_id=$1 AND actor_id=$2)",
@@ -584,7 +625,9 @@ pub(crate) async fn rewrap(
         let id: Id = row.get("id");
         let b = binding(workspace, row.get("actor_id"), id, ACCOUNT);
         let account: Account = opened(old, &b, row)?;
-        save(tx, workspace, id, sealed(new, &b, &account)?).await?;
+        let envelope = sealed(new, &b, &account)?;
+        let epoch = envelope.epoch;
+        save(tx, workspace, id, epoch, &envelope.parts()).await?;
     }
     let client = sqlx::query(
         "SELECT epoch,envelope FROM google_clients WHERE workspace_id=$1 AND epoch=$2 FOR UPDATE",

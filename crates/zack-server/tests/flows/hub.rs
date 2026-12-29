@@ -230,7 +230,9 @@ async fn mail(State(service): State<Service>, request: Request<Body>, next: Next
         let fine = world.google.people.values().any(fits);
         world.google.used.push(sent);
         if !fine {
-            return StatusCode::UNAUTHORIZED.into_response();
+            // As the real one says it.
+            let why = "Bearer realm=\"https://accounts.google.com/\", error=\"invalid_token\"";
+            return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, why)]).into_response();
         }
     }
     next.run(Request::from_parts(parts, Body::from(body))).await
@@ -463,10 +465,10 @@ impl Hub {
         let path = format!("/tools/{slug}");
         // Whoever may not press anything finds no form, and makes one up.
         let page = self.lab.get(&path, cookie).await;
-        let csrf = match page.body.contains("name=\"csrf\"") {
-            true => page.hidden("csrf"),
-            false => "made-up".into(),
-        };
+        // The last form is the one of the service. Gmail has another one before it.
+        let forms = page.body.rsplit_once("name=\"csrf\" value=\"");
+        let csrf = forms.map_or("made-up", |(_, rest)| rest.split('"').next().unwrap());
+        let csrf = csrf.to_owned();
         let mut all = vec![("csrf", csrf.as_str())];
         all.extend(fields);
         self.lab.submit(&path, cookie, &all).await
@@ -591,6 +593,7 @@ async fn what_is_not_open_does_not_exist() {
     let found = hub.find(&hub.agent, json!({ "query": "read logs" })).await;
     let line = "railway/get-logs  Reads the logs of a deployment.  look";
     assert_eq!(found["tools"][0], line);
+    assert_eq!(found["untrusted"], true);
     let one = hub
         .find(&hub.agent, json!({ "name": "railway/get-logs" }))
         .await;
@@ -663,6 +666,11 @@ async fn what_is_not_open_does_not_exist() {
     );
     let (refused, _) = hub.call(other, "railway/get-logs").await;
     assert_eq!(refused["error"]["code"], "forbidden");
+    // That the owner may look says nothing to them.
+    let page = hub.lab.get("/tools/railway", &hub.other_cookie).await;
+    let page = page.is(200).body;
+    assert!(page.contains("May ask"), "{page}");
+    assert!(!page.contains("get-logs") && !page.contains("list-variables"));
 
     // For everybody, and then for nobody again, from one call to the next.
     hub.press("railway", &[("action", "give"), ("role", "everyone")])
@@ -965,13 +973,17 @@ async fn a_sign_in_at_a_private_address_is_refused() {
     hub.service.world().lasts = 1;
     hub.sign_in().await.is(303);
     hub.press("railway", &[("action", "me")]).await.is(303);
-    hub.service.world().signs_in_at = "https://inside.test".into();
+    let before = {
+        let mut world = hub.service.world();
+        world.signs_in_at = "https://inside.test".into();
+        world.renewals
+    };
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let (refused, failed) = hub.call(&hub.agent, "railway/get-logs").await;
     assert!(failed);
     let message = refused["error"]["message"].as_str().unwrap();
     assert!(message.contains("not public"), "{refused}");
-    assert_eq!((hub.calls(), hub.service.world().renewals), (0, 0));
+    assert_eq!((hub.calls(), hub.service.world().renewals), (0, before));
 }
 
 /// A sign-in belongs to one person in one browser, once.
@@ -1052,7 +1064,7 @@ async fn a_service_without_an_account_is_one_press() {
     // No token was sent to anybody.
     assert!(hub.service.world().asked.is_empty());
     let given = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND given_by=(SELECT id FROM actors
-        WHERE workspace_id=$1 AND name='mara') AND decision='Everyone here may look at everything in Context7, and change nothing.'";
+        WHERE workspace_id=$1 AND name='mara') AND decision='Everyone here may look at everything in Context7, and change nothing. It stays until a person ends it.'";
     assert_eq!(hub.lab.count(given).await, 1);
     assert_ne!(hub.owner, Id::nil());
     let off = [("action", "disconnect")];
@@ -1174,6 +1186,14 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let kept = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND decision LIKE '%. It ends when Z-% is closed.'
         AND issue_id IS NOT NULL AND to_kind='agent'";
     assert_eq!(lab.count(kept).await, 2);
+    // The person of the agent sees it and may end it, without being an admin.
+    let page = lab.get("/tools/railway", &hub.other_cookie).await.is(200);
+    check_page("tools, open to an agent", &page);
+    let line = format!("May look. Ends when Z-{number} is closed");
+    assert!(page.body.contains(&line), "{}", page.body);
+    assert!(page.body.contains("value=\"end\"") && page.body.contains("get-logs"));
+    let list = lab.get("/tools", &hub.other_cookie).await.is(200);
+    assert!(list.body.contains("Open to your agent"), "{}", list.body);
     let read = json!({ "id": asked["id"] });
     let read = data(
         other
@@ -1312,6 +1332,146 @@ async fn access_says_who_may_use_what_and_one_press_ends_it() {
     press(&app, &all).await.is(400);
     let noted = "SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op='access.end'";
     assert_eq!(lab.count(noted).await, 2);
+}
+
+/// Access that others get says when it ends, and does.
+#[tokio::test]
+async fn access_has_an_end() {
+    let hub = Hub::ready().await;
+    let lab = &hub.lab;
+    let ends = async |level: &str, to: &str| -> Option<TimeDelta> {
+        let until: Option<zack_proto::Time> = sqlx::query_scalar(
+            "SELECT until FROM passes WHERE workspace_id=$1 AND level=$2 AND to_kind=$3 AND ended_at IS NULL",
+        )
+        .bind(lab.ws)
+        .bind(level)
+        .bind(to)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+        until.map(|at| at - Utc::now())
+    };
+    let near = |found: Option<TimeDelta>, hours: i64| {
+        let found = found.expect("an end").num_minutes();
+        assert!((hours * 60 - 5..=hours * 60).contains(&found), "{found}");
+    };
+    let members = |action, more: Option<(&'static str, &'static str)>| {
+        let mut all = vec![("action", action), ("role", "members")];
+        all.extend(more);
+        all
+    };
+    hub.press("railway", &members("work", Some(("work", "8h"))))
+        .await
+        .is(303);
+    near(ends("work", "role").await, 8);
+    // The same again takes the place of the first, and changing things ends by itself.
+    hub.press("railway", &members("work", None)).await.is(303);
+    near(ends("work", "role").await, 7 * 24);
+    hub.press("railway", &members("work", Some(("work", "9y"))))
+        .await
+        .is(400);
+    hub.press("railway", &members("give", Some(("give", "stop"))))
+        .await
+        .is(303);
+    assert_eq!(ends("look", "role").await, None);
+    // The page says it to the owner, and to a member who has it by their role.
+    for cookie in [&hub.cookie, &hub.other_cookie] {
+        let page = lab.get("/tools/railway", cookie).await.is(200).body;
+        assert!(page.contains("May change things. Ends "), "{page}");
+        assert!(page.contains("May look. Until a person ends it"), "{page}");
+    }
+    // One that belongs to another service is not there.
+    let id: Id = sqlx::query_scalar(
+        "SELECT id FROM passes WHERE workspace_id=$1 AND level='work' AND ended_at IS NULL",
+    )
+    .bind(lab.ws)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let end = [("action", "end"), ("value", &*id.to_string())];
+    hub.press("context7", &end).await.is(404);
+
+    // Over at once when the time is.
+    assert!(!hub.call(&hub.other, "railway/redeploy").await.1);
+    sqlx::query("UPDATE passes SET until=clock_timestamp() WHERE id=$1")
+        .bind(id)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert!(hub.call(&hub.other, "railway/redeploy").await.1);
+
+    // What an agent asks for without an issue ends after a week.
+    let ask = json!({ "id": Id::new_v4(), "to": hub.owner, "question": "May I read the logs?",
+        "open": [{ "kind": "service", "name": "railway", "level": "look" }],
+        "deadline": Utc::now() + TimeDelta::hours(1) });
+    let sent = hub
+        .other
+        .op(lab, "request.ask", ask, "asks-week-0000001")
+        .await;
+    let sent = data(sent);
+    let card = lab
+        .get(
+            &format!("/approve/{}", sent["id"].as_str().unwrap()),
+            &hub.cookie,
+        )
+        .await
+        .is(200);
+    assert!(card.body.contains("It ends after 7 days."), "{}", card.body);
+    let yes = json!({ "id": sent["id"], "expected": sent["rev"], "reply": { "type": "allow" } });
+    data(lab.browser_op(&hub.cookie, "request.answer", &yes).await);
+    near(ends("look", "agent").await, 7 * 24);
+}
+
+/// An agent whose person wants to approve what it does changes nothing at a service without a yes.
+#[tokio::test]
+async fn the_switch_for_approval_counts_for_services() {
+    let hub = Hub::ready().await;
+    let lab = &hub.lab;
+    hub.press("railway", &[("action", "work"), ("role", "members")])
+        .await
+        .is(303);
+    sqlx::query("UPDATE actors SET policy='{\"commit\":false}' WHERE workspace_id=$1 AND kind='agent' AND owner_id=$2")
+        .bind(lab.ws)
+        .bind(hub.owner)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let (refused, failed) = hub.call(&hub.agent, "railway/redeploy").await;
+    assert!(failed);
+    assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+    assert_eq!(hub.calls(), 0);
+    let found = hub.find(&hub.agent, json!({ "query": "deploys" })).await;
+    let line = "railway/redeploy  Deploys a service again.  asks first";
+    assert!(found["tools"].to_string().contains(line), "{found}");
+    // Looking stays free, and so does the agent of somebody who did not switch it on.
+    assert!(!hub.call(&hub.agent, "railway/get-logs").await.1);
+    assert!(!hub.call(&hub.other, "railway/redeploy").await.1);
+    assert_eq!(hub.calls(), 2);
+
+    // One yes in the browser is one call.
+    let arguments = json!({ "service": "web" });
+    let ask = json!({ "id": Id::new_v4(), "to": hub.owner, "question": "May I deploy?",
+        "call": { "name": "railway/redeploy", "arguments": arguments },
+        "deadline": Utc::now() + TimeDelta::hours(1) });
+    let sent = data(
+        hub.agent
+            .op(lab, "request.ask", ask, "asks-switch-00001")
+            .await,
+    );
+    let path = format!("/approve/{}", sent["id"].as_str().unwrap());
+    let card = lab.get(&path, &hub.cookie).await.is(200).body;
+    assert!(card.contains("This changes something there."), "{card}");
+    assert!(!card.contains("delete something for good"));
+    let yes = json!({ "id": sent["id"], "expected": sent["rev"], "reply": { "type": "allow" } });
+    data(lab.browser_op(&hub.cookie, "request.answer", &yes).await);
+    for (key, failed) in [("deploys-00000001", false), ("deploys-00000002", true)] {
+        let input =
+            json!({ "name": "railway/redeploy", "arguments": arguments, "approved": sent["id"] });
+        let sent = json!({ "op": "tool.call", "input": input, "idempotency_key": key });
+        let answer = hub.agent.tool(lab, "/mcp", "zack_write", sent).await;
+        assert_eq!(answer.1, failed, "{}", answer.0);
+    }
+    assert_eq!(hub.calls(), 3);
 }
 
 /// Whoever may change things still asks for every call that could delete something, and one yes in the

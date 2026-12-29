@@ -81,14 +81,28 @@ fn turned_away(token: Option<Zeroizing<String>>) -> Trouble {
     token.map_or(Trouble::SignIn, Trouble::Rejected)
 }
 fn unreachable(error: &ClientInitializeError) -> Trouble {
+    match closed(error) {
+        true => Trouble::Barred,
+        false => Trouble::Away,
+    }
+}
+/// Whether the address is not public. The client leaves its own cause out of `source`, so it is taken out
+/// by hand.
+fn closed(error: &ClientInitializeError) -> bool {
     match error {
-        ClientInitializeError::TransportError { error, .. }
-            if super::account::barred(error.error.as_ref()) =>
-        {
-            Trouble::Barred
+        ClientInitializeError::TransportError { error, .. } => {
+            let whole: &(dyn std::error::Error + 'static) = error.error.as_ref();
+            std::iter::successors(Some(whole), |error| error.source()).any(|error| {
+                match error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+                    Some(StreamableHttpError::Client(cause)) => account::barred(cause),
+                    _ => account::barred(error),
+                }
+            })
         }
-        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => unreachable(fallback),
-        _ => Trouble::Away,
+        ClientInitializeError::LegacyFallbackFailed { discover, fallback } => {
+            closed(discover) || closed(fallback)
+        }
+        _ => false,
     }
 }
 

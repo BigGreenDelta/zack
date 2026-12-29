@@ -63,7 +63,8 @@ async fn workspaces(pool: &PgPool, named: Option<Id>) -> Result<Vec<Id>, String>
     if found.is_empty() {
         let stored: bool = sqlx::query_scalar(
             "SELECT pg_relation_size('secret_versions')+pg_relation_size('one_use_secrets')
-             +pg_relation_size('hub_accounts')+pg_relation_size('google_clients')>0",
+             +pg_relation_size('hub_accounts')+pg_relation_size('google_clients')
+             +pg_relation_size('google_accounts')>0",
         )
         .fetch_one(&mut *tx)
         .await

@@ -11,8 +11,7 @@ use crate::{
 use axum::extract::Query;
 
 const PATH: &str = "/google";
-const NAME: &str = "Google";
-const INTRO: Words = Words(|| intro(t!("google.sign_in"), t!("google.only_in_the_browser")));
+const INTRO: Words = Words(|| intro(t!("hub.google_intro_title"), t!("hub.google_intro_text")));
 /// Google's own page for this, with the right kind of entry chosen already.
 const CONSOLE: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&amp;clientType=web&amp;isAgent=true";
 
@@ -48,47 +47,51 @@ async fn setup_page(
     let origin = &app.core.public_origin;
     let state = match &id {
         Some(id) => format!(
-            "<p>{w1}</p><p class=\"fine\">{}</p>",
-            t!("google.client_id_is", id = esc(id)),
-            w1 = t!("google.set_up")
+            "<p>{google_ready}</p><p class=\"fine\">{client_id}: {}</p>",
+            esc(id),
+            google_ready = t!("hub.google_ready"),
+            client_id = t!("hub.client_id")
         ),
-        None => format!("<p>{}</p>", t!("google.wants_to_know")),
+        None => format!("<p>{google_why}</p>", google_why = t!("hub.google_why")),
     };
     let how = match caller.admin {
         false if id.is_some() => String::new(),
-        false => format!("<p>{}</p>", t!("google.an_owner_does_this")),
+        false => format!(
+            "<p>{google_admin}</p>",
+            google_admin = t!("hub.google_admin")
+        ),
         true => {
             let steps = format!(
-                "<ol><li><a href=\"{CONSOLE}\" target=\"_blank\" rel=\"noreferrer\">{w2}</a>{w3}</li><li>{w4}<input class=\"t\" readonly value=\"{}{CALLBACK}\" aria-label=\"{uri}\"></li><li>{w5}</li></ol><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label class=\"f\">{w6}<input class=\"t\" name=\"name\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"….apps.googleusercontent.com\" required></label><label class=\"f\">{w7}<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\" required></label><button class=\"p\" name=\"action\" value=\"set\">{w8}</button></form><p class=\"fine\">{w9}</p>",
+                "<ol><li><a href=\"{CONSOLE}\" target=\"_blank\" rel=\"noreferrer\">{google_step1}</a><br><span>{google_step1b}</span></li><li><span>{google_step2}</span><input class=\"t\" readonly value=\"{}{CALLBACK}\" aria-label=\"Redirect URI\"></li><li>{google_step3}</li></ol><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label class=\"f\">{client_id}<input class=\"t\" name=\"name\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"….apps.googleusercontent.com\" required></label><label class=\"f\">{client_secret}<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\" required></label><button class=\"p\" name=\"action\" value=\"set\">{save}</button></form><p class=\"fine\">{google_testing}</p>",
                 esc(origin),
                 csrf(app, &holder(caller), PATH),
-                w2 = t!("google.open_the_page"),
-                uri = t!("google.redirect_uri"),
-                w3 = t!("google.create_a_client"),
-                w4 = t!("google.redirect"),
-                w5 = t!("google.copy_both"),
-                w6 = t!("google.client_id"),
-                w7 = t!("google.client_secret"),
-                w8 = t!("google.save"),
-                w9 = t!("google.audience")
+                google_step1 = t!("hub.google_step1"),
+                google_step1b = t!("hub.google_step1b"),
+                google_step2 = t!("hub.google_step2"),
+                google_step3 = t!("hub.google_step3"),
+                client_secret = t!("hub.client_secret"),
+                client_id = t!("hub.client_id"),
+                save = t!("hub.save"),
+                google_testing = t!("hub.google_testing")
             );
             match id {
                 None => steps,
                 Some(_) => format!(
-                    "<details><summary>{w10}</summary><p>{w11}</p>{steps}</details>",
-                    w10 = t!("google.enter_again"),
-                    w11 = t!("google.another_client")
+                    "<details><summary>{google_enter_again}</summary><p>{google_other_client}</p>{steps}</details>",
+                    google_enter_again = t!("hub.google_enter_again"),
+                    google_other_client = t!("hub.google_other_client")
                 ),
             }
         }
     };
     let main = format!(
-        "<article class=\"card\">{}<h1>{NAME}</h1>{state}{how}</article>",
-        note(message)
+        "<article class=\"card\">{}<h1>{name}</h1>{state}{how}</article>",
+        note(message),
+        name = "Google"
     );
     Ok(wide(
         200,
-        NAME,
+        "Google",
         (access::PATH, t!("tools.back_to_access")),
         &main,
     ))
@@ -116,7 +119,7 @@ async fn setup_post(State(app): AppRef, request: Request) -> Response {
         match google::set_client(&app, &caller, &form.name, secret).await {
             Ok(()) => Ok(redirect(PATH)),
             Err(ErrorCode::InvalidInput) => {
-                let why = t!("google.not_a_client");
+                let why = t!("hub.google_bad_client");
                 setup_page(&app, &caller, Some(why)).await
             }
             Err(code) => Err(code),
@@ -138,10 +141,10 @@ pub(super) fn card(
 ) -> String {
     let what = match purpose {
         Purpose::Mail => {
-            t!("google.may_read_mail")
+            t!("hub.google_mail_what")
         }
         Purpose::Files => {
-            t!("google.may_read_files")
+            t!("hub.google_files_what")
         }
     };
     let press = |class: &str, action: &str, label: &str| {
@@ -161,32 +164,32 @@ pub(super) fn card(
             ..,
         ) => format!(
             "<p>{}</p>{}",
-            t!("google.signed_in_as", email = cut(email, 120)),
-            press("", "disconnect", t!("google.sign_out"))
+            t!("hub.google_as", email = cut(email, 120)),
+            press("", "disconnect", t!("hub.google_out"))
         ),
         (_, None, true) => format!(
-            "<p>{w12}</p><a class=\"p\" href=\"{PATH}\">{w13}</a>",
-            w12 = t!("google.unknown_once"),
-            w13 = t!("google.set_up_google")
+            "<p>{google_unknown}</p><a class=\"p\" href=\"{PATH}\">{set_up_google}</a>",
+            google_unknown = t!("hub.google_unknown"),
+            set_up_google = t!("hub.set_up_google")
         ),
         (_, None, false) => format!(
-            "<p>{w14}{}{PATH}</p>",
+            "<p><span>{google_ask_admin}</span> {}{PATH}</p>",
             esc(&app.core.public_origin),
-            w14 = t!("google.unknown_send")
+            google_ask_admin = t!("hub.google_ask_admin")
         ),
         (Some(_), ..) => format!(
-            "<p>{w15}</p>{}",
-            press(first, "connect", t!("google.sign_in_again")),
-            w15 = t!("google.ended")
+            "<p>{google_ended}</p>{}",
+            press(first, "connect", t!("hub.again")),
+            google_ended = t!("hub.google_ended")
         ),
         (None, ..) => format!(
             "<p>{what}</p>{}",
-            press(first, "connect", t!("google.sign_in_with"))
+            press(first, "connect", t!("hub.google_in"))
         ),
     };
     let title = match purpose {
-        Purpose::Mail => t!("google.your_gmail"),
-        Purpose::Files => t!("google.your_drive"),
+        Purpose::Mail => t!("hub.your_gmail"),
+        Purpose::Files => t!("hub.your_drive"),
     };
     format!(
         "<section class=\"card\">{}<h2>{title}</h2>{body}</section>",
@@ -215,8 +218,8 @@ async fn one_page(
     );
     Ok(wide(
         200,
-        NAME,
-        (purpose.page(), t!("google.where_you_were")),
+        "Google",
+        (purpose.page(), t!("hub.back_before")),
         &main,
     ))
 }
@@ -224,12 +227,12 @@ fn words(trouble: &Trouble) -> &'static str {
     tracing::warn!(trouble = trouble.kind(), "nobody was signed in to Google");
     match trouble {
         Trouble::SignIn => {
-            t!("google.not_allowed")
+            t!("hub.google_refused")
         }
         Trouble::Rejected(_) => {
-            t!("google.client_refused")
+            t!("hub.google_client_wrong")
         }
-        _ => t!("google.unreachable"),
+        _ => t!("hub.google_away"),
     }
 }
 async fn one(State(app): AppRef, Path(slug): Path<String>, request: Request) -> Response {
@@ -256,7 +259,7 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
         }
         match form.action.as_str() {
             "connect" => match google::begin(&app, &caller, purpose).await {
-                Ok(address) => Ok(onward(NAME, &address)),
+                Ok(address) => Ok(onward("Google", &address)),
                 Err(ErrorCode::NotFound) => one_page(&app, &caller, purpose, None).await,
                 Err(code) => Err(code),
             },
@@ -283,7 +286,7 @@ async fn back(State(app): AppRef, Query(back): Query<Back>, request: Request) ->
             Ok((purpose, Err(trouble))) => {
                 one_page(&app, &caller, purpose, Some(words(&trouble))).await
             }
-            Err(ErrorCode::Expired) => Ok(notice(410, t!("google.over"), t!("google.over_about"))),
+            Err(ErrorCode::Expired) => Ok(notice(410, t!("hub.over"), t!("hub.google_over_text"))),
             Err(code) => Err(code),
         }
     };

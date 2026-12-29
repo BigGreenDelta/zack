@@ -2,7 +2,7 @@
 //! whatever is not looks like nothing at all. Setting one up is a page of the server.
 use crate::access::{Viewer, Why, because, db};
 use crate::requests::ALLOWED;
-use crate::rights::{Pass, pass, passes};
+use crate::rights::{ACT, Pass, allows, pass, passes};
 use crate::{Call, Principal, Tx};
 use sqlx::Row;
 use zack_proto::*;
@@ -91,7 +91,8 @@ pub struct Usable {
     pub about: String,
     pub input: serde_json::Value,
     pub pass: Pass,
-    /// It may delete something, so a person decides about every call.
+    /// A person decides about every call: it may delete something, or it changes something and the
+    /// person of this agent wants to approve that.
     pub asks: bool,
 }
 /// Why somebody may not use a tool. Only [`No::Nothing`] is said to those without a pass.
@@ -107,7 +108,7 @@ pub enum No {
     Waits,
     /// It may change something, and they may only look.
     Changes,
-    /// It may delete something, and nobody allowed this call.
+    /// A person decides about each call, and nobody allowed this one.
     Asks,
     Code(ErrorCode),
 }
@@ -137,7 +138,7 @@ impl No {
                 )
             }
             Self::Asks => format!(
-                "{tool} may delete something, so a person decides about each call. Send request.ask to your person with call {{\"name\":\"{tool}\",\"arguments\":{{…}}}}. After a yes, repeat tool.call with the same arguments and approved, the id of that request."
+                "A person decides about each call of {tool}. Send request.ask to your person with call {{\"name\":\"{tool}\",\"arguments\":{{…}}}}. After a yes, repeat tool.call with the same arguments and approved, the id of that request."
             ),
             Self::Code(code) => code.next_step().into(),
         }
@@ -147,6 +148,19 @@ fn nothing(origin: &str) -> String {
     format!(
         "Nothing that is open to you fits. Try other words. A person connects a service or opens it to you at {origin}/tools: send them that link with request.ask."
     )
+}
+
+/// Whether the person of this agent wants to approve what it changes.
+async fn approves(tx: &mut Tx<'_>, workspace: Id, actor: Id) -> Result<bool, ErrorCode> {
+    let row: Option<(bool, serde_json::Value)> =
+        sqlx::query_as("SELECT kind='human',policy FROM actors WHERE workspace_id=$1 AND id=$2")
+            .bind(workspace)
+            .bind(actor)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db)?;
+    let (human, policy) = row.ok_or(ErrorCode::NotFound)?;
+    Ok(!human && !allows(&policy, ACT))
 }
 
 /// The one check before a tool is shown or called. `name` is what the caller wrote.
@@ -176,7 +190,8 @@ pub async fn usable(tx: &mut Tx<'_>, workspace: Id, actor: Id, name: &str) -> Re
         "waits" => return Err(No::Waits),
         _ => return Err(No::Off),
     }
-    if !row.get::<bool, _>("read_only") && server.pass.level < Level::Work {
+    let changes = !row.get::<bool, _>("read_only");
+    if changes && server.pass.level < Level::Work {
         return Err(No::Changes);
     }
     Ok(Usable {
@@ -187,7 +202,7 @@ pub async fn usable(tx: &mut Tx<'_>, workspace: Id, actor: Id, name: &str) -> Re
         about: row.get("about"),
         input: row.get("input"),
         pass: server.pass,
-        asks: row.get("destructive"),
+        asks: row.get("destructive") || changes && approves(tx, workspace, actor).await?,
     })
 }
 
@@ -341,6 +356,7 @@ pub async fn tool_find(
     let mut out = ToolFindOutput {
         tools: vec![],
         more: None,
+        untrusted: false,
         tool: None,
         next_step: String::new(),
     };
@@ -401,12 +417,14 @@ pub async fn tool_find(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
+    let approves = !viewer.allowed(ACT);
+    out.untrusted = !rows.is_empty();
     for row in &rows {
         let (slug, name): (&str, &str) = (row.get("slug"), row.get("name"));
         let about = sentence(row.get("about"));
         let kind = match (row.get("read_only"), row.get("destructive")) {
             (true, _) => "look",
-            (_, false) => "changes",
+            (_, false) if !approves => "changes",
             _ => "asks first",
         };
         out.tools.push(format!("{slug}/{name}  {about}  {kind}"));
