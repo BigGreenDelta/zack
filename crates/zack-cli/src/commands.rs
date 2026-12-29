@@ -30,7 +30,19 @@ pub fn print_line(text: &str) -> Result<()> {
 }
 /// A person may read this before they agree, so characters that nobody sees stand there as escapes.
 pub fn print_reply(reply: &Reply) -> Result<()> {
-    print_line(&spelled_json(&reply.body.to_string()))
+    let mut body = std::borrow::Cow::Borrowed(&reply.body);
+    if let Some(items) = reply.data()["items"].as_array() {
+        let marker = json!(zack_proto::NO_DEADLINE);
+        for (i, item) in items.iter().enumerate() {
+            if item["kind"] == "draft"
+                && item["expires_at"] == marker
+                && let Some(fields) = body.to_mut()["data"]["items"][i].as_object_mut()
+            {
+                fields.remove("expires_at");
+            }
+        }
+    }
+    print_line(&spelled_json(&body.to_string()))
 }
 
 /// The briefing cursor moves only after the text reached stdout. `next` stands at its end.

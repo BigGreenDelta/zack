@@ -542,7 +542,9 @@ struct Record {
 }
 
 pub(super) struct Plan<'a> {
-    source: &'a Source,
+    pub(super) source: &'a Source,
+    /// Do not copy a chat or its earlier text into the workspace archive.
+    pub(super) chats: HashSet<Id>,
     /// The accountable human behind each actor.
     owners: HashMap<Id, Id>,
     /// The humans whose private pages, drafts, meetings and so on these are, in v1 or in v2.
@@ -579,6 +581,12 @@ pub(super) fn plan<'a>(mapper: &Mapper<'_>, source: &'a Source) -> Plan<'a> {
     let people = people.filter(|a| a["kind"] == "human" && a["removed_at"].is_null());
     let mut plan = Plan {
         source,
+        chats: mapper
+            .items
+            .iter()
+            .filter(|i| i.table == "saved_chats")
+            .filter_map(|i| uuid(&i.row, "id"))
+            .collect(),
         owners: mapper.owners.clone(),
         private,
         pages: pages.collect(),
@@ -731,7 +739,12 @@ impl<'a> Plan<'a> {
                     .get(&(*table, id.as_str()))
                     .map_or((None, &[][..]), |(main, all)| (*main, all.as_slice()));
                 let mut data = Map::new();
+                let chat =
+                    *table == "doc_entry" && super::chats::citation(row, &self.chats).is_some();
                 for (column, value) in all {
+                    if chat && matches!(column.as_str(), "quote" | "source" | "source_ref") {
+                        continue;
+                    }
                     let how = columns
                         .iter()
                         .find(|(c, _)| c == column)
@@ -908,7 +921,11 @@ impl<'c> Blocks<'c> {
         Ok(Self { connection, what })
     }
     async fn next(&mut self) -> Result<Vec<Value>, String> {
-        let rows = sqlx::query("FETCH 200 FROM legacy")
+        let fetch = match self.what {
+            "source" | "event" => "FETCH 4 FROM legacy",
+            _ => "FETCH 200 FROM legacy",
+        };
+        let rows = sqlx::query(fetch)
             .fetch_all(&mut *self.connection)
             .await
             .map_err(|e| fail(self.what, &e))?;
@@ -928,10 +945,16 @@ async fn whole(
     out: &mut Writer<'_>,
 ) -> Result<(), String> {
     // `$1` is always bound, so that one cursor fits every query.
-    let sql = format!(
-        "SELECT to_jsonb(t) FROM \"{table}\" t WHERE cardinality($1::text[])>=0 ORDER BY t.id"
-    );
-    let mut blocks = Blocks::open(snapshot, table, &sql, &[]).await?;
+    let mut names = Vec::new();
+    let filter = if table == "source" {
+        names.extend(plan.chats.iter().map(Id::to_string));
+        "t.id NOT IN (SELECT unnest($1::text[])::uuid)"
+    } else {
+        "cardinality($1::text[])>=0"
+    };
+    let sql = format!("SELECT to_jsonb(t) FROM \"{table}\" t WHERE {filter} ORDER BY t.id");
+    let ids: Vec<_> = names.iter().map(String::as_str).collect();
+    let mut blocks = Blocks::open(snapshot, table, &sql, &ids).await?;
     loop {
         let rows = blocks.next().await?;
         if rows.is_empty() {
@@ -1029,18 +1052,25 @@ async fn events(
             out.report.impossible(reason, &name, rows.unsigned_abs());
         }
     }
-    let sql = "SELECT jsonb_build_object('id',e.id,'at',e.at,'created_at',e.created_at,'actor_id',e.actor_id,'via',e.via,'op',e.op,'entity',e.entity,
+    let restricted = super::extensions::restricted_history(plan.source);
+    // Only the extended schema with the access rules installed has acl_projects.
+    let projects = if restricted.is_empty() {
+        "NULL"
+    } else {
+        "to_jsonb(e)->'acl_projects'"
+    };
+    let sql = format!("SELECT jsonb_build_object('id',e.id,'at',e.at,'created_at',e.created_at,'actor_id',e.actor_id,'via',e.via,'op',e.op,'entity',e.entity,
             'entity_id',e.entity_id,'summary',e.summary,'audience',e.audience,'open',e.audience IS NULL,'reverts_id',e.reverts_id,'proposed',e.proposed,
-            'changes',e.changes)
-        FROM event e WHERE e.entity::text=ANY($1) ORDER BY e.at,e.id";
-    let mut blocks = Blocks::open(snapshot, "event", sql, &told_kinds()).await?;
+            'changes',e.changes,'acl_projects',{projects})
+        FROM event e WHERE e.entity::text=ANY($1) ORDER BY e.at,e.id");
+    let mut blocks = Blocks::open(snapshot, "event", &sql, &told_kinds()).await?;
     loop {
         let rows = blocks.next().await?;
         if rows.is_empty() {
             break;
         }
         for event in rows {
-            match told(plan, event) {
+            match told(plan, event, &restricted) {
                 Ok(records) => {
                     for record in records {
                         out.push(tx, record).await?;
@@ -1053,7 +1083,11 @@ async fn events(
     blocks.close().await
 }
 
-fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
+fn told(
+    plan: &Plan<'_>,
+    mut event: Value,
+    restricted: &HashSet<Id>,
+) -> Result<Vec<Record>, Nobody> {
     let id = event["id"].as_str().unwrap_or_default().to_owned();
     let (at, actor) = (time(&event, "at"), uuid(&event, "actor_id"));
     let entity = event["entity"].as_str().unwrap_or_default();
@@ -1066,6 +1100,12 @@ fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
         return Err(UNKNOWN);
     }
     let own = uuid(&event, "entity_id");
+    let saved = |kind: &str, id: Option<Id>| {
+        kind == "source" && id.is_some_and(|id| plan.chats.contains(&id))
+    };
+    if saved(entity, own) {
+        return Err("saved chat history stays in v1");
+    }
     let mut itself = false;
     for change in changes {
         let (kind, id) = (
@@ -1081,7 +1121,7 @@ fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
     }
     let private = one(private)?;
     // v1 told everybody only where it kept no list. An empty list named nobody.
-    let readers: Vec<Reader> = if event["open"] == true {
+    let mut readers: Vec<Reader> = if event["open"] == true {
         vec![private]
     } else {
         let named: BTreeSet<Id> = list(&event, "audience")
@@ -1091,14 +1131,52 @@ fn told(plan: &Plan<'_>, mut event: Value) -> Result<Vec<Record>, Nobody> {
             .collect();
         named.into_iter().map(Some).collect()
     };
+    if !restricted.is_empty() {
+        // A move can attach a project to an older event. Also check the changes
+        // themselves on backups made before v1 installed its event triggers.
+        let mut refs = vec![];
+        ids(&event["changes"], "", &mut refs);
+        ids(&event["acl_projects"], "", &mut refs);
+        if own.is_some_and(|id| restricted.contains(&id))
+            || refs.iter().any(|(_, id)| restricted.contains(id))
+        {
+            // Intersect with the original audience. Never add a new reader.
+            readers.retain(|reader| {
+                reader.is_none_or(|id| {
+                    plan.source.rows("actor").iter().any(|a| {
+                        uuid(a, "id") == Some(id) && a["kind"] == "human" && a["role"] == "owner"
+                    })
+                })
+            });
+        }
+    }
     if readers.is_empty() {
         return Err(GONE);
     }
     if let Some(fields) = event.as_object_mut() {
+        fields.remove("acl_projects");
         fields.remove("open");
     }
     if let Some(changes) = event["changes"].as_array_mut() {
-        changes.retain(|c| tells(c["entity"].as_str().unwrap_or_default()));
+        // Check the original audience above before stripping private chat changes.
+        changes.retain_mut(|c| {
+            let kind = c["entity"].as_str().unwrap_or_default();
+            if !tells(kind) || saved(kind, uuid(c, "id")) {
+                return false;
+            }
+            if kind == "doc_entry" {
+                for side in ["before", "after"] {
+                    if super::chats::citation(&c[side], &plan.chats).is_some()
+                        && let Some(fields) = c[side].as_object_mut()
+                    {
+                        fields.remove("quote");
+                        fields.remove("source");
+                        fields.remove("source_ref");
+                    }
+                }
+            }
+            true
+        });
     }
     Ok(readers
         .into_iter()
@@ -1145,7 +1223,9 @@ impl Writer<'_> {
         let row = json!({"workspace_id":self.workspace,"id":id,"source_table":r.table,"source_id":r.id,"at":r.at,
             "actor_id":r.actor,"private_to":r.reader,"subject":r.subject,"data":r.data});
         self.waiting.push((row, source, name, digest));
-        if self.waiting.len() >= 200 {
+        if self.waiting.len() >= 200
+            || matches!(r.table, "source" | "event") && self.waiting.len() >= 4
+        {
             self.flush(tx).await?;
         }
         Ok(())
@@ -1196,7 +1276,7 @@ impl Writer<'_> {
 
 const REMOVED: &str = "[removed by the import]";
 /// Take out what is a secret by its name or by its form. People paste tokens into comments.
-fn scrub(value: &mut Value) -> u64 {
+pub(super) fn scrub(value: &mut Value) -> u64 {
     match value {
         Value::Object(fields) => fields
             .iter_mut()

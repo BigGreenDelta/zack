@@ -38,6 +38,21 @@ fn normalized(s: &str) -> String {
     positions(s).map(|(_, c)| c).collect()
 }
 
+/// A second v1 address resolves only through this workspace's own import.
+pub async fn canonical(tx: &mut Tx<'_>, workspace: Id, chat: Id) -> Result<Id, ErrorCode> {
+    let target = sqlx::query_scalar(
+        "SELECT split_part(target_ref,':',2)::uuid FROM migration_map
+         WHERE workspace_id=$1 AND source_instance=$1::uuid::text AND source_table='source'
+           AND source_id=$2::uuid::text AND target_ref LIKE 'saved:%'",
+    )
+    .bind(workspace)
+    .bind(chat)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(target.unwrap_or(chat))
+}
+
 /// Store a position in the transcript instead of another copy of the passage.
 /// After a redaction, never substitute different words at that position.
 pub(crate) async fn verify(
@@ -45,12 +60,13 @@ pub(crate) async fn verify(
     viewer: &Viewer,
     chat: Id,
     quote: Option<&str>,
-) -> Result<Option<String>, ErrorCode> {
+) -> Result<(Id, Option<String>), ErrorCode> {
     scope(tx, viewer.connection).await?;
     // Even an agent allowed to edit pages cannot publish a private citation.
     if viewer.actor != viewer.reader {
         return Err(Forbidden);
     }
+    let chat = canonical(tx, viewer.workspace, chat).await?;
     let text: String = sqlx::query_scalar(
         "SELECT transcript FROM saved_chats
          WHERE workspace_id=$1 AND owner_id=$2 AND id=$3",
@@ -62,24 +78,24 @@ pub(crate) async fn verify(
     .await
     .map_err(db)?
     .ok_or(NotFound)?;
-    let location = if let Some(q) = quote {
-        nonblank(q)?;
-        if q.chars().count() > 4000 {
-            return Err(InvalidInput);
-        }
-        let words = normalized(q.trim());
-        let haystack = normalized(&text);
-        let at = haystack.find(&words).ok_or(InvalidInput)?;
-        let mut span = positions(&text)
-            .skip(haystack[..at].chars().count())
-            .take(words.chars().count());
-        let (start, _) = span.next().ok_or(InvalidInput)?;
-        let length = span.last().map_or(1, |(end, _)| end - start + 1);
-        Some(format!("{start}:{length}:{:x}", Sha256::digest(words)))
-    } else {
-        None
-    };
-    Ok(location)
+    Ok((chat, quote.map(|q| location(&text, q)).transpose()?))
+}
+
+/// Locate the original words without storing a second copy in a shared row.
+pub fn location(text: &str, q: &str) -> Result<String, ErrorCode> {
+    nonblank(q)?;
+    if q.chars().count() > 4000 {
+        return Err(InvalidInput);
+    }
+    let words = normalized(q.trim());
+    let haystack = normalized(text);
+    let at = haystack.find(&words).ok_or(InvalidInput)?;
+    let mut span = positions(text)
+        .skip(haystack[..at].chars().count())
+        .take(words.chars().count());
+    let (start, _) = span.next().ok_or(InvalidInput)?;
+    let length = span.last().map_or(1, |(end, _)| end - start + 1);
+    Ok(format!("{start}:{length}:{:x}", Sha256::digest(words)))
 }
 
 fn passage(excerpt: &str, location: &str) -> Option<String> {

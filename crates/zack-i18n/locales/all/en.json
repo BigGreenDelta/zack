@@ -4194,6 +4194,8 @@
   "widgets.ctrl": "Ctrl",
   "widgets.draft": "Draft",
   "widgets.private": "Private",
+  "wiki.page_limit": "This text is too long for this page.",
+  "wiki.restore_limit": "A page and each version must fit in 256 KiB to restore it. Keep larger pages in the archive. House rules allow 1,200 bytes for the team and 600 per person.",
   "wiki.actions_for": "Actions for {{name}}",
   "wiki.added.one": "1 line added",
   "wiki.added.other": "{{count}} lines added",

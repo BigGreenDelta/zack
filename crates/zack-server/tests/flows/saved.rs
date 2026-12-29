@@ -820,3 +820,81 @@ async fn browser_redaction_is_bound_to_the_owner_and_speaks_both_languages() {
     assert!(read.body.contains("Dawn at the [removed]"));
     assert!(!read.body.contains("lake"));
 }
+
+#[tokio::test]
+async fn shared_pages_and_facts_only_link_to_the_readers_saved_chats() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (_, email) = lab.human("noor", "owner").await;
+    let other = lab.sign_in(&email).await;
+    let saved = lab
+        .browser_op(&cookie, "saved.add", &part("Original private text"))
+        .await
+        .is(200)
+        .json();
+    let id = saved["data"]["id"].as_str().unwrap();
+    let alias = Id::new_v4();
+    sqlx::query("INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest)
+        VALUES($1,$1::uuid::text,'source',$2,$3,'')")
+        .bind(lab.ws).bind(alias.to_string()).bind(format!("saved:{id}")).execute(&lab.pool).await.unwrap();
+    let page = lab
+        .put_page(
+            owner,
+            "journal",
+            "Journal",
+            "workspace",
+            &format!("See source:{id} or [earlier](/wiki/saved/{alias}) and [[source:{id}|chat]]."),
+        )
+        .await;
+    let fact = lab
+        .put_fact(page, owner, "Read this fact", &format!("page:{page}"))
+        .await;
+    sqlx::query("UPDATE memory_facts SET source=$1 WHERE workspace_id=$2 AND id=$3")
+        .bind(format!("source:{id}"))
+        .bind(lab.ws)
+        .bind(fact)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    lab.put_fact(
+        page,
+        owner,
+        &format!("Another fact\n\nReference: source:{alias}"),
+        &format!("page:{page}"),
+    )
+    .await;
+    let mine = lab.get("/wiki/journal", &cookie).await.is(200);
+    let theirs = lab.get("/wiki/journal", &other).await.is(200);
+    assert_eq!(
+        mine.body
+            .matches(&format!(r#"href="/wiki/saved/{id}""#))
+            .count(),
+        3
+    );
+    assert_eq!(
+        mine.body
+            .matches(&format!(r#"href="/wiki/saved/{alias}""#))
+            .count(),
+        2
+    );
+    assert!(theirs.body.contains("Read this fact"));
+    assert!(!theirs.body.contains("href=\"/wiki/saved/"));
+    for path in [format!("/wiki/saved/{id}"), format!("/wiki/saved/{alias}")] {
+        assert!(
+            lab.get(&path, &cookie)
+                .await
+                .is(200)
+                .body
+                .contains("Original private text")
+        );
+        lab.get(&path, &other).await.is(404);
+    }
+    lab.browser_op(&cookie, "saved.delete", &json!({"id":id,"expected":"1"}))
+        .await
+        .is(200);
+    let after = lab.get("/wiki/journal", &cookie).await.is(200);
+    assert!(!after.body.contains("href=\"/wiki/saved/"));
+    lab.get(&format!("/wiki/saved/{alias}"), &cookie)
+        .await
+        .is(404);
+}

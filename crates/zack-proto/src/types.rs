@@ -6,6 +6,9 @@ pub type Id = uuid::Uuid;
 pub type Time = chrono::DateTime<chrono::Utc>;
 pub type Date = chrono::NaiveDate;
 
+/// Older REST and sync clients require a timestamp even for a draft with no deadline.
+pub const NO_DEADLINE: Time = Time::from_timestamp(253_402_300_799, 0).unwrap();
+
 /// Pinned by the transport, never deserialized from operation input.
 #[derive(Clone, Copy)]
 pub struct AuthContext {

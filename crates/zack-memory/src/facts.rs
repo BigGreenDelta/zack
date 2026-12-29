@@ -165,7 +165,7 @@ pub async fn record_with_grant(
         if input.source.is_some() {
             return Err(ErrorCode::InvalidInput);
         }
-        let location = saved::verify(tx, viewer, chat, input.quote.as_deref()).await?;
+        let (chat, location) = saved::verify(tx, viewer, chat, input.quote.as_deref()).await?;
         (page.canonical(), None, None, Some((chat, location)))
     } else {
         let source = scope::resolve(tx, viewer, &input.source_ref).await?;

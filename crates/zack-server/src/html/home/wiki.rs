@@ -3,7 +3,13 @@ use super::*;
 type Parents = std::collections::HashMap<String, (Id, Option<String>)>;
 
 /// Only server paths are links. A supplied label or quote is always plain text.
-fn citation(fact: &Fact, parents: &Parents, fallback: &str, full: bool) -> String {
+fn citation(
+    fact: &Fact,
+    links: &saved::Links,
+    parents: &Parents,
+    fallback: &str,
+    full: bool,
+) -> String {
     let reference = fact.source_ref.to_string();
     let label = cut(fact.source.as_deref().unwrap_or(fallback), 400);
     let parent = parents.get(&reference);
@@ -11,17 +17,23 @@ fn citation(fact: &Fact, parents: &Parents, fallback: &str, full: bool) -> Strin
         Some((_, Some(key))) => format!("{} · {label}", esc(key)),
         _ => label,
     };
-    let path = match &fact.source_ref {
-        Ref::Object { kind, id } if kind == "saved" => Some(format!("/wiki/saved/{id}")),
-        Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
-        Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
-        Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
-        Ref::Object { kind, .. } if kind == "comment" => {
-            parent.map(|(id, _)| format!("/issues/{id}#comments"))
-        }
-        Ref::Object { kind, .. } if kind == "fact" => parent.map(|(id, _)| format!("/wiki/{id}")),
-        _ => None,
-    };
+    let path = fact
+        .source
+        .as_deref()
+        .and_then(|s| links.path(s.trim()))
+        .or_else(|| match &fact.source_ref {
+            Ref::Object { kind, id } if kind == "saved" => Some(format!("/wiki/saved/{id}")),
+            Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
+            Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
+            Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
+            Ref::Object { kind, .. } if kind == "comment" => {
+                parent.map(|(id, _)| format!("/issues/{id}#comments"))
+            }
+            Ref::Object { kind, .. } if kind == "fact" => {
+                parent.map(|(id, _)| format!("/wiki/{id}"))
+            }
+            _ => None,
+        });
     let source = match path {
         Some(path) => format!("<a href=\"{path}\">{label}</a>"),
         None => label,
@@ -93,6 +105,7 @@ pub(super) async fn wiki_page(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let (name, tool) = actor(&mut tx, p.workspace, page.author).await?;
+    let links = saved::Links::load(&mut tx, caller, &page.markdown, &known.items).await?;
     drop(tx);
     let who = match tool {
         Some(tool) => format!(
@@ -103,7 +116,7 @@ pub(super) async fn wiki_page(
         None => cut(&name, 80),
     };
     let mut text = Bounded::new(room(18_000));
-    markdown(&page.markdown, &mut text);
+    linked_markdown(&page.markdown, &mut text, &links);
     let mut main = format!(
         "<article class=\"card\"><div class=\"top\"><code>{}</code><span>{w0}</span></div><h1>{}</h1>{}{}</article>",
         cut(&page.slug, 120),
@@ -178,8 +191,8 @@ pub(super) async fn wiki_page(
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
             "<li><div><span>{}<small>{w0} · {}</small></span><span class=\"chip\">{}</span></div></li>",
-            cut(&fact.text, if full { 4000 } else { 800 }),
-            citation(fact, &parents, fallback, full),
+            links.prose(cut(&fact.text, if full { 4000 } else { 800 })),
+            citation(fact, &links, &parents, fallback, full),
             words(kind.as_str().unwrap_or_default()),
             w0 = t!("home.since", valid_from = day(fact.valid_from))
         ));
@@ -214,7 +227,13 @@ mod tests {
             "author":id,"valid_from":"2026-01-01T00:00:00Z"
         }))
         .unwrap();
-        let html = citation(&fact, &Default::default(), "Guide", false);
+        let html = citation(
+            &fact,
+            &Default::default(),
+            &Default::default(),
+            "Guide",
+            false,
+        );
         assert!(html.contains(&format!("href=\"/wiki/{id}\"")));
         assert!(html.contains("&lt;b&gt;Notes&lt;/b&gt;"));
         assert!(html.contains("A &amp; B"));

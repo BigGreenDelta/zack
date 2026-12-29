@@ -150,6 +150,7 @@ async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Respon
     let data = fetch(app, caller, Input::SavedGet(Box::new(input))).await?;
     let saved: SavedGetOutput = serde_json::from_value(data).map_err(|_| ErrorCode::Unavailable)?;
     let chat = saved.chat;
+    let id = chat.id;
     let mut main = format!(
         r#"<article class="card"><a href="/wiki/saved">{title}</a><h1>{}</h1>
         <p>{} · {} · {} · {}</p>"#,
@@ -301,4 +302,67 @@ pub(super) async fn change(
         }
     };
     run.await.unwrap_or_else(home::unread)
+}
+
+/// References in shared prose are labels, never permission to read the chat.
+#[derive(Default)]
+pub(super) struct Links(std::collections::HashMap<Id, Id>);
+
+fn references(text: &str) -> impl Iterator<Item = (usize, usize, Id)> + '_ {
+    text.match_indices(['s', '/']).filter_map(move |(at, _)| {
+        let rest = &text[at..];
+        let prefix = ["source:", "/wiki/saved/"]
+            .into_iter()
+            .find(|p| rest.starts_with(p))?;
+        let end = at + prefix.len() + 36;
+        let id = text.get(at + prefix.len()..end)?.parse().ok()?;
+        Some((at, end, id))
+    })
+}
+
+impl Links {
+    pub(super) async fn load(
+        tx: &mut Tx<'_>,
+        caller: &Caller,
+        markdown: &str,
+        facts: &[zack_proto::Fact],
+    ) -> Result<Self, ErrorCode> {
+        let texts = std::iter::once(markdown).chain(
+            facts
+                .iter()
+                .flat_map(|f| [f.text.as_str(), f.source.as_deref().unwrap_or_default()]),
+        );
+        let ids: Vec<_> = texts.flat_map(references).map(|(_, _, id)| id).collect();
+        zack_core::saved::addresses(tx, caller.principal, &ids)
+            .await
+            .map(Self)
+    }
+
+    pub(super) fn path(&self, text: &str) -> Option<String> {
+        let (0, end, id) = references(text).next()? else {
+            return None;
+        };
+        (end == text.len() && self.0.contains_key(&id)).then(|| format!("/wiki/saved/{id}"))
+    }
+
+    pub(super) fn prose(&self, escaped: String) -> String {
+        if self.0.is_empty() {
+            return escaped;
+        }
+        let mut result = String::new();
+        let mut last = 0;
+        for (at, end, id) in references(&escaped) {
+            if self.0.contains_key(&id) {
+                result.push_str(&escaped[last..at]);
+                let _ = write!(
+                    result,
+                    r#"<a href="/wiki/saved/{id}">{}</a>"#,
+                    &escaped[at..end]
+                );
+                last = end;
+            }
+        }
+        result.push_str(&escaped[last..]);
+        result
+    }
 }

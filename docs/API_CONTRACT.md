@@ -184,6 +184,8 @@ PageOrProposal = page(value:Page) | proposal(value:Proposal)
 Resolution = {proposal:Proposal,applied?:VersionedRef}
 ```
 
+For a draft without a deadline, REST and sync send `expires_at` as `9999-12-31T23:59:59Z` for older clients. MCP, the CLI and exports omit the field.
+
 A project may use its own issue numbers. On the project page choose `Issue prefix`, type `MAR` and press Enter. Clear the field to return to workspace numbers. The same setting is available with `zack project save --name Maps --slug maps --tier firma --health unknown --prefix MAR`. On an edit, omitting `prefix` keeps it and null clears it. Use 2 to 10 ASCII letters or digits, starting with a letter. Zack folds them to uppercase and reserves `Z` and `ZCK` for workspace numbers.
 
 The first time a project chooses a prefix, its existing issues get numbers from 1 in workspace order. An issue always keeps its workspace `number`. Show `key` when present, otherwise `Z-<number>`. A move assigns a number in the destination project and moving back restores the earlier one. Every prefix and number stays reserved, even after deletion. The issue's `aliases` list includes its current and earlier project keys. All of them work with `issue.get`, search, wiki links like `[[MAR-1]]` and browser links like `/issues/MAR-1`, subject to the same visibility rules. Use uppercase in stored references. Lowercase names in wiki links still name pages.

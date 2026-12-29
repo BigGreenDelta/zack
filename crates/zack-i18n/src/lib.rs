@@ -497,6 +497,16 @@ mod tests {
     }
 
     #[test]
+    fn restoring_an_oversized_archive_explains_the_live_limit() {
+        for (lang, message, hint) in [(0, "too long", "archive"), (1, "zu lang", "Archiv")] {
+            speak(lang);
+            assert!(t!("wiki.page_limit").contains(message));
+            assert!(t!("wiki.restore_limit").contains("256 KiB"));
+            assert!(t!("wiki.restore_limit").contains(hint));
+        }
+    }
+
+    #[test]
     fn project_keys_read_in_both_languages() {
         speak(0);
         assert_eq!(t!("linear-edit.prefix", key = "MAR"), "Issue prefix MAR");

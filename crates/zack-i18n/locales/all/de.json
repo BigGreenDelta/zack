@@ -4194,6 +4194,8 @@
   "widgets.ctrl": "Strg",
   "widgets.draft": "Entwurf",
   "widgets.private": "Privat",
+  "wiki.page_limit": "Dieser Text ist für diese Seite zu lang.",
+  "wiki.restore_limit": "Zum Wiederherstellen dürfen die Seite und jede Version höchstens 256 KiB groß sein. Lass größere Seiten im Archiv. Hausregeln erlauben 1.200 Bytes für das Team und 600 pro Person.",
   "wiki.actions_for": "Aktionen für {{name}}",
   "wiki.added.one": "1 Zeile neu",
   "wiki.added.other": "{{count}} Zeilen neu",

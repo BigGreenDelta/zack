@@ -56,6 +56,10 @@ impl Writer<'_> {
 }
 /// The common part of Markdown. All text is escaped, so stored HTML stays text.
 pub(super) fn markdown(text: &str, out: &mut Bounded) {
+    linked_markdown(text, out, &saved::Links::default());
+}
+fn linked_markdown(text: &str, out: &mut Bounded, links: &saved::Links) {
+    let inline = |s: &str| inline(s, links);
     let mut w = Writer { out, open: None };
     let mut fence = None;
     for line in text.lines() {
@@ -135,19 +139,19 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
     let digits = number.len() <= 9 && number.bytes().all(|b| b.is_ascii_digit());
     Some((number.parse().ok().filter(|_| digits)?, item))
 }
-fn inline(text: &str) -> String {
+fn inline(text: &str, links: &saved::Links) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some(at) = rest.find(['`', '*', '[', '!', '{']) {
-        out.push_str(&prose(&rest[..at]));
+        out.push_str(&links.prose(prose(&rest[..at])));
         rest = &rest[at..];
-        let (html, used) = span(rest).unwrap_or_else(|| (rest[..1].into(), 1));
+        let (html, used) = span(rest, links).unwrap_or_else(|| (rest[..1].into(), 1));
         out.push_str(&html);
         rest = &rest[used..];
     }
-    out + &prose(rest)
+    out + &links.prose(prose(rest))
 }
 /// The span that starts here, and how many bytes of the text it takes.
-fn span(text: &str) -> Option<(String, usize)> {
+fn span(text: &str, links: &saved::Links) -> Option<(String, usize)> {
     let between = |open: &str, close: &str| {
         let (inner, _) = text.strip_prefix(open)?.split_once(close)?;
         (!inner.is_empty()).then_some((inner, open.len() + inner.len() + close.len()))
@@ -160,7 +164,9 @@ fn span(text: &str) -> Option<(String, usize)> {
     }
     if let Some((link, used)) = between("[[", "]]") {
         let (slug, label) = link.split_once('|').unwrap_or((link, link));
-        let path = if Ref::is_issue_key(slug) {
+        let path = if let Some(path) = links.path(slug) {
+            path
+        } else if Ref::is_issue_key(slug) {
             issue_path(slug)?
         } else {
             wiki_path(slug)?
@@ -193,7 +199,11 @@ fn span(text: &str) -> Option<(String, usize)> {
         return None;
     }
     // Version 1 wrote links between pages like this.
-    let page = zack_proto::wiki_address(url).and_then(wiki_path);
+    let page = links.path(url).or_else(|| {
+        zack_proto::wiki_address(url)
+            .filter(|slug| !matches!(saved::address(slug), Some(saved::Address::Chat(_))))
+            .and_then(wiki_path)
+    });
     let web = url.starts_with("https://")
         || url.starts_with("http://")
         || zack_proto::original::page(url).is_some();
@@ -648,7 +658,7 @@ pub(super) async fn needs(
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
              WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
-             AND p.state='pending' AND p.expires_at>now()
+             AND p.state='pending' AND (p.expires_at IS NULL OR p.expires_at>now())
            UNION ALL
            SELECT i.id,'review',i.review_at,who.name,NULL,zack_issue_key(i),CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
                   i.title,NULL,true,NULL::uuid FROM issues i
@@ -980,6 +990,39 @@ pub(super) async fn wiki_post(
     run.await.unwrap_or_else(unread)
 }
 
+// A draft has no live issue number. Its old number still names the proposal
+// after approval, when the new issue may have a different number and audience.
+async fn draft_bookmark(tx: &mut Tx<'_>, viewer: &Viewer, key: Ref) -> Result<Response, ErrorCode> {
+    let (table, name) = match key {
+        Ref::Issue(n) => ("task#number", n.to_string()),
+        Ref::IssueKey(name) => ("task#key", name),
+        _ => return Err(ErrorCode::NotFound),
+    };
+    let row: Option<(Id, Id, bool)> = sqlx::query_as(
+        "SELECT p.id,p.target_id,p.state='accepted' FROM migration_map m
+         JOIN proposals p ON p.workspace_id=m.workspace_id AND m.target_ref='proposal:'||p.id
+         WHERE m.workspace_id=$1 AND m.source_table=$2 AND m.source_id=$3
+           AND p.kind='draft' AND p.op='issue.create' AND p.archived_at IS NULL
+           AND (p.state='accepted' OR (p.state='pending' AND p.reviewer_id=$4
+                AND (p.expires_at IS NULL OR p.expires_at>now())))",
+    )
+    .bind(viewer.workspace)
+    .bind(table)
+    .bind(name)
+    .bind(viewer.actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let (proposal, issue, accepted) = row.ok_or(ErrorCode::NotFound)?;
+    if !accepted {
+        return Ok(redirect(&format!("/approve/{proposal}")));
+    }
+    if !zack_core::access::visible(tx, viewer, "issue", issue).await? {
+        return Err(ErrorCode::NotFound);
+    }
+    Ok(redirect(&format!("/issues/{issue}")))
+}
+
 pub(super) async fn issue(
     State(app): AppRef,
     Path(id): Path<String>,
@@ -994,8 +1037,11 @@ pub(super) async fn issue(
                     let p = caller.principal;
                     let mut tx = app.scoped(p.workspace, p.actor).await?;
                     let viewer = Viewer::load(&mut tx, p).await?;
-                    let (_, id) = zack_core::access::resolve(&mut tx, &viewer, &key).await?;
-                    return Ok(redirect(&format!("/issues/{id}")));
+                    return match zack_core::access::resolve(&mut tx, &viewer, &key).await {
+                        Ok((_, id)) => Ok(redirect(&format!("/issues/{id}"))),
+                        Err(ErrorCode::NotFound) => draft_bookmark(&mut tx, &viewer, key).await,
+                        Err(code) => Err(code),
+                    };
                 }
                 let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
                 issue_page(&app, &caller, id, all(&parts), 200, None, "").await
@@ -1395,7 +1441,8 @@ mod tests {
         let file = format!("/attachments/{}", Id::nil());
         let text = format!("**Here** ![]({old} \"=480\") and [A&B]({file}) `![code]({file})`");
         for (lang, name) in [("en", "file"), ("de", "Datei")] {
-            let html = crate::lang::follow(Some(lang), async { inline(&text) }).await;
+            let html =
+                crate::lang::follow(Some(lang), async { inline(&text, &Default::default()) }).await;
             assert_eq!(
                 html,
                 format!(
@@ -1410,7 +1457,10 @@ mod tests {
             format!("//example.org{file}"),
             "/attachments/no-id".into(),
         ] {
-            assert!(!inline(&format!("![x]({bad})")).contains("<a"), "{bad}");
+            assert!(
+                !inline(&format!("![x]({bad})"), &Default::default()).contains("<a"),
+                "{bad}"
+            );
         }
     }
     #[test]
@@ -1421,6 +1471,7 @@ mod tests {
             "<p><a href=\"/wiki/ops/fees\">Fees &amp; more</a></p>"
         );
         assert!(html("- [a](/wiki/fees/#top)").contains("<a href=\"/wiki/fees\">a</a>"));
+        assert!(html("[a](/wiki/saved/notes)").contains("<a href=\"/wiki/saved/notes\">a</a>"));
         for text in [
             "[a](/wiki/)",
             "[a](/wiki/A\"b)",
