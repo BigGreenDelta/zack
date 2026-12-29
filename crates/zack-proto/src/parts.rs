@@ -62,7 +62,10 @@ impl Part {
             Self::Contacts => {
                 matches!(
                     kind,
-                    EntityKind::Contact | EntityKind::Company | EntityKind::Deal
+                    EntityKind::Contact
+                        | EntityKind::ContactNote
+                        | EntityKind::Company
+                        | EntityKind::Deal
                 )
             }
             Self::Wiki => matches!(kind, EntityKind::Page | EntityKind::Fact),
@@ -81,7 +84,16 @@ pub fn narrow(search: &mut SearchInput, off: &[Part]) -> bool {
     let asked = search.kinds.clone().filter(|kinds| !kinds.is_empty());
     let all = || {
         vec![
-            Issue, Project, Page, Fact, Actor, Comment, Contact, Company, Deal,
+            Issue,
+            Project,
+            Page,
+            Fact,
+            Actor,
+            Comment,
+            Contact,
+            ContactNote,
+            Company,
+            Deal,
         ]
     };
     let mut kinds = asked.unwrap_or_else(all);
