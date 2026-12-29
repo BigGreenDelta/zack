@@ -284,6 +284,30 @@ async fn a_session_of_a_person_is_one_card() {
         assert_eq!(asked.len(), 1);
     }
 }
+/// Zack in the window says how that was started, because the window can be closed by the time that
+/// the session goes on. How the listener was started says nothing about it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_says_how_it_was_started() {
+    let shop = Shop::new().await;
+    shop.says(json!({"paused":{"go":CARD}}));
+    let seat = shop.desk.seat(1);
+    let record = format!("claude/projects/p/{}.jsonl", seat.session);
+    let limit = ends("limit", soon(60));
+    shop.desk.bench.home.write(&record, &format!("{limit}\n"));
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    let (mut window, input, entry) = client(&shop.desk).await;
+    let busy = fs::read_to_string(&entry).unwrap();
+    fs::write(&entry, busy.replace("busy", "idle")).unwrap();
+    until("the question", || !shop.accounts().is_empty()).await;
+    let id = shop.accounts()[0]["ask"].as_str().unwrap().parse().unwrap();
+    let asked = shop.desk.asks().get(id).unwrap().unwrap().seat;
+    assert!(asked.path.is_some());
+    let trouble = asked.terms.unwrap().trouble().unwrap_or_default();
+    assert!(!trouble.contains("how it was started"), "{trouble}");
+    drop(input);
+    window.kill().await.unwrap();
+    child.kill().await.unwrap();
+}
 fn time(account: &Value) -> chrono::DateTime<chrono::Utc> {
     let at = &account["halted"]["limited_until"];
     at.as_str().unwrap().parse().unwrap()

@@ -18,7 +18,7 @@ use crate::{
     runner,
     seat::{self, Host, Look, Mark, Proof, Seat},
     t3::{self, Stand, Thread},
-    terms::{self, Allowed},
+    terms::{self, Allowed, Terms},
     window,
 };
 use reqwest::Method;
@@ -453,7 +453,14 @@ impl Waker {
 
     // ---- Who is open ----
 
-    pub fn attach(&self, peer: u64, to: &mpsc::UnboundedSender<Value>, open: Vec<Open>) {
+    pub fn attach(&self, peer: u64, to: &mpsc::UnboundedSender<Value>, mut open: Vec<Open>) {
+        // All of them are in one client, and the first one says how that was started.
+        if let Some((first, more)) = open.split_first_mut() {
+            for open in more.iter_mut().filter(|o| o.seat.terms.is_none()) {
+                open.seat.path.clone_from(&first.seat.path);
+                open.seat.terms.clone_from(&first.seat.terms);
+            }
+        }
         let mut noted = held(&self.noted);
         // A window can show another session and then this one again.
         noted.retain(|(line, id)| *line != peer || open.iter().any(|o| o.seat.id() == *id));
@@ -2270,11 +2277,15 @@ impl Waker {
     }
     /// The one card about this limit of this session.
     async fn limited(&self, id: Id, mut seat: Seat, ending: &Ending, asks: &[Ask]) -> Result<()> {
-        // A window does not say how it was started. Whatever it asked before does.
+        // An older Zack in the window does not say how that was started. What it asked before does.
         let same = |a: &&Ask| a.seat.same(&seat) && a.seat.terms.is_some();
-        if let Some(known) = asks.iter().rev().find(same) {
-            seat = known.seat.clone();
+        if seat.terms.is_none() {
+            let known = asks.iter().rev().find(same).map(|a| a.seat.clone());
+            seat = known.unwrap_or(seat);
         }
+        // Never how this listener was started, which is what `begin` would look at.
+        let unknown = || Terms::unknown("how it was started");
+        seat.terms.get_or_insert_with(unknown);
         let issue = asks.iter().rev();
         let mut issue = issue.filter(|a| a.role == Role::Stand && a.leaves.is_none());
         let issue = issue.find(|a| a.seat.same(&seat)).map(|a| a.request);

@@ -14,7 +14,8 @@ use crate::{
     error::{Error, Result},
     os,
     seat::{self, Host, Seat},
-    terms, wake,
+    terms::{self, Terms},
+    wake,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -104,6 +105,8 @@ pub struct Bridge {
     told: Mutex<HashSet<String>>,
     connected: AtomicBool,
     started: AtomicBool,
+    /// How the client above this process was started: where it finds commands, and its rules.
+    start: tokio::sync::OnceCell<(Option<String>, Option<Terms>)>,
     /// Something changed that the listener should hear at once.
     news: tokio::sync::Notify,
 }
@@ -122,6 +125,7 @@ impl Bridge {
             told: Default::default(),
             connected: Default::default(),
             started: Default::default(),
+            start: Default::default(),
             news: Default::default(),
         }))
     }
@@ -326,6 +330,30 @@ impl Bridge {
         open.sort_by(|a, b| a.seat.session.cmp(&b.seat.session));
         open
     }
+    /// The line about these sessions. They are all in one client, so the first one says for all how
+    /// that was started. When the window is closed, nobody can read it any more.
+    async fn attach(&self, open: &[Open]) -> String {
+        let line = |open: &[Open]| format!("{}\n", json!({"type":"attach","open":open}));
+        let mut told = open.to_vec();
+        if let Some(first) = told.first_mut().filter(|first| !first.seat.hosted) {
+            let mut seat = first.seat.clone();
+            let learn = move || {
+                seat.learn_terms();
+                let path = std::env::var("PATH").ok();
+                (path, seat.terms)
+            };
+            let start = self.start.get_or_init(async || {
+                let learned = tokio::task::spawn_blocking(learn).await;
+                learned.unwrap_or_default()
+            });
+            (first.seat.path, first.seat.terms) = start.await.clone();
+        }
+        let whole = line(&told);
+        match whole.len() < daemon::MAX_IPC as usize {
+            true => whole,
+            false => line(open),
+        }
+    }
     /// Keeps the line to the listener until the client ends this process.
     pub async fn run(self: Arc<Self>) {
         let mut attempt = 0;
@@ -355,8 +383,8 @@ impl Bridge {
                 .as_ref()
                 .is_some_and(|(old, at)| *old == open && at.elapsed() < REPEAT);
             if !known {
-                let news = json!({"type":"attach","open":open});
-                write.write_all(format!("{news}\n").as_bytes()).await?;
+                let news = self.attach(&open).await;
+                write.write_all(news.as_bytes()).await?;
                 if self.host == Host::Claude && !open.is_empty() {
                     // The window shows one session. An earlier one is opened again when it returns.
                     let shows = |session: &String| open.iter().any(|o| o.seat.session == *session);
