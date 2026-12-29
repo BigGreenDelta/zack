@@ -5,6 +5,7 @@
 //! same, so its numbers are the ones that somebody said yes to.
 use super::super::{hand, home, notes};
 use super::blend::{Here, blend, columns, word};
+use super::deals::{self, Ends, Free};
 use super::links::{Linked, Links, accounts, link, only, source};
 use super::shape::{self, Shaped, To};
 use super::{Next, ORDER, Run, finish, setup, values};
@@ -613,15 +614,15 @@ async fn states(
     .map_err(db)?;
     let mut out = HashMap::new();
     for (id, row) in rows {
-        let Value::Object(mut row) = row else {
+        let Value::Object(row) = row else {
             continue;
         };
         let mut state = fresh(of, 0);
         state.rev = row.get("rev").and_then(Value::as_i64);
         state.gone = row.get("archived_at").is_some_and(|v| !v.is_null());
         state.by_hand = row
-            .remove("by_hand")
-            .and_then(|v| serde_json::from_value(v).ok())
+            .get("by_hand")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or_default();
         state.flat = flatten(of, row);
         out.insert(id, state);
@@ -738,14 +739,39 @@ async fn records(
     keys.dedup();
     let mut fits = fits(tx, viewer, run, of, &keys, first).await?;
 
+    let ends = |shaped: &Shaped, column: &str| -> Vec<Id> {
+        let mine = shaped.refs.iter().filter(|(c, ..)| *c == column);
+        let mine = mine.flat_map(|(_, kind, to)| to.iter().map(|to| (*kind, to.clone())));
+        mine.filter_map(|to| *refs.ids.get(&to)?).collect()
+    };
+    let ends: Vec<Ends> = all
+        .iter()
+        .map(|(_, s)| Ends {
+            companies: ends(s, "companies"),
+            contacts: ends(s, "contacts"),
+        })
+        .collect();
+    let mut free = match of {
+        ImportKind::Deal => deals::free(tx, viewer, run, &ends, first).await?,
+        _ => vec![],
+    };
+    let mut taken: HashMap<Id, Free> = HashMap::new();
+
     // Which record each row is. Later rows can be a record that an earlier one makes.
     let mut targets: Vec<Is> = vec![];
     let mut moved: HashMap<Id, Id> = HashMap::new();
-    for (line, shaped) in &all {
-        let now = match shaped.out {
+    for ((line, shaped), ends) in all.iter().zip(&ends) {
+        let mut now = match shaped.out {
             Some(why) => Is::Out(why),
             None => which(line, shaped, &known, &fits),
         };
+        if let Is::New(..) = now
+            && let Some(name) = shaped.cols.get("name").and_then(Value::as_str)
+            && let Some(deal) = deals::take(&mut free, &line.outside, name, ends)
+        {
+            now = Is::One(deal.id);
+            taken.insert(deal.id, deal);
+        }
         let is = match line.is.map(|id| moved.get(&id).copied().unwrap_or(id)) {
             Some(id) if !dry => still(id, line.does, now, &mut moved),
             _ => now,
@@ -866,7 +892,14 @@ async fn records(
         }
         let mut link = known.linked.get(&line.outside).into_iter().flatten();
         let link = link.find(|l| l.id == id);
-        let named = link.is_none() && ours(&line.outside) == Some(id);
+        let taken = taken.get(&id);
+        let link = link.or(taken.and_then(|t| t.link.as_ref()));
+        let converted = taken.is_some_and(|t| t.converted);
+        if converted {
+            // What people said about the customer in 1.0 says less than the deal itself.
+            state.by_hand.clear();
+        }
+        let named = link.is_none() && (converted || ours(&line.outside) == Some(id));
         let started = match named {
             true => begun(tx, run, of, id, state).await?,
             false => Map::new(),
@@ -877,7 +910,14 @@ async fn records(
             seen: link.map_or(&started, |l| &l.seen),
             began: named,
         };
-        let blend = blend(of, &here, &shaped, &to);
+        let mut blend = blend(of, &here, &shaped, &to);
+        if let Some(Value::Array(hand)) = state.flat.get("by_hand").filter(|_| converted) {
+            let told = |f: &&Value| !blend.change.keys().any(|c| *f == word(c));
+            let left: Vec<Value> = hand.iter().filter(told).cloned().collect();
+            if left != *hand {
+                blend.change.insert("by_hand".into(), left.into());
+            }
+        }
         if !blend.kept.is_empty() {
             run.problem(
                 of,
@@ -959,6 +999,7 @@ fn unflatten(of: ImportKind, id: Id, flat: &Map<String, Value>) -> Map<String, V
         "about_contacts",
         "about_companies",
         "about_deals",
+        "by_hand",
     ];
     for column in columns(of).iter().filter(|c| lists.contains(c)) {
         row.entry(*column).or_insert(json!([]));

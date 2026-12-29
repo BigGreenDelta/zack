@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use zack_proto::*;
 
 pub(super) struct Link {
-    account: String,
+    pub account: String,
     pub id: Id,
     pub seen: Map<String, Value>,
 }

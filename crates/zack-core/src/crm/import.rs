@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use zack_proto::{ErrorCode::*, *};
 
 mod blend;
+mod deals;
 mod links;
 mod settle;
 mod setup;

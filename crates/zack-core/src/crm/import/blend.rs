@@ -47,6 +47,7 @@ pub(super) const fn columns(of: ImportKind) -> &'static [&'static str] {
             "state",
             "closed_at",
             "stage_since",
+            "by_hand",
         ],
         ImportKind::Note => &[
             "kind",

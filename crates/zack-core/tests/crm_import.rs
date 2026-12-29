@@ -1998,6 +1998,85 @@ async fn an_id_that_two_accounts_have_says_nothing() {
     assert_eq!(w.rows(all).await, [is("ida.a", "7"), is("ida.b", "8")]);
 }
 
+/// A team of 1.0 has one deal for each customer that only the conversion made. The first deal that
+/// comes over for the customer takes its place.
+#[tokio::test]
+async fn a_deal_that_comes_over_takes_the_place_of_the_one_of_1_0() {
+    let w = World::new().await;
+    w.sql(
+        "INSERT INTO contacts(workspace_id,creator_id,name,company,email,stage,scope)
+        SELECT $1,a.id,'Person '||n,CASE WHEN n<4 THEN 'Werk '||n END,'p'||n||'@werk'||n||'.example','talking','workspace'
+        FROM actors a,generate_series(0,4) n WHERE a.workspace_id=$1 AND handle='ada'",
+    )
+    .await;
+    w.call(w.ada, "crm.setup", json!({})).await.unwrap();
+    let old = w
+        .one("SELECT id,rev FROM deals WHERE workspace_id=$1 AND name='Werk 1'")
+        .await;
+    let edit = json!({"id": old["id"], "expected": old["rev"].to_string(), "cents": 700});
+    w.call(w.bob, "deal.save", edit).await.unwrap();
+    // Somebody said in 1.0 where this customer stands. The other program knows the deal itself.
+    w.sql("UPDATE deals SET by_hand='{owner,stage}' WHERE workspace_id=$1 AND name='Werk 0'")
+        .await;
+    let before = w.all().await;
+
+    let people = "Record ID|Full name|Email\n14|Person 4|p4@werk4.example";
+    let deals = |amount: &str| {
+        format!(
+            "Deal name|Amount|Pipeline|Deal stage|Company|Associated Contact IDs
+Roof|{amount}|Neukunden|Angebot raus|Werk 0|
+Floor|20|Neukunden|Angebot raus|Werk 0|
+Wall|30|Neukunden|Abgeschlossen und gewonnen|Werk 1|
+Door|40||||14
+Gate|50|Neukunden|Angebot raus|Werk 9|"
+        )
+    };
+    let first = deals("10");
+    let files = [("contact", people), ("deal", &*first)];
+    let look = w.files(w.ada, json!({}), &files).await;
+    assert_eq!(count(&look, "deal"), [5, 3, 2, 0, 0], "{look}");
+    let run = w.write(w.ada, &look).await;
+    assert_eq!(whys(&run), []);
+    let all = "SELECT string_agg(name||' '||COALESCE(cents::text,'-')||' '||state,',' ORDER BY name) AS all FROM deals WHERE workspace_id=$1 AND archived_at IS NULL";
+    let is = |roof: &str| json!({"all": format!("Door 4000 open,Floor 2000 open,Gate 5000 open,Roof {roof} open,Wall 3000 won,Werk 1 700 open,Werk 2 - open,Werk 3 - open")});
+    assert_eq!(w.one(all).await, is("1000"));
+
+    // Without an id it is the same one by its customer and its name, as often as it changes.
+    for (amount, roof) in [("15", "1500"), ("16", "1600")] {
+        let next = deals(amount);
+        let files = [("contact", people), ("deal", &*next)];
+        let look = w.files(w.ada, json!({}), &files).await;
+        assert_eq!(count(&look, "deal"), [5, 0, 1, 4, 0], "{look}");
+        let next = w.write(w.ada, &look).await;
+        assert_eq!(w.one(all).await, is(roof));
+        if amount == "15" {
+            w.undo(w.ada, &next).await;
+            assert_eq!(w.one(all).await, is("1000"));
+            let look = w.files(w.ada, json!({}), &files).await;
+            w.write(w.ada, &look).await;
+        }
+    }
+    let hand = "SELECT by_hand,(SELECT count(*) FROM deals WHERE workspace_id=$1) AS n FROM deals WHERE workspace_id=$1 AND name='Roof'";
+    assert_eq!(w.one(hand).await, json!({"by_hand": ["owner"], "n": 8}));
+    // Ids of another program change nothing about it: the next customer has one deal as well.
+    let theirs = "Record ID|Deal name|Amount|Company\n701|Loft|60|Werk 2\n702|Yard|70|Werk 2";
+    let look = w.files(w.ada, json!({}), &[("deal", theirs)]).await;
+    assert_eq!(count(&look, "deal"), [2, 1, 1, 0, 0], "{look}");
+    w.write(w.ada, &look).await;
+    // Two of the same name in one file are two.
+    let two = "Deal name|Amount|Company\nService|1|Werk 9\nService|2|Werk 9";
+    let look = w.files(w.ada, json!({}), &[("deal", two)]).await;
+    assert_eq!(count(&look, "deal"), [2, 2, 0, 0, 0], "{look}");
+
+    // And everything of 1.0 is there again.
+    let runs = "SELECT id FROM crm_imports WHERE workspace_id=$1 AND state='done' ORDER BY created_at DESC";
+    for run in w.rows(runs).await {
+        let undone = w.undo(w.ada, &run).await;
+        assert_eq!(whys(&undone), []);
+    }
+    alike(&w.all().await, &before);
+}
+
 /// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.
 #[tokio::test]
 #[ignore = "measures a run of 25,000 records"]
