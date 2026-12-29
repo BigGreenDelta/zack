@@ -3971,10 +3971,14 @@ fn released_window() -> (Arc<Mutex<Fake>>, Device, Window) {
 #[test]
 fn a_released_server_keeps_the_parts_it_knows() {
     use zack_proto::parts::Part;
-    let (_fake, _device, ui) = released_window();
+    let (_fake, _device, mut ui) = released_window();
     assert!(!ui.state.db.older);
     for part in [Part::Time, Part::Services, Part::Contacts] {
         assert!(!ui.state.off(part));
+    }
+    for screen in [Screen::Time, Screen::Access] {
+        ui.update(|s, _| s.apply(Act::Go(screen)));
+        assert_eq!(ui.state.screen, screen);
     }
 }
 
@@ -4267,8 +4271,7 @@ fn on_screen(ui: &mut Window, text: &str) -> bool {
     })
 }
 
-#[test]
-fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
+fn comment_window(released: bool) -> (Arc<Mutex<Fake>>, Device, Window) {
     let (origin, fake) = serve();
     let comment = |id, author| {
         row(
@@ -4284,13 +4287,27 @@ fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
     device.sign_in_as(&origin, "old-token", ids);
     {
         let mut f = fake.lock().unwrap();
+        f.released = released;
         f.who.insert("old-token".into(), ids);
         f.more = vec![comment(C1, U1), comment(I9, A1)];
     }
     let mut ui = window(&device);
     wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    ui.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
+    (fake, device, ui)
+}
+
+#[test]
+fn a_released_server_does_not_offer_comment_edits() {
+    let (_fake, _device, mut ui) = comment_window(true);
+    ui.update(|s, tx| s.run(Act::Revise(C1.into()), tx));
+    assert!(ui.state.revisions.is_empty());
+}
+
+#[test]
+fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
+    let (fake, _device, mut ui) = comment_window(false);
     ui.update(|s, tx| {
-        s.run(Act::Open("Z-42".into()), tx);
         s.comment = rune::TextEdit::new("Another reply");
         s.run(Act::Revise(I9.into()), tx);
         assert!(s.revisions.is_empty());

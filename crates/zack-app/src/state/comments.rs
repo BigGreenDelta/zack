@@ -9,6 +9,10 @@ pub(crate) struct Revision {
 }
 
 impl State {
+    pub(crate) fn can_edit_comments(&self) -> bool {
+        zack_proto::names(&self.db.additions, zack_proto::COMMENT_EDIT)
+    }
+
     fn own_comment(&self, id: &str) -> Option<&Activity> {
         let issue = self.db.issue(self.open.as_ref()?)?;
         issue
@@ -18,6 +22,9 @@ impl State {
     }
 
     pub(super) fn revise(&mut self, id: String) {
+        if !self.can_edit_comments() {
+            return;
+        }
         let Some(a) = self.own_comment(&id) else {
             return;
         };

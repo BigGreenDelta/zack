@@ -568,7 +568,9 @@ fn spoken(s: &State, a: &Activity, name: &str) -> El {
     if let Some(at) = &a.edited {
         words = words.child(txt(t!("edit.edited", at = at), META, t.ink3));
     }
-    if let Some(c) = &a.comment {
+    if let Some(c) = &a.comment
+        && s.can_edit_comments()
+    {
         let id = c.id.clone();
         if let Some(edit) = s.revisions.get(&id) {
             let key = id.clone();
