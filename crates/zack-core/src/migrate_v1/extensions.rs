@@ -129,13 +129,150 @@ pub(super) fn prepare(values: &mut Rows, report: &mut MigrationReport) -> Result
     Ok(())
 }
 
-/// V2 projects, labels and proposals are shared. Making just the page or issue private
-/// cannot reproduce v1 project boundaries. Check even when importing contacts alone.
-pub(super) fn check_access(source: &Source, report: &mut MigrationReport) -> Result<(), String> {
+const EVERYONE: Id = Id::from_u128(5);
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    None,
+    View,
+    Edit,
+}
+
+fn level(grant: &Value) -> Level {
+    match grant["level"].as_str() {
+        // V2 has no project administration level. Admin already includes edit.
+        Some("edit" | "admin") => Level::Edit,
+        Some("view") => Level::View,
+        _ => Level::None,
+    }
+}
+
+// acl.chain stops after ten ancestors. A deleted parent still carries settings.
+fn chain(source: &Source, id: Id) -> Vec<Id> {
+    std::iter::successors(Some(id), |p| {
+        source
+            .rows("project")
+            .iter()
+            .chain(source.rows("ours_deleted_project"))
+            .find(|r| uuid(r, "id") == Some(*p))
+            .and_then(|r| uuid(r, "parent_id"))
+    })
+    .take(11)
+    .collect()
+}
+
+// The first level with any settings replaces all parent grants.
+fn grants(source: &Source, chain: &[Id]) -> HashMap<Id, Level> {
+    for &id in chain {
+        let settings: HashMap<_, _> = source
+            .rows("ours_group_project")
+            .iter()
+            .filter(|r| uuid(r, "project_id") == Some(id))
+            .filter_map(|r| Some((uuid(r, "group_id")?, level(r))))
+            .collect();
+        if !settings.is_empty() {
+            return settings;
+        }
+    }
+    HashMap::new()
+}
+
+struct Actor {
+    id: Id,
+    agent: bool,
+    owner: bool,
+    groups: Vec<Id>,
+    // No list inherits everything. An empty list grants nothing.
+    limits: Option<HashMap<Id, Level>>,
+}
+
+impl Actor {
+    fn access(&self, settings: &HashMap<Id, Level>, chain: &[Id]) -> Level {
+        let person = if self.owner {
+            Level::Edit
+        } else {
+            self.groups
+                .iter()
+                .filter_map(|g| settings.get(g))
+                .copied()
+                .max()
+                .unwrap_or(Level::None)
+        };
+        match &self.limits {
+            None => person,
+            Some(limits) => person.min(
+                chain
+                    .iter()
+                    .find_map(|p| limits.get(p))
+                    .copied()
+                    .unwrap_or(Level::None),
+            ),
+        }
+    }
+
+    fn gain(&self, old: Level) -> Option<String> {
+        let kind = if self.agent { "agent" } else { "person" };
+        let from = match old {
+            Level::None => "none",
+            Level::View => "view",
+            Level::Edit => return None,
+        };
+        Some(format!("{kind} {} from {from} to edit", self.id))
+    }
+}
+
+fn actors(mapper: &Mapper<'_>) -> Vec<Actor> {
+    let source = mapper.source;
+    let mut actors = Vec::new();
+    for &id in &mapper.enabled {
+        let person = mapper.owners[&id];
+        let owner = source
+            .rows("actor")
+            .iter()
+            .any(|r| uuid(r, "id") == Some(person) && r["role"] == "owner");
+        let mut groups = vec![EVERYONE];
+        groups.extend(
+            source
+                .rows("ours_group_member")
+                .iter()
+                .filter(|r| uuid(r, "actor_id") == Some(person))
+                .filter_map(|r| uuid(r, "group_id")),
+        );
+        let limited = source
+            .rows("ours_agent_set")
+            .iter()
+            .any(|r| uuid(r, "agent_id") == Some(id));
+        let limits = limited.then(|| {
+            source
+                .rows("ours_agent_project")
+                .iter()
+                .filter(|r| uuid(r, "agent_id") == Some(id))
+                .filter_map(|r| Some((uuid(r, "project_id")?, level(r))))
+                .collect()
+        });
+        actors.push(Actor {
+            id,
+            agent: id != person,
+            owner,
+            groups,
+            limits,
+        });
+    }
+    actors.sort_by_key(|a| a.id);
+    actors
+}
+
+/// V2 shares projects with every enabled actor. Even agents that need approval
+/// to commit work can comment. Check even when importing contacts alone.
+pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<(), String> {
+    let source = mapper.source;
     if !source.tables.iter().any(|t| known(t)) {
         return Ok(());
     }
+    let actors = actors(mapper);
+    let report = &mut *mapper.report;
     for table in [
+        "ours_group_member",
         "ours_group_project",
         "ours_agent_set",
         "ours_agent_project",
@@ -145,54 +282,35 @@ pub(super) fn check_access(source: &Source, report: &mut MigrationReport) -> Res
             report.block(table, "", "cannot verify access without this table");
         }
     }
-    let projects = source.rows("project");
+    // acl.outside allows agents with their own lists to read but not write here.
+    let outside: Vec<_> = actors
+        .iter()
+        .filter(|a| a.limits.is_some())
+        .filter_map(|a| a.gain(Level::View))
+        .collect();
+    if !outside.is_empty() {
+        report
+            .blockers
+            .push(format!("outside projects: {}", outside.join(", ")));
+    }
     let mut open = HashSet::new();
-    for project in projects {
+    for project in source.rows("project") {
         let id = key(project)?;
-        // acl.chain in v1 stops after ten ancestors. Group rules replace the
-        // entire parent level. An agent's own project list inherits separately.
-        let mut chain = vec![id];
-        let mut parent = uuid(project, "parent_id");
-        while let Some(p) = parent
-            && chain.len() <= 10
-        {
-            if chain.contains(&p) {
-                report.block("project", &id.to_string(), "cyclic project hierarchy");
-                break;
-            }
-            chain.push(p);
-            parent = projects
-                .iter()
-                .find(|r| uuid(r, "id") == Some(p))
-                .and_then(|r| uuid(r, "parent_id"));
-        }
-        let grants = source.rows("ours_group_project");
-        let level = chain
+        let chain = chain(source, id);
+        let settings = grants(source, &chain);
+        let gains: Vec<_> = actors
             .iter()
-            .find(|p| grants.iter().any(|r| uuid(r, "project_id") == Some(**p)));
-        let everyone = level.is_some_and(|p| {
-            grants.iter().any(|r| {
-                uuid(r, "project_id") == Some(*p)
-                    && r["group_id"] == "00000000-0000-4000-8000-000000000005"
-                    && matches!(r["level"].as_str(), Some("view" | "edit"))
-            })
-        });
-        let agents = source.rows("ours_agent_set").iter().all(|agent| {
-            source.rows("ours_agent_project").iter().any(|grant| {
-                grant["agent_id"] == agent["agent_id"]
-                    && uuid(grant, "project_id").is_some_and(|p| chain.contains(&p))
-                    && matches!(grant["level"].as_str(), Some("view" | "edit"))
-            })
-        });
-        if everyone && agents {
+            .filter_map(|a| a.gain(a.access(&settings, &chain)))
+            .collect();
+        if gains.is_empty() {
             open.insert(id);
+            if settings.get(&EVERYONE) != Some(&Level::Edit) {
+                report.note(&format!(
+                    "project {id}: people invited later will be able to see and edit this project"
+                ));
+            }
         } else {
-            let why = if everyone {
-                "hidden from a limited agent"
-            } else {
-                "not shared with Everyone"
-            };
-            report.block("project", &id.to_string(), why);
+            report.block("project", &id.to_string(), &gains.join(", "));
         }
     }
     let mut hidden = HashSet::<Id>::new();

@@ -39,7 +39,10 @@ async fn a_child_override_and_an_agents_own_limits_each_stop_the_whole_import() 
             ] {
                 assert!(report.blockers.iter().any(|s| s.starts_with(&format!("{kind} {id}:"))));
             }
-            assert!(report.blockers.iter().any(|s| s.contains("Everyone")));
+            let child = report.blockers.iter().find(|s| s.starts_with("project 20000000-0000-4000-8000-000000000001:")).unwrap();
+            assert!(child.contains("person 10000000-0000-4000-8000-000000000002 from view to edit"), "{child}");
+            assert!(child.contains("person 10000000-0000-4000-8000-000000000005 from none to edit"), "{child}");
+            assert!(child.contains("agent 10000000-0000-4000-8000-000000000003 from none to edit"), "{child}");
             assert!(!report.blockers.join(" ").contains("Doing"));
         }
         assert!(!migrate_v1_contacts(&source, Some(&v2), false).await.unwrap().applied);
@@ -47,11 +50,22 @@ async fn a_child_override_and_an_agents_own_limits_each_stop_the_whole_import() 
             .execute(&v1).await.unwrap();
         let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None).await.unwrap();
         assert!(!report.applied);
-        assert!(report.blockers.iter().any(|s| s.contains("limited agent")));
+        assert!(report.blockers.iter().any(|s| s.contains("person 10000000-0000-4000-8000-000000000005 from view to edit")));
+        sqlx::raw_sql("UPDATE ours_group_project SET level='edit';
+            INSERT INTO ours_agent_project SELECT agent_id,id,'view' FROM ours_agent_set,project WHERE slug='firma';
+            INSERT INTO ours_agent_project SELECT agent_id,id,'edit' FROM ours_agent_set,project WHERE slug='app'")
+            .execute(&v1).await.unwrap();
+        let report = migrate_v1(&source, Some(&v2), true, Some(KEK), None).await.unwrap();
+        let view = "agent 10000000-0000-4000-8000-000000000003 from view to edit";
+        assert!(report.blockers.iter().any(|s| s.contains("20000000-0000-4000-8000-000000000002") && s.contains(view)));
+        assert!(!report.blockers.iter().any(|s| s.contains("20000000-0000-4000-8000-000000000001")));
+        sqlx::query("UPDATE ours_agent_project SET level='edit'").execute(&v1).await.unwrap();
+        let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None).await.unwrap();
+        assert_eq!(report.blockers, [format!("outside projects: {view}")]);
+        assert!(!report.applied);
         assert_eq!(count(&v2, "SELECT count(*) FROM workspaces").await, 0);
 
-        // The invented shared workspace now has matching inherited access for all four.
-        sqlx::query("INSERT INTO ours_agent_project SELECT agent_id,id,'view' FROM ours_agent_set,project WHERE slug='firma'")
+        sqlx::raw_sql("DELETE FROM ours_agent_project; DELETE FROM ours_agent_set")
             .execute(&v1).await.unwrap();
         let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None).await.unwrap();
         assert!(report.applied, "{:?}",report.blockers);
@@ -68,12 +82,42 @@ async fn a_child_override_and_an_agents_own_limits_each_stop_the_whole_import() 
 }
 
 #[tokio::test]
+async fn restricted_projects_warn_when_every_enabled_actor_already_can_edit() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        setup(&v1).await;
+        sqlx::raw_sql("UPDATE actor SET disabled_at=now() WHERE handle IN ('bob','eve');
+            DELETE FROM ours_agent_set")
+            .execute(&v1).await.unwrap();
+        let report = migrate_v1(&source, Some(&v2), true, Some(KEK), None).await.unwrap();
+        assert!(report.blockers.is_empty(), "{:?}", report.blockers);
+        for suffix in ["1", "2"] {
+            assert!(report.notes.keys().any(|s| s.contains(&format!("project 20000000-0000-4000-8000-00000000000{suffix}")) && s.contains("people invited later")));
+        }
+
+        // Bob's agent inherits the best of his groups, capped by his own rights.
+        sqlx::raw_sql("UPDATE actor SET disabled_at=NULL WHERE handle='bob';
+            UPDATE actor SET owner_id=(SELECT id FROM actor WHERE handle='bob') WHERE kind='agent';
+            UPDATE ours_group_project SET level='admin' WHERE group_id IN (SELECT id FROM ours_group WHERE name='Readers');
+            INSERT INTO ours_group_project SELECT id,'20000000-0000-4000-8000-000000000002','edit'
+                FROM ours_group WHERE name='Readers';
+            INSERT INTO actor(kind,handle,name,owner_id,disabled_at)
+                SELECT 'agent','paused','Paused',id,now() FROM actor WHERE handle='bob';
+            INSERT INTO ours_agent_set SELECT id FROM actor WHERE handle='paused'")
+            .execute(&v1).await.unwrap();
+        let report = migrate_v1(&source, Some(&v2), false, Some(KEK), None).await.unwrap();
+        assert!(report.applied, "{:?}",report.blockers);
+    }).await;
+}
+
+#[tokio::test]
 async fn old_numbers_moves_and_renames_keep_the_same_target() {
     between_databases(|source, target| async move {
         let (v1, v2) = seeded(&source, &target).await;
         setup(&v1).await;
         sqlx::raw_sql("
             DELETE FROM ours_agent_set;
+            UPDATE ours_group_project SET level='edit';
             DELETE FROM ours_group_project WHERE project_id IN (SELECT id FROM project WHERE slug='app');
             CREATE TABLE ours_task_number(project_id uuid,task_id uuid,number int);
             CREATE TABLE ours_prefix_claim(prefix text,project_id uuid);

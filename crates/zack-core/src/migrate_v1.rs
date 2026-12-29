@@ -1677,7 +1677,7 @@ fn map<'a>(
         mapper.keys(workspace, keys)?;
     }
     mapper.contacts()?;
-    extensions::check_access(source, mapper.report)?;
+    extensions::check_access(&mut mapper)?;
     if !contacts_only {
         extensions::map(&mut mapper)?;
     }
