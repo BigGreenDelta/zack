@@ -440,13 +440,21 @@ mod tests {
             for notice in [
                 t!("html.also_let_agents_read_my"),
                 t!("html.also_let_it_read_my"),
-                t!("html.read_private_records"),
-                t!("agents.if_you_require_your_approval"),
             ] {
                 for term in terms {
                     assert!(notice.contains(term), "{notice} lacks {term}");
                 }
             }
+        }
+        // Behind "Require my approval" an agent reads chats and changes none.
+        for (language, reads, removes) in [
+            (0, "still read your saved chats", "gone for good"),
+            (1, "gespeicherten Chats weiterhin lesen", "endgültig weg"),
+        ] {
+            speak(language);
+            let approval = t!("agents.if_you_require_your_approval");
+            assert!(approval.contains(reads) && !approval.contains(removes));
+            assert!(t!("agents.an_allowed_agent_creates_issues").contains(removes));
         }
     }
 
