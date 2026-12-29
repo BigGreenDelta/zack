@@ -63,6 +63,10 @@ const READY: &str = "SELECT (SELECT count(restores) FROM workspaces WHERE false)
     AND (SELECT count(source) + count(quote) FROM memory_facts WHERE false)=0
     AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('memory_facts')
         AND conname='memory_facts_source_check')
+    -- 9012 lets the runtime role redact a saved part.
+    AND has_column_privilege('saved_chats','transcript','UPDATE')
+    AND has_column_privilege('saved_chats','note','UPDATE')
+    AND has_column_privilege('saved_chats','title','UPDATE')
     AND to_regclass('postings_by_term') IS NOT NULL
     AND (SELECT count(ts_ru) FROM search_documents WHERE false)=0
     AND to_regprocedure('zack_russian(text)') IS NOT NULL

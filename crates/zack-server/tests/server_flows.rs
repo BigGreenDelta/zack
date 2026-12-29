@@ -576,14 +576,24 @@ async fn health_tells_the_truth() {
     drop(held);
 
     // Shadow the migrated table on every probe connection without disturbing other tests.
-    for table in ["pages", "page_versions", "search_documents"] {
+    for table in ["pages", "page_versions", "search_documents", "saved_chats"] {
         let old = PgPoolOptions::new()
             .max_connections(1)
             .after_connect(move |conn, _| {
                 Box::pin(async move {
-                    sqlx::query(&format!("CREATE TEMP TABLE {table}(id uuid)"))
-                        .execute(conn)
-                        .await?;
+                    if table == "saved_chats" {
+                        for sql in [
+                            "CREATE TEMP TABLE saved_chats (LIKE public.saved_chats)",
+                            "GRANT SELECT, INSERT, UPDATE (rev) ON saved_chats TO zack_runtime",
+                            "SET ROLE zack_runtime",
+                        ] {
+                            sqlx::query(sql).execute(&mut *conn).await?;
+                        }
+                    } else {
+                        sqlx::query(&format!("CREATE TEMP TABLE {table}(id uuid)"))
+                            .execute(conn)
+                            .await?;
+                    }
                     Ok(())
                 })
             })
