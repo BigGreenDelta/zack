@@ -8,7 +8,7 @@ use crate::{
     agent,
     door::own,
     error::{Context, Error, Result},
-    keys, os,
+    keys,
     profile::Store,
 };
 use serde_json::{Map, Value, json};

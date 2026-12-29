@@ -560,6 +560,13 @@ fn parse_env_name(text: &str) -> Result<String, String> {
     Ok(text.into())
 }
 
+/// This program, as the system finds it again. A Mac names the link that started this. Linux names the file in the app
+/// behind it.
+pub(crate) fn exe(store: &Store) -> Result<PathBuf> {
+    let file = std::env::current_exe().at("zack binary")?;
+    let link = receipt::Receipt::of(store)?.link_to(&file);
+    Ok(link.unwrap_or(file))
+}
 /// Returns the process exit status.
 pub async fn run(cli: Cli) -> Result<u8> {
     let profile = cli.profile;
@@ -577,12 +584,6 @@ pub async fn run(cli: Cli) -> Result<u8> {
             name: format!("{noun}.{}", op.action.unwrap_or_default()),
             args,
         }
-    };
-    // A Mac names the link that started this. Linux names the file in the app behind it.
-    let exe = |store: &Store| -> Result<PathBuf> {
-        let file = std::env::current_exe().at("zack binary")?;
-        let link = receipt::Receipt::of(store)?.link_to(&file);
-        Ok(link.unwrap_or(file))
     };
     match cli.command {
         Command::Connect {
