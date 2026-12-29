@@ -235,6 +235,7 @@ impl Record {
             deadline: self.deadline,
             fallback: self.text("fallback").is_some(),
             form: self.form()?,
+            tells: self.body["notice"] == true,
         })
     }
     fn context(&self, v: &Viewer, now: Time, expected: Rev) -> machine::Ctx {

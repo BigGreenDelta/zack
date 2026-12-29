@@ -3,7 +3,7 @@ use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 use zack_app::document::edit::{Editor, Pick};
 use zack_app::model::Arc;
 use zack_app::state::wiki::Do;
-use zack_app::state::{Act, State};
+use zack_app::state::{Act, MenuItem, State};
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, views};
 
@@ -1181,12 +1181,13 @@ fn a_page_moves_below_another_one_from_its_menu() {
     let to = places(&inside).first().unwrap().clone();
     ui.0.update(|s, tx| s.run(Act::Wiki(Do::Below(inside.clone())), tx));
     ui.frames();
-    let act = Act::Wiki(Do::Move(inside.clone(), Some(to.clone())));
+    let go = Do::Move(inside.clone(), Some(to.clone()));
     let Some(zack_app::state::Overlay::Menu(m)) = &ui.0.state.ov else {
         panic!("no menu")
     };
-    assert!(m.items.iter().any(|i| i.act == act));
-    ui.0.update(|s, tx| s.run(act, tx));
+    let offered = |i: &MenuItem| matches!(&i.act, Act::Wiki(d) if *d == go);
+    assert!(m.items.iter().any(offered));
+    ui.0.update(|s, tx| s.run(Act::Wiki(go), tx));
     ui.frames();
     let below =
         ui.0.state
