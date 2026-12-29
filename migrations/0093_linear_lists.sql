@@ -9,6 +9,4 @@ CREATE INDEX issues_by_hand ON issues(workspace_id,position) WHERE position<>0;
 ALTER TABLE saved_views ADD COLUMN icon text;
 ALTER TABLE saved_views ADD COLUMN display jsonb;
 ALTER TABLE saved_views ADD CONSTRAINT saved_view_icon CHECK (length(icon) BETWEEN 1 AND 40) NOT VALID;
-ALTER TABLE saved_views VALIDATE CONSTRAINT saved_view_icon;
 ALTER TABLE saved_views ADD CONSTRAINT saved_view_display CHECK (jsonb_typeof(display)='object') NOT VALID;
-ALTER TABLE saved_views VALIDATE CONSTRAINT saved_view_display;
