@@ -124,7 +124,7 @@ pub enum Command {
         /// off, questions (also plans), or all (also whether a command may run).
         #[arg(value_enum)]
         which: Option<window::Which>,
-        /// How long `all` lasts.
+        /// How long `all` lasts, at most 24.
         #[arg(long, default_value_t = 12, value_name = "HOURS")]
         hours: u32,
     },

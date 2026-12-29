@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::HashSet,
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -94,7 +94,11 @@ impl Consent {
 /// `zack answers`: what the person may answer from Zack on this computer. Says how it is now.
 pub fn answers(store: &Store, profile: &str, which: Option<Which>, hours: u32) -> Result<String> {
     if let Some(which) = which {
-        let until = crate::now() + chrono::Duration::hours(hours.clamp(1, 24 * 7).into());
+        let hours = hours.clamp(1, 24);
+        if which == Which::All {
+            agreed(hours)?;
+        }
+        let until = crate::now() + chrono::Duration::hours(hours.into());
         let until = (which == Which::All).then_some(until);
         Consent { which, until }.save(store, profile)?;
     }
@@ -108,6 +112,29 @@ pub fn answers(store: &Store, profile: &str, which: Option<Which>, hours: u32) -
         _ if consent.questions() => "You can answer questions and plans of Claude Code from Zack. Whether a command may run is decided in its window. To decide that from Zack too, for 12 hours: zack answers all".into(),
         _ => "Claude Code asks only in its own window. Turn it on with: zack answers questions".into(),
     })
+}
+
+/// Only a person at a terminal opens this, never a program that runs `zack` for itself, as the shell
+/// of an agent does.
+fn agreed(hours: u32) -> Result<()> {
+    let (input, mut out) = (std::io::stdin(), std::io::stderr());
+    if !input.is_terminal() || !out.is_terminal() {
+        return Err(Error::invalid(
+            "Only you can turn this on. Run it yourself in a terminal: zack answers all",
+        ));
+    }
+    write!(
+        out,
+        "For {hours} hours you decide in Zack whether a command of Claude Code may run on this computer. Every device where you are signed in to Zack can then allow one. Type yes: "
+    )
+    .and_then(|()| out.flush())
+    .at("stderr")?;
+    let mut line = String::new();
+    input.read_line(&mut line).at("stdin")?;
+    match line.trim().eq_ignore_ascii_case("yes") {
+        true => Ok(()),
+        false => Err(Error::invalid("Nothing changed.")),
+    }
 }
 
 // ---- What Claude Code asks ----

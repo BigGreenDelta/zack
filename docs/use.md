@@ -72,7 +72,7 @@ Whether Claude Code may run a command is decided in its window. If it has waited
 zack answers all
 ```
 
-It ends by itself after 12 hours, or sooner with **Stop asking here** on a card or `zack answers questions`. Only you can answer. The card shows the whole command, or it stays in the window. There is no "always allow", and an answer in your own words is a no. `zack answers off` leaves everything in the window.
+It asks for a yes in the terminal, so no agent turns it on by the way. It ends by itself after 12 hours, or sooner with **Stop asking here** on a card or `zack answers questions`. Only you can answer. The card shows the whole command, or it stays in the window. There is no "always allow", and an answer in your own words is a no. `zack answers off` leaves everything in the window.
 
 Codex and OpenCode ask in their own window, and Zack does not see it.
 
