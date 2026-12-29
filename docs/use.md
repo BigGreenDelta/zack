@@ -31,7 +31,7 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>⌃⌥Z</kbd> or <kbd>Ctrl Alt Z</kbd> | The same line, from any program. Not on Wayland, and not on Windows if that key writes a letter there, as in Polish |
 | <kbd>Z</kbd> | Undo your last action |
 | <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> | Find or run anything |
-| <kbd>G</kbd>, then <kbd>I</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>K</kbd> | Go to inbox, all issues, projects, wiki, agents and vault |
+| <kbd>G</kbd>, then <kbd>I</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>K</kbd> <kbd>S</kbd> | Go to inbox, all issues, projects, wiki, agents and vault, settings |
 | <kbd>?</kbd> | All shortcuts |
 
 An answer counts only when you have seen the whole question. On a long one, read on first.
@@ -80,6 +80,18 @@ If you use T3 Code, the page where you approve asks whether every thread there g
 On Windows, Zack works with Claude Code, Codex and OpenCode installed for Windows itself. For a session inside WSL, run the line for Linux inside WSL.
 
 On a phone, open your server in the browser. There you can read and decide.
+
+## Settings
+
+**Settings** in the sidebar, or <kbd>G</kbd> <kbd>S</kbd>, has everything that you set once: your account, the team, the look and the icon, notifications, the morning mail, and which parts of Zack your company uses. An owner or an admin turns off a part that nobody needs. It then leaves the sidebar, <kbd>⌘K</kbd> and the search of the agents. Nothing in it is deleted, and turning it on brings all of it back.
+
+**LeStack** is a set of skills that make agents better at planning, checking and finishing. Zack asks once whether to take it along. `zack lestack on` and `zack lestack off` do the same. Zack fetches it from its public repository at one fixed version and checks every file. A skill of yours with the same name stays as it is.
+
+**The morning mail** lists what waits for you, what is due, and what your agents finished. It comes on workdays, only if you turn it on, and not on a morning with nothing to say.
+
+## Report a bug
+
+`zack report` prints what a bug report needs: versions, system, whether the server answers, and which agents are connected. It has no names, addresses or keys. Read it, then paste it into a new issue. Zack sends nothing by itself.
 
 ## Give agents a key
 

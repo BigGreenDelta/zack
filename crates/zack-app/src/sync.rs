@@ -103,6 +103,8 @@ pub enum News {
     /// asked for.
     Past(String, Option<(Vec<zack_proto::Event>, bool)>),
     File(files::Told),
+    /// Who is signed in and what the team has turned off, or why the server did not change it.
+    Settings(Result<Value, String>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -128,6 +130,8 @@ enum Cmd {
     Places(Option<Asked>),
     /// What happened to an issue, this many pages of it.
     Trace(String, usize),
+    /// What the Settings show, after this change if there is one.
+    Settings(Option<Value>),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -418,6 +422,10 @@ impl Handle {
     pub fn places(&mut self, about: Option<Asked>) {
         self.submit(Cmd::Places(about));
     }
+    /// Asks for the settings, or changes one. Answered by [`News::Settings`].
+    pub fn settings(&mut self, change: Option<Value>) {
+        self.submit(Cmd::Settings(change));
+    }
     /// Answered by [`News::Past`].
     pub fn trace(&mut self, issue: String, pages: usize) {
         self.submit(Cmd::Trace(issue, pages));
@@ -684,6 +692,20 @@ impl Login {
         }
         response(r.body(body), Some(op), &mut None).await
     }
+    async fn settings(&self, http: &reqwest::Client, change: Option<Value>) -> Res<Value> {
+        const TARGET: &str = "/api/v1/settings";
+        let url = self.url(TARGET).map_err(Fail::Later)?;
+        let r = match change {
+            None => self.sign(http.get(url), "GET", TARGET, b""),
+            Some(change) => {
+                let body = change.to_string().into_bytes();
+                let r = self.sign(http.post(url), "POST", TARGET, &body);
+                r.header("Content-Type", "application/json").body(body)
+            }
+        };
+        let r = r.timeout(std::time::Duration::from_secs(30));
+        response(r, None, &mut None).await
+    }
     /// The only way to an address for a request, so none leaves for an origin we may not use.
     fn url(&self, target: &str) -> Result<String, String> {
         Ok(format!("{}{target}", canonical_origin(&self.origin)?))
@@ -823,6 +845,8 @@ struct Worker {
     /// What an open menu waits for. Silence is no news, so every round asks for it.
     places: Option<Asked>,
     traces: Vec<(String, usize)>,
+    /// Questions about the settings and changes of them, in their order.
+    settings: Vec<Option<Value>>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -945,6 +969,7 @@ impl Worker {
             looks: Vec::new(),
             places: None,
             traces: Vec::new(),
+            settings: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1381,6 +1406,14 @@ impl Worker {
                 };
                 self.tell(News::Past(issue, found));
             }
+            for change in std::mem::take(&mut self.settings) {
+                let said = if ok {
+                    self.settled(change).await
+                } else {
+                    Err(t!("company.unanswered").into())
+                };
+                self.tell(News::Settings(said));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1655,6 +1688,7 @@ impl Worker {
                 self.traces.retain(|t| t.0 != issue);
                 self.traces.push((issue, pages));
             }
+            Cmd::Settings(change) => self.settings.push(change),
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -2032,6 +2066,24 @@ impl Worker {
             }
         }
         Some((events, true))
+    }
+
+    /// The settings, after the change if there is one. A change is sent once. Whoever sees no answer
+    /// sees the switch where it was and can press it again, which does no harm.
+    async fn settled(&mut self, change: Option<Value>) -> Result<Value, String> {
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let reply = self.receiving(login.settings(&http, change)).await;
+        if !self.shown {
+            return Err(t!("company.unanswered").into());
+        }
+        reply.map_err(|e| match e {
+            Fail::No(v) => {
+                let why = v["message"].as_str().filter(|m| !m.is_empty());
+                why.map_or(t!("company.not_allowed").into(), |m| worded(m).into())
+            }
+            Fail::Lost(why) => why.into(),
+            _ => t!("company.unanswered").into(),
+        })
     }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
@@ -4200,6 +4252,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     for id in shut.iter().filter_map(|id| projects.get(*id)) {
         db.archive_project(id);
     }
+    // What the team does not use is not shown. It stays in the replica and on the server.
+    let off = all("workspace_parts").next();
+    db.off = off.map_or(vec![], |r| crate::state::settings::off(&r.data["off"]));
     db.derive();
     let away = db.archived.iter().flat_map(|a| &a.issues);
     let done = db.issues.iter().chain(away).filter(|i| !i.draft);

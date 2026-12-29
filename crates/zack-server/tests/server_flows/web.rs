@@ -232,7 +232,7 @@ async fn an_agent_searches_and_reads_the_web() {
     assert_eq!(lab.get("/api/health", "").await.json()["meta"]["web"], true);
     for name in ["web.search", "web.read"] {
         let ask = serde_json::from_value(json!({ "name": name })).unwrap();
-        let told = ops_for_agents(&ask, true).unwrap().to_string();
+        let told = ops_for_agents(&ask, true, &[]).unwrap().to_string();
         assert!(told.len() < 1_600, "{} bytes: {told}", told.len());
     }
 

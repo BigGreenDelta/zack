@@ -10,6 +10,7 @@ use crate::state::{plan, props, templates};
 use rune::{El, Icon};
 use zack_i18n::Choice;
 use zack_i18n::worded;
+use zack_proto::parts::Part;
 
 /// What an action is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -459,6 +460,10 @@ fn app(s: &State) -> Vec<Row> {
             also: t!("actions.also_wall"),
             ..c(&icons::USERS, t!("now.go"), "G N", Act::Wall)
         },
+        Row {
+            also: t!("company.settings_also"),
+            ..go(&icons::SETTINGS, t!("company.settings"), "G S", Settings)
+        },
         c(&icons::CAL2, t!("actions.open_roadmap"), "", roadmap),
         c(
             &icons::PROJECT,
@@ -476,7 +481,10 @@ fn app(s: &State) -> Vec<Row> {
             )
         },
     ];
-    if s.proj.is_some() {
+    if s.off(Part::Wiki) {
+        v.retain(|r| !matches!(r.act, Act::Go(Wiki)));
+    }
+    if s.proj.is_some() && !s.off(Part::Contacts) {
         let keys = if s.on_contacts() { "N" } else { "" };
         let act = Act::Contact(ContactAct::Start);
         v.push(c(&icons::USERS, t!("actions.add_contact"), keys, act));

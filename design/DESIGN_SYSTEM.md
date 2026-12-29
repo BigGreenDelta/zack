@@ -229,7 +229,7 @@ Never on hover, navigation, opening, closing or typing, and never while a worksp
 | macOS | Traffic lights sit in a 28 pt strip above the sidebar header; the strip is a drag region |
 | Search pill | 32 high, 10 below it |
 | Nav row | 30 high, project row 28, 1 apart, 12 between groups |
-| Dock | Agents & Vault, Theme, then presence strip 42 high, 6 above it |
+| Dock | Agents & Vault, Settings, then presence strip 42 high, 6 above it |
 | Board | 5 columns `minmax(216, 1fr)`, 8 apart, 12 padding, then the Done rail, 44 wide. Fits 1440 without scrolling |
 | Main panel | 8 from top, right and bottom, 0 from the sidebar, radius 10 |
 | Panel header | 44 high, padding 16 left, 10 right. One row for title, tabs and tools |
@@ -371,6 +371,7 @@ Inspector: ID and PR, title, properties, **Handoff Stand** (Done, Next, Needs, F
 | Issue lists | `Alt+↑` `Alt+↓` | Move the issue, or all that are marked, in the manual order |
 | | `C` | New issue |
 | | `Z` | Undo. Directly after a key change it says "Key changes have no undo". Undoing older work never brings a grant back |
+| | `G` `S` | Settings: You, Look, This computer, Team |
 | | `Shift+V` | Theme. Then `1` to `4`, `←` `→` for the accent, `↑` `↓` for glass, `S` for the sounds |
 | | `[` | Collapse sidebar |
 | | `?` | Shortcuts |

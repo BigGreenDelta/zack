@@ -30,6 +30,8 @@ pub const EARLIER: [&str; 2] = ["installed-clients.json", "installed-skills.json
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum What {
     Skill,
+    /// A file of a skill the person took along, see `lestack`.
+    LeStack,
     Listener,
     Command,
     Server,
@@ -40,6 +42,7 @@ impl fmt::Display for What {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Skill => "Zack skill",
+            Self::LeStack => "LeStack skill",
             Self::Listener => "listener",
             Self::Command => "zack command",
             Self::Server => "server address",

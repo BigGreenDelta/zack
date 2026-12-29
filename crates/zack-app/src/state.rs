@@ -13,6 +13,7 @@ use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::card::Card;
+use zack_proto::parts::Part;
 
 pub(crate) mod caret;
 pub mod contacts;
@@ -45,6 +46,7 @@ pub enum Screen {
     Views,
     Wiki,
     Agents,
+    Settings,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PTab {
@@ -443,6 +445,7 @@ pub enum Act {
     OpenUrl(String),
     Contact(ContactAct),
     List(lists::Do),
+    Settings(settings::Do),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -747,13 +750,14 @@ pub struct State {
     sight: shown::Sight,
     chord: Option<f64>,
     prefs: Option<std::path::PathBuf>,
-    language: zack_i18n::Choice,
+    pub language: zack_i18n::Choice,
     /// The switch in the theme popover.
     pub sounds: bool,
     /// Whether a button is heard too. Off at first: a hundred clicks a day are a lot.
     pub clicks: bool,
     /// How often something sounded, so a button is silent when its answer is heard.
     sounded: std::cell::Cell<u32>,
+    pub settings: settings::Settings,
     /// Where a sound goes. Nowhere, unless this is the app itself.
     pub play: fn(Sound),
     /// When the workspace came up, and when a waiting agent was last heard.
@@ -940,6 +944,7 @@ impl State {
             sounds: true,
             clicks: false,
             sounded: Default::default(),
+            settings: settings::Settings::default(),
             play: |_| {},
             loaded: None,
             rang: None,
@@ -997,6 +1002,8 @@ impl State {
                 match w {
                     "silent" => self.sounds = false,
                     "clicks" => self.clicks = true,
+                    "light-icon" => self.settings.light = true,
+                    "lestack" => self.settings.asked = true,
                     w => self.read_shape(w),
                 }
             }
@@ -2325,6 +2332,7 @@ impl State {
         self.tidy(place);
         self.repair();
         self.wiki_sync();
+        self.leave_what_is_off(&old.off);
     }
 
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
@@ -2357,6 +2365,7 @@ impl State {
             cycle: std::mem::take(&mut old.lists.cycle),
             ..Lists::default()
         };
+        self.settings = settings::Settings::stays(&mut old.settings);
         // Nobody signs in there, so the address is for the copy in Applications.
         if self.shell.away.is_some() {
             self.server = std::mem::take(&mut old.server);
@@ -2398,6 +2407,8 @@ impl State {
         };
         word(!self.sounds, "silent".into());
         word(self.clicks, "clicks".into());
+        word(self.settings.light, "light-icon".into());
+        word(self.settings.asked, "lestack".into());
         let language = self.language.id();
         word(!language.is_empty(), format!("language:{language}"));
         let lists = self.shape_words();
@@ -2491,6 +2502,11 @@ impl State {
             Act::LookFolder => self.open_looks(tx),
             Act::PickFiles | Act::SaveFile(_) => self.file_dialog(&act, tx),
             Act::PickImport => self.import_dialog(tx),
+            Act::Settings(settings::Do::CopyReport) => {
+                if let Some(text) = &self.settings.report {
+                    tx.copy(text.clone());
+                }
+            }
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2781,6 +2797,7 @@ impl State {
                 sync::News::Db(db) => {
                     (self.locked, self.closing) = (None, None);
                     self.replace_db(*db);
+                    self.look_for_lestack();
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
@@ -2938,6 +2955,7 @@ impl State {
                 }
                 sync::News::Past(id, found) => self.traced(&id, found),
                 sync::News::File(told) => self.file_told(told),
+                sync::News::Settings(said) => self.settings_told(said),
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
@@ -3332,6 +3350,10 @@ impl State {
     fn act(&mut self, act: Act) {
         let was_vault = self.screen == Screen::Agents && self.vault_tab;
         match act {
+            Act::Go(Screen::Wiki) if self.off(Part::Wiki) => {
+                self.ov = None;
+                self.say(t!("company.wiki_is_off"), ToastAct::None);
+            }
             Act::Go(v) => {
                 self.commit_inspector();
                 self.wiki.lost = None;
@@ -3342,7 +3364,11 @@ impl State {
                 self.ov = None;
                 (self.team, self.wall) = (false, false);
                 self.cur = self.first();
+                if v == Screen::Settings {
+                    self.settings_opened();
+                }
             }
+            Act::Settings(act) => self.settings_act(act),
             Act::OpenProject(p) => {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
@@ -4148,6 +4174,13 @@ impl State {
                 }
             }
             Act::CheckUpdates => self.shell.update.wanted = true,
+            // The Settings have the same choices on a page of their own.
+            Act::ThemePicker if self.screen == Screen::Settings => {
+                self.settings.page = settings::Page::Look;
+                if let Some(dir) = self.look_dir() {
+                    self.set_look(self.t.read(&dir));
+                }
+            }
             Act::ThemePicker => {
                 (self.team, self.wall) = (false, false);
                 self.ov = Some(Overlay::Theme);
@@ -4177,6 +4210,7 @@ impl State {
                 self.language = choice;
                 zack_i18n::follow(choice);
                 self.save_prefs();
+                self.settings_language();
                 // The rows are worded when they are read, so they are read again.
                 match &mut self.live {
                     Some(live) => live.refresh(),
@@ -4871,11 +4905,12 @@ impl State {
             .into_iter()
             .map(|i| row(i, Act::Open(i.lasting().into())))
             .collect();
+        let wiki = !self.off(Part::Wiki);
         let mut pages: Vec<_> = self
             .db
             .pages
             .iter()
-            .filter(|p| !p.house() && hit(&p.name))
+            .filter(|p| wiki && !p.house() && hit(&p.name))
             .collect();
         pages.sort_by_key(|p| !whole(&p.name));
         let titled = pages.first().is_some_and(|p| whole(&p.name));
@@ -4887,6 +4922,9 @@ impl State {
             })
             .collect();
         let mut contacts = self.contact_results(&q, &hit);
+        if self.off(Part::Contacts) {
+            contacts.clear();
+        }
         let named = |items: &[PalItem]| {
             items
                 .first()
@@ -4955,7 +4993,7 @@ impl State {
                         let i = self.db.issues.iter().find(|i| same(&i.remote))?;
                         (!listed.contains(&i.id)).then(|| row(i, Act::Open(i.lasting().into())))
                     }
-                    "page" => {
+                    "page" if wiki => {
                         let p = self
                             .db
                             .pages

@@ -294,7 +294,8 @@ mod os {
         for size in icon_sizes(root) {
             let rel = format!("icons/hicolor/{size}/apps/{BIN}.png");
             if let Ok(bytes) = fs::read(root.join("share").join(&rel)) {
-                out.push((share.join(rel), bytes));
+                let light = crate::platform::icon::chosen(&size);
+                out.push((share.join(rel), light.map_or(bytes, <[u8]>::to_vec)));
             }
         }
         out

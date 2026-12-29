@@ -14,6 +14,7 @@ pub mod mark;
 pub mod now;
 pub mod offer;
 pub mod origin;
+pub mod parts;
 pub mod pass;
 pub mod place;
 pub mod proof;

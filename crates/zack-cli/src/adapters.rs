@@ -935,44 +935,37 @@ fn install_client(
     Ok(outcome)
 }
 
-/// Installs the base skill once per distinct root. A file with other content stays as it is
-/// unless an earlier `zack connect` wrote exactly that content.
-pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
+/// Where the agents that are installed here look for skills.
+pub fn skill_folders(homes: &Homes, receipt: &Receipt) -> Vec<(&'static str, PathBuf)> {
     let gemini = homes.home.join(".gemini");
     let opencode = homes.config.join("opencode");
-    let mut seen = BTreeSet::new();
-    let mut reports = vec![];
-    // The skill goes where the entry is.
+    let all = [
+        ("Claude Code", &homes.claude, homes.claude.join("skills")),
+        ("Codex", &homes.codex, homes.codex.join("skills")),
+        ("Antigravity", &gemini, gemini.join("config/skills")),
+        ("OpenCode", &opencode, opencode.join("skills")),
+    ];
+    let all = all.into_iter().filter(|(name, ..)| !homes.asks_about(name));
+    let usual = all.filter(|(_, marker, _)| marker.is_dir());
+    let usual = usual.map(|(name, _, root)| (name, root));
+    // An account gets the skill where the entry is.
     let connected = |place: &&Place| {
         let spot = Spot::of(&place.file());
         place.wish != Wish::LeaveOut
             && spot.is_ok_and(|spot| listed(receipt, spot.place()).is_some())
     };
     let accounts = homes.accounts.iter().filter(connected);
-    let accounts = accounts.map(|place| {
-        let name = match place.account.client {
-            "Codex" => "Codex skill",
-            _ => "Claude Code skill",
-        };
-        (name, &place.account.dir, place.account.dir.join("skills"))
-    });
-    let claude = (
-        "Claude Code skill",
-        &homes.claude,
-        homes.claude.join("skills"),
-    );
-    let codex = ("Codex skill", &homes.codex, homes.codex.join("skills"));
-    let usual = [("Claude Code", claude), ("Codex", codex)];
-    let usual = usual.into_iter().filter(|(c, _)| !homes.asks_about(c));
-    let all = [
-        ("Antigravity skill", &gemini, gemini.join("config/skills")),
-        ("OpenCode skill", &opencode, opencode.join("skills")),
-    ];
-    let all = usual.map(|(_, usual)| usual).chain(all);
-    for (name, marker, root) in all.chain(accounts) {
-        if !marker.is_dir() {
-            continue;
-        }
+    let accounts = accounts.filter(|place| place.account.dir.is_dir());
+    let accounts = accounts.map(|p| (p.account.client, p.account.dir.join("skills")));
+    usual.chain(accounts).collect()
+}
+
+/// Installs the base skill once per distinct root. A file with other content stays as it is
+/// unless an earlier `zack connect` wrote exactly that content.
+pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
+    let mut seen = BTreeSet::new();
+    let mut reports = vec![];
+    for (name, root) in skill_folders(homes, receipt) {
         let dir = root.join("zack");
         let result = receipt.folder(&dir).and_then(|()| {
             let path = os::canonicalize(&dir).at("cannot open")?.join("SKILL.md");
@@ -1026,6 +1019,7 @@ pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
         remove_one(receipt, "", &old, &mine, &mut say)?;
     }
     receipt.take(What::Skill, &mut say)?;
+    receipt.take(What::LeStack, &mut say)?;
     receipt.settle(&mut say)?;
     Ok(gone)
 }
@@ -1090,6 +1084,19 @@ fn remove_one(
         }
     }
     forget()
+}
+/// The clients on this computer, and whether Zack has put its entry there.
+pub fn connected(homes: &Homes, receipt: &Receipt) -> Vec<(&'static str, bool)> {
+    let mut all: Vec<(&'static str, bool)> = vec![];
+    for target in targets(homes, receipt) {
+        let spot = Spot::of(&target.path);
+        let has = spot.is_ok_and(|spot| listed(receipt, spot.place()).is_some());
+        match all.iter_mut().find(|(name, _)| *name == target.name) {
+            Some((_, yes)) => *yes |= has,
+            None => all.push((target.name, has)),
+        }
+    }
+    all
 }
 /// Entries that start Zack although nothing on the list says so. Only looks, and into every file
 /// that a client may read.

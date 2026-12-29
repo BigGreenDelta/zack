@@ -22,6 +22,7 @@ pub mod people;
 pub mod pool;
 pub mod private;
 mod runner;
+mod settings;
 mod slack;
 pub mod stream;
 pub mod sweep;
@@ -425,7 +426,8 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     });
     if let Some(stop) = app.config.stopping.clone() {
         tokio::spawn(slack::run(app.clone(), stop.clone()));
-        tokio::spawn(html::push::run(app.clone(), stop));
+        tokio::spawn(html::push::run(app.clone(), stop.clone()));
+        tokio::spawn(html::digest::run(app.clone(), stop));
     }
     Router::new()
         .merge(api::routes())
@@ -437,6 +439,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(mcp::routes())
         .merge(runner::routes())
         .merge(now::routes())
+        .merge(settings::routes())
         .merge(stream::routes())
         .merge(sync::routes())
         .merge(

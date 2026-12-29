@@ -997,6 +997,18 @@ pub(crate) async fn record(
     op: &str,
     subjects: &[(&str, Id)],
 ) -> Result<Hint, ErrorCode> {
+    record_touching(tx, workspace, actor, connection, op, subjects, &[]).await
+}
+/// The same with records that it changed beside the actors among its subjects.
+pub(crate) async fn record_touching(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    actor: Id,
+    connection: Option<Id>,
+    op: &str,
+    subjects: &[(&str, Id)],
+    more: &[(&str, Id, i64)],
+) -> Result<Hint, ErrorCode> {
     let event = Id::new_v4();
     let actors: Vec<Id> = subjects
         .iter()
@@ -1013,6 +1025,7 @@ pub(crate) async fn record(
     let touched: Vec<_> = touched
         .into_iter()
         .map(|(id, rev)| ("actor", id, rev))
+        .chain(more.iter().copied())
         .collect();
     let hint = advance(tx, workspace, &touched, Some(event)).await?;
     let subjects: Vec<String> = subjects

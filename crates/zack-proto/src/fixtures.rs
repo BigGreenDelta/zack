@@ -123,7 +123,7 @@ mod tests {
         // Whatever is not in the list is one call away.
         let all = serde_json::from_str("{}").unwrap();
         for web in [false, true] {
-            let all = ops_for_agents(&all, web).unwrap();
+            let all = ops_for_agents(&all, web, &[]).unwrap();
             let all: Vec<String> = serde_json::from_value(all["names"].clone()).unwrap();
             let listed = offered(web).filter(|op| op.listed).map(|op| op.name);
             assert_eq!(all, listed.collect::<Vec<_>>());

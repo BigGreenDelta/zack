@@ -6,6 +6,7 @@ use crate::now::{Life, Lives};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
 use crate::state::lists::{Aim, By, Do, Group};
+use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use chrono::{TimeDelta, Utc};
@@ -16,6 +17,7 @@ use zack_proto::{
     Presence,
     card::{Base, suggestion},
     now::{Doing, Verb},
+    parts::Part,
 };
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
@@ -54,6 +56,18 @@ fn theme_popover(s: &mut State, t: Theme) {
 fn look(s: &mut State, id: &str) {
     theme_popover(s, Theme::Dark);
     at(s, [Act::Look(id.into())]);
+}
+fn settings(s: &mut State, page: Page) {
+    s.settings.lestack = LeStack::Off;
+    s.settings.asked = true;
+    at(
+        s,
+        [Act::Go(Screen::Settings), Act::Settings(Set::Show(page))],
+    );
+}
+fn lestack(s: &mut State, t: Theme) {
+    theme(s, t);
+    s.settings.lestack = LeStack::Off;
 }
 fn accent(s: &mut State, a: Accent) {
     at(s, [Act::Go(Screen::Inbox), Act::Accent(a)]);
@@ -562,6 +576,26 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::OpenPage("payments".into())]);
         s.scene_scroll = Some("facts");
     }),
+    ("settings-you", |s| settings(s, Page::You)),
+    ("settings-look", |s| settings(s, Page::Look)),
+    ("settings-computer", |s| {
+        settings(s, Page::Computer);
+        at(s, [Act::Settings(Set::Report)]);
+    }),
+    ("settings-team", |s| {
+        settings(s, Page::Team);
+        at(s, [Act::Settings(Set::Part(Part::Cycles, false))]);
+    }),
+    ("settings-light", |s| {
+        theme(s, Theme::Light);
+        settings(s, Page::You);
+    }),
+    ("settings-team-light", |s| {
+        theme(s, Theme::Light);
+        settings(s, Page::Team);
+    }),
+    ("lestack-question", |s| lestack(s, Theme::Dark)),
+    ("lestack-question-light", |s| lestack(s, Theme::Light)),
     ("agents-connect", |s| at(s, [Act::Go(Screen::Agents)])),
     ("agents-connected", |s| {
         at(s, [Act::Go(Screen::Agents), Act::CopyPrompt]);

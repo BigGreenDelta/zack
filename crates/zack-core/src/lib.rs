@@ -11,6 +11,7 @@ pub mod meaning;
 mod mentions;
 pub mod migrate_v1;
 pub mod now;
+pub mod parts;
 pub mod projects;
 pub mod ready;
 pub mod requests;

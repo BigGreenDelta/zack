@@ -1048,6 +1048,9 @@ impl State {
                     false,
                     Start,
                 )];
+                if self.off(zack_proto::parts::Part::Contacts) {
+                    items.clear();
+                }
                 if let Some(id) = &self.proj {
                     let on = actions::On::Project(self.db.lasting_project(id));
                     items.extend(self.action_items(&on, 2));

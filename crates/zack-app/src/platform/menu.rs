@@ -33,6 +33,9 @@ static COMMANDS: &[Command] = &[
     item(APP, "Check for Updates…", "", |s, tx| {
         update::check(s, tx)
     }),
+    item(APP, "Settings…", ",", |s, tx| {
+        act(s, tx, Act::Go(Screen::Settings))
+    }),
     item(APP, "Notification Settings…", "", |s, tx| {
         if rune_notify::open_settings().is_err() {
             let text = "Open the notification settings of your system";

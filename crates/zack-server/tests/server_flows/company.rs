@@ -1,0 +1,146 @@
+//! What a company sets once: the parts it uses, and the morning mail of each person.
+use super::*;
+use zack_server::html::digest;
+
+const SETTINGS: &str = "/api/v1/settings";
+
+async fn settings(lab: &Lab, who: &Device, change: Option<Value>) -> Res {
+    let (method, body) = match change {
+        Some(change) => ("POST", change.to_string()),
+        None => ("GET", String::new()),
+    };
+    let bearer = who.bearer();
+    let extra = [("authorization", bearer.as_str())];
+    let token = who.text("access_token");
+    let kind = "application/json";
+    lab.proven(&who.key, method, SETTINGS, kind, body, token, &extra)
+        .await
+}
+async fn op(lab: &Lab, who: &Device, name: &str, input: Value) -> Value {
+    let key = format!("company-{}", Id::new_v4());
+    who.op(lab, name, input, &key).await.is(200).json()["data"].clone()
+}
+async fn new_page(lab: &Lab, who: &Device) -> Id {
+    let id = Id::new_v4();
+    let page = json!({"id": id, "expected": "0", "slug": "returns", "title": "Returns desk",
+        "markdown": "How the returns desk works.", "purpose": "knowledge", "scope": "workspace"});
+    op(lab, who, "page.save", page).await;
+    id
+}
+
+#[tokio::test]
+async fn an_owner_turns_a_part_off_for_everybody_and_loses_nothing() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let page = new_page(&lab, &app).await;
+    let listed = async |who: &Device| {
+        let all = op(&lab, who, "ops", json!({})).await.to_string();
+        all.contains("page.save")
+    };
+    let found = async |who: &Device| {
+        let hits = op(&lab, who, "search", json!({"query": "returns desk"})).await;
+        hits.to_string().contains(&page.to_string())
+    };
+    assert!(listed(&agent).await && found(&agent).await && found(&app).await);
+
+    let known = settings(&lab, &app, None).await.is(200).json();
+    assert_eq!(known["role"], "owner");
+    assert_eq!(known["off"], json!([]));
+    let off = json!({"part": "wiki", "on": false});
+    let known = settings(&lab, &app, Some(off.clone())).await.is(200).json();
+    assert_eq!(known["off"], json!(["wiki"]));
+    // Twice is once.
+    settings(&lab, &app, Some(off)).await.is(200);
+    assert!(!listed(&agent).await && !found(&agent).await && !found(&app).await);
+    // Every window hears of it, and what somebody links to still opens.
+    let rows = app.read(&lab, "/api/v1/sync?since=0&limit=500").await;
+    let rows = rows.is(200).body;
+    assert!(rows.contains("workspace_parts"), "{rows}");
+    let still = op(&lab, &agent, "page.get", json!({"ref": page})).await;
+    assert!(still.to_string().contains("How the returns desk works."));
+
+    let on = json!({"part": "wiki", "on": true});
+    let known = settings(&lab, &app, Some(on)).await.is(200).json();
+    assert_eq!(known["off"], json!([]));
+    assert!(listed(&agent).await && found(&agent).await && found(&app).await);
+}
+
+#[tokio::test]
+async fn only_an_owner_or_an_admin_with_the_app_decides_about_parts() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let (_, email) = lab.human("noor", "member").await;
+    let noor = lab.sign_in(&email).await;
+    let noor = lab.connect(&noor, "Zack for Mac", "zack-app").await;
+    let (_, email) = lab.human("ben", "admin").await;
+    let ben = lab.sign_in(&email).await;
+    let ben = lab.connect(&ben, "Zack for Mac", "zack-app").await;
+    let off = || Some(json!({"part": "time", "on": false}));
+    settings(&lab, &noor, off()).await.is(403);
+    settings(&lab, &agent, off()).await.is(403);
+    // An agent sees what is hidden and nothing about its person.
+    let told = settings(&lab, &agent, None).await.is(200).json();
+    assert_eq!(told, json!({"off": []}));
+    // A token somebody copied proves nothing.
+    let request = Request::post(SETTINGS)
+        .header(header::AUTHORIZATION, ben.bearer())
+        .header(header::CONTENT_TYPE, "application/json");
+    let body = Body::from(off().unwrap().to_string());
+    let bare = lab.send(request.body(body).unwrap()).await;
+    assert!(matches!(bare.status.as_u16(), 401 | 403), "{}", bare.body);
+    for wrong in [
+        json!({"part": "everything", "on": false}),
+        json!({"part": "time"}),
+        json!({"part": "time", "on": false, "digest": true}),
+    ] {
+        settings(&lab, &ben, Some(wrong)).await.is(400);
+    }
+    let rows = "SELECT count(*) FROM workspace_parts WHERE workspace_id=$1";
+    assert_eq!(lab.count(rows).await, 0);
+    settings(&lab, &ben, off()).await.is(200);
+    assert_eq!(lab.count(rows).await, 1);
+}
+
+#[tokio::test]
+async fn the_morning_mail_comes_once_and_only_with_something_to_say() {
+    let lab = Lab::new().await;
+    let (mara, cookie) = lab.owner().await;
+    let app = lab.connect(&cookie, "Zack for Mac", "zack-app").await;
+    // This server has no address to send from, so nobody can switch it on.
+    let on = json!({"digest": true, "zone": "Europe/Berlin"});
+    let why = settings(&lab, &app, Some(on)).await;
+    assert!(why.body.contains("sends no mail yet"), "{}", why.body);
+    let mail = async || digest::today(&lab.core, lab.ws, mara).await.unwrap();
+    assert!(mail().await.is_none(), "nobody asked for it");
+
+    lab.exec("UPDATE actors SET digest=true WHERE workspace_id=$1")
+        .await;
+    assert!(mail().await.is_none(), "a quiet morning");
+    let project = Id::new_v4();
+    let save = json!({"id": project, "expected": "0", "name": "Till", "slug": "till",
+        "tier": "firma", "health": "unknown", "archived": false});
+    op(&lab, &app, "project.save", save).await;
+    let title = "Pay <b>the</b> printer";
+    let fields = json!({"title": title, "project": project, "assignee": mara,
+        "due_on": Utc::now().date_naive()});
+    let new = json!({"id": Id::new_v4(), "mode": "commit", "fields": fields});
+    op(&lab, &app, "issue.create", new).await;
+    assert!(mail().await.is_none(), "the day is over");
+
+    lab.exec("UPDATE actors SET digest_day=NULL WHERE workspace_id=$1")
+        .await;
+    let sent = mail().await.expect("one issue is due");
+    assert_eq!(sent.to, "mara@example.test");
+    assert_eq!(sent.subject, "1 issue is due");
+    assert!(sent.text.contains(title) && sent.text.contains("due today"));
+    assert!(sent.html.contains("Pay &lt;b&gt;the&lt;/b&gt; printer"));
+    assert!(mail().await.is_none(), "twice on one day");
+    lab.exec("UPDATE actors SET digest_day=NULL,digest_language='de' WHERE workspace_id=$1")
+        .await;
+    let german = mail().await.expect("the same issue, in German");
+    assert_eq!(german.subject, "1 Issue ist fällig");
+    assert!(german.html.contains("<html lang=\"de\">"));
+}

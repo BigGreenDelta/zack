@@ -8,7 +8,7 @@
 use crate::{
     App, AppRef, Problem, db, fields, is_json, is_loopback, json,
     keys::{b64, random, same, sha256, unb64},
-    mail::{self, Mail},
+    mail::{self, Body, Mail},
     nearest, not_json, peer_ip,
     private::Owner,
     read, text,
@@ -778,13 +778,15 @@ pub(crate) async fn start_login(
     }
     let code_mail = Mail {
         subject: &t!("auth.is_your_zack_code", code = code),
-        title: &code,
-        line: t!("auth.your_code_for_zack"),
+        title: t!("company.your_code"),
+        line: t!("company.type_the_code"),
+        body: Body::Code(&code),
         button: match link {
             Some(_) => t!("actions.sign_in"),
             None => t!("auth.open_zack"),
         },
         link: link.as_deref().unwrap_or(&app.core.public_origin),
+        foot: t!("company.code_foot"),
     };
     mail::send(app, id, &email, &code_mail);
     Ok(id)

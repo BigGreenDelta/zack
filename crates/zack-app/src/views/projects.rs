@@ -11,6 +11,7 @@ use crate::state::{Act, PTab, Screen, State};
 use crate::table::Row as _;
 use rune::{Cx, El, col, el, row};
 use zack_i18n::worded;
+use zack_proto::parts::Part;
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if let Some(p) = s.proj.as_ref().and_then(|p| s.db.project(p)) {
@@ -20,12 +21,17 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let mut tabs = vec![
         (t!("projects.overview"), PTab::Overview),
         (t!("projects.roadmap"), PTab::Roadmap),
-        (t!("projects.cycles"), PTab::Cycles),
     ];
+    if !s.off(Part::Cycles) {
+        tabs.push((t!("projects.cycles"), PTab::Cycles));
+    }
     let mut ptab = s.ptab;
     if !s.db.archived.is_empty() {
         tabs.push((t!("projects.archive"), PTab::Archive));
     } else if ptab == PTab::Archive {
+        ptab = PTab::Overview;
+    }
+    if ptab == PTab::Cycles && s.off(Part::Cycles) {
         ptab = PTab::Overview;
     }
     let mut tabs: Vec<_> = tabs

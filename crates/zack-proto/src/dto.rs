@@ -1449,6 +1449,14 @@ pub enum Provider {
     Github,
     Slack,
 }
+/// What a company does not use, see `parts`. A name that this version does not know stays a name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceParts {
+    pub id: Id,
+    pub rev: Rev,
+    pub off: Vec<String>,
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Connector {
@@ -1583,6 +1591,7 @@ replica_kinds! {
     "memory_edge" => GraphEdge,
     "key_collection" => Collection,
     "connector" => Connector,
+    "workspace_parts" => WorkspaceParts,
 }
 
 record! {
@@ -1691,6 +1700,7 @@ pub enum PublicDto {
     PrLink(Box<PrLink>),
     Contact(Box<Contact>),
     ContactNote(Box<ContactNote>),
+    WorkspaceParts(Box<WorkspaceParts>),
 }
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(untagged, deny_unknown_fields)]

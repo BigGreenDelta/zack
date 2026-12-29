@@ -19,6 +19,7 @@ pub mod handover;
 pub mod jsonc;
 pub mod keys;
 pub mod legacy;
+pub mod lestack;
 pub mod loopback;
 pub mod mcp_stdio;
 #[cfg(feature = "migration")]
@@ -27,6 +28,7 @@ pub mod os;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
+pub mod report;
 pub mod runner;
 pub mod seat;
 pub mod setup;
@@ -97,6 +99,16 @@ pub enum Command {
     Doctor,
     /// Sign this computer out and remove Zack from every agent client.
     Disconnect,
+    /// Skills that make your agents better, from github.com/duozokker/lestack.
+    Lestack {
+        #[arg(value_enum, default_value = "status")]
+        act: lestack::Act,
+        /// Answer with one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what a bug report needs. Nothing is sent, and no name, address or key is in it.
+    Report,
     /// For `install.sh`, which checked the release before.
     #[command(hide = true)]
     Setup {
@@ -545,6 +557,23 @@ pub async fn run(cli: Cli) -> Result<u8> {
         }
         Command::Disconnect => {
             connect::disconnect(&Store::from_env()?, &adapters::Homes::from_env()?).await?;
+        }
+        Command::Lestack { act, json } => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env_for_setup(&homes.home)?;
+            let (value, text) = lestack::run(&store, &homes, act).await?;
+            commands::print_line(&if json { value.to_string() } else { text })?;
+        }
+        Command::Report => {
+            let homes = adapters::Homes::from_env()?;
+            let store = Store::from_env()?;
+            commands::print_line(&report::text(&store, &homes, profile.as_deref()).await?)?;
+            if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                eprintln!(
+                    "\nNothing was sent. Copy it to {} and write above it what happened.",
+                    report::ISSUES
+                );
+            }
         }
         Command::Setup { action } => {
             setup::run(&adapters::Homes::from_env()?, action).await?;

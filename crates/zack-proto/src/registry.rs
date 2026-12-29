@@ -232,11 +232,13 @@ static CALLED: Operation = Operation {
     decode: |_| Err(ErrorCode::InvalidInput),
     accepts_reply: |_| false,
 };
-/// The answer of `ops` to an agent: the names, or what one operation takes.
-pub fn ops_for_agents(input: &OpsInput, web: bool) -> Option<Value> {
+/// The answer of `ops` to an agent: the names without those of parts that are `off`, or what one
+/// operation takes.
+pub fn ops_for_agents(input: &OpsInput, web: bool, off: &[parts::Part]) -> Option<Value> {
     let Some(name) = &input.name else {
         let names: Vec<_> = offered(web)
             .filter(|op| op.listed && input.kind.is_none_or(|kind| kind == op.kind))
+            .filter(|op| parts::lists(input, op.name, off))
             .map(|op| op.name)
             .collect();
         return Some(json!({ "names": names }));
