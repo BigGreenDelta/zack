@@ -85,12 +85,13 @@ async fn list(
     };
     let main = format!(
         "<div class=\"bar\"><p><a href=\"/\">{w0}</a></p></div>
-<section class=\"card\">{}<h1>{w1}</h1><p>{w2}</p><p>{w3}</p>{rows}{more}</section>",
+<section class=\"card\">{}<h1>{w1}</h1>{rows}{more}<details><summary>{w4}</summary><p>{w2}</p><p>{w3}</p></details></section>",
         note(message),
-        w0 = t!("agents.back_to_home"),
+        w0 = t!("html.back_to_inbox"),
         w1 = t!("agents.your_agents"),
         w2 = t!("agents.an_allowed_agent_creates_issues"),
-        w3 = t!("agents.if_you_require_your_approval")
+        w3 = t!("agents.if_you_require_your_approval"),
+        w4 = t!("calm.what_agents_may")
     );
     Ok(layout(
         status,

@@ -131,7 +131,7 @@ async fn list_page(
     Ok(wide(
         200,
         t!("hub.tools"),
-        ("/", t!("hub.back_home")),
+        ("/", t!("html.back_to_inbox")),
         &main,
     ))
 }

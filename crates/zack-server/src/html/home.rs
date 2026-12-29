@@ -280,13 +280,15 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
-<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a>{}<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
-<section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
+<details class=\"card you\"><summary><span>{w1} <b>{}</b></span></summary>
+<div class=\"ways\"><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/runner\">{w7}</a><a href=\"/tools\">{w10}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/slack\">{}Slack</a>{}</div>
+<section id=\"computers\"><h2>{w6}</h2>{computers}</section>
+<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"q\">{w5}</button></form></details>
 {GET_ZACK}",
         cut(&caller.name, 80),
         mark::one("slack"),
         if viewer.admin {
-            format!("<a href=\"/github\">{}{}</a>",mark::one("github"), t!("github.connect"))
+            format!("<a href=\"/github\">{}GitHub</a>", mark::one("github"))
         } else {
             String::new()
         },
@@ -300,7 +302,8 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         w6 = t!("home.signed_in_as_you"),
         w7 = t!("runner.automatic_start"),
         w8 = t!("trust.keys_in_use"),
-        w9 = t!("trust.ssh_key")
+        w9 = t!("trust.ssh_key"),
+        w10 = t!("rune.services")
     );
     Ok(phone::shell(200, t!("actions.inbox"), "/", 0, &main))
 }
