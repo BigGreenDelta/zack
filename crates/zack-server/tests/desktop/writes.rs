@@ -977,8 +977,16 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
         // What the server's clock said is no row of the replica, and neither is who read the keys.
         (db.clock, db.leases_read) = (expected.clock, expected.leases_read);
         let (here, there) = (format!("{db:#?}"), format!("{expected:#?}"));
-        let differ = here.lines().zip(there.lines()).find(|(a, b)| a != b);
-        let differ = format!("{differ:?}");
+        let same = here.lines().zip(there.lines()).take_while(|(a, b)| a == b);
+        let from = same.count().saturating_sub(2);
+        let near = |all: &str| {
+            all.lines()
+                .skip(from)
+                .take(12)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let differ = format!("here:\n{}\nthere:\n{}", near(&here), near(&there));
         if db != expected && *told.borrow() != differ {
             eprintln!("{what}, still different: {differ}");
             *told.borrow_mut() = differ;

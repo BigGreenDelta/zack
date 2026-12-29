@@ -666,10 +666,9 @@ fn lives(s: &mut State, n: usize) {
     });
     let all: Vec<Life> = all.collect();
     // What the workspace says about them is the same.
-    for life in &all {
-        if let Some(a) = s.db.agent_mut(&life.session) {
-            a.state = life.state.into();
-        }
+    for a in s.db.agents.iter_mut() {
+        let life = all.iter().find(|life| life.session == a.id);
+        a.state = life.map_or(AgentState::Idle, |life| life.state.into());
     }
     s.lives = Lives::new(all, at);
 }
@@ -1268,6 +1267,10 @@ pub static SCENES: &[Scene] = &[
     }),
     ("now-none-dark", |s| wall(s, Theme::Dark, 0)),
     ("now-none-light", |s| wall(s, Theme::Light, 0)),
+    ("now-others-dark", |s| {
+        wall(s, Theme::Dark, 0);
+        s.db.agent_mut("claude-mara").unwrap().state = AgentState::Working;
+    }),
     ("now-three-dark", |s| wall(s, Theme::Dark, 3)),
     ("now-three-light", |s| wall(s, Theme::Light, 3)),
     ("now-forty-dark", |s| wall(s, Theme::Dark, 40)),

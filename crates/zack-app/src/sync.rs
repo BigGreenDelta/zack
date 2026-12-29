@@ -2535,6 +2535,8 @@ impl Worker {
         }
         for (id, connection) in std::mem::take(&mut self.leaves) {
             let done = self.receiving(login.disconnect(&http, &connection)).await;
+            // Its keys ended with it. The next round asks what is left.
+            self.leases_dirty = true;
             self.tell(News::Left(id, connection, Ended::of(done)));
         }
         // What agents want at a screen is asked for wherever somebody is in the app.

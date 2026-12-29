@@ -430,7 +430,9 @@ async fn the_page_shows_every_session_large_and_to_its_person_alone() {
     assert!(full.contains(&format!("href=\"/issues/{}\"", issue.as_str().unwrap())));
     let (_, email) = lab.human("noor", "admin").await;
     let other = lab.sign_in(&email).await;
-    assert!(page(&other).await.contains("No agent is at work"));
+    let theirs = page(&other).await;
+    assert!(theirs.contains("1 agent of others works"));
+    assert!(!theirs.contains("Round up") && !theirs.contains("Editing"));
 
     // Many of them stay within one page.
     sqlx::query(

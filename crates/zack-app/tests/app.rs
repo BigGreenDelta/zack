@@ -2473,7 +2473,7 @@ fn nobody_waits_for_a_person_with_an_empty_inbox() {
         assert!(!left, "{id}: {}", ui.said());
     }
     assert!(ui.label("presence").contains(" 0 waiting for you"));
-    ui.words("2 working");
+    ui.words("1 working · 1 of others");
 }
 
 fn cmd(cmd: bool) -> Mods {

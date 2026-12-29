@@ -173,16 +173,20 @@ fn agents(s: &State, width: f32) -> El {
                 "" => t!("agents.of_nobody").into(),
                 _ => t!("agents.of", who = s.db.name(owner)),
             };
-            cut(&words, BODY, t.ink3).key(format!("of-{}", a.id))
+            cut(&words, META, t.ink3).key(format!("of-{}", a.id))
         });
         let e = table_row(t)
             .key(format!("agent-{}", a.id))
             .child(cell(
                 name,
-                row()
-                    .child(badge(s, &a.id))
-                    .child(cut(&a.id, MEDIUM, t.ink))
-                    .children(whose),
+                row().child(badge(s, &a.id)).child(
+                    col()
+                        .grow(1.0)
+                        .w(0.0)
+                        .min_w(0.0)
+                        .child(cut(&a.id, MEDIUM, t.ink))
+                        .children(whose),
+                ),
             ))
             .child(cell(state_w, state))
             .child(cell(machine_w, machine))

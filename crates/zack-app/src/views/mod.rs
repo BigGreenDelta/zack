@@ -29,6 +29,7 @@ pub mod wiki;
 use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
+use crate::now::AtWork;
 use crate::platform::frame::Frame;
 use crate::signin::Visitor;
 use crate::state::lists::{Aim, Group};
@@ -826,7 +827,13 @@ fn presence(s: &State, mini: bool) -> El {
     // The own ones first, as the words say it.
     lead.sort_by_key(|a| a.state != AgentState::Waiting && !d.is_mine(&a.id));
     lead.truncate(shown);
-    let words = tally(at);
+    // Next to two numbers of your own there is no room for a third one. The label and the open team
+    // have it.
+    let full = at.waiting > 0 && at.working > 0;
+    let words = tally(AtWork {
+        others: if full { 0 } else { at.others },
+        ..at
+    });
     // Each badge and its dot take 21. Two long numbers move them together, down to where the dots stand
     // on the edges of their neighbors.
     let need = rune::text::measure(&words, &[], num(META), None).0.ceil();
