@@ -641,14 +641,14 @@ async fn view_save(
     };
     let ruled = |r: &Rules| {
         let mut all = r.any.iter().flat_map(|g| &g.all);
-        all.all(|r| can(&r.field, crm_fields::Known::filters))
+        all.all(|r| can(&r.field, |f| f.filters()))
     };
     if !edit
         .columns
         .iter()
         .flatten()
         .flatten()
-        .all(|c| can(c, crm_fields::Known::column))
+        .all(|c| can(c, |f| f.column()))
     {
         return Err(wrong("columns"));
     }
@@ -657,7 +657,7 @@ async fn view_save(
         .iter()
         .flatten()
         .flatten()
-        .all(|s| can(&s.field, crm_fields::Known::sorts))
+        .all(|s| can(&s.field, |f| f.sorts()))
     {
         return Err(wrong("sort"));
     }
@@ -1062,10 +1062,7 @@ async fn check_stages(
                 return Err(refuse(
                     InvalidInput,
                     format!("{} needs a field that no deal has.", &*stage.name),
-                    format!(
-                        "Name one of {} or fields.KEY.",
-                        super::deals::NEEDS.join(", ")
-                    ),
+                    "Name a field of a deal that can be changed, or fields.KEY.",
                 ));
             }
         }
@@ -1189,8 +1186,8 @@ mod tests {
             ),
             (
                 Date,
-                vec![(json!("2026-12-29"), json!("2026-12-29"))],
-                vec![json!("29.12.2026"), json!("2026-02-30"), json!("2026-1-2")],
+                vec![(json!("2026-1-2"), json!("2026-01-02"))],
+                vec![json!("29.12.2026"), json!("2026-02-30")],
             ),
             (
                 Moment,
