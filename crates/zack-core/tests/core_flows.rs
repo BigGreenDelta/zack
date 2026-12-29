@@ -5872,3 +5872,100 @@ async fn a_review_reaches_only_readers_and_a_retry_rechecks_access() {
             .contains("checked_at")
     );
 }
+
+#[tokio::test]
+async fn wiki_writes_follow_prefix_changes_and_losing_private_access() {
+    let w = World::new().await;
+    let agent = w.ada_agent;
+    let project = id();
+    let fields = |rev: &str, prefix: Option<&str>| {
+        let mut fields = json!({"id":project,"expected":rev,"name":"App","slug":"app",
+            "tier":"firma","health":"unknown","archived":false});
+        if let Some(prefix) = prefix {
+            fields["prefix"] = json!(prefix);
+        }
+        fields
+    };
+    w.ok(w.ada, "project.save", fields("0", None)).await;
+    w.trust(agent, true).await;
+    w.policy(agent, json!({"pages":true})).await;
+    let open = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Open","project":project,
+                "assignee":agent.actor,"planned_on":"2000-01-01"}),
+        )
+        .await;
+    let private = w
+        .issue_with(
+            w.ada,
+            json!({"title":"Hidden","project":project,
+                "scope":"private","assignee":agent.actor,"due_on":"2000-01-01"}),
+        )
+        .await;
+    let hidden = s(&private["id"]);
+    let link = format!("issue:{}", s(&open["id"]));
+    let page = |id: &str, rev: &str, scope: &str| {
+        json!({"id":id,"expected":rev,"title":scope,"slug":scope,"purpose":"knowledge",
+            "scope":scope,"markdown":format!("Edit {rev}: [[APP-1]] [[APP-2]] [[NEW-1]] [[NEW-2]]")})
+    };
+    let (shared, mine) = (id(), id());
+    for (id, scope) in [(&shared, "workspace"), (&mine, "private")] {
+        let saved = w.ok(agent, "page.save", page(id, "0", scope)).await;
+        assert_eq!(saved["type"], "page");
+        assert_eq!(saved["value"]["links"], json!([]));
+    }
+    // The page precedes the keys. Aliases keep working even with the prefix off.
+    for (rev, prefix) in [
+        ("1", Some("APP")),
+        ("2", Some("NEW")),
+        ("3", None),
+        ("4", Some("APP")),
+    ] {
+        let mut before = vec![];
+        for who in [w.ada, w.bob, agent, w.bob_agent] {
+            before.push((who, snapshot(&w, who, 100).await));
+        }
+        w.ok(w.ada, "project.save", fields(rev, prefix)).await;
+        for (who, old) in before {
+            let updated = delta(&w, who, &old).await.unwrap();
+            assert_eq!(updated.rows, snapshot(&w, who, 100).await.rows);
+            let sees = who.actor == w.ada.actor || who.actor == agent.actor;
+            let rows = format!("{:?}", updated.rows);
+            assert_eq!(rows.contains(hidden), sees);
+            assert_eq!(rows.contains(&mine), sees);
+            let got = w.ok(who, "page.get", json!({"ref":"wiki:workspace"})).await;
+            let want = if sees {
+                json!([link, format!("issue:{hidden}")])
+            } else {
+                json!([link])
+            };
+            assert_eq!(got["links"], want);
+        }
+        let today = w.ok(agent, "issue.today", json!({})).await;
+        let next = w.ok(agent, "issue.next", json!({})).await;
+        assert_eq!(today["total_count"], 2);
+        let key = |n: u8| json!(prefix.map(|p| format!("{p}-{n}")));
+        assert_eq!(today["items"][0]["key"], key(2));
+        assert_eq!(today["items"][1]["key"], key(1));
+        assert_eq!(next["issue"]["key"], key(2));
+    }
+    w.trust(agent, false).await;
+    assert_eq!(
+        w.err(agent, "page.save", page(&mine, "1", "private")).await,
+        NotFound
+    );
+    let today = w.ok(agent, "issue.today", json!({})).await;
+    assert_eq!(today["total_count"], 1);
+    assert_eq!(today["items"][0]["key"], "APP-1");
+    w.policy(agent, json!({"pages":true,"commit":false})).await;
+    let mut change = page(&shared, "1", "workspace");
+    change["evidence"] = json!({"source_ref":"NEW-1","note":"Visible"});
+    let result = w.ok(agent, "page.save", change).await;
+    assert_eq!(result["type"], "proposal");
+    assert!(!result.to_string().contains(hidden));
+    assert_eq!(
+        w.ok(agent, "issue.next", json!({})).await["issue"]["key"],
+        "APP-1"
+    );
+}
