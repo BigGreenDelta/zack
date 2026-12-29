@@ -48,3 +48,17 @@ Does your person already have a Zack server, for example from their team? Then s
    If they want every question in Zack, offer to add this line to their `CLAUDE.md` or `AGENTS.md`: "Questions for me go to Zack." Do not add it without asking.
 
    The question appears in the app that just opened, and in the browser at `http://localhost:3000`.
+
+## Write through the API
+
+For every write or deletion via `POST /api/v1/op/{name}`, send an `Idempotency-Key` header of 16–128 printable ASCII characters. Generate one UUID per logical change before sending it. Retry that change with the same key and the same input, including the record ID. A different contact or edit needs a fresh key.
+
+```http
+POST /api/v1/op/contact.save HTTP/1.1
+Content-Type: application/json
+Idempotency-Key: 23bd676b-d7d3-4acf-b527-bab94adf89f4
+
+{"id":"cb182a23-a99f-44c5-9290-86c216cc401f","expected":"0","project":"9b4b1f37-05c1-45f1-b090-c8a03acfef6f","name":"Example"}
+```
+
+Authenticate as usual and substitute your own project ID, contact ID and key. The CLI supplies the header automatically. For a retry across CLI invocations pass `--idempotency-key` from the first attempt onward. MCP uses `idempotency_key`. See the [API contract](API_CONTRACT.md).

@@ -3630,6 +3630,7 @@ async fn every_page_is_small_and_scriptless() {
     let setup = lab.get("/setup.md", "").await.is(200);
     assert!(setup.header("content-type").starts_with("text/markdown"));
     assert!(setup.body.contains("zack connect --url"));
+    assert!(setup.body.contains("Idempotency-Key"));
     check_page("setup.md", &setup);
     let script = lab.get("/install.sh", "").await.is(200);
     let short = lab.get("/install", "").await.is(200);
