@@ -334,7 +334,7 @@ pub(super) async fn write(
     api::run(app, caller, op, input, Some(key), deadline, source).await
 }
 /// The id of what this form creates.
-fn born(form: &Form) -> Id {
+pub(super) fn born(form: &Form) -> Id {
     let digest = sha256(format!("born {}", form.csrf).as_bytes());
     uuid::Builder::from_random_bytes(digest[..16].try_into().expect("32 bytes")).into_uuid()
 }

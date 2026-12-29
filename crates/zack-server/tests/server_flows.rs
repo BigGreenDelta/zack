@@ -35,6 +35,8 @@ mod key_calls;
 mod key_doors;
 #[path = "flows/phone.rs"]
 mod phone;
+#[path = "flows/rooms.rs"]
+mod rooms;
 #[path = "flows/visibility.rs"]
 mod visibility;
 

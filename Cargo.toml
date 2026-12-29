@@ -24,7 +24,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "serde"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono", "json", "migrate", "tls-rustls-ring"] }
-axum = { version = "0.8", features = ["ws"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
 tower = { version = "0.5", features = ["util"] }
 ring = "0.17"
 sha2 = "0.10"

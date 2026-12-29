@@ -18,6 +18,8 @@ pub struct SweepReport {
     pub leases: u32,
     pub credentials: u32,
     pub quiet: u32,
+    /// What was open to somebody outside until now.
+    pub rooms: u32,
 }
 impl SweepReport {
     fn add(&mut self, other: &Self) {
@@ -29,9 +31,16 @@ impl SweepReport {
         self.leases += other.leases;
         self.credentials += other.credentials;
         self.quiet += other.quiet;
+        self.rooms += other.rooms;
     }
     fn changed(&self) -> bool {
-        self.proposals + self.backlog + self.requests + self.leases + self.credentials + self.quiet
+        self.proposals
+            + self.backlog
+            + self.requests
+            + self.leases
+            + self.credentials
+            + self.quiet
+            + self.rooms
             > 0
     }
 }
@@ -48,6 +57,7 @@ pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
          OR EXISTS(SELECT FROM key_leases WHERE workspace_id=w.id AND state='active' AND expires_at<=now())
          OR EXISTS(SELECT FROM one_use_secrets WHERE workspace_id=w.id AND wrapped_dek IS NOT NULL AND expires_at<=now())
          OR EXISTS(SELECT FROM projects WHERE workspace_id=w.id AND archived_at IS NULL AND quiet_from<=now()-interval '14 days')
+         OR EXISTS(SELECT FROM rooms WHERE workspace_id=w.id AND ended_at IS NULL AND until<=now())
          ORDER BY w.id",
     ))
     .fetch_all(&core.pool)
@@ -116,6 +126,7 @@ async fn overdue(pool: &PgPool, workspace: Id) -> Result<(SweepReport, Option<Hi
     report.leases = leases(&mut tx, workspace, time).await?;
     report.credentials = credentials(&mut tx, workspace, time).await?;
     report.quiet = quiet(&mut tx, workspace, time).await?;
+    report.rooms = crate::rooms::expire(&mut tx, workspace).await?;
     if !report.changed() {
         tx.rollback().await.map_err(db)?;
         return Ok((report, None));

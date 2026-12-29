@@ -13,6 +13,7 @@ pub mod projects;
 pub mod ready;
 pub mod requests;
 pub mod rights;
+pub mod rooms;
 pub mod runner;
 pub mod services;
 pub mod sweep;

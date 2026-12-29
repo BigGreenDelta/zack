@@ -55,7 +55,7 @@ impl Writer<'_> {
     }
 }
 /// The common part of Markdown. All text is escaped, so stored HTML stays text.
-fn markdown(text: &str, out: &mut Bounded) {
+pub(super) fn markdown(text: &str, out: &mut Bounded) {
     let mut w = Writer { out, open: None };
     let mut fence = None;
     for line in text.lines() {
@@ -262,7 +262,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>Needs you</h1>{needs}</section>
-<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
+<div class=\"bar\"><p>Signed in as <b>{}</b></p><a href=\"/notifications\">Notifications</a><a href=\"/people\">People</a><a href=\"/agents\">Agents</a><a href=\"/outside\">Outside</a><a href=\"/runner\">Automatic start</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>Sign out</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>Signed in as you</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
@@ -770,6 +770,8 @@ pub(super) async fn issue_page(
     }
     let within = (&mut tx, &viewer);
     let [moves, write] = phone::forms(app, caller, within, id, &issue, typed).await?;
+    let closed = matches!(issue.get("status"), "done" | "canceled");
+    let asked = rooms::on_issue(&mut tx, &viewer, id, closed).await?;
     drop(tx);
 
     let number: i64 = issue.get("number");
@@ -825,7 +827,7 @@ pub(super) async fn issue_page(
         ""
     };
     let mut main = format!(
-        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>Comments</h2>{write}",
+        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}{asked}</article><section class=\"card\" id=\"comments\"><h2>Comments</h2>{write}",
         note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),

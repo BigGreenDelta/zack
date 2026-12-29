@@ -1469,6 +1469,74 @@ async fn opened(
     frame.stage(tx, call.auth).await
 }
 
+/// A card that Zack itself puts before a person. It only tells them something, and nobody waits for it.
+pub(crate) async fn tell(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    to: Id,
+    issue: Option<Id>,
+    text: &str,
+) -> Result<Id, ErrorCode> {
+    let body = RequestBody::Ask {
+        question: text.into(),
+        options: None,
+        recommended: None,
+        fallback: None,
+        notice: true,
+        several: false,
+        open: vec![],
+    };
+    let id: Id = sqlx::query_scalar(
+        "INSERT INTO requests(workspace_id,created_at,kind,requester_id,target_id,issue_id,state,body,deadline)
+         VALUES($1,clock_timestamp(),'ask',$2,$2,$3,'pending',$4,clock_timestamp()+interval '30 days') RETURNING id",
+    )
+    .bind(workspace)
+    .bind(to)
+    .bind(issue)
+    .bind(json(&body)?)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let r = one(tx, workspace, id).await?;
+    let mut frame = Frame::default();
+    let event = moved(&mut frame, "request.ask", None, &r, vec![])?;
+    frame.signal(
+        event,
+        SignalKind::Approval,
+        r.subject(),
+        None,
+        vec![to],
+        None,
+    );
+    frame.stage(tx, itself(workspace, to)).await?;
+    Ok(id)
+}
+/// The card is not needed any more. Whether it was still there.
+pub(crate) async fn untell(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<bool, ErrorCode> {
+    let mut r = one(tx, workspace, id).await?;
+    if !live(r.state) {
+        return Ok(false);
+    }
+    let before = r.state;
+    r.state = RequestState::Withdrawn;
+    let r = save(tx, workspace, &r).await?;
+    let mut frame = Frame::default();
+    moved(&mut frame, "request.stop", Some(before), &r, vec![])?;
+    frame.stage(tx, itself(workspace, r.requester)).await?;
+    Ok(true)
+}
+/// Whether this card still waits to be read.
+pub(crate) async fn waits(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<bool, ErrorCode> {
+    Ok(live(one(tx, workspace, id).await?.state))
+}
+fn itself(workspace: Id, actor: Id) -> crate::sync::Origin {
+    crate::sync::Origin {
+        workspace,
+        actor,
+        connection: None,
+    }
+}
+
 /// Ask for the keys of a handoff in the requester's name, bound to one installation.
 async fn request_keys(
     tx: &mut Tx<'_>,

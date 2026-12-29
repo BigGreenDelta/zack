@@ -7,6 +7,7 @@ pub(crate) mod mark;
 mod people;
 mod phone;
 pub(crate) mod push;
+mod rooms;
 mod runner;
 mod tools;
 
@@ -95,6 +96,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/logout", routing::post(home::logout))
         .merge(people::routes())
         .merge(tools::routes())
+        .merge(rooms::routes())
         .route(
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
@@ -387,6 +389,9 @@ struct Form {
     code: String,
     collection: String,
     name: String,
+    /// How the team calls itself outside, and how many days a link is open.
+    company: String,
+    days: Option<i32>,
     role: String,
     value: Option<zack_proto::Secret>,
     connection: Option<Id>,
