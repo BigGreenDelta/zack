@@ -1447,6 +1447,9 @@ async fn overdue_work_ends_at_startup_and_sigterm_stops_the_server() {
 #[path = "desktop/contacts.rs"]
 mod contacts;
 
+#[path = "desktop/edit.rs"]
+mod edit;
+
 #[path = "desktop/wiki.rs"]
 mod wiki;
 #[path = "desktop/writes.rs"]

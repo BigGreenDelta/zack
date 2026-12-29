@@ -450,6 +450,8 @@ record! {
         pub target_date: Option<Date>,
         pub health: Health,
         pub archived: bool,
+        /// What somebody chose. Without it an app picks one.
+        pub color: Option<Color>,
     }
     pub struct Milestone {
         pub id: Id,
@@ -458,6 +460,8 @@ record! {
         #[schemars(length(min = 1, max = 180))]
         pub name: String,
         pub due_on: Option<Date>,
+        /// Only there when somebody closed it.
+        pub archived: Option<bool>,
     }
     pub struct Cycle {
         pub id: Id,
@@ -467,7 +471,24 @@ record! {
         pub name: String,
         pub start: Date,
         pub end: Date,
+        /// Only there when somebody closed it.
+        pub archived: Option<bool>,
     }
+}
+/// The colors a project can have.
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Color {
+    Tide,
+    Clay,
+    Moss,
+    Plum,
+    Ochre,
+    Rose,
+    Slate,
+    Pine,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -498,6 +519,47 @@ pub struct View {
     pub layout: Layout,
     pub visibility: Scope,
     pub owner: Id,
+    /// The name of its picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Display>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+}
+/// What groups or sorts issues. `manual` is the order set by hand.
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum By {
+    None,
+    Status,
+    Priority,
+    Assignee,
+    Project,
+    Milestone,
+    Cycle,
+    Label,
+    Parent,
+    Due,
+    Manual,
+    Newest,
+    Changed,
+    Title,
+}
+record! {
+    #[derive(Default)]
+    /// How a view shows its issues. `lanes` divides once more: rows across a board, groups inside the
+    /// groups of a list. `hidden` names columns that stay shut, such as `status:done`.
+    pub struct Display {
+        pub group: Option<By>,
+        pub lanes: Option<By>,
+        pub sort: Option<By>,
+        #[schemars(length(max = 50))]
+        pub hidden: Option<Vec<String>>,
+        pub children: Option<bool>,
+    }
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -613,7 +675,20 @@ record! {
         pub side: Option<Side>,
         /// Only what somebody could start now, or only the rest.
         pub ready: Option<bool>,
+        /// Any of these. `project` and `assignee` name exactly one.
+        pub projects: Option<Vec<Id>>,
+        pub assignees: Option<Vec<Id>>,
+        /// Open work with a due day before today, or in the next seven days.
+        pub due: Option<Soon>,
     }
+}
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Soon {
+    Overdue,
+    Week,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -691,6 +766,7 @@ record! {
         pub planned_on: Option<Option<Date>>,
         pub renew_backlog: Option<bool>,
         pub archived: Option<bool>,
+        pub position: Option<f64>,
     }
 }
 #[derive(
@@ -769,6 +845,8 @@ issues! {
     pub updated_at: Time,
     /// Only there, as `true`, on an archived one.
     pub archived: Option<bool>,
+    // Its place in the order set by hand. Without one its number counts.
+    pub position: Option<f64>,
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -909,7 +987,7 @@ record! {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum IssueOrProposal {
-    Issue { value: Issue },
+    Issue { value: Box<Issue> },
     Proposal { value: Proposal },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1748,6 +1826,8 @@ record! {
         pub target_date: Option<Date>,
         pub health: Health,
         pub archived: bool,
+        /// Left out it stays as it is, null takes it away.
+        pub color: Option<Option<Color>>,
         pub evidence: Option<Proof>,
     }
 }
@@ -1761,6 +1841,8 @@ record! {
         #[serde(deserialize_with = "text::<_, 180>")]
         pub name: String,
         pub due_on: Option<Date>,
+        /// True closes it, false brings it back. Only a person does either.
+        pub archived: Option<bool>,
     }
 }
 pub type MilestoneSaveOutput = Milestone;
@@ -1774,6 +1856,8 @@ record! {
         pub name: String,
         pub start: Date,
         pub end: Date,
+        /// True closes it, false brings it back. Only a person does either.
+        pub archived: Option<bool>,
     }
 }
 pub type CycleSaveOutput = Cycle;
@@ -1802,6 +1886,14 @@ pub struct ViewSaveInput {
     pub filter: Filter,
     pub layout: Layout,
     pub visibility: Scope,
+    /// Null or left out clears it, as with every field of a save.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 40))]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Display>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
 }
 pub type ViewSaveOutput = View;
 record! {

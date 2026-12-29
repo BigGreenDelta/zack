@@ -16,6 +16,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
+pub mod files;
 mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
@@ -93,6 +94,10 @@ pub enum News {
     Places(Asked, Vec<Place>),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
+    /// What happened to this issue, newest first, and whether there is more. None if it could not be
+    /// asked for.
+    Past(String, Option<(Vec<zack_proto::Event>, bool)>),
+    File(files::Told),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -116,6 +121,8 @@ enum Cmd {
     Look(String),
     /// Where the agents are, again and again until somebody says that it is enough.
     Places(Option<Asked>),
+    /// What happened to an issue, this many pages of it.
+    Trace(String, usize),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -208,6 +215,8 @@ pub struct Handle {
     query: watch::Sender<String>,
     /// Whether the window shows what the agents do right now. Nobody asks for it otherwise.
     lives: watch::Sender<bool>,
+    /// Files go beside the queue.
+    files: chan::UnboundedSender<files::Ask>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
@@ -229,6 +238,7 @@ impl Handle {
             tx,
             query: watch::channel(String::new()).0,
             lives: watch::channel(false).0,
+            files: chan::unbounded_channel().0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
@@ -402,6 +412,14 @@ impl Handle {
     /// Answered by [`News::Places`], also when it changes, until this is called with None.
     pub fn places(&mut self, about: Option<Asked>) {
         self.submit(Cmd::Places(about));
+    }
+    /// Answered by [`News::Past`].
+    pub fn trace(&mut self, issue: String, pages: usize) {
+        self.submit(Cmd::Trace(issue, pages));
+    }
+    /// Answered by [`News::File`]. False once the worker is gone.
+    pub fn file(&self, ask: files::Ask) -> bool {
+        self.files.send(ask).is_ok()
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -720,6 +738,7 @@ pub fn start(
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
     let (lives, shown) = watch::channel(false);
+    let (files, asks) = chan::unbounded_channel();
     let wake = Arc::new(Mutex::new(wake));
     let origin = login.origin.clone();
     let hurry = Arc::new(Notify::new());
@@ -732,6 +751,7 @@ pub fn start(
         .name("zack-sync".into())
         .spawn(move || {
             let (found, woken) = (out.clone(), wake.clone());
+            let (filed, stirred) = (out.clone(), wake.clone());
             let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
             let tell = move |n| {
@@ -741,9 +761,17 @@ pub fn start(
             };
             let now = now(w.logins.subscribe(), w.http.clone(), shown, tell.clone());
             let find = find(w.logins.subscribe(), w.http.clone(), queries, tell);
+            let filed = Arc::new(Mutex::new(filed));
+            let serve = files::serve(w.logins.subscribe(), w.http.clone(), asks, move |n| {
+                let filed = filed.lock().unwrap_or_else(|e| e.into_inner());
+                if filed.send((0, n, Frame::default())).is_ok() {
+                    (stirred.lock().unwrap_or_else(|e| e.into_inner()))();
+                }
+            });
             rt.block_on(async {
                 tokio::spawn(find);
                 tokio::spawn(now);
+                tokio::spawn(serve);
                 w.run().await;
             });
             w.store.close();
@@ -756,6 +784,7 @@ pub fn start(
         tx,
         query,
         lives,
+        files,
         hurry,
         rx,
         sent: 0,
@@ -778,6 +807,7 @@ struct Worker {
     looks: Vec<String>,
     /// What an open menu waits for. Silence is no news, so every round asks for it.
     places: Option<Asked>,
+    traces: Vec<(String, usize)>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -897,6 +927,7 @@ impl Worker {
             cmds,
             looks: Vec::new(),
             places: None,
+            traces: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1301,6 +1332,14 @@ impl Worker {
             {
                 self.tell(News::Places(about, found));
             }
+            for (issue, pages) in std::mem::take(&mut self.traces) {
+                let found = if ok {
+                    self.past(&issue, pages).await
+                } else {
+                    None
+                };
+                self.tell(News::Past(issue, found));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1571,6 +1610,10 @@ impl Worker {
             // That asks the server, and the end of the round does.
             Cmd::Look(issue) => self.looks.push(issue),
             Cmd::Places(about) => self.places = about,
+            Cmd::Trace(issue, pages) => {
+                self.traces.retain(|t| t.0 != issue);
+                self.traces.push((issue, pages));
+            }
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -1920,6 +1963,34 @@ impl Worker {
         // An older server does not know. Then the menu has only the names.
         let found = found.await.ok()?;
         serde_json::from_value(found).ok().filter(|_| self.shown)
+    }
+
+    async fn past(&mut self, issue: &str, pages: usize) -> Option<(Vec<zack_proto::Event>, bool)> {
+        let mut events = vec![];
+        let mut cursor = Value::Null;
+        for _ in 0..pages {
+            let mut body = json!({"subject": format!("issue:{issue}"), "limit": 100});
+            if !cursor.is_null() {
+                body["cursor"] = cursor;
+            }
+            let body = body.to_string().into_bytes();
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self.receiving(login.post(&http, "event.list", None, None, body));
+            let mut reply = reply.await;
+            // A command that came in meanwhile can have locked the window.
+            if !self.shown {
+                return None;
+            }
+            let data = &mut reply.as_mut().ok()?["data"];
+            // One line that this version cannot read hides no other.
+            let items = data["items"].as_array().into_iter().flatten();
+            events.extend(items.filter_map(|e| serde_json::from_value(e.clone()).ok()));
+            cursor = data["cursor"].take();
+            if cursor.is_null() {
+                return Some((events, false));
+            }
+        }
+        Some((events, true))
     }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
@@ -2609,7 +2680,10 @@ fn complete(p: &mut Pending, old: Option<&Row>) {
         fresh = json!({});
     }
     for f in fields {
-        if p.input.get(*f).is_none_or(Value::is_null) {
+        // Null takes something away. Only a page has fields that it does not know yet.
+        if p.input.get(*f) == Some(&Value::Null) && !pages::is_save(p) {
+            _ = p.input.as_object_mut().and_then(|o| o.remove(*f));
+        } else if p.input.get(*f).is_none_or(Value::is_null) {
             match old.get(*f).or(fresh.get(*f)).filter(|v| !v.is_null()) {
                 Some(v) => p.input[*f] = v.clone(),
                 None => _ = p.input.as_object_mut().and_then(|o| o.remove(*f)),
@@ -2643,33 +2717,166 @@ pub fn snooze_time(z: Snooze) -> String {
         .to_rfc3339()
 }
 
-pub fn view_input(name: &str, f: &Filter, board: bool, db: &Db) -> Value {
+/// A saved view as `view.save` takes it: all of it, because a save replaces the whole view.
+pub fn view_input(v: &SavedView, db: &Db) -> Value {
+    let f = &v.filter;
     let mut q = json!({});
-    if let Some(s) = f.st.and_then(St::writes) {
-        q["status"] = json!([s.wire()]);
+    if !f.st.is_empty() {
+        let active = Filter::ACTIVE.iter().all(|s| f.st.contains(s));
+        let mut st = vec![];
+        for s in &f.st {
+            st.extend(match s {
+                St::Working => vec!["in_progress", "in_review"],
+                St::Todo => vec!["todo"],
+                St::Backlog => vec!["backlog", "triage"],
+                St::Done => vec!["done", "canceled"],
+                // They follow from questions and relations, so only all active work has them.
+                St::Needs | St::Blocked => vec![],
+            });
+        }
+        if active || !st.is_empty() {
+            q["status"] = json!(st);
+        }
     }
-    if let Some(p) = f
-        .project
-        .as_ref()
-        .and_then(|p| db.project(p))
-        .and_then(|p| p.remote.as_ref())
-    {
-        q["project"] = json!(p.id);
+    let ids = |all: Vec<Option<&Remote>>| -> Vec<String> {
+        all.into_iter().flatten().map(|r| r.id.clone()).collect()
+    };
+    let project = |p: &String| db.project(p).and_then(|p| p.remote.as_ref());
+    let person = |w: &String| db.person(w).and_then(|w| w.remote.as_ref());
+    // One goes where versions before this look for it.
+    for (one, many, ids) in [
+        (
+            "project",
+            "projects",
+            ids(f.project.iter().map(project).collect()),
+        ),
+        (
+            "assignee",
+            "assignees",
+            ids(f.who.iter().map(person).collect()),
+        ),
+    ] {
+        match &ids[..] {
+            [] => {}
+            [id] => q[one] = json!(id),
+            ids => q[many] = json!(ids),
+        }
     }
-    if let Some(id) = f.label.as_ref().and_then(|l| db.label_ids.get(l)) {
-        q["labels"] = json!([id]);
+    let labels: Vec<_> = f.label.iter().filter_map(|l| db.label_ids.get(l)).collect();
+    if !labels.is_empty() {
+        q["labels"] = json!(labels);
+    }
+    if !f.prio.is_empty() {
+        let all = f.prio.iter().map(|p| PRIORITY_WIRE[*p as usize]);
+        q["priority"] = json!(all.collect::<Vec<_>>());
     }
     if let Some(a) = f.agent {
         q["assignee_kind"] = json!(if a { "agent" } else { "human" });
     }
+    let milestone = f.milestone.as_ref().and_then(|m| db.milestone(m));
+    if let Some(r) = milestone.and_then(|(_, m)| m.remote.as_ref()) {
+        q["milestone"] = json!(r.id);
+    }
+    let cycle = f
+        .cycle
+        .as_ref()
+        .and_then(|c| db.cycles.iter().find(|x| x.id == *c));
+    if let Some(r) = cycle.and_then(|c| c.remote.as_ref()) {
+        q["cycle"] = json!(r.id);
+    }
+    if let Some(soon) = f.due {
+        q["due"] = json!(soon);
+    }
+    if f.private {
+        q["scope"] = json!("private");
+    }
     if f.draft {
         q["include_drafts"] = json!(true);
     }
-    if f.high {
-        q["priority"] = json!(["high", "urgent"]);
+    let mut input = json!({"id": v.id, "expected": "0", "name": v.name, "filter": q,
+        "layout": if v.shape.board { "board" } else { "list" },
+        "visibility": if v.private { "private" } else { "workspace" },
+        "display": v.shape.wire()});
+    if !v.icon.is_empty() {
+        input["icon"] = json!(v.icon);
     }
-    json!({"id": uuid::Uuid::new_v4(), "expected": "0", "name": name, "filter": q,
-        "layout": if board { "board" } else { "list" }, "visibility": "workspace"})
+    input
+}
+/// The filter and the look of a saved view, from its row.
+fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView {
+    let f = &r.data["filter"];
+    let list = |k: &str| -> Vec<String> {
+        let all = f[k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        all.map(Into::into).collect()
+    };
+    // One value has a field of its own.
+    let any = |one: &str, many: &str| {
+        let mut all = list(many);
+        all.extend(f[one].as_str().map(Into::into));
+        all
+    };
+    let status: Vec<_> = list("status")
+        .iter()
+        .filter_map(|s| Stored::parse(s))
+        .collect();
+    let active = [Stored::Todo, Stored::InProgress, Stored::InReview];
+    let mut st: Vec<St> = vec![];
+    if active.iter().all(|s| status.contains(s)) {
+        st.extend(Filter::ACTIVE);
+    }
+    for s in status.into_iter().map(Stored::plain) {
+        if !st.contains(&s) {
+            st.push(s);
+        }
+    }
+    let people = any("assignee", "assignees");
+    let label = |id: &String| {
+        db.labels
+            .iter()
+            .find(|l| l.id == *id)
+            .map(|l| l.name.clone())
+    };
+    let prio = |p: &String| PRIORITY_WIRE.iter().position(|x| x == p).map(|n| n as u8);
+    let mut prio: Vec<u8> = list("priority").iter().filter_map(prio).collect();
+    prio.sort_by(|a, b| b.cmp(a));
+    let own = |id: &String| projects.get(id.as_str()).cloned().unwrap_or(id.clone());
+    let filter = Filter {
+        st,
+        project: any("project", "projects").iter().map(own).collect(),
+        who: people
+            .iter()
+            .map(|id| db.person(id).map_or(id.clone(), |w| w.id.clone()))
+            .collect(),
+        agent: f["assignee_kind"].as_str().map(|k| k == "agent"),
+        label: list("labels").iter().filter_map(label).collect(),
+        prio,
+        milestone: f["milestone"].as_str().map(Into::into),
+        cycle: f["cycle"].as_str().map(Into::into),
+        due: serde_json::from_value(f["due"].clone()).ok(),
+        private: f["scope"] == "private",
+        draft: f["include_drafts"] == true,
+    };
+    let text = |k: &str| r.data[k].as_str().unwrap_or_default().to_string();
+    let display = serde_json::from_value(r.data["display"].clone()).unwrap_or_default();
+    SavedView {
+        id: r.id.clone(),
+        name: text("name"),
+        icon: text("icon"),
+        private: r.data["visibility"] == "private",
+        owner: db
+            .person(&text("owner"))
+            .map_or(String::new(), |w| w.id.clone()),
+        filter,
+        shape: Shape::read(display, r.data["layout"] == "board"),
+        remote: Some(Remote {
+            id: r.id.clone(),
+            rev: r.rev.clone(),
+        }),
+    }
 }
 
 /// Replica rows with the writes that are still on their way, so a restart or a pull never loses an edit.
@@ -2704,14 +2911,22 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
             "page.save" | "contact.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
-            "contact.save" | "note.save" | "project.save" if at.is_none() => {
+            "milestone.save" | "cycle.save" if p.input["archived"] == true => {
+                rows.retain(|r| !r.is(kind, id))
+            }
+            "contact.save" | "note.save" | "project.save" | "milestone.save" | "cycle.save"
+                if at.is_none() =>
+            {
                 let mut data = p.input.clone();
                 if p.op == "note.save" && data["at"].is_null() {
                     data["at"] = json!(Utc::now().to_rfc3339());
                 }
                 add(&mut rows, data);
             }
-            "project.save" | "page.save" | "contact.save" | "note.save" if at.is_some() => {
+            "project.save" | "page.save" | "contact.save" | "note.save" | "milestone.save"
+            | "cycle.save"
+                if at.is_some() =>
+            {
                 for (k, v) in p.input.as_object().into_iter().flatten().filter(|x| {
                     !["id", "expected", "base", "own"].contains(&x.0.as_str())
                         && (x.0 != "archived" || p.op == "project.save")
@@ -2726,6 +2941,34 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 data["id"] = json!(id);
                 data["status"] = json!("triage");
                 add(&mut rows, data);
+            }
+            // The pull may already have the relation, or its opposite.
+            "issue.relate" => {
+                let edge = |r: &Row| {
+                    r.data["from"] == id
+                        && r.data["to"] == p.input["to"]
+                        && r.data["relation"] == p.input["relation"]
+                };
+                rows.retain(|r| r.kind != "issue_relation" || !edge(r));
+                let data = json!({"from": id, "to": p.input["to"],
+                    "relation": p.input["relation"], "removed": p.input["remove"]});
+                rows.push(Arc::new(Row {
+                    kind: "issue_relation".into(),
+                    id: p.key.clone(),
+                    rev: "0".into(),
+                    data,
+                }));
+            }
+            "milestone.save" | "cycle.save" | "label.save" | "view.save" => {
+                if at.is_none() {
+                    add(&mut rows, p.input.clone());
+                    continue;
+                }
+                for (k, v) in p.input.as_object().into_iter().flatten() {
+                    if !["id", "expected", "base", "own"].contains(&k.as_str()) {
+                        set(&mut rows, k, v.clone());
+                    }
+                }
             }
             "issue.comment" if at.is_none() => {
                 let data = json!({"id": id, "issue": p.input["issue"], "body": p.input["body"], "at": Utc::now().to_rfc3339()});
@@ -3065,15 +3308,28 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let id = d["slug"].as_str().unwrap_or(&r.id).to_string();
         projects.insert(r.id.clone(), id.clone());
         let target = d["target_date"].as_str().and_then(date);
-        let mut ms: Vec<(NaiveDate, String)> = all("milestone")
-            .filter(|m| m.data["project"] == r.id.as_str())
-            .filter_map(|m| Some((date(m.data["due_on"].as_str()?)?, s(&m.data["name"]))))
+        let mut ms: Vec<(Option<NaiveDate>, &Row)> = all("milestone")
+            .filter(|m| m.data["project"] == r.id.as_str() && m.data["archived"] != true)
+            .map(|m| (m.data["due_on"].as_str().and_then(date), m))
             .collect();
-        ms.sort();
+        ms.sort_by_key(|(at, m)| (*at, s(&m.data["name"])));
+        let (ms, undated) = ms
+            .into_iter()
+            .map(|(at, m)| Milestone {
+                id: m.id.clone(),
+                name: s(&m.data["name"]),
+                date: at.map(short).unwrap_or_default(),
+                day: at.map_or(0, day),
+                remote: remote(m),
+            })
+            .partition(|m: &Milestone| !m.date.is_empty());
         db.projects.push(Project {
             id,
             name: s(&d["name"]),
-            bead: Bead::ALL[n % 8],
+            bead: Bead::ALL
+                .into_iter()
+                .find(|b| d["color"] == b.wire())
+                .unwrap_or(Bead::ALL[n % 8]),
             health: Health::SET
                 .into_iter()
                 .find(|h| d["health"] == h.wire())
@@ -3089,14 +3345,10 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 .and_then(date)
                 .map_or(day(today), day),
             to: target.map(day),
-            ms: ms
-                .into_iter()
-                .map(|(at, name)| Milestone {
-                    name,
-                    date: short(at),
-                    day: day(at),
-                })
-                .collect(),
+            ms,
+            undated,
+            tier: s(&d["tier"]),
+            started: d["start_date"].is_string(),
             remote: remote(r),
         });
     }
@@ -3110,10 +3362,14 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         .map(|r| (r.id.as_str(), s(&r.data["name"])))
         .collect();
 
-    db.label_ids = labels
-        .iter()
-        .map(|(id, name)| (name.clone(), (*id).to_owned()))
+    db.labels = all("label")
+        .map(|r| Label {
+            id: r.id.clone(),
+            name: s(&r.data["name"]),
+            remote: remote(r),
+        })
         .collect();
+    db.labels.sort_by_key(|l| l.name.to_lowercase());
     let numbered = |r: &Row| match r.data["number"].as_u64() {
         Some(n) => format!("Z-{n}"),
         None => r.id.clone(),
@@ -3133,6 +3389,13 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             let of = r.data[of].as_str().unwrap_or_default();
             parts.entry(of).or_default().push(r);
         }
+    }
+    // "Belongs together" is written down once and holds for both.
+    let mut related: HashMap<&str, Vec<&Row>> = HashMap::new();
+    let both = |r: &&Row| r.data["relation"] == "relates" && r.data["removed"] != true;
+    for r in all("issue_relation").filter(both) {
+        let to = r.data["to"].as_str().unwrap_or_default();
+        related.entry(to).or_default().push(r);
     }
     // What every issue takes its names from.
     let mut names = DefaultHasher::new();
@@ -3154,6 +3417,12 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .unwrap_or(0) as u8;
         i.who = person(&d["assignee"]);
         i.due = due(&d["due_on"]);
+        i.planned = due(&d["planned_on"]);
+        i.position = d["position"].as_f64().unwrap_or_default();
+        i.milestone = s(&d["milestone"]);
+        i.cycle = s(&d["cycle"]);
+        i.expires = due(&d["expires_at"]);
+        i.sided = d["side"].is_string();
         i.private = d["scope"] == "private";
         i.side = if d["side"] == "sales" {
             Side::Sales
@@ -3178,45 +3447,57 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     };
     let archived = |kind| all(kind).filter(|r| r.data["archived"] == true);
     let shut: HashSet<&str> = archived("project").map(|r| r.id.as_str()).collect();
-    let cycle = all("cycle").find(|c| {
-        if c.data["project"].as_str().is_some_and(|p| shut.contains(p)) {
-            return false;
-        }
-        let at = |k: &str| c.data[k].as_str().and_then(date);
-        at("start").is_some_and(|d| d <= today) && at("end").is_some_and(|d| d >= today)
+    let mut cycles: Vec<(NaiveDate, NaiveDate, &Row)> = all("cycle")
+        .filter(|c| c.data["archived"] != true)
+        .filter_map(|c| {
+            let at = |k: &str| c.data[k].as_str().and_then(date);
+            Some((at("start")?, at("end")?, c))
+        })
+        .collect();
+    cycles.sort_by_key(|c| (c.0, c.1));
+    let cycles = cycles.into_iter().map(|(from, to, c)| Cycle {
+        id: c.id.clone(),
+        project: c.data["project"]
+            .as_str()
+            .and_then(|p| projects.get(p))
+            .cloned()
+            .unwrap_or_default(),
+        name: s(&c.data["name"]),
+        dates: t!(
+            "sync.to",
+            at = worded(&short(from)),
+            at2 = worded(&short(to))
+        ),
+        from: day(from),
+        to: day(to),
+        remote: remote(c),
     });
-    if let Some(c) = cycle {
-        let at = |k: &str| c.data[k].as_str().and_then(date).unwrap_or(today);
-        let left = (at("end") - today).num_days();
-        db.cycle = Some(Cycle {
-            name: s(&c.data["name"]),
-            dates: t!(
-                "sync.to",
-                at = worded(&short(at("start"))),
-                at2 = worded(&short(at("end")))
-            ),
-            note: t!("sync.days_left", left = left),
-        });
-    }
+    db.cycles = cycles.collect();
     for r in all("issue") {
         let d = &r.data;
-        if cycle.is_some_and(|c| d["cycle"] == c.id.as_str()) {
-            db.in_cycle.insert(numbered(r));
-        }
+        let parent = number(&d["parent"]);
         let (mut subs, mut blocks, mut said) = (vec![], vec![], vec![]);
+        let (mut duplicate, mut relates) = (String::new(), vec![]);
         for p in parts.remove(r.id.as_str()).unwrap_or_default() {
             match p.kind.as_str() {
                 "issue" => subs.push(numbered(p)),
                 "comment" => said.push(p),
-                _ if p.data["relation"] == "blocks" && p.data["removed"] != true => {
-                    blocks.push(number(&p.data["to"]));
-                }
-                _ => {}
+                _ if p.data["removed"] == true => {}
+                _ => match p.data["relation"].as_str() {
+                    Some("blocks") => blocks.push(number(&p.data["to"])),
+                    Some("duplicate") => duplicate = number(&p.data["to"]),
+                    Some("relates") => relates.push(number(&p.data["to"])),
+                    _ => {}
+                },
             }
         }
         let mut of = names.clone();
+        for p in related.remove(r.id.as_str()).unwrap_or_default() {
+            relates.push(number(&p.data["from"]));
+        }
         zack_i18n::now().hash(&mut of);
         (std::ptr::from_ref(r), &subs, &blocks).hash(&mut of);
+        (&parent, &duplicate, &relates).hash(&mut of);
         said.iter().for_each(|c| std::ptr::hash(*c, &mut of));
         let of = of.finish();
         made.insert(&r.id, of);
@@ -3237,6 +3518,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         fill(d, &mut i);
         i.remote = remote(r);
         (i.subs, i.blocks) = (subs, blocks);
+        (i.parent, i.duplicate, i.relates) = (parent, duplicate, relates);
+        i.creator = person(&d["creator"]);
         // Newest first.
         said.sort_by_key(|c| c.data["at"].as_str());
         let said = said.into_iter().rev().map(|c| Activity {
@@ -3270,6 +3553,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .unwrap_or_default()
             .into();
         i.who = person(&r.data["author"]);
+        i.creator.clone_from(&i.who);
         i.remote = remote(r);
         db.issues.push(i.into());
     }
@@ -3853,29 +4137,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         }));
     }
     db.place_pages();
-    for r in all("saved_view") {
-        let f = &r.data["filter"];
-        let list = |k: &str| f[k].as_array().cloned().unwrap_or_default();
-        let filter = Filter {
-            st: list("status")
-                .first()
-                .and_then(Value::as_str)
-                .and_then(Stored::parse)
-                .map(Stored::plain),
-            project: f["project"].as_str().and_then(|p| projects.get(p)).cloned(),
-            agent: f["assignee_kind"].as_str().map(|k| k == "agent"),
-            label: list("labels")
-                .first()
-                .and_then(|l| labels.get(l.as_str()?).cloned()),
-            draft: f["include_drafts"] == true,
-            high: list("priority").iter().any(|p| p == "high"),
-        };
-        db.views.push(SavedView {
-            board: r.data["layout"] == "board",
-            name: s(&r.data["name"]),
-            filter,
-            caption: String::new(),
-        });
+    for r in all("saved_view").filter(|r| r.data["archived"] != true) {
+        let view = read_view(r, &db, &projects);
+        db.views.push(view);
     }
     let gone: HashSet<&str> = archived("issue").map(|r| r.id.as_str()).collect();
     db.archive_issues(|i| i.remote.as_ref().is_some_and(|r| gone.contains(&*r.id)));

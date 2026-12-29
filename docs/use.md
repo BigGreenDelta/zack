@@ -27,7 +27,8 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>H</kbd> | Snooze |
 | <kbd>E</kbd> | Dismiss |
 | <kbd>C</kbd> | New issue |
-| <kbd>⌃⌥Z</kbd> or <kbd>Ctrl Alt Z</kbd> | New issue, from any program. Not on Wayland, and not on Windows if that key writes a letter there, as in Polish |
+| <kbd>Q</kbd> | A new issue in one line, for yourself |
+| <kbd>⌃⌥Z</kbd> or <kbd>Ctrl Alt Z</kbd> | The same line, from any program. Not on Wayland, and not on Windows if that key writes a letter there, as in Polish |
 | <kbd>Z</kbd> | Undo your last action |
 | <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> | Find or run anything |
 | <kbd>G</kbd>, then <kbd>I</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>K</kbd> | Go to inbox, all issues, projects, wiki, agents and vault |
@@ -36,6 +37,17 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 An answer counts only when you have seen the whole question. On a long one, read on first.
 
 Everything that hands out a key opens in the browser, because every agent on your computer could click a button in the app.
+
+## Write things down fast
+
+- <kbd>Q</kbd> opens one line, and so does <kbd>⌃⌥Z</kbd> from any program. "Call the printer tomorrow" makes an issue that only you see, due tomorrow.
+  "More" opens the whole form with what you typed.
+- Drop files on an issue or its comment, paste a picture there, or press the clip. The pen beside it opens a sheet to draw on.
+- Open the menu of an issue or a project and pick "Save as template". The next new one offers it. The
+  templates are pages of the wiki, below `templates`, so you change them like any page.
+- "Import from TickTick" in <kbd>⌘K</kbd> reads a backup of TickTick (Settings, Account, Generate Backup). You see what comes
+  over before anything is made, only you see the issues, and the same file twice makes none twice.
+- Every line under Activity that can be taken back has its own Undo.
 
 ## Ask an agent to ask you
 

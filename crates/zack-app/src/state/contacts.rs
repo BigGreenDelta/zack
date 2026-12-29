@@ -1049,12 +1049,8 @@ impl State {
                     Start,
                 )];
                 if let Some(id) = &self.proj {
-                    items.push(MenuItem {
-                        glyph: Glyph::Icon(&icons::ARCHIVE),
-                        text: t!("actions.archive").into(),
-                        on: false,
-                        act: Act::ArchiveProject(self.db.lasting_project(id)),
-                    });
+                    let on = actions::On::Project(self.db.lasting_project(id));
+                    items.extend(self.action_items(&on, 2));
                 }
                 self.menu(About::Nothing, "", "project-menu", items);
             }

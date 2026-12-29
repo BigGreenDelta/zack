@@ -30,9 +30,9 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 7 | `event.list` | read | `subject?:Ref,P` | `List<Event>` | zack_read |
 | 8 | `event.undo` | destructive | `event_id:Id` | `Event` | zack_write |
 | 9 | `project.list` | read | `id?:Id,archived?:bool,P` | `List<ProjectDetail>` | zack_read |
-| 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,evidence?:Proof` | `Project` | zack_write |
-| 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date` | `Milestone` | zack_write |
-| 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date` | `Cycle` | zack_write |
+| 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,color?:Color\|null,evidence?:Proof` | `Project` | zack_write |
+| 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date,archived?:bool` | `Milestone` | zack_write |
+| 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date,archived?:bool` | `Cycle` | zack_write |
 | 13 | `label.save` | write | `S,name:str,color:str,evidence?:Proof` | `Label` | zack_write |
 | 14 | `view.save` | write | `S,name:str,filter:Filter,layout:Layout,visibility:Scope` | `View` | zack_write |
 | 15 | `contact.list` | read | `project?:Id,id?:Id,stage?:Stage,archived?:bool,P` | `List<ContactDetail>` | zack_read |
@@ -102,8 +102,9 @@ Proof = {note:str,source_ref:Ref,quote?:str}
 Tier = firma | produkt | beratung
 Side = sales | produkt
 Health = on_track | at_risk | off_track | unknown
+Color = tide | clay | moss | plum | ochre | rose | slate | pine
 Project = Row + {name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,
-  health:Health,archived:bool}
+  health:Health,archived:bool,color?:Color}
 Milestone = Row + {project:Id,name:str,due_on?:Date}
 Cycle = Row + {project?:Id,name:str,start:Date,end:Date}
 Label = Row + {name:str,color:str}
@@ -147,7 +148,7 @@ A contact is a person or a company that a project talks to. `next` names the iss
 
 `archived` puts an issue or a project aside, and only a person archives an issue. An archived project and its issues leave everything that shows work, such as lists, `prime` and blockers, but they are not locked: whoever opens one directly can read and comment on it, and search still finds it. The sweep cancels no backlog in an archived project and never wakes one, and backlog has a new week once its project is back. An issue that was archived by itself in an archived project comes back only after the project.
 
-`TypedInput` is the frozen input of the named op. A draft reserves its create ID. `Patch` allows null to clear optional fields except scope and priority. Defaults are workspace visibility, no labels and priority none. Each Stand field holds up to 300 scalars. Side is valid only on produkt projects. Cycle end is exclusive and after start. Project IDs on children, milestones and cycles must agree. Filters intersect across fields, OR inside status and priority, AND across labels. The view and supplied filter intersect. List issues by priority as declared, then number. Comments page by (at,id). Labels and saved views are available in the initial sync and delta stream. References on events and cards additionally allow the singular table object name plus UUID. Changes hold only safe fields projected from their named DTO.
+`TypedInput` is the frozen input of the named op. A draft reserves its create ID. `Patch` allows null to clear optional fields except scope and priority. Defaults are workspace visibility, no labels and priority none. Each Stand field holds up to 300 scalars. Side is valid only on produkt projects. Cycle end is exclusive and after start. Project IDs on children, milestones and cycles must agree. Filters intersect across fields, OR inside status and priority, AND across labels. `projects` and `assignees` take any of several, `project` and `assignee` exactly one. `due` is open work that is `overdue` or comes within a `week`. The view and supplied filter intersect. List issues by priority as declared, then `position`, then number. `position` is the place in the order that people set by hand, and without one the number is the place. Only a person sets it, and the runner starts work in the same order. A view keeps an `icon` and a `display`: how it groups, divides once more (`lanes`), sorts, which columns it hides and whether sub-issues stand under their parent. `view.save` replaces the whole view, so what is left out is cleared. `archived` puts a view away, and only a person does that. Comments page by (at,id). Labels and saved views are available in the initial sync and delta stream. References on events and cards additionally allow the singular table object name plus UUID. Changes hold only safe fields projected from their named DTO.
 
 ```text
 Purpose = knowledge | procedure

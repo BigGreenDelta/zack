@@ -22,6 +22,8 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
 }
 fn ms(name: &str, date: &str, day: i32) -> Milestone {
     Milestone {
+        id: format!("m-{}", name.to_lowercase().replace(' ', "-")),
+        remote: None,
         name: s(name),
         date: s(date),
         day,
@@ -39,6 +41,18 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         target: None,
         heard: None,
         t3: None,
+    }
+}
+fn view(name: &str, icon: &str, filter: Filter) -> SavedView {
+    SavedView {
+        id: s(name),
+        name: s(name),
+        icon: s(icon),
+        private: false,
+        owner: s("leo"),
+        filter,
+        shape: Shape::default(),
+        remote: None,
     }
 }
 fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stand> {
@@ -221,34 +235,31 @@ pub fn db() -> Db {
         .into(),
         label_ids: Default::default(),
         views: vec![
-            SavedView {
-                board: false,
-                name: s(t!("demo.agent_drafts")),
-                filter: Filter {
+            view(
+                t!("demo.agent_drafts"),
+                "bolt",
+                Filter {
                     draft: true,
                     ..Filter::default()
                 },
-                caption: s(t!("demo.drafts_waiting_for_approval")),
-            },
-            SavedView {
-                board: false,
-                name: s(t!("demo.checkout_agents")),
-                filter: Filter {
-                    project: Some(s("checkout")),
+            ),
+            view(
+                t!("demo.checkout_agents"),
+                "project",
+                Filter {
+                    project: vec![s("checkout")],
                     agent: Some(true),
                     ..Filter::default()
                 },
-                caption: s(t!("demo.checkout_assigned_to_agents")),
-            },
-            SavedView {
-                board: false,
-                name: s(t!("demo.high_and_urgent")),
-                filter: Filter {
-                    high: true,
+            ),
+            view(
+                t!("demo.high_and_urgent"),
+                "signal",
+                Filter {
+                    prio: Filter::HIGH.into(),
                     ..Filter::default()
                 },
-                caption: s(t!("demo.priority_high_or_urgent")),
-            },
+            ),
         ]
         .into(),
         pages: pages().into_iter().map(Arc::new).collect(),
@@ -257,25 +268,65 @@ pub fn db() -> Db {
             start: chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap_or_default(),
             today: 56,
         },
-        cycle: Some(Cycle {
-            name: s(t!("demo.cycle_27")),
-            dates: s(t!("demo.dec_21_to_jan_3")),
-            note: s(t!("demo.7_days_left")),
-        }),
-        earlier: vec![Cycle {
-            name: s(t!("demo.cycle_26")),
-            dates: s(t!("demo.dec_7_to_dec_20")),
-            note: s(t!("demo.18_of_20_done")),
-        }],
-        in_cycle: std::collections::HashSet::new(),
+        labels: LABELS
+            .map(|name| Label {
+                id: s(name),
+                name: s(name),
+                remote: None,
+            })
+            .to_vec()
+            .into(),
+        cycles: vec![
+            cycle(
+                "c-26",
+                t!("demo.cycle_26"),
+                t!("demo.dec_7_to_dec_20"),
+                [36, 49],
+            ),
+            cycle(
+                "c-27",
+                t!("demo.cycle_27"),
+                t!("demo.dec_21_to_jan_3"),
+                [50, 63],
+            ),
+            cycle(
+                "c-28",
+                t!("linear-lists.cycle_28"),
+                t!("linear-edit.jan_4_to_jan_17"),
+                [64, 77],
+            ),
+        ]
+        .into(),
+        // Filled by `derive`.
+        cycle: None,
+        in_cycle: Default::default(),
         clock: Clock::default(),
     };
-    db.in_cycle = db
-        .issues
-        .iter()
-        .filter(|i| !i.draft && !["Z-57", "Z-62", "Z-35", "Z-36"].contains(&i.id.as_str()))
-        .map(|i| i.id.clone())
-        .collect();
+    for i in db.issues.iter_mut().map(Arc::make_mut) {
+        i.creator = s(if i.draft { &i.who } else { "leo" });
+        i.sided = i.side == Side::Sales;
+        i.cycle = match i.id.as_str() {
+            _ if i.draft => String::new(),
+            "Z-57" | "Z-62" => String::new(),
+            "Z-35" | "Z-36" => s("c-26"),
+            _ => s("c-27"),
+        };
+    }
+    for (above, below) in [("Z-42", "Z-43"), ("Z-42", "Z-48")] {
+        if let Some(i) = db.issue_mut(below) {
+            i.parent = s(above);
+        }
+    }
+    for (id, milestone) in [
+        ("Z-42", "m-webhooks-verified"),
+        ("Z-58", "m-pilot-with-3-shops"),
+        ("Z-40", "m-undo-an-import"),
+        ("Z-55", "m-offline-edits"),
+    ] {
+        if let Some(i) = db.issue_mut(id) {
+            i.milestone = s(milestone);
+        }
+    }
     if let Some(i) = db.issue_mut("Z-58") {
         i.due = Some(Due {
             label: s("Dec 30"),
@@ -426,6 +477,22 @@ fn people() -> Vec<Who> {
     ]
 }
 
+const LABELS: [&str; 11] = [
+    "backend", "ci", "data", "design", "launch", "perf", "pilot", "security", "support", "sync",
+    "website",
+];
+fn cycle(id: &str, name: &str, dates: &str, [from, to]: [i32; 2]) -> Cycle {
+    Cycle {
+        id: s(id),
+        project: String::new(),
+        from,
+        to,
+        remote: None,
+        name: s(name),
+        dates: s(dates),
+    }
+}
+
 fn projects() -> Vec<Project> {
     vec![
         Project {
@@ -444,6 +511,9 @@ fn projects() -> Vec<Project> {
                 ms(t!("demo.pilot_with_3_shops"), "Jan 14", 74),
                 ms(t!("demo.launch"), "Jan 30", 90),
             ],
+            tier: s("produkt"),
+            started: true,
+            undated: vec![],
             remote: None,
         },
         Project {
@@ -461,6 +531,9 @@ fn projects() -> Vec<Project> {
                 ms(t!("demo.50_000_rows"), "Dec 18", 47),
                 ms(t!("demo.undo_an_import"), "Jan 9", 69),
             ],
+            tier: s("firma"),
+            started: true,
+            undated: vec![],
             remote: None,
         },
         Project {
@@ -478,6 +551,9 @@ fn projects() -> Vec<Project> {
                 ms(t!("demo.offline_edits"), "Jan 23", 83),
                 ms(t!("demo.testflight"), "Feb 20", 111),
             ],
+            tier: s("firma"),
+            started: true,
+            undated: vec![],
             remote: None,
         },
         Project {
@@ -492,6 +568,9 @@ fn projects() -> Vec<Project> {
             from: 14,
             to: Some(48),
             ms: vec![ms(t!("demo.previews"), "Dec 19", 48)],
+            tier: s("firma"),
+            started: true,
+            undated: vec![],
             remote: None,
         },
     ]

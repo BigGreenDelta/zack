@@ -17,14 +17,21 @@ use zack_proto::card::Card;
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
+pub mod files;
+pub mod history;
 pub mod house;
+pub mod import;
 pub mod lists;
+pub mod pad;
+pub mod plan;
+pub mod props;
 mod shown;
 mod target;
+pub mod templates;
 pub mod wiki;
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
-use lists::{By, Group};
+use lists::{By, Group, Lists};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
 use zack_i18n::worded;
@@ -247,11 +254,23 @@ pub enum Overlay {
         id: String,
     },
     Menu(Menu),
+    /// One property of one or many issues.
+    Props(props::Sheet),
+    /// A small form about a project, a milestone or a cycle.
+    Plan(plan::Sheet),
+    /// A picture of the open issue, large.
+    File(zack_proto::Id),
+    /// What is in a file of another program, before anything is made of it.
+    Import(Arc<import::Found>),
+    /// A sheet to draw a picture for the open issue.
+    Pad,
     Theme,
     Conflict(Box<Conflict>),
     Evidence,
     NewIssue,
     NewProject,
+    /// Name, picture and readers of a saved view, see [`lists::Form`].
+    ViewForm,
     Keys,
     /// How to get from the sample data to a real workspace.
     Connect,
@@ -285,6 +304,17 @@ pub enum Act {
     Unselect,
     Peek(String),
     PropMenu(Prop, Vec<String>),
+    Props(props::Do),
+    Plan(plan::Do),
+    Files(files::Do),
+    Pad(pad::Do),
+    Template(templates::Do),
+    /// Choose files for the open issue.
+    PickFiles,
+    SaveFile(zack_proto::Id),
+    /// Choose a backup of TickTick, and make issues of what is in it.
+    PickImport,
+    Import,
     Status(Vec<String>, St),
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
@@ -302,6 +332,11 @@ pub enum Act {
     Approve(String),
     Discard(String),
     UndoActivity(String, usize),
+    /// Takes one line of the history back.
+    UndoEvent(zack_proto::Id),
+    FoldPast(zack_proto::Id),
+    /// Shows what happened before the oldest line.
+    EarlierPast,
     EditComment(String),
     Comment,
     /// Writes the n-th name of [`State::mentions`] into the comment.
@@ -321,8 +356,6 @@ pub enum Act {
     ProjectTab(PTab),
     Side(Side),
     Health(Health),
-    /// The last day of a project, counted as in [`Timeline`].
-    Target(String, i32),
     /// Which one of these issues to open: title, anchor, issues.
     DueMenu(String, String, Vec<String>),
     Facts,
@@ -373,6 +406,17 @@ pub enum Act {
     DraftMenu(Prop),
     DraftSet(Prop, String),
     Create,
+    /// Creates it and keeps the form for the next one.
+    CreateMore,
+    /// The form for a new issue as one line, private until somebody says otherwise.
+    Capture,
+    /// Makes the whole form out of the line.
+    Spread,
+    DraftDay(Option<chrono::NaiveDate>),
+    /// The words offered as a day are the day.
+    DraftTake,
+    DraftLabels,
+    DraftLabel(String),
     NewProject,
     CreateProject,
     CopyLink(String),
@@ -396,6 +440,7 @@ pub enum Act {
     Retry(String),
     OpenUrl(String),
     Contact(ContactAct),
+    List(lists::Do),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -484,6 +529,16 @@ pub struct Draft {
     pub kind: String,
     /// Only its owner and their agents see the issue.
     pub private: bool,
+    /// One line and nothing else, until somebody wants the whole form.
+    pub line: bool,
+    /// A day picked by hand, or that it has none. It wins over the words of the title.
+    pub due: Option<Option<chrono::NaiveDate>>,
+    /// Words of the title that were only offered as a day, and taken.
+    took: String,
+    /// By their ID.
+    pub labels: Vec<String>,
+    /// What a template adds once it is created.
+    pub more: templates::More,
 }
 
 /// What Undo brings back into its dialog.
@@ -541,15 +596,12 @@ pub struct State {
     from: String,
     pub view: String,
     pub filter: Filter,
-    pub board: bool,
     pub sel: BTreeSet<String>,
     /// A menu or a dialog closed on its own. The next key was meant for it.
     pub menu_lost: bool,
     /// Somebody was writing when news took the field away or a dialog came over it.
     cut_off: Option<caret::CutOff>,
     pub fold: HashSet<Group>,
-    pub group: By,
-    pub sort: By,
     pub fold_quiet: bool,
     /// In a narrow window the inbox shows its list and not the question.
     pub listing: bool,
@@ -557,8 +609,8 @@ pub struct State {
     pub proj: Option<String>,
     pub ptab: PTab,
     pub span: Span,
-    /// The end of a project while it is dragged.
-    pub drag: Option<(String, i32)>,
+    /// What is dragged on the timeline, and where it is by now.
+    pub drag: Option<plan::Drag>,
     pub side: Side,
     pub page: String,
     pub facts: bool,
@@ -594,8 +646,14 @@ pub struct State {
     pub lift: Option<String>,
     /// The issue that was just dropped, and the column it was dropped on.
     pub landing: Option<(String, Group)>,
-    pub drop_on: Option<Group>,
+    /// How the issue lists look, and what is about to be dropped on them.
+    pub lists: Lists,
     pub contacts: Contacts,
+    pub props: props::Local,
+    pub plan: plan::Local,
+    pub past: history::Local,
+    pub files: files::Local,
+    pub pad: pad::Local,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -739,6 +797,11 @@ fn draft() -> Draft {
         target: String::new(),
         kind: "firma".into(),
         private: false,
+        line: false,
+        due: None,
+        took: String::new(),
+        labels: vec![],
+        more: templates::More::default(),
     }
 }
 
@@ -769,13 +832,10 @@ impl State {
             from: String::new(),
             view: "All".into(),
             filter: Filter::default(),
-            board: false,
             sel: BTreeSet::new(),
             menu_lost: false,
             cut_off: None,
             fold: HashSet::from([Group::Status(St::Done)]),
-            group: By::Status,
-            sort: By::Priority,
             fold_quiet: true,
             listing: false,
             open: None,
@@ -805,8 +865,13 @@ impl State {
             pointer: false,
             lift: None,
             landing: None,
-            drop_on: None,
+            lists: Lists::default(),
             contacts: Contacts::default(),
+            props: props::Local::default(),
+            plan: plan::Local::default(),
+            past: history::Local::default(),
+            files: files::Local::default(),
+            pad: pad::Local::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -920,19 +985,10 @@ impl State {
         self.t = self.t.read(&path.with_file_name("looks"));
         if let Ok(text) = std::fs::read_to_string(&path) {
             self.t = self.t.parse(&text);
-            let by = |name| {
-                By::ALL
-                    .map(|b| b.0)
-                    .into_iter()
-                    .find(|b| format!("{b:?}") == name)
-            };
             for w in text.split_whitespace().skip(1) {
-                match w.split_once(':').unwrap_or((w, "")) {
-                    ("silent", _) => self.sounds = false,
-                    ("board", _) => self.board = true,
-                    ("group", name) => self.group = by(name).unwrap_or(self.group),
-                    ("sort", name) => self.sort = by(name).unwrap_or(self.sort),
-                    _ => {}
+                match w {
+                    "silent" => self.sounds = false,
+                    w => self.read_shape(w),
                 }
             }
         }
@@ -976,7 +1032,7 @@ impl State {
             .map_or_else(String::new, |i| i.id.clone())
     }
     pub fn is_board(&self) -> bool {
-        self.board && matches!(self.screen, Screen::Issues | Screen::My)
+        self.shape().board && matches!(self.screen, Screen::Issues | Screen::My)
     }
     pub fn on_roadmap(&self) -> bool {
         self.screen == Screen::Projects && self.proj.is_none() && self.ptab == PTab::Roadmap
@@ -1668,9 +1724,32 @@ impl State {
                 _ => Act::Move(ids, v),
             }
         });
+        let set = |f: fn(&Issue) -> &String| {
+            let mut all = ids.iter().filter_map(|id| self.db.issue(id));
+            all.any(|i| !f(i).is_empty())
+        };
         let hidden = |id: &String| self.db.issue(id).is_some_and(|i| i.private);
         if p == Prop::Who && ids.iter().any(hidden) {
             self.only_me(&mut items);
+        }
+        let none = |glyph, text: &str, act| MenuItem {
+            glyph,
+            text: text.into(),
+            on: false,
+            act,
+        };
+        let nothing = String::new;
+        if p == Prop::Who && set(|i| &i.who) {
+            let act = Act::Assign(ids.to_vec(), nothing());
+            items.push(none(Glyph::Badge(nothing()), t!("lists.nobody"), act));
+        }
+        if p == Prop::Project && set(|i| &i.project) {
+            let act = Act::Move(ids.to_vec(), nothing());
+            items.push(none(
+                Glyph::Icon(&icons::PROJECT),
+                t!("lists.no_project"),
+                act,
+            ));
         }
         if p == Prop::Status {
             // What every one of them has already or can become.
@@ -1701,6 +1780,7 @@ impl State {
     pub fn choices(&self, act: &Act) -> Vec<MenuItem> {
         match act {
             Act::PropMenu(p, ids) => self.issue_items(*p, ids).1,
+            Act::Plan(act) => self.plan_choices(act),
             Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
             Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
             _ => vec![],
@@ -1710,6 +1790,7 @@ impl State {
     /// Write inspector text back once the person leaves the field.
     pub fn commit_inspector(&mut self) {
         self.commit_contact();
+        self.commit_project();
         let Some(edit) = self.edited_issue() else {
             return;
         };
@@ -1791,6 +1872,8 @@ impl State {
             }
             Some(Overlay::Question { .. }) => typed(&self.question),
             Some(Overlay::Connect) => typed(&self.server),
+            Some(Overlay::Plan(_)) => typed(&self.plan.text),
+            Some(Overlay::Pad) => !self.pad.is_empty(),
             Some(Overlay::Evidence | Overlay::Conflict(_)) => true,
             _ => false,
         }
@@ -1804,7 +1887,7 @@ impl State {
         use Overlay::*;
         let passing = matches!(
             self.dialog(),
-            None | Some(Palette { .. } | Peek { .. } | Menu(_) | Theme | Keys)
+            None | Some(Palette { .. } | Peek { .. } | Menu(_) | Props(_) | Theme | Keys)
         );
         let here = self.live.is_none() || !self.db.who.is_empty();
         let shut = self.welcome.is_some() || self.locked.is_some();
@@ -1823,6 +1906,8 @@ impl State {
             Act::PickTo(i) => Act::PickTo(id(i)),
             Act::Peek(i) => Act::Peek(id(i)),
             Act::PropMenu(p, i) => Act::PropMenu(p, all(i)),
+            Act::Props(x) => Act::Props(x.named(&self.db)),
+            Act::Plan(x) => Act::Plan(x.named(&self.db)),
             Act::Status(i, v) => Act::Status(all(i), v),
             Act::Priority(i, v) => Act::Priority(all(i), v),
             Act::Assign(i, v) => Act::Assign(all(i), v),
@@ -1839,6 +1924,7 @@ impl State {
             Act::Discard(i) => Act::Discard(id(i)),
             Act::UndoActivity(i, n) => Act::UndoActivity(id(i), n),
             Act::EditComment(i) => Act::EditComment(id(i)),
+            Act::List(x) => Act::List(x.named(&self.db)),
             act => act,
         }
     }
@@ -1862,6 +1948,7 @@ impl State {
         issue(&mut self.from);
         self.open.iter_mut().for_each(issue);
         self.inspector_of.iter_mut().for_each(issue);
+        self.props.adding.iter_mut().for_each(issue);
         match &mut self.ov {
             Some(Overlay::Peek { id }) => issue(id),
             Some(Overlay::Menu(m)) => match &mut m.about {
@@ -1879,6 +1966,10 @@ impl State {
             })
             .collect();
         self.proj.iter_mut().for_each(project);
+        self.plan.typing.iter_mut().for_each(|x| project(&mut x.0));
+        if let Some(Overlay::Plan(x)) = &mut self.ov {
+            x.project().into_iter().for_each(project);
+        }
         project(&mut self.draft.project);
         person(&mut self.draft.who);
         person(&mut self.draft.lead);
@@ -2168,6 +2259,9 @@ impl State {
         }
         self.follow_inspector();
         self.repair_contacts();
+        self.props_tidy();
+        self.files_tidy();
+        self.repair_project();
     }
     /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
     /// where it is, and a new agent goes below.
@@ -2229,7 +2323,13 @@ impl State {
         self.shell = std::mem::take(&mut old.shell);
         (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
         self.language = old.language;
-        (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
+        // A saved view belongs to the workspace, and how the lists of this device look does not.
+        self.lists = Lists {
+            all: std::mem::take(&mut old.lists.all),
+            project: std::mem::take(&mut old.lists.project),
+            cycle: std::mem::take(&mut old.lists.cycle),
+            ..Lists::default()
+        };
         // Nobody signs in there, so the address is for the copy in Applications.
         if self.shell.away.is_some() {
             self.server = std::mem::take(&mut old.server);
@@ -2272,9 +2372,8 @@ impl State {
         word(!self.sounds, "silent".into());
         let language = self.language.id();
         word(!language.is_empty(), format!("language:{language}"));
-        word(self.board, "board".into());
-        word(self.group != By::Status, format!("group:{:?}", self.group));
-        word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
+        let lists = self.shape_words();
+        word(!lists.is_empty(), lists.trim().into());
         if let Some(p) = &self.prefs {
             if let Some(dir) = p.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -2353,6 +2452,8 @@ impl State {
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
+            Act::PickFiles | Act::SaveFile(_) => self.file_dialog(&act, tx),
+            Act::PickImport => self.import_dialog(tx),
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2427,6 +2528,10 @@ impl State {
         if let Some(Overlay::Menu(m)) = &self.ov {
             // Only rows in sight are built, and a menu needs its row to stand beside.
             tx.scroll_into_view(m.anchor.clone());
+        } else if let Some(Overlay::Props(x)) = &self.ov {
+            tx.scroll_into_view(x.anchor.clone());
+        } else if let Some(Overlay::Plan(x)) = &self.ov {
+            tx.scroll_into_view(x.anchor());
         } else if !beside
             && self.beside()
             && let Some(row) = self.cursor_row()
@@ -2467,7 +2572,7 @@ impl State {
         let Some((id, g)) = self.landing.take() else {
             return;
         };
-        if self.db.issue(&id).is_some_and(|i| self.group_of(i) == g) {
+        if self.db.issue(&id).is_some_and(|i| self.holds(&g, i)) {
             self.sound(Sound::Drop);
         }
     }
@@ -2479,7 +2584,14 @@ impl State {
             Some(Overlay::NewIssue) => Some("new-title"),
             Some(Overlay::NewProject) => Some("newp-title"),
             Some(Overlay::Connect) => Some("server"),
+            Some(Overlay::ViewForm) => Some("view-name"),
             Some(Overlay::Question { .. }) => Some("question-input"),
+            Some(Overlay::Props(x)) => x.field(),
+            Some(Overlay::Plan(x)) => Some(x.field()),
+            None if self.props.adding.is_some() && self.props.adding == self.open => {
+                Some("sub-title")
+            }
+            None => self.plan.typing.as_ref().map(|x| x.1.field()),
             _ => None,
         }
     }
@@ -2624,7 +2736,7 @@ impl State {
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, failed)
+            (link, s.vault_unavailable, failed, s.past.failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
         for n in news {
@@ -2649,6 +2761,10 @@ impl State {
                     if !offline && matches!(self.proof, Some((_, Looked::Failed))) {
                         self.proof = None;
                         self.look();
+                    }
+                    if !offline {
+                        self.trace_again();
+                        self.ask_files_again();
                     }
                 }
                 sync::News::Retired(key) => self.forget_write(&key),
@@ -2783,6 +2899,8 @@ impl State {
                         *p = found.map_or(Looked::Failed, Looked::At);
                     }
                 }
+                sync::News::Past(id, found) => self.traced(&id, found),
+                sync::News::File(told) => self.file_told(told),
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
@@ -3114,6 +3232,15 @@ impl State {
                 | Act::MenuRun(_)
                 | Act::DraftMenu(_)
                 | Act::DraftSet(..)
+                | Act::DraftDay(_)
+                | Act::DraftTake
+                | Act::DraftLabels
+                | Act::DraftLabel(_)
+                | Act::Spread
+                | Act::CreateMore
+                | Act::Template(
+                    templates::Do::Choose(_) | templates::Do::Use(..) | templates::Do::Only
+                )
                 | Act::Create
                 | Act::CreateProject
                 | Act::SubmitEvidence
@@ -3126,13 +3253,19 @@ impl State {
                 | Act::CopyAddress(_)
                 | Act::CopyLine(_)
                 | Act::OpenUrl(_)
+                | Act::Files(_)
+                | Act::SaveFile(_)
+                | Act::Import
+                | Act::Pad(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Language(_)
                 | Act::Mini
+                | Act::List(lists::Do::Icon(_) | lists::Do::Private(_) | lists::Do::Named)
         ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
         let same = match (&act, self.dialog()) {
             (Act::New(title), Some(Overlay::NewIssue)) => title.is_empty(),
+            (Act::Capture, Some(Overlay::NewIssue)) => true,
             (Act::NewProject, Some(Overlay::NewProject)) => true,
             (Act::Connect, Some(Overlay::Connect)) => true,
             _ => false,
@@ -3409,7 +3542,7 @@ impl State {
                     [] => return,
                     // The inspector shows one issue, and its menus stand at that one.
                     [one] if self.open.as_ref() == Some(one) => {
-                        (format!("prop-{p:?}"), self.db.called(one))
+                        (self.chip(p, one), self.db.called(one))
                     }
                     [one] if !self.sel.contains(one) => (format!("row-{one}"), self.db.called(one)),
                     [one] => (format!("bulk-{p:?}"), self.db.called(one)),
@@ -3419,6 +3552,10 @@ impl State {
                 let title = format!("{title}, {what}");
                 self.menu(About::Issues(p, ids), &title, &anchor, items);
             }
+            Act::Props(act) => self.props(act),
+            Act::Plan(act) => self.plan(act),
+            Act::Files(act) => self.file_do(act),
+            Act::Template(act) => self.template(act),
             Act::Due(ids, to) => self.set_due(ids, to),
             Act::OtherDay(ids) => {
                 // Cmd K acts on what is open, selected or under the cursor.
@@ -3501,7 +3638,10 @@ impl State {
                 if self.live.is_some() && !who.is_empty() && to.is_null() {
                     return self.warn(NO_PERSON, ToastAct::None);
                 }
-                let name = self.db.name(&who).to_string();
+                let name = match who.is_empty() {
+                    true => "nobody".to_string(),
+                    false => self.db.name(&who).to_string(),
+                };
                 let done = self.set(
                     &ids,
                     t!("state.assigned_to", name = name),
@@ -3521,11 +3661,41 @@ impl State {
                 if self.live.is_some() && !p.is_empty() && to.is_null() {
                     return self.warn(NO_PROJECT, ToastAct::None);
                 }
-                let name = self
-                    .db
-                    .project(&p)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_default();
+                let project = self.db.project(&p);
+                let name = project.map_or("no project", |p| &p.name).to_string();
+                let product = project.is_some_and(|p| p.product);
+                // A sub-issue is always in the project of the issue above it.
+                let family = |id: &&String| {
+                    let i = self.db.issue(id);
+                    i.is_some_and(|i| i.project != p && !i.subs.is_empty())
+                };
+                if let Some(id) = ids.iter().find(family) {
+                    let why = t!(
+                        "linear-edit.has_sub_issues_take_them_out",
+                        a = self.db.called(id)
+                    );
+                    return self.warn(why, ToastAct::None);
+                }
+                // What belongs to the old project stays there.
+                let (mut patches, cycles) = (HashMap::new(), &self.db.cycles);
+                for i in ids.iter().filter_map(|id| self.db.issue(id)) {
+                    let mut patch = json!({"project": to});
+                    let theirs = |c: &Cycle| c.id == i.cycle && !c.project.is_empty();
+                    for (gone, field) in [
+                        (!i.milestone.is_empty(), "milestone"),
+                        (cycles.iter().any(theirs), "cycle"),
+                        (!i.parent.is_empty(), "parent"),
+                        (i.sided && !product, "side"),
+                    ] {
+                        if gone {
+                            patch[field] = Value::Null;
+                        }
+                    }
+                    patches.insert(i.id.clone(), patch);
+                }
+                let left: Vec<_> = ids.iter().filter_map(|id| self.db.issue(id)).collect();
+                let left = left.iter().map(|i| (i.parent.clone(), i.id.clone()));
+                let left: Vec<_> = left.filter(|x| !x.0.is_empty()).collect();
                 let done = self.set(
                     &ids,
                     t!("state.moved_to", name = name),
@@ -3533,11 +3703,29 @@ impl State {
                     |_, _| t!("state.changed_project_to", name = name),
                     |i| {
                         i.project = p.clone();
+                        let patch = &patches[&i.id];
+                        for (field, at) in [
+                            ("milestone", &mut i.milestone),
+                            ("cycle", &mut i.cycle),
+                            ("parent", &mut i.parent),
+                        ] {
+                            if patch.get(field).is_some() {
+                                at.clear();
+                            }
+                        }
+                        i.sided &= product;
                     },
                 );
+                for (above, id) in left {
+                    if done.contains(&id)
+                        && let Some(i) = self.db.issue_mut(&above)
+                    {
+                        i.subs.retain(|x| *x != id);
+                    }
+                }
                 for id in done {
                     let r = self.remote(&id);
-                    self.send("issue.update", r, json!({"patch": {"project": to}}));
+                    self.send("issue.update", r, json!({"patch": patches[&id]}));
                 }
             }
             Act::Block(id, by) => {
@@ -3662,6 +3850,9 @@ impl State {
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
             }
+            Act::UndoEvent(id) => self.undo_event(id),
+            Act::FoldPast(id) => self.fold_past(id),
+            Act::EarlierPast => self.earlier_past(),
             Act::EditComment(id) => {
                 self.apply(Act::Open(id));
                 self.toast = None;
@@ -3670,6 +3861,10 @@ impl State {
                 let (Some(id), text) = (self.open.clone(), self.comment.text.trim().to_string())
                 else {
                     return;
+                };
+                let text = match self.with_files(&text) {
+                    Ok(text) => text,
+                    Err(why) => return self.warn(why, ToastAct::None),
                 };
                 if text.is_empty() {
                     return;
@@ -3681,6 +3876,7 @@ impl State {
                     return self.warn(t!("state.your_comment_is_kept", why = why), ToastAct::None);
                 }
                 self.comment.clear();
+                self.files_sent();
                 let me = self.db.me.clone();
                 self.change("", |db| {
                     if let Some(i) = db.issue_mut(&id) {
@@ -3702,97 +3898,27 @@ impl State {
                 }
             }
             Act::Mention(n) => self.write_mention(n),
-            Act::GroupBy(by) => {
-                self.group = by;
-                self.save_prefs();
-            }
-            Act::SortBy(by) => {
-                self.sort = by;
-                self.save_prefs();
-            }
+            Act::GroupBy(by) => self.group_by(by),
+            Act::SortBy(by) => self.sort_by(by),
+            Act::List(act) => self.list_act(act),
             Act::Fold(s) => {
-                if !self.fold.remove(&s) {
+                if self.is_board() {
+                    self.list_act(lists::Do::Hide(s));
+                } else if !self.fold.remove(&s) {
                     self.fold.insert(s);
                 }
             }
             Act::Listing => self.listing = !self.listing,
             Act::FoldQuiet => self.fold_quiet = !self.fold_quiet,
-            Act::Board(b) => {
-                self.board = b;
-                self.save_prefs();
-                if !self.ordered().iter().any(|i| i.id == self.cur) {
-                    self.cur = self.first();
-                }
-            }
-            Act::View(name) => {
-                self.commit_inspector();
-                let view = self.db.views.iter().find(|v| v.name == name);
-                if let Some(v) = view {
-                    self.board = v.board;
-                }
-                self.filter = view.map(|v| v.filter.clone()).unwrap_or_default();
-                self.view = name;
-                self.screen = Screen::Issues;
-                self.proj = None;
-                self.contacts.leave();
-                self.open = None;
-                self.ov = None;
-                self.cur = self.first();
-            }
-            Act::FilterMenu => {
-                let items = [
-                    t!("actions.status"),
-                    t!("actions.project"),
-                    t!("state.assignee_2"),
-                    t!("state.label_2"),
-                    t!("demo.agent_drafts"),
-                    t!("demo.high_and_urgent"),
-                ]
-                .iter()
-                .enumerate()
-                .map(|(n, t)| MenuItem {
-                    glyph: Glyph::None,
-                    text: (*t).into(),
-                    on: false,
-                    act: Act::FilterBy(n as u8),
-                })
-                .collect();
-                self.menu(About::Nothing, t!("state.filter_by"), "filter", items);
-            }
+            Act::Board(b) => self.set_board(b),
+            Act::View(id) => self.open_view(id),
+            Act::FilterMenu => self.filter_menu(),
             Act::FilterBy(n) => self.filter_by(n),
-            Act::SetFilter(f) => {
-                self.view = if f.is_empty() {
-                    "All".into()
-                } else {
-                    String::new()
-                };
-                self.filter = f;
-                self.cur = self.first();
-            }
-            Act::ClearFilter => self.apply(Act::SetFilter(Filter::default())),
-            Act::SaveView => {
-                if !self.can_save_view() {
-                    return self.warn(t!("state.remove_the_unsupported_filter_to"), ToastAct::None);
-                }
-                let parts = self.filter_names();
-                let name = parts
-                    .iter()
-                    .map(|p| p.rsplit(": ").next().unwrap_or(p))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let view = SavedView {
-                    board: self.board,
-                    name: name.clone(),
-                    filter: self.filter.clone(),
-                    caption: parts.join(", "),
-                };
-                self.change(t!("state.view_saved", name = name), |db| {
-                    db.views.insert(0, view)
-                });
-                let input = sync::view_input(&name, &self.filter, self.board, &self.db);
-                self.send("view.save", None, input);
-                self.view = name;
-            }
+            Act::SetFilter(f) => self.set_filter(f),
+            // A saved view without its filter is another list.
+            Act::ClearFilter if self.saved().is_some() => self.open_view(t!("state.all").into()),
+            Act::ClearFilter => self.set_filter(Filter::default()),
+            Act::SaveView => self.save_view(|_| ()),
             Act::ProjectTab(t) => {
                 self.ptab = t;
                 self.cur = self.first();
@@ -3819,28 +3945,6 @@ impl State {
                     },
                 );
                 self.send("project.save", p.remote, json!({"health": h.wire()}));
-            }
-            Act::Target(id, day) => {
-                let Some(p) = self.db.project(&id).cloned() else {
-                    return;
-                };
-                let date = self.db.timeline.date(day);
-                self.change(
-                    t!(
-                        "state.ends",
-                        name = p.name,
-                        date = worded(&date.format("%b %-d").to_string())
-                    ),
-                    |db| {
-                        let all = db.projects.iter_mut();
-                        all.filter(|x| x.id == id).for_each(|x| {
-                            x.to = Some(day);
-                            x.target = date.format("%b %-d %Y").to_string();
-                        });
-                    },
-                );
-                let input = json!({"target_date": date.to_string()});
-                self.send("project.save", p.remote, input);
             }
             Act::DueMenu(title, anchor, ids) => {
                 let issues = ids.iter().filter_map(|id| self.db.issue(id));
@@ -4064,6 +4168,22 @@ impl State {
                     self.draft.who.clone_from(&self.db.me);
                 }
             }
+            Act::DraftMenu(Prop::Due) => {
+                let now = self.draft_day().1;
+                let act = |a| match a {
+                    Act::Due(_, day) => Some(Act::DraftDay(day)),
+                    _ => None,
+                };
+                let items = self.due_items(&[], now).into_iter();
+                let items = items.filter_map(|i| {
+                    Some(MenuItem {
+                        act: act(i.act)?,
+                        ..i
+                    })
+                });
+                let items = items.collect();
+                self.menu(About::Nothing, t!("actions.due_date"), "new-Due", items);
+            }
             Act::DraftMenu(p) => {
                 let d = &self.draft;
                 let now = match p {
@@ -4088,59 +4208,63 @@ impl State {
                 Prop::Kind => self.draft.kind = v,
                 _ => self.draft.target = v,
             },
-            Act::Create => {
-                let d = self.draft.clone();
-                let title = d.title.text.trim().to_string();
-                if title.is_empty() {
-                    return;
+            Act::Create => self.create_issue(),
+            Act::CreateMore => {
+                let last = self.draft.clone();
+                self.create_issue();
+                // Behind the evidence form it does not exist yet.
+                if self.ov.is_none() {
+                    let next = Draft {
+                        replaces: None,
+                        title: TextEdit::default(),
+                        desc: TextEdit::default(),
+                        due: None,
+                        proof: Default::default(),
+                        more: templates::More::default(),
+                        ..last
+                    };
+                    self.draft = next;
+                    self.ov = Some(Overlay::NewIssue);
                 }
-                let (project, who) = (self.project_id(&d.project), self.person_id(&d.who));
-                if self.live.is_some() {
-                    let gone = |id: &str, v: &Value| !id.is_empty() && v.is_null();
-                    if gone(&d.project, &project) {
-                        return self.warn(NO_PROJECT, ToastAct::None);
-                    }
-                    if gone(&d.who, &who) {
-                        return self.warn(NO_PERSON, ToastAct::None);
-                    }
+            }
+            Act::Capture => {
+                if let Some(v) = self.take_laid(|v| v["kind"] == "issue") {
+                    return self.reopen(v);
                 }
-                self.ov = None;
-                self.seq += 1;
-                let (id, remote) = self.new_issue_id();
-                let desc = d.desc.text.trim().to_string();
-                // A workspace puts it where the server will have it, or it jumps a moment later.
-                let live = self.live.is_some();
-                let stored = if live { Stored::Triage } else { Stored::Todo };
-                let issue = Issue {
-                    project: d.project.clone(),
-                    prio: d.prio,
-                    who: d.who.clone(),
-                    up: "now".into(),
-                    desc: if desc.is_empty() && !live {
-                        t!("state.no_details_yet").into()
-                    } else {
-                        desc.clone()
-                    },
-                    side: self.side,
-                    private: d.private,
-                    remote: remote.clone(),
-                    ..Issue::new(&id, &title, stored)
+                self.brought = false;
+                self.draft = draft();
+                self.draft.who = self.db.me.clone();
+                (self.draft.line, self.draft.private) = (true, true);
+                self.ov = Some(Overlay::NewIssue);
+            }
+            Act::Spread => self.draft.line = false,
+            Act::DraftDay(day) => self.draft.due = Some(day),
+            Act::DraftTake => {
+                if let Some(f) = self.day_said() {
+                    self.draft.took = self.draft.title.text[f.range].trim().into();
+                }
+            }
+            Act::DraftLabels => {
+                let label = |l: &Label| MenuItem {
+                    glyph: Glyph::Icon(&icons::TAG),
+                    text: l.name.clone(),
+                    on: self.draft.labels.contains(&l.id),
+                    act: Act::DraftLabel(l.id.clone()),
                 };
-                self.create(&issue.new_name(t!("state.issue")), |db| {
-                    db.issues.insert(0, issue.into())
-                });
-                self.go_to(id);
-                let mut fields = json!({
-                    "title": title, "body": desc, "project": project,
-                    "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
-                });
-                if d.private {
-                    fields["scope"] = json!("private");
+                let items = self.db.labels.iter().map(label).collect();
+                self.menu(
+                    About::Nothing,
+                    t!("linear-edit.labels"),
+                    "new-Labels",
+                    items,
+                );
+            }
+            Act::DraftLabel(id) => {
+                let had = self.draft.labels.len();
+                self.draft.labels.retain(|l| *l != id);
+                if self.draft.labels.len() == had {
+                    self.draft.labels.push(id);
                 }
-                // Unlike a patch, absent create fields must be omitted.
-                fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
-                let input = json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
-                self.send("issue.create", None, input);
             }
             Act::NewProject => {
                 if let Some(v) = self.take_laid(|v| v["kind"] == "project") {
@@ -4217,7 +4341,9 @@ impl State {
                 }
                 self.toast = None;
             }
-            Act::OpenUrl(_) => {}
+            Act::OpenUrl(_) | Act::PickFiles | Act::SaveFile(_) | Act::PickImport => {}
+            Act::Import => self.bring_in(),
+            Act::Pad(a) => self.pad(a),
             Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
@@ -4365,6 +4491,101 @@ impl State {
         }
     }
 
+    /// The day that stands in the title of the new issue, unless the person said it is none.
+    pub fn day_said(&self) -> Option<zack_proto::when::Found> {
+        let d = &self.draft;
+        if d.due.is_some() {
+            return None;
+        }
+        let mut found = zack_proto::when::find(&d.title.text, self.today())?;
+        // A day alone is no title.
+        if !found.rest.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+        found.taken |= d.title.text[found.range.clone()].trim() == d.took;
+        Some(found)
+    }
+    /// The title without the day in it, and that day or the one picked by hand.
+    pub fn draft_day(&self) -> (String, Option<chrono::NaiveDate>) {
+        let whole = self.draft.title.text.trim().to_string();
+        match self.day_said().filter(|f| f.taken) {
+            Some(f) => (f.rest.trim().to_string(), Some(f.day)),
+            None => (whole, self.draft.due.flatten()),
+        }
+    }
+    fn create_issue(&mut self) {
+        let d = self.draft.clone();
+        let (title, due) = self.draft_day();
+        if title.is_empty() {
+            return;
+        }
+        let (project, who) = (self.project_id(&d.project), self.person_id(&d.who));
+        if self.live.is_some() {
+            let gone = |id: &str, v: &Value| !id.is_empty() && v.is_null();
+            if gone(&d.project, &project) {
+                return self.warn(NO_PROJECT, ToastAct::None);
+            }
+            if gone(&d.who, &who) {
+                return self.warn(NO_PERSON, ToastAct::None);
+            }
+        }
+        self.ov = None;
+        self.seq += 1;
+        let (id, remote) = self.new_issue_id();
+        let desc = d.desc.text.trim().to_string();
+        // A workspace puts it where the server will have it, or it jumps a moment later.
+        let live = self.live.is_some();
+        let stored = if live { Stored::Triage } else { Stored::Todo };
+        let issue = Issue {
+            project: d.project.clone(),
+            prio: d.prio,
+            who: d.who.clone(),
+            up: "now".into(),
+            desc: if desc.is_empty() && !live {
+                "No details yet.".into()
+            } else {
+                desc.clone()
+            },
+            due: due.map(|d| self.due_on(d)),
+            labels: self
+                .db
+                .labels
+                .iter()
+                .filter(|l| d.labels.contains(&l.id))
+                .map(|l| l.name.clone())
+                .collect(),
+            side: self.side,
+            private: d.private,
+            remote: remote.clone(),
+            ..Issue::new(&id, &title, stored)
+        };
+        self.create(&issue.new_name("Issue"), |db| {
+            db.issues.insert(0, issue.into())
+        });
+        self.go_to(id.clone());
+        let mut fields = json!({
+            "title": title, "body": desc, "project": project,
+            "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
+        });
+        if let Some(due) = due {
+            fields["due_on"] = json!(due.to_string());
+        }
+        if !d.labels.is_empty() {
+            fields["labels"] = json!(d.labels);
+        }
+        if d.private {
+            fields["scope"] = json!("private");
+        }
+        // Unlike a patch, absent create fields must be omitted.
+        fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        let input =
+            json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
+        self.send("issue.create", None, input);
+        for title in &d.more.subs {
+            self.sub_issue(&id, title);
+        }
+    }
+
     fn create_project(&mut self) {
         let d = self.draft.clone();
         let name = d.title.text.trim().to_string();
@@ -4404,9 +4625,12 @@ impl State {
             target: d.target,
             goal: goal.clone(),
             product: d.kind == "produkt",
+            tier: d.kind.clone(),
+            started: false,
             from: self.db.timeline.today,
             to: day,
             ms: vec![],
+            undated: vec![],
             remote: self.live.is_some().then(|| Remote {
                 id: new.clone(),
                 rev: "0".into(),
@@ -4422,130 +4646,16 @@ impl State {
         self.send("project.save", None, input);
         // Behind the evidence form it does not exist yet.
         let made = self.db.project(&id).is_some();
+        if made {
+            let today = chrono::Local::now().date_naive();
+            for (name, after) in d.more.stones {
+                let day = after.map(|n| today + chrono::Duration::days(n));
+                self.add_milestone(&id, name, day);
+            }
+        }
         if made && (self.ptab != PTab::Roadmap || self.proj.is_some()) {
             self.apply(Act::OpenProject(id));
         }
-    }
-
-    fn filter_by(&mut self, n: u8) {
-        let f = self.filter.clone();
-        let with = |g: &dyn Fn(&mut Filter)| {
-            let mut x = f.clone();
-            g(&mut x);
-            Act::SetFilter(x)
-        };
-        let item = |glyph, text: &str, act| MenuItem {
-            glyph,
-            text: text.into(),
-            on: false,
-            act,
-        };
-        let (title, items) = match n {
-            0 => (
-                t!("actions.status"),
-                St::ORDER
-                    .map(|s| item(Glyph::Ring(s), s.name(), with(&|f| f.st = Some(s))))
-                    .to_vec(),
-            ),
-            1 => (
-                t!("actions.project"),
-                self.db
-                    .projects
-                    .iter()
-                    .map(|p| {
-                        item(
-                            Glyph::Bead(p.bead),
-                            &p.name,
-                            with(&|f| f.project = Some(p.id.clone())),
-                        )
-                    })
-                    .collect(),
-            ),
-            2 => (
-                t!("state.assignee_2"),
-                vec![
-                    item(
-                        Glyph::Icon(&icons::USERS),
-                        t!("state.people"),
-                        with(&|f| f.agent = Some(false)),
-                    ),
-                    item(
-                        Glyph::Icon(&icons::BOLT),
-                        t!("state.agents"),
-                        with(&|f| f.agent = Some(true)),
-                    ),
-                ],
-            ),
-            3 => (
-                t!("state.label_2"),
-                self.db
-                    .labels()
-                    .iter()
-                    .map(|l| item(Glyph::None, l, with(&|f| f.label = Some(l.clone()))))
-                    .collect(),
-            ),
-            4 => return self.apply(with(&|f| f.draft = true)),
-            _ => return self.apply(with(&|f| f.high = true)),
-        };
-        self.menu(About::Nothing, title, "filter", items);
-    }
-    pub fn can_save_view(&self) -> bool {
-        self.live.is_none()
-            || (self.filter.st.is_none_or(|s| s.writes().is_some())
-                && self
-                    .filter
-                    .label
-                    .as_ref()
-                    .is_none_or(|l| self.db.label_ids.contains_key(l))
-                && self
-                    .filter
-                    .project
-                    .as_ref()
-                    .is_none_or(|p| self.db.project(p).is_some_and(|p| p.remote.is_some())))
-    }
-    /// Names of the active filter parts, in chip order.
-    pub fn filter_names(&self) -> Vec<String> {
-        self.filter_parts().into_iter().map(|p| p.0).collect()
-    }
-    /// Chips with the filter that remains when the chip is removed.
-    pub fn filter_parts(&self) -> Vec<(String, Filter)> {
-        let f = &self.filter;
-        let mut out = vec![];
-        let mut add = |name: String, g: &dyn Fn(&mut Filter)| {
-            let mut x = f.clone();
-            g(&mut x);
-            out.push((name, x));
-        };
-        if let Some(s) = f.st {
-            add(t!("state.status", name = s.name()), &|f| f.st = None);
-        }
-        if let Some(p) = &f.project {
-            let name = self.db.project(p).map_or(p.as_str(), |p| &p.name);
-            add(t!("state.project", name = name), &|f| f.project = None);
-        }
-        if let Some(a) = f.agent {
-            add(
-                t!(
-                    "state.assignee",
-                    t = if a {
-                        t!("state.agents")
-                    } else {
-                        t!("state.people")
-                    }
-                ),
-                &|f| f.agent = None,
-            );
-        }
-        if let Some(l) = &f.label {
-            add(t!("state.label", l = l), &|f| f.label = None);
-        }
-        if f.draft {
-            add(t!("demo.agent_drafts").into(), &|f| f.draft = false);
-        }
-        if f.high {
-            add(t!("demo.high_and_urgent").into(), &|f| f.high = false);
-        }
-        out
     }
 
     // ── Command palette ────────────────────────────────────────────────────
@@ -4691,6 +4801,7 @@ impl State {
             this = t!("state.type_a_day_friday_jan");
         }
         here.splice(0..0, self.due_typed(&q));
+        here.extend(self.values(&actions::current(self), &hit));
         group(this, here);
         // `z42` and `Z 42` mean the issue as well.
         let number = zack_proto::Ref::typed_issue(raw).map(|n| format!("Z-{n}"));
@@ -4756,6 +4867,9 @@ impl State {
                 })
                 .collect(),
         );
+        for (title, items) in self.places_named(&hit) {
+            group(title, items);
+        }
         let agents = self.db.agents.iter().filter(|a| hit(&a.id));
         group(
             t!("state.agents"),

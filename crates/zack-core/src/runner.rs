@@ -392,7 +392,7 @@ pub(crate) async fn tasks(
         " AND NOT COALESCE(run.left_at IS NULL AND run.arrived_at IS NOT NULL AND run.actor_id=$2 AND run.connection_id<>$5 AND ",
         folder!("run.connection_id", "i.project_id"),
         " IS NOT NULL,false)
-         ORDER BY array_position(ARRAY['urgent','high','medium','low','none'],i.priority),i.number LIMIT $6"
+         ORDER BY array_position(ARRAY['urgent','high','medium','low','none'],i.priority),COALESCE(NULLIF(i.position,0),i.number),i.number LIMIT $6"
     )
     .bind(MOST)
     .fetch_all(&mut **tx)

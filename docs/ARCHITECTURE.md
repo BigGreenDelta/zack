@@ -39,7 +39,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 11 | milestones | project_id, name, due_on |
 | 12 | cycles | project_id, start_date, end_date, check start_date < end_date |
 | 13 | labels | name unique, color |
-| 14 | saved_views | owner_id, visibility, typed filter JSON, layout |
+| 14 | saved_views | owner_id, visibility, typed filter JSON, layout, icon, display JSON |
 | 15 | issues | number unique, creator_id, assignee_id, project_id, parent_id, milestone_id, cycle_id, status, priority, scope, stand, expires_at, position. Index (project_id,status,priority,number), (assignee_id,status), (expires_at) |
 | 16 | issue_labels | primary key(workspace_id,issue_id,label_id) |
 | 17 | issue_relations | unique(from_id,to_id,relation), reverse index, reject self |

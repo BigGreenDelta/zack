@@ -42,12 +42,14 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         blocked: row.get::<bool, _>("blocked").then_some(true),
         ready: row.get::<bool, _>("ready").then_some(true),
         archived: row.get::<bool, _>("archived").then_some(true),
+        position: Some(row.get("place")).filter(|p| *p != 0.0),
     })
 }
 macro_rules! issue_columns {
     () => {
         concat!("i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
          i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
+         i.position::float8 AS place,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels,",
          issue_blocked!()," AS blocked,",issue_ready!()," AS ready")
     };
@@ -507,6 +509,10 @@ macro_rules! filter_matches {
              AND (",$f,"->>'side' IS NULL OR side=",$f,"->>'side')
              AND (",$f,"->'ready' IS NULL OR ready=(",$f,"->>'ready')::boolean)
              AND (",$f,"->'status' IS NULL OR ",$f,"->'status' ? status)
+             AND (",$f,"->'projects' IS NULL OR ",$f,"->'projects' ? project_id::text)
+             AND (",$f,"->'assignees' IS NULL OR ",$f,"->'assignees' ? assignee_id::text)
+             AND (",$f,"->>'due' IS NULL OR status NOT IN ('done','canceled')
+                   AND CASE ",$f,"->>'due' WHEN 'overdue' THEN due_on<current_date ELSE due_on BETWEEN current_date AND current_date+6 END)
              AND (",$f,"->'priority' IS NULL OR ",$f,"->'priority' ? priority)
              AND (",$f,"->'labels' IS NULL OR labels @> ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(",$f,"->'labels') x))"
         )
@@ -519,13 +525,14 @@ const ISSUE_PAGE: &str = concat!(
     "WITH candidates AS (
        SELECT ",issue_columns!()," FROM issues i WHERE i.workspace_id=$1 AND ",issue_live!()," AND NOT $7 AND ",issue_visible!(),"
      ), found AS (
-       SELECT id,number,array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
+       SELECT id,number,COALESCE(NULLIF(place,0),number) AS seat,
+         array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
        FROM candidates WHERE ",filter_matches!("$5")," AND ",filter_matches!("$6"),"
      ), page AS (
-       SELECT * FROM found WHERE $8::integer IS NULL OR (rank,number,id)>($8,$9,$10) ORDER BY rank,number,id LIMIT $11
+       SELECT * FROM found WHERE $8::integer IS NULL OR (rank,seat,number,id)>($8,$12,$9,$10) ORDER BY rank,seat,number,id LIMIT $11
      )
-     SELECT ",issue_columns!(),",page.rank,page.total FROM page JOIN issues i ON i.workspace_id=$1 AND i.id=page.id
-     ORDER BY page.rank,page.number,page.id"
+     SELECT ",issue_columns!(),",page.rank,page.seat,page.total FROM page JOIN issues i ON i.workspace_id=$1 AND i.id=page.id
+     ORDER BY page.rank,page.seat,page.number,page.id"
 );
 
 const LIST: &str = concat!(
@@ -535,16 +542,17 @@ const LIST: &str = concat!(
        -- A pending draft has fields but no number and no revision yet.
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
-         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,
+         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,0::float8,
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x),false,false
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
        WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
          AND ($2 IN (p.author_id,p.reviewer_id) OR ($4 AND $3 IN (p.reviewer_id,", human_of!("p.workspace_id", "p.author_id"), ")))
      ), found AS (
-       SELECT *,array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
+       SELECT *,COALESCE(NULLIF(place,0),number) AS seat,
+         array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
        FROM everything WHERE ", filter_matches!("$5"), " AND ", filter_matches!("$6"), "
      )
-     SELECT * FROM found WHERE $8::integer IS NULL OR (rank,number,id)>($8,$9,$10) ORDER BY rank,number,id LIMIT $11"
+     SELECT * FROM found WHERE $8::integer IS NULL OR (rank,seat,number,id)>($8,$12,$9,$10) ORDER BY rank,seat,number,id LIMIT $11"
 );
 
 pub async fn issue_list(
@@ -573,7 +581,7 @@ pub async fn issue_list(
     let filter = |f: &Option<Filter>| f.as_ref().map_or(Ok(serde_json::json!({})), json);
     let (own, view) = (filter(&input.filter)?, filter(&saved)?);
     let cursors = Cursor::new(call.auth, &("issue.list", &own, &view))?;
-    let after: Option<(i32, i64, Id)> = cursors.read(input.cursor.as_deref())?;
+    let after: Option<(i32, i64, Id, f64)> = cursors.read(input.cursor.as_deref())?;
     let rows = sqlx::query(if drafts { LIST } else { ISSUE_PAGE })
         .bind(viewer.workspace)
         .bind(viewer.actor)
@@ -586,6 +594,7 @@ pub async fn issue_list(
         .bind(after.map(|a| a.1))
         .bind(after.map(|a| a.2))
         .bind(limit + 1)
+        .bind(after.map(|a| a.3))
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
@@ -597,6 +606,7 @@ pub async fn issue_list(
                 r.get::<i32, _>("rank"),
                 r.get::<i64, _>("number"),
                 r.get::<Id, _>("id"),
+                r.get::<f64, _>("seat"),
             ))?),
             _ => None,
         },
@@ -724,13 +734,16 @@ async fn check(
         None => {}
     }
     if let Some(id) = i.milestone {
-        let m = crate::projects::milestones(tx, ws, &[id], &[]).await?.pop();
+        // An issue keeps the milestone and the cycle that somebody closed since.
+        let named = old.is_some_and(|o| o.milestone == Some(id));
+        let m = crate::projects::named_milestone(tx, ws, id, named).await?;
         if Some(m.ok_or(NotFound)?.project) != i.project {
             return Err(wrong("milestone"));
         }
     }
     if let Some(id) = i.cycle {
-        let c = crate::projects::cycles(tx, ws, &[id], &[]).await?.pop();
+        let named = old.is_some_and(|o| o.cycle == Some(id));
+        let c = crate::projects::named_cycle(tx, ws, id, named).await?;
         if c.ok_or(NotFound)?
             .project
             .is_some_and(|p| Some(p) != i.project)
@@ -895,7 +908,7 @@ async fn write(
         "UPDATE issues SET title=$3,body=$4,project_id=$5,side=$6,priority=$7,assignee_id=$8,parent_id=$9,milestone_id=$10,
            cycle_id=$11,scope=$12,stand=$13,due_on=$14,planned_on=$15,status=$16,expires_at=$17,evidence=$18,
            review_at=CASE WHEN $16<>'in_review' THEN NULL WHEN status='in_review' THEN review_at ELSE clock_timestamp() END,
-           archived_at=CASE WHEN $20 THEN COALESCE(archived_at,now()) END,
+           archived_at=CASE WHEN $20 THEN COALESCE(archived_at,now()) END,position=$21,
            rev=rev+1,updated_at=clock_timestamp() WHERE workspace_id=$1 AND id=$2 AND rev=$19",
     )
     .bind(viewer.workspace)
@@ -918,6 +931,7 @@ async fn write(
     .bind(evidence)
     .bind(i.rev.get())
     .bind(i.archived == Some(true))
+    .bind(i.position.unwrap_or(0.0))
     .execute(&mut **tx)
     .await
     .map_err(db)?;
@@ -990,6 +1004,7 @@ async fn from_fields(
         blocked: None,
         ready: None,
         archived: None,
+        position: None,
     })
 }
 
@@ -1366,7 +1381,9 @@ pub async fn issue_create(
     )?;
     let saved = insert(tx, &viewer, &issue, input.evidence.as_ref()).await?;
     record(tx, call, "issue.create", None, &saved).await?;
-    Ok(IssueOrProposal::Issue { value: saved.issue })
+    Ok(IssueOrProposal::Issue {
+        value: saved.issue.into(),
+    })
 }
 
 /// The issue after a partial change. An explicit null clears, an absent field stays.
@@ -1418,6 +1435,12 @@ async fn candidate(
         };
         let (next, _) = fsm::issue::step(Some(state), fsm::issue::Event::RenewBacklog, ctx)?;
         i.expires_at = next.expires_at;
+    }
+    if let Some(position) = p.position {
+        if !position.is_finite() {
+            return Err(wrong("position"));
+        }
+        i.position = Some(position).filter(|p| *p != 0.0);
     }
     if let Some(archived) = p.archived {
         i.archived = archived.then_some(true);
@@ -1481,7 +1504,8 @@ pub async fn issue_update(
         Some(false) => held(tx, &viewer, input.id).await?,
         _ => lock(tx, &viewer, input.id).await?,
     };
-    if !viewer.human && input.patch.archived.is_some() {
+    // The order is a person's word, as the archive is.
+    if !viewer.human && (input.patch.archived.is_some() || input.patch.position.is_some()) {
         return Err(Forbidden);
     }
     if old.issue.rev != input.expected {
@@ -1556,7 +1580,9 @@ pub async fn issue_update(
         return Err(wrong("evidence"));
     }
     record(tx, call, "issue.update", Some(&old), &saved).await?;
-    Ok(IssueOrProposal::Issue { value: saved.issue })
+    Ok(IssueOrProposal::Issue {
+        value: saved.issue.into(),
+    })
 }
 
 pub async fn issue_transition(

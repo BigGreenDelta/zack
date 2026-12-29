@@ -1,13 +1,19 @@
 //! Frame: sidebar, main panel, and the layers above it.
 pub mod agents;
 pub mod contacts;
+pub mod files;
 pub mod inbox;
 pub mod inspector;
 pub mod issues;
+pub mod lists;
 pub mod motion;
 pub mod now;
 pub mod overlays;
+pub mod pad;
+pub mod plan;
 pub mod projects;
+pub mod props;
+pub mod timeline;
 pub mod welcome;
 pub mod widgets;
 pub mod wiki;
@@ -16,6 +22,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::platform::frame::Frame;
+use crate::state::lists::{Aim, Group};
 use crate::state::{Act, Screen, State};
 use crate::store::Legacy;
 use crate::theme::{Theme, Tokens};
@@ -185,7 +192,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Inbox => inbox::view(s, room),
         Screen::My | Screen::Issues => issues::view(s, cx, room),
         Screen::Projects => projects::view(s, cx, room),
-        Screen::Views => projects::saved_views(s),
+        Screen::Views => lists::page(s),
         Screen::Wiki => wiki::view(s, cx, room.width),
         Screen::Agents => agents::view(s),
     };
@@ -233,6 +240,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             if s.ov.is_none() && s.locked.is_none() && s.lost().is_none() {
                 s.wiki_paste(c, tx);
             }
+        });
+    } else if s.open.is_some() && s.ov.is_none() {
+        // The panel of an issue is open and no field has the caret.
+        root = root.on_paste_content(|s: &mut State, c, tx| {
+            files::paste(s, c, tx, false);
         });
     }
     if let Some(m) = crate::platform::context::view(s, size) {
@@ -537,6 +549,15 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             if matches!(p.health, Health::Risk | Health::Off) {
                 k = k.child(low(txt(p.health.name(), META, health_ink(t, p.health))));
             }
+            // An issue can be dropped on the project it should go to.
+            let to = Aim {
+                to: vec![Group::Project(p.id.clone())],
+                at: None,
+            };
+            if s.lists.aim.as_ref() == Some(&to) {
+                k = k.fill(t.selected);
+            }
+            let k = issues::takes(k, move |_, _| to.clone());
             let k = actions::menu(k, On::Project(p.id.clone()))
                 .key(format!("nav-project-{}", p.id))
                 .role("button")

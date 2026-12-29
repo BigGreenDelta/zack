@@ -1,8 +1,9 @@
 //! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
-use crate::model::{AgentState, Ask, AskKind, Db, St, Suggested};
+use crate::model::{AgentState, Ask, AskKind, Db, Filter, St, Suggested};
 use crate::now::{Life, Lives};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
+use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use chrono::{TimeDelta, Utc};
@@ -197,6 +198,128 @@ fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
     let acts = [ContactAct::Tab(true)].into_iter().chain(acts);
     at(s, acts.map(Act::Contact));
 }
+/// All issues, arranged like this.
+fn lists(s: &mut State, t: Theme, acts: impl IntoIterator<Item = Act>) {
+    at(s, [Act::Theme(t), Act::Go(Screen::Issues)]);
+    at(s, acts);
+}
+fn lanes(s: &mut State, t: Theme) {
+    let acts = [Act::Board(true), Do::Lanes(By::Project).into()];
+    lists(s, t, acts);
+    at(s, [Do::Hide(Group::Status(St::Backlog)).into()]);
+}
+fn view_form(s: &mut State, t: Theme) {
+    lists(s, t, []);
+    let prio = Filter::HIGH.into();
+    let st = Filter::ACTIVE.into();
+    let filter = Filter {
+        prio,
+        st,
+        ..Filter::default()
+    };
+    at(s, [Act::SetFilter(filter), Do::Form(None).into()]);
+}
+
+/// The open issue with two files under it.
+fn files(s: &mut State) {
+    use crate::sync::files::Source;
+    let (wide, high) = (640, 400);
+    let mut rgba = vec![];
+    for y in 0..high {
+        for x in 0..wide {
+            let line = (y / 40) % 2 == 0 && x > 60 && x < 580;
+            let c = if line {
+                [96, 108, 180, 255]
+            } else {
+                [236, 238, 244, 255]
+            };
+            rgba.extend(c);
+        }
+    }
+    issues(s);
+    at(s, [Act::Open("Z-40".into())]);
+    if let Some(p) = rune::ClipboardImage::from_rgba(wide, high, &rgba) {
+        let new = vec![
+            ("checkout.png".to_string(), Source::Bytes(p.png().into())),
+            ("measured.csv".to_string(), Source::Bytes(b"a,b"[..].into())),
+        ];
+        at(s, [Act::Files(crate::state::files::Do::Add(new, false))]);
+    }
+}
+/// The open issue, and three things that happened to it.
+fn history(s: &mut State) {
+    use zack_proto::{Change, Event, Id, Ref, Seq};
+    issues(s);
+    at(s, [Act::Open("Z-40".into())]);
+    let of = |id| Ref::Object {
+        kind: "issue".into(),
+        id,
+    };
+    let issue = Id::from_u128(40);
+    let new = [
+        ("title", json!("Second")),
+        ("priority", json!("high")),
+        ("due_on", json!("2027-01-08")),
+    ];
+    let events = new
+        .into_iter()
+        .enumerate()
+        .filter_map(|(n, (field, after))| {
+            Some(Event {
+                id: Id::from_u128(n as u128 + 1),
+                seq: Seq::new(9 - n as i64).ok()?,
+                at: chrono::DateTime::from_timestamp(1_798_300_000 - n as i64 * 40_000, 0)?,
+                actor: Id::from_u128(7),
+                op: "issue.update".into(),
+                subjects: vec![of(issue)],
+                changes: vec![Change {
+                    subject: of(issue),
+                    field: field.into(),
+                    before: None,
+                    after: Some(after),
+                }],
+                undoable: true,
+                inverse_of: None,
+            })
+        });
+    s.past.events = events.collect();
+}
+fn scaled(s: &mut State, scale: plan::Scale) {
+    projects(s, PTab::Roadmap);
+    let open = plan::Do::Unfold("checkout".into());
+    at(s, [open.into(), plan::Do::Scale(scale).into()]);
+}
+fn pad(s: &mut State) {
+    use rune::Phase;
+    issues(s);
+    at(s, [Act::Open("Z-40".into()), pad::Do::Open.into()]);
+    s.pad.stroke(Phase::Down, [200., 500.]);
+    for n in 0..80 {
+        let x = n as f32;
+        s.pad
+            .stroke(Phase::Move, [200. + x * 9., 400. + (x / 7.).sin() * 120.]);
+    }
+}
+fn import(s: &mut State) {
+    let mut text =
+        "\"List Name\",\"Title\",\"Due Date\",\"Repeat\",\"Status\",\"taskId\"\n".to_string();
+    for (n, line) in [
+        "Home,Water the plants,2027-01-02T11:00:00+0000,FREQ=WEEKLY,0",
+        "Home,Call the printer about the letterheads,2027-01-04T11:00:00+0000,,0",
+        "Work,Read the offer again,,,0",
+        "Work,Book the train,,,2",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        text += &format!("{line},{n}\n");
+    }
+    issues(s);
+    if let Ok(found) = import::read(&text, |_| false) {
+        s.ov = Some(Overlay::Import(found.into()));
+    }
+    s.freeze();
+}
 
 /// `n` sessions of the person's agents, each at an issue of the sample as long as there are some.
 fn lives(s: &mut State, n: usize) {
@@ -320,6 +443,46 @@ pub static SCENES: &[Scene] = &[
     ("board-dark", |s| {
         at(s, [Act::Go(Screen::Issues), Act::Board(true)])
     }),
+    ("lists-groups", |s| {
+        let acts = [Act::GroupBy(By::Project), Do::Lanes(By::Status).into()];
+        lists(s, Theme::Dark, acts);
+    }),
+    ("lists-people-light", |s| {
+        lists(s, Theme::Light, [Act::GroupBy(By::Who)]);
+    }),
+    ("lists-nested", |s| {
+        lists(s, Theme::Dark, [Do::Nest(true).into()]);
+    }),
+    ("lists-filtered", |s| {
+        let filter = Filter {
+            st: Filter::ACTIVE.into(),
+            prio: Filter::HIGH.into(),
+            agent: Some(true),
+            ..Filter::default()
+        };
+        lists(s, Theme::Dark, [Act::SetFilter(filter)]);
+    }),
+    ("lists-drag", |s| {
+        lists(s, Theme::Dark, [Act::SortBy(By::Hand)]);
+        let all = s.order();
+        let (Some(a), Some(b)) = (all.first(), all.get(2)) else {
+            return;
+        };
+        let to = s.db.issue(b).map(|i| s.group_of(i));
+        s.lift = Some(a.clone());
+        s.lists.aim = Some(Aim {
+            to: to.into_iter().collect(),
+            at: Some((b.clone(), true)),
+        });
+    }),
+    ("lists-lanes", |s| lanes(s, Theme::Dark)),
+    ("lists-lanes-light", |s| lanes(s, Theme::Light)),
+    ("lists-view-form", |s| view_form(s, Theme::Dark)),
+    ("lists-view-form-light", |s| view_form(s, Theme::Light)),
+    ("lists-views", |s| at(s, [Act::Go(Screen::Views)])),
+    ("lists-views-light", |s| {
+        at(s, [Act::Theme(Theme::Light), Act::Go(Screen::Views)]);
+    }),
     ("palette-1", |s| palette(s, "")),
     ("palette-2", |s| palette(s, "str")),
     ("palette-3", |s| palette(s, "stripe")),
@@ -370,6 +533,44 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Archive(issue), Act::ArchiveProject(project)]);
         projects(s, PTab::Archive);
     }),
+    ("timeline-years", |s| scaled(s, plan::Scale::Years)),
+    ("timeline-weeks", |s| scaled(s, plan::Scale::Weeks)),
+    ("timeline-days", |s| scaled(s, plan::Scale::Days)),
+    ("project-page", |s| {
+        at(s, [Act::OpenProject("checkout".into())])
+    }),
+    ("project-milestone", |s| {
+        at(s, [plan::Do::NewMilestone("checkout".into()).into()]);
+        s.plan.text = TextEdit::new("Beta friday");
+    }),
+    ("issue-properties", |s| {
+        issues(s);
+        let all = props::Do::Open(props::Kind::All, vec!["Z-40".into()]);
+        at(s, [Act::Open("Z-40".into()), Act::Props(all)]);
+    }),
+    ("issue-sub", |s| {
+        issues(s);
+        let sub = props::Do::Adding("Z-40".into());
+        at(s, [Act::Open("Z-40".into()), Act::Props(sub)]);
+    }),
+    ("issue-files", files),
+    ("issue-history", history),
+    ("issue-draw", pad),
+    ("capture", |s| {
+        issues(s);
+        at(s, [Act::Capture]);
+        s.draft.title = TextEdit::new("Call the printer tomorrow");
+    }),
+    ("new-from-template", |s| {
+        issues(s);
+        let keep = templates::Do::SaveIssue("Z-40".into());
+        at(s, [Act::Template(keep), Act::New(String::new())]);
+        let first = s.templates(templates::Of::Issue);
+        let key = first.first().map(|p| p.key().to_string());
+        let using = |key| Act::Template(templates::Do::Use(templates::Of::Issue, key));
+        at(s, key.map(using));
+    }),
+    ("import-ticktick", import),
     ("vault-dark", |s| at(s, [Act::OpenVault])),
     ("welcome-dark", |s| welcome(s, Step::Ready)),
     ("welcome-light", |s| {

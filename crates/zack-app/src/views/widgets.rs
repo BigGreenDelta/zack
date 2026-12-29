@@ -1,5 +1,6 @@
 //! Building blocks shared by every screen. Sizes come from DESIGN_SYSTEM §2, §6 and §7.
 pub use super::motion::{self, Held};
+use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::now::Line;
@@ -824,7 +825,16 @@ pub fn tab_strip(t: &Tokens, tabs: Vec<(String, bool, Act)>, room: f32) -> [El; 
             (x.hover_fill(t.hover).held(t.pressed), t.ink3)
         };
         let x = x.child(cut(&l, MEDIUM, c)).role("tab").checked(active);
+        let view = match &act {
+            Act::View(id) => Some(id.clone()),
+            _ => None,
+        };
         let x = focusable(x.label(l).on_press(on(act)), t);
+        // All and Active are no views somebody saved, so theirs has no entries and does not open.
+        let x = match view {
+            Some(id) => actions::menu(x, On::View(id)),
+            None => x,
+        };
         match pages.last_mut() {
             Some((all, page)) if *all + w <= room => {
                 *all += w;

@@ -4,6 +4,7 @@ pub mod dto;
 pub mod fixtures;
 pub mod fork;
 pub mod fsm;
+pub mod history;
 pub mod house;
 #[cfg(feature = "http")]
 pub mod http;
@@ -21,6 +22,7 @@ pub mod scrub;
 pub mod secrets;
 pub mod types;
 pub mod web;
+pub mod when;
 pub use calls::*;
 pub use dto::*;
 pub use fixtures::*;

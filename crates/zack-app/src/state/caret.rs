@@ -70,6 +70,9 @@ impl State {
                     .zip(edits)
                     .map(|(n, e)| (n, id, e.focused)),
             );
+            if self.props.adding == self.open {
+                all.push(("sub", id, self.props.sub.focused));
+            }
         }
         let c = &self.contacts;
         if self.on_contacts() {
@@ -93,6 +96,11 @@ impl State {
                     all.push(("step", &on.id, c.step.focused));
                 }
             }
+        }
+        if let Some((id, _)) = &self.plan.typing
+            && self.proj.as_ref() == Some(id)
+        {
+            all.push(("project", id, self.plan.words.focused));
         }
         match self.screen {
             Screen::Wiki if zack_proto::House::reserved(&self.page) => {
@@ -136,6 +144,8 @@ impl State {
             Some(Overlay::Evidence) => any(&[&self.source_ref, &self.evidence]),
             Some(Overlay::Question { .. }) => any(&[&self.question]),
             Some(Overlay::Connect) => any(&[&self.server]),
+            Some(Overlay::Props(_)) => any(&[&self.props.find]),
+            Some(Overlay::Plan(_)) => any(&[&self.plan.text, &self.plan.days]),
             Some(_) => false,
             None => self.place_below().is_some(),
         }
@@ -285,6 +295,8 @@ impl State {
             (self.title_edit, self.desc_edit) = (TextEdit::new(title), TextEdit::new(desc));
         }
         self.look();
+        self.trace();
+        self.ask_files();
     }
     /// The open issue changed underneath. What is being typed stays and keeps the version it was
     /// typed on, the other field shows the news.
@@ -320,6 +332,8 @@ impl State {
             old.follow(latest, ["title", "body"], typing);
         }
         self.look();
+        self.trace();
+        self.ask_files();
     }
 }
 

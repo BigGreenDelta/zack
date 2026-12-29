@@ -101,6 +101,10 @@ pub(super) fn name(d: &Value) -> String {
     }
 }
 
+fn texts(v: &Value) -> Vec<String> {
+    serde_json::from_value(v.clone()).unwrap_or_default()
+}
+
 /// What a save of a page does besides its text: another address, its end, where its words are from.
 fn besides(input: &Value) -> [&Value; 3] {
     let moved = input["slug"] != input["base"]["slug"];
@@ -115,7 +119,9 @@ impl State {
         json!({"key": d.replaces, "kind": kind, "title": d.title.text, "body": d.desc.text,
             "project": self.db.lasting_project(&d.project), "prio": d.prio,
             "who": self.db.lasting_person(&d.who), "lead": self.db.lasting_person(&d.lead),
-            "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof})
+            "target": d.target, "tier": d.kind, "private": d.private, "proof": d.proof,
+            "line": d.line, "due": d.due, "took": d.took, "labels": d.labels,
+            "more": d.more.value()})
     }
     fn draft_of(&self, d: &Value) -> Draft {
         let s = |k: &str| d[k].as_str().unwrap_or_default();
@@ -131,6 +137,15 @@ impl State {
             target: s("target").into(),
             kind: d["tier"].as_str().unwrap_or("firma").into(),
             private: d["private"] == true,
+            line: d["line"] == true,
+            // Null is a form that says nothing about a day. That somebody wants none is only lost.
+            due: serde_json::from_value(d["due"].clone())
+                .ok()
+                .flatten()
+                .map(Some),
+            took: s("took").into(),
+            labels: texts(&d["labels"]),
+            more: templates::More::read(&d["more"]),
             replaces: d["key"].as_str().map(String::from),
             proof: [0, 1].map(|n| d["proof"][n].as_str().unwrap_or_default().to_string()),
         }
@@ -197,7 +212,7 @@ impl State {
         let fields = [self.edited_issue(), self.edited_contact()];
         let mut fields: Vec<_> = fields.into_iter().flatten().collect();
         fields.extend(self.unfinished.iter().cloned());
-        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply),
+        json!({"contacts": contacts, "contact_lines": lines, "comments": comments, "refused": refused, "answers": typed_in(&self.reply), "begun": self.props.begun, "plans": self.begun_plans(),
             "dialogs": dialogs, "proofs": proofs, "fields": fields, "house": self.house.unsaved()})
     }
 
@@ -235,6 +250,8 @@ impl State {
                 (t!("drafts.comment"), "comments"),
                 (t!("drafts.answer"), "answers"),
                 (t!("house.a_rule"), "house"),
+                ("sub-issue", "begun"),
+                (t!("drafts.change"), "plans"),
             ] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
                     all.add(kind, &[id, &words.to_string()]);
@@ -323,6 +340,14 @@ impl State {
                 let words = words.as_str().unwrap_or_default();
                 to.entry(id.clone()).or_insert_with(|| TextEdit::new(words));
             }
+        }
+        for (id, words) in d["begun"].as_object().into_iter().flatten() {
+            let begun = self.props.begun.entry(id.clone());
+            begun.or_insert_with(|| words.as_str().unwrap_or_default().into());
+        }
+        for (slot, words) in d["plans"].as_object().into_iter().flatten() {
+            let begun = self.plan.begun.entry(slot.clone());
+            begun.or_insert_with(|| words.as_str().unwrap_or_default().into());
         }
         if !typed(&self.comment)
             && let Some(words) = self.comments.remove(&self.comment_on)
@@ -466,6 +491,9 @@ impl State {
             title: text(f, "title"),
             desc: text(f, "body"),
             private: s("scope") == "private",
+            due: s("due_on").parse().ok().map(Some),
+            labels: texts(&f["labels"]),
+            more: templates::More::default(),
             prio: prio.unwrap_or(0) as u8,
             who: self
                 .db
