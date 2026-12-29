@@ -5253,7 +5253,7 @@ fn the_choice_says_where_an_agent_is() {
         }]
     };
     let about = Asked::Issue(remote);
-    let mut hears = |s: &mut State, about: &Asked, state| {
+    let hears = |s: &mut State, about: &Asked, state| {
         s.receive(vec![News::Places(about.clone(), says(state))], 100.0);
     };
     for (state, words) in [

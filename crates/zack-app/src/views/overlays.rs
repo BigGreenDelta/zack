@@ -1511,7 +1511,7 @@ pub fn team(s: &State) -> El {
             .label("Show large")
             .hover_fill(t.hover)
             .child(txt("Show large", MEDIUM, t.ink).grow(1.0))
-            .children(caps(t, "G N"))
+            .children(caps(t, "G N", false))
             .on_press(on(Act::Wall));
         held = held.child(hair(t.line)).child(focusable(large, t));
     }
