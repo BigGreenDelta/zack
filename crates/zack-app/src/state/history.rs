@@ -2,7 +2,8 @@
 use super::*;
 use chrono::Local as Here;
 use std::collections::HashSet;
-use zack_proto::history::{Names, Part, folded, plain, sentence};
+use zack_i18n::worded;
+use zack_proto::history::{Names, Part, folded, plain, sentence, status_word};
 use zack_proto::{Event, Id};
 
 /// Changes of one person this close to each other, and at least this many of them, are one line.
@@ -91,6 +92,20 @@ impl Names for Named<'_> {
     fn open(&self) -> Option<Id> {
         self.1
     }
+    fn say(&self, english: &'static str) -> &'static str {
+        zack_i18n::told(english)
+    }
+}
+/// A status and a day in the language of this window.
+fn in_words(part: Part) -> Part {
+    let day = |d: chrono::NaiveDate| worded(&d.format("%a, %b %-d").to_string()).into_owned();
+    match part {
+        _ if zack_i18n::now() == 0 => part,
+        Part::Status(s) => Part::Text(worded(status_word(s)).into_owned()),
+        Part::Day(d) => Part::Text(day(d)),
+        Part::Time(t) => Part::Text(day(t.with_timezone(&Here).date_naive())),
+        _ => part,
+    }
 }
 
 impl State {
@@ -167,6 +182,7 @@ impl State {
             [one] => sentence(one, &names),
             many => folded(many, &names),
         };
+        let parts: Vec<Part> = parts.into_iter().map(in_words).collect();
         let name = match parts.first() {
             Some(Part::Actor { name, .. }) => name.len(),
             _ => 0,

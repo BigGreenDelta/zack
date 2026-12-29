@@ -394,4 +394,13 @@ fn history_folds_a_burst_and_each_line_of_it_can_be_taken_back() {
     let lines = ui.s().past_lines(&[]);
     assert_eq!(lines.len(), 4);
     assert!(lines[1..].iter().all(|l| l.inner && l.undo.is_some()));
+
+    // The same lines for a German reader, with their day.
+    thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+    zack_i18n::ASKED.get_or_init(|| || SPOKEN.get());
+    SPOKEN.set(Some(1));
+    let lines = ui.s().past_lines(&[]);
+    assert_eq!(lines[0].text, "Jemand: 3 Ereignisse");
+    let due = "Jemand hat das Fälligkeitsdatum für ein Issue auf Fr., 8. Jan. gesetzt";
+    assert_eq!(lines[3].text, due);
 }
