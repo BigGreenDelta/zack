@@ -1,6 +1,7 @@
 pub mod access;
 pub mod calls;
 pub mod card;
+pub mod crm_columns;
 pub mod csv;
 pub mod diff;
 pub mod dto;
