@@ -38,7 +38,7 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
 4. **Rehearse.** Run steps 6 to 8 with a dump of the running v1. Dumping does not block v1. Write down the time each step takes. Then drop and recreate both databases and restart `zack-v2`, so the real run starts empty.
 
-   Rehearse the domain move too, with a spare name such as `zack-next.example.com`: attach it to one service, move it to the other, and time the DNS change and certificate. I could not verify whether Railway accepts a name on the new service while the old one still holds it.
+   Rehearse the domain move too, with a spare name such as `zack-next.example.com`: attach it to one service, move it to the other, and time the DNS change and certificate. We have not verified whether Railway accepts a name on the new service while the old one still holds it.
 
    Lower the TTL of the `zack` CNAME at Cloudflare to 60 s a day ahead.
 
