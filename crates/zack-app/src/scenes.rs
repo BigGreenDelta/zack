@@ -3,7 +3,7 @@ use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{
     self, AgentState, Ask, AskKind, Clock, Closed, CrmKind, Db, DealStage, Does, Filter, Heard,
-    Opt, RecordId, St, StageKind, Suggested,
+    Opt, RecordId, St, StageKind, Suggested, wire_id,
 };
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
@@ -12,6 +12,7 @@ use crate::state::adding::{Add, Item, Stage};
 use crate::state::contacts::ContactAct;
 use crate::state::crm::CrmAct;
 use crate::state::crm_lists::{Aim as Beside, Column, Do as List};
+use crate::state::crm_rules::{self, Do as Rule};
 use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::time::bring::{Tried, Whose};
@@ -24,7 +25,7 @@ use rune::TextEdit;
 use serde_json::json;
 use zack_i18n::{own, own_answer};
 use zack_proto::{
-    CrmLayout, LockState, Presence,
+    CrmLayout, LockState, Presence, Rules,
     card::{Base, suggestion},
     now::{Doing, Verb},
     parts::Part,
@@ -529,6 +530,16 @@ fn agents(note: Option<&str>) -> Step {
         agent("OpenCode", "connected"),
     ];
     Step::Agents(found, note.map(String::from))
+}
+fn rules(any: serde_json::Value) -> Rules {
+    serde_json::from_value(json!({ "any": any })).unwrap_or_default()
+}
+/// A list with these rules, which somebody put in just now.
+fn filtered(s: &mut State, to: Screen, rules: Rules, acts: impl IntoIterator<Item = Rule>) {
+    at(s, [Act::Go(to)]);
+    let of = to.kind().unwrap_or(CrmKind::Contact);
+    crm_rules::put(s, of, rules);
+    at(s, acts.into_iter().map(Act::from));
 }
 fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
     at(s, [Act::OpenProject("checkout".into())]);
@@ -1682,6 +1693,45 @@ pub static SCENES: &[Scene] = &[
         let beside = Some((beside, false));
         s.crm.lists.aim = Some(Beside { column, beside });
         s.lift = Some(lift);
+    }),
+    ("crm-filter", |s| {
+        let days = rules(json!([
+            {"all": [
+                {"field": "stage", "is": "none_of", "value": [&s.db.pipelines[0].stages[0].id]},
+                {"field": "close_on", "is": "next_month"},
+                {"field": "owner", "is": "any_of", "value": ["me", wire_id("mara")]}]},
+            {"all": [
+                {"field": "cents", "is": "more", "value": 1_000_000},
+                {"field": "last", "is": "before", "value": 30, "or_empty": true}]}
+        ]));
+        filtered(s, Screen::Deals, days, []);
+    }),
+    ("crm-filter-panel", |s| {
+        let some = rules(json!([
+            {"all": [
+                {"field": "lifecycle", "is": "any_of", "value": ["lead", "opportunity"]},
+                {"field": "last", "is": "last_days", "value": 7}]},
+            {"all": [{"field": "city", "is": "contains", "value": ["Berlin", "Köln"]}]}
+        ]));
+        filtered(s, Screen::Contacts, some, [Rule::Panel]);
+    }),
+    ("crm-filter-fields", |s| {
+        let menu = Rule::Fields(None, crm_rules::BUTTON.into());
+        filtered(s, Screen::Deals, Rules::default(), [menu]);
+    }),
+    ("crm-filter-days", |s| {
+        let days = json!([{"all": [{"field": "close_on", "is": "next_month"}]}]);
+        let edit = Rule::Edit(0, 0, "rule-chip-0-0".into());
+        filtered(s, Screen::Deals, rules(days), [edit]);
+    }),
+    ("crm-filter-options", |s| {
+        let some = json!([{"all": [{"field": "owner", "is": "none_of", "value": ["me"]}]}]);
+        let edit = Rule::Edit(0, 0, "rule-0-0".into());
+        filtered(s, Screen::Contacts, rules(some), [Rule::Panel, edit]);
+    }),
+    ("crm-filter-save", |s| {
+        let some = json!([{"all": [{"field": "city", "is": "is", "value": "Berlin"}]}]);
+        filtered(s, Screen::Companies, rules(some), [Rule::Save]);
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),

@@ -47,15 +47,20 @@ pub fn bar(s: &State, room: Room) -> Option<El> {
     let t = &s.t;
     let groups = s.rule_groups(of);
     let edited = s.rule_edited();
-    let shown = groups.iter().any(|g| !g.all.is_empty());
+    let drawn = |g: usize, n: usize, rule: &Rule| state::says(rule) || edited == Some((g, n));
+    let shown = groups.iter().enumerate();
+    let shown = shown
+        .flat_map(|(g, all)| all.all.iter().enumerate().map(move |(n, r)| (g, n, r)))
+        .any(|(g, n, r)| drawn(g, n, r));
     if state::open(s) || !shown && !state::strayed(s, of) {
         return None;
     }
     let mut chips = vec![];
     for (g, group) in groups.iter().enumerate() {
-        for (n, rule) in group.all.iter().enumerate() {
-            if g > 0 && n == 0 {
-                chips.push(small(t, t!("crm_rules.or")));
+        let rules = group.all.iter().enumerate();
+        for (at, (n, rule)) in rules.filter(|(n, r)| drawn(g, *n, r)).enumerate() {
+            if at == 0 && !chips.is_empty() {
+                chips.push(small(t, t!("crm_rules.or")).key(format!("rules-or-{g}")));
             }
             chips.push(chip(s, of, (g, n), rule, edited == Some((g, n))));
         }
@@ -84,8 +89,10 @@ pub fn bar(s: &State, room: Room) -> Option<El> {
         .children(chips)
         .child(count.ml(4.0))
         .child(gap());
-    let bar = bar.child(quiet(t, t!("crm_rules.all_filters"), Do::Panel).key("rules-all"));
-    Some(bar.children(keep(s, of)))
+    // They go to the next line together.
+    let all = quiet(t, t!("crm_rules.all_filters"), Do::Panel).key("rules-all");
+    let acts = row().flex_wrap().max_w_full().child(all);
+    Some(bar.child(acts.children(keep(s, of)).key("rules-acts")))
 }
 /// What to do with a list that shows something else than its view.
 fn keep(s: &State, of: CrmKind) -> Vec<El> {
@@ -93,7 +100,13 @@ fn keep(s: &State, of: CrmKind) -> Vec<El> {
     if !state::strayed(s, of) {
         return vec![];
     }
-    let mut all = vec![quiet(t, t!("crm_rules.reset"), Do::Reset).key("rules-reset")];
+    let mut all = vec![];
+    // Where the view says nothing, "Clear all" is the way back.
+    if state::from_view(s, of) {
+        all.push(quiet(t, t!("crm_rules.reset"), Do::Reset).key("rules-reset"));
+    } else if state::now(s, of).is_some() && !state::open(s) {
+        all.push(quiet(t, t!("crm_rules.clear"), Do::Clear).key("rules-clear"));
+    }
     if state::now(s, of).is_some() {
         all.push(quiet(t, t!("crm_rules.save"), Do::Save).key("rules-save"));
     }
@@ -161,7 +174,8 @@ pub(super) fn panel(s: &State) -> Option<El> {
     let mut body = scroll("rules-panel").px(16.0).pt(16.0).pb(24.0);
     for (g, all) in groups.iter().enumerate() {
         if g > 0 {
-            body = body.child(between(t, t!("crm_rules.or")));
+            let or = between(t, t!("crm_rules.or"));
+            body = body.child(or.key(format!("rules-between-{g}")));
         }
         body = body.child(group(s, of, g, &all.all));
     }
@@ -245,14 +259,22 @@ fn group(s: &State, of: CrmKind, g: usize, all: &[Rule]) -> El {
             tools = tools.child(icon_button(t, &icons::X, t!("crm_rules.drop_group"), away));
         }
         let name = small(t, &t!("crm_rules.group", n = g + 1));
-        let head = row().h(28.0).pl(8.0).items_center().child(name);
-        e = e.child(head.child(gap()).child(tools));
+        let head = row().h(28.0).pl(8.0).pr(2.0).items_center().child(name);
+        e = e.child(
+            head.child(gap())
+                .child(tools)
+                .key(format!("rules-head-{g}")),
+        );
     }
-    for (n, rule) in all.iter().enumerate() {
-        if n > 0 {
-            e = e.child(small(t, t!("crm_rules.and")).px(8.0));
+    let edited = s.rule_edited();
+    let drawn = all.iter().enumerate();
+    let drawn = drawn.filter(|(n, r)| state::says(r) || edited == Some((g, *n)));
+    for (at, (n, rule)) in drawn.enumerate() {
+        if at > 0 {
+            let and = small(t, t!("crm_rules.and")).px(8.0);
+            e = e.child(and.key(format!("rules-and-{g}-{n}")));
         }
-        let edited = s.rule_edited() == Some((g, n));
+        let edited = edited == Some((g, n));
         e = e.child(line(s, (g, n), s.rule_said(of, rule), edited));
     }
     if all.len() < state::RULES {
@@ -332,7 +354,7 @@ fn menu(
     let mark = s.rule_mark(sheet, &rows);
     let mut e = col().key("rules-menu").w(320.0_f32.min(size.0 - 16.0));
     if let Some(title) = &title {
-        e = e.child(cut(title, META, t.ink3).px(12.0).pt(8.0));
+        e = e.child(cut(title, META, t.ink3).px(12.0).pt(8.0).key("rules-title"));
     }
     if let Some(hint) = s.rule_hint(sheet) {
         let name = title.clone().unwrap_or_else(|| hint.into());
@@ -346,6 +368,7 @@ fn menu(
             .on_input_change(|s: &mut State, _| state::typed_in(s));
         e = e.child(
             row()
+                .key("rules-find")
                 .h(38.0)
                 .px(12.0)
                 .items_center()
@@ -363,7 +386,9 @@ fn menu(
     } else {
         let all = rows.iter().enumerate();
         all.flat_map(|(n, c)| {
-            let line = c.line.then(|| hair(t.line).my(4.0));
+            let line = c
+                .line
+                .then(|| hair(t.line).my(4.0).key(format!("rule-line-{n}")));
             line.into_iter().chain([choice(s, c, n, mark == Some(n))])
         })
         .collect()
@@ -378,6 +403,27 @@ fn menu(
             .role("listbox")
             .children(list),
     );
+    if rule.is_none() && !state::open(s) {
+        let text = t!("crm_rules.with_groups");
+        let groups = row()
+            .key("rules-groups")
+            .h(32.0)
+            .px(8.0)
+            .gap(10.0)
+            .items_center()
+            .radius(6.0)
+            .hover_fill(t.hover)
+            .child(ic(&icons::PANEL, 16.0, t.ink3))
+            .child(txt(text, BODY, t.ink2))
+            .role("button")
+            .label(text)
+            .on_press(on(Do::Panel.into()));
+        let foot = col().padding(4.0).child(focusable(groups, t));
+        e = e.child(
+            foot.key("rules-foot")
+                .border_sides([1.0, 0.0, 0.0, 0.0], t.line),
+        );
+    }
     if let (Some((g, n)), Some(of)) = (rule, of) {
         let [not, empty] = s.rule_ways(g, n);
         let ways = [
@@ -390,7 +436,13 @@ fn menu(
         let ways: Vec<El> = ways.collect();
         if !ways.is_empty() {
             let line = [1.0, 0.0, 0.0, 0.0];
-            e = e.child(col().padding(4.0).border_sides(line, t.line).children(ways));
+            e = e.child(
+                col()
+                    .key("rules-ways")
+                    .padding(4.0)
+                    .border_sides(line, t.line)
+                    .children(ways),
+            );
         }
         let count = txt(hits(of, state::hits(s, of)), num(META), t.ink3);
         e = e.child(
