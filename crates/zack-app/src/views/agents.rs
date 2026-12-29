@@ -204,7 +204,7 @@ fn agents(s: &State, width: f32) -> El {
 /// would look like good news.
 fn window_note(t: &Tokens) -> El {
     let note = t!("agents.when_claude_code_or_opencode_waits");
-    para(note, BODY, t.ink3).px(8.0).py(12.0)
+    para(note, META, t.ink3).px(8.0).py(12.0)
 }
 
 /// Columns of the vault. What a key may do starts exactly under "Machine".
@@ -395,7 +395,11 @@ fn vault(s: &State) -> El {
                 .key("services"),
             ),
         )
-        .child(el().py(8.0).child(cut(t!("hub.app_about"), BODY, t.ink3)));
+        .child(
+            el().px(8.0)
+                .pb(8.0)
+                .child(cut(t!("hub.app_about"), META, t.ink3)),
+        );
     // Nothing of a part that the company does not use.
     let services = (!s.off(zack_proto::parts::Part::Services)).then_some(services);
     let (outer, inner) = tables("vault");

@@ -1732,7 +1732,7 @@ impl State {
             Prop::Who => (
                 t!("actions.assign_to"),
                 self.helpers()
-                    .map(|w| item(Glyph::Badge(w.id.clone()), &self.placed(w), &w.id))
+                    .map(|w| item(Glyph::Badge(w.id.clone()), &w.name, &w.id))
                     .collect(),
             ),
             Prop::Project => (
@@ -1782,21 +1782,24 @@ impl State {
             ),
         }
     }
-    /// An agent with where it is and whether it can take this now, as far as the server said so.
-    fn placed(&self, w: &Who) -> String {
-        let is = |id: String| w.remote.as_ref().is_some_and(|r| r.id == id);
-        let place = self.places.iter().find(|p| is(p.agent.to_string()));
-        place.map_or(w.name.clone(), |p| {
-            let halted = p.halted.filter(|h| h.holds(self.db.now()));
-            let state = match halted {
-                Some(Halted::LimitedUntil(at)) => {
-                    t!("resume.is_limited_until", at = sync::moment(at))
-                }
-                Some(Halted::SignedOut) => t!("resume.is_signed_out").into(),
-                None => worded(p.state.name()).into_owned(),
-            };
-            format!("{} · {} · {state}", w.name, p.computers.join(", "))
-        })
+    /// Where an agent is and whether it can take this now, as far as the server said so. Nothing for a
+    /// person.
+    pub fn whereabouts(&self, who: &str) -> Option<String> {
+        let agent = self.db.agent(who)?;
+        let remote = self.db.person(who).and_then(|w| w.remote.as_ref());
+        let is = |id: String| remote.is_some_and(|r| r.id == id);
+        let Some(p) = self.places.iter().find(|p| is(p.agent.to_string())) else {
+            return Some(agent.machine.clone());
+        };
+        let halted = p.halted.filter(|h| h.holds(self.db.now()));
+        let state = match halted {
+            Some(Halted::LimitedUntil(at)) => {
+                t!("resume.is_limited_until", at = sync::moment(at))
+            }
+            Some(Halted::SignedOut) => t!("resume.is_signed_out").into(),
+            None => worded(p.state.name()).into_owned(),
+        };
+        Some(format!("{} · {state}", p.computers.join(", ")))
     }
     /// Asks where the agents are as long as somebody chooses between them.
     pub(crate) fn find_places(&mut self) {
@@ -1822,24 +1825,6 @@ impl State {
                 live.places(want.clone());
             }
             self.placing = want;
-        }
-    }
-    /// The names in the open menu, after an answer.
-    fn name_places(&mut self) {
-        let Some(Overlay::Menu(m)) = &self.ov else {
-            return;
-        };
-        let name = |item: &MenuItem| {
-            let Glyph::Badge(id) = &item.glyph else {
-                return None;
-            };
-            self.db.person(id).map(|w| self.placed(w))
-        };
-        let names: Vec<_> = m.items.iter().map(name).collect();
-        if let Some(Overlay::Menu(m)) = &mut self.ov {
-            for (item, name) in m.items.iter_mut().zip(names) {
-                item.text = name.unwrap_or(std::mem::take(&mut item.text));
-            }
         }
     }
     /// You, the other people, then the agents that are here, each by name.
@@ -3149,7 +3134,6 @@ impl State {
                 sync::News::Places(about, places) => {
                     if self.placing.as_ref() == Some(&about) {
                         self.places = places;
-                        self.name_places();
                     }
                 }
                 sync::News::Proof(id, found) => {
@@ -5582,8 +5566,11 @@ fn keep_handled(new: &mut Db, old: &Db, dismissed: &HashSet<String>) {
         let open = |a: &Ask| card.id.strip_prefix("d-") == Some(&a.id);
         let back = new.inbox.iter().chain(&new.snoozed).any(open);
         if !back && !new.quiet.iter().any(|q| q.id == card.id) {
+            // The clock of this window is all that is known about it until the replica has it.
+            let since = card.made.map(|at| at.elapsed()).unwrap_or_default();
+            let at = chrono::Utc::now() - since;
             new.quiet.push(Quiet {
-                at: String::new(),
+                at: sync::ago(&at.to_rfc3339()),
                 ..card.clone()
             });
         }

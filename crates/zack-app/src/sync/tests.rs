@@ -5680,12 +5680,19 @@ fn the_choice_says_where_an_agent_is() {
         let Some(crate::state::Overlay::Menu(m)) = &s.ov else {
             return vec![];
         };
-        m.items.iter().map(|i| i.text.clone()).collect()
+        let line = |i: &crate::state::MenuItem| match &i.glyph {
+            crate::state::Glyph::Badge(who) => match s.whereabouts(who) {
+                Some(place) => format!("{} · {place}", i.text),
+                None => i.text.clone(),
+            },
+            _ => i.text.clone(),
+        };
+        m.items.iter().map(line).collect()
     };
     let mut tx = rune::Tx::default();
     s.run(Act::PropMenu(crate::state::Prop::Who, vec![issue]), &mut tx);
     s.find_places();
-    assert!(texts(&s).contains(&name));
+    assert!(texts(&s).iter().any(|t| t.starts_with(&name) && !t.contains("ready")));
     let says = |(state, halted)| {
         let computers = vec!["Laptop".to_owned(), "Studio".to_owned()];
         let agent = agent.id.parse().unwrap();
@@ -5788,7 +5795,11 @@ fn a_choice_says_nothing_that_is_too_old() {
         let Some(crate::state::Overlay::Menu(m)) = &s.ov else {
             panic!("the menu closed");
         };
-        m.items.iter().any(|i| i.text.ends_with("Laptop · ready"))
+        let place = |i: &crate::state::MenuItem| match &i.glyph {
+            crate::state::Glyph::Badge(who) => s.whereabouts(who),
+            _ => None,
+        };
+        m.items.iter().filter_map(place).any(|p| p == "Laptop · ready")
     };
     let again = |ui: &mut Window| {
         let about = ui.state.placing.clone();

@@ -951,6 +951,11 @@ pub static SCENES: &[Scene] = &[
         at(s, [plan::Do::NewMilestone("checkout".into()).into()]);
         s.plan.text = TextEdit::new("Beta friday");
     }),
+    ("issue-assign", |s| {
+        issues(s);
+        let who = Act::PropMenu(crate::state::Prop::Who, vec!["Z-42".into()]);
+        at(s, [Act::Open("Z-42".into()), who]);
+    }),
     ("issue-properties", |s| {
         issues(s);
         let all = props::Do::Open(props::Kind::All, vec!["Z-40".into()]);
@@ -1280,7 +1285,11 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::OpenProject("checkout".into()), worth.into()])
     }),
     ("project-documents", |s| {
-        let pages = plan::Do::Below("checkout".into(), plan::Below::Pages);
+        let project = s.db.projects[0].id.clone();
+        for page in s.db.pages.iter_mut().take(3) {
+            std::sync::Arc::make_mut(page).project = Some(project.clone());
+        }
+        let pages = plan::Do::Below(project, plan::Below::Pages);
         at(s, [Act::OpenProject("checkout".into()), pages.into()])
     }),
     ("contacts-list", |s| contacts(s, [])),
