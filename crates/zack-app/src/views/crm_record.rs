@@ -8,7 +8,7 @@ use super::{Room, motion};
 use crate::actions::{self, On};
 use crate::icons;
 use crate::model::{
-    CrmKind, DealStage, Direction, Issue, Note, NoteKind, Pipeline, RecordId, StageKind, TaskKind,
+    CrmKind, DealStage, Direction, Issue, Note, NoteKind, RecordId, StageKind, TaskKind,
 };
 use crate::state::crm::CrmAct;
 use crate::state::crm_field::{self as field, kind_icon, kind_name, read_moment};

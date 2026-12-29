@@ -116,7 +116,7 @@ pub fn largest<'a>(db: &'a Db, company: &str, kind: StageKind) -> Option<(&'a st
 impl State {
     /// A value as it stands in a cell, for a screen reader and in the cell itself.
     pub fn crm_words(&self, field: &Known, value: &Is, currency: &str) -> String {
-        self.value_said(field, &wire(value), currency)
+        self.said_with(field, &wire(value), currency)
     }
 }
 

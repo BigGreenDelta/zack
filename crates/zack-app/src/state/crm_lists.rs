@@ -15,8 +15,9 @@ use zack_proto::{CrmLayout, Is, Rule, RuleGroup, RuleValue, Rules, Scope, Short,
 
 pub mod entry;
 use super::crm_field::{
-    Choice, Unfit, cash, name as field_name, patch, read_cash, value as value_of,
+    Choice, Unfit, name as field_name, patch, read_cash, value as value_of,
 };
+use super::crm_merge::{plain_company, plain_domain};
 use entry::{Entry, Ground, Look, picks, several, wire};
 
 /// The tabs that every team has. A saved view is a tab with its own ID.
@@ -1223,13 +1224,12 @@ fn edit(s: &mut State, id: &str, field: &str) {
     s.crm.focus = Some("crm-cell".into());
 }
 fn place_of(db: &Db, of: CrmKind, id: &str) -> Option<usize> {
-    let n = match of {
+    match of {
         CrmKind::Contact => db.contacts.iter().position(|c| c.id == id),
         CrmKind::Company => db.companies.iter().position(|c| c.id == id),
         CrmKind::Deal => db.deals.iter().position(|d| d.id == id),
         CrmKind::Task => None,
-    };
-    n
+    }
 }
 /// The currency of the amounts of a record. The sums of a company have the one they were made of.
 pub fn currency_of<'a>(s: &'a State, record: Record<'a>) -> &'a str {
@@ -1392,19 +1392,6 @@ fn pieces(line: &str) -> Vec<&str> {
     out.retain(|p| !p.trim().is_empty());
     out.into_iter().map(str::trim).collect()
 }
-/// The name of a company without the form of its firm, so "Example" is "Example GmbH".
-fn bare(name: &str) -> String {
-    const FORMS: [&str; 18] = [
-        "gmbh", "mbh", "ag", "kg", "ug", "ohg", "gbr", "kgaa", "se", "ek", "inc", "llc", "ltd",
-        "corp", "plc", "co", "sa", "bv",
-    ];
-    let name = fold(name).replace(['.', ','], "");
-    let mut words: Vec<&str> = name.split_whitespace().filter(|w| *w != "&").collect();
-    while words.len() > 1 && words.last().is_some_and(|w| FORMS.contains(w)) {
-        words.pop();
-    }
-    words.join(" ")
-}
 fn is_domain(text: &str) -> bool {
     let bare = text
         .trim_start_matches("https://")
@@ -1414,13 +1401,6 @@ fn is_domain(text: &str) -> bool {
         && !bare.contains([' ', '@'])
         && last.trim_end_matches('/').chars().all(char::is_alphabetic)
         && last.len() > 1
-}
-fn plain_domain(text: &str) -> String {
-    let text = text
-        .trim_start_matches("https://")
-        .trim_start_matches("http://");
-    let text = text.trim_start_matches("www.");
-    text.split('/').next().unwrap_or_default().to_lowercase()
 }
 /// Addresses that say nothing about where somebody works.
 fn is_free_mail(host: &str) -> bool {
@@ -1444,9 +1424,9 @@ fn is_free_mail(host: &str) -> bool {
 }
 impl State {
     fn company_called(&self, name: &str) -> Option<&Rec<Company>> {
-        let want = bare(name);
+        let want = plain_company(name);
         let mut all = self.db.companies.iter().map(|c| &**c);
-        all.find(|c| bare(&c.name) == want)
+        all.find(|c| plain_company(&c.name) == want)
     }
     fn company_at(&self, host: &str) -> Option<&Rec<Company>> {
         if host.is_empty() || is_free_mail(host) {
@@ -1477,7 +1457,7 @@ impl State {
         let mut all = vec![];
         // The ID of a company with this name, which is made first if nobody knows it.
         let mut company = |name: &str, host: Option<&str>| {
-            let known = made.iter().find(|m| m.0 == bare(name));
+            let known = made.iter().find(|m| m.0 == plain_company(name));
             if let Some(id) = known.map(|m| &m.1) {
                 return json!([id]);
             }
@@ -1485,7 +1465,7 @@ impl State {
                 return json!([c.id]);
             }
             let id = uuid::Uuid::new_v4().to_string();
-            made.push((bare(name), id.clone()));
+            made.push((plain_company(name), id.clone()));
             let host = host.filter(|h| !is_free_mail(h) && self.company_at(h).is_none());
             let new = json!({"id": id, "name": name, "domain": host, "owner": owner});
             all.push((CrmKind::Company, new));
@@ -2612,7 +2592,7 @@ mod tests {
             ["Website", "4,200", "Example GmbH"]
         );
         assert_eq!(pieces("Website; 4200;"), ["Website", "4200"]);
-        assert_eq!(bare("Example & Co. KG"), "example");
+        assert_eq!(plain_company("Example & Co. KG"), "example");
         assert!(is_domain("example.com") && is_domain("https://www.example.com/"));
         assert!(!is_domain("4.200") && !is_domain("Dr. Berg"));
         assert_eq!(plain_domain("https://www.Example.com/a"), "example.com");

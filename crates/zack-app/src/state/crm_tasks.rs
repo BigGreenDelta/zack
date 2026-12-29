@@ -519,7 +519,7 @@ fn whom(db: &Db, title: &str) -> Whom {
         .iter()
         .filter_map(|d| found(CrmKind::Deal, &d.id, &d.name));
     let part = people().filter_map(|c| {
-        let some = c.name.split_whitespace().any(|part| named(part));
+        let some = c.name.split_whitespace().any(named);
         some.then(|| (0, RecordId::new(CrmKind::Contact, &*c.id)))
     });
     one(deals.collect())

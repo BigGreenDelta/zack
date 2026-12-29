@@ -185,7 +185,11 @@ ALTER TABLE contact_notes
         CHECK (length(text) <= 20000 AND (btrim(text) <> '' OR title IS NOT NULL)) NOT VALID;
 -- The tables are owned by a role that row security also binds, so it is lifted for the backfill.
 ALTER TABLE contact_notes NO FORCE ROW LEVEL SECURITY;
+-- The old mention trigger would write across tenants without a workspace context.
+-- 0103 rebuilds mentions from the individual notes.
+ALTER TABLE contact_notes DISABLE TRIGGER index_contact;
 UPDATE contact_notes SET contacts=ARRAY[contact_id] WHERE contacts='{}' AND contact_id IS NOT NULL;
+ALTER TABLE contact_notes ENABLE TRIGGER index_contact;
 ALTER TABLE contact_notes FORCE ROW LEVEL SECURITY;
 ALTER TABLE contact_notes ADD CONSTRAINT contact_notes_about_check
     CHECK (contacts<>'{}' OR companies<>'{}' OR deals<>'{}') NOT VALID;

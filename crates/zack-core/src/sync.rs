@@ -345,23 +345,45 @@ impl Frame {
         if self.events.iter().any(|e| {
             matches!(
                 e.op.as_str(),
-                "company.save" | "contact.save" | "deal.save" | "note.save"
+                "company.save" | "contact.save" | "deal.save" | "note.save" | "crm.save"
             )
         }) {
-            let records = self
-                .touches
-                .iter()
-                .filter(|t| !t.follows)
-                .filter_map(|t| {
-                    let kind = match t.kind.as_str() {
-                        "company" => EntityKind::Company,
-                        "deal" => EntityKind::Deal,
-                        "contact_note" => EntityKind::ContactNote,
-                        _ => return None,
-                    };
-                    Some((kind, t.id))
-                })
-                .collect();
+            let deal_save = self.events.iter().any(|e| e.op == "deal.save");
+            let column = deal_save || self.events.iter().any(|e| e.op == "crm.save");
+            let mut renumbered = vec![];
+            let mut records = vec![];
+            for t in &self.touches {
+                let kind = match (t.kind.as_str(), t.follows) {
+                    ("company", false) => EntityKind::Company,
+                    // A deal can lift its parents to opportunity or customer. A note
+                    // only changes their activity dates, without a new revision.
+                    ("company", true) if deal_save => EntityKind::Company,
+                    ("contact", true) if deal_save => EntityKind::Contact,
+                    ("deal", false) => EntityKind::Deal,
+                    ("contact_note", false) => EntityKind::ContactNote,
+                    ("deal", true) if column => {
+                        renumbered.push(t.id);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                records.push((kind, t.id));
+            }
+            // Only position or stage changed on the other deals in this column. Keep their
+            // documents and embeddings, but never promote an already stale revision.
+            if !renumbered.is_empty() {
+                sqlx::query(
+                    "UPDATE search_documents d SET source_rev=k.rev
+                    FROM memory_entities e JOIN deals k ON k.workspace_id=$1 AND e.object_id=k.id
+                    WHERE e.workspace_id=$1 AND e.kind='deal' AND k.id=ANY($2)
+                      AND d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=k.rev-1",
+                )
+                .bind(origin.workspace)
+                .bind(renumbered)
+                .execute(&mut **tx)
+                .await
+                .map_err(db)?;
+            }
             crate::backlinks::refresh_in_frame(tx, origin.workspace, &mut self, records).await?;
         }
         // Old installations keep notes only while their first contact belongs to a project.
@@ -2558,36 +2580,68 @@ struct Snapshot {
     // A child's page need not contain its parent.
     unbound: HashSet<Id>,
 }
-static STORE: Mutex<Vec<(Id, Arc<Snapshot>)>> = Mutex::new(vec![]);
+struct Held {
+    id: Id,
+    last_read: Instant,
+    snapshot: Arc<Snapshot>,
+}
+static STORE: Mutex<Vec<Held>> = Mutex::new(vec![]);
+const READING: Duration = Duration::from_secs(60);
+static RELEASED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-fn keep(snapshot: Arc<Snapshot>) -> Id {
-    let id = Id::new_v4();
-    let connection = snapshot.connection;
+fn keep(snapshot: Arc<Snapshot>) -> Result<Id, ErrorCode> {
     let mut store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    store.retain(|(_, s)| s.started.elapsed() < PAGING);
-    store.push((id, snapshot));
-    // Oldest first. Whoever loses a snapshot starts over with a fresh one.
-    let mut own = store
-        .iter()
-        .filter(|(_, s)| s.connection == connection)
-        .count();
-    store.retain(|(_, s)| {
-        let extra = s.connection == connection && own > SNAPSHOTS_PER_CONNECTION;
-        own -= usize::from(extra);
-        !extra
-    });
-    let mut rows: usize = store.iter().map(|(_, s)| s.rows.len()).sum();
-    while store.len() > 1 && (store.len() > SNAPSHOTS || rows > SNAPSHOT_ROWS) {
-        rows -= store.remove(0).1.rows.len();
+    store.retain(|s| s.snapshot.started.elapsed() < PAGING);
+    // Drop idle copies only when space is needed, least recently read first.
+    // The limit counts rows, not readers of a shared copy.
+    loop {
+        let own = store
+            .iter()
+            .filter(|s| s.snapshot.connection == snapshot.connection)
+            .count();
+        let same = own >= SNAPSHOTS_PER_CONNECTION;
+        let mut counted = HashSet::new();
+        let rows: usize = store
+            .iter()
+            .map(|s| &s.snapshot)
+            .chain([&snapshot])
+            .filter(|s| counted.insert(Arc::as_ptr(s)))
+            .map(|s| s.rows.len())
+            .sum();
+        if !same && store.len() < SNAPSHOTS && (rows <= SNAPSHOT_ROWS || counted.len() == 1) {
+            break;
+        }
+        let idle = store
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !same || s.snapshot.connection == snapshot.connection)
+            .filter(|(_, s)| s.last_read.elapsed() >= READING)
+            .min_by_key(|(_, s)| s.last_read)
+            .map(|(i, _)| i)
+            .ok_or(RateLimited)?;
+        store.swap_remove(idle);
     }
-    id
+    let id = Id::new_v4();
+    store.push(Held {
+        id,
+        last_read: Instant::now(),
+        snapshot,
+    });
+    Ok(id)
 }
 fn kept(id: Id, connection: Id) -> Option<Arc<Snapshot>> {
-    let store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
-    store
-        .iter()
-        .find(|(i, s)| *i == id && s.connection == connection && s.started.elapsed() < PAGING)
-        .map(|(_, s)| s.clone())
+    let mut store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    let held = store.iter_mut().find(|s| {
+        s.id == id && s.snapshot.connection == connection && s.snapshot.started.elapsed() < PAGING
+    })?;
+    held.last_read = Instant::now();
+    Some(held.snapshot.clone())
+}
+
+fn finish(id: Id) {
+    let mut store = STORE.lock().unwrap_or_else(PoisonError::into_inner);
+    store.retain(|s| s.id != id);
+    RELEASED.notify_waiters();
 }
 
 /// Where a listing continues. The client carries it, signed and unchanged.
@@ -2666,6 +2720,31 @@ pub async fn sync_page_for(
     cursor: Option<&str>,
     crm: bool,
 ) -> Result<SyncPage, ErrorCode> {
+    // Old CLI exports issue a single GET. Retry on their behalf while there is
+    // time left in the HTTP request. Do not hold a connection or a builder waiting.
+    let until = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let released = RELEASED.notified();
+        let result = page_once(pool, auth, since, epoch, limit, cursor, crm).await;
+        if crm
+            || !matches!(result, Err(RateLimited))
+            || tokio::time::Instant::now() >= until
+            || tokio::time::timeout_at(until, released).await.is_err()
+        {
+            return result;
+        }
+    }
+}
+
+async fn page_once(
+    pool: &PgPool,
+    auth: AuthContext,
+    since: Seq,
+    epoch: Option<Seq>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+    crm: bool,
+) -> Result<SyncPage, ErrorCode> {
     let limit = match limit.unwrap_or(100) {
         n @ 1..=500 => n as usize,
         _ => return Err(InvalidInput),
@@ -2703,6 +2782,7 @@ pub async fn sync_page_for(
         Some(p) => p.expires,
         None => time + chrono::Duration::from_std(PAGING).map_err(|_| Unavailable)?,
     };
+    let mut finished = None;
     let page = if since == Seq::ZERO {
         let (held, start) = match position.as_ref().and_then(|p| p.snapshot) {
             Some((id, start)) => {
@@ -2757,7 +2837,11 @@ pub async fn sync_page_for(
             still_open(&mut tx, &viewer, &mut objects).await?;
         }
         let cursor = if more {
-            let id = id.unwrap_or_else(|| keep(snapshot));
+            // Overlapping starts may share rows but each reader owns its cursor.
+            let id = match id {
+                Some(id) if cursor.is_some() => id,
+                _ => keep(snapshot)?,
+            };
             if let Some(slot) = first.as_deref_mut() {
                 *slot = Some((viewer.clone(), id));
             }
@@ -2769,6 +2853,9 @@ pub async fn sync_page_for(
             };
             Some(next.write(&viewer)?)
         } else {
+            if cursor.is_some() {
+                finished = id;
+            }
             None
         };
         SyncPage {
@@ -2846,6 +2933,9 @@ pub async fn sync_page_for(
         }
     };
     tx.commit().await.map_err(db)?;
+    if let Some(id) = finished {
+        finish(id);
+    }
     Ok(page)
 }
 

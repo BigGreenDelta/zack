@@ -133,7 +133,7 @@ fn every_list_opens_with_the_views_that_everybody_has() {
         (Screen::Companies, 3),
         (Screen::Deals, 6),
     ] {
-        let ui = Ui::new(screen.clone());
+        let ui = Ui::new(screen);
         let usual = ui.s().crm_tabs().into_iter().filter(|t| t.0.len() < 10);
         assert_eq!(usual.count(), tabs, "{screen:?}");
         assert!(

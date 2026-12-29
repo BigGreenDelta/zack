@@ -181,7 +181,7 @@ fn takes(e: El, aim: impl Fn(&State, bool) -> Aim + Clone + 'static) -> El {
         .on_payload_drop_as::<State, String>(move |s, id, p, tx| {
             let aim = aim(s, p.y > p.h / 2.0);
             s.crm.lists.aim = None;
-            s.crm_drop(&id, aim, tx);
+            s.crm_drop(id, aim, tx);
         })
 }
 /// The thin line where it would land.
@@ -212,7 +212,7 @@ fn chips(s: &State, record: Record<'_>, chosen: &[String]) -> Option<El> {
             continue;
         };
         let keys: Vec<(String, String)> = match record.value(field, &seen) {
-            Is::Key(k) => vec![(k.to_string(), option_name(&field, &k))],
+            Is::Key(k) => vec![(k.to_string(), option_name(&field, k))],
             Is::Keys(all) => {
                 let all = all.iter();
                 all.map(|k| (k.to_string(), option_name(&field, k)))

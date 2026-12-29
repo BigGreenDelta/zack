@@ -125,31 +125,97 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
     w.ok(w.ada, "project.save", base.clone()).await;
     let view = json!({"id": id(), "expected": "0", "name": "Mine", "filter": {}, "layout": "list",
         "visibility": "workspace"});
-    let made = w.issue(w.ada, "Placed").await;
-    let issue = json!({"id": made["id"], "expected": made["rev"], "patch": {"title": "Placed"}});
+    let issue = json!({"patch": {"title": "Placed"}});
     let milestone = json!({"id": id(), "expected": "0", "project": project, "name": "Beta"});
     let cycle = json!({"id": id(), "expected": "0", "name": "Week", "start": "2026-01-05",
         "end": "2026-01-11"});
     let contact = json!({"id": id(), "expected": "0", "project": project, "name": "Buyer"});
     let follow_up = json!({"id": id(), "expected": "0", "project": project, "name":"Buyer", "next_step":"Call"});
+    w.ok(w.ada, "contact.save", contact.clone()).await;
+    let note = json!({"id":id(), "expected":"0", "contact":contact["id"], "text":"Met"});
+    let company = id();
+    w.ok(
+        w.ada,
+        "company.save",
+        json!({"id":company,"expected":"0","name":"Builder"}),
+    )
+    .await;
+    let label = id();
+    w.ok(
+        w.ada,
+        "label.save",
+        json!({"id":label,"expected":"0","name":"Local","color":"#f00"}),
+    )
+    .await;
+    w.ok(w.ada, "crm.save", json!({"field":{"id":id(),"expected":"0","of":"contact","key":"town","name":"Town","type":"text"}})).await;
     // The operation, an input as the released program sends it, the newer field and a value for it.
     let table = [
         ("contact.save", &contact, "role", json!("Buyer")),
         ("contact.save", &contact, "website", json!("example.com")),
         ("contact.save", &contact, "next_step", json!("Call")),
         ("contact.save", &follow_up, "next_on", json!("2027-01-08")),
+        (
+            "contact.save",
+            &contact,
+            "emails",
+            json!(["other@example.com"]),
+        ),
+        ("contact.save", &contact, "mobile", json!("123")),
+        ("contact.save", &contact, "companies", json!([company])),
+        ("contact.save", &contact, "labels", json!([label])),
+        (
+            "contact.save",
+            &contact,
+            "linkedin",
+            json!("example.com/profile"),
+        ),
+        ("contact.save", &contact, "address", json!("East 1")),
+        ("contact.save", &contact, "zip", json!("10115")),
+        ("contact.save", &contact, "city", json!("Berlin")),
+        ("contact.save", &contact, "country", json!("DE")),
+        ("contact.save", &contact, "lifecycle", json!("customer")),
+        ("contact.save", &contact, "lead", json!("open")),
+        ("contact.save", &contact, "no_mail", json!(true)),
+        ("contact.save", &contact, "fields", json!({"town":"Berlin"})),
+        (
+            "note.save",
+            &note,
+            "about",
+            json!({"contacts":[contact["id"]],"companies":[company]}),
+        ),
+        ("note.save", &note, "title", json!("Estimate")),
+        ("note.save", &note, "outcome", json!("connected")),
+        ("note.save", &note, "direction", json!("in")),
+        ("note.save", &note, "minutes", json!(5)),
+        ("note.save", &note, "from", json!("a@example.com")),
+        ("note.save", &note, "to", json!(["b@example.com"])),
+        ("note.save", &note, "pinned", json!(true)),
         ("project.save", &base, "color", json!("rose")),
         ("view.save", &view, "icon", json!("bolt")),
         ("view.save", &view, "display", json!({"group": "project"})),
         ("view.save", &view, "archived", json!(true)),
         ("issue.update", &issue, "patch.position", json!(1.5)),
+        (
+            "issue.update",
+            &issue,
+            "patch.about",
+            json!({"contacts":[contact["id"]]}),
+        ),
+        ("issue.update", &issue, "patch.task", json!("call")),
+        ("issue.update", &issue, "patch.due_time", json!("14:00")),
         ("milestone.save", &milestone, "archived", json!(true)),
         ("cycle.save", &cycle, "archived", json!(true)),
     ];
     for (op, input, field, value) in &table {
         let mut input = (*input).clone();
         // Each on a record of its own.
-        if *op != "issue.update" {
+        if *op == "issue.update" {
+            let made = w
+                .issue_with(w.ada, json!({"title":"Placed","due_on":"2027-01-08"}))
+                .await;
+            input["id"] = made["id"].clone();
+            input["expected"] = made["rev"].clone();
+        } else {
             input["id"] = json!(id());
             if *op == "project.save" {
                 input["slug"] = json!(format!("p-{}", input["id"].as_str().unwrap()));
@@ -190,13 +256,11 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
 
     let elsewhere = [
         // Not kept with the record: why, and with what proof.
+        ("contact.save", "told"),
         ("project.save", "evidence"),
         ("label.save", "evidence"),
         // `issue.update` and `page.save` change only what they name.
         ("issue.update", "patch.archived"),
-        ("issue.update", "patch.about"),
-        ("issue.update", "patch.task"),
-        ("issue.update", "patch.due_time"),
         ("page.save", "archived"),
         // `the_filter_of_an_older_client_keeps_what_it_cannot_say` in the server.
         ("view.save", "filter.projects"),

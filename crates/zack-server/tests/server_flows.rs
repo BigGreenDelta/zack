@@ -1764,6 +1764,19 @@ async fn what_an_agent_reads_stays_small() {
     for op in described().filter(|op| op.tool().is_some()) {
         largest = largest.max((read("ops", json!({ "name": op.name })).await, op.name));
     }
+    for part in [
+        "crm.save.view",
+        "crm.save.field",
+        "crm.save.pipeline",
+        "crm.save.settings",
+    ] {
+        for output in [false, true] {
+            largest = largest.max((
+                read("ops", json!({"name":part, "output":output})).await,
+                part,
+            ));
+        }
+    }
     let start = tools + instruction;
     let told = format!(
         "tool list {tools} + instruction {instruction} = {start} of 1600, with skill {skill} of 400 = {} of 2000, \

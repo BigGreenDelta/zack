@@ -8,7 +8,7 @@ use crate::sync::No;
 use rune::{KeyEvent, TextEdit};
 use std::collections::HashMap;
 use zack_proto::Rev;
-use zack_proto::crm_fields::{self, Holds, Known, Points};
+use zack_proto::crm_fields::{self, Holds};
 
 /// More pairs than anybody goes through at once. Merged ones make room for the next.
 const PAIRS: usize = 100;
@@ -123,17 +123,16 @@ impl Local {
 
 /// The name of a company as two people would both write it: small letters, without its legal form.
 pub fn plain_company(name: &str) -> String {
-    let name = name.to_lowercase().replace('.', "");
-    let words = name.split(|c: char| !c.is_alphanumeric());
-    let words: Vec<&str> = words.filter(|w| !w.is_empty()).collect();
-    let short: Vec<&str> = (words.iter())
-        .filter(|w| !FORMS.contains(w))
-        .copied()
-        .collect();
+    let name = zack_proto::rules::fold(name).replace(['.', ','], "");
+    let mut words: Vec<&str> = name.split_whitespace().filter(|w| *w != "&").collect();
     // A company called "SE" keeps its name.
-    if short.is_empty() { words } else { short }.join(" ")
+    while words.len() > 1 && words.last().is_some_and(|w| FORMS.contains(w)) {
+        words.pop();
+    }
+    words.join(" ")
 }
-fn plain_domain(domain: &str) -> String {
+/// "example.com" out of "https://www.example.com/shop".
+pub fn plain_domain(domain: &str) -> String {
     let d = domain.trim().to_lowercase();
     let d = d.split("://").last().unwrap_or_default();
     let d = d.split('/').next().unwrap_or_default();
@@ -192,44 +191,6 @@ pub fn pairs(db: &Db) -> Vec<Pair> {
         meet(CrmKind::Deal, 1, name, &d.id, Why::Name);
     }
     out
-}
-
-/// The record that somebody is about to write down a second time: a person by the address, a company
-/// by the domain or the name. A list that adds asks this while somebody types, and shows
-/// [`crate::views::crm_merge::already`].
-pub fn already(db: &Db, kind: CrmKind, name: &str, address: &str) -> Option<RecordId> {
-    let address = address.trim().to_lowercase();
-    let found = match kind {
-        CrmKind::Contact => {
-            let by = |c: &&Arc<Contact>| mails(c).any(|m| m == address);
-            db.contacts.iter().find(by).map(|c| c.id.clone())
-        }
-        CrmKind::Company => {
-            let domain = plain_domain(&address);
-            let name = plain_company(name);
-            let by_domain = |c: &&Arc<Rec<zack_proto::Company>>| {
-                let all = c.domain.iter().chain(c.domains.iter().flatten());
-                !domain.is_empty() && all.into_iter().any(|d| plain_domain(d) == domain)
-            };
-            let by_name = |c: &&Arc<Rec<zack_proto::Company>>| {
-                !name.is_empty() && plain_company(&c.name) == name
-            };
-            let mut all = db.companies.iter();
-            let found = all
-                .find(by_domain)
-                .or_else(|| db.companies.iter().find(by_name));
-            found.map(|c| c.id.clone())
-        }
-        CrmKind::Deal | CrmKind::Task => None,
-    };
-    found.map(|id| RecordId::new(kind, id))
-}
-
-/// The person with an address that stands in a typed line.
-pub fn already_typed(db: &Db, line: &str) -> Option<RecordId> {
-    let words = line.split([' ', ',', ';', '<', '>', '\t']);
-    let address = words.into_iter().find(|w| w.contains('@'))?;
-    already(db, CrmKind::Contact, "", address)
 }
 
 /// Records of the same kind as `first` that fit what is typed. Without words, the ones that look

@@ -10,7 +10,7 @@ use crate::sync::No;
 use rune::KeyEvent;
 use zack_proto::{
     DealStage, FieldOption, FieldType, FieldValue, Goal, Money, Short, StageAction, StageKind,
-    crm_fields::{self, Holds, Known, Points},
+    crm_fields::{self, Holds, Points},
     is_field_key,
 };
 
@@ -129,6 +129,7 @@ pub struct StageForm {
     pub wrong: Option<String>,
 }
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)] // a stage has a handful of these
 pub enum ActionForm {
     Task {
         title: TextEdit,
@@ -145,6 +146,9 @@ pub enum ActionForm {
         text: TextEdit,
     },
 }
+
+/// The pipeline, its name and the goals, as they were filled in.
+type Filled = (String, String, Vec<(Id, String)>);
 
 /// What this module remembers.
 #[derive(Default)]
@@ -163,7 +167,7 @@ pub struct Local {
     pub name: TextEdit,
     pub goals: Vec<(Id, TextEdit)>,
     /// What those fields were filled with, so that only a change is saved.
-    filled: Option<(String, String, Vec<(Id, String)>)>,
+    filled: Option<Filled>,
     /// Stands in for a field that is gone while somebody types in it.
     spare: TextEdit,
 }

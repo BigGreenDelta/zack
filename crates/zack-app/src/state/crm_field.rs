@@ -59,6 +59,41 @@ pub fn stage_glyph(kind: StageKind, probability: u8) -> Glyph {
     }
 }
 
+/// What the option of a choice is called. One that somebody removed since keeps its key.
+pub fn option(field: &Known, key: &str) -> String {
+    match field {
+        Known::Builtin(b) => word(&format!("{}_{key}", b.word)).into(),
+        Known::Own(f) => {
+            let mut all = f.options.iter().flatten();
+            let named = all.find(|o| &*o.key == key);
+            named.map_or(key.into(), |o| o.name.to_string())
+        }
+    }
+}
+/// What is in a field of a record as the protocol has it.
+pub fn value<'a>(data: &'a Value, field: &str) -> &'a Value {
+    match field.strip_prefix("fields.") {
+        Some(key) => &data["fields"][key],
+        None => &data[field],
+    }
+}
+/// The change that puts this into a field. `Null` clears it.
+pub fn patch(field: &str, value: Value) -> Value {
+    match field.strip_prefix("fields.") {
+        Some(key) => json!({ "fields": { key: value } }),
+        None => json!({ field: value }),
+    }
+}
+/// Nothing is in there.
+pub fn is_empty(v: &Value) -> bool {
+    match v {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(all) => all.is_empty(),
+        _ => false,
+    }
+}
+
 // ── Amounts and numbers ────────────────────────────────────────────────────
 
 /// What stands before the decimals.
@@ -381,10 +416,10 @@ impl State {
     pub fn field_said(&self, field: &Known, v: &Value, data: &Value) -> String {
         let own = matches!(field, Known::Own(_));
         let currency = data["currency"].as_str().filter(|_| !own);
-        self.value_said(field, v, currency.unwrap_or(self.db.currency()))
+        self.said_with(field, v, currency.unwrap_or(self.db.currency()))
     }
     /// The same with the currency of its amount.
-    pub fn value_said(&self, field: &Known, v: &Value, currency: &str) -> String {
+    pub fn said_with(&self, field: &Known, v: &Value, currency: &str) -> String {
         let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         if is_empty(v) {
             return String::new();

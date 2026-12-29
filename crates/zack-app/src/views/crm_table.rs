@@ -906,7 +906,7 @@ fn offered(s: &State) -> Option<El> {
             if all.is_empty() {
                 return None;
             }
-            offers(s, all, e.at, |at| Do::Take(at))
+            offers(s, all, e.at, Do::Take)
         }
     };
     let list = overlay(t, body.w(260.0).padding(4.0)).key("crm-offers");

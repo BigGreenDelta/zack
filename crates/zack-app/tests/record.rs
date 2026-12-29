@@ -241,7 +241,7 @@ fn what_is_written_needs_words_or_an_outcome() {
     ui.act(Do::Outcome("no_answer"));
     ui.act(Do::Save);
     let all = ui.s().db.notes_of(&r.id);
-    assert_eq!((all.len() > 0, &*all[0].outcome), (true, "no_answer"));
+    assert_eq!(all[0].outcome, "no_answer");
     assert!(!all[0].title.is_empty(), "the server wants words");
     // A call that is still to come is no call.
     ui.act(Do::Write(Write::Call));

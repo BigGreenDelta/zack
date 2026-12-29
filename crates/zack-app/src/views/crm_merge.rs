@@ -40,31 +40,6 @@ fn name(db: &Db, r: &RecordId) -> String {
     db.record_name(r).unwrap_or_default().to_owned()
 }
 
-/// "Already there", below the line in which somebody writes down a new record.
-pub(super) fn already(s: &State, r: &RecordId) -> Option<El> {
-    let t = &s.t;
-    let found = s.db.record_name(r)?.to_owned();
-    let words = t!("crm_bring.already", name = found);
-    let open = ghost(
-        t,
-        t!("actions.open"),
-        t.ink,
-        Act::Crm(CrmAct::Open(r.clone())),
-    );
-    Some(
-        row()
-            .key("crm-already")
-            .min_h(28.0)
-            .px(8.0)
-            .gap(8.0)
-            .items_center()
-            .child(ic(&icons::WARN, 12.0, t.needs.ink))
-            .child(cut(words, META, t.ink2))
-            .child(open)
-            .role("status"),
-    )
-}
-
 pub fn view(s: &State, room: Room) -> El {
     let t = &s.t;
     let narrow = room.list().min(WIDTH) < NARROW;
