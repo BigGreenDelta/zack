@@ -409,6 +409,8 @@ record! {
         #[schemars(length(min = 1, max = 180))]
         pub name: String,
         pub slug: String,
+        #[schemars(regex(pattern = "^[A-Za-z][A-Za-z0-9]{1,9}$"))]
+        pub prefix: Option<String>,
         pub tier: Tier,
         pub side: Option<Side>,
         pub goal: Option<String>,
@@ -532,6 +534,8 @@ record! {
         #[schemars(length(min = 1, max = 180))]
         pub name: String,
         pub slug: String,
+        #[schemars(regex(pattern = "^[A-Za-z][A-Za-z0-9]{1,9}$"))]
+        pub prefix: Option<String>,
         pub tier: Tier,
         pub side: Option<Side>,
         pub health: Health,
@@ -684,6 +688,11 @@ macro_rules! issues {
                 pub proof: Option<Vouched>,
             }
         }
+        impl Issue {
+            pub fn display_key(&self) -> String {
+                self.key.clone().unwrap_or_else(|| format!("Z-{}", self.number))
+            }
+        }
         impl IssueDetail {
             pub fn new(
                 issue: Issue,
@@ -724,6 +733,10 @@ issues! {
     pub due_on: Option<Date>,
     pub planned_on: Option<Date>,
     pub number: u32,
+    /// Current project key, or the workspace number with Z- when absent.
+    pub key: Option<String>,
+    /// All reserved project keys, including those from earlier projects.
+    pub aliases: Option<Vec<String>>,
     pub status: Status,
     pub creator: Id,
     pub expires_at: Option<Time>,
@@ -870,7 +883,7 @@ record! {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum IssueOrProposal {
-    Issue { value: Issue },
+    Issue { value: Box<Issue> },
     Proposal { value: Proposal },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1684,6 +1697,8 @@ record! {
         #[serde(deserialize_with = "text::<_, 180>")]
         #[schemars(length(max = 180))]
         pub slug: String,
+        #[schemars(regex(pattern = "^[A-Za-z][A-Za-z0-9]{1,9}$"))]
+        pub prefix: Option<String>,
         pub tier: Tier,
         pub side: Option<Side>,
         pub goal: Option<String>,

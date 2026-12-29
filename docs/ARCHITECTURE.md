@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **51 application tables** including 44 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **54 application tables** including 47 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -79,6 +79,9 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 51 | push_devices | connection_id, actor_id, endpoint unique, public_key, secret, told, due_at. Ends with its connection |
 | 52 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
 | 53 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 54 | project_prefixes | prefix unique per workspace, project_id. Claims survive project deletion |
+| 55 | issue_keys | project_id, issue_id, number unique per project. Drafts and deleted issues keep their numbers |
+| 56 | key_calls | actor_id, connection_id, lease_id, key_ref, key_version, host, method |
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 

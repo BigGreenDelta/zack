@@ -52,7 +52,7 @@ pub(super) async fn show(
                 } else {
                     "Carried over"
                 };
-                let mut detail = format!("Z-{}", i.number);
+                let mut detail = i.display_key();
                 if let Some(d) = i.planned_on {
                     let _ = write!(detail, " · Planned {d}");
                 }

@@ -319,6 +319,8 @@ pub enum Act {
     ProjectTab(PTab),
     Side(Side),
     Health(Health),
+    IssuePrefix,
+    WorkspaceNumbers,
     /// The last day of a project, counted as in [`Timeline`].
     Target(String, i32),
     /// Which one of these issues to open: title, anchor, issues.
@@ -549,6 +551,7 @@ pub struct State {
     pub listing: bool,
     pub open: Option<String>,
     pub proj: Option<String>,
+    pub prefix: TextEdit,
     pub ptab: PTab,
     pub span: Span,
     /// The end of a project while it is dragged.
@@ -787,6 +790,7 @@ impl State {
             comment_on: String::new(),
             comments: HashMap::new(),
             query: TextEdit::default(),
+            prefix: TextEdit::default(),
             found: Default::default(),
             inspector_base: None,
             inspector_seen: None,
@@ -3022,6 +3026,7 @@ impl State {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
                 self.proj = Some(p);
+                self.prefix = TextEdit::default();
                 self.contacts.leave();
                 self.open = None;
                 self.ov = None;
@@ -3626,6 +3631,45 @@ impl State {
                 self.side = s;
                 self.cur = self.first();
             }
+            Act::IssuePrefix | Act::WorkspaceNumbers => {
+                let Some(p) = self
+                    .proj
+                    .as_ref()
+                    .and_then(|id| self.db.project(id))
+                    .cloned()
+                else {
+                    return;
+                };
+                let prefix = if matches!(act, Act::WorkspaceNumbers) {
+                    None
+                } else {
+                    let key = self.prefix.text.trim().to_ascii_uppercase();
+                    if !zack_proto::valid_issue_prefix(&key) {
+                        return self.warn(
+                            "Use 2 to 10 letters or digits, starting with a letter. ZCK is reserved.",
+                            ToastAct::None,
+                        );
+                    }
+                    if self
+                        .db
+                        .projects
+                        .iter()
+                        .any(|other| other.id != p.id && other.prefix.as_ref() == Some(&key))
+                    {
+                        return self.warn("This issue prefix is taken.", ToastAct::None);
+                    }
+                    Some(key)
+                };
+                self.prefix = TextEdit::default();
+                if prefix != p.prefix {
+                    self.change("Issue prefix changed", |db| {
+                        if let Some(row) = db.projects.row(|row| row.id == p.id) {
+                            row.prefix.clone_from(&prefix);
+                        }
+                    });
+                    self.send("project.save", p.remote, json!({"prefix": prefix}));
+                }
+            }
             Act::Health(h) => {
                 let p = self.proj.as_ref().and_then(|p| self.db.project(p));
                 let Some(p) = p.filter(|p| p.health != h).cloned() else {
@@ -4180,6 +4224,7 @@ impl State {
         let goal = d.desc.text.trim().to_string();
         let project = Project {
             id: id.clone(),
+            prefix: None,
             name: name.clone(),
             bead: Bead::ALL
                 .into_iter()
@@ -4468,8 +4513,8 @@ impl State {
         here.splice(0..0, typed);
         group(this, here);
         // `z42` and `Z 42` mean the issue as well.
-        let number = zack_proto::Ref::typed_issue(raw).map(|n| format!("Z-{n}"));
-        let numbered = |i: &Issue| number.as_ref() == Some(&i.id);
+        let number = zack_proto::Ref::typed_key(raw).map(|key| key.to_string());
+        let numbered = |i: &Issue| number.as_ref().is_some_and(|key| i.numbered(key));
         let mut issues: Vec<&Issue> = self
             .db
             .issues

@@ -173,6 +173,9 @@ pub struct Due {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Issue {
     pub id: String,
+    /// The workspace number stays the local id even when the display key changes.
+    pub key: Option<String>,
+    pub aliases: Vec<String>,
     pub title: String,
     pub stored: Stored,
     /// Filled by [`Db::derive`].
@@ -204,6 +207,8 @@ impl Issue {
     pub fn new(id: &str, title: &str, stored: Stored) -> Self {
         Self {
             id: id.into(),
+            key: None,
+            aliases: vec![],
             title: title.into(),
             stored,
             st: stored.plain(),
@@ -241,7 +246,7 @@ impl Issue {
         match self.draft {
             true => "Draft",
             false if self.unnumbered() => "New",
-            false => &self.id,
+            false => self.key.as_deref().unwrap_or(&self.id),
         }
     }
     /// How a sentence names it.
@@ -271,8 +276,15 @@ impl Issue {
             r => lasting(r.as_ref(), &self.id),
         }
     }
+    pub fn numbered(&self, key: &str) -> bool {
+        self.id == key
+            || self.aliases.iter().any(|s| s.eq_ignore_ascii_case(key))
+            || key
+                .strip_prefix("ZCK-")
+                .is_some_and(|n| self.id.strip_prefix("Z-") == Some(n))
+    }
     fn is(&self, id: &str) -> bool {
-        self.id == id
+        self.numbered(id)
             || is(self.remote.as_ref(), id)
             || self.draft && !id.is_empty() && self.becomes == id
     }
@@ -321,6 +333,7 @@ pub struct Milestone {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     pub id: String,
+    pub prefix: Option<String>,
     pub name: String,
     pub bead: Bead,
     pub health: Health,

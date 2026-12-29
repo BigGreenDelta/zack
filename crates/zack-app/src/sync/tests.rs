@@ -4940,3 +4940,36 @@ fn today_carries_my_open_work_and_shows_a_deadline_only_once() {
     s.apply(Act::Cancel(ids()));
     assert!(s.order().is_empty());
 }
+
+#[test]
+fn project_edits_keep_or_explicitly_clear_the_issue_prefix() {
+    let old = Row {
+        kind: "project".into(),
+        id: P1.into(),
+        rev: "3".into(),
+        data: json!({"name":"App","slug":"app","tier":"firma","health":"unknown",
+                     "archived":false,"prefix":"ALPHA"}),
+    };
+    for (edit, want) in [
+        (json!({"health":"on_track"}), Some("ALPHA")),
+        (json!({"prefix":"BETA"}), Some("BETA")),
+        (json!({"prefix":null}), None),
+    ] {
+        let mut pending = Pending {
+            op: "project.save".into(),
+            input: edit,
+            base_rev: "3".into(),
+            key: "change".into(),
+        };
+        pending.input["id"] = json!(P1);
+        pending.input["expected"] = json!("3");
+        complete(&mut pending, Some(&old));
+        let sent = pending.request();
+        assert_eq!(sent.get("prefix"), want.map(|s| json!(s)).as_ref());
+        assert_eq!(sent["name"], "App");
+        zack_proto::operation("project.save")
+            .unwrap()
+            .parse(sent.to_string().as_bytes(), false)
+            .unwrap();
+    }
+}

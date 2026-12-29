@@ -783,7 +783,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
     let id: Id = id.parse().map_err(|_| Skip("invalid_item"))?;
     let mut buttons = vec![];
     let (text, path, fallback) = if kind == "issue" {
-        let r=sqlx::query("SELECT number,title,assignee_id,status,scope FROM issues WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL")
+        let r=sqlx::query("SELECT zack_issue_key(issues) AS key,title,assignee_id,status,scope FROM issues WHERE workspace_id=$1 AND id=$2 AND archived_at IS NULL")
           .bind(j.ws).bind(id).fetch_optional(&mut **tx).await?.ok_or(Skip("removed"))?;
         let assigned = r.get::<Option<Id>, _>("assignee_id") == Some(j.person);
         let status = r.get::<&str, _>("status");
@@ -813,8 +813,8 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
         };
         (
             format!(
-                "{label} · Z-{} · {}",
-                r.get::<i64, _>("number"),
+                "{label} · {} · {}",
+                r.get::<&str, _>("key"),
                 r.get::<&str, _>("title")
             ),
             format!("issues/{id}"),

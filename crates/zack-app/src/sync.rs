@@ -1828,7 +1828,12 @@ impl Worker {
     }
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
         let input = &p.input;
-        let body = input.to_string().into_bytes();
+        let body = if p.op == "project.save" {
+            p.request().to_string()
+        } else {
+            input.to_string()
+        }
+        .into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
         if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
             let fields = &input["fields"];
@@ -2399,6 +2404,9 @@ fn complete(p: &mut Pending, old: Option<&Row>) {
         fresh = json!({});
     }
     for f in fields {
+        if *f == "prefix" && p.input.get(*f).is_some_and(Value::is_null) {
+            continue;
+        }
         if p.input.get(*f).is_none_or(Value::is_null) {
             match old.get(*f).or(fresh.get(*f)).filter(|v| !v.is_null()) {
                 Some(v) => p.input[*f] = v.clone(),
@@ -2846,6 +2854,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         ms.sort();
         db.projects.push(Project {
             id,
+            prefix: d["prefix"].as_str().map(str::to_owned),
             name: s(&d["name"]),
             bead: Bead::ALL[n % 8],
             health: Health::SET
@@ -3003,6 +3012,13 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 .unwrap_or(Stored::Triage),
         );
         i.up = s(&d["updated_at"]);
+        i.key = d["key"].as_str().map(str::to_owned);
+        i.aliases = d["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(s)
+            .collect();
         fill(d, &mut i);
         i.remote = remote(r);
         (i.subs, i.blocks) = (subs, blocks);

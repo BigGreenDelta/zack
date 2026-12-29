@@ -407,6 +407,7 @@ fn people() -> Vec<Who> {
 fn projects() -> Vec<Project> {
     vec![
         Project {
+            prefix: None,
             id: s("checkout"),
             name: s("Checkout"),
             bead: Bead::Tide,
@@ -425,6 +426,7 @@ fn projects() -> Vec<Project> {
             remote: None,
         },
         Project {
+            prefix: None,
             id: s("importer"),
             name: s("Importer"),
             bead: Bead::Moss,
@@ -442,6 +444,7 @@ fn projects() -> Vec<Project> {
             remote: None,
         },
         Project {
+            prefix: None,
             id: s("mobile"),
             name: s("Mobile app"),
             bead: Bead::Plum,
@@ -459,6 +462,7 @@ fn projects() -> Vec<Project> {
             remote: None,
         },
         Project {
+            prefix: None,
             id: s("infra"),
             name: s("Infra"),
             bead: Bead::Slate,

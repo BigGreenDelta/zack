@@ -8,9 +8,11 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - Replies are `{data:T,seq:Seq,event_id?:Id}` or `{error:{code:ErrorCode,message:str,next_step:str,retry_after_ms?:uint,current_rev?:Rev}}`. A staged mutation returns HTTP 202 with `data:Card`. A pending key batch already contains its card. Every call derives workspace, actor and caller connection from auth. Reject unknown fields, wrong variants and duplicate JSON keys in requests, including nested patches. Clients ignore unfamiliar response fields and skip unknown replica kinds while advancing the checkpoint. Fetch a new snapshot when support for a kind is added. A successful response with data and a valid sequence acknowledges the write even if the payload has grown.
 - Every write or destructive call carries `Idempotency-Key` (16–128 opaque ASCII characters), or MCP `idempotency_key`. Generate before first send and persist through retries. Match canonical typed input and operation within the authenticated connection. The same key with changed input returns 409. Recheck access on replay. Secret-bearing calls have special receipts below. Reads cannot advance delivery state.
 - Every snapshot and delta includes `restores` as a decimal string, initially `"0"`. Older servers omit it. Only restoring a backup changes it. A queued REST write may include `If-Zack-Restore` with the original value. Under the workspace lock a different restore generation rejects fresh work with HTTP 410 `cursor_expired`, even if the revision matches. Keep the edit for review and reload the snapshot. Never silently substitute the new generation. An authorized replay still returns its receipt. A malformed or repeated header is HTTP 400 `invalid_input`. Omitting the header preserves existing behavior.
-- Types use snake_case, UTC RFC 3339 `Time`, ISO calendar `Date`, UUID `Id`, JSON UTF-8 `str`, boolean `bool`, u32 `uint`, and decimal strings for nonnegative i64 `Seq` and `Rev`. Fields marked `?` may be omitted. `T[]` is an array. A record below includes exactly the listed fields, including any explicitly inherited fields. `Ref` is `kind:uuid` or the stable aliases `Z-<number>` and `wiki:<slug>`. `VersionedRef={ref:Ref,rev:Rev}`.
+- Types use snake_case, UTC RFC 3339 `Time`, ISO calendar `Date`, UUID `Id`, JSON UTF-8 `str`, boolean `bool`, u32 `uint`, and decimal strings for nonnegative i64 `Seq` and `Rev`. Fields marked `?` may be omitted. `T[]` is an array. A record below includes exactly the listed fields, including any explicitly inherited fields. `Ref` is `kind:uuid` or the stable aliases `Z-<number>`, `<PREFIX>-<number>` and `wiki:<slug>`. `VersionedRef={ref:Ref,rev:Rev}`.
 - `V` expands to `id:Id,expected:Rev` on an existing row. `S` uses the same fields with expected zero for create and positive for full replacement. Create IDs are client-generated UUIDs. `P` expands to `limit?:uint,cursor?:str`. List defaults to 25, range 1–100. `List<T>={items:T[],cursor?:str,total_count:uint}`. Bind opaque keyset cursors to principal, filter and sort. Sort by ID unless a more specific order is given. Count after visibility checks. For `event.list`, `total_count` counts the returned page plus one if another visible entry follows. Page nested collections through their parent when specified. Reject stale cursors with recovery below.
 - Kinds are `read`, `write`, `destructive`. The latter requires explicit human confirmation on the exact revision or a reviewed card. Operational acknowledgments and ephemeral dispatch metadata do not authorize any other action.
+
+A project may use an issue prefix of 2 to 10 ASCII letters and digits, starting with a letter. Zack stores it in uppercase. Z and ZCK name workspace numbers. For example, `zack project save --name App --slug app --tier firma --health unknown --prefix APP` starts at APP-1. A project save replaces the whole record. Omit the prefix to show Z numbers again. A prefix stays with its first project. Each issue keeps its workspace `number` and every project number it ever held. Display `key` when present, otherwise `Z-<number>`. All project keys in `aliases` remain valid after moves and renames.
 
 ## Registry
 
@@ -27,7 +29,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 7 | `event.list` | read | `subject?:Ref,P` | `List<Event>` | zack_read |
 | 8 | `event.undo` | destructive | `event_id:Id` | `Event` | zack_write |
 | 9 | `project.list` | read | `id?:Id,archived?:bool,P` | `List<ProjectDetail>` | zack_read |
-| 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,evidence?:Proof` | `Project` | zack_write |
+| 10 | `project.save` | write | `S,name:str,slug:str,prefix?:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,evidence?:Proof` | `Project` | zack_write |
 | 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date` | `Milestone` | zack_write |
 | 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date` | `Cycle` | zack_write |
 | 13 | `label.save` | write | `S,name:str,color:str,evidence?:Proof` | `Label` | zack_write |
@@ -104,7 +106,7 @@ Proof = {note:str,source_ref:Ref,quote?:str}
 Tier = firma | produkt | beratung
 Side = sales | produkt
 Health = on_track | at_risk | off_track | unknown
-Project = Row + {name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,
+Project = Row + {name:str,slug:str,prefix?:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,
   health:Health,archived:bool}
 Milestone = Row + {project:Id,name:str,due_on?:Date}
 Cycle = Row + {project?:Id,name:str,start:Date,end:Date}
@@ -127,7 +129,7 @@ Fields = {title:str,body?:str,project?:Id,side?:Side,priority?:Priority,assignee
   labels?:Id[],milestone?:Id,cycle?:Id,scope?:Scope,stand?:Stand,due_on?:Date,planned_on?:Date}
 Patch = partial Fields + {renew_backlog?:bool,archived?:bool}
 Mode = draft | commit
-Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,updated_at:Time,archived?:true}
+Issue = Row + Fields + {number:uint,key?:str,aliases?:str[],status:Status,creator:Id,expires_at?:Time,updated_at:Time,archived?:true}
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
 Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}

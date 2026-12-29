@@ -296,8 +296,11 @@ async fn today_and_next_read_the_agents_own_assignments_over_mcp() {
     let (owner, cookie) = lab.owner().await;
     let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
     lab.put_issue(owner, 1, "To check", "workspace").await;
+    lab.exec("INSERT INTO projects(workspace_id,name,slug,tier,prefix) VALUES($1,'App','app','firma','APP')")
+        .await;
     lab.exec_with(
-        "UPDATE issues SET assignee_id=$2, due_on='2000-01-01' WHERE workspace_id=$1",
+        "UPDATE issues SET assignee_id=$2, due_on='2000-01-01',
+            project_id=(SELECT id FROM projects WHERE workspace_id=$1) WHERE workspace_id=$1",
         agent.id("actor_id"),
     )
     .await;
@@ -309,6 +312,12 @@ async fn today_and_next_read_the_agents_own_assignments_over_mcp() {
             !error && result.to_string().contains("To check"),
             "{result}"
         );
+        let issue = if op == "issue.today" {
+            &result["data"]["items"][0]
+        } else {
+            &result["data"]["issue"]
+        };
+        assert_eq!(issue["key"], "APP-1");
         let (_, error) = agent
             .tool(&lab, "/mcp", "zack_write", json!({"op":op,"input":{}}))
             .await;
