@@ -57,6 +57,7 @@ struct World {
     down: bool,
     deleted: bool,
     calls: Vec<String>,
+    posted: Vec<Value>,
 }
 type Github = State<Arc<Mutex<World>>>;
 type Answer = (StatusCode, Json<Value>);
@@ -104,7 +105,7 @@ async fn convert(State(world): Github, Path(code): Path<String>) -> Answer {
         201,
         json!({ "id": APP, "slug": "zack-for-acme", "name": "Zack for acme", "node_id": "x",
             "owner": { "login": "acme", "id": 1 }, "client_id": "Iv1.x", "client_secret": CLIENT_SECRET,
-            "webhook_secret": WEBHOOK, "pem": pem(), "html_url": "https://github.com/apps/zack-for-acme" }),
+            "permissions":{"issues":"write"},"webhook_secret": WEBHOOK, "pem": pem(), "html_url": "https://github.com/apps/zack-for-acme" }),
     )
 }
 async fn installations(State(world): Github, headers: HeaderMap) -> Answer {
@@ -132,7 +133,15 @@ async fn access(State(world): Github, headers: HeaderMap, Json(wish): Json<Value
         return answer(403, json!({}));
     }
     // It asks for less than the app has.
-    assert_eq!(wish, json!({ "permissions": { "metadata": "read" } }));
+    if let Some(access) = wish["permissions"]["issues"].as_str() {
+        assert!(matches!(access, "read" | "write"));
+        assert_eq!(
+            wish,
+            json!({"repository_ids":[world.repositories.as_ref().unwrap()[0].0],"permissions":{"issues":access}})
+        );
+    } else {
+        assert_eq!(wish, json!({ "permissions": { "metadata": "read" } }));
+    }
     answer(201, json!({ "token": "ghs_CANARY_INSTALLATION" }))
 }
 async fn reached(State(world): Github, headers: HeaderMap) -> Answer {
@@ -165,10 +174,28 @@ async fn collaborator(
         StatusCode::NOT_FOUND
     }
 }
+async fn open_issues(headers: HeaderMap) -> Answer {
+    assert_eq!(bearer(&headers), "ghs_CANARY_INSTALLATION");
+    answer(
+        200,
+        json!([
+            {"number":87,"title":"Fix the printer","body":"Paper jam","state":"open"},
+            {"number":88,"title":"Do not import","state":"open","pull_request":{"url":"https://api.github.com/repos/acme/site/pulls/88"}},
+            {"number":89,"title":"Closed","state":"closed"}
+        ]),
+    )
+}
+async fn publish(State(world): Github, headers: HeaderMap, Json(body): Json<Value>) -> Answer {
+    assert_eq!(bearer(&headers), "ghs_CANARY_INSTALLATION");
+    world.lock().unwrap().posted.push(body);
+    answer(201, json!({"id":999}))
+}
 async fn github() -> (Arc<Mutex<World>>, String) {
     let world = Arc::new(Mutex::new(World::default()));
     let router = Router::new()
         .route("/app-manifests/{code}/conversions", post(convert))
+        .route("/repos/acme/site/issues", get(open_issues))
+        .route("/repos/acme/site/issues/87/comments", post(publish))
         .route("/app/installations", get(installations))
         .route("/app/installations/{id}/access_tokens", post(access))
         .route("/installation/repositories", get(reached))
@@ -624,7 +651,7 @@ impl Pull {
                 "default_branch": "main" },
             "pull_request": { "number": self.number, "title": self.title,
                 "html_url": format!("https://github.com/{}/pull/{}", self.name, self.number),
-                "state": if merged { "closed" } else { self.state }, "merged": merged,
+                "state": if merged { "closed" } else { self.state }, "merged": merged,"merged_at":merged.then(||(self.opened+chrono::TimeDelta::seconds(self.tick)).to_rfc3339()),
                 "author_association": self.author, "user": { "login": self.login },
                 "head": { "sha": format!("sha{}", self.tick), "ref": self.branch,
                     "repo": self.head.map(|id| json!({ "id": id })) },
@@ -659,17 +686,27 @@ async fn one_button_connects_and_one_menu_binds() {
         policy.contains(&format!("form-action 'self' {};", lab.address)),
         "{policy}"
     );
-    // Two rights to read. A third one has to be a decision, not an accident.
+    // No write access unless the owner explicitly asks for comment sharing.
     let manifest: Value = serde_json::from_str(&page.field("manifest")).unwrap();
     assert_eq!(
         manifest["default_permissions"],
-        json!({ "metadata": "read", "pull_requests": "read" })
+        json!({ "metadata": "read", "pull_requests": "read", "contents":"read","checks":"read","issues":"read" })
     );
     assert_eq!(
         manifest["default_events"],
-        json!(["pull_request", "repository"])
+        json!([
+            "pull_request",
+            "repository",
+            "create",
+            "check_run",
+            "pull_request_review",
+            "issue_comment"
+        ])
     );
     assert_eq!(manifest["public"], false);
+    let sharing = lab.get("/github?comments=1", &mira.cookie).await.is(200);
+    let sharing: Value = serde_json::from_str(&sharing.field("manifest")).unwrap();
+    assert_eq!(sharing["default_permissions"]["issues"], "write");
     assert!(manifest["name"].as_str().unwrap().chars().count() <= 34);
     assert_eq!(
         manifest["hook_attributes"]["url"],
@@ -1337,7 +1374,7 @@ async fn a_merge_moves_forward_and_people_have_the_last_word() {
         proof["after"]["source_ref"]
             .as_str()
             .unwrap()
-            .starts_with("connector:")
+            .starts_with("pr_link:")
     );
     assert_eq!(event["undoable"], true);
     lab.op(mira, "event.undo", json!({ "event_id": event["id"] }))
@@ -1820,4 +1857,161 @@ async fn secrets_and_strangers_leave_no_trace() {
         address: lab.address.clone(),
     };
     next.hook("ping", "x-3", &json!({})).await.is(200);
+}
+
+#[tokio::test]
+async fn standalone_branch_requires_a_collaborator_in_the_bound_repository() {
+    let site = site().await;
+    let lab = &site.lab;
+    let issue = site.issue().await;
+    let mut event = json!({"ref":format!("fix/z-{}-printer",issue.number),"ref_type":"branch",
+        "installation":{"id":INSTALLATION},"repository":{"id":site.repo},"sender":{"login":"dev"}});
+    lab.hook("create", "outsider", &event).await.is(200);
+    assert_ne!(lab.status(&issue).await, "in_progress");
+    lab.world().collaborators.insert("dev".into());
+    event["ref_type"] = json!("tag");
+    lab.hook("create", "tag", &event).await.is(200);
+    assert_ne!(lab.status(&issue).await, "in_progress");
+    event["ref_type"] = json!("branch");
+    lab.hook("create", "branch", &event).await.is(200);
+    assert_eq!(lab.status(&issue).await, "in_progress");
+    lab.set(&site.mira, &issue, "todo").await;
+    lab.hook("create", "branch", &event).await.is(200);
+    assert_eq!(lab.status(&issue).await, "todo");
+}
+
+#[tokio::test]
+async fn the_card_describes_only_the_current_head_and_latest_review() {
+    let site = site().await;
+    let lab = &site.lab;
+    let issue = site.issue().await;
+    let pull = site.pull(23, "printer", &format!("Z-{}", issue.number));
+    lab.deliver("open", &pull).await;
+    let mut event = pull.event();
+    event["check_run"] =
+        json!({"id":1,"head_sha":"sha0","status":"completed","conclusion":"success"});
+    lab.hook("check_run", "passed", &event).await.is(200);
+    event["check_run"]["status"] = json!("queued");
+    lab.hook("check_run", "late", &event).await.is(200);
+    event["review"] = json!({"id":13,"state":"approved","commit_id":"sha0","user":{"id":5},"author_association":"MEMBER"});
+    lab.hook("pull_request_review", "review", &event)
+        .await
+        .is(200);
+    let path = format!("/issues/{}", issue.id);
+    let page = lab.get(&path, &site.mira.cookie).await.is(200);
+    assert!(
+        page.body.contains("#23 · Open · Checks passed · Approved"),
+        "{}",
+        page.body
+    );
+    let detail = lab
+        .op(
+            &site.mira,
+            "issue.get",
+            json!({"ref":format!("issue:{}",issue.id)}),
+        )
+        .await;
+    assert_eq!(detail["prs"][0]["issue"], json!(issue.id));
+    event["check_run"] =
+        json!({"id":2,"head_sha":"sha0","status":"completed","conclusion":"failure"});
+    lab.hook("check_run", "failed", &event).await.is(200);
+    event["review"]["id"] = json!(14);
+    event["review"]["state"] = json!("changes_requested");
+    lab.hook("pull_request_review", "changes", &event)
+        .await
+        .is(200);
+    let page = lab.get(&path, &site.mira.cookie).await.is(200);
+    assert!(page.body.contains("Checks failed · Changes requested"));
+    lab.deliver("next", &pull.then("synchronize", "open")).await;
+    lab.hook("check_run", "old", &event).await.is(200);
+    let page = lab.get(&path, &site.mira.cookie).await.is(200);
+    assert!(page.body.contains("No checks · No review"));
+}
+
+impl Site {
+    async fn action(&self, action: &str) -> Res {
+        let page = self.lab.get("/github", &self.mira.cookie).await.is(200);
+        self.lab
+            .submit(
+                "/github",
+                &self.mira.cookie,
+                &[
+                    ("csrf", &page.field("csrf")),
+                    ("repo", &self.repo.to_string()),
+                    ("rev", &page.field("rev")),
+                    ("action", action),
+                ],
+            )
+            .await
+    }
+}
+#[tokio::test]
+async fn import_once_and_share_only_by_choice() {
+    let site = site().await;
+    let (lab, who) = (&site.lab, &site.mira);
+    let first = site.action("import").await.is(200);
+    assert!(first.body.contains("Imported 1 issue"));
+    assert!(
+        site.action("import")
+            .await
+            .is(200)
+            .body
+            .contains("No new issues")
+    );
+    let ids = lab
+        .text("SELECT id::text FROM issues WHERE workspace_id=$1")
+        .await;
+    assert_eq!(ids.len(), 1);
+    let issue = &ids[0];
+    let path = format!("/issues/{issue}");
+    let mut incoming = json!({"action":"created","installation":{"id":INSTALLATION},"repository":{"id":site.repo},
+        "issue":{"number":87},"comment":{"id":42,"body":"Ready for a test","author_association":"MEMBER","user":{"login":"someone","type":"User"}}});
+    lab.hook("issue_comment", "off", &incoming).await.is(200);
+    let page = lab.get(&path, &who.cookie).await.is(200);
+    assert!(page.body.contains("Paper jam") && !page.body.contains("Ready for a test"));
+    site.action("allow").await.is(303);
+    lab.hook("issue_comment", "on", &incoming).await.is(200);
+    lab.hook("issue_comment", "repeat", &incoming).await.is(200);
+    incoming["comment"]["user"]["type"] = json!("Bot");
+    incoming["comment"]["id"] = json!(43);
+    lab.hook("issue_comment", "echo", &incoming).await.is(200);
+    let page = lab.get(&path, &who.cookie).await.is(200);
+    assert_eq!(page.body.matches("Ready for a test").count(), 1);
+    assert!(!page.body.contains("/github/share"));
+    let id = Id::new_v4();
+    lab.op(
+        who,
+        "issue.comment",
+        json!({"id":id,"issue":issue,"body":"All clear"}),
+    )
+    .await;
+    let page = lab.get(&path, &who.cookie).await.is(200);
+    let piece = page.between("action=\"/github/share\"", "</form>");
+    let share = Res {
+        body: piece,
+        ..page
+    };
+    let fields = ["csrf", "comment", "repo", "number", "rev"].map(|k| (k, share.field(k)));
+    let fields = fields.each_ref().map(|(key, value)| (*key, value.as_str()));
+    assert!(lab.world().posted.is_empty());
+    lab.submit("/github/share", &who.cookie, &fields)
+        .await
+        .is(303);
+    lab.submit("/github/share", &who.cookie, &fields)
+        .await
+        .is(403);
+    assert_eq!(lab.world().posted.len(), 1);
+    assert!(
+        lab.world().posted[0]["body"]
+            .as_str()
+            .unwrap()
+            .ends_with("All clear")
+    );
+    site.action("stop").await.is(303);
+    incoming["comment"]["user"]["type"] = json!("User");
+    lab.hook("issue_comment", "stopped", &incoming)
+        .await
+        .is(200);
+    let page = lab.get(&path, &who.cookie).await.is(200);
+    assert_eq!(page.body.matches("Ready for a test").count(), 1);
 }

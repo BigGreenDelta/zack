@@ -813,11 +813,44 @@ pub enum PrLinkState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PrLink {
+    /// Absent in snapshots written before issue cards showed pull requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<Id>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<String>,
     pub repo_id: String,
     pub number: u32,
     pub url: String,
     pub state: PrLinkState,
     pub head_sha: String,
+}
+impl PrLink {
+    pub fn summary(&self) -> String {
+        let state = match self.state {
+            PrLinkState::Open if self.draft => "Draft",
+            PrLinkState::Open => "Open",
+            PrLinkState::Closed => "Closed",
+            PrLinkState::Merged => "Merged",
+        };
+        let checks = match self.checks.as_deref() {
+            Some("passed") => "Checks passed",
+            Some("failed") => "Checks failed",
+            Some("pending") => "Checks running",
+            Some("skipped") => "Checks skipped",
+            _ => "No checks",
+        };
+        let review = match self.review.as_deref() {
+            Some("approved") => "Approved",
+            Some("changes_requested") => "Changes requested",
+            Some("commented") => "Commented",
+            _ => "No review",
+        };
+        format!("#{} · {state} · {checks} · {review}", self.number)
+    }
 }
 #[derive(
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,

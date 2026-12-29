@@ -59,12 +59,12 @@ pub(crate) fn status(text: &str) -> Response {
 }
 
 #[derive(PartialEq, Debug)]
-enum Intake {
+pub(crate) enum Intake {
     New(Id),
     Duplicate(String),
 }
 /// Stores a delivery once per connector. The same ID with another body is an error.
-async fn intake(
+pub(crate) async fn intake(
     tx: &mut Tx<'_>,
     workspace: Id,
     connector: Id,
@@ -107,7 +107,7 @@ async fn intake(
     }
     Ok(Intake::Duplicate(state))
 }
-async fn settle(
+pub(crate) async fn settle(
     tx: &mut Tx<'_>,
     workspace: Id,
     delivery: Id,
@@ -158,6 +158,8 @@ pub(crate) struct PullRequest {
     pub state: String,
     #[serde(default)]
     pub merged: bool,
+    #[serde(default)]
+    pub draft: bool,
     merged_at: Option<Time>,
     pub head: Head,
     /// The branch it goes into.
@@ -728,9 +730,16 @@ async fn attempt(
                         &step.on,
                         pull["number"].as_u64().unwrap_or_default(),
                     ),
-                    source_ref: Ref::Object {
-                        kind: "connector".into(),
-                        id: connector,
+                    source_ref: if step.on == "merged" {
+                        Ref::Object {
+                            kind: "pr_link".into(),
+                            id: step.link,
+                        }
+                    } else {
+                        Ref::Object {
+                            kind: "connector".into(),
+                            id: connector,
+                        }
                     },
                     quote: None,
                 })
@@ -977,12 +986,14 @@ async fn update_links(
         .map_err(db)?;
     let rows = sqlx::query(
         // A new link says `open` before the provider has reported anything.
-        "UPDATE pr_links p SET state=$5,url=$6,head_sha=$7,provider_updated_at=$8,rev=p.rev+1,
+        "UPDATE pr_links p SET state=$5,url=$6,head_sha=$7,provider_updated_at=$8,rev=p.rev+1,draft=$9,
+            checks=CASE WHEN p.head_sha=$7 THEN p.checks ELSE '{}' END,
+            reviews=CASE WHEN p.head_sha=$7 THEN p.reviews ELSE '{}' END,
             updated_at=clock_timestamp()
          FROM (SELECT id,state,provider_updated_at FROM pr_links WHERE workspace_id=$1) old
          WHERE p.workspace_id=$1 AND old.id=p.id AND p.connector_id=$2 AND p.repo_id=$3 AND p.pr_number=$4
            AND p.archived_at IS NULL AND p.provider_updated_at<=$8 AND NOT (p.state='merged' AND $5<>'merged')
-           AND (p.state,p.url,p.head_sha) IS DISTINCT FROM ($5,$6,$7)
+           AND (p.state,p.url,p.head_sha,p.draft) IS DISTINCT FROM ($5,$6,$7,$9)
          RETURNING p.id,p.rev,p.issue_id,p.by_name,
            old.state<>$5 OR old.provider_updated_at=to_timestamp(0) AS moved",
     )
@@ -994,6 +1005,7 @@ async fn update_links(
     .bind(&pull.html_url)
     .bind(&pull.head.sha)
     .bind(pull.updated_at)
+    .bind(pull.draft)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;

@@ -1,6 +1,6 @@
 //! One button that connects GitHub, then one line per repository. For admins only.
 use super::*;
-use crate::github::{self, Exchange};
+use crate::github::{self, Exchange, exchange_data};
 use std::collections::HashMap;
 
 const PATH: &str = "/github";
@@ -58,6 +58,7 @@ struct Look {
     organization: Option<String>,
     /// Asks before it disconnects.
     disconnect: bool,
+    comments: bool,
     /// Where the list starts.
     from: usize,
 }
@@ -71,6 +72,7 @@ impl Look {
         };
         Self {
             organization: value("organization").map(str::to_owned),
+            comments: value("comments") == Some("1"),
             disconnect: value("ask") == Some("disconnect"),
             from: value("from").and_then(|n| n.parse().ok()).unwrap_or(0),
         }
@@ -91,7 +93,7 @@ async fn overview(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let row = sqlx::query(
-        "SELECT g.slug,g.account,g.trouble,w.name AS by,
+        "SELECT g.slug,g.account,g.trouble,g.can_comment,w.name AS by,
             to_char(g.last_event_at AT TIME ZONE me.slack_zone,CASE WHEN (g.last_event_at AT TIME ZONE me.slack_zone)::date
               =(now() AT TIME ZONE me.slack_zone)::date THEN 'HH24:MI' ELSE 'DD Mon HH24:MI' END)
               ||CASE me.slack_zone WHEN 'UTC' THEN ' UTC' ELSE '' END AS last,
@@ -152,7 +154,8 @@ fn offer(app: &App, caller: &Caller, look: &Look, workspace: &str) -> String {
         return format!("{INTRO}<p>{reason}</p>");
     }
     let state = csrf(app, &state_holder(caller), github::CALLBACK);
-    let manifest = github::manifest(app, caller.principal.workspace, workspace).to_string();
+    let manifest =
+        github::manifest(app, caller.principal.workspace, workspace, look.comments).to_string();
     let create = |account: &str, class: &str, label: &str| {
         format!(
             "<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"manifest\" value=\"{}\"><button class=\"{class}\">{label}</button></form>",
@@ -163,10 +166,20 @@ fn offer(app: &App, caller: &Caller, look: &Look, workspace: &str) -> String {
             esc(&manifest)
         )
     };
+    let keep = if look.comments {
+        r#"<input type="hidden" name="comments" value="1">"#
+    } else {
+        ""
+    };
+    let scope = if look.comments {
+        r#"Comment sharing is available. Turn it on separately for each repository. <a href="/github">Use read-only access</a>"#
+    } else {
+        r#"Read-only access. <a href="/github?comments=1">Allow optional comment sharing</a>"#
+    };
     let other = "<p class=\"back\"><a href=\"/github\">← Choose again</a></p>";
     match look.organization.as_deref() {
         None => format!(
-            "{INTRO}<p><b>Where are your repositories?</b></p><div class=\"two\">{}<form action=\"/github\"><button name=\"organization\" value=\"\">An organization</button></form></div><p class=\"fine\">With a branch <code>z-12-printer</code>, issue Z-12 is In progress when the pull request opens and Done when it is merged. Zack may read pull requests and the names of the repositories you choose. It sees no code and writes nothing.</p>",
+            "{INTRO}<p><b>Where are your repositories?</b></p><div class=\"two\">{}<form action=\"/github\">{keep}<button name=\"organization\" value=\"\">An organization</button></form></div><p class=\"fine\">A branch like <code>z-12-printer</code> starts Z-12. Merging into the default branch finishes it.</p><p class=\"fine\">Zack reads issues, pull requests and checks. GitHub requires code read access for branch events. Zack never fetches files.</p><p class=\"fine\">{scope}</p>",
             create("", "", "My own account")
         ),
         Some(name) if organization_name(name) => format!(
@@ -181,7 +194,7 @@ fn offer(app: &App, caller: &Caller, look: &Look, workspace: &str) -> String {
                 "<p>Use the name from its address: github.com/<b>name</b></p>"
             };
             format!(
-                "<h1>Which organization?</h1>{wrong}<form action=\"/github\"><label class=\"f\">Its name on GitHub<input class=\"t\" name=\"organization\" pattern=\"[A-Za-z0-9\\-]{{1,39}}\" maxlength=\"39\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" required autofocus></label><button class=\"p\">Continue</button></form>{other}"
+                "<h1>Which organization?</h1>{wrong}<form action=\"/github\">{keep}<label class=\"f\">Its name on GitHub<input class=\"t\" name=\"organization\" pattern=\"[A-Za-z0-9\\-]{{1,39}}\" maxlength=\"39\" autocapitalize=\"none\" autocomplete=\"off\" spellcheck=\"false\" required autofocus></label><button class=\"p\">Continue</button></form>{other}"
             )
         }
     }
@@ -242,7 +255,7 @@ async fn connected(
         }
         (None, Some("suspended")) => body.push_str("<p>The app is suspended on GitHub. Your choices stay, and it goes on once somebody lifts that there.</p>"),
         (None, Some(_)) => {
-            body.push_str(&list(caller, look, &token, tx).await?);
+            body.push_str(&list(caller, look, &token, tx,row.get("can_comment")).await?);
             let _ = write!(
                 body,
                 "<div class=\"go\"><a href=\"{}\">Choose other repositories on GitHub</a>{}</div>",
@@ -279,6 +292,7 @@ async fn list(
     look: &Look,
     token: &str,
     tx: &mut Tx<'_>,
+    can_comment: bool,
 ) -> Result<String, ErrorCode> {
     let workspace = caller.principal.workspace;
     let repositories = github::repositories(tx, workspace).await?;
@@ -292,6 +306,7 @@ async fn list(
         0
     };
     let (mut rows, mut shown) = (String::new(), 0);
+    let mut actions = String::new();
     for repo in &repositories[from..] {
         let mut menu = String::from("<option value=\"\">No project");
         for (id, name) in &projects {
@@ -317,11 +332,29 @@ async fn list(
             "<li><label for=\"p{id}\"><b>{name}</b>{paused}</label><select class=\"t\" id=\"p{id}\" name=\"project.{id}\">{menu}</select><input type=\"hidden\" name=\"rev.{id}\" value=\"{}\"></li>",
             repo.rev
         );
+        let mut tools = String::new();
+        if repo.project.is_some() && !repo.orphaned {
+            let rev = repo.rev;
+            let toggle = match (can_comment, repo.comments) {
+                (true, true) => {
+                    r#"<button name="action" value="stop">Stop sharing comments</button>"#
+                }
+                (true, false) => {
+                    r#"<button name="action" value="allow">Allow comment sharing</button>"#
+                }
+                _ => "",
+            };
+            let _ = write!(
+                tools,
+                r#"<details><summary>{name}</summary><p class="fine">Import open issues once. Everyone in this workspace can read them.</p><form class="go" action="/github" method="post"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="repo" value="{id}"><input type="hidden" name="rev" value="{rev}"><button name="action" value="import">Import open issues</button>{toggle}</form></details>"#
+            );
+        }
         // At least one, or a workspace with hundreds of projects could never go on.
-        if shown > 0 && rows.len() + piece.len() > LIST {
+        if shown > 0 && rows.len() + piece.len() + actions.len() + tools.len() > LIST {
             break;
         }
         rows.push_str(&piece);
+        actions.push_str(&tools);
         shown += 1;
     }
     let next = from + shown;
@@ -333,8 +366,15 @@ async fn list(
     } else {
         String::new()
     };
+    let explanation = if actions.is_empty() {
+        ""
+    } else if can_comment {
+        "<hr><h2>Issues and comments</h2><p class=\"fine\">Sharing brings new member comments into Zack. Only the author can send a comment back, one at a time.</p>"
+    } else {
+        "<hr><h2>Import issues</h2>"
+    };
     Ok(format!(
-        "<form method=\"post\" action=\"/github?from={from}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><p>Choose the project whose issues a repository may move.</p><ul class=\"rows repos\">{rows}</ul><button class=\"p\" name=\"action\" value=\"save\">Save</button></form>{more}"
+        "<form method=\"post\" action=\"/github?from={from}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><p>Choose the project whose issues a repository may move.</p><ul class=\"rows repos\">{rows}</ul><button class=\"p\" name=\"action\" value=\"save\">Save</button></form>{more}{explanation}{actions}"
     ))
 }
 
@@ -363,7 +403,56 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Response {
             let message = "This page was open too long. Check it and try again.";
             return overview(&app, &caller, &look, 403, Some(message)).await;
         }
+        let number = |key: &str| {
+            field(key)
+                .parse::<i64>()
+                .map_err(|_| ErrorCode::InvalidInput)
+        };
         let done = match field("action") {
+            "allow" | "stop" => {
+                exchange_data::consent(
+                    &app,
+                    &caller,
+                    number("repo")?,
+                    number("rev")?,
+                    field("action") == "allow",
+                )
+                .await
+            }
+            "import" => {
+                let (repo, rev) = (number("repo")?, number("rev")?);
+                let current = form
+                    .get("page")
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .unwrap_or(1)
+                    .clamp(1, 100000);
+                match exchange_data::import(&app, &caller, repo, rev, current).await {
+                    Ok((count, more)) => {
+                        let token = csrf(&app, &holder(&caller), PATH);
+                        let next = current + 1;
+                        let again = if more {
+                            format!(
+                                r#"<form method="post" action="/github"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="repo" value="{repo}"><input type="hidden" name="rev" value="{rev}"><input type="hidden" name="page" value="{next}"><button class="p" name="action" value="import">Continue import</button></form>"#
+                            )
+                        } else {
+                            String::new()
+                        };
+                        let message = match count {
+                            0 => "No new issues on this page.".into(),
+                            1 => "Imported 1 issue.".into(),
+                            n => format!("Imported {n} issues."),
+                        };
+                        return Ok(page(
+                            200,
+                            "GitHub",
+                            &format!(
+                                r#"<h1>{message}</h1>{again}<p><a href="/github">Back to GitHub settings</a></p>"#
+                            ),
+                        ));
+                    }
+                    Err(e) => Err(e),
+                }
+            }
             "save" => choose(&app, &caller, &form).await,
             "refresh" => github::refresh(&app, caller.principal.workspace).await,
             "disconnect" => github::disconnect(&app, &caller).await,
@@ -374,7 +463,9 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Response {
             Err(ErrorCode::StaleRevision) => {
                 "Somebody else changed a repository meanwhile. Nothing was saved. Here is the current choice."
             }
-            Err(ErrorCode::Unavailable) if field("action") == "refresh" => UNREACHED,
+            Err(ErrorCode::Unavailable) if matches!(field("action"), "refresh" | "import") => {
+                UNREACHED
+            }
             Err(ErrorCode::InvalidInput | ErrorCode::NotFound) => {
                 "One of these repositories or projects is gone. Nothing was saved. Check the list and save again."
             }
@@ -456,8 +547,7 @@ pub(crate) async fn callback(State(app): AppRef, request: Request) -> Response {
         let state = back.state.unwrap_or_default();
         let wrong = "This link was used before, or it belongs to another browser. Nothing was changed. Start again.";
         // It is spent by its text, so only one way to write it may count.
-        let canonical = crate::keys::unb64(&state).is_some_and(|bytes| b64(&bytes) == state);
-        if !canonical || !csrf_valid(&app, &state_holder(&caller), github::CALLBACK, &state) {
+        if !csrf_valid(&app, &state_holder(&caller), github::CALLBACK, &state) {
             return Ok(again(403, "This link does not work", wrong));
         }
         let p = caller.principal;
@@ -518,6 +608,70 @@ pub(crate) async fn setup(State(app): AppRef, request: Request) -> Response {
                 overview(&app, &caller, &Look::default(), 503, Some(UNREACHED)).await
             }
             Err(code) => Err(code),
+        }
+    };
+    run.await.unwrap_or_else(failed)
+}
+
+const SHARE: &str = "/github/share";
+pub(super) fn share_form(
+    app: &App,
+    caller: &Caller,
+    comment: Id,
+    target: &exchange_data::Target,
+) -> String {
+    let (repo, name, number, rev) = target;
+    let token = csrf(
+        app,
+        &holder(caller),
+        &format!("{SHARE}/{comment}/{repo}/{number}/{rev}"),
+    );
+    format!(
+        r#"<form method="post" action="{SHARE}"><input type="hidden" name="csrf" value="{token}"><input type="hidden" name="comment" value="{comment}"><input type="hidden" name="repo" value="{repo}"><input type="hidden" name="number" value="{number}"><input type="hidden" name="rev" value="{rev}"><button>Post to {}#{number} on GitHub</button></form>"#,
+        esc(name)
+    )
+}
+pub(crate) async fn share(State(app): AppRef, request: Request) -> Response {
+    #[derive(Deserialize)]
+    struct Share {
+        csrf: String,
+        comment: Id,
+        repo: i64,
+        number: i64,
+        rev: i64,
+    }
+    let run = async {
+        let (parts, body) = read(request).await.map_err(|p| p.0.code)?;
+        if !auth::same_origin(&app, &parts.headers)
+            || !text(&parts.headers, "content-type")
+                .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"))
+        {
+            return Err(ErrorCode::Forbidden);
+        }
+        let caller = person(&app, &parts).await?.ok_or(ErrorCode::Forbidden)?;
+        let Share {
+            csrf,
+            comment,
+            repo,
+            number,
+            rev,
+        } = fields(&parts.headers, &body).await?;
+        if !csrf_valid(
+            &app,
+            &holder(&caller),
+            &format!("{SHARE}/{comment}/{repo}/{number}/{rev}"),
+            &csrf,
+        ) {
+            return Err(ErrorCode::Forbidden);
+        }
+        match exchange_data::share(&app, &caller, comment, repo, number, rev).await {
+            Ok(issue) => Ok(redirect(&format!("/issues/{issue}#comments"))),
+            Err(ErrorCode::Unavailable) => Ok(notice(
+                503,
+                "Check GitHub",
+                "GitHub did not confirm the post. Check the thread before sending again.",
+            )),
+            Err(e) => Err(e),
         }
     };
     run.await.unwrap_or_else(failed)

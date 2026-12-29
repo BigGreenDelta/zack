@@ -4,6 +4,8 @@
 //! Titles, branch names and logins are written by strangers. They are read for issue numbers and
 //! for nothing else, and none of them is stored, logged or answered. A log line names the step
 //! that failed, never the request: its URL can hold a one-time code.
+mod activity;
+pub(crate) mod exchange_data;
 use crate::{
     App, AppRef, Problem,
     auth::Caller,
@@ -56,6 +58,7 @@ pub fn routes() -> Router<Arc<App>> {
             "/github",
             routing::get(html::github::show).post(html::github::save),
         )
+        .route("/github/share", routing::post(html::github::share))
         .route(CALLBACK, routing::get(html::github::callback))
         .route(SETUP, routing::get(html::github::setup))
         .route(&format!("{HOOK}/{{workspace}}"), routing::post(hook))
@@ -328,6 +331,8 @@ pub(crate) async fn exchange(
         pem: Secret,
         webhook_secret: Secret,
         owner: Owner,
+        #[serde(default)]
+        permissions: Value,
     }
     #[derive(Deserialize)]
     struct Owner {
@@ -367,8 +372,8 @@ pub(crate) async fn exchange(
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     lock(&mut tx, p.workspace).await?;
     let stored = sqlx::query(
-        "INSERT INTO github_apps(workspace_id,id,app_id,slug,account,connected_by,key_epoch,envelope)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (workspace_id) WHERE ended_at IS NULL DO NOTHING",
+        "INSERT INTO github_apps(workspace_id,id,app_id,slug,account,connected_by,key_epoch,envelope,can_comment)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (workspace_id) WHERE ended_at IS NULL DO NOTHING",
     )
     .bind(p.workspace)
     .bind(id)
@@ -378,6 +383,7 @@ pub(crate) async fn exchange(
     .bind(p.actor)
     .bind(sealed.epoch)
     .bind(parts(sealed))
+    .bind(new.permissions["issues"] == "write")
     .execute(&mut *tx)
     .await
     .map_err(db)?
@@ -548,12 +554,25 @@ async fn installation_token(
     jwt: &Secret,
     installation: i64,
 ) -> Result<Secret, ErrorCode> {
+    grant(
+        app,
+        jwt,
+        installation,
+        json!({ "permissions": { "metadata": "read" } }),
+    )
+    .await
+}
+async fn grant(
+    app: &App,
+    jwt: &Secret,
+    installation: i64,
+    wish: Value,
+) -> Result<Secret, ErrorCode> {
     #[derive(Deserialize)]
     struct Granted {
         token: Secret,
     }
     let path = format!("/app/installations/{installation}/access_tokens");
-    let wish = json!({ "permissions": { "metadata": "read" } });
     let (status, body) = call(
         app,
         "installation token",
@@ -837,6 +856,7 @@ pub(crate) struct Repository {
     pub project: Option<Id>,
     /// The person whose rights the changes used is gone, or took them back.
     pub orphaned: bool,
+    pub comments: bool,
 }
 /// Bound ones first, then by name.
 pub(crate) async fn repositories(
@@ -844,7 +864,7 @@ pub(crate) async fn repositories(
     workspace: Id,
 ) -> Result<Vec<Repository>, ErrorCode> {
     let rows = sqlx::query(
-        "SELECT r.repo_id,r.full_name,r.installation_id,c.id,coalesce(c.rev,0) AS rev,c.config,
+        "SELECT r.repo_id,r.full_name,r.installation_id,c.id,coalesce(c.rev,0) AS rev,c.config,coalesce(r.comments_rev=c.rev AND r.connector_id=c.id,false) AS comments,
             coalesce(c.enabled AND c.config->>'installation_id'=r.installation_id::text,false) AS bound,r.connection_id,
             n.id IS NOT NULL AND a.enabled AND a.archived_at IS NULL AS kept
          FROM github_repositories r
@@ -880,6 +900,7 @@ pub(crate) async fn repositories(
                 rev: row.get("rev"),
                 config,
                 project,
+                comments: row.get("comments"),
                 orphaned: bound && row.get::<Option<bool>, _>("kept") != Some(true),
             }
         })
@@ -944,7 +965,7 @@ pub(crate) async fn bind(
             .map_err(db)?,
         };
         sqlx::query(
-            "UPDATE github_repositories SET connector_id=$3,actor_id=$4,connection_id=$5
+            "UPDATE github_repositories SET connector_id=$3,actor_id=$4,connection_id=$5,comments_rev=NULL
              WHERE workspace_id=$1 AND repo_id=$2",
         )
         .bind(p.workspace)
@@ -1011,7 +1032,13 @@ async fn hook(
         kind,
         "installation" | "installation_repositories" | "repository"
     );
-    if changed || kind == "pull_request" {
+    if matches!(
+        kind,
+        "create" | "check_run" | "pull_request_review" | "issue_comment"
+    ) {
+        let delivery = webhooks::delivery_id(text(&parts.headers, "x-github-delivery"))?;
+        activity::receive(&app, workspace, &connected, kind, delivery, &body).await?;
+    } else if changed || kind == "pull_request" {
         let delivery = webhooks::delivery_id(text(&parts.headers, "x-github-delivery"))?;
         let event = webhooks::github_event(&body)?;
         if changed {
@@ -1114,6 +1141,15 @@ async fn belongs(
         return Ok(true);
     }
     let login = pull.user.as_ref().map_or("", |u| u.login.as_str());
+    collaborator(app, connected, installation, repository, login).await
+}
+async fn collaborator(
+    app: &App,
+    connected: &Connected,
+    installation: i64,
+    repository: &str,
+    login: &str,
+) -> Result<bool, ErrorCode> {
     let valid = (1..=39).contains(&login.len())
         && login
             .bytes()
@@ -1430,8 +1466,8 @@ pub(crate) fn sentence(status: Status, on: &str, number: u64) -> String {
     }
 }
 
-/// What the browser takes to GitHub. Two rights to read and nothing else: no code, no writing.
-pub(crate) fn manifest(app: &App, workspace: Id, slug: &str) -> Value {
+/// GitHub requires Contents read for branch creation notifications. No file is fetched.
+pub(crate) fn manifest(app: &App, workspace: Id, slug: &str, comments: bool) -> Value {
     let origin = &app.core.public_origin;
     // GitHub allows 34 characters, and no name twice in the world.
     let name: String = format!("Zack for {slug}").chars().take(34).collect();
@@ -1444,7 +1480,7 @@ pub(crate) fn manifest(app: &App, workspace: Id, slug: &str) -> Value {
         "redirect_url": format!("{origin}{CALLBACK}"),
         "setup_url": format!("{origin}{SETUP}"),
         "setup_on_update": true,
-        "default_permissions": { "metadata": "read", "pull_requests": "read" },
-        "default_events": ["pull_request", "repository"],
+        "default_permissions": { "metadata": "read", "pull_requests": "read", "contents":"read", "checks":"read", "issues": if comments {"write"} else {"read"} },
+        "default_events": ["pull_request", "repository", "create", "check_run", "pull_request_review", "issue_comment"],
     })
 }

@@ -388,11 +388,29 @@ pub(crate) async fn relations(
     edges(tx, viewer, "r.id=ANY($5)", ids).await
 }
 
+/// A failing check or a request for changes wins over a positive report.
+pub fn github_summary(states: &serde_json::Value, review: bool) -> Option<String> {
+    let order: &[&str] = if review {
+        &["changes_requested", "approved", "commented"]
+    } else {
+        &["failed", "pending", "passed", "skipped"]
+    };
+    let entries = states.as_object()?;
+    order
+        .iter()
+        .find(|state| entries.values().any(|entry| entry["state"] == **state))
+        .map(|s| (*s).into())
+}
+
 fn pr_link(row: &PgRow) -> Result<(Id, Rev, PrLink), ErrorCode> {
     Ok((
         row.get("id"),
         row.rev_of("rev")?,
         PrLink {
+            issue: Some(row.get("issue_id")),
+            draft: row.get("draft"),
+            checks: github_summary(&row.get("checks"), false),
+            review: github_summary(&row.get("reviews"), true),
             repo_id: row.get("repo_id"),
             number: u32::try_from(row.get::<i64, _>("pr_number")).map_err(|_| Unavailable)?,
             url: row.get("url"),
@@ -401,7 +419,7 @@ fn pr_link(row: &PgRow) -> Result<(Id, Rev, PrLink), ErrorCode> {
         },
     ))
 }
-pub(crate) async fn pr_links(
+pub async fn pr_links(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     column: &str,

@@ -154,6 +154,7 @@ pub struct Activity {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrState {
+    Closed,
     Draft,
     Open,
     Merged,
@@ -161,6 +162,7 @@ pub enum PrState {
 impl PrState {
     pub fn name(self) -> &'static str {
         match self {
+            PrState::Closed => "closed",
             PrState::Draft => "draft",
             PrState::Open => "open",
             PrState::Merged => "merged",
@@ -196,6 +198,7 @@ pub struct Issue {
     pub labels: Vec<String>,
     pub side: Side,
     pub pr: Option<(u32, PrState)>,
+    pub pulls: Vec<zack_proto::PrLink>,
     pub subs: Vec<String>,
     pub blocks: Vec<String>,
     pub due: Option<Due>,
@@ -227,6 +230,7 @@ impl Issue {
             labels: vec![],
             side: Side::Product,
             pr: None,
+            pulls: vec![],
             subs: vec![],
             blocks: vec![],
             due: None,
