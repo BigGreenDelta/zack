@@ -142,6 +142,15 @@ async fn prune(app: &App, ws: Id) -> Result<(), ErrorCode> {
         .execute(&mut *tx)
         .await
         .map_err(db)?;
+    // That a message of a channel came, by its ID. Slack sends one again for an hour.
+    sqlx::query(
+        "DELETE FROM connector_deliveries WHERE workspace_id=$1 AND state='processed'
+         AND safe_payload->>'type'='message' AND received_at<now()-interval '7 days'",
+    )
+    .bind(ws)
+    .execute(&mut *tx)
+    .await
+    .map_err(db)?;
     tx.commit().await.map_err(db)
 }
 
