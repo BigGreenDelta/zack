@@ -46,7 +46,7 @@ pub(super) fn persist(path: &Path, profile: &mut Value) -> Result<(), String> {
     if profile["credential_store"].is_null() {
         profile["profile_id"] = "app".into();
     }
-    let metadata = zack_credentials::seal(profile.clone(), false)?;
+    let metadata = zack_credentials::seal_rotated(profile)?;
     save(path, &metadata).map_err(|e| e.to_string())?;
     profile["credential_store"] = metadata["credential_store"].clone();
     Ok(())

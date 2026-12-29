@@ -46,20 +46,10 @@ impl Store {
 }
 
 impl ProfileLock {
-    pub(crate) fn save_refresh(
-        &self,
-        profile: &Profile,
-        refresh: &zack_credentials::Refresh,
-    ) -> Result<()> {
-        if profile.profile_id != self.id {
-            return Err(Error::invalid("This lock belongs to another profile."));
-        }
-        refresh
-            .save(json!(profile), |v| {
-                let bytes = Zeroizing::new(v.to_string());
-                own::write(self.dir(), PROFILE, bytes.as_bytes()).map_err(|e| e.to_string())
-            })
-            .map_err(Error::invalid)
+    pub(crate) fn save_rotated(&self, profile: &Profile) -> Result<()> {
+        let v = zack_credentials::seal_rotated(&json!(profile)).map_err(Error::invalid)?;
+        let bytes = Zeroizing::new(v.to_string());
+        own::write(self.dir(), PROFILE, bytes.as_bytes())
     }
 
     /// Old versions of the command gave the person's profile a generated id.

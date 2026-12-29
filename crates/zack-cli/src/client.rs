@@ -379,24 +379,18 @@ impl Rotation {
             lock.save(&disk)?;
             disk = pinned(lock.load()?, self.connection)?;
         }
-        let refresh = zack_credentials::Refresh::begin(json!(disk)).map_err(Error::invalid)?;
-        let mut reply = self.request(&lock, &mut disk, &refresh).await?;
+        let mut reply = self.request(&lock, &mut disk).await?;
         disk.replace_credentials(
             std::mem::take(&mut reply.access_token),
             std::mem::take(&mut reply.refresh_token),
             crate::now() + chrono::Duration::seconds(reply.expires_in),
         );
-        lock.save_refresh(&disk, &refresh)?;
+        lock.save_rotated(&disk)?;
         Ok(disk)
     }
     /// Each retry repeats the same generation with a fresh proof. The server replays the
     /// sealed successor when only the reply was lost.
-    async fn request(
-        &self,
-        lock: &ProfileLock,
-        disk: &mut Profile,
-        refresh: &zack_credentials::Refresh,
-    ) -> Result<TokenReply> {
+    async fn request(&self, lock: &ProfileLock, disk: &mut Profile) -> Result<TokenReply> {
         let origin = &self.origin;
         let url = format!("{origin}/oauth/token");
         let key = ProofKey::from_b64(&disk.proof_private_key_b64)?;
@@ -458,7 +452,7 @@ impl Rotation {
                         // For the next process, in case this one ends before it knows more.
                         // If the disk refuses, the retries below can still succeed.
                         disk.refresh_unknown_since = Some(window.since);
-                        let _ = lock.save_refresh(disk, refresh);
+                        let _ = lock.save_rotated(disk);
                     }
                 }
             }

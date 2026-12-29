@@ -267,49 +267,37 @@ impl Drop for Stopped {
 
 #[tokio::test]
 #[ignore = "scripts/test-keyring.sh"]
-async fn stalled_keyring_times_out_and_keeps_the_successor() {
+async fn stalled_keyring_times_out_and_the_server_replays_the_successor() {
     let bench = isolated();
     let stopped = Arc::new(Mutex::new(None));
     let pause = stopped.clone();
-    let rotate = rotating();
     let mock = bench
-        .mock(move |call| {
-            let answer = rotate(call);
-            if call.target == "/oauth/token" {
-                *pause.lock().unwrap() = Some(Stopped::new());
+        .mock(move |call| match (&*call.target, call.bearer()) {
+            ("/oauth/token", _) => {
+                // The server repeats its answer for the same old token for a short time.
+                assert_eq!(call.form()["refresh_token"], "rt-0");
+                pause
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(|| Some(Stopped::new()));
+                tokens(1)
             }
-            answer
+            (_, "at-1") => ok(brief(1)),
+            _ => refused(401, "unauthenticated"),
         })
         .await;
-    let path = legacy(&bench, &mock.origin);
+    legacy(&bench, &mock.origin);
     let run = || tokio::time::timeout(Duration::from_secs(12), bench.zack(&["prime"], ""));
-    let result = run().await;
-    drop(stopped.lock().unwrap().take());
-    let failed = result.expect("refresh save hung");
-    assert!(!failed.status.success());
-    assert!(err(&failed).contains("keyring"), "{}", err(&failed));
-    let before = metadata(&path);
-    assert!(before["pending_refresh"]["reply"].is_string());
-    let bytes = before.to_string();
-    for secret in ["at-1", "rt-1", &bench.key.private_b64(), "recovery_key"] {
-        assert!(!bytes.contains(secret));
+    for call in ["refresh save", "profile read"] {
+        let failed = run().await.unwrap_or_else(|_| panic!("{call} hung"));
+        assert!(!failed.status.success());
+        assert!(err(&failed).contains("keyring"), "{}", err(&failed));
     }
-    let mut damaged = before.clone();
-    damaged["pending_refresh"]["reply"] = "00".into();
-    assert!(zack_credentials::open(&mut damaged).is_err());
-    assert_eq!(bench.store.load(PROFILE).unwrap().refresh_token, "rt-1");
-    let paused = Stopped::new();
-    let timeout = run().await;
-    drop(paused);
-    let failed = timeout.expect("profile read hung");
-    assert!(!failed.status.success());
-    assert!(err(&failed).contains("keyring"), "{}", err(&failed));
-    assert_eq!(before, metadata(&path));
-    let next = bench.zack(&["prime", "--since", "last"], "").await;
+    drop(stopped.lock().unwrap().as_mut().unwrap().take());
+    let next = bench.zack(&["prime"], "").await;
     assert!(next.status.success(), "{}", err(&next));
-    assert!(metadata(&path).get("pending_refresh").is_none());
     assert_eq!(bench.store.load(PROFILE).unwrap().refresh_token, "rt-1");
-    assert_eq!(mock.to("/oauth/token").len(), 1);
+    assert_eq!(mock.to("/oauth/token").len(), 2);
 }
 
 #[tokio::test]

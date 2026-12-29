@@ -663,18 +663,6 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
         tracing::warn!("sign-in not moved: {e}");
         return;
     }
-    let rotation = match zack_credentials::Refresh::begin(v.clone()) {
-        Ok(rotation) => rotation,
-        Err(e) => {
-            tracing::warn!("sign-in not renewed: {e}");
-            return;
-        }
-    };
-    let persist = |v| {
-        rotation.save(v, |metadata| {
-            save(path, metadata).map_err(|e| e.to_string())
-        })
-    };
     let key = SigningKey::from_bytes(&key);
     let origin = text(&v, "origin");
     let open = |v: &Value| {
@@ -701,7 +689,7 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
                 }
                 v["token_expires_at"] = expiry(&new).into();
                 v.as_object_mut().map(|o| o.remove("refresh_unknown_since"));
-                if let Err(e) = persist(v) {
+                if let Err(e) = credentials::persist(path, &mut v) {
                     tracing::warn!("sign-in not saved: {e}");
                 }
                 return;
@@ -715,7 +703,7 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
             Posted::Lost { sent: true } => {
                 if open(&v).is_none() {
                     v["refresh_unknown_since"] = began.into();
-                    let _ = persist(v.clone());
+                    let _ = credentials::persist(path, &mut v);
                 }
             }
         }

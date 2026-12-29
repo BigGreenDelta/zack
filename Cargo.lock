@@ -5067,7 +5067,6 @@ dependencies = [
  "futures-lite",
  "hex",
  "keyring",
- "ring",
  "secret-service",
  "serde",
  "serde_json",

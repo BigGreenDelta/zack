@@ -1,7 +1,5 @@
 //! The CLI and desktop app share one profile format and one OS entry per sign-in.
 mod backend;
-mod refresh;
-pub use refresh::Refresh;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -69,7 +67,6 @@ pub fn open(profile: &mut Value) -> Result<(), &'static str> {
     };
     let bytes = Zeroizing::new(backend::get(&id)?);
     let mut entry: Value = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
-    refresh::recover(profile, &mut entry, &id)?;
     for k in FIELDS.into_iter().chain(["token_expires_at"]) {
         if !entry[k].is_string() {
             return Err(INVALID);
@@ -94,11 +91,7 @@ pub fn open_for_setup(profile: &mut Value) -> Result<(), &'static str> {
 }
 
 /// Consume a copy for the file writer. The caller publishes it only after this succeeds.
-pub fn seal(profile: Value, file: bool) -> Result<Value, &'static str> {
-    seal_with(profile, file, None)
-}
-
-fn seal_with(mut profile: Value, file: bool, key: Option<&[u8]>) -> Result<Value, &'static str> {
+pub fn seal(mut profile: Value, file: bool) -> Result<Value, &'static str> {
     let store = storage(&profile)?;
     if store == Some(Storage::File) || (store.is_none() && (file || file_requested())) {
         profile["credential_store"] = "file".into();
@@ -109,9 +102,6 @@ fn seal_with(mut profile: Value, file: bool, key: Option<&[u8]>) -> Result<Value
         "token_expires_at":profile["token_expires_at"],
         "refresh_unknown_since":profile["refresh_unknown_since"]
     });
-    if let Some(key) = key {
-        entry["recovery_key"] = hex::encode(key).into();
-    }
     for k in FIELDS {
         entry[k] = profile
             .as_object_mut()
@@ -120,7 +110,7 @@ fn seal_with(mut profile: Value, file: bool, key: Option<&[u8]>) -> Result<Value
     }
     let mut bytes = Zeroizing::new(Vec::with_capacity(4096));
     serde_json::to_writer(&mut *bytes, &entry).map_err(|_| INVALID)?;
-    for k in FIELDS.into_iter().chain(["recovery_key"]) {
+    for k in FIELDS {
         if let Value::String(s) = &mut entry[k] {
             s.zeroize();
         }
@@ -128,6 +118,17 @@ fn seal_with(mut profile: Value, file: bool, key: Option<&[u8]>) -> Result<Value
     backend::put(&id, &bytes).map_err(|e| if store.is_none() { SETUP } else { e })?;
     profile["credential_store"] = serde_json::json!({"keyring":id});
     Ok(profile)
+}
+
+/// After a rotation the old token is spent. Try again while the server still replays the reply.
+pub fn seal_rotated(profile: &Value) -> Result<Value, &'static str> {
+    for delay in [200, 400] {
+        match seal(profile.clone(), false) {
+            Err(UNAVAILABLE) => std::thread::sleep(std::time::Duration::from_millis(delay)),
+            result => return result,
+        }
+    }
+    seal(profile.clone(), false)
 }
 
 /// Only retire the old connection after its replacement is visible.

@@ -10,7 +10,6 @@ serde_json.workspace = true
 sha2.workspace = true
 hex.workspace = true
 zeroize.workspace = true
-ring.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-io = "2"
