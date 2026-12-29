@@ -1,5 +1,5 @@
 //! Closed wire records shared by all transports.
-use crate::{calls::KeyUse, types::*};
+use crate::{Level, PassKind, calls::KeyUse, types::*};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

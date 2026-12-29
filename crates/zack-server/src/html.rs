@@ -40,8 +40,8 @@ use std::{
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
 use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_proto::{
-    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, PageGetInput, Proof,
-    ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
+    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens, PageGetInput,
+    Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
     card::{self, Base, Card, Named, Offer},
     operation,
 };

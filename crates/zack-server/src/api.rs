@@ -510,8 +510,7 @@ fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
         return;
     }
     if why() == Some(Why::Giver) {
-        error.message =
-            "The person in to cannot decide this. An owner or admin can.".into();
+        error.message = "The person in to cannot decide this. An owner or admin can.".into();
         error.next_step = "Ask one of them instead.".into();
         return;
     }
