@@ -126,7 +126,7 @@ fn a_pinch_keeps_the_day_under_the_pointer() {
 }
 
 #[test]
-plus_and_minus_go_from_years_to_days() {
+fn plus_and_minus_go_from_years_to_days() {
     for size in SIZES {
         let mut ui = Ui::new(size);
         ui.keys("----------");
@@ -177,7 +177,12 @@ fn a_drag_moves_the_start_the_whole_and_a_milestone() {
     let stone_key = format!("milestone-{id}");
     for (key, high, by, want) in [
         ("start-checkout", 3.0, 7, (true, from + 7, Some(to), stone)),
-        ("bar-checkout", 3.0, 5, (true, from + 5, Some(to + 5), stone)),
+        (
+            "bar-checkout",
+            3.0,
+            5,
+            (true, from + 5, Some(to + 5), stone),
+        ),
         (&*stone_key, 6.0, 9, (true, from, Some(to), stone + 9)),
     ] {
         let mut ui = Ui::with(SIZES[1], |s| {
@@ -186,7 +191,10 @@ fn a_drag_moves_the_start_the_whole_and_a_milestone() {
         let before = days(&ui);
         ui.drag(key, high, by);
         assert_eq!(days(&ui), want, "{key}");
-        assert!(ui.0.state.proj.is_none() && ui.0.state.ov.is_none(), "{key}");
+        assert!(
+            ui.0.state.proj.is_none() && ui.0.state.ov.is_none(),
+            "{key}"
+        );
         ui.keys("z");
         assert_eq!(days(&ui), before, "{key}");
     }
@@ -215,7 +223,12 @@ fn the_issues_of_a_project_have_bars_of_their_own() {
     ui.drag(&format!("issue-end-{key}"), 8.0, 3);
     assert_eq!(of(&ui), (None, Some(due + 3)));
     // A bar is long enough now for a start of its own.
-    ui.0.update(|s, _| s.db.issue_mut(&id).unwrap().planned = Some(Due { label: "x".into(), day: due }));
+    ui.0.update(|s, _| {
+        s.db.issue_mut(&id).unwrap().planned = Some(Due {
+            label: "x".into(),
+            day: due,
+        })
+    });
     ui.frames();
     ui.drag(&format!("issue-start-{key}"), 8.0, -2);
     assert_eq!(of(&ui), (Some(due - 2), Some(due + 3)));
