@@ -16,6 +16,8 @@ const LOOKING: [&str; 10] = [
     "wait_for",
     "replay",
 ];
+/// Twice is how a person ends all this, and nobody can tell whose press it was.
+const ONE_ESCAPE: &str = "Press escape once in a call, and look before you press it again. Twice in a row is how a person stops you.";
 /// `act`: the person allowed more than looking.
 pub fn check(tool: ScreenTool, args: &Map<String, Value>, act: bool) -> Result<(), String> {
     let (looking, acting): (&[&str], &[&str]) = match tool {
@@ -33,12 +35,17 @@ pub fn check(tool: ScreenTool, args: &Map<String, Value>, act: bool) -> Result<(
             false => format!("{} does not take {field}.", tool.as_str()),
         });
     }
-    Ok(())
+    match escapes(args) {
+        0 | 1 => Ok(()),
+        _ => Err(ONE_ESCAPE.into()),
+    }
 }
-/// How often this call presses Escape itself.
-pub fn escapes(args: &Map<String, Value>) -> usize {
+fn escapes(args: &Map<String, Value>) -> usize {
     let actions = args.get("actions").and_then(Value::as_array);
-    let pressed = |action: &&Value| action["key"] == "escape";
+    let pressed = |action: &&Value| {
+        let key = action["key"].as_str().unwrap_or_default();
+        key.eq_ignore_ascii_case("escape") || key.eq_ignore_ascii_case("esc")
+    };
     actions.map_or(0, |all| all.iter().filter(pressed).count())
 }
 
@@ -83,9 +90,10 @@ mod tests {
         }
     }
     #[test]
-    fn its_own_escapes_are_counted() {
-        let args = json!({"actions":[{"key":"escape"},{"key":"enter"},{"insert":"escape"},{"key":"escape"}]});
-        assert_eq!(escapes(args.as_object().unwrap()), 2);
-        assert_eq!(escapes(&Map::new()), 0);
+    fn an_agent_presses_escape_once_in_a_call() {
+        let once = json!({"actions":[{"key":"escape"},{"key":"enter"},{"insert":"escape"}]});
+        assert!(may(ScreenTool::Computer, once, true));
+        let twice = json!({"actions":[{"key":"escape"},{"key":"Escape"}]});
+        assert!(!may(ScreenTool::Computer, twice, true));
     }
 }

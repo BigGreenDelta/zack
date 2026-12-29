@@ -6,7 +6,7 @@ use std::{io::Write, process::Stdio, sync::mpsc};
 use zack_proto::{
     Id,
     road::Computer,
-    screen::{Screen, Turn},
+    screen::{Screen, Turn, TurnState},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +66,9 @@ impl State {
                 known.filter_map(shown).collect()
             }
         };
-        all.retain(|s| !self.screens.answered.contains(&s.turn.id));
+        // Only the question goes at once. What the yes started has the same id, and its Stop has to be there.
+        let asks = |s: &Shown<'_>| s.turn.state == TurnState::Asks;
+        all.retain(|s| !asks(s) || !self.screens.answered.contains(&s.turn.id));
         all.sort_by_key(|s| s.turn.state as u8);
         all
     }
@@ -97,7 +99,7 @@ impl State {
                 self.screens.answered.push(id);
                 json!({"do":"answer","on":on,"id":id,"yes":{"act":act,"hours":hours}})
             }
-            ScreenAct::Stop { on, .. } => json!({"do":"stop","on":on}),
+            ScreenAct::Stop { on, id } => json!({"do":"stop","on":on,"id":id}),
         };
         self.screens.say(word);
     }

@@ -62,6 +62,11 @@ fn show() {
     });
 }
 
+/// The name of an agent as a person reads it.
+pub fn name(agent: &str) -> String {
+    zack_proto::screen::plain(agent, Turn::LONGEST_AGENT)
+}
+
 // ---- The line to the listener ----
 
 type Reader = Box<dyn AsyncBufRead + Send + Unpin>;
@@ -104,6 +109,11 @@ async fn say(store: &Store, id: &str, exe: &Path, what: Value) -> Result<Value> 
         Some(why) => Err(Error::invalid(why)),
         None => Ok(reply),
     }
+}
+/// Ends the turn that the person saw. One that came after it stays.
+async fn stop(store: &Store, id: &str, exe: &Path, on: Option<&str>, turn: Id) -> Result<()> {
+    let what = json!({"stop":{"on":on,"id":turn}});
+    say(store, id, exe, what).await.map(drop)
 }
 async fn answer(
     store: &Store,
@@ -296,13 +306,13 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
             })
         }
         Do::No(on) => {
-            let (on, _) = pick(all(store, id, exe).await?, on.as_deref(), true)?;
-            say(store, id, exe, json!({"stop":on})).await?;
+            let (on, turn) = pick(all(store, id, exe).await?, on.as_deref(), true)?;
+            stop(store, id, exe, on.as_deref(), turn.id).await?;
             print_line("No. Nothing was opened.")
         }
         Do::Stop(on) => {
-            let (on, _) = pick(all(store, id, exe).await?, on.as_deref(), false)?;
-            say(store, id, exe, json!({"stop":on})).await?;
+            let (on, turn) = pick(all(store, id, exe).await?, on.as_deref(), false)?;
+            stop(store, id, exe, on.as_deref(), turn.id).await?;
             print_line(match on {
                 None => "Stopped.",
                 Some(_) => "Stop requested. zack screen list says when it has stopped.",
@@ -319,7 +329,7 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
                 Said::List => print_line(&say(store, id, exe, json!("list")).await?.to_string()),
                 Said::On => print_line(&turn_on(store, id, exe).await?),
                 Said::Off => say(store, id, exe, json!({"switch":false})).await.map(drop),
-                Said::Stop { on } => say(store, id, exe, json!({"stop":on})).await.map(drop),
+                Said::Stop { on, id: turn } => stop(store, id, exe, on.as_deref(), turn).await,
                 Said::Answer { on, id: turn, yes } => {
                     answer(store, id, exe, on.as_deref(), turn, yes).await
                 }
@@ -336,6 +346,7 @@ enum Said {
     Off,
     Stop {
         on: Option<String>,
+        id: Id,
     },
     Answer {
         on: Option<String>,

@@ -22,15 +22,22 @@ gets a picture or a typed word.
 
 An agent from a computer that may not work there cannot even ask, and reads the same refusal as with `zack on`.
 
-One agent has a screen at a time. A person can let agents use several computers at once, and every call names its
+One agent has a screen at a time, whichever profile of Zack on that computer let it in. A person can let agents use several computers at once, and every call names its
 computer.
 
 ## What ends it
 
 - **Escape twice**, within 0.7 seconds, at that computer. Whatever program is in front, and also in the middle of an
-  action. The agent's own presses are counted out.
+  action. Nobody can tell a press of the agent from one of a person, so two quick ones always count, and an agent gets
+  only one into a call.
 - **Stop** in the app on any of the person's computers, on `/computers` in a browser, or `zack screen stop`.
-- The time, a lost connection, an agent that says it is done, or the switch.
+- The time, an agent that says it is done or gives up on a call, or the switch.
+- A lost connection. A shell waits for its visitor to come back, a screen does not: after 6 seconds without a sign of the
+  other computer the job is over, and the next call asks again.
+
+A no or a stop names the job that the person saw, so it never hits the one after it. The time is read again right before
+every call reaches the driver, also after that computer slept. What the last call still did is unclear after such an
+end, so the agent is told to look first and not to send it again.
 
 Then the driver has ended too, the agent reads why, and after a no or a stop it cannot ask again for a minute. What it
 opened stays open. "Stop requested" and "stopped" are two things: a computer that is off never stopped, and the list
@@ -57,8 +64,9 @@ is also started without the right to bring programs to the front. A field that t
 
 ## What is written down
 
-Both computers note who asked, looked, acted and stopped, and when. The server writes the same into the audit. **Never a
-picture, a typed word or the job.** A picture goes to the agent as an image block of its answer and into no file on the
+Both computers note which agent asked, looked, acted and how it ended, and when: `zack computer log`. The server keeps the
+last 50 of these for each computer and shows them on `/computers` to the person whose computers they are, and to nobody
+else, also not to their agents. Its audit has only that something happened. **Never a picture, a typed word or the job.** A picture goes to the agent as an image block of its answer and into no file on the
 way. What the agent's own program keeps is up to that program, and it usually sends pictures to the maker of its model.
 
 ## Threats

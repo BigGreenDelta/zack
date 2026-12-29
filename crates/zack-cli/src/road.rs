@@ -276,13 +276,15 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
                     "left" => "left again",
                     "went" => "this computer went there",
                     "returned" => "this computer came back",
-                    "screen asked" => "an agent there asked for the screen of this computer",
-                    "screen looks" => "an agent there looks at the screen of this computer",
-                    "screen acts" => "an agent there uses the screen of this computer",
-                    "screen left" => "the agent there left the screen again",
-                    "screen stopped" => "a person ended what the agent there did at the screen",
-                    "screen refused" => "a person said no to the agent there",
-                    "screen unanswered" => "nobody answered the agent there",
+                    "screen asked" => "asked for the screen of this computer",
+                    "screen looks" => "looks at the screen of this computer",
+                    "screen acts" => "uses the screen of this computer",
+                    "screen left" => "left the screen again",
+                    "screen stopped" => "a person ended what it did at the screen",
+                    "screen refused" => "a person said no",
+                    "screen unanswered" => "nobody answered",
+                    "asks for screen" => "went from here and asked for the screen there",
+                    "left screen" => "is done with the screen there, or was sent away",
                     "updated" => "the new version runs",
                     "newest" => "this was the newest version already",
                     "not updated" => "the new version was not installed. The old one runs",
@@ -293,7 +295,11 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
                 };
                 let at = text("at").replace('T', " ");
                 let at = at.split('.').next().unwrap_or_default().to_owned();
-                print_line(&format!("{at}  {}  {what}", text("with")))?;
+                let agent = match &*text("agent") {
+                    "" => String::new(),
+                    agent => format!("{agent}: "),
+                };
+                print_line(&format!("{at}  {}  {agent}{what}", text("with")))?;
             }
             Ok(())
         }

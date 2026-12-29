@@ -333,6 +333,13 @@ impl Store {
         let place = self.root.private_child("runner")?;
         wait_lock(&place, "runner.lock", 2 * LOCK_WAIT).await
     }
+    /// One agent at a time has the screen of this computer, whichever profile let it in. `None`: another one has it.
+    pub fn try_lock_screen(&self) -> Result<Option<Lock>> {
+        let place = self.root.private_child("screen")?;
+        let name = "desktop.lock";
+        let lock = try_lock(&place, place.private_file(name, Access::Lock)?)?.ok();
+        Ok(lock.filter(|lock| place.holds(name, &lock.file)))
+    }
     /// `None` when another process holds the listener role.
     pub fn try_lock_daemon(&self, id: &str) -> Result<Option<Lock>> {
         let dir = self.make_profile_dir(id)?;

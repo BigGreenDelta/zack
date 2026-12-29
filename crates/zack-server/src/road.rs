@@ -24,9 +24,9 @@ use sqlx::Row;
 use std::sync::Arc;
 use zack_core::{Principal, Tx, machines};
 use zack_proto::{
-    ErrorCode, Id,
+    ErrorCode, Id, Time,
     road::{Belongs, Computers, Key, LINE_MINUTES, RELAY, Said, is_code, is_name, unhex},
-    screen::{Screen, TurnState},
+    screen::{Did, Screen, TurnState, What},
 };
 
 pub fn routes() -> Router<Arc<App>> {
@@ -75,6 +75,13 @@ impl Asker {
         };
         let person = person.ok_or(ErrorCode::Forbidden)?;
         Ok(Self { who, person, human })
+    }
+    /// The history of the screens, for the person alone and not for their agents.
+    pub(crate) async fn log(&self, tx: &mut Tx<'_>) -> Result<Vec<(String, Did)>, ErrorCode> {
+        match self.human {
+            true => machines::screen_log(tx, self.who.workspace, self.person).await,
+            false => Err(ErrorCode::Forbidden),
+        }
     }
 }
 /// A copied token is not enough, and neither is a sign-in that nobody signed for yet.
@@ -642,6 +649,30 @@ async fn said(State(app): AppRef, request: Request) -> Result<Response, Problem>
     app.computers_changed();
     answer(&serde_json::json!({}))
 }
+/// How many lines of the history one computer keeps.
+const LOG: usize = 50;
+/// The history with what is new in `now`. What came between two reports is not in it, except for how it ended.
+fn logged(mut log: Vec<Did>, before: &Screen, now: &Screen, at: Time) -> Vec<Did> {
+    let state = |screen: &Screen| screen.turn.as_ref().map(|turn| (turn.id, turn.state));
+    if let Some(last) = now.last.as_ref().filter(|_| now.last != before.last) {
+        log.push(Did {
+            at,
+            from: last.from.clone(),
+            agent: last.agent.clone(),
+            what: What::Ended(last.how),
+        });
+    }
+    if let Some(turn) = now.turn.as_ref().filter(|_| state(before) != state(now)) {
+        log.push(Did {
+            at,
+            from: turn.from.clone(),
+            agent: turn.agent.clone(),
+            what: What::Now(turn.state),
+        });
+    }
+    let old = log.len().saturating_sub(LOG);
+    log.split_off(old)
+}
 /// What a computer says about its own screen. Nobody else can say that an agent may do more there.
 async fn screen(State(app): AppRef, request: Request) -> Result<Response, Problem> {
     let (caller, body) = signed(&app, request).await?;
@@ -652,11 +683,15 @@ async fn screen(State(app): AppRef, request: Request) -> Result<Response, Proble
             return Err(ErrorCode::InvalidInput.into());
         }
     }
+    if now.last.as_ref().is_some_and(|last| !last.is_sound()) {
+        return Err(ErrorCode::InvalidInput.into());
+    }
     let who = caller.principal;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     let asker = Asker::of(&mut tx, who, caller.human).await?;
-    let before: Option<Option<sqlx::types::Json<serde_json::Value>>> = sqlx::query_scalar(
-        "SELECT screen FROM machines
+    type Kept = Option<sqlx::types::Json<serde_json::Value>>;
+    let before: Option<(Kept, Kept)> = sqlx::query_as(
+        "SELECT screen,screen_log FROM machines
          WHERE workspace_id=$1 AND connection_id=$2 AND name IS NOT NULL AND removed_at IS NULL FOR UPDATE",
     )
     .bind(who.workspace)
@@ -664,19 +699,24 @@ async fn screen(State(app): AppRef, request: Request) -> Result<Response, Proble
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
-    let before = before.ok_or(ErrorCode::Forbidden)?;
+    let (before, log) = before.ok_or(ErrorCode::Forbidden)?;
     let before: Screen = before
         .and_then(|before| serde_json::from_value(before.0).ok())
         .unwrap_or_default();
+    let log: Vec<Did> = log
+        .and_then(|log| serde_json::from_value(log.0).ok())
+        .unwrap_or_default();
+    let log = logged(log, &before, &now, Utc::now());
     // A word to stop stays until that turn is over.
     sqlx::query(
-        "UPDATE machines SET screen=$3,screen_stop=CASE WHEN screen_stop=$4 THEN screen_stop END
+        "UPDATE machines SET screen=$3,screen_log=$5,screen_stop=CASE WHEN screen_stop=$4 THEN screen_stop END
          WHERE workspace_id=$1 AND connection_id=$2 AND removed_at IS NULL",
     )
     .bind(who.workspace)
     .bind(who.connection)
     .bind(sqlx::types::Json(&now))
     .bind(now.turn.as_ref().map(|turn| turn.id))
+    .bind(sqlx::types::Json(&log))
     .execute(&mut *tx)
     .await
     .map_err(db)?;
@@ -777,4 +817,61 @@ pub(crate) fn spent() -> Refusal {
     Refusal::expired(
         "This line was used already or is too old. Make a new one with zack computer add.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zack_proto::screen::{Ended, Past, Turn};
+
+    #[test]
+    fn the_history_has_who_and_when_and_never_what_for() {
+        let at = Utc::now();
+        let id = Id::new_v4();
+        let on = |state: Option<TurnState>, last: Option<Ended>| Screen {
+            on: true,
+            turn: state.map(|state| Turn {
+                id,
+                from: "a".into(),
+                agent: "Codex".into(),
+                job: "Read the secret letter".into(),
+                state,
+                until: at,
+                stopping: false,
+            }),
+            last: last.map(|how| Past {
+                id,
+                from: "a".into(),
+                agent: "Codex".into(),
+                how,
+            }),
+        };
+        let steps = [
+            on(None, None),
+            on(Some(TurnState::Asks), None),
+            on(Some(TurnState::Asks), None),
+            on(Some(TurnState::Acts), None),
+            on(None, Some(Ended::Stopped)),
+            on(None, Some(Ended::Stopped)),
+        ];
+        let mut log = vec![];
+        for two in steps.windows(2) {
+            log = logged(log, &two[0], &two[1], at);
+        }
+        let what: Vec<What> = log.iter().map(|did| did.what).collect();
+        let now = What::Now;
+        assert_eq!(
+            what,
+            [
+                now(TurnState::Asks),
+                now(TurnState::Acts),
+                What::Ended(Ended::Stopped)
+            ]
+        );
+        assert!(!serde_json::to_string(&log).unwrap().contains("letter"));
+        for _ in 0..LOG {
+            log = logged(log, &steps[0], &steps[1], at);
+        }
+        assert_eq!(log.len(), LOG);
+    }
 }

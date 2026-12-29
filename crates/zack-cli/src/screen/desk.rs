@@ -13,7 +13,7 @@ use crate::{
     dir::Dir,
     door::own,
     error::{Error, Result},
-    profile::Store,
+    profile::{Lock, Store},
     road::log,
 };
 use serde::{Deserialize, Serialize};
@@ -29,7 +29,7 @@ use tokio::{
 use zack_hands::Clock;
 use zack_proto::{
     Id, Time,
-    screen::{ASK_MINUTES, LONGEST_HOURS, Screen, ScreenTool, Turn, TurnState, plain},
+    screen::{ASK_MINUTES, Ended, LONGEST_HOURS, Past, Screen, ScreenTool, Turn, TurnState, plain},
 };
 
 /// How long a call waits for a yes before it says that it waits. Agents give up on longer calls.
@@ -43,6 +43,8 @@ const LINE: u64 = 1024 * 1024;
 const FILE: &str = "screen.json";
 /// What a person hears who opens something at a computer on which an agent acts.
 pub const NOT_HERE: &str = "An agent uses this computer now, so no yes counts from here. Say it on another computer, or stop the agent first.";
+
+const BUSY: &str = "Another agent uses that computer now. Try again later.";
 
 /// The first line of whoever comes to the screen of a computer.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -108,6 +110,19 @@ impl Why {
             }
         }
     }
+    /// The same for the person's history.
+    fn told(self) -> Ended {
+        match self {
+            Self::No => Ended::Refused,
+            Self::Escape => Ended::Escape,
+            Self::Stop => Ended::Stopped,
+            Self::Off => Ended::Off,
+            Self::Time => Ended::Time,
+            Self::Silence => Ended::Unanswered,
+            Self::Left => Ended::Left,
+            Self::Unheard => Ended::Unheard,
+        }
+    }
     /// A person did it, so there is peace for a while.
     fn is_said(self) -> bool {
         matches!(self, Self::No | Self::Escape | Self::Stop)
@@ -129,6 +144,8 @@ struct Held {
 struct Now {
     on: bool,
     held: Option<Held>,
+    /// How the turn before ended.
+    last: Option<Past>,
     peace: Option<(Instant, Why)>,
     /// What the server knows about this computer.
     heard: Option<Screen>,
@@ -176,6 +193,7 @@ impl Desk {
         Screen {
             on: now.on,
             turn: now.held.as_ref().map(|held| held.turn.clone()),
+            last: now.last.clone(),
         }
     }
     /// The server said what it knows. It is right, or it gets what `screen` says next.
@@ -211,15 +229,37 @@ impl Desk {
         self.tell();
         Ok(())
     }
-    /// Ends the turn with this id, or whichever there is. Everybody may.
-    pub fn stop(&self, id: Option<Id>) {
+    /// Ends the turn with this id, and no other one that came after it. Everybody may. `false`: it was over.
+    pub fn stop(&self, id: Id) -> bool {
         let mut now = self.now();
+        if now.held.as_ref().is_none_or(|held| held.turn.id != id) {
+            return false;
+        }
         let asks = |held: &Held| held.turn.state == TurnState::Asks;
         let why = match now.held.as_ref().is_some_and(asks) {
             true => Why::No,
             false => Why::Stop,
         };
-        self.end_in(&mut now, id, why);
+        self.end_in(&mut now, Some(id), why);
+        true
+    }
+    /// The turn with this id if its time is not over. The clock is read here, because after a sleep whoever asks can be
+    /// faster than `watch`.
+    fn current<'a>(&self, now: &'a mut Now, id: Id) -> Option<&'a mut Held> {
+        self.on_time(now);
+        now.held.as_mut().filter(|held| held.turn.id == id)
+    }
+    /// Ends what is over by the clock.
+    fn on_time(&self, now: &mut Now) {
+        let over = |held: &&Held| held.since.elapsed() >= held.time;
+        let Some(held) = now.held.as_ref().filter(over) else {
+            return;
+        };
+        let why = match held.turn.state {
+            TurnState::Asks => Why::Silence,
+            _ => Why::Time,
+        };
+        self.end_in(now, None, why);
     }
     fn end(&self, id: Id, why: Why) {
         self.end_in(&mut self.now(), Some(id), why);
@@ -243,13 +283,19 @@ impl Desk {
             (_, Why::Escape | Why::Stop | Why::Off) => "screen stopped",
             _ => "screen left",
         };
-        log::note(&self.dir, &held.turn.from, what);
+        now.last = Some(Past {
+            id: held.turn.id,
+            from: held.turn.from.clone(),
+            agent: held.turn.agent.clone(),
+            how: why.told(),
+        });
+        log::agent(&self.dir, &held.turn.from, &held.turn.agent, what);
         self.tell();
     }
     /// `yes`: what a person allows. `None` is a no, which everybody may say.
     async fn answer(&self, from: &From, id: Id, yes: Option<Yes>) -> Result<()> {
         let Some(yes) = yes else {
-            self.stop(Some(id));
+            self.stop(id);
             return Ok(());
         };
         if !from.decides {
@@ -267,8 +313,7 @@ impl Desk {
         };
         let mut over = {
             let mut now = self.now();
-            let held = now.held.as_mut().filter(|held| held.turn.id == id);
-            let held = held.ok_or_else(gone)?;
+            let held = self.current(&mut now, id).ok_or_else(gone)?;
             if held.turn.state != TurnState::Asks {
                 return Err(gone());
             }
@@ -276,7 +321,7 @@ impl Desk {
             held.time = Duration::from_secs(u64::from(yes.hours) * 3600);
             held.since = Clock::now();
             held.turn.until = until(held.time);
-            log::note(&self.dir, &held.turn.from, what);
+            log::agent(&self.dir, &held.turn.from, &held.turn.agent, what);
             held.over.subscribe()
         };
         self.tell();
@@ -292,8 +337,7 @@ impl Desk {
         }
         {
             let mut now = self.now();
-            let held = now.held.as_mut().filter(|held| held.turn.id == id);
-            held.ok_or_else(gone)?.open = true;
+            self.current(&mut now, id).ok_or_else(gone)?.open = true;
         }
         self.tell();
         Ok(())
@@ -314,19 +358,8 @@ impl Desk {
     /// Ends what is over by the clock, also after this computer slept.
     pub async fn watch(self: Arc<Self>) {
         loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            let mut now = self.now();
-            let Some(held) = now.held.as_ref() else {
-                continue;
-            };
-            if held.since.elapsed() >= held.time {
-                let why = match held.turn.state {
-                    TurnState::Asks => Why::Silence,
-                    _ => Why::Time,
-                };
-                let id = held.turn.id;
-                self.end_in(&mut now, Some(id), why);
-            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            self.on_time(&mut self.now());
         }
     }
 
@@ -376,16 +409,17 @@ impl Desk {
         read: impl AsyncRead + Send + Unpin,
         write: &mut (impl AsyncWrite + Send + Unpin),
     ) {
-        let (agent, job) = (
-            plain(agent, Turn::LONGEST_AGENT),
-            plain(job, Turn::LONGEST_JOB),
-        );
+        let (agent, job) = (super::name(agent), plain(job, Turn::LONGEST_JOB));
         if agent.is_empty() || job.is_empty() {
             let why = "Say in job what you want to do there. Your person decides by it.";
             let _ = say(write, &json!({"over":why})).await;
             return;
         }
-        let (id, mut over) = match self.ask(from, agent, job) {
+        // Held until the driver has ended, so that two never move on one desktop.
+        let lock = self.store.try_lock_screen();
+        let lock = lock.and_then(|lock| lock.ok_or_else(|| Error::invalid(BUSY)));
+        let asked = lock.and_then(|lock| Ok((self.ask(from, agent, job)?, lock)));
+        let ((id, mut over), lock): (_, Lock) = match asked {
             Ok(asked) => asked,
             Err(e) => {
                 let _ = say(write, &json!({"over":e.to_string()})).await;
@@ -400,13 +434,19 @@ impl Desk {
             }
         }
         let _leaves = Leaves(self, id);
-        // The driver is in here, so it ends with the turn whatever it does at that moment.
-        let calls = self.calls(id, read, write);
+        // It ends with the turn, whatever it does at that moment.
+        let mut driver = None;
+        let calls = self.calls(id, &mut driver, read, write);
         let why = tokio::select! {
-            why = over.wait_for(Option::is_some) => why.ok().and_then(|why| *why),
-            () = calls => return,
+            why = over.wait_for(Option::is_some) => why.ok().map(|why| why.unwrap_or(Why::Left)),
+            () = calls => None,
         };
-        let why = why.unwrap_or(Why::Left);
+        if let Some(driver) = driver {
+            driver.end().await;
+        }
+        drop(lock);
+        // Without a line there is nobody to tell.
+        let Some(why) = why else { return };
         // It may stand in the middle of a longer answer, which ends here.
         let _ = write.write_all(b"\n").await;
         let last = json!({"over":why.text(),"done":why == Why::Left});
@@ -429,7 +469,7 @@ impl Desk {
                 TurnState::Asks => {
                     "Another agent waits for a yes on that computer. Try again later."
                 }
-                _ => "Another agent uses that computer now. Try again later.",
+                _ => BUSY,
             }));
         }
         if let Some((_, why)) = now.peace.filter(|(at, _)| at.elapsed() < PEACE) {
@@ -455,8 +495,10 @@ impl Desk {
             listens: false,
             over,
         });
+        if let Some(held) = &now.held {
+            log::agent(&self.dir, &from.name, &held.turn.agent, "screen asked");
+        }
         drop(now);
-        log::note(&self.dir, &from.name, "screen asked");
         self.tell();
         super::show();
         Ok((id, end))
@@ -464,21 +506,22 @@ impl Desk {
     async fn calls(
         self: &Arc<Self>,
         id: Id,
+        driver: &mut Option<Driver>,
         read: impl AsyncRead + Send + Unpin,
         write: &mut (impl AsyncWrite + Send + Unpin),
     ) {
-        // One line after the other, but the end of the line counts at once.
+        // One line after the other, but the end of the line counts at once. An agent sends one and waits, so whoever
+        // sends more than fits is none.
         let (to, mut lines) = mpsc::channel(8);
         let reads = async move {
             let mut read = BufReader::new(read);
             while let Some(line) = line(&mut read).await {
-                if to.send(line).await.is_err() {
+                if to.try_send(line).is_err() {
                     return;
                 }
             }
         };
         let works = async {
-            let mut driver = None;
             while let Some(line) = lines.recv().await {
                 let Ok(call) = serde_json::from_slice::<Call>(&line) else {
                     let _ = say(
@@ -489,7 +532,7 @@ impl Desk {
                     return;
                 };
                 let number = call.id;
-                let reply = match self.call(id, &mut driver, call).await {
+                let reply = match self.call(id, driver, call).await {
                     Ok(Came::Done(result)) => json!({"id":number,"result":result}),
                     Ok(Came::Waits) => json!({"id":number,"waits":true}),
                     Err(e) => json!({"id":number,"error":e.to_string()}),
@@ -528,10 +571,11 @@ impl Desk {
         let Some(running) = driver else {
             return Ok(Came::Waits);
         };
-        let own = fence::escapes(&call.args);
-        self.presses(id, |keys| keys.expect(own));
+        if self.current(&mut self.now(), id).is_none() {
+            // It ended while the driver started. `agent` says why.
+            return std::future::pending().await;
+        }
         let done = running.call(call.tool, &call.args).await;
-        self.presses(id, |keys| keys.called(Instant::now()));
         if done.is_err() {
             // The next answer could belong to this call.
             *driver = None;
@@ -543,9 +587,9 @@ impl Desk {
         let mut changes = self.changes();
         loop {
             {
-                let now = self.now();
-                let held = now.held.as_ref();
-                if let Some(held) = held.filter(|held| held.turn.id == id && held.open) {
+                let mut now = self.now();
+                let held = self.current(&mut now, id);
+                if let Some(held) = held.filter(|held| held.open) {
                     return held.turn.state == TurnState::Acts;
                 }
             }
@@ -662,17 +706,100 @@ mod tests {
             }
             heard.heard(&heard.screen());
         };
+        let here = from(true);
         let act = Some(Yes {
             act: true,
             hours: 8,
         });
-        let (done, ()) = tokio::join!(desk.answer(&from(true), id, act), hears);
+        let (done, ()) = tokio::join!(desk.answer(&here, id, act), hears);
         done.unwrap();
         assert!(desk.is_driven());
         let again = desk.answer(&from(true), id, yes(1)).await;
         assert!(why(again).contains("is over"), "one yes for one question");
-        desk.stop(None);
+        assert!(!desk.stop(Id::new_v4()), "a stop for another job");
+        assert!(desk.is_driven());
+        assert!(desk.stop(id));
         assert!(!desk.is_driven());
+        let last = desk.screen().last.unwrap();
+        assert_eq!((last.id, last.how), (id, Ended::Stopped));
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[tokio::test]
+    async fn what_is_over_by_the_clock_counts_for_nobody() {
+        // Nothing watches the clock here, as in the moment after this computer slept.
+        let (desk, root) = desk();
+        desk.now().on = true;
+        let ask = || {
+            desk.ask(&from(true), "Codex".into(), "Mail".into())
+                .unwrap()
+        };
+        let (id, over) = ask();
+        desk.now().held.as_mut().unwrap().time = Duration::ZERO;
+        let yes = Yes {
+            act: false,
+            hours: 1,
+        };
+        let late = desk.answer(&from(true), id, Some(yes)).await;
+        assert!(why(late).contains("is over"));
+        assert_eq!(*over.borrow(), Some(Why::Silence));
+        // One that had its yes sends nothing more.
+        let (id, over) = ask();
+        {
+            let mut now = desk.now();
+            let held = now.held.as_mut().unwrap();
+            (held.open, held.turn.state) = (true, TurnState::Acts);
+        }
+        assert!(desk.is_open(id).await);
+        desk.now().held.as_mut().unwrap().time = Duration::ZERO;
+        let call = Call {
+            id: 1,
+            tool: ScreenTool::Apps,
+            args: Map::new(),
+        };
+        let mut driver = None;
+        let call = desk.call(id, &mut driver, call);
+        let sent = tokio::time::timeout(Duration::from_millis(300), call).await;
+        assert!(sent.is_err() && driver.is_none(), "nothing starts");
+        assert_eq!(*over.borrow(), Some(Why::Time));
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[tokio::test]
+    async fn two_profiles_share_one_desktop() {
+        let root = std::env::temp_dir().join(format!("zack-desk-{}", Id::new_v4()));
+        let store = Store::open(&root).unwrap();
+        let of = |name: &str| {
+            let desk = Desk::new(store.clone(), store.home().private_child(name).unwrap());
+            desk.now().on = true;
+            desk
+        };
+        let (one, two) = (of("one"), of("two"));
+        let comes = |desk: Arc<Desk>| {
+            let (here, there) = tokio::io::duplex(4096);
+            let task = tokio::spawn(async move {
+                let (read, write) = tokio::io::split(there);
+                let end = std::future::pending();
+                desk.serve(from(true), read, write, end).await;
+            });
+            (here, task)
+        };
+        let word = b"{\"do\":\"use\",\"agent\":\"Codex\",\"job\":\"Mail\"}\n";
+        let (mut first, served) = comes(one.clone());
+        first.write_all(word).await.unwrap();
+        while one.screen().turn.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let (mut second, _) = comes(two.clone());
+        second.write_all(word).await.unwrap();
+        let said = line(&mut BufReader::new(&mut second)).await.unwrap();
+        assert!(String::from_utf8_lossy(&said).contains("uses that computer now"));
+        assert!(two.screen().turn.is_none(), "one card and no other");
+        drop(first);
+        served.await.unwrap();
+        let (mut second, _) = comes(two.clone());
+        second.write_all(word).await.unwrap();
+        while two.screen().turn.is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         let _ = std::fs::remove_dir_all(root);
     }
 }

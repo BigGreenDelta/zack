@@ -1,8 +1,8 @@
 //! Escape twice ends what an agent does on this computer.
 //!
 //! From munim-computer-use (`windows-linux/src/user_stop.rs`, Apache-2.0, see THIRD-PARTY-NOTICES.md),
-//! changed: it ends the turn for good, it runs only during one, the agent's own presses are counted
-//! instead of a time after them, and a Mac is read too.
+//! changed: it ends the turn for good, it runs only during one, no press is taken for one of the agent, and a Mac is
+//! read too.
 //!
 //! The state of the keyboard is read, so no program loses a key and none needs to be in front.
 use std::{
@@ -12,35 +12,16 @@ use std::{
 
 /// The second press has to follow this quickly.
 const TWICE: Duration = Duration::from_millis(700);
-/// A press of the agent may show up this long after its call.
-const ECHO: Duration = Duration::from_millis(400);
 const POLL: Duration = Duration::from_millis(25);
 
-/// Tells the presses of a person from those of the agent.
+/// Nobody can tell whose press it was. So two quick ones always stop, also if the agent made one of them.
 #[derive(Default)]
 pub struct Presses {
     last: Option<Instant>,
-    /// How many the agent still has to its name, and until when once its call is over.
-    own: usize,
-    until: Option<Instant>,
 }
 impl Presses {
-    /// The agent is about to press it so many times.
-    pub fn expect(&mut self, own: usize) {
-        (self.own, self.until) = (own, None);
-    }
-    pub fn called(&mut self, now: Instant) {
-        self.until = Some(now + ECHO);
-    }
-    /// The key went down. Whether that was the second time by a person.
+    /// The key went down. Whether that was the second time.
     pub fn press(&mut self, now: Instant) -> bool {
-        if self.until.is_some_and(|until| now > until) {
-            self.own = 0;
-        }
-        if self.own > 0 {
-            self.own -= 1;
-            return false;
-        }
         let twice = self.last.is_some_and(|last| now - last <= TWICE);
         self.last = (!twice).then_some(now);
         twice
@@ -156,23 +137,5 @@ mod tests {
         assert!(!keys.press(ms(900)), "too slow");
         assert!(keys.press(ms(1200)));
         assert!(!keys.press(ms(1300)), "a new pair");
-    }
-    #[test]
-    fn presses_of_the_agent_do_not_count_and_do_not_hide_those_of_a_person() {
-        let t = Instant::now();
-        let ms = |n| t + Duration::from_millis(n);
-        let mut keys = Presses::default();
-        keys.expect(2);
-        assert!(!keys.press(ms(0)) && !keys.press(ms(100)));
-        // During the same call.
-        assert!(!keys.press(ms(200)));
-        assert!(keys.press(ms(300)));
-        keys.expect(1);
-        keys.called(ms(1000));
-        assert!(!keys.press(ms(1300)), "it came late");
-        keys.expect(3);
-        keys.called(ms(2000));
-        assert!(!keys.press(ms(2500)));
-        assert!(keys.press(ms(2600)), "what it did not press does not count");
     }
 }

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use zack_proto::{
     ErrorCode, Id, Time,
     road::{Computer, Computers, Key, LINE_MINUTES, Signed, Stop},
-    screen::Screen,
+    screen::{Did, Screen},
 };
 
 fn key(row: &PgRow, column: &str) -> Result<Key, ErrorCode> {
@@ -93,6 +93,29 @@ fn screen(row: &PgRow) -> Screen {
         turn.stopping = stop == Some(turn.id);
     }
     screen
+}
+/// What agents wanted and did at the screens of the computers of this person, with the name of each, newest first.
+pub async fn screen_log(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    person: Id,
+) -> Result<Vec<(String, Did)>, ErrorCode> {
+    let rows: Vec<(String, sqlx::types::Json<serde_json::Value>)> = sqlx::query_as(
+        "SELECT name,screen_log FROM machines
+         WHERE workspace_id=$1 AND person_id=$2 AND name IS NOT NULL AND screen_log IS NOT NULL",
+    )
+    .bind(workspace)
+    .bind(person)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut all = vec![];
+    for (name, log) in rows {
+        let log: Vec<Did> = serde_json::from_value(log.0).unwrap_or_default();
+        all.extend(log.into_iter().map(|did| (name.clone(), did)));
+    }
+    all.sort_by_key(|(_, did)| std::cmp::Reverse(did.at));
+    Ok(all)
 }
 /// Where a yes comes from, as far as anybody knows.
 #[derive(Clone, Copy, Debug)]

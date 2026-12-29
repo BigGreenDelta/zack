@@ -92,7 +92,11 @@ enum Command {
 enum ScreenAct {
     List,
     Switch(bool),
-    Stop(Option<String>),
+    /// `on`: another computer than this one. `id`: the turn that the person saw, and no later one.
+    Stop {
+        on: Option<String>,
+        id: Id,
+    },
 }
 fn yes() -> bool {
     true
@@ -410,8 +414,8 @@ impl Daemon {
                         // It works without other computers as well.
                         ScreenAct::List => self.road.screens().await,
                         ScreenAct::Switch(on) => self.road.screen(on).await.map(|()| json!({})),
-                        ScreenAct::Stop(name) => {
-                            let done = self.road.stop_screen(name.as_deref()).await;
+                        ScreenAct::Stop { on, id } => {
+                            let done = self.road.stop_screen(on.as_deref(), id).await;
                             done.map(|()| json!({}))
                         }
                     };

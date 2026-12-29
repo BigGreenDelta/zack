@@ -4,7 +4,7 @@ use super::*;
 use crate::road;
 use zack_proto::{
     road::{Computer, Stop},
-    screen::{Turn, TurnState},
+    screen::{Did, Ended, Turn, TurnState, What},
 };
 
 const PATH: &str = "/computers";
@@ -12,7 +12,7 @@ const PATH: &str = "/computers";
 fn sign_in(parts: &Parts) -> SignIn<'_> {
     SignIn {
         path: parts.uri.path_and_query().map_or(PATH, |p| p.as_str()),
-        intro: "<h1>Sign in to see your computers</h1>",
+        intro: Words(|| "<h1>Sign in to see your computers</h1>".into()),
         front: false,
         kept: String::new(),
     }
@@ -53,6 +53,37 @@ fn screen(token: &str, computer: &Computer, turn: &Turn) -> String {
         ),
     };
     words + &end
+}
+/// What agents wanted and did at the screens, for the person whose computers these are.
+fn history(all: &[(String, Did)]) -> String {
+    let mut list = Bounded::new(24_000);
+    for (to, did) in all.iter().take(50) {
+        let (agent, from, to) = (esc(&did.agent), esc(&did.from), esc(to));
+        let what = match did.what {
+            What::Now(TurnState::Asks) => t!("screens.did_ask"),
+            What::Now(TurnState::Looks) => t!("screens.did_look"),
+            What::Now(TurnState::Acts) => t!("screens.did_act"),
+            What::Ended(Ended::Refused) => t!("screens.did_refused"),
+            What::Ended(Ended::Unanswered) => t!("screens.did_unanswered"),
+            What::Ended(Ended::Stopped) => t!("screens.did_stopped"),
+            What::Ended(Ended::Escape) => t!("screens.did_escape"),
+            What::Ended(Ended::Off) => t!("screens.did_off"),
+            What::Ended(Ended::Time) => t!("screens.did_time"),
+            What::Ended(Ended::Left) => t!("screens.did_left"),
+            What::Ended(Ended::Unheard) => t!("screens.did_unheard"),
+        };
+        list.push(&format!(
+            "<li><p><b>{}</b><small>{what} · <time datetime=\"{}\">{}</time></small></p></li>",
+            t!("screens.did_who", agent = agent, from = from, to = to),
+            did.at.format("%Y-%m-%dT%H:%M:%SZ"),
+            did.at.format("%Y-%m-%d %H:%M UTC"),
+        ));
+    }
+    format!(
+        "<h2>{}</h2><ul class=\"rows\">{}</ul>",
+        t!("screens.history"),
+        list.html
+    )
 }
 fn row(token: &str, computer: &Computer) -> String {
     let name = esc(&computer.name);
@@ -112,6 +143,7 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let asker = road::Asker::of(&mut tx, p, true).await?;
     let all = road::computers(app, &mut tx, &asker).await?.computers;
+    let log = asker.log(&mut tx).await?;
     drop(tx);
     let token = csrf(app, &holder(caller), PATH);
     // One that is gone and knows it is of no interest any more.
@@ -130,8 +162,12 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
             if list.full { "<p>There are more. <code>zack computer list</code> shows all.</p>" } else { "" }
         ),
     };
+    let history = match log.is_empty() {
+        true => String::new(),
+        false => history(&log),
+    };
     let main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div><section class=\"card\"><h1>Computers</h1>{list}</section>"
+        "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div><section class=\"card\"><h1>Computers</h1>{list}{history}</section>"
     );
     Ok(layout(200, "Computers", " class=\"wide\"", &main))
 }

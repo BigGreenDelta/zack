@@ -1,5 +1,5 @@
 //! The side of the agent: one line for every computer that it uses, for as long as its client runs.
-use super::{Reader, Writer, desk::Word};
+use super::{Reader, Writer, desk::Word, driver::LOOK};
 use crate::{
     error::{Error, Result},
     profile::Store,
@@ -66,17 +66,7 @@ impl Screens {
         let none = vec![];
         let computers = all["computers"].as_array().unwrap_or(&none);
         let computers = computers.iter().filter(|c| c["removed"] != true);
-        let computers = computers.map(|c| Listed {
-            name: c["name"].as_str().unwrap_or_default().into(),
-            system: c["system"].as_str().unwrap_or_default().into(),
-            here: c["me"] == true,
-            state: match () {
-                () if c["screen"]["on"] != true => Readiness::Off,
-                () if c["me"] != true && c["online"] != true => Readiness::Away,
-                () if c["screen"]["turn"].is_object() => Readiness::Busy,
-                () => Readiness::Free,
-            },
-        });
+        let computers = computers.map(listed);
         let list = ScreenListOutput {
             computers: computers.collect(),
         };
@@ -121,9 +111,35 @@ impl Screens {
         };
         let (reply, answer) = oneshot::channel();
         let call = call(input);
-        let lost = || Error::invalid("The line to that computer is lost. Make the call again.");
+        let lost = || {
+            Error::invalid(format!(
+                "The line to that computer is lost, and the job there is over. {LOOK} The next call asks your person again."
+            ))
+        };
         calls.send((call, reply)).await.map_err(|_| lost())?;
         answer.await.map_err(|_| lost())?
+    }
+}
+/// One of the computers as an agent sees it. `Free` only if a call there would lead to a question.
+fn listed(c: &Value) -> Listed {
+    let there = c["me"] != true;
+    let missing = match () {
+        () if there && c["closed"] == true => Some("zack computer open"),
+        () if there && c["agents"] != true => Some("zack computer agents on"),
+        () if c["screen"]["on"] != true => Some("zack screen on"),
+        () => None,
+    };
+    Listed {
+        name: c["name"].as_str().unwrap_or_default().into(),
+        system: c["system"].as_str().unwrap_or_default().into(),
+        here: !there,
+        state: match () {
+            () if missing.is_some() => Readiness::Off,
+            () if there && c["online"] != true => Readiness::Away,
+            () if c["screen"]["turn"].is_object() => Readiness::Busy,
+            () => Readiness::Free,
+        },
+        missing: missing.map(Into::into),
     }
 }
 fn call(input: ScreenUseInput) -> Value {
@@ -158,7 +174,7 @@ async fn carry(mut read: Reader, mut write: Writer, mut asked: mpsc::Receiver<(V
     let _reader = Ends(reader.abort_handle());
     let mut count = 0u64;
     loop {
-        let (mut call, reply) = tokio::select! {
+        let (mut call, mut reply) = tokio::select! {
             asked = asked.recv() => match asked {
                 Some(asked) => asked,
                 None => return,
@@ -176,6 +192,10 @@ async fn carry(mut read: Reader, mut write: Writer, mut asked: mpsc::Receiver<(V
                 None => return,
             },
         };
+        // Whoever wanted it gave it up while it waited here.
+        if reply.is_closed() {
+            continue;
+        }
         count += 1;
         call["id"] = count.into();
         if write
@@ -187,9 +207,12 @@ async fn carry(mut read: Reader, mut write: Writer, mut asked: mpsc::Receiver<(V
         }
         loop {
             // Without an answer the caller hears that the line is lost.
-            let Some(mut line) = lines.recv().await else {
-                return;
+            let line = tokio::select! {
+                line = lines.recv() => line,
+                // Given up in the middle. The line ends with it, and with the line the job there.
+                () = reply.closed() => return,
             };
+            let Some(mut line) = line else { return };
             if line["over"].is_string() {
                 let _ = reply.send(over(&line));
                 return;
@@ -215,4 +238,71 @@ fn over(line: &Value) -> Result<Value> {
 }
 fn text(text: &str) -> Value {
     json!({"content":[{"type":"text","text":text}],"isError":false})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{BufReader, DuplexStream, duplex, split};
+
+    type Calls = mpsc::Sender<(Value, Reply)>;
+    /// The line of an agent, and what is at its other end.
+    fn line() -> (Calls, BufReader<DuplexStream>, JoinHandle<()>) {
+        let (here, there) = duplex(4096);
+        let (read, write) = split(here);
+        let (calls, asked) = mpsc::channel(8);
+        let carries = carry(Box::new(BufReader::new(read)), Box::new(write), asked);
+        (calls, BufReader::new(there), tokio::spawn(carries))
+    }
+    async fn reads(there: &mut BufReader<DuplexStream>) -> Option<Value> {
+        let mut line = String::new();
+        there.read_line(&mut line).await.unwrap();
+        serde_json::from_str(&line).ok()
+    }
+
+    #[tokio::test]
+    async fn a_call_that_was_given_up_never_gets_there() {
+        let (calls, mut there, carries) = line();
+        let ask = async |text: &str| {
+            let (reply, answer) = oneshot::channel();
+            let call = json!({"tool":"computer","args":{"actions":[{"insert":text}]}});
+            calls.send((call, reply)).await.unwrap();
+            answer
+        };
+        let first = ask("one").await;
+        assert!(reads(&mut there).await.unwrap().to_string().contains("one"));
+        drop(ask("two").await);
+        let third = ask("three").await;
+        let done = |id: u64| format!("{}\n", json!({"id":id,"result":{}}));
+        there.write_all(done(1).as_bytes()).await.unwrap();
+        assert!(first.await.unwrap().is_ok());
+        let next = reads(&mut there).await.unwrap().to_string();
+        assert!(next.contains("three") && !next.contains("two"), "{next}");
+        // In the middle of a call, or while the person still thinks about it, the whole line ends.
+        drop(third);
+        assert_eq!(reads(&mut there).await, None);
+        carries.await.unwrap();
+    }
+    #[test]
+    fn free_is_only_what_lets_an_agent_ask() {
+        let there = |field: &str, value: Value| {
+            let mut c = json!({"name":"b","system":"Linux","me":false,"online":true,"closed":false,
+                "agents":true,"screen":{"on":true,"turn":null}});
+            c[field] = value;
+            let c = listed(&c);
+            (c.state, c.missing.unwrap_or_default())
+        };
+        assert_eq!(there("me", json!(false)), (Readiness::Free, String::new()));
+        for (field, value, missing) in [
+            ("agents", json!(false), "zack computer agents on"),
+            ("closed", json!(true), "zack computer open"),
+            ("screen", json!({"on":false}), "zack screen on"),
+        ] {
+            assert_eq!(there(field, value), (Readiness::Off, missing.into()));
+        }
+        assert_eq!(there("online", json!(false)).0, Readiness::Away);
+        // Its own agent takes no road.
+        let own = json!({"name":"a","me":true,"screen":{"on":true}});
+        assert_eq!(listed(&own).state, Readiness::Free);
+    }
 }

@@ -5,7 +5,9 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, NetReportConfig, RelayMode, RelayProtocolVersion, RelayUrl,
     SecretKey,
     dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData},
-    endpoint::{PortmapperConfig, presets},
+    endpoint::{
+        ConnectOptions, Connection, IdleTimeout, PortmapperConfig, QuicTransportConfig, presets,
+    },
 };
 use n0_error::AnyError;
 use std::{
@@ -13,6 +15,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     pin::Pin,
     sync::Arc,
+    time::Duration,
 };
 use zack_proto::road::Key;
 use zeroize::Zeroizing;
@@ -110,6 +113,23 @@ pub async fn endpoint(
             "The way to your other computers does not open: {e}"
         ))
     })
+}
+/// After so long without a sign of the other side a screen is let go. Both sides keep to the shorter time of the two.
+const SCREEN_SILENCE: Duration = Duration::from_secs(6);
+/// Goes to another computer. `None`: nobody answers there.
+pub async fn connect(endpoint: &Endpoint, at: EndpointAddr, what: &[u8]) -> Option<Connection> {
+    if what != SCREEN {
+        return endpoint.connect(at, what).await.ok();
+    }
+    let silence = IdleTimeout::try_from(SCREEN_SILENCE).ok();
+    let transport = QuicTransportConfig::builder()
+        .max_idle_timeout(silence)
+        .keep_alive_interval(Duration::from_secs(1))
+        .default_path_keep_alive_interval(Duration::from_secs(1))
+        .build();
+    let options = ConnectOptions::new().with_transport_config(transport);
+    let connection = endpoint.connect_with_opts(at, what, options).await.ok()?;
+    connection.await.ok()
 }
 fn url(relay: &str) -> Result<RelayUrl> {
     relay

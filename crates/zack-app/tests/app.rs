@@ -750,6 +750,28 @@ fn an_agent_that_asks_for_a_screen_gets_an_answer() {
     assert!(!scene("screen-off").has("screen-stop"));
 }
 
+/// The yes keeps its id from the question to the end, and Stop has to be there all the time.
+#[test]
+fn after_the_yes_the_way_to_stop_it_is_there() {
+    for state in ["looks", "acts"] {
+        let mut ui = scene("screen-asks");
+        let id = ui.s().turns()[0].turn.id;
+        ui.0.update(|s, _| s.screens.answered.push(id));
+        ui.0.frame(0.0);
+        assert!(!ui.has("screen-look"), "the question is answered");
+        ui.0.update(|s, _| {
+            for c in s.computers.iter_mut().flatten() {
+                if let Some(turn) = c.screen.turn.as_mut().filter(|turn| turn.id == id) {
+                    turn.state = serde_json::from_value(serde_json::json!(state)).unwrap();
+                }
+            }
+        });
+        ui.0.frame(0.0);
+        assert!(ui.has("screen-stop"), "{state}");
+        assert_eq!(ui.s().turns()[0].turn.id, id);
+    }
+}
+
 #[test]
 fn the_handoff_says_what_enter_will_do() {
     let mut ui = scene("inbox-dark");

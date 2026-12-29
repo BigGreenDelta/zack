@@ -6,3 +6,6 @@ SET LOCAL statement_timeout = '5min';
 ALTER TABLE machines ADD COLUMN screen jsonb;
 -- The turn that somebody told to stop. The computer ends it and says so in `screen`.
 ALTER TABLE machines ADD COLUMN screen_stop uuid;
+-- The last that agents wanted and did there: a list of `zack_proto::screen::Did`. For the person of this computer and
+-- nobody else, so it is not in the audit, which a workspace shares. Never the job.
+ALTER TABLE machines ADD COLUMN screen_log jsonb;

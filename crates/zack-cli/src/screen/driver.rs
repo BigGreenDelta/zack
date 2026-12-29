@@ -220,7 +220,7 @@ fn command(program: &Path, home: &Path, session: &Session) -> Command {
 
 /// It runs as long as this lives. What the agent opened stays open.
 pub struct Driver {
-    _child: Child,
+    child: Child,
     to: ChildStdin,
     from: BufReader<ChildStdout>,
     count: u64,
@@ -255,7 +255,7 @@ impl Driver {
         let mut driver = Self {
             to: to.ok_or_else(gone)?,
             from: BufReader::new(from.ok_or_else(gone)?),
-            _child: child,
+            child,
             count: 0,
             #[cfg(target_os = "macos")]
             _screen,
@@ -267,6 +267,10 @@ impl Driver {
         let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
         driver.say(&ready).await?;
         Ok(driver)
+    }
+    /// Returns once it runs no more.
+    pub async fn end(mut self) {
+        let _ = timeout(Duration::from_secs(5), self.child.kill()).await;
     }
     async fn say(&mut self, message: &Value) -> Result<()> {
         let line = format!("{message}\n");
@@ -301,16 +305,19 @@ impl Driver {
     pub async fn call(&mut self, tool: ScreenTool, args: &Map<String, Value>) -> Result<Value> {
         let params = json!({"name":tool.as_str(),"arguments":args});
         let answer = timeout(CALL, self.ask("tools/call", params)).await;
-        let mut answer =
-            answer.map_err(|_| Error::invalid("The screen did not answer in time."))??;
+        let mut answer = answer
+            .map_err(|_| Error::invalid(format!("The screen did not answer in time. {LOOK}")))??;
         let blocks = answer["content"].as_array_mut().map(std::mem::take);
         let blocks = blocks.unwrap_or_default().into_iter().filter_map(block);
         let blocks: Vec<Value> = blocks.collect();
         Ok(json!({"content":blocks,"isError":answer["isError"] == true}))
     }
 }
+/// Whoever sends the same again may type it twice.
+pub const LOOK: &str =
+    "Nobody knows how far the last call got. Look at the screen first and go on from what you see.";
 fn ended() -> Error {
-    Error::invalid("cua-driver ended. Make the call again.")
+    Error::invalid(format!("cua-driver ended. {LOOK}"))
 }
 /// Longer texts are cut. They are a list of everything on the screen, and `query` finds the right part.
 const TEXT: usize = 24_000;

@@ -26,11 +26,14 @@ pub struct Listed {
     /// The one you run on.
     pub here: bool,
     pub state: Readiness,
+    /// What its person has to run there first, if it is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Readiness {
-    /// Its person did not turn it on.
+    /// Its person did not allow it, see `missing`.
     Off,
     /// It has no connection now.
     Away,
@@ -80,6 +83,49 @@ pub struct Screen {
     /// Its person lets agents ask for it.
     pub on: bool,
     pub turn: Option<Turn>,
+    /// How the one before ended, for the history of its person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<Past>,
+}
+/// Who it was and how it ended. Never what for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Past {
+    pub id: Id,
+    pub from: String,
+    pub agent: String,
+    pub how: Ended,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ended {
+    /// A person said no.
+    Refused,
+    Unanswered,
+    /// The button.
+    Stopped,
+    /// Pressed twice at that computer.
+    Escape,
+    /// A person turned the screen off for agents.
+    Off,
+    Time,
+    /// The agent was done, or its line broke.
+    Left,
+    /// The server did not hear of it, so nobody could act.
+    Unheard,
+}
+/// One line of the history of a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Did {
+    pub at: Time,
+    pub from: String,
+    pub agent: String,
+    pub what: What,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    Now(TurnState),
+    Ended(Ended),
 }
 /// One agent that has the screen, or asks for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,9 +158,6 @@ impl Turn {
     pub const LONGEST_AGENT: usize = 80;
     /// Whether a person could read this on a card. `now`: nobody holds a screen longer than allowed.
     pub fn is_sound(&self, now: Time) -> bool {
-        let short = |text: &str, most: usize| {
-            (1..=most).contains(&text.chars().count()) && !text.chars().any(char::is_control)
-        };
         let hours =
             chrono::Duration::hours(i64::from(LONGEST_HOURS)) + chrono::Duration::minutes(5);
         short(&self.from, 64)
@@ -122,6 +165,14 @@ impl Turn {
             && short(&self.job, Self::LONGEST_JOB)
             && self.until <= now + hours
     }
+}
+impl Past {
+    pub fn is_sound(&self) -> bool {
+        short(&self.from, 64) && short(&self.agent, Turn::LONGEST_AGENT)
+    }
+}
+fn short(text: &str, most: usize) -> bool {
+    (1..=most).contains(&text.chars().count()) && !text.chars().any(char::is_control)
 }
 /// One line for a card: no line breaks or other signs that move the text around it.
 pub fn plain(text: &str, most: usize) -> String {

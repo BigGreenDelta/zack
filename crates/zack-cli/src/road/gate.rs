@@ -38,10 +38,10 @@ use tokio::{
     time::timeout,
 };
 use zack_proto::{
-    Time,
+    Id, Time,
     road::{
-        Belongs, CODE, Computers, Key, LINE_KEY, LINE_MINUTES, Level, Said, Stop, free_name,
-        is_name, letters,
+        Belongs, CODE, Computer, Computers, Key, LINE_KEY, LINE_MINUTES, Level, Said, Stop,
+        free_name, is_name, letters,
     },
 };
 
@@ -272,7 +272,7 @@ impl Road {
         };
         let mut known = me.screen.clone();
         if let Some(turn) = known.turn.as_mut().filter(|turn| turn.stopping) {
-            self.desk.stop(Some(turn.id));
+            self.desk.stop(turn.id);
             turn.stopping = false;
         }
         let ours = self.desk.screen();
@@ -455,7 +455,10 @@ impl Road {
         let name = self.name(&who);
         let end = Arc::new(Notify::new());
         let (again, mut ways) = Arrivals::new(first);
-        held(&self.again).insert(visit.clone(), (who, again));
+        // A shell waits for whoever lost the connection. What moves on a screen ends with it, and a new one asks anew.
+        if what == For::Work {
+            held(&self.again).insert(visit.clone(), (who, again));
+        }
         let entry = Visit {
             what,
             who,
@@ -558,7 +561,10 @@ impl Road {
             return;
         }
         // Whoever does not answer a question is one that asks for the screen.
-        let agent = matches!(word, Word::Use { .. });
+        let asks = match &word {
+            Word::Use { agent, .. } => Some(crate::screen::name(agent)),
+            Word::Answer { .. } => None,
+        };
         let Ok(mut first) = serde_json::to_vec(&word) else {
             return;
         };
@@ -567,7 +573,16 @@ impl Road {
         let me = self.own().map(|own| self.name(&own.me()));
         let is_me = |name: &str| me.as_deref() == Some(name);
         match name {
-            Some(name) if !is_me(name) => self.reach(For::Screen, name, agent, read, write).await,
+            Some(name) if !is_me(name) => {
+                if let Some(agent) = &asks {
+                    log::agent(&self.dir, name, agent, "asks for screen");
+                }
+                self.reach(For::Screen, name, asks.is_some(), read, write)
+                    .await;
+                if let Some(agent) = &asks {
+                    log::agent(&self.dir, name, agent, "left screen");
+                }
+            }
             _ => {
                 if write.write_all(b"{\"ok\":true}\n").await.is_err() {
                     return;
@@ -956,17 +971,17 @@ impl Road {
         self.desk.switch(on)
     }
     /// Ends what an agent does at a screen, `None`: at this one. For another one the server passes it on.
-    pub async fn stop_screen(&self, name: Option<&str>) -> Result<()> {
+    /// `turn`: the one that the person saw, and no later one.
+    pub async fn stop_screen(&self, name: Option<&str>, turn: Id) -> Result<()> {
+        let over = || Error::invalid("This is over already. Look who has the screen now.");
         let Some(name) = name else {
-            self.desk.stop(None);
-            return Ok(());
+            return self.desk.stop(turn).then_some(()).ok_or_else(over);
         };
         self.refresh(Duration::ZERO).await?;
         let list = self.list().map(|list| list.computers).unwrap_or_default();
         let found = list.iter().find(|c| !c.removed && c.name == name);
-        let found = found.and_then(|c| Some((c.id, c.screen.turn.as_ref()?.id)));
-        let (id, turn) =
-            found.ok_or_else(|| Error::invalid(format!("No agent has the screen of {name}.")))?;
+        let is_it = |c: &&Computer| c.screen.turn.as_ref().is_some_and(|now| now.id == turn);
+        let id = found.filter(is_it).ok_or_else(over)?.id;
         let input = json!({"id":id,"turn":turn});
         self.client.post(&format!("{SCREEN}/stop"), &input).await?;
         self.refresh(Duration::ZERO).await
@@ -1120,8 +1135,8 @@ impl Dial<'_> {
         };
         let endpoint = self.road.there().await?;
         let at = net::at(&self.key, &self.relay)?;
-        let connection = timeout(ANSWER, endpoint.connect(at, what)).await;
-        let connection = connection.ok().and_then(|c| c.ok()).ok_or_else(away)?;
+        let connection = timeout(ANSWER, net::connect(&endpoint, at, what)).await;
+        let connection = connection.ok().flatten().ok_or_else(away)?;
         let (mut to, from) = connection.open_bi().await.map_err(|_| away())?;
         let hello = Hello {
             visit: self.visit.clone(),
@@ -1171,6 +1186,9 @@ impl Ways for Dial<'_> {
     async fn next(&mut self, got: u64) -> Option<Way> {
         if let Some(first) = self.first.take() {
             return Some(first);
+        }
+        if self.what == For::Screen {
+            return None;
         }
         let out = |reason| matches!(reason, ConnectionError::ApplicationClosed(why) if why.error_code == OUT.into());
         if self

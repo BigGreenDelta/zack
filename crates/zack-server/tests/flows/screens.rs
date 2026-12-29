@@ -2,6 +2,7 @@
 //! its relay between them, `zack mcp` as an agent client starts it, and a person in a terminal. What sees the screen is
 //! a stand-in here. `a_real_program_is_used_over_the_road` has the real one, a real display and a real program.
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout};
 
@@ -76,6 +77,13 @@ impl Agent {
         self.send(method, params).await;
         self.answer().await
     }
+    /// The client cancels the call that waits. It gets no answer.
+    async fn gives_up(&mut self) {
+        let line = json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":self.count}});
+        let line = format!("{line}\n");
+        self.to.write_all(line.as_bytes()).await.unwrap();
+    }
     async fn state(&mut self, name: &str) -> String {
         let list = json!({"name":"zack_read","arguments":{"op":"screen.list"}});
         let list = self.ask("tools/call", list).await;
@@ -118,7 +126,8 @@ fn words(result: &Value) -> &str {
 impl Computer {
     /// Starts its listener again, where a program finds a screen.
     async fn with_screen(&mut self, stack: &Stack, env: &[(&str, &str)]) {
-        self.listener.kill().await.unwrap();
+        // It may be gone already.
+        let _ = self.listener.kill().await;
         let mut command = self.cli.command(&["daemon", "--foreground"]).await;
         let proxy = stack.env.iter().find(|(name, _)| *name == "HTTPS_PROXY");
         let (name, value) = proxy.unwrap();
@@ -129,10 +138,10 @@ impl Computer {
         self.is_up().await;
     }
     /// A person at a terminal of this computer, who presses this once the card is there.
-    async fn person(&self, line: &str, keys: &str) -> String {
-        self.person_with(line, keys, &[]).await
+    async fn at_screen(&self, line: &str, keys: &str) -> String {
+        self.at_screen_with(line, keys, &[]).await
     }
-    async fn person_with(&self, line: &str, keys: &str, env: &[(&str, &str)]) -> String {
+    async fn at_screen_with(&self, line: &str, keys: &str, env: &[(&str, &str)]) -> String {
         let args: Vec<&str> = line.split(' ').collect();
         let mut command = self.cli.command(&args).await;
         command.envs(env.iter().copied());
@@ -150,15 +159,26 @@ impl Computer {
         let said = screen.lock().unwrap().clone();
         said
     }
+    /// What the app gets as the id of the agent there.
+    async fn turn_of(&self, name: &str) -> Value {
+        let list = self
+            .cli
+            .run(&["screen", "say"], "{\"do\":\"list\"}\n")
+            .await;
+        let list: Value = serde_json::from_slice(&list.stdout).unwrap();
+        let all = list["computers"].as_array().unwrap();
+        let one = all.iter().find(|c| c["name"] == name).unwrap();
+        one["screen"]["turn"]["id"].clone()
+    }
     async fn turns_on(&self, env: &[(&str, &str)]) {
-        let said = self.person_with("screen on", "", env).await;
+        let said = self.at_screen_with("screen on", "", env).await;
         assert!(said.contains("may ask for the screen"), "{said}");
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_uses_the_screen_of_another_computer() {
-    let stack = Stack::new().await;
+    let mut stack = Stack::new().await;
     let mut a = Computer::first(&stack).await;
     let mut b = a.add(&stack, "b", false).await;
     let place = Temp::new();
@@ -176,22 +196,26 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     let reached = || fs::read_to_string(format!("{driver}.log")).unwrap_or_default();
     let mut agent = Agent::of(&a).await;
 
+    // The helper that adds a computer allows agents there. Without that nothing is open.
+    b.at_screen("computer agents off", "").await;
     // Closed until a person says otherwise.
     assert_eq!(agent.state("b").await, "off");
     let no = agent.fails("b", "Look", "apps", json!({})).await;
-    assert!(no.contains("does not let agents use"), "{no}");
+    assert!(no.contains("b lets no agents in"), "{no}");
     // An agent has no terminal.
     let no = b.cli.run(&["screen", "on"], "").await;
     assert!(show(&no.stderr).contains("Only a person can"));
     b.turns_on(&env).await;
-    agent.until("b", "free").await;
     // The switch for every work of an agent there counts for the screen too, with the same words.
     let no = agent.fails("b", "Look", "apps", json!({})).await;
     assert!(
         no.contains("b lets no agents in") && no.contains("zack computer agents on"),
         "{no}"
     );
-    b.person("computer agents on", "").await;
+    // Nothing is offered that a call would not get.
+    assert_eq!(agent.state("b").await, "off");
+    b.at_screen("computer agents on", "").await;
+    agent.until("b", "free").await;
 
     // The person at the first computer lets it look, and nothing else.
     let job = "Read the open letter";
@@ -200,7 +224,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         .await;
     seen_in_list(&a, "asks for it").await;
     assert_eq!(reached(), "", "nothing runs before the yes");
-    let card = a.person("screen allow b", "\r").await;
+    let card = a.at_screen("screen allow b", "\r").await;
     assert!(
         card.contains(job) && card.contains("test-agent") && card.contains("may look there now"),
         "{card}"
@@ -239,7 +263,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     // Nothing of Zack's is in reach of the program that sees the screen.
     let started: Value = serde_json::from_str(reached().lines().next().unwrap()).unwrap();
     assert_eq!(started["env"], json!([]), "{started}");
-    assert!(!text(&started["args"].to_string()).contains("foreground"));
+    assert!(!started["args"].to_string().contains("foreground"));
 
     // Another job is another question. The yes to the first one is gone with it.
     let job = "Read the calendar";
@@ -252,7 +276,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         list.contains(job) && !list.contains("Read the open letter"),
         "{list}"
     );
-    let card = a.person("screen allow b", "\r").await;
+    let card = a.at_screen("screen allow b", "\r").await;
     assert!(card.contains("may look there now"), "{card}");
     assert_eq!(words(&agent.answer().await), "7 Editor");
     let started = reached();
@@ -289,7 +313,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         .send("tools/call", Agent::call("b", job, "apps", &json!({})))
         .await;
     seen_in_list(&a, "asks for it").await;
-    let card = a.person("screen allow b --hours 8", "a\r").await;
+    let card = a.at_screen("screen allow b --hours 8", "a\r").await;
     assert!(card.contains("may act there now"), "{card}");
     assert_eq!(words(&agent.answer().await), "7 Editor");
     let typed = json!({"view":1,"actions":[{"type":{"row":0,"value":"Dear Ada"}}]});
@@ -302,7 +326,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         "computer open".into(),
         "screen on".into(),
     ] {
-        let refused = b.person(&line, "").await;
+        let refused = b.at_screen(&line, "").await;
         assert!(
             refused.contains("An agent uses this computer now"),
             "{line}: {refused}"
@@ -370,21 +394,118 @@ async fn an_agent_uses_the_screen_of_another_computer() {
         ]
     );
 
+    // Its person reads later who it was, from where, at which computer and how it ended. Nobody else does.
+    let page = stack.page_of_computers().await;
+    let (_, history) = page.split_once("What agents did at your screens").unwrap();
+    for word in [
+        format!("test-agent on {}, at the screen of b", a.name()),
+        "asked for the screen".into(),
+        "may look now".into(),
+        "may look and act now".into(),
+        "a person stopped it".into(),
+    ] {
+        assert!(history.contains(&word), "{word}: {history}");
+    }
+    for secret in [job, "Read the open letter", "Dear Ada"] {
+        assert!(!page.contains(secret), "{secret}");
+    }
+    sqlx::query(
+        "INSERT INTO actors(workspace_id,name,handle,kind,role,verified_email)
+         VALUES($1,'noor','noor','human','member','noor@example.test')",
+    )
+    .bind(stack.ws)
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    let session = stack.session("noor@example.test").await;
+    let theirs = std::mem::replace(&mut stack.cookie, session);
+    let page = stack.page_of_computers().await;
+    assert!(
+        page.contains("None yet") && !page.contains("test-agent"),
+        "{page}"
+    );
+    stack.cookie = theirs;
+    let log = a.says(&["computer", "log"]).await;
+    assert!(
+        log.contains("test-agent: went from here and asked for the screen there"),
+        "{log}"
+    );
+
+    // An old no or stop does not hit the next one.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let first = Agent::call("b", "First job", "apps", &json!({}));
+    agent.send("tools/call", first).await;
+    seen_in_list(&a, "First job").await;
+    let old = a.turn_of("b").await;
+    // Its client gives up on the call. The card goes, and nothing of it runs.
+    let ran = reached();
+    agent.gives_up().await;
+    let until = Instant::now() + Duration::from_secs(10);
+    while a.says(&["screen", "list"]).await.contains("First job") {
+        assert!(Instant::now() < until, "the card stays");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(reached(), ran);
+    let job = "Second job";
+    agent
+        .send("tools/call", Agent::call("b", job, "apps", &json!({})))
+        .await;
+    seen_in_list(&a, job).await;
+    let say = json!({"do":"stop","on":"b","id":old}).to_string() + "\n";
+    let late = a.cli.run(&["screen", "say"], &say).await;
+    assert!(show(&late.stderr).contains("over already"), "{late:?}");
+    assert!(a.says(&["screen", "list"]).await.contains(job));
+    a.at_screen("screen allow b", "a\r").await;
+    assert_eq!(words(&agent.answer().await), "7 Editor");
+
+    // The computer of the agent is gone in the middle of an act. The other one waits for nobody: the program ends,
+    // and the next agent asks again.
+    let slow = json!({"query":"slow"});
+    let running = || reached().matches("slow").count();
+    let before = running();
+    agent
+        .send("tools/call", Agent::call("b", job, "computer", &slow))
+        .await;
+    while running() == before {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let all = reached();
+    let started = all.lines().rfind(|line| line.contains("\"pid\"")).unwrap();
+    let started: Value = serde_json::from_str(started).unwrap();
+    let process = format!("/proc/{}/stat", started["pid"]);
+    a.listener.kill().await.unwrap();
+    let until = Instant::now() + Duration::from_secs(12);
+    while fs::read_to_string(&process).is_ok_and(|s| !s.contains(") Z")) {
+        assert!(Instant::now() < until, "it goes on without a line");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!b.says(&["screen", "list"]).await.contains(job));
+    let lost = agent.answer().await.to_string();
+    assert!(
+        lost.contains("Look at the screen first") && !lost.contains("again to go on"),
+        "{lost}"
+    );
+    a.with_screen(&stack, &env).await;
+    agent.until("b", "free").await;
+    agent
+        .send("tools/call", Agent::call("b", job, "apps", &json!({})))
+        .await;
+    seen_in_list(&a, "asks for it").await;
+    b.says(&["screen", "no"]).await;
+    assert!(agent.answer().await.to_string().contains("said no"));
+
     // From one that may not come here an agent cannot even ask.
     a.turns_on(&env).await;
-    a.person("computer agents on", "").await;
+    a.at_screen("computer agents on", "").await;
     let mut other = Agent::of(&b).await;
     let name = a.name();
-    other.until(&name, "free").await;
     let no = other.fails(&name, "Look around", "apps", json!({})).await;
     assert!(no.contains("does not let b in"), "{no}");
     // Without the switch for agents the next one stands before the same door again.
-    b.person("computer agents off", "").await;
+    b.at_screen("computer agents off", "").await;
+    agent.until("b", "off").await;
     let no = agent.fails("b", "Look again", "apps", json!({})).await;
     assert!(no.contains("b lets no agents in"), "{no}");
-    // Off means off.
-    b.says(&["screen", "off"]).await;
-    agent.until("b", "off").await;
 }
 /// Waits until `zack screen list` on this computer shows it.
 async fn seen_in_list(computer: &Computer, what: &str) {
@@ -472,7 +593,7 @@ async fn a_real_program_is_used_over_the_road() {
     let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, &**v)).collect();
     b.with_screen(&stack, &env).await;
     b.turns_on(&env).await;
-    b.person("computer agents on", "").await;
+    b.at_screen("computer agents on", "").await;
     let mut agent = Agent::of(&a).await;
     agent.until("b", "free").await;
 
@@ -482,7 +603,7 @@ async fn a_real_program_is_used_over_the_road() {
         .send("tools/call", Agent::call("b", job, "apps", &launch))
         .await;
     seen_in_list(&a, "asks for it").await;
-    let card = a.person("screen allow b", "a\r").await;
+    let card = a.at_screen("screen allow b", "a\r").await;
     assert!(card.contains("may act there now"), "{card}");
     println!("opened: {}", words(&agent.answer().await));
     let line = "Zack was here over the road";
