@@ -599,7 +599,8 @@ impl State {
         }
     }
     /// Makes records from the fields of the protocol, as one step to undo. A new contact and a new
-    /// company belong to nobody unless `owner` says so. A deal starts in the first stage.
+    /// company belong to nobody unless `owner` says so. A deal starts in the first stage. One that
+    /// another one of them points at brings its `id`.
     pub fn new_records(
         &mut self,
         msg: impl Into<String>,
@@ -630,7 +631,11 @@ impl State {
             if let Some(data) = data.as_object_mut() {
                 data.retain(|_, v| !v.is_null());
             }
-            made.push((RecordId::new(kind, new_id()), data));
+            let id = data["id"].as_str().map_or_else(new_id, str::to_owned);
+            if let Some(data) = data.as_object_mut() {
+                data.remove("id");
+            }
+            made.push((RecordId::new(kind, id), data));
         }
         self.change(msg, |db| {
             for (r, data) in &made {

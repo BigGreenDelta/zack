@@ -2,8 +2,8 @@
 use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{
-    self, AgentState, Ask, AskKind, Clock, Closed, CrmKind, Db, Does, Filter, Heard, Opt, RecordId,
-    St, Suggested,
+    self, AgentState, Ask, AskKind, Clock, Closed, CrmKind, Db, DealStage, Does, Filter, Heard, Opt, RecordId,
+    St, StageKind, Suggested,
 };
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
@@ -11,6 +11,7 @@ use crate::signin::{Agent, Step};
 use crate::state::adding::{Add, Item, Stage};
 use crate::state::contacts::ContactAct;
 use crate::state::crm::CrmAct;
+use crate::state::crm_lists::{Aim as Beside, Column, Do as List};
 use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::time::bring::{Tried, Whose};
@@ -23,7 +24,7 @@ use rune::TextEdit;
 use serde_json::json;
 use zack_i18n::{own, own_answer};
 use zack_proto::{
-    LockState, Presence,
+    CrmLayout, LockState, Presence,
     card::{Base, suggestion},
     now::{Doing, Verb},
     parts::Part,
@@ -46,6 +47,23 @@ fn at_agents(s: &mut State) {
 }
 fn issues(s: &mut State) {
     at(s, [Act::Go(Screen::Issues)]);
+}
+/// A list of records after these steps.
+fn records<const N: usize>(s: &mut State, screen: Screen, all: [List; N]) {
+    at(s, [Act::Go(screen)]);
+    at(s, all.map(|a| Act::Crm(CrmAct::Lists(a))));
+}
+/// The first records of a list, as it stands on screen.
+fn first<const N: usize>(s: &mut State, of: CrmKind, skip: usize) -> [String; N] {
+    let screen = match of {
+        CrmKind::Deal => Screen::Deals,
+        CrmKind::Company => Screen::Companies,
+        _ => Screen::Contacts,
+    };
+    records(s, screen, []);
+    let list = s.crm_list();
+    let id = |n: usize| list.rows.get(n).map(|n| list.id(&s.db, *n).to_owned());
+    std::array::from_fn(|n| id(n + skip).unwrap_or_default())
 }
 fn palette(s: &mut State, q: &str) {
     issues(s);
@@ -1566,6 +1584,92 @@ pub static SCENES: &[Scene] = &[
     ("crm-peek", |s| {
         let on = RecordId::new(CrmKind::Company, &*s.db.companies[0].id);
         at(s, [Act::Go(Screen::Companies), Act::Crm(CrmAct::Peek(on))]);
+    }),
+    ("crm-contacts-board", |s| {
+        records(s, Screen::Contacts, [List::Layout(CrmLayout::Board)])
+    }),
+    ("crm-deals-list", |s| {
+        records(s, Screen::Deals, [List::Layout(CrmLayout::List)])
+    }),
+    ("crm-list-sorted", |s| {
+        let by = List::Sort("last".into());
+        records(s, Screen::Contacts, [by, List::SortMenu])
+    }),
+    ("crm-list-columns", |s| {
+        records(s, Screen::Companies, [List::Columns])
+    }),
+    ("crm-list-picked", |s| {
+        let ids = first(s, CrmKind::Contact, 4).map(List::Pick);
+        records(s, Screen::Contacts, ids)
+    }),
+    ("crm-list-owner", |s| {
+        let [id] = first(s, CrmKind::Contact, 2);
+        records(s, Screen::Contacts, [List::Edit(id, "owner".into())])
+    }),
+    ("crm-list-date", |s| {
+        let [id] = first(s, CrmKind::Deal, 1);
+        let edit = List::Edit(id, "close_on".into());
+        records(s, Screen::Deals, [List::Layout(CrmLayout::List), edit])
+    }),
+    ("crm-list-wrong", |s| {
+        let [id] = first(s, CrmKind::Deal, 1);
+        let edit = List::Edit(id, "cents".into());
+        records(s, Screen::Deals, [List::Layout(CrmLayout::List), edit]);
+        if let Some(cell) = &mut s.crm.lists.cell {
+            cell.entry.text = TextEdit::new("a lot");
+        }
+        records(s, Screen::Deals, [List::Done(0)]);
+    }),
+    ("crm-list-there", |s| {
+        let name = s.db.contacts[3].name.clone();
+        records(s, Screen::Contacts, []);
+        s.crm.lists.add = TextEdit::new(name);
+        s.crm_add_typed();
+    }),
+    ("crm-list-menu", |s| {
+        let by = List::Sort("name".into());
+        records(s, Screen::Companies, [by, List::TabMenu])
+    }),
+    ("crm-list-name", |s| {
+        records(s, Screen::Companies, [List::NameView(None)]);
+        s.crm.lists.naming.name = TextEdit::new("Companies in Berlin");
+    }),
+    ("crm-list-found", |s| {
+        records(s, Screen::Contacts, []);
+        s.crm.lists.find = TextEdit::new("nobody at all");
+        s.crm_found();
+    }),
+    ("crm-list-empty", |s| {
+        s.db.contacts = vec![].into();
+        records(s, Screen::Contacts, []);
+    }),
+    ("crm-deals-empty", |s| {
+        s.db.deals = vec![].into();
+        records(s, Screen::Deals, []);
+    }),
+    ("crm-deal-form", |s| {
+        records(s, Screen::Deals, []);
+        s.crm.lists.add = TextEdit::new("Website, 4200");
+        records(s, Screen::Deals, [List::Longer]);
+    }),
+    ("crm-deal-lost", |s| {
+        let [id] = first(s, CrmKind::Deal, 1);
+        records(s, Screen::Deals, []);
+        let lost = |x: &&DealStage| x.kind == StageKind::Lost;
+        let to = s.db.pipelines[0].stages.iter().find(lost);
+        let to = to.map(|x| x.id.to_string()).unwrap_or_default();
+        records(s, Screen::Deals, [List::Drop(vec![id], to, None)]);
+    }),
+    ("crm-deals-held", |s| {
+        records(s, Screen::Deals, []);
+        let list = s.crm_list();
+        let [from, to] = [0, 1].map(|n| &list.columns[n]);
+        let card = |c: &Column, n: usize| list.id(&s.db, c.rows[n]).to_owned();
+        let (lift, beside) = (card(from, 0), card(to, 1));
+        let column = to.key.clone();
+        let beside = Some((beside, false));
+        s.crm.lists.aim = Some(Beside { column, beside });
+        s.lift = Some(lift);
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),

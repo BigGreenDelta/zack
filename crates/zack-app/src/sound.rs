@@ -1,4 +1,4 @@
-//! Five quiet sounds, for things that happen while you look elsewhere, and a click for buttons that
+//! Six quiet sounds, for things that happen while you look elsewhere, and a click for buttons that
 //! stays off until somebody wants it. Made with earshot, no
 //! recordings. The system's own mute and volume apply, and no device stays open while nothing sounds.
 use rune::{AudioClip, AudioClipPlayer};
@@ -14,6 +14,8 @@ pub enum Sound {
     Waiting,
     /// A card landed in another column.
     Drop,
+    /// A deal is won.
+    Won,
     /// An agent connected.
     Connected,
     /// The server refused a change.
@@ -22,10 +24,11 @@ pub enum Sound {
     Click,
 }
 impl Sound {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Answer,
         Self::Waiting,
         Self::Drop,
+        Self::Won,
         Self::Connected,
         Self::Refused,
         Self::Click,
@@ -35,6 +38,7 @@ impl Sound {
             Self::Answer => include_bytes!("../assets/sounds/answer.wav"),
             Self::Waiting => include_bytes!("../assets/sounds/waiting.wav"),
             Self::Drop => include_bytes!("../assets/sounds/drop.wav"),
+            Self::Won => include_bytes!("../assets/sounds/won.wav"),
             Self::Connected => include_bytes!("../assets/sounds/connected.wav"),
             Self::Refused => include_bytes!("../assets/sounds/refused.wav"),
             Self::Click => include_bytes!("../assets/sounds/click.wav"),
