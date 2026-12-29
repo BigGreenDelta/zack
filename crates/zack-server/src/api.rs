@@ -16,7 +16,7 @@ use serde_json::Value;
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use zack_core::{
     Deadline, Envelope, Output,
-    access::{Viewer, Why, why, wrong_field},
+    access::{Viewer, Why, said, why, wrong_field},
     audit,
     rights::{self, Outline},
     sync,
@@ -346,6 +346,10 @@ pub(crate) async fn failure(
         return error;
     }
     let mut error = problem(code, None);
+    if let Some(said) = said() {
+        (error.message, error.next_step) = (said.message, said.next);
+        return error;
+    }
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (

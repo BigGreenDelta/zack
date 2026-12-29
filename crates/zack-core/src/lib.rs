@@ -220,6 +220,10 @@ impl Core {
                 Input::Search(input) => meaning::question(self, input).await,
                 _ => None,
             };
+            // Reading writes nothing, so what every team has from the start is made before.
+            if matches!(envelope.input, Input::CrmSetup(_)) {
+                crm::setup::begin(self, p).await?;
+            }
             let mut tx = self.read(p).await?;
             // A revoked connection reads nothing, whatever the operation checks itself.
             access::Viewer::load(&mut tx, p).await?;
