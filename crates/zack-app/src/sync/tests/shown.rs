@@ -1089,6 +1089,8 @@ fn words_in_sight(height: f32, low: bool) {
     // What the jump to the answers left out is still missing.
     d.keys("1");
     d.ignored(REST);
+    // What the key itself brought into sight counts at once. What the wheel brings needs its moment.
+    d.wait(1.5);
     read(&mut d);
     d.keys("1");
     d.ignored(END);
@@ -1181,10 +1183,8 @@ fn enter_reads_on_until_all_of_it_was_in_sight() {
     let mut d = Desk::new("i2");
     d.sync(|d| rewrites(d, 0, "Initial text", &new));
     d.wait(1.0);
-    while !d.ui.state.db.inbox[0].suggested.as_ref().unwrap().full {
-        d.enter();
-        d.wait(0.5);
-    }
+    d.keys("3");
+    assert!(d.ui.state.db.inbox[0].suggested.as_ref().unwrap().full);
     d.wait(1.0);
     assert!(d.below("replace the old contract") > 0.0);
     assert!(d.enters("replace the old contract") > 1);
@@ -1387,21 +1387,22 @@ fn a_message_has_a_place_of_its_own() {
             apart(&d, &what);
             d.poke(&what);
 
-            // The number counts for what is in sight. The rest is still to be read, and that is said
-            // in the same place.
+            // The number counts for what is in sight. The rest is still to be read. That is said in the
+            // same place, and the card goes there.
             assert_eq!(d.ui.state.unread(), long, "{what}");
             if long {
                 d.keys("1");
                 d.ignored(REST);
                 d.next(0.0);
                 d.next(0.5);
-                assert_eq!(d.places(), still, "{what}: the refusal moved the card");
+                let rest = d.places();
+                assert_ne!(rest, still, "{what}: it did not go to the rest");
                 apart(&d, &what);
                 d.poke(&what);
                 // The way on works beside it.
                 d.click("read-on");
                 d.wait(0.0);
-                assert_ne!(d.places(), still, "{what}: it did not read on");
+                assert_ne!(d.places(), rest, "{what}: it did not read on");
                 assert_eq!(d.sent(), []);
             } else {
                 assert!(d.rect("toast").is_some(), "{what}");
@@ -1469,7 +1470,7 @@ fn a_card_in_sight_takes_one_enter() {
     d.sync(|d| suggests(d, 0, "title", "One"));
     d.wait(0.5);
     assert!(!d.ui.state.unread());
-    assert_eq!(d.enters("One"), 0);
+    d.enter();
     assert_eq!(d.answered("i2")["decision"], "approve");
     // Whoever walks to one need not wait either.
     let mut d = Desk::new("i1");
@@ -1503,6 +1504,8 @@ fn a_card_that_changes_while_somebody_reads_starts_anew() {
         d.wait(0.5);
     }
     d.enter();
+    assert_eq!(d.sent(), []);
+    d.keys("1");
     assert_eq!(d.answered("i2")["decision"], "approve");
 }
 
@@ -1666,6 +1669,8 @@ fn a_suggestion_in_full_is_a_new_version_and_stays_open() {
     d.enter();
     assert!(full(&d) && d.sent().is_empty());
     d.enter();
+    assert_eq!(d.sent(), []);
+    d.keys("1");
     d.ignored(CHANGED);
     d.wait(0.5);
     // News about something else leave it as it is, and cost no wait.
@@ -1756,7 +1761,14 @@ fn whoever_presses_end_is_led_to_the_rest_or_can_answer() {
     assert_eq!(d.sent(), []);
     assert!(!d.toast().contains("Not counted"), "said “{}”", d.toast());
     d.wait(0.5);
-    assert!(d.enters("Reference 59 of 1999") > 0);
+    while d.ui.state.unread() {
+        d.enter();
+        assert_eq!(d.sent(), []);
+        d.wait(0.5);
+    }
+    d.enter();
+    assert_eq!(d.sent(), []);
+    d.keys("1");
     assert_eq!(d.answered("i2")["decision"], "approve");
 
     // Turning it down needs none of it.
