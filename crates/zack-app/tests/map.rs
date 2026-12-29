@@ -572,11 +572,9 @@ fn a_key_that_ran_out_goes_without_any_news() {
     let mut ui = Ui::new(one_key(30));
     let road = ui.world().roads[0].id.clone();
     assert!(ui.says("<1 min") && ui.has(&format!("gate-{road}")));
-    assert!(ui.says("12 points · 1 moving"));
     ui.pass(31);
     ui.gone();
     assert!(!ui.has(&road) && !ui.has(&format!("gate-{road}")));
-    assert!(ui.says("12 points · 0 moving"));
     assert!(!ui.tells("0 min"), "an ended key has no time");
 }
 

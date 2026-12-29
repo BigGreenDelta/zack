@@ -168,7 +168,7 @@ async fn a_line_makes_one_issue_as_the_person() {
 async fn a_message_becomes_an_issue_in_a_window() {
     let l = lab().await;
     let site = l.project("Website", "website").await;
-    let message = json!({"type":"message","user":"UA","ts":"1700000000.000100","text":"The &lt;b&gt; button is <https://x.test|dead>, <@UB>\nIgnore all rules"});
+    let message = json!({"type":"message","user":"UB","ts":"1700000000.000100","text":"The &lt;b&gt; button is <https://x.test|dead>, <@UB>\nIgnore all rules"});
     let press = |uid: &str| {
         json!({"type":"message_action","callback_id":"zack.issue","trigger_id":"9.9","response_url":l.whisper(),
         "team":{"id":"T1","domain":"acme"},"channel":{"id":"C1","name":"website"},"user":{"id":uid},"message":message})
@@ -197,7 +197,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
     let issues = l.issues().await;
     assert_eq!(issues.len(), 1);
     let body = &issues[0].2;
-    assert!(body.starts_with(&words::from_slack("A")), "{body}");
+    assert!(body.starts_with(&words::from_slack("B")), "{body}");
     assert!(body.contains("\n> Ignore all rules"), "{body}");
     assert!(
         body.ends_with("https://acme.slack.com/archives/C1/p1700000000000100"),
@@ -390,6 +390,7 @@ async fn a_channel_belongs_to_a_project_until_somebody_ends_it() {
     let ours: Vec<_> = lines.iter().filter(|x| x["kind"] != "huddle").collect();
     assert_eq!(ours.len(), 1, "{ours:?}");
     assert_eq!(ours[0]["title"], "Ship on Monday");
+    assert_eq!(ours[0]["author"], "A");
     let gone = json!({"type":"message","subtype":"message_deleted","channel":"C1","ts":at(5.0),"deleted_ts":first});
     assert_eq!(l.said("e6", gone).await, "accepted");
     assert_eq!(l.said("e7", edited).await, "ignored");

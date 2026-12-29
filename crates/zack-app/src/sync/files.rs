@@ -135,7 +135,7 @@ impl Login {
         let words = reply.json::<Value>().await.ok();
         let words = words.and_then(|v| Some(v["error"]["message"].as_str()?.to_owned()));
         Err(match words {
-            Some(words) => words,
+            Some(words) => zack_i18n::worded(&words).into_owned(),
             None if missing => t!("linear-edit.this_server_keeps_no_files_yet").into(),
             None => t!("linear-edit.the_server_did_not_take_it").into(),
         })

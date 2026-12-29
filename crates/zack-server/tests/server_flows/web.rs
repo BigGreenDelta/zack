@@ -291,6 +291,8 @@ async fn an_agent_searches_and_reads_the_web() {
     let _log = tracing::subscriber::set_default(subscriber);
     let (sonde, url) = Sonde::start().await;
     let lab = Lab::new().await;
+    // Another test may have asked first, when nobody listened. That answer is kept otherwise.
+    tracing::callsite::rebuild_interest_cache();
     let lab = with_web(&lab, &url).await;
     let (_, cookie) = lab.owner().await;
     let agent = lab.connect(&cookie, "Codex", "zack-cli").await;
@@ -577,6 +579,8 @@ async fn an_agent_uses_a_browser_and_its_person_sees_it() {
     let _log = tracing::subscriber::set_default(subscriber);
     let (sonde, url) = Sonde::start().await;
     let lab = Lab::new().await;
+    // Another test may have asked first, when nobody listened. That answer is kept otherwise.
+    tracing::callsite::rebuild_interest_cache();
     // Only where the server says that its Sonde has one.
     let without = with_web(&lab, &url).await;
     let (_, cookie) = without.owner().await;

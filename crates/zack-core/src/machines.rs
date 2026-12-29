@@ -91,6 +91,8 @@ fn screen(row: &PgRow) -> Screen {
     let stop: Option<Id> = row.get("screen_stop");
     if let Some(turn) = &mut screen.turn {
         turn.stopping = stop == Some(turn.id);
+        // For `refuse_driven` alone.
+        (turn.since, turn.stop_at) = (None, None);
     }
     screen
 }
@@ -122,12 +124,14 @@ pub async fn screen_log(
 pub enum Place<'a> {
     /// The computer of this sign-in.
     Connection(Id),
-    /// A browser on this system, by both what it says now and what it said when its person signed in. `None`: on any.
-    Browser(Option<&'a str>),
+    /// The browser of this sign-in on this system, by both what it says now and what it said when its person signed in.
+    /// `None`: on any.
+    Browser(Id, Option<&'a str>),
     Unknown,
 }
 /// Refuses a yes of `person` that may come from a computer whose screen an agent uses now. Whose hand it was cannot be
-/// told there. Whatever is not known counts as that computer.
+/// told there. Whatever is not known counts as that computer, and so does a sign-in that is younger than the turn of the
+/// agent: whoever has that screen can sign in and call it a phone.
 pub async fn refuse_driven(
     tx: &mut Tx<'_>,
     workspace: Id,
@@ -136,7 +140,7 @@ pub async fn refuse_driven(
 ) -> Result<(), ErrorCode> {
     let (connection, system) = match from {
         Place::Connection(id) => (Some(id), None),
-        Place::Browser(system) => (None, system),
+        Place::Browser(id, system) => (Some(id), system),
         Place::Unknown => (None, None),
     };
     let driven: bool = sqlx::query_scalar(
@@ -145,7 +149,13 @@ pub async fn refuse_driven(
            LEFT JOIN connections here ON here.workspace_id=m.workspace_id AND here.id=$3
          WHERE m.workspace_id=$1 AND m.person_id=$2 AND m.removed_at IS NULL
            AND m.screen->'turn'->>'state'='acts' AND (m.screen->'turn'->>'until')::timestamptz>now()
-           AND ($4::text IS NULL OR m.system=$4) AND (here.host IS NULL OR there.host IS NULL OR here.host=there.host))",
+           AND (($4::text IS NULL OR m.system=$4) AND (here.host IS NULL OR there.host IS NULL OR here.host=there.host)
+             -- A turn from before the server wrote down its start began at most so long ago.
+             OR here.created_at>=coalesce((m.screen->'turn'->>'since')::timestamptz,
+                  (m.screen->'turn'->>'until')::timestamptz-interval '8 hours 5 minutes')
+               -- Told to stop, and it did not answer in the time in which it ends by itself without the server.
+               AND NOT coalesce(m.screen_stop::text=m.screen->'turn'->>'id'
+                 AND (m.screen->'turn'->>'stop_at')::timestamptz<now()-interval '2 minutes',false)))",
     )
     .bind(workspace)
     .bind(person)

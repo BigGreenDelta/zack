@@ -1321,6 +1321,9 @@ pub fn facts(s: &State, p: &Project) -> Option<El> {
     let mut e = row()
         .flex_wrap()
         .key("project-time")
+        .flex_wrap()
+        .shrink()
+        .min_w(0.0)
         .gap(8.0)
         .items_center()
         .child(ic(

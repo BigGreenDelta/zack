@@ -350,6 +350,9 @@ pub(crate) async fn call(
     if !caller.permits(op) {
         return Err(problem(ErrorCode::Forbidden, None));
     }
+    // An agent has to ask before some of these, a person does not. Neither address runs this as a usual operation.
+    let asked = crate::gate::person(app, caller).await;
+    asked.map_err(|code| problem(code, None))?;
     let until = Instant::now() + LONGEST;
     let p = caller.principal;
     let job = Job {

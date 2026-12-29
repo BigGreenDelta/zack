@@ -155,6 +155,11 @@ async fn tying(
     if person.role != "owner" {
         return Err(words::owners_tie().into());
     }
+    // What is said there from now on goes to Zack.
+    match crate::gate::slack(tx, person.ws, person.actor).await {
+        Err(ErrorCode::Forbidden) => return Err(words::driven().into()),
+        asked => asked?,
+    }
     let direct =
         channel.starts_with('D') || called == "directmessage" || called.starts_with("mpdm-");
     let place = place.filter(|_| !direct).ok_or(words::only_channels())?;

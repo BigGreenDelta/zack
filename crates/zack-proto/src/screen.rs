@@ -141,6 +141,12 @@ pub struct Turn {
     /// Somebody told it to stop, and the computer has not said yet that it did. Only the server says this.
     #[serde(default)]
     pub stopping: bool,
+    /// When the server first heard of it. Only the server says this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<Time>,
+    /// When somebody told it to stop. Only the server says this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_at: Option<Time>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -210,6 +216,8 @@ mod tests {
             state: TurnState::Acts,
             until: now + chrono::Duration::hours(hours),
             stopping: false,
+            since: None,
+            stop_at: None,
         };
         assert!(turn(8, "Mail").is_sound(now));
         assert!(!turn(9, "Mail").is_sound(now));

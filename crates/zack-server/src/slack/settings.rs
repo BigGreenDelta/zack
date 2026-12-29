@@ -210,6 +210,10 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Result<Respons
     {
         return Err(Forbidden.into());
     }
+    // The other two only take away.
+    if !matches!(&*f.action, "disconnect" | "stop") {
+        crate::gate::person(&app, &caller).await?;
+    }
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     match f.action.as_str() {
         "disconnect" if caller.admin => {
