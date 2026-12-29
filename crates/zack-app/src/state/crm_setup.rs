@@ -315,7 +315,11 @@ pub fn cents(text: &str) -> Option<i64> {
     Some(whole.parse::<i64>().ok()? * 100 + part)
 }
 fn amount(cents: i64) -> String {
-    let (group, point) = if zack_i18n::now() == 0 { (',', '.') } else { ('.', ',') };
+    let (group, point) = if zack_i18n::now() == 0 {
+        (',', '.')
+    } else {
+        ('.', ',')
+    };
     let digits = (cents / 100).to_string();
     let mut text = String::new();
     for (n, c) in digits.chars().enumerate() {
@@ -346,7 +350,9 @@ impl State {
         const FIXED: [&str; 5] = ["name", "stage", "pipeline", "currency", "scope"];
         let own: Vec<zack_proto::Field> = self.db.fields.iter().map(|f| f.is.clone()).collect();
         let all = crm_fields::all(CrmKind::Deal, &own);
-        let all = all.iter().filter(|f| f.edits() && !FIXED.contains(&&*f.name()));
+        let all = all
+            .iter()
+            .filter(|f| f.edits() && !FIXED.contains(&&*f.name()));
         all.map(|f| (f.name().into_owned(), known_name(f), f.holds()))
             .collect()
     }
@@ -601,7 +607,12 @@ pub(super) fn act(s: &mut State, act: Do) {
             }
             let one = |c: &str| item(Glyph::None, c, c == now, Do::Currency(c.into()));
             let items = all.into_iter().map(one).collect();
-            s.menu(About::Nothing, t!("crm_rules.currency"), "setup-currency", items);
+            s.menu(
+                About::Nothing,
+                t!("crm_rules.currency"),
+                "setup-currency",
+                items,
+            );
         }
         Do::Currency(currency) => {
             let msg = t!("crm_day.currency_is", currency = currency);
@@ -658,9 +669,8 @@ fn field_form(s: &mut State, id: Option<String>) {
             used: match f.of {
                 CrmKind::Contact => s.db.contacts.iter().any(|c| c.fields.contains_key(&f.key)),
                 kind => {
-                    let has = |all: Option<&FieldValues>| {
-                        all.is_some_and(|all| all.contains_key(&f.key))
-                    };
+                    let has =
+                        |all: Option<&FieldValues>| all.is_some_and(|all| all.contains_key(&f.key));
                     match kind {
                         CrmKind::Company => s.db.companies.iter().any(|c| has(c.fields.as_ref())),
                         _ => s.db.deals.iter().any(|d| has(d.fields.as_ref())),
@@ -683,7 +693,10 @@ fn field_form(s: &mut State, id: Option<String>) {
 }
 fn save_field(s: &mut State) {
     let f = &s.crm.setup.field;
-    let (of, name) = (f.of.unwrap_or(CrmKind::Contact), f.name.text.trim().to_string());
+    let (of, name) = (
+        f.of.unwrap_or(CrmKind::Contact),
+        f.name.text.trim().to_string(),
+    );
     let Some(kind) = f.kind else { return };
     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     let others = || s.db.fields.iter().filter(|x| x.of == of && x.id != f.id);
@@ -745,7 +758,9 @@ fn save_field(s: &mut State) {
     s.save_setup(msg, SetUp::Field, &id, patch);
 }
 fn off_field(s: &mut State, id: &str, off: bool) {
-    let Some(f) = s.db.fields.by_id(id) else { return };
+    let Some(f) = s.db.fields.by_id(id) else {
+        return;
+    };
     let need = format!("fields.{}", f.key);
     let asks = |x: &&DealStage| x.needs.iter().flatten().any(|n| **n == *need);
     let stage = s.db.pipelines.iter().flat_map(|p| &p.stages).find(asks);
@@ -822,9 +837,7 @@ fn save_pipeline(s: &mut State, msg: String, id: &str, patch: Value) {
 }
 fn new_pipeline(s: &mut State) {
     commit(s);
-    let stage = |name: &str, kind: StageKind, probability: u8| {
-        json!({"id": uuid::Uuid::new_v4(), "name": name, "kind": kind, "probability": probability})
-    };
+    let stage = |name: &str, kind: StageKind, probability: u8| json!({"id": uuid::Uuid::new_v4(), "name": name, "kind": kind, "probability": probability});
     // The same stages as the one on the page, without what happens there.
     let stages: Vec<Value> = match s.setup_pipeline() {
         Some(p) => {
@@ -841,7 +854,11 @@ fn new_pipeline(s: &mut State) {
     let base = t!("crm_day.new_pipeline");
     let mut names = std::iter::once(base.to_string()).chain((2..).map(|n| format!("{base} {n}")));
     let name = names.find(|n| !taken(n)).unwrap_or_default();
-    let last = s.db.pipelines.iter().map(|p| p.position).fold(0.0, f64::max);
+    let last =
+        s.db.pipelines
+            .iter()
+            .map(|p| p.position)
+            .fold(0.0, f64::max);
     let id = uuid::Uuid::new_v4().to_string();
     let patch = json!({"name": name, "stages": stages, "position": last + 1000.0});
     s.crm.setup.pipeline = Some(id.clone());
@@ -849,7 +866,9 @@ fn new_pipeline(s: &mut State) {
     save_pipeline(s, t!("crm_day.pipeline_added").into(), &id, patch);
 }
 fn off_pipeline(s: &mut State, id: &str, off: bool) {
-    let Some(p) = s.db.pipelines.by_id(id) else { return };
+    let Some(p) = s.db.pipelines.by_id(id) else {
+        return;
+    };
     let open = |d: &&Arc<Rec<zack_proto::Deal>>| {
         let stage = s.db.deal_stage(d);
         d.pipeline == p.is.id && stage.is_some_and(|x| x.kind == StageKind::Open)
@@ -884,7 +903,12 @@ fn stage_form(s: &mut State, id: Option<Id>) {
             percent: text(Some(x.probability.into())),
             days: text(x.stale_days),
             needs: x.needs.iter().flatten().map(|n| n.to_string()).collect(),
-            actions: x.on_enter.iter().flatten().map(|a| read_action(s, a)).collect(),
+            actions: x
+                .on_enter
+                .iter()
+                .flatten()
+                .map(|a| read_action(s, a))
+                .collect(),
             deals: s.deals_in(&x.id),
             to: None,
             wrong: None,
@@ -1007,13 +1031,23 @@ fn part_menu(s: &mut State, n: usize, part: Part) {
         (Part::Field, ActionForm::Set { field, .. }) => {
             for (name, words, _) in s.stage_sets() {
                 let on = name == *field;
-                items.push(item(Glyph::None, &words, on, pick(json!({ "field": name }))));
+                items.push(item(
+                    Glyph::None,
+                    &words,
+                    on,
+                    pick(json!({ "field": name })),
+                ));
             }
         }
         (Part::Value, ActionForm::Set { field, value, .. }) => {
             for (choice, words) in s.field_choices(field) {
                 let on = value.as_ref() == Some(&choice);
-                items.push(item(Glyph::None, &words, on, pick(json!({ "value": choice }))));
+                items.push(item(
+                    Glyph::None,
+                    &words,
+                    on,
+                    pick(json!({ "value": choice })),
+                ));
             }
         }
         _ => {}
@@ -1135,8 +1169,6 @@ fn drop_stage(s: &mut State) {
     // The one before it is the usual answer.
     s.crm.setup.stage.to = stage_homes(s).first().map(|x| x.0);
     open(s, Sheet::Deals);
-    // The button that led here is gone, and Enter moves them.
-    s.crm.focus = Some("setup-save".into());
 }
 /// The stages that take the deals of the one that goes: of the same kind, the nearest first.
 pub fn stage_homes(s: &State) -> Vec<(Id, String)> {
@@ -1151,13 +1183,18 @@ pub fn stage_homes(s: &State) -> Vec<(Id, String)> {
     let all = p.stages.iter().enumerate();
     let mut all: Vec<_> = all.filter(|(n, x)| *n != at && x.kind == kind).collect();
     all.sort_by_key(|(n, _)| (n.abs_diff(at), *n));
-    all.into_iter().map(|(_, x)| (x.id, x.name.to_string())).collect()
+    all.into_iter()
+        .map(|(_, x)| (x.id, x.name.to_string()))
+        .collect()
 }
 fn without_stage(s: &mut State) {
     let Some(p) = s.setup_pipeline() else { return };
     let (id, gone, home) = (p.id.clone(), s.crm.setup.stage.id, s.crm.setup.stage.to);
     let mut stages = p.stages.clone();
-    let name = stages.iter().find(|x| x.id == gone).map(|x| x.name.to_string());
+    let name = stages
+        .iter()
+        .find(|x| x.id == gone)
+        .map(|x| x.name.to_string());
     stages.retain(|x| x.id != gone);
     let msg = t!("crm_day.stage_gone", name = name.unwrap_or_default());
     s.ov = None;
@@ -1184,7 +1221,10 @@ fn without_stage(s: &mut State) {
 pub fn order(s: &State) -> Vec<String> {
     let x = &s.crm.setup;
     match x.tab {
-        Tab::Fields => own_fields(s).filter(|f| !f.archived).map(|f| format!("field-{}", f.id)).collect(),
+        Tab::Fields => own_fields(s)
+            .filter(|f| !f.archived)
+            .map(|f| format!("field-{}", f.id))
+            .collect(),
         Tab::Pipelines => {
             let all = s.setup_pipeline().map(|p| p.stages.iter());
             let all = all.into_iter().flatten();
@@ -1235,7 +1275,12 @@ fn put(s: &mut State, from: &str, on: &str) {
         let key = format!("stage-{}", x.id);
         all.iter().position(|k| *k == key)
     });
-    save_pipeline(s, t!("crm_day.order_changed").into(), &id, json!({ "stages": stages }));
+    save_pipeline(
+        s,
+        t!("crm_day.order_changed").into(),
+        &id,
+        json!({ "stages": stages }),
+    );
 }
 fn step(s: &mut State, by: isize) {
     let (all, cur) = (order(s), s.crm.setup.cur.clone());
@@ -1317,8 +1362,10 @@ pub(super) fn key(s: &mut State, e: &KeyEvent, typing: bool, tx: &mut Tx) -> boo
 pub(super) fn sheet_key(s: &mut State, sheet: &Sheet, e: &KeyEvent, tx: &mut Tx) -> bool {
     let enter = matches!(e.key, rune::Key::Enter);
     let chord = e.mods.cmd || e.mods.ctrl;
-    // Enter in a field goes to that field, and on a button it presses the button.
-    if !enter || !chord && (tx.text_focused() || tx.focused().is_some()) {
+    // Enter in a field goes to that field, and on a button it presses the button. A dialog that just
+    // opened has the focus itself.
+    let button = tx.focused().is_some_and(|key| key != "dialog");
+    if !enter || !chord && (tx.text_focused() || button) {
         return false;
     }
     let act = match sheet {
@@ -1415,7 +1462,12 @@ pub(super) fn commit(s: &mut State) {
     if changed {
         // Fields that say the same in another way show it as it is kept now.
         s.crm.setup.filled = None;
-        save_pipeline(s, t!("crm_day.goals_saved").into(), &id, json!({ "goals": all }));
+        save_pipeline(
+            s,
+            t!("crm_day.goals_saved").into(),
+            &id,
+            json!({ "goals": all }),
+        );
     }
 }
 /// Text that is typed and not saved. Null for none.

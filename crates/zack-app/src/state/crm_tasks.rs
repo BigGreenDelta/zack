@@ -246,10 +246,13 @@ impl State {
         // An issue can be the next step of a contact without saying so itself.
         let steps = self.db.contacts.iter().filter_map(|c| self.db.next_step(c));
         let steps: HashSet<&str> = steps.map(|i| &*i.id).collect();
-        let here = |i: &Issue| is_task(i) || steps.contains(&*i.id) && !i.draft && i.stored != Stored::Canceled;
+        let here = |i: &Issue| {
+            is_task(i) || steps.contains(&*i.id) && !i.draft && i.stored != Stored::Canceled
+        };
         for i in self.db.issues.iter().filter(|i| here(i) && own(&i.who)) {
             let (id, done) = (i.lasting().to_string(), finished(i));
-            let ahead = |d: &Due| today + chrono::TimeDelta::days((d.day - self.db.timeline.today).into());
+            let ahead =
+                |d: &Due| today + chrono::TimeDelta::days((d.day - self.db.timeline.today).into());
             let day = i.due.as_ref().map(ahead);
             let when = match done {
                 true => When::Done,
@@ -323,7 +326,10 @@ impl State {
             By::Month => {
                 let lines = self.idle_deals();
                 if !lines.is_empty() {
-                    all.push(Block { of: Of::Deals, lines });
+                    all.push(Block {
+                        of: Of::Deals,
+                        lines,
+                    });
                 }
             }
         }
@@ -345,7 +351,9 @@ impl State {
             }
             CrmKind::Task => None,
         };
-        all.iter().find_map(company).or_else(|| all.first().cloned())
+        all.iter()
+            .find_map(company)
+            .or_else(|| all.first().cloned())
     }
     /// How far a customer is: the stage of the open deal that is furthest.
     pub fn task_stage(&self, customer: &RecordId) -> Option<String> {
@@ -355,7 +363,10 @@ impl State {
             _ => db.deals_of(&customer.id),
         };
         let open = |d: &&Rec<Deal>| self.deal_far(d).is_some();
-        let far = deals.into_iter().filter(open).max_by_key(|d| self.deal_far(d))?;
+        let far = deals
+            .into_iter()
+            .filter(open)
+            .max_by_key(|d| self.deal_far(d))?;
         Some(db.deal_stage(far)?.name.to_string())
     }
     /// The place of its stage in the pipeline, for an open deal.
@@ -427,9 +438,12 @@ impl State {
         let mut all = all.unwrap_or_default();
         all.retain(|r| self.db.record_name(r).is_some());
         if all.is_empty() {
-            let its = |c: &&Arc<Contact>| self.db.next_step(c).is_some_and(|i| i.lasting() == line.id);
+            let its =
+                |c: &&Arc<Contact>| self.db.next_step(c).is_some_and(|i| i.lasting() == line.id);
             let of = self.db.contacts.iter().filter(its);
-            all = of.map(|c| RecordId::new(CrmKind::Contact, &*c.id)).collect();
+            all = of
+                .map(|c| RecordId::new(CrmKind::Contact, &*c.id))
+                .collect();
         }
         all.sort_by_key(|r| r.kind != CrmKind::Contact);
         all
@@ -439,8 +453,18 @@ impl State {
 /// Which words say how something is done. Anything else is a to-do.
 fn kind_of(text: &str) -> Option<TaskKind> {
     const CALL: [&str; 12] = [
-        "call", "phone", "ring", "callback", "anrufen", "anruf", "ruf", "rufe", "zurückrufen",
-        "rückruf", "telefonieren", "telefonat",
+        "call",
+        "phone",
+        "ring",
+        "callback",
+        "anrufen",
+        "anruf",
+        "ruf",
+        "rufe",
+        "zurückrufen",
+        "rückruf",
+        "telefonieren",
+        "telefonat",
     ];
     const MAIL: [&str; 6] = ["mail", "email", "e-mail", "mailen", "write", "schreiben"];
     let words = text.to_lowercase();
@@ -458,7 +482,8 @@ fn time_in(text: &str, today: NaiveDate) -> Option<(String, String)> {
     let words: Vec<&str> = text.split_whitespace().collect();
     let clock = |w: &str| -> Option<(u32, u32)> {
         let (h, m) = w.split_once([':', '.']).unwrap_or((w, "00"));
-        let digits = |x: &str| x.len() <= 2 && !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
+        let digits =
+            |x: &str| x.len() <= 2 && !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit());
         let (h, m) = (digits(h) && digits(m) && m.len() == 2).then_some((h, m))?;
         Some((h.parse().ok()?, m.parse().ok()?))
     };
@@ -469,17 +494,28 @@ fn time_in(text: &str, today: NaiveDate) -> Option<(String, String)> {
         let Some((mut h, m)) = clock(number) else {
             continue;
         };
-        let after = words.get(n + 1).map(|w| w.trim_end_matches([',', ';', '!']).to_lowercase());
+        let after = words
+            .get(n + 1)
+            .map(|w| w.trim_end_matches([',', ';', '!']).to_lowercase());
         // "Um 10 am Freitag" is no morning.
-        let day_next = words.get(n + 2).is_some_and(|w| when::day(w, today).is_some());
+        let day_next = words
+            .get(n + 2)
+            .is_some_and(|w| when::day(w, today).is_some());
         let unit = after.as_deref().filter(|a| match *a {
             "uhr" | "pm" => true,
             "am" => !day_next,
             _ => false,
         });
         let half = half.or(unit.filter(|_| half.is_none()).filter(|u| *u != "uhr"));
-        // Without a unit only "14:30" is a time.
-        if half.is_none() && unit.is_none() && !number.contains(':') {
+        // Without a unit only "14:30" is a time, and "um 10" where a day or nothing follows.
+        let before = n.checked_sub(1).map(|n| words[n].to_lowercase());
+        let to = matches!(before.as_deref(), Some("at" | "um" | "gegen"));
+        let ends = match after.as_deref() {
+            Some("am" | "on") => day_next,
+            Some(next) => when::day(next, today).is_some(),
+            None => true,
+        };
+        if half.is_none() && unit.is_none() && !number.contains(':') && !(to && ends) {
             continue;
         }
         match half {
@@ -492,7 +528,8 @@ fn time_in(text: &str, today: NaiveDate) -> Option<(String, String)> {
             continue;
         }
         let mut left = words[..n].to_vec();
-        if let Some("at" | "um" | "gegen" | "@") = left.last().map(|w| w.to_lowercase()).as_deref() {
+        if let Some("at" | "um" | "gegen" | "@") = left.last().map(|w| w.to_lowercase()).as_deref()
+        {
             left.pop();
         }
         left.extend(&words[n + 1 + usize::from(unit.is_some())..]);
@@ -507,7 +544,8 @@ pub fn read(text: &str, today: NaiveDate) -> Typed {
     let (title, day) = match when::day(&rest, today) {
         // Nothing but a day, as in "Friday 10:00" for what comes next.
         Some(day) => (String::new(), Some(day)),
-        None => match when::find(&rest, today).filter(|f| f.taken) {
+        // A day beside a time is meant, wherever it stands: "Friday 10:00 call again".
+        None => match when::find(&rest, today).filter(|f| f.taken || !time.is_empty()) {
             Some(f) => (words(&f.rest), Some(f.day)),
             None => contacts::read_step(&rest, today),
         },
@@ -544,13 +582,18 @@ fn whom(db: &Db, title: &str) -> Whom {
             _ => Whom::Which(all),
         })
     };
-    let found = |kind, id: &str, name: &str| {
-        named(name).then(|| (name.len(), RecordId::new(kind, id)))
-    };
+    let found =
+        |kind, id: &str, name: &str| named(name).then(|| (name.len(), RecordId::new(kind, id)));
     let people = || db.contacts.iter();
     let whole = people().filter_map(|c| found(CrmKind::Contact, &c.id, &c.name));
-    let firms = db.companies.iter().filter_map(|c| found(CrmKind::Company, &c.id, &c.name));
-    let deals = db.deals.iter().filter_map(|d| found(CrmKind::Deal, &d.id, &d.name));
+    let firms = db
+        .companies
+        .iter()
+        .filter_map(|c| found(CrmKind::Company, &c.id, &c.name));
+    let deals = db
+        .deals
+        .iter()
+        .filter_map(|d| found(CrmKind::Deal, &d.id, &d.name));
     let part = people().filter_map(|c| {
         let some = c.name.split_whitespace().any(|part| named(part));
         some.then(|| (0, RecordId::new(CrmKind::Contact, &*c.id)))
@@ -626,12 +669,17 @@ pub(super) fn act(s: &mut State, act: Do) {
             }
         }
         Do::Later(key, by) => {
-            if let Some(line) = s.task_line(&key).filter(|l| l.when != When::Done && l.what != What::Deal) {
+            if let Some(line) = s
+                .task_line(&key)
+                .filter(|l| l.when != When::Done && l.what != What::Deal)
+            {
                 later(s, &line, by);
             }
         }
         Do::KindMenu(key) => {
-            let now = s.task_line(&key).and_then(|l| Some(s.db.issue(&l.id)?.task));
+            let now = s
+                .task_line(&key)
+                .and_then(|l| Some(s.db.issue(&l.id)?.task));
             let Some(now) = now else { return };
             let item = |kind| MenuItem {
                 glyph: Glyph::Icon(kind_icon(kind)),
@@ -777,7 +825,12 @@ fn later(s: &mut State, line: &Line, by: i64) {
         What::Step => (CrmKind::Contact, "next_on"),
         _ => (CrmKind::Task, "due_on"),
     };
-    s.save_record(msg, &RecordId::new(kind, &*line.id), json!({ field: day }), None);
+    s.save_record(
+        msg,
+        &RecordId::new(kind, &*line.id),
+        json!({ field: day }),
+        None,
+    );
 }
 fn show(s: &mut State, line: &Line) {
     let Some(on) = s.task_about(line).into_iter().next() else {
@@ -819,7 +872,11 @@ fn next(s: &mut State, done: bool) {
         let mut then = read(&w.next.text, s.today());
         let title = s.db.issue(&line.id).map(|i| (i.title.clone(), i.task));
         let (title, kind) = match line.what == What::Step {
-            true => (s.db.contact(&line.id).map_or(String::new(), |c| c.next_step.clone()), None),
+            true => (
+                s.db.contact(&line.id)
+                    .map_or(String::new(), |c| c.next_step.clone()),
+                None,
+            ),
             false => title.unwrap_or_default(),
         };
         // Only a day: the same once more.
@@ -829,7 +886,10 @@ fn next(s: &mut State, done: bool) {
         let about = s.task_about(&line);
         let msg = match then.title.is_empty() {
             true => t!("crm_day.finished", title = contacts::brief(&title)),
-            false => t!("crm_day.finished_and_next", title = contacts::brief(&then.title)),
+            false => t!(
+                "crm_day.finished_and_next",
+                title = contacts::brief(&then.title)
+            ),
         };
         together(s, msg, |s| {
             let call = kind == Some(TaskKind::Call);
@@ -892,7 +952,12 @@ pub(super) fn follow(s: &mut State) {
     }
     // Somebody else finished what would have come next.
     let open: HashSet<String> = match &s.crm.tasks.walk {
-        Some(_) => s.task_lines().into_iter().filter(|l| l.when != When::Done).map(|l| l.key).collect(),
+        Some(_) => s
+            .task_lines()
+            .into_iter()
+            .filter(|l| l.when != When::Done)
+            .map(|l| l.key)
+            .collect(),
         None => return,
     };
     if let Some(w) = &mut s.crm.tasks.walk {
@@ -1077,14 +1142,58 @@ mod tests {
         // A Wednesday.
         let today = day(12, 16);
         let all = [
-            ("Call Anna tomorrow 14:30", "Call Anna", Some(day(12, 17)), "14:30", "call"),
-            ("Anna morgen um 9 Uhr anrufen", "Anna anrufen", Some(day(12, 17)), "09:00", "call"),
-            ("Mail the offer on Friday at 2pm", "Mail the offer", Some(day(12, 18)), "14:00", "email"),
-            ("Vertrag prüfen um 10 am Freitag", "Vertrag prüfen", Some(day(12, 18)), "10:00", "todo"),
+            (
+                "Call Anna tomorrow 14:30",
+                "Call Anna",
+                Some(day(12, 17)),
+                "14:30",
+                "call",
+            ),
+            (
+                "Anna morgen um 9 Uhr anrufen",
+                "Anna anrufen",
+                Some(day(12, 17)),
+                "09:00",
+                "call",
+            ),
+            (
+                "Mail the offer on Friday at 2pm",
+                "Mail the offer",
+                Some(day(12, 18)),
+                "14:00",
+                "email",
+            ),
+            (
+                "Vertrag prüfen um 10 am Freitag",
+                "Vertrag prüfen",
+                Some(day(12, 18)),
+                "10:00",
+                "todo",
+            ),
+            (
+                "Um 10 am Freitag Vertrag prüfen",
+                "Vertrag prüfen",
+                Some(day(12, 18)),
+                "10:00",
+                "todo",
+            ),
+            (
+                "Freitag 10:00 noch mal anrufen",
+                "noch mal anrufen",
+                Some(day(12, 18)),
+                "10:00",
+                "call",
+            ),
             ("Order 3 terminals", "Order 3 terminals", None, "", "todo"),
             ("Send 14.30 back", "Send 14.30 back", None, "", "todo"),
             ("Friday 10:00", "", Some(day(12, 18)), "10:00", "todo"),
-            ("Prepare the demo 16.45 Uhr", "Prepare the demo", Some(today), "16:45", "todo"),
+            (
+                "Prepare the demo 16.45 Uhr",
+                "Prepare the demo",
+                Some(today),
+                "16:45",
+                "todo",
+            ),
             ("Ring 12 am", "Ring", Some(today), "00:00", "call"),
         ];
         for (text, title, on, time, kind) in all {

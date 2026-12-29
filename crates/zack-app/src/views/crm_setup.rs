@@ -48,17 +48,25 @@ pub fn view(s: &State, room: Room) -> El {
             .gap(8.0)
             .items_center()
             .child(ic(&icons::LOCK, 14.0, t.ink3))
-            .child(para(t!("crm_day.only_admins"), META, t.ink3).grow(1.0).w(0.0))
+            .child(
+                para(t!("crm_day.only_admins"), META, t.ink3)
+                    .grow(1.0)
+                    .w(0.0),
+            )
     });
     let inner = inner
         .max_w(WIDTH)
         .child(row().px(8.0).child(parts))
         .children(note)
-        .child(col().key(format!("setup-{:?}", x.tab)).children(match x.tab {
-            Tab::Fields => fields(s, narrow),
-            Tab::Pipelines => pipelines(s, narrow),
-            Tab::General => general(s),
-        }));
+        .child(
+            col()
+                .key(format!("setup-{:?}", x.tab))
+                .children(match x.tab {
+                    Tab::Fields => fields(s, narrow),
+                    Tab::Pipelines => pipelines(s, narrow),
+                    Tab::General => general(s),
+                }),
+        );
     col()
         .grow(1.0)
         .min_h(0.0)
@@ -79,7 +87,11 @@ fn add(t: &Tokens, key: &str, name: &str, a: Do) -> El {
 }
 /// Six dots: this can be dragged.
 fn grip(t: &Tokens) -> El {
-    let dots = || col().gap(3.0).children((0..3).map(|_| el().size(2.0, 2.0).radius(1.0).fill(t.ink3)));
+    let dots = || {
+        col()
+            .gap(3.0)
+            .children((0..3).map(|_| el().size(2.0, 2.0).radius(1.0).fill(t.ink3)))
+    };
     row()
         .w(12.0)
         .gap(3.0)
@@ -191,7 +203,10 @@ fn fields(s: &State, narrow: bool) -> Vec<El> {
         out.push(row().px(8.0).py(20.0).child(para(text, BODY, t.ink3)));
     }
     for f in &all {
-        let mut name = row().gap(8.0).items_center().child(cut(&*f.name, MEDIUM, t.ink));
+        let mut name = row()
+            .gap(8.0)
+            .items_center()
+            .child(cut(&*f.name, MEDIUM, t.ink));
         if f.required == Some(true) {
             name = name.child(tag(t, t!("crm_day.required")));
         }
@@ -212,9 +227,15 @@ fn fields(s: &State, narrow: bool) -> Vec<El> {
         }));
     }
     let of = crm_fields::all(x.of(), &[]);
-    let own = of.iter().filter(|f| matches!(f, Known::Builtin(_)) && f.edits());
+    let own = of
+        .iter()
+        .filter(|f| matches!(f, Known::Builtin(_)) && f.edits());
     let own: Vec<&Known> = own.collect();
-    let chev = if x.builtin { &icons::DOWN } else { &icons::CHEV };
+    let chev = if x.builtin {
+        &icons::DOWN
+    } else {
+        &icons::CHEV
+    };
     let name = tn!("crm_day.builtin", own.len());
     let fold = row()
         .key("setup-builtin")
@@ -298,13 +319,18 @@ fn stage(s: &State, all: &[(String, String, Holds)], x: &DealStage) -> El {
     if let Some(days) = x.stale_days {
         says.push(tn!("crm_day.stands_still_after", days as usize));
     }
-    let needs: Vec<_> = x.needs.iter().flatten().map(|n| need_name(all, n)).collect();
+    let needs: Vec<_> = x
+        .needs
+        .iter()
+        .flatten()
+        .map(|n| need_name(all, n))
+        .collect();
     if !needs.is_empty() {
         says.push(t!("crm_day.needs", names = needs.join(", ")));
     }
     says.extend(x.on_enter.iter().flatten().map(|a| does(s, all, a)));
     // Two teams name them differently, so the kind is said unless the name says it.
-    if says.is_empty() && x.name != stage_kind(x.kind) {
+    if says.is_empty() && *x.name != *stage_kind(x.kind) {
         says.push(stage_kind(x.kind).to_string());
     }
     let says = (!says.is_empty()).then(|| para(says.join(" · "), META, t.ink3).max_lines(2));
@@ -322,7 +348,13 @@ fn stage(s: &State, all: &[(String, String, Holds)], x: &DealStage) -> El {
                 .children(says),
         )
         .child(txt(tn!("crm_day.deals", count), num(META), t.ink3));
-    line(s, format!("stage-{}", x.id), &x.name, body, Do::Stage(Some(x.id)))
+    line(
+        s,
+        format!("stage-{}", x.id),
+        &x.name,
+        body,
+        Do::Stage(Some(x.id)),
+    )
 }
 fn pipelines(s: &State, narrow: bool) -> Vec<El> {
     let t = &s.t;
@@ -334,7 +366,14 @@ fn pipelines(s: &State, narrow: bool) -> Vec<El> {
         let id = p.id.clone();
         (None, p.name.clone(), on_(p), act(Do::Pipeline(id)))
     });
-    let new = || add(t, "pipeline-new", t!("crm_day.new_pipeline"), Do::NewPipeline);
+    let new = || {
+        add(
+            t,
+            "pipeline-new",
+            t!("crm_day.new_pipeline"),
+            Do::NewPipeline,
+        )
+    };
     let mut new = edits.then(new);
     let mut out = vec![];
     // With a single one there is nothing to choose, and its name stands below.
@@ -369,8 +408,14 @@ fn pipelines(s: &State, narrow: bool) -> Vec<El> {
             .child(field(t, input, edit.focused).grow(1.0).w(0.0).max_w(360.0))
             .child(more.key("pipeline-more"));
         let line = match narrow {
-            true => col().items_stretch().child(name).children(new.map(|b| row().child(b))),
-            false => row().items_center().child(name.grow(1.0).w(0.0)).children(new),
+            true => col()
+                .items_stretch()
+                .child(name)
+                .children(new.map(|b| row().child(b))),
+            false => row()
+                .items_center()
+                .child(name.grow(1.0).w(0.0))
+                .children(new),
         };
         out.push(line.px(8.0).pt(16.0).pb(4.0).gap(10.0));
     } else {
@@ -388,7 +433,13 @@ fn pipelines(s: &State, narrow: bool) -> Vec<El> {
     out.extend(p.stages.iter().map(|x| stage(s, &needs, x)));
     out.push(part(t, t!("crm_day.goals"), vec![]));
     out.push(hint(t, t!("crm_day.goals_mean")));
-    out.extend(s.crm.setup.goals.iter().filter_map(|(id, edit)| goal(s, *id, edit)));
+    out.extend(
+        s.crm
+            .setup
+            .goals
+            .iter()
+            .filter_map(|(id, edit)| goal(s, *id, edit)),
+    );
     let away: Vec<_> = s.db.pipelines.iter().filter(|p| p.archived).collect();
     if !away.is_empty() {
         out.push(part(t, t!("crm_day.away"), vec![]));
@@ -432,7 +483,11 @@ fn goal(s: &State, id: Id, edit: &TextEdit) -> Option<El> {
             .child(txt(currency, META, t.ink3))
     } else {
         let amount = cents(&edit.text).unwrap_or_default();
-        txt(super::crm_report::whole(amount, &currency), num(BODY), t.ink2)
+        txt(
+            super::crm_report::whole(amount, &currency),
+            num(BODY),
+            t.ink2,
+        )
     };
     let e = row()
         .min_h(44.0)
@@ -470,7 +525,13 @@ fn general(s: &State) -> Vec<El> {
     };
     let currency = s.db.currency().to_string();
     let currency = match edits {
-        true => chooser(t, "setup-currency", t!("crm_rules.currency"), &currency, Do::CurrencyMenu),
+        true => chooser(
+            t,
+            "setup-currency",
+            t!("crm_rules.currency"),
+            &currency,
+            Do::CurrencyMenu,
+        ),
         false => txt(currency, BODY, t.ink2),
     };
     let on_ = crm_setup::by_mail(s);
@@ -485,11 +546,17 @@ fn general(s: &State) -> Vec<El> {
     vec![
         line()
             .mt(12.0)
-            .child(words(t!("crm_rules.currency"), t!("crm_day.currency_means")))
+            .child(words(
+                t!("crm_rules.currency"),
+                t!("crm_day.currency_means"),
+            ))
             .child(currency),
         match edits {
             true => focusable(
-                by_mail.hover_fill(t.hover).held(t.pressed).on_press(on(act(Do::ByMail))),
+                by_mail
+                    .hover_fill(t.hover)
+                    .held(t.pressed)
+                    .on_press(on(act(Do::ByMail))),
                 t,
             ),
             false => by_mail.opacity(0.6),
@@ -585,7 +652,11 @@ fn form(
     let all = col()
         .min_h(0.0)
         .child(head)
-        .child(pane("setup-form").shrink().child(body))
+        .child(
+            pane("setup-form")
+                .shrink()
+                .child(body.key(title.to_string())),
+        )
         .children(wrong)
         .child(foot)
         .child(leave(t));
@@ -614,13 +685,23 @@ fn field_form(s: &State, size: (f32, f32)) -> El {
         .on_edit(|s: &mut State| &mut s.crm.setup.field.name)
         .on_submit(enter());
     let kind = f.kind.unwrap_or(FieldType::Text);
-    let types = chooser(t, "field-type", t!("crm_day.type"), type_name(holds(kind)), Do::TypeMenu);
+    let types = chooser(
+        t,
+        "field-type",
+        t!("crm_day.type"),
+        type_name(holds(kind)),
+        Do::TypeMenu,
+    );
     let mut types = col().gap(5.0).items_start().child(types);
     if f.used {
         types = types.child(para(t!("crm_day.type_is_used"), META, t.ink3));
     }
     let mut body = col()
-        .child(labeled(t, t!("contacts.name_2"), field(t, name, f.name.focused)))
+        .child(labeled(
+            t,
+            t!("contacts.name_2"),
+            field(t, name, f.name.focused),
+        ))
         .child(labeled(t, t!("crm_day.type"), types));
     if matches!(kind, FieldType::Choice | FieldType::Choices) {
         let last = f.options.len().saturating_sub(1);
@@ -639,8 +720,18 @@ fn field_form(s: &State, size: (f32, f32)) -> El {
                         false => tx.focus(format!("option-{}", n + 1), false),
                     }
                 });
-            let up = icon_button(t, &icons::DOWN, t!("crm_day.option_up"), act(Do::MoveOption(n, -1)));
-            let gone = icon_button(t, &icons::X, t!("crm_day.option_gone"), act(Do::DropOption(n)));
+            let up = icon_button(
+                t,
+                &icons::DOWN,
+                t!("crm_day.option_up"),
+                act(Do::MoveOption(n, -1)),
+            );
+            let gone = icon_button(
+                t,
+                &icons::X,
+                t!("crm_day.option_gone"),
+                act(Do::DropOption(n)),
+            );
             let up = match n {
                 0 => el().w(28.0),
                 _ => up.rotate(std::f32::consts::PI),
@@ -717,8 +808,11 @@ fn stage_form(s: &State, size: (f32, f32)) -> El {
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.crm.setup.stage.name)
         .on_submit(enter());
-    let mut body =
-        col().child(labeled(t, t!("contacts.name_2"), field(t, name, f.name.focused)));
+    let mut body = col().child(labeled(
+        t,
+        t!("contacts.name_2"),
+        field(t, name, f.name.focused),
+    ));
     // There is one stage for what is won. A stage with deals keeps what it means.
     let fixed = match (kind, f.deals) {
         (StageKind::Won, _) => Some(t!("crm_day.won_means").to_string()),
@@ -771,11 +865,11 @@ fn stage_form(s: &State, size: (f32, f32)) -> El {
         false => needs.join(", "),
     };
     let needs = chooser(t, "stage-need", t!("crm_day.needed"), &needs, Do::NeedMenu);
-    let needs = col()
-        .gap(5.0)
-        .items_start()
-        .child(needs)
-        .child(para(t!("crm_day.needed_means"), META, t.ink3));
+    let needs = col().gap(5.0).items_start().child(needs).child(para(
+        t!("crm_day.needed_means"),
+        META,
+        t.ink3,
+    ));
     body = body.child(labeled(t, t!("crm_day.needed"), needs));
 
     let actions = f.actions.iter().enumerate().map(|(n, a)| action(s, n, a));
@@ -805,7 +899,13 @@ fn action(s: &State, n: usize, a: &ActionForm) -> El {
     let t = &s.t;
     let name = |id: &Option<Id>| id.map(|id| s.db.name(&s.db.person_of(Some(id))).to_string());
     let part = |part: Part, name: &str, text: &str| {
-        chooser(t, &format!("part-{n}-{part:?}"), name, text, Do::PartMenu(n, part))
+        chooser(
+            t,
+            &format!("part-{n}-{part:?}"),
+            name,
+            text,
+            Do::PartMenu(n, part),
+        )
     };
     let typed = |edit: &TextEdit, hint: &str| {
         let input = text_input(edit, BODY)
@@ -851,10 +951,11 @@ fn action(s: &State, n: usize, a: &ActionForm) -> El {
             let all = s.stage_sets();
             let one = all.iter().find(|f| f.0 == *field);
             let name = one.map_or(t!("crm_day.choose_a_field"), |f| &*f.1);
-            let mut body = col()
-                .gap(8.0)
-                .items_stretch()
-                .child(row().child(part(Part::Field, t!("crm_day.field"), name)));
+            let mut body = col().gap(8.0).items_stretch().child(row().child(part(
+                Part::Field,
+                t!("crm_day.field"),
+                name,
+            )));
             if let Some((name, _, holds)) = one {
                 let to = t!("crm_day.set_to");
                 body = body.child(match holds {
@@ -870,7 +971,12 @@ fn action(s: &State, n: usize, a: &ActionForm) -> El {
             (t!("crm_day.do_set"), body)
         }
     };
-    let gone = icon_button(t, &icons::X, t!("crm_day.action_gone"), act(Do::DropAction(n)));
+    let gone = icon_button(
+        t,
+        &icons::X,
+        t!("crm_day.action_gone"),
+        act(Do::DropAction(n)),
+    );
     let head = row()
         .items_center()
         .child(txt(title, MEDIUM, t.ink))
@@ -914,7 +1020,11 @@ fn move_deals(s: &State, size: (f32, f32)) -> El {
         focusable(if on_ { e.fill(t.selected) } else { e }, t)
     });
     let body = col()
-        .child(para(tn!("crm_day.where_to", f.deals, name = name), BODY, t.ink2))
+        .child(para(
+            tn!("crm_day.where_to", f.deals, name = name),
+            BODY,
+            t.ink2,
+        ))
         .child(col().mx(-10.0).gap(2.0).role("radiogroup").children(homes));
     let end = done(t, t!("crm_day.move_and_remove"), Do::MoveDeals);
     form(s, size, t!("crm_day.remove_stage"), None, body, None, end)

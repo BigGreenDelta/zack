@@ -221,8 +221,8 @@ impl State {
             let deal = &d.is;
             let kind = self.db.deal_stage(deal)?.kind;
             let person = self.accountable(&self.db.person_of(deal.owner));
-            let here = kind == StageKind::Open
-                || deal.close_on.is_some_and(|d| (from..=to).contains(&d));
+            let here =
+                kind == StageKind::Open || deal.close_on.is_some_and(|d| (from..=to).contains(&d));
             Some(Seen {
                 deal,
                 kind,
@@ -282,7 +282,12 @@ impl State {
                 StageKind::Lost => 2,
             };
             let cents = std::cmp::Reverse(d.deal.cents.unwrap_or_default());
-            (rank, d.deal.currency != currency, cents, d.deal.name.clone())
+            (
+                rank,
+                d.deal.currency != currency,
+                cents,
+                d.deal.name.clone(),
+            )
         });
         all.into_iter().map(|d| d.deal).collect()
     }
@@ -317,9 +322,8 @@ impl State {
         let x = &self.crm.report;
         let within = |day: NaiveDate| (from..=to).contains(&day);
         let first = |d: NaiveDate| d.with_day(1).unwrap_or(d);
-        let months = std::iter::successors(Some(first(from)), |m| {
-            m.checked_add_months(Months::new(1))
-        });
+        let months =
+            std::iter::successors(Some(first(from)), |m| m.checked_add_months(Months::new(1)));
         let months: Vec<NaiveDate> = months.take_while(|m| *m <= to).collect();
         let mut each = vec![[const { BTreeMap::<String, i64>::new() }; 3]; months.len()];
         let mut people: BTreeMap<Option<Id>, One> = BTreeMap::new();
@@ -422,7 +426,12 @@ impl State {
                     days,
                 });
             }
-            for g in p.goals.iter().flatten().filter(|g| !p.archived && asked(Some(g.person))) {
+            for g in p
+                .goals
+                .iter()
+                .flatten()
+                .filter(|g| !p.archived && asked(Some(g.person)))
+            {
                 let (currency, cents) = (&g.money.currency, g.money.cents);
                 *goal.entry(currency.clone()).or_default() += cents;
                 let theirs = &mut people.entry(Some(g.person)).or_default().goal;
@@ -483,7 +492,11 @@ impl State {
     /// The sample has no history of its deals. Whoever stands in a stage came through all before it.
     fn sample_passed(&self, p: &Pipeline, all: &[Seen]) -> Vec<(u32, u32, Option<f64>)> {
         let place = |d: &Seen| p.stages.iter().position(|s| s.id == d.deal.stage);
-        let opened = p.stages.iter().filter(|s| s.kind == StageKind::Open).count();
+        let opened = p
+            .stages
+            .iter()
+            .filter(|s| s.kind == StageKind::Open)
+            .count();
         let reached = |d: &Seen| match d.kind {
             StageKind::Won => opened,
             // Lost ones got as far as their number says, always the same.
@@ -494,7 +507,9 @@ impl State {
         let one = |(n, stage): (usize, &zack_proto::DealStage)| {
             let of = |least: usize| all.iter().filter(|d| reached(d) >= least).count() as u32;
             let stay = all.iter().filter(|d| d.deal.stage == stage.id);
-            let stay: Vec<f64> = stay.map(|d| rules::stage_days(d.deal, now) as f64).collect();
+            let stay: Vec<f64> = stay
+                .map(|d| rules::stage_days(d.deal, now) as f64)
+                .collect();
             let mean = stay.iter().sum::<f64>() / stay.len().max(1) as f64;
             match stage.kind {
                 StageKind::Open => (of(n), of(n + 1), (!stay.is_empty()).then_some(mean)),
@@ -550,11 +565,21 @@ pub(super) fn act(s: &mut State, act: Do) {
         Do::PersonMenu => {
             let now = s.crm.report.person;
             let all = Glyph::Icon(&icons::USERS);
-            let mut items = vec![item(all, t!("crm_day.everybody"), now.is_none(), Do::Person(None))];
+            let mut items = vec![item(
+                all,
+                t!("crm_day.everybody"),
+                now.is_none(),
+                Do::Person(None),
+            )];
             let people = s.db.who.iter().filter(|w| w.human && !w.gone);
             items.extend(people.map(|w| {
                 let id = wire_id(&s.db.lasting_person(&w.id));
-                item(Glyph::Badge(w.id.clone()), &w.name, now == Some(id), Do::Person(Some(id)))
+                item(
+                    Glyph::Badge(w.id.clone()),
+                    &w.name,
+                    now == Some(id),
+                    Do::Person(Some(id)),
+                )
             }));
             s.menu(About::Nothing, "", "report-person", items);
         }
@@ -603,7 +628,9 @@ pub(super) fn follow(s: &mut State) {
         return;
     }
     let x = &s.crm.report;
-    if x.pipeline.is_some_and(|p| s.db.pipeline(&p).is_none_or(|p| p.archived)) {
+    if x.pipeline
+        .is_some_and(|p| s.db.pipeline(&p).is_none_or(|p| p.archived))
+    {
         s.crm.report.pipeline = None;
         return load(s);
     }
@@ -611,7 +638,9 @@ pub(super) fn follow(s: &mut State) {
         return;
     }
     // In a busy team something changes all the time. Every few seconds is often enough.
-    let rests = x.asked_at.is_some_and(|at| s.now() - at < chrono::TimeDelta::seconds(5));
+    let rests = x
+        .asked_at
+        .is_some_and(|at| s.now() - at < chrono::TimeDelta::seconds(5));
     if s.live.is_some() && (rests || x.asked.is_some()) {
         s.crm.report.here = Some(s.report_here());
     } else {
@@ -715,7 +744,9 @@ mod tests {
                 for d in &all {
                     *money.entry(d.currency.clone()).or_default() += d.cents.unwrap_or_default();
                 }
-                let money = money.into_iter().map(|(currency, cents)| Money { currency, cents });
+                let money = money
+                    .into_iter()
+                    .map(|(currency, cents)| Money { currency, cents });
                 ReportSum {
                     count: all.len() as u32,
                     money: money.collect(),

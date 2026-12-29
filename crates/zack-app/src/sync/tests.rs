@@ -8,6 +8,7 @@ use std::time::{Duration as Wait, Instant};
 mod access;
 mod archive;
 mod crm;
+mod crm_day;
 mod filed;
 mod files;
 mod pages;
@@ -1280,6 +1281,7 @@ impl Fake {
             "deal.save" => (previous().unwrap_or_else(|| json!({"creator":actor,"created":AT,"stage_since":AT,"position":1.0,
                 "currency":"EUR","scope":"workspace","archived":false})), input),
             "crm.view" => (previous().unwrap_or_else(|| json!({"owner":actor,"layout":"list","position":1.0,"visibility":"workspace","archived":false})), input),
+            "crm.pipeline" => (previous().unwrap(), input),
             "crm.field" => (previous().unwrap_or_else(|| json!({"position":1.0,"archived":false})), input),
             "project.save" => (json!({}), input),
             "view.save" => (json!({"owner":actor}), input),
@@ -1300,8 +1302,10 @@ impl Fake {
             _ => panic!("missing reply fixture for {op}"),
         };
         for (k, v) in fields.as_object().into_iter().flatten() {
-            if matches!(k.as_str(), "expected" | "link_pr" | "renew_backlog")
-                || (k == "evidence" && op != "issue.comment")
+            if matches!(
+                k.as_str(),
+                "expected" | "link_pr" | "renew_backlog" | "moved"
+            ) || (k == "evidence" && op != "issue.comment")
                 || (k == "archived" && op == "page.save")
             {
                 continue;

@@ -16,8 +16,8 @@ use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::time::bring::{Tried, Whose};
 use crate::state::time::{Doubt, Spot as Cell, TimeAct};
 use crate::state::voice::{Fetching, Field, Now, Place, Voice};
-use crate::state::{crm_report, crm_setup, crm_tasks};
 use crate::state::*;
+use crate::state::{crm_report, crm_setup, crm_tasks};
 use crate::theme::{Accent, Theme};
 use chrono::{TimeDelta, TimeZone, Utc};
 use rune::TextEdit;
@@ -1583,7 +1583,13 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Go(Screen::Companies), Act::Crm(CrmAct::Peek(on))]);
     }),
     ("crm-tasks-all", |s| {
-        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Everybody(true))]);
+        at(
+            s,
+            [
+                Act::Go(Screen::Tasks),
+                tasks(crm_tasks::Do::Everybody(true)),
+            ],
+        );
     }),
     ("crm-tasks-typed", |s| {
         at(s, [Act::Go(Screen::Tasks)]);
@@ -1600,7 +1606,6 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Work)]);
     }),
     ("crm-tasks-work-typed", |s| {
-        s.crm.tasks.wide = true;
         at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Work)]);
         at(s, [tasks(crm_tasks::Do::Outcome("connected"))]);
         if let Some(w) = &mut s.crm.tasks.walk {
@@ -1617,11 +1622,23 @@ pub static SCENES: &[Scene] = &[
     }),
     ("crm-tasks-customer", |s| {
         s.crm.tasks.everybody = true;
-        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::By(crm_tasks::By::Customer))]);
+        at(
+            s,
+            [
+                Act::Go(Screen::Tasks),
+                tasks(crm_tasks::Do::By(crm_tasks::By::Customer)),
+            ],
+        );
     }),
     ("crm-tasks-month", |s| {
         s.crm.tasks.everybody = true;
-        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::By(crm_tasks::By::Month))]);
+        at(
+            s,
+            [
+                Act::Go(Screen::Tasks),
+                tasks(crm_tasks::Do::By(crm_tasks::By::Month)),
+            ],
+        );
     }),
     ("crm-setup-deals", |s| {
         let of = crm_setup::Do::Of(CrmKind::Deal);
@@ -1629,7 +1646,11 @@ pub static SCENES: &[Scene] = &[
     }),
     ("crm-setup-field", |s| {
         use zack_proto::FieldType::Choice;
-        let id = s.db.fields.iter().find(|f| f.r#type == Choice).map(|f| f.id.clone());
+        let id =
+            s.db.fields
+                .iter()
+                .find(|f| f.r#type == Choice)
+                .map(|f| f.id.clone());
         setup(s, [crm_setup::Do::Field(id)]);
     }),
     ("crm-setup-field-new", |s| {

@@ -8,7 +8,7 @@ use crate::model::*;
 use crate::state::crm::CrmAct;
 use crate::state::crm_report::{Do, Pick, Sheet, Source};
 use crate::state::{Act, State};
-use crate::theme::Tokens;
+use crate::theme::{Accent, Tokens};
 use chrono::{Datelike, NaiveDate};
 use rune::{Color, El, col, el, row};
 use zack_i18n::worded;
@@ -29,7 +29,7 @@ struct Paint {
     rest: Color,
 }
 fn paint(t: &Tokens) -> Paint {
-    let blue = Color::srgb(0x3B6FF5);
+    let blue = Accent::Cobalt.reference();
     Paint {
         won: t.done.glyph,
         likely: blue,
@@ -103,7 +103,11 @@ pub fn view(s: &State, room: Room) -> El {
     let t = &s.t;
     let width = room.width;
     let head = header(t, t!("crm_app.reports"), vec![], vec![]);
-    let mut page = col().grow(1.0).min_h(0.0).child(head).child(filters(s, width));
+    let mut page = col()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(head)
+        .child(filters(s, width));
     let Some((out, from)) = s.report() else {
         return page;
     };
@@ -112,7 +116,12 @@ pub fn view(s: &State, room: Room) -> El {
     let nothing = !deals(&out.won) && !deals(&out.lost) && !deals(&out.open);
     let nobody = out.people.iter().all(|p| did(p).iter().sum::<u32>() == 0);
     if nothing && nobody {
-        let body = empty(t, t!("crm_day.no_numbers"), t!("crm_day.no_numbers_hint"), None);
+        let body = empty(
+            t,
+            t!("crm_day.no_numbers"),
+            t!("crm_day.no_numbers_hint"),
+            None,
+        );
         return page.child(scroll("crm-report").child(body));
     }
     let side = if width < TIGHT { 12.0 } else { 16.0 };
@@ -129,14 +138,21 @@ pub fn view(s: &State, room: Room) -> El {
             .child(did_.w(each)),
         false => col().gap(16.0).child(won).child(did_).child(lost),
     };
+    let several = s.report_currencies().len() > 1;
     let body = col()
         .w(inner)
         .gap(16.0)
         .child(figures(s, out, inner))
+        .children(several.then(|| para(t!("crm_day.one_currency"), META, t.ink3)))
         .child(forecast(s, out, inner))
         .child(pipeline(s, out, inner))
         .child(people);
-    let body = row().w_full().justify_center().py(16.0).pb(64.0).child(body);
+    let body = row()
+        .w_full()
+        .justify_center()
+        .py(16.0)
+        .pb(64.0)
+        .child(body);
     page.child(scroll("crm-report").child(body))
 }
 
@@ -152,7 +168,7 @@ fn choice(s: &State, key: &str, name: &str, icon: El, text: &str, act: Act) -> E
         .radius(6.0)
         .border(1.0, t.line2)
         .hover_fill(t.hover)
-        .max_w(220.0)
+        .max_w(260.0)
         .child(icon)
         .child(cut(text, MEDIUM, t.ink))
         .child(ic(&icons::DOWN, 12.0, t.ink3))
@@ -281,7 +297,11 @@ fn figures(s: &State, out: &CrmReportOutput, width: f32) -> El {
     let deals = |n: u32| tn!("crm_day.deals", n as usize);
     let closed = out.won.count + out.lost.count;
     let rate = f64::from(out.won.count) / f64::from(closed.max(1));
-    let rate = if closed > 0 { percent(rate) } else { "–".into() };
+    let rate = if closed > 0 {
+        percent(rate)
+    } else {
+        "–".into()
+    };
     let of_ = t!("crm_day.won_of", won = out.won.count, all = closed);
     let took = out.days_to_win.map_or("–".into(), days);
     let all = [
@@ -329,23 +349,35 @@ fn figures(s: &State, out: &CrmReportOutput, width: f32) -> El {
     };
     let each = ((width - 2.0) / in_row as f32).floor();
     let total = all.len();
-    let tiles = all.into_iter().enumerate().map(|(n, (key, name, value, more, pick))| {
-        let last = (n + 1) % in_row == 0;
-        let below = n + in_row < total;
-        let sides = [0.0, f32::from(u8::from(!last)), f32::from(u8::from(below)), 0.0];
-        let e = col()
-            .w(if last { width - 2.0 - each * (in_row as f32 - 1.0) } else { each })
-            .px(if width < TIGHT { 12.0 } else { 16.0 })
-            .py(12.0)
-            .border_sides(sides, t.line)
-            .hover_fill(t.hover)
-            .held(t.pressed)
-            .child(cut(name, META, t.ink3))
-            .child(cut(&*value, num(SECTION), t.ink).mt(2.0))
-            .child(cut(&*more, num(META), t.ink3).mt(2.0));
-        let said = format!("{name}: {value}, {more}");
-        opens(s, e, format!("figure-{key}"), said, pick)
-    });
+    let tiles = all
+        .into_iter()
+        .enumerate()
+        .map(|(n, (key, name, value, more, pick))| {
+            let last = (n + 1) % in_row == 0;
+            let below = n + in_row < total;
+            let sides = [
+                0.0,
+                f32::from(u8::from(!last)),
+                f32::from(u8::from(below)),
+                0.0,
+            ];
+            let e = col()
+                .w(if last {
+                    width - 2.0 - each * (in_row as f32 - 1.0)
+                } else {
+                    each
+                })
+                .px(if width < TIGHT { 12.0 } else { 16.0 })
+                .py(12.0)
+                .border_sides(sides, t.line)
+                .hover_fill(t.hover)
+                .held(t.pressed)
+                .child(cut(name, META, t.ink3))
+                .child(cut(&*value, num(SECTION), t.ink).mt(2.0))
+                .child(cut(&*more, num(META), t.ink3).mt(2.0));
+            let said = format!("{name}: {value}, {more}");
+            opens(s, e, format!("figure-{key}"), said, pick)
+        });
     row()
         .flex_wrap()
         .w(width)
@@ -383,7 +415,11 @@ fn legend(t: &Tokens, parts: Vec<(El, String)>) -> El {
         let e = row().gap(6.0).items_center();
         e.child(mark).child(txt(name, META, t.ink2))
     };
-    row().flex_wrap().gap(14.0).items_center().children(parts.into_iter().map(one))
+    row()
+        .flex_wrap()
+        .gap(14.0)
+        .items_center()
+        .children(parts.into_iter().map(one))
 }
 fn swatch(c: Color) -> El {
     el().size(10.0, 10.0).radius(3.0).fill(c)
@@ -439,7 +475,11 @@ fn forecast(s: &State, out: &CrmReportOutput, width: f32) -> El {
             .inert()
             .child(row().w(AXIS - 8.0).justify_end().child(name))
             .child(el().w(8.0))
-            .child(el().h(1.0).grow(1.0).fill(if n == 0 { t.line2 } else { t.line }))
+            .child(
+                el().h(1.0)
+                    .grow(1.0)
+                    .fill(if n == 0 { t.line2 } else { t.line }),
+            )
     });
     let (year, today) = (out.from.year(), s.today());
     let columns = out.months.iter().enumerate().map(|(n, m)| {
@@ -450,7 +490,11 @@ fn forecast(s: &State, out: &CrmReportOutput, width: f32) -> El {
         let upper = parts.len().saturating_sub(1);
         let stack = parts.iter().enumerate().rev().map(|(n, (cents, c))| {
             let space = if n == 0 { 0.0 } else { 2.0 };
-            let e = el().w(bar).h((up(*cents) - space).max(1.0)).fill(*c).mb(space);
+            let e = el()
+                .w(bar)
+                .h((up(*cents) - space).max(1.0))
+                .fill(*c)
+                .mb(space);
             match n == upper {
                 true => e.clip_corners([4.0, 4.0, 0.0, 0.0]),
                 false => e,
@@ -480,7 +524,13 @@ fn forecast(s: &State, out: &CrmReportOutput, width: f32) -> El {
             e = e.help_row(line.clone());
         }
         let words = format!("{title}. {}", said.join(", "));
-        opens(s, e, format!("month-{}", m.month), words, Pick::Month(m.month))
+        opens(
+            s,
+            e,
+            format!("month-{}", m.month),
+            words,
+            Pick::Month(m.month),
+        )
     });
     let line = goal.map(|goal| {
         dashes(t, plot)
@@ -501,7 +551,11 @@ fn forecast(s: &State, out: &CrmReportOutput, width: f32) -> El {
 fn dashes(t: &Tokens, width: f32) -> El {
     let count = (width / 9.0).ceil() as usize;
     let dash = |_| el().size(5.0, 1.5).fill(t.ink2);
-    row().w(width).gap(4.0).clip_rounded(0.0).children((0..count).map(dash))
+    row()
+        .w(width)
+        .gap(4.0)
+        .clip_rounded(0.0)
+        .children((0..count).map(dash))
 }
 /// "Jan", with the year where one begins, or a letter where there is little room.
 fn month(m: NaiveDate, slot: f32, with_year: bool, year: i32) -> String {
@@ -518,17 +572,23 @@ fn month(m: NaiveDate, slot: f32, with_year: bool, year: i32) -> String {
 /// One line across: its share of the longest one, in a track that shows the whole.
 fn track(width: f32, part: f32, c: Color) -> El {
     let w = (width * part.clamp(0.0, 1.0)).max(if part > 0.0 { 2.0 } else { 0.0 });
-    el().w(width).h(12.0).child(el().w(w).h(12.0).clip_corners([0.0, 4.0, 4.0, 0.0]).fill(c))
+    el().w(width)
+        .h(12.0)
+        .child(el().w(w).h(12.0).clip_corners([0.0, 4.0, 4.0, 0.0]).fill(c))
 }
 /// The names above the columns of such a list.
 fn columns(t: &Tokens, names: &[(&str, f32)]) -> El {
-    row().h(22.0).gap(12.0).items_center().children(names.iter().map(|(name, w)| {
-        let name = cut(*name, META, t.ink3);
-        match *w {
-            0.0 => row().grow(1.0).w(0.0).min_w(0.0).child(name),
-            w => row().w(w).justify_end().child(name),
-        }
-    }))
+    row()
+        .h(22.0)
+        .gap(12.0)
+        .items_center()
+        .children(names.iter().map(|(name, w)| {
+            let name = cut(*name, META, t.ink3);
+            match *w {
+                0.0 => row().grow(1.0).w(0.0).min_w(0.0).child(name),
+                w => row().w(w).justify_end().child(name),
+            }
+        }))
 }
 fn number(text: String, w: f32, c: Color) -> El {
     row().w(w).justify_end().child(txt(text, num(BODY), c))
@@ -547,7 +607,12 @@ fn pipeline(s: &State, out: &CrmReportOutput, width: f32) -> El {
         let of = of.and_then(|p| p.stages.iter().find(|y| y.id == x.stage));
         of.is_some_and(|y| y.kind == StageKind::Open)
     };
-    let most = out.stages.iter().filter(open).map(|x| of(&x.now.money, &currency)).max();
+    let most = out
+        .stages
+        .iter()
+        .filter(open)
+        .map(|x| of(&x.now.money, &currency))
+        .max();
     let most = most.unwrap_or_default().max(1);
     // The name, the bar, the amount, the count, how many go on, how long they stay.
     let name_w = if wide { 170.0 } else { 0.0 };
@@ -557,14 +622,19 @@ fn pipeline(s: &State, out: &CrmReportOutput, width: f32) -> El {
         names.push(("", (width * 0.34).round()));
     }
     let count_w = if tight { 44.0 } else { 56.0 };
-    names.extend([(t!("crm_rules.amount"), 104.0), (t!("crm_app.deals"), count_w)]);
+    names.extend([
+        (t!("crm_rules.amount"), 104.0),
+        (t!("crm_app.deals"), count_w),
+    ]);
     if !tight {
         names.extend([(t!("crm_day.goes_on"), 78.0), (t!("crm_day.stays"), 78.0)]);
     }
     let mut body = col().child(columns(t, &names));
     let several = pipelines.len() > 1;
     for id in pipelines {
-        let Some(pipe) = s.db.pipeline(&id) else { continue };
+        let Some(pipe) = s.db.pipeline(&id) else {
+            continue;
+        };
         if several {
             body = body.child(txt(&*pipe.name, META_M, t.ink2).mt(10.0).mb(2.0));
         }
@@ -584,7 +654,13 @@ fn pipeline(s: &State, out: &CrmReportOutput, width: f32) -> El {
                 .items_center()
                 .radius(6.0)
                 .hover_fill(t.hover)
-                .child(row().grow(1.0).w(0.0).min_w(0.0).child(cut(&*stage.name, BODY, t.ink)));
+                .child(
+                    row()
+                        .grow(1.0)
+                        .w(0.0)
+                        .min_w(0.0)
+                        .child(cut(&*stage.name, BODY, t.ink)),
+                );
             if wide {
                 let part = cents as f32 / most as f32;
                 e = e.child(track((width * 0.34).round(), part, p.likely));
@@ -636,7 +712,10 @@ fn goals(s: &State, out: &CrmReportOutput, width: f32) -> El {
     if all.is_empty() {
         return card(t, title, None, nothing(t, t!("crm_day.nothing_won")));
     }
-    let most = all.iter().map(|x| of(&x.won.money, &currency).max(goal(x))).max();
+    let most = all
+        .iter()
+        .map(|x| of(&x.won.money, &currency).max(goal(x)))
+        .max();
     let most = most.unwrap_or_default().max(1) as f32;
     let any = all.iter().any(|x| goal(x) > 0);
     let long = width - 34.0;
@@ -651,7 +730,10 @@ fn goals(s: &State, out: &CrmReportOutput, width: f32) -> El {
         });
         let mark = (aim > 0).then(|| {
             let x = (long * aim as f32 / most).min(long - 2.0);
-            el().absolute(x, -3.0).size(2.0, 18.0).radius(1.0).fill(t.ink2)
+            el().absolute(x, -3.0)
+                .size(2.0, 18.0)
+                .radius(1.0)
+                .fill(t.ink2)
         });
         let e = col()
             .mx(-8.0)
@@ -670,10 +752,17 @@ fn goals(s: &State, out: &CrmReportOutput, width: f32) -> El {
                     .child(txt(&*amount, num(MEDIUM), t.ink)),
             )
             .child(track(long, won as f32 / most, p.won).children(mark));
-        let key = format!("won-{}", x.person.map_or("nobody".into(), |p| p.to_string()));
+        let key = format!(
+            "won-{}",
+            x.person.map_or("nobody".into(), |p| p.to_string())
+        );
         let words = match aim {
             0 => format!("{name}: {amount}"),
-            _ => format!("{name}: {amount}, {} {}", t!("inspector.goal"), whole(aim, &currency)),
+            _ => format!(
+                "{name}: {amount}, {} {}",
+                t!("inspector.goal"),
+                whole(aim, &currency)
+            ),
         };
         opens(s, e, key, words, Pick::Person(x.person))
     });
@@ -712,7 +801,11 @@ fn activities(s: &State, out: &CrmReportOutput, width: f32) -> El {
         let e = row().w(w).justify_end();
         match words {
             true => e.child(cut(*name, META, t.ink3)),
-            false => e.child(ic(icon, 14.0, t.ink3)).help(*name).role("image").label(*name),
+            false => e
+                .child(ic(icon, 14.0, t.ink3))
+                .help(*name)
+                .role("image")
+                .label(*name),
         }
     });
     let gap_ = if words { 8.0 } else { 6.0 };
@@ -740,10 +833,22 @@ fn activities(s: &State, out: &CrmReportOutput, width: f32) -> El {
             .child(face)
             .child(cut(&*name, BODY, t.ink).grow(1.0).w(0.0).min_w(0.0))
             .children(counts);
-        let said = kinds.iter().zip(did(x)).map(|((_, name), n)| format!("{name} {n}"));
+        let said = kinds
+            .iter()
+            .zip(did(x))
+            .map(|((_, name), n)| format!("{name} {n}"));
         let said: Vec<_> = said.collect();
-        let key = format!("did-{}", x.person.map_or("nobody".into(), |p| p.to_string()));
-        opens(s, e, key, format!("{name}: {}", said.join(", ")), Pick::Touched(x.person))
+        let key = format!(
+            "did-{}",
+            x.person.map_or("nobody".into(), |p| p.to_string())
+        );
+        opens(
+            s,
+            e,
+            key,
+            format!("{name}: {}", said.join(", ")),
+            Pick::Touched(x.person),
+        )
     });
     card(t, title, None, col().child(head).children(rows))
 }
@@ -783,7 +888,10 @@ fn reasons(s: &State, out: &CrmReportOutput, width: f32) -> El {
                     .child(txt(&*count, num(MEDIUM), t.ink)),
             )
             .child(track(long, x.lost.count as f32 / most, t.idle));
-        let key = format!("reason-{}", x.reason.as_deref().unwrap_or_default().to_lowercase());
+        let key = format!(
+            "reason-{}",
+            x.reason.as_deref().unwrap_or_default().to_lowercase()
+        );
         let pick = Pick::Reason(x.reason.clone());
         opens(s, e, key, format!("{name}: {count}, {amount}"), pick)
     });
@@ -811,7 +919,9 @@ fn title_of(s: &State, pick: &Pick) -> String {
         }
         Pick::Person(p) => person(p),
         Pick::Touched(p) => t!("crm_day.worked_on", name = person(p)),
-        Pick::Reason(why) => why.clone().unwrap_or_else(|| t!("crm_day.no_reason").into()),
+        Pick::Reason(why) => why
+            .clone()
+            .unwrap_or_else(|| t!("crm_day.no_reason").into()),
     }
 }
 /// A dialog of this screen.
@@ -819,9 +929,16 @@ pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
     let t = &s.t;
     let Sheet::Behind(pick) = sheet;
     let deals = s.report_behind(pick);
-    let currency = s.report_currency();
-    let sum = deals.iter().filter(|d| d.currency == currency);
-    let sum: i64 = sum.map(|d| d.cents.unwrap_or_default()).sum();
+    // The list has all of them, so every currency has its own sum, the one on the page first.
+    let mut all = s.report_currencies();
+    let now = s.report_currency();
+    all.sort_by_key(|c| *c != now);
+    let sums = all.iter().filter_map(|c| {
+        let its: Vec<_> = deals.iter().filter(|d| d.currency == **c).collect();
+        let sum = its.iter().map(|d| d.cents.unwrap_or_default()).sum();
+        (!its.is_empty()).then(|| whole(sum, c))
+    });
+    let sums: Vec<_> = sums.collect();
     let title = title_of(s, pick);
     let count = tn!("crm_day.deals", deals.len());
     let head = row()
@@ -829,10 +946,15 @@ pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
         .pt(16.0)
         .pb(10.0)
         .pr(52.0)
+        .flex_wrap()
         .gap(10.0)
         .items_center()
-        .child(cut(&*title, SECTION, t.ink).role("heading"))
-        .child(txt(format!("{count}, {}", whole(sum, &currency)), num(BODY), t.ink3));
+        .child(cut(&*title, SECTION, t.ink).max_w_full().role("heading"))
+        .child(txt(
+            [&[count][..], &sums].concat().join(", "),
+            num(BODY),
+            t.ink3,
+        ));
     let wide = size.0 >= 620.0;
     let ids: Vec<String> = deals.iter().map(|d| d.id.to_string()).collect();
     let body = if ids.is_empty() {
@@ -857,7 +979,11 @@ pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
             .pb(10.0)
             .child(rows)
     };
-    let body = col().min_h(0.0).child(head).child(body).child(super::overlays::leave(t));
+    let body = col()
+        .min_h(0.0)
+        .child(head)
+        .child(body)
+        .child(super::overlays::leave(t));
     dialog(s, size, &title, 680.0, body)
 }
 fn deal(s: &State, id: &str, n: usize, wide: bool) -> El {

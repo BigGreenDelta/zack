@@ -65,7 +65,7 @@ impl Ui {
 fn the_tasks_stand_by_day_and_mine_come_first() {
     let mut ui = Ui::at(Screen::Tasks, 1440.0);
     ui.0.update(|s, _| {
-        let day = Some(s.db.date(s.db.timeline.today + 1));
+        let day = Some(s.db.timeline.date(s.db.timeline.today + 1));
         let c = std::sync::Arc::make_mut(&mut s.db.contacts[20]);
         (c.next_step, c.next_on, c.owner) = ("Send the offer".into(), day, "mara".into());
     });
@@ -73,12 +73,19 @@ fn the_tasks_stand_by_day_and_mine_come_first() {
     let mine = ui.s().task_lines();
     assert!(ui.whens().is_sorted(), "{mine:?}");
     let who = |s: &State, id: &str| s.db.issue(id).unwrap().who.clone();
-    assert!(mine.iter().filter(|l| l.what == What::Task).all(|l| who(ui.s(), &l.id) == "leo"));
+    assert!(
+        mine.iter()
+            .filter(|l| l.what == What::Task)
+            .all(|l| who(ui.s(), &l.id) == "leo")
+    );
     assert!(ui.has("tasks-Overdue") && ui.has(&mine[0].key));
     ui.keys("m");
     let all = ui.s().task_lines();
     assert!(all.len() > mine.len());
-    assert!(all.iter().any(|l| l.what == What::Task && who(ui.s(), &l.id) == "mara"));
+    assert!(
+        all.iter()
+            .any(|l| l.what == What::Task && who(ui.s(), &l.id) == "mara")
+    );
     // A contact with a next step stands among them, and leads to that contact.
     let step = all.iter().find(|l| l.what == What::Step).unwrap().clone();
     let about = ui.s().task_about(&step);
@@ -99,7 +106,10 @@ fn a_task_is_typed_and_then_moved_and_finished_by_key() {
     let id = line.strip_prefix("task-").unwrap().to_string();
     let task = |ui: &Ui| ui.s().db.issue(&id).unwrap().clone();
     let is = task(&ui);
-    assert_eq!((&*is.title, &*is.due_time), (&*format!("Call {name}"), "14:30"));
+    assert_eq!(
+        (&*is.title, &*is.due_time),
+        (&*format!("Call {name}"), "14:30")
+    );
     assert_eq!((is.task, is.about), (Some(TaskKind::Call), vec![on]));
     let today = ui.s().db.timeline.today;
     assert_eq!(is.due.unwrap().day, today + 1);
@@ -144,7 +154,10 @@ fn working_through_writes_the_call_and_the_next_task_in_one_step() {
     let next = s.db.issues.first().unwrap();
     // Only a day was typed, so it is the same call once more.
     assert_eq!(next.title, before.issue(&id).unwrap().title);
-    assert_eq!((&*next.due_time, next.task), ("10:00", Some(TaskKind::Call)));
+    assert_eq!(
+        (&*next.due_time, next.task),
+        ("10:00", Some(TaskKind::Call))
+    );
     assert_eq!((walk(&ui).at, walk(&ui).finished), (1, 1));
     ui.run(Act::Undo { sure: true });
     let db = &ui.s().db;
@@ -203,7 +216,10 @@ fn the_report_of_one_person_has_only_theirs() {
     let open = Overlay::Crm(zack_app::state::crm::Sheet::Report(Sheet::Behind(
         Pick::Person(Some(mara)),
     )));
-    assert_eq!(format!("{:?}", ui.s().ov.as_ref().unwrap()), format!("{open:?}"));
+    assert_eq!(
+        format!("{:?}", ui.s().ov.as_ref().unwrap()),
+        format!("{open:?}")
+    );
 }
 
 #[test]
@@ -217,7 +233,10 @@ fn by_customer_the_next_appointment_comes_first() {
     ui.tasks(crm_tasks::Do::By(By::Customer));
     let blocks = ui.s().task_blocks();
     // Every open line is in one block, and nothing that is finished.
-    assert_eq!(blocks.iter().map(|b| b.lines.len()).sum::<usize>(), open(ui.s()));
+    assert_eq!(
+        blocks.iter().map(|b| b.lines.len()).sum::<usize>(),
+        open(ui.s())
+    );
     let named = blocks.iter().filter(|b| b.of != Of::Customer(None));
     let first: Vec<_> = named.map(|b| b.lines[0].day).collect();
     let days: Vec<_> = first.iter().flatten().collect();
@@ -232,7 +251,11 @@ fn by_customer_the_next_appointment_comes_first() {
     if let Some(stage) = ui.s().task_stage(&firm) {
         let db = &ui.s().db;
         let deals = db.deals_of(&firm.id);
-        assert!(deals.iter().any(|d| *db.deal_stage(d).unwrap().name == *stage));
+        assert!(
+            deals
+                .iter()
+                .any(|d| *db.deal_stage(d).unwrap().name == *stage)
+        );
     }
 }
 
@@ -292,8 +315,16 @@ fn a_field_is_made_moved_and_switched_off() {
     ui.key(Key::Enter);
     assert!(ui.s().ov.is_none(), "{:?}", ui.s().crm.setup.field.wrong);
     let f = field(ui.s(), "Größe der Kasse").clone();
-    assert_eq!((f.of, &*f.key, f.required), (CrmKind::Contact, "groesse_der_kasse", Some(true)));
-    let keys: Vec<String> = f.options.iter().flatten().map(|o| o.key.to_string()).collect();
+    assert_eq!(
+        (f.of, &*f.key, f.required),
+        (CrmKind::Contact, "groesse_der_kasse", Some(true))
+    );
+    let keys: Vec<String> = f
+        .options
+        .iter()
+        .flatten()
+        .map(|o| o.key.to_string())
+        .collect();
     assert_eq!(keys, ["klein", "gross"]);
 
     // A new name keeps the keys, so nothing that is filled in gets lost.
@@ -327,7 +358,12 @@ fn a_stage_with_deals_asks_where_they_go() {
     let before = stages(ui.s());
     let open = |x: &&zack_proto::DealStage| x.kind == zack_proto::StageKind::Open;
     let with = |s: &State, id: Id| s.db.deals.iter().filter(|d| d.stage == id).count();
-    let gone = before.iter().filter(open).find(|x| with(ui.s(), x.id) > 0).unwrap().clone();
+    let gone = before
+        .iter()
+        .filter(open)
+        .find(|x| with(ui.s(), x.id) > 0)
+        .unwrap()
+        .clone();
     let count = with(ui.s(), gone.id);
     ui.setup(crm_setup::Do::Stage(Some(gone.id)));
     ui.setup(crm_setup::Do::DropStage);
@@ -339,13 +375,19 @@ fn a_stage_with_deals_asks_where_they_go() {
     let was = with(ui.s(), home);
     ui.key(Key::Enter);
     assert!(!stages(ui.s()).iter().any(|x| x.id == gone.id));
-    assert_eq!((with(ui.s(), gone.id), with(ui.s(), home)), (0, was + count));
+    assert_eq!(
+        (with(ui.s(), gone.id), with(ui.s(), home)),
+        (0, was + count)
+    );
     // One step back brings both.
     ui.run(Act::Undo { sure: true });
     assert_eq!(stages(ui.s()), before);
     assert_eq!((with(ui.s(), gone.id), with(ui.s(), home)), (count, was));
     // The one for won deals has to stay.
-    let won = before.iter().find(|x| x.kind == zack_proto::StageKind::Won).unwrap();
+    let won = before
+        .iter()
+        .find(|x| x.kind == zack_proto::StageKind::Won)
+        .unwrap();
     ui.setup(crm_setup::Do::Stage(Some(won.id)));
     ui.setup(crm_setup::Do::DropStage);
     assert!(ui.has("setup-wrong") && stages(ui.s()) == before);
@@ -376,14 +418,20 @@ fn a_stage_says_what_it_asks_for_and_what_it_does() {
     assert_eq!((made.probability, made.stale_days), (40, Some(10)));
     assert_eq!(&*made.needs.as_ref().unwrap()[0], "amount");
     let does = &made.on_enter.as_ref().unwrap()[0];
-    let zack_proto::StageAction::Task { title, days, to, .. } = does else {
+    let zack_proto::StageAction::Task {
+        title, days, to, ..
+    } = does
+    else {
         panic!("{does:?}")
     };
     assert_eq!((&**title, *days, *to), ("Ask how it goes", 3, None));
     // An open one stands before those where a deal ends, and goes up by key.
     assert_eq!(all[at + 1].kind, zack_proto::StageKind::Won);
     ui.0.update(|s, _| s.crm.setup.cur = format!("stage-{}", made.id));
-    let mods = Mods { alt: true, ..Mods::default() };
+    let mods = Mods {
+        alt: true,
+        ..Mods::default()
+    };
     ui.0.key(KeyEvent { key: Key::Up, mods });
     ui.settle();
     assert_eq!(ui.s().setup_pipeline().unwrap().stages[at - 1].id, made.id);
@@ -447,7 +495,10 @@ fn the_settings_lead_there_and_back() {
     ui.run(Act::Go(Screen::CrmSetup));
     assert!(ui.has("crm-setup"));
     ui.run(Act::Settings(Set::Show(Page::Team)));
-    assert_eq!((ui.s().screen, ui.s().settings.page), (Screen::Settings, Page::Team));
+    assert_eq!(
+        (ui.s().screen, ui.s().settings.page),
+        (Screen::Settings, Page::Team)
+    );
 }
 /// The page is the last one of the strip, so a narrow window has to move there.
 #[test]
