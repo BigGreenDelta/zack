@@ -651,7 +651,7 @@ async fn edit(
     };
     let _ = write!(
         out,
-        "<label class=\"c\"><input type=\"checkbox\" name=\"two\" value=\"1\"{}><span><b>{}</b><small>{}</small></span></label>",
+        "<div class=\"pick\"><label class=\"c\"><input type=\"checkbox\" name=\"two\" value=\"1\"{}><span><b>{}</b><small>{}</small></span></label></div>",
         if on { " checked" } else { "" },
         t!("trust.two_people_must_say"),
         t!("trust.each_request_then_needs")

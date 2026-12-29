@@ -280,7 +280,8 @@ async fn collections_of_agents_go_to_their_person() -> Result<(), Box<dyn std::e
         }
         spaces.push(ws);
     }
-    let rest = "SELECT array_agg(to_jsonb(c)-'owner_id'-'writers'-'rev'-'updated_at' ORDER BY workspace_id,id) FROM key_collections c";
+    // Later migrations add the rule of the two yeses, which nobody has asked for yet.
+    let rest = "SELECT array_agg(to_jsonb(c)-'owner_id'-'writers'-'rev'-'updated_at'-'two_yeses'-'end_asked_by'-'end_asked_at' ORDER BY workspace_id,id) FROM key_collections c";
     let before: Vec<serde_json::Value> = sqlx::query_scalar(rest).fetch_one(&pool).await?;
     zack_core::run_migrations(&pool, &all).await?;
     let after: Vec<serde_json::Value> = sqlx::query_scalar(rest).fetch_one(&pool).await?;

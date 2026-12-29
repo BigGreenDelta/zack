@@ -4232,7 +4232,9 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, decided", &page);
     assert!(page.body.contains("You approved this."));
-    assert!(!page.body.contains("<form"));
+    // Nothing is left to decide, and the key can be stopped right here.
+    assert!(!page.body.contains("name=\"action\""));
+    assert!(page.body.contains("value=\"stop\""));
 
     // The lease reaches the approved installation only, and only with a proof.
     let lease: Id = sqlx::query_scalar("SELECT id FROM key_leases WHERE workspace_id=$1")
