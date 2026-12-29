@@ -205,6 +205,37 @@ async fn an_issue_comes_back_where_it_still_fits() {
     assert!(until > chrono::Utc::now() + chrono::Duration::days(6));
 }
 
+/// A cycle that is over is still the one an issue was in.
+#[tokio::test]
+async fn issues_come_back_into_their_closed_cycle() {
+    let w = World::new().await;
+    let cycle = id();
+    let mut save =
+        json!({"id":cycle,"expected":"0","name":"W1","start":"2027-01-04","end":"2027-01-11"});
+    w.ok("cycle.save", save.clone()).await;
+    let mut issues = vec![];
+    for title in ["One", "Two"] {
+        issues.push(w.issue(json!({"title":title,"cycle":cycle})).await);
+    }
+    save["expected"] = "1".into();
+    save["archived"] = true.into();
+    w.ok("cycle.save", save).await;
+    let mut gone = vec![];
+    for issue in &issues {
+        let away = json!({"archived":true});
+        w.patch(w.ada, issue, away).await.unwrap();
+        gone.push(w.last().await);
+    }
+    for event in &gone {
+        w.ok("event.undo", json!({"event_id":event["id"]})).await;
+    }
+    for issue in &issues {
+        let back = w.row(issue).await;
+        assert_eq!(back["archived"], Value::Null);
+        assert_eq!(back["cycle"], cycle);
+    }
+}
+
 #[tokio::test]
 async fn an_issue_whose_creation_was_undone_is_in_no_archive() {
     let w = World::new().await;

@@ -983,6 +983,7 @@
   "linear-edit.drag_a_bar_or_its_ends": "Drag a bar or its ends to move the days",
   "linear-edit.draw": "Draw",
   "linear-edit.drawing": "Drawing",
+  "linear-edit.drawing_not_added": "The drawing was not added. {{why}} It is still on its sheet.",
   "linear-edit.drop_to_add": "Drop to add",
   "linear-edit.due": "due {{a}}",
   "linear-edit.due_date": "Due date: {{name}}",

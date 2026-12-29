@@ -166,6 +166,17 @@ impl State {
             live.file(Ask::List { issue });
         }
     }
+    /// Something about these issues changed on the server. A file under one gives it no new version.
+    pub(super) fn files_changed(&mut self, issues: &[String]) {
+        if self
+            .files
+            .of
+            .as_ref()
+            .is_some_and(|r| issues.contains(&r.id))
+        {
+            self.ask_files_now();
+        }
+    }
     pub(super) fn ask_files_again(&mut self) {
         if self.files.failed {
             self.files.failed = false;
@@ -215,6 +226,7 @@ impl State {
             }
             Told::Added(issue, id, sent) => {
                 let on = self.filed_under(&issue).unwrap_or_default();
+                let kept = self.pad_told(id, sent.is_ok());
                 let list = self.files.all.get_mut(&on);
                 let at = list.and_then(|l| l.iter_mut().find(|x| x.file.id == id));
                 match (sent, at) {
@@ -230,10 +242,11 @@ impl State {
                         let name =
                             at.map_or(t!("linear-edit.the_file").into(), |x| x.file.name.clone());
                         self.forget_file(&on, id);
-                        self.warn(
-                            t!("linear-edit.was_not_added", name = name, why = why),
-                            ToastAct::None,
-                        );
+                        let words = match kept {
+                            true => t!("linear-edit.drawing_not_added", why = why),
+                            false => t!("linear-edit.was_not_added", name = name, why = why),
+                        };
+                        self.warn(words, ToastAct::None);
                     }
                 }
             }

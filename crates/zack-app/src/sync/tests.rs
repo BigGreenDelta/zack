@@ -6,6 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as Wait, Instant};
 mod archive;
+mod filed;
 mod pages;
 
 mod kept;

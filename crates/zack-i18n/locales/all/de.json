@@ -983,6 +983,7 @@
   "linear-edit.drag_a_bar_or_its_ends": "Zieh einen Balken oder seine Enden, um die Tage zu ändern",
   "linear-edit.draw": "Zeichnen",
   "linear-edit.drawing": "Zeichnung",
+  "linear-edit.drawing_not_added": "Die Zeichnung wurde nicht hinzugefügt. {{why}} Sie ist noch auf ihrem Blatt.",
   "linear-edit.drop_to_add": "Zum Hinzufügen loslassen",
   "linear-edit.due": "fällig {{a}}",
   "linear-edit.due_date": "Fällig: {{name}}",

@@ -9,6 +9,8 @@ pub(super) struct Desk {
     pub(super) ui: Window,
     news: mpsc::Sender<(u64, News, Frame)>,
     cmds: chan::UnboundedReceiver<Cmd>,
+    /// What was asked about files.
+    pub(super) asked: chan::UnboundedReceiver<files::Ask>,
     db: Db,
 }
 impl Desk {
@@ -16,12 +18,13 @@ impl Desk {
     pub(super) fn new(first: &str) -> Self {
         let (tx, cmds) = chan::unbounded_channel();
         let (news, rx) = mpsc::channel();
+        let (files, asked) = chan::unbounded_channel();
         let state = State::live(Handle {
             origin: "https://zack.test".into(),
             agents: None,
             legacy: vec![],
             tx,
-            files: chan::unbounded_channel().0,
+            files,
             query: watch::channel(String::new()).0,
             rx,
             sent: 0,
@@ -44,7 +47,13 @@ impl Desk {
                 rev: "1".into(),
             });
         }
-        let mut d = Self { ui, news, cmds, db };
+        let mut d = Self {
+            ui,
+            news,
+            cmds,
+            asked,
+            db,
+        };
         d.sync(|_| {});
         d.wait(0.0);
         d.wait(0.5);

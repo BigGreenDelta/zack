@@ -1470,9 +1470,10 @@ async fn fit(tx: &mut Tx<'_>, viewer: &Viewer, i: &mut Issue) -> Result<(), Erro
         i.side = i.side.filter(|_| project.tier == Tier::Produkt);
     }
     if let Some(id) = i.cycle {
-        let cycle = crate::projects::cycles(tx, ws, &[id], &[]).await?;
+        // One that was closed meanwhile is still its cycle.
+        let cycle = crate::projects::named_cycle(tx, ws, id, true).await?;
         let fits = |c: &Cycle| c.project.is_none() || c.project == i.project;
-        i.cycle = i.cycle.filter(|_| cycle.first().is_some_and(fits));
+        i.cycle = i.cycle.filter(|_| cycle.as_ref().is_some_and(fits));
     }
     if let Some(id) = i.assignee.filter(|_| i.scope == Some(Scope::Private))
         && (person(tx, ws, id).await.is_err() || !actor_sees_issue(tx, ws, id, i.id).await?)

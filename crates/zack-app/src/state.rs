@@ -1229,7 +1229,9 @@ impl State {
         }
         // Pages have an undo of their own, and what is final belongs to no step.
         let last = ["request.", "key.", "proposal."];
+        // An undo of one line is no part of what was done before it.
         if !page
+            && op != "event.undo"
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
@@ -2716,6 +2718,9 @@ impl State {
                     }
                     self.forget_write(&write.key);
                     self.take_back(&write);
+                    if write.op == "event.undo" {
+                        self.not_undone(&write.input["event_id"]);
+                    }
                     if write.op != "issue.create"
                         && write.op != "issue.comment"
                         && (stale || write.input.get("evidence").is_none())
@@ -2808,6 +2813,7 @@ impl State {
                 }
                 sync::News::Past(id, found) => self.traced(&id, found),
                 sync::News::File(told) => self.file_told(told),
+                sync::News::Changed(issues) => self.files_changed(&issues),
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
@@ -3745,6 +3751,9 @@ impl State {
                     },
                 );
                 if let Some(e) = event {
+                    // The server takes it back, so there is no step here to undo.
+                    self.undo.pop();
+                    self.say(t!("state.undo_requested"), ToastAct::None);
                     self.send("event.undo", None, json!({"event_id": e}));
                 }
             }

@@ -176,7 +176,8 @@ impl State {
         ] {
             if self.db.page(at).is_none() {
                 let above = at.rsplit_once('/').map(|x| x.0);
-                self.new_page(above, title, String::new(), false);
+                // Looked for by its address, which is the same in every language.
+                self.page_at(at.into(), above, title, String::new(), false);
             }
         }
         self.new_page(Some(of.folder()), name, md, private);
@@ -187,7 +188,9 @@ impl State {
     }
     fn save_issue_template(&mut self, id: &str) {
         let Some(i) = self.db.issue(id) else { return };
+        // The page of a shared issue is for everybody, and what is private below it stays out.
         let subs = i.subs.iter().filter_map(|x| self.db.issue(x));
+        let subs = subs.filter(|x| i.private || !x.private);
         let label = |l: &&Label| i.labels.contains(&l.name);
         let labels = self.db.labels.iter().filter(label);
         let held = json!({

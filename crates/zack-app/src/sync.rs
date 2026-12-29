@@ -86,6 +86,8 @@ pub enum News {
     /// asked for.
     Past(String, Option<(Vec<zack_proto::Event>, bool)>),
     File(files::Told),
+    /// The server had news about these issues, by their ids there.
+    Changed(Vec<String>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -2168,6 +2170,14 @@ impl Worker {
                         .map_err(sql)?;
                     // The next page may fail, and the next pull starts after this one.
                     self.stale |= changed;
+                    let issue = |d: &Delta| match d {
+                        Delta::Upsert(row) if row.kind == "issue" => Some(row.id.clone()),
+                        _ => None,
+                    };
+                    let issues: Vec<String> = deltas.iter().filter_map(issue).collect();
+                    if !issues.is_empty() {
+                        self.tell(News::Changed(issues));
+                    }
                     if page.next.is_none() {
                         return Ok(changed);
                     }
