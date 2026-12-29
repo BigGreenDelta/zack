@@ -6379,6 +6379,46 @@ fn without_issue_keys_the_released_app_features_still_work() {
 }
 
 #[test]
+fn an_updated_app_reads_project_keys_again_without_an_edit() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let path = device.0.join("replica.sqlite3");
+    let login = device.login();
+    let mut all = rows();
+    // A 1.0.1 app saved the same kinds, without any project numbers.
+    let mut store = Store::open(Some(&path)).unwrap();
+    assert!(store.bind(&login.identity()).unwrap());
+    store.replace(store::MAIN, &all, "7", "1").unwrap();
+    store.prove(&login.installation()).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(path).unwrap();
+    let update = "UPDATE checkpoint SET kinds=?1";
+    assert_eq!(db.execute(update, [zack_proto::REPLICA_KINDS]).unwrap(), 1);
+    all.iter_mut().find(|r| r.id == P1).unwrap().data["prefix"] = json!("MAR");
+    let issue = all.iter_mut().find(|r| r.id == I1).unwrap();
+    issue.data["key"] = json!("MAR-1");
+    issue.data["aliases"] = json!(["JAN-3", "MAR-1"]);
+    fake.lock().unwrap().pages = vec![(200, part(&all, None))];
+    let mut ui = window(&device);
+    wait(&mut ui, "the project number", |s| {
+        s.db.issue("MAR-1").is_some()
+    });
+    let pull = asked(&fake, "old-token")
+        .into_iter()
+        .find(|l| l.contains(SYNC))
+        .unwrap();
+    assert!(pull.contains("since=0&"), "{pull}");
+    assert_eq!(
+        ui.state.db.project(P1).unwrap().prefix.as_deref(),
+        Some("MAR")
+    );
+    assert_eq!(ui.state.db.issue("JAN-3").unwrap().id, "Z-42");
+    ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
+    ui.frame(0.0);
+    assert!(ui.find("plan-prefix-text").is_some());
+}
+
+#[test]
 fn project_keys_keep_links_and_the_workspace_id_in_the_replica() {
     let mut rows = rows();
     let project_row = rows.iter_mut().find(|r| r.id == P1).unwrap();
