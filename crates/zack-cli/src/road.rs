@@ -18,7 +18,7 @@ use crate::{
     connect, daemon,
     error::{Error, Result},
     os,
-    profile::Store,
+    profile::{Store, var},
     proof::ProofKey,
 };
 use join::{Entered, Joined};
@@ -29,6 +29,34 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use trust::{Own, new_secret, public};
 use zack_proto::road::{Key, LINE_KEY, is_code};
 
+/// Agents set one of these for whatever they start.
+const AGENTS: [&str; 5] = [
+    "CLAUDECODE",
+    "CODEX_THREAD_ID",
+    "OPENCODE",
+    "GEMINI_CLI",
+    "CURSOR_AGENT",
+];
+/// Whether nobody sits in front of this process. A program of the same user can pretend that somebody
+/// does, and docs/ROAD.md says what helps against that.
+pub fn is_agent() -> bool {
+    let terminal = std::io::stdin().is_terminal()
+        || std::io::stdout().is_terminal()
+        || std::io::stderr().is_terminal()
+        || os::has_terminal(std::process::id()) == Some(true);
+    !terminal || AGENTS.iter().any(|name| var(name).is_some())
+}
+/// The same for a process at the other end of the local line. Where the system does not tell, this
+/// process has to believe what the other one says about itself.
+pub fn is_agent_at(caller: Option<u32>) -> bool {
+    let Some(pid) = caller else { return true };
+    let inside = os::process(pid).is_some_and(|(_, env)| {
+        let set =
+            |(name, value): &(String, String)| AGENTS.contains(&name.as_str()) && !value.is_empty();
+        env.iter().any(set)
+    });
+    inside || os::has_terminal(pid) == Some(false)
+}
 /// What this system is called for its person.
 pub fn system() -> &'static str {
     match std::env::consts::OS {
@@ -137,14 +165,22 @@ pub async fn enter(
             "\nThis computer becomes one of yours, as {name}. {first} has to show this number:\n\n    {number}\n"
         ))?;
         if by_ssh {
-            return Ok(true);
+            // Nobody is here to ask about agents, so none may come.
+            return Ok(Some(false));
         }
         print_line("Enter: yes.\nn and Enter: no.")?;
-        let yes = answer(&["", "n"]).await == Some("");
-        if yes {
-            print_line(&format!("Waiting for the yes at {first}."))?;
+        let Some(mut typed) = typed() else {
+            return Ok(None);
+        };
+        if answer(&mut typed, &["", "n"]).await != Some("") {
+            return Ok(None);
         }
-        Ok(yes)
+        print_line(
+            "\nMay your agents work here too? They could do everything here that you can.\nEnter: no.\ny and Enter: yes.",
+        )?;
+        let agents = answer(&mut typed, &["", "y"]).await == Some("y");
+        print_line(&format!("Waiting for the yes at {first}."))?;
+        Ok(Some(agents))
     };
     let line = (&*line.code, &*line.key);
     let joined = join::ask(&secret, &entered, line, (&label, system(), root), asks).await;
@@ -188,14 +224,15 @@ pub enum Do {
     Close(Option<String>),
     Open,
     Allow(String),
+    /// Whether agents may work here.
+    Agents(bool),
     Remove(String),
     /// The newest version, here or on the named one.
     Update(Option<String>),
 }
-/// Commands that let somebody in need a person. An agent has no terminal, and that is all that tells
-/// the two apart on one user account.
+/// Commands that let somebody in need a person.
 fn person(what: &str) -> Result<()> {
-    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() && !is_agent() {
         return Ok(());
     }
     Err(Error::invalid(format!(
@@ -228,6 +265,7 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
                 let text = |name: &str| line[name].as_str().unwrap_or_default().to_owned();
                 let what = match &*text("what") {
                     "came" => "came here",
+                    "agent came" => "an agent came here",
                     "left" => "left again",
                     "went" => "this computer went there",
                     "returned" => "this computer came back",
@@ -275,6 +313,18 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
             say(store, id, exe, json!({"allow":name})).await?;
             print_line(&format!("{name} may come to this computer now."))
         }
+        Do::Agents(allowed) => {
+            if allowed {
+                person("let agents work on a computer")?;
+            }
+            say(store, id, exe, json!({"agents":allowed})).await?;
+            print_line(match allowed {
+                true => {
+                    "Your agents may work here now, from your other computers. To end that: zack computer agents off"
+                }
+                false => "No agent comes to this computer any more.",
+            })
+        }
         Do::Remove(name) => {
             say(store, id, exe, json!({"remove":name})).await?;
             print_line(&format!(
@@ -306,8 +356,19 @@ fn list(all: &Value) -> String {
             state.to_owned(),
             c["system"].as_str().unwrap_or_default().into(),
         ];
+        if is("agents") && !is("removed") {
+            notes.push("agents may work there".into());
+        }
         if is("root") {
-            notes.push("runs as root".into());
+            let windows = c["system"] == "Windows";
+            notes.push(
+                if windows {
+                    "runs as administrator"
+                } else {
+                    "runs as root"
+                }
+                .into(),
+            );
         }
         if is("me") {
             notes.push("this computer".into());
@@ -319,7 +380,12 @@ fn list(all: &Value) -> String {
     }
     for visit in all["visits"].as_array().unwrap_or(&none) {
         text += &format!(
-            "\n{} is on this computer now.",
+            "\n{}{} is on this computer now.",
+            if visit["agent"] == true {
+                "An agent from "
+            } else {
+                ""
+            },
             visit["name"].as_str().unwrap_or_default()
         );
     }
@@ -446,10 +512,11 @@ async fn paste(to: &str, line: &str) -> Result<tokio::process::Child> {
     }
     Ok(ssh)
 }
-/// Waits for one of these at the terminal. None if there is none any more.
-async fn answer(all: &[&'static str]) -> Option<&'static str> {
+type Typed = tokio::sync::mpsc::UnboundedReceiver<String>;
+/// The lines that the person at the terminal types from now on.
+fn typed() -> Option<Typed> {
     let terminal = os::person()?;
-    let (said, mut typed) = tokio::sync::mpsc::unbounded_channel();
+    let (said, typed) = tokio::sync::mpsc::unbounded_channel();
     // Nothing can stop this from waiting for a key, so it is no task.
     std::thread::spawn(move || {
         let lines = std::io::BufRead::lines(std::io::BufReader::new(terminal));
@@ -457,6 +524,10 @@ async fn answer(all: &[&'static str]) -> Option<&'static str> {
             .map_while(std::result::Result::ok)
             .find(|line| said.send(line.trim().to_lowercase()).is_err())
     });
+    Some(typed)
+}
+/// Waits for one of these. None if the terminal is gone.
+async fn answer(typed: &mut Typed, all: &[&'static str]) -> Option<&'static str> {
     loop {
         let line = typed.recv().await?;
         if let Some(found) = all.iter().find(|one| **one == line) {
@@ -470,7 +541,11 @@ async fn answer(all: &[&'static str]) -> Option<&'static str> {
 async fn decide(asks: &Value) -> Result<(bool, bool)> {
     let text = |field: &str| asks[field].as_str().unwrap_or_default();
     let root = if asks["root"] == true {
-        ", as root"
+        if text("system") == "Windows" {
+            ", as administrator"
+        } else {
+            ", as root"
+        }
     } else {
         ""
     };
@@ -481,7 +556,10 @@ async fn decide(asks: &Value) -> Result<(bool, bool)> {
         text("name"),
         text("number"),
     ))?;
-    Ok(match answer(&["", "b", "n"]).await {
+    let Some(mut typed) = typed() else {
+        return Ok((false, false));
+    };
+    Ok(match answer(&mut typed, &["", "b", "n"]).await {
         Some("") => (true, false),
         Some("b") => (true, true),
         _ => (false, false),
@@ -498,7 +576,13 @@ fn ready(done: &Value) -> String {
         true => "It stays reachable after a restart.",
         false => "After a restart it is reachable once somebody has signed in there.",
     };
-    format!("{name} is ready. {after} Go there with:\n\n  ssh {name}.zack")
+    let agents = match done["agents"] == true {
+        true => "Your agents may work there too.",
+        false => {
+            "Your agents may not work there. To change that, run there: zack computer agents on"
+        }
+    };
+    format!("{name} is ready. {after} Go there with:\n\n  ssh {name}.zack\n\n{agents}")
 }
 
 // ---- Going there ----
@@ -516,7 +600,7 @@ pub async fn to(store: &Store, id: &str, exe: &Path, name: &str) -> Result<Infal
     let (read, mut write) = line.into_split();
     let mut read = BufReader::new(read);
     let gone = |_| Error::invalid("The listener stopped.");
-    let request = json!({"type":"road","to":name});
+    let request = json!({"type":"road","to":name,"agent":is_agent()});
     write
         .write_all(format!("{request}\n").as_bytes())
         .await

@@ -20,6 +20,12 @@ pub fn person() -> Option<File> {
     (unsafe { FlushConsoleInputBuffer(input.as_raw_handle()) } != 0).then_some(input)
 }
 
+/// Whether a process has a terminal, where a person could sit. This system tells only whether it has a
+/// console, and one without a window counts there too.
+pub fn has_terminal(_: u32) -> Option<bool> {
+    None
+}
+
 /// Shows it again when it is dropped.
 pub struct Terminal {
     input: File,

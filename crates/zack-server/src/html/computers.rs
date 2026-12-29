@@ -15,7 +15,7 @@ fn sign_in(parts: &Parts) -> SignIn<'_> {
     }
 }
 /// What is true now, and what was only asked for.
-fn state(computer: &Computer) -> String {
+fn state(computer: &Computer) -> &'static str {
     match (computer.stop, computer.removed) {
         (Stop::Asked, false) => t!("road.asked_to_close"),
         (Stop::Asked, true) => t!("road.removed"),
@@ -38,7 +38,7 @@ fn row(token: &str, computer: &Computer) -> String {
         )
     };
     let agents = match (computer.agents_allowed, computer.agents_asked) {
-        _ if computer.removed => String::new(),
+        _ if computer.removed => "",
         (false, _) => t!("road.no_agents"),
         (true, 0) => t!("road.agents_may"),
         (true, _) => t!("road.agents_asked"),
@@ -49,17 +49,17 @@ fn row(token: &str, computer: &Computer) -> String {
     );
     if !computer.removed {
         if computer.agents_allowed && computer.agents_asked == 0 {
-            row += &button("agents", "", &t!("road.no_agents"));
+            row += &button("agents", "", t!("road.no_agents"));
         }
         if !computer.closed && computer.stop != Stop::Asked {
-            row += &button("close", "", &t!("road.close"));
+            row += &button("close", "", t!("road.close"));
         }
         let _ = write!(
             row,
             "<details><summary>{}</summary><p>{}</p>{}</details>",
             t!("road.remove_more"),
             t!("road.gone_text", name = name),
-            button("remove", "", &t!("road.remove"))
+            button("remove", "", t!("road.remove"))
         );
     }
     row + "</li>"
@@ -114,7 +114,7 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div><section class=\"card\"><h1>{title}</h1>{list}</section>",
         t!("agents.back_to_home")
     );
-    Ok(layout(200, &title, " class=\"wide\"", &main))
+    Ok(layout(200, title, " class=\"wide\"", &main))
 }
 
 pub(super) async fn save(State(app): AppRef, request: Request) -> Response {

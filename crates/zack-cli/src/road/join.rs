@@ -84,6 +84,9 @@ pub struct Welcome {
 pub struct Done {
     /// It is reachable after a restart, before anybody signs in there.
     pub lasts: bool,
+    /// Whether the person there let agents work on it.
+    #[serde(default)]
+    pub agents: bool,
 }
 
 async fn send(to: &mut SendStream, what: &impl Serialize) -> Result<()> {
@@ -255,13 +258,13 @@ pub struct Joined {
     _endpoint: iroh::Endpoint,
 }
 /// Calls the computer that made the line. `asks` gets the number as soon as both have it, and returns
-/// what the person here says.
+/// what the person here says: `None` is no, and `Some` says whether agents may work here.
 pub async fn ask(
     secret: &SigningKey,
     entered: &Entered,
     (code, line): (&str, &str),
     (host, system, root): (&str, &str, bool),
-    asks: impl AsyncFnOnce(&Offer, &str) -> Result<bool>,
+    asks: impl AsyncFnOnce(&Offer, &str) -> Result<Option<bool>>,
 ) -> Result<Joined> {
     let endpoint = net::endpoint(secret.to_bytes(), &entered.relay, &[], net::system()).await?;
     let at = net::at(&entered.by, &entered.relay)?;
@@ -308,12 +311,15 @@ pub async fn ask(
     let random = [random.as_bytes(), reply.random.as_bytes()];
     let number = number(line, &me, by, random);
     let wait = Duration::from_secs(LINE_MINUTES as u64 * 60);
+    let mut agents = false;
     let welcome = {
         let mut decided = std::pin::pin!(read::<Decision>(&mut from, wait));
         // The other person may say no while this one still thinks.
         let early = tokio::select! {
-            yes = asks(&offer, &number) => {
-                let yes = yes?;
+            said = asks(&offer, &number) => {
+                let said = said?;
+                let yes = said.is_some();
+                agents = said == Some(true);
                 send(&mut to, &Agreed { yes }).await?;
                 if !yes {
                     let _ = to.finish();
@@ -346,6 +352,7 @@ pub async fn ask(
         name: welcome.name.clone(),
         reaches: welcome.signed.reaches && there.reaches,
     };
+    own.agents_allowed = agents;
     own.known = welcome.known;
     own.known.insert(me, myself);
     own.removed = welcome.removed;
@@ -363,7 +370,8 @@ pub async fn ask(
 impl Joined {
     pub async fn done(mut self, lasts: bool) {
         // The first computer knows it anyway. This only tells it what to write on its screen.
-        if send(&mut self.to, &Done { lasts }).await.is_ok() {
+        let agents = self.own.agents_allowed;
+        if send(&mut self.to, &Done { lasts, agents }).await.is_ok() {
             let _ = self.to.finish();
             let _ = timeout(Duration::from_secs(5), self.connection.closed()).await;
         }

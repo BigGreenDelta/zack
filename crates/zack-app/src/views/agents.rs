@@ -152,7 +152,7 @@ fn agents(s: &State) -> El {
 }
 
 /// What is true now, and what was only asked for.
-fn state_of(c: &Computer) -> String {
+fn state_of(c: &Computer) -> &'static str {
     match (c.stop, c.removed) {
         (Stop::Asked, false) => t!("road.asked_to_close_short"),
         (Stop::Asked, true) => t!("road.removed_short"),
@@ -172,12 +172,8 @@ fn computers(s: &State) -> Option<El> {
         .collect();
     shown.sort_by_key(|c| c.removed);
     let note = match shown.is_empty() {
-        true => {
-            t!("road.none_app")
-        }
-        false => {
-            t!("road.note_app", command = "zack computer agents on")
-        }
+        true => t!("road.none_app").to_owned(),
+        false => t!("road.note_app", command = "zack computer agents on"),
     };
     let add = button(
         t,
@@ -192,11 +188,10 @@ fn computers(s: &State) -> Option<El> {
         .py(6.0)
         .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
         .child(add.key("add-computer"));
-    let (name, state, system) = (t!("road.name"), t!("road.state"), t!("road.system"));
     let heads = [
-        (&*name, 0.25),
-        (&*state, 0.42),
-        (&*system, 0.33),
+        (t!("road.name"), 0.25),
+        (t!("road.state"), 0.42),
+        (t!("road.system"), 0.33),
         ("", COMPUTER_W),
     ];
     let rows = shown.iter().map(|c| {
@@ -218,12 +213,22 @@ fn computers(s: &State) -> Option<El> {
             does.push(ghost(t, t!("sync.keep"), t.ink2, Act::Sure(None)).key("keep"));
         } else if !c.removed {
             if live {
-                let open = ghost(t, t!("road.open"), t.ink2, Act::VisitComputer(c.name.clone()));
+                let open = ghost(
+                    t,
+                    t!("road.open"),
+                    t.ink2,
+                    Act::VisitComputer(c.name.clone()),
+                );
                 let label = t!("road.open_on", name = c.name);
                 does.push(open.label(label).key(format!("open-{id}")));
             }
             if !c.closed && c.stop != Stop::Asked {
-                let close = ghost(t, t!("road.close"), t.ink2, Act::Take(Take::Close, id.clone()));
+                let close = ghost(
+                    t,
+                    t!("road.close"),
+                    t.ink2,
+                    Act::Take(Take::Close, id.clone()),
+                );
                 does.push(
                     close
                         .label(t!("road.close_name", name = c.name))
