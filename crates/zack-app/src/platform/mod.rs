@@ -17,6 +17,7 @@ pub mod moving;
 pub mod notify;
 mod owned;
 mod tidy;
+pub mod tray;
 pub mod update;
 pub mod window;
 
@@ -38,6 +39,7 @@ pub struct Shell {
     pub pretend: Option<ChromeInsets>,
     pub notes: notify::Notes,
     pub rehearsal: notify::Rehearsal,
+    pub corner: tray::Corner,
     pub update: update::Update,
     /// This copy does not run from where it can stay, but from this disk image if it has a name.
     pub(crate) away: Option<PathBuf>,
@@ -170,7 +172,9 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
         // Rune has asked for the key before the window opens.
         let refused = shell.take_shortcut_errors();
         has &= refused.is_empty();
+        let app = shell.clone();
         shell.update(move |s: &mut State, tx: &mut Tx| {
+            s.shell.corner.app = Some(app);
             s.shell.leave = here;
             s.shell.zoom = place.zoom();
             s.shell.place = place;
@@ -215,6 +219,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let updated = update::poll(s, tx);
     let asked = notify::rehearse(s, now, tx);
     notify::poll(s);
+    tray::poll(s);
     let ended = leave::poll(s);
     let offered = moving::poll(s);
     dressed | linked | updated | asked | ended | offered

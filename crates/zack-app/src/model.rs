@@ -378,6 +378,8 @@ pub struct Agent {
     pub access: String,
     /// Actor and connection a key can be granted to.
     pub target: Option<serde_json::Value>,
+    /// The row of its session, to say something to it.
+    pub session: Option<String>,
     /// The last word of it. The computer under it sends signs of its own.
     pub heard: Option<chrono::DateTime<chrono::Utc>>,
 }

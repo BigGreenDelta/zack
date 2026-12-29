@@ -12,6 +12,7 @@ use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::card::Card;
+use zack_proto::nudge::Nudge;
 
 pub(crate) mod caret;
 pub mod contacts;
@@ -325,6 +326,10 @@ pub enum Act {
     Jump(&'static str),
     Wiki(wiki::Do),
     House(house::Do),
+    /// Says this to a session of an own agent that went quiet.
+    Nudge(String, Nudge),
+    /// Writes these words into the house rules of the person, not saved yet.
+    Always(String),
     VaultTab(bool),
     Collection(String),
     CopyPrompt,
@@ -404,6 +409,8 @@ pub enum ToastAct {
     Lost(String),
     /// Open this wiki page.
     Page(String),
+    /// These words refused something. They can become a rule for the own agents.
+    Always(String),
     /// This copy goes to Applications. It stays until something else is said.
     Move,
 }
@@ -1210,6 +1217,16 @@ impl State {
             .map(|a| a.id.clone())
     }
 
+    fn nudge(&mut self, session: String, nudge: Nudge) {
+        if self.offline {
+            return self.warn("Needs a connection.", ToastAct::None);
+        }
+        let Some(live) = &mut self.live else {
+            return self.say("Told, in the sample nobody hears it", ToastAct::None);
+        };
+        live.page(sync::PageCmd::Nudge(session, nudge));
+    }
+
     /// Answer an open question. `text` wins over `choice`.
     fn decide(&mut self, id: &str, choice: usize, text: Option<String>) {
         let Some(mut ask) = self.ask(id).cloned() else {
@@ -1273,7 +1290,11 @@ impl State {
             self.say(msg, ToastAct::Vault);
         } else {
             self.guard = Some(Final::Decision);
-            self.say(msg, ToastAct::None);
+            let refused = text.as_deref().filter(|_| refuses(&ask));
+            let refused =
+                refused.filter(|_| !self.needs_proof() && self.house_slug(true).is_some());
+            let act = refused.map_or(ToastAct::None, |words| ToastAct::Always(words.into()));
+            self.say(msg, act);
         }
         self.send_answer(&ask, choice, text.as_deref(), min);
         self.sound(Sound::Answer);
@@ -2830,6 +2851,7 @@ impl State {
                     wake: "Instantly".into(),
                     access: "issues".into(),
                     target: None,
+                    session: None,
                     heard: None,
                 };
                 db.agents.push(a);
@@ -3748,6 +3770,13 @@ impl State {
             }
             Act::Wiki(a) => self.wiki_do(a),
             Act::House(a) => self.house_do(a),
+            Act::Nudge(session, nudge) => self.nudge(session, nudge),
+            Act::Always(words) => {
+                if let Some(page) = self.house_slug(true) {
+                    self.run(Act::OpenPage(page), tx);
+                    self.always(&words);
+                }
+            }
             Act::VaultTab(v) => self.vault_tab = v,
             Act::Collection(c) => {
                 if !self.cols.remove(&c) {
@@ -4690,6 +4719,11 @@ fn blocks(db: &Db, issue: &str) -> String {
 }
 /// Everything one answer changes, in one pass: issue, agents, leases, wiki facts, history.
 /// Returns the toast.
+/// Whether own words on this card say no to what it offers: work goes back, or no option was right.
+fn refuses(a: &Ask) -> bool {
+    let offered = matches!(a.kind, AskKind::Single | AskKind::Multi) && !a.opts.is_empty();
+    a.kind == AskKind::Review || offered
+}
 fn answer(
     db: &mut Db,
     a: &Ask,

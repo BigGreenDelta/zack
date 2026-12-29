@@ -20,7 +20,7 @@ mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 pub use zack_proto::origin::canonical as canonical_origin;
-use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, pick::Pick, proof};
+use zack_proto::{ErrorCode, Id, Seq, nudge::Nudge, origin::is_loopback, pick::Pick, proof};
 
 mod suggestion;
 const CHANGED_DECISION: &str =
@@ -745,6 +745,8 @@ struct Worker {
     asks: Vec<(String, Option<String>)>,
     /// Whether somebody looks at the house rules and wants to know if the server hands them on.
     asks_house: bool,
+    /// What a person says to sessions of their agents.
+    nudges: Vec<(String, Nudge)>,
     /// Pages we archived, as the server put them away. It shows them to nobody.
     away: HashMap<String, Value>,
     /// Pages with a question from before a restore. It is asked once the restored rows are here.
@@ -856,6 +858,7 @@ impl Worker {
             unsent: HashSet::new(),
             asks: Vec::new(),
             asks_house: false,
+            nudges: vec![],
             away: HashMap::new(),
             held: Default::default(),
             told: Default::default(),
@@ -3247,6 +3250,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             },
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
+            session: Some(r.id.clone()),
             heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
         });
     }
@@ -3275,6 +3279,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             wake: no_sign(""),
             access: caps.map(&s).collect::<Vec<_>>().join(", "),
             target: Some(json!({"actor": a.id, "connection": target["connection"]})),
+            session: None,
             heard: None,
         });
     }

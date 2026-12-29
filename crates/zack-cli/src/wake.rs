@@ -18,6 +18,7 @@ use crate::{
     terms::{self, Allowed},
     window,
 };
+use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -27,6 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{Notify, mpsc, watch};
+use zack_proto::nudge::Taken;
 use zack_proto::{Brief, ErrorCode, Id, NotStarted, Presence, Ref, Seq, Time, WaitPage};
 
 /// Answers that arrive this close together are one wake-up. It also leaves an agent that waits
@@ -1323,6 +1325,7 @@ impl Waker {
         loop {
             let result = async {
                 self.beats(&mut told).await?;
+                self.nudged().await;
                 self.windows(&mut prompts).await
             };
             match result.await {
@@ -1410,6 +1413,44 @@ impl Waker {
     pub async fn goodbye(&self) {
         for (id, _) in self.sessions().unwrap_or_default() {
             let _ = self.beat(id, Presence::Idle, false).await;
+        }
+    }
+    /// Passes on what the person says to a session that went quiet. It is said once: whoever does not
+    /// see anything happen presses again.
+    async fn nudged(&self) {
+        if held(&self.peers).values().all(|peer| peer.open.is_empty()) {
+            return;
+        }
+        // A server from before this has no such page, and without a network the next look asks again.
+        let Ok(said) = self.client.route(Method::POST, "/api/v1/nudges").await else {
+            return;
+        };
+        let taken: Taken = serde_json::from_value(said).unwrap_or_default();
+        for said in taken.nudges {
+            let seat = held(&self.peers)
+                .values()
+                .flat_map(|p| &p.open)
+                .map(|open| &open.seat)
+                .find(|seat| seat.id() == said.session)
+                .cloned();
+            let Some(seat) = seat else { continue };
+            let text = said.nudge.words(said.issue);
+            // Codex has a queue for it. The others get it into the open window.
+            let route = match seat.host {
+                Host::Codex => Route::Queue,
+                _ => Route::Inbox,
+            };
+            let wake = Wake::new(text, vec![], route, None);
+            let sent = match route {
+                Route::Inbox => self.post(&seat, &wake).await,
+                _ => match Allowed::of(&seat).await.map_err(Error::invalid) {
+                    Ok(allowed) => command(&seat, &wake, &allowed).await,
+                    Err(e) => Err(e),
+                },
+            };
+            if let Err(e) = sent {
+                eprintln!("{} was not told: {e}", seat.host.name());
+            }
         }
     }
     /// A client that asks in its own window stops there, and nobody in the app would know.

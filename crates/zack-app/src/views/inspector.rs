@@ -5,6 +5,7 @@ use crate::model::*;
 use crate::state::{Act, Looked, Prop, State};
 use crate::theme::Tokens;
 use rune::{Align, Color, El, Icon, Side as Edge, col, el, row, text_input};
+use zack_proto::nudge::Nudge;
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -78,7 +79,7 @@ pub fn view(s: &State) -> El {
                 )),
         );
     }
-    body = body.child(props(s, i));
+    body = body.child(props(s, i)).children(quiet(s, i));
     if let Some(x) = &i.stand {
         body = body.child(stand(s, x, true).mt(16.0));
     }
@@ -274,6 +275,39 @@ fn chip_in(s: &State, key: String, name: String, g: El, l: El, act: Act) -> El {
         .child(g)
         .child(l);
     focusable(e.key(key).role("button").label(name).on_press(on(act)), t)
+}
+
+/// Your own agents that work on this and said nothing for a while: ask them, or stop them.
+pub(crate) fn quiet(s: &State, i: &Issue) -> Vec<El> {
+    let t = &s.t;
+    let mine = |a: &&Agent| {
+        a.on == i.id && s.db.person(&a.id).is_some_and(|w| w.boss == s.db.me) && !s.needs_proof()
+    };
+    let one = |a: &Agent| {
+        let since = a.quiet(&s.db)?;
+        let session = a.session.clone()?;
+        let press = |label: &str, nudge: Nudge| {
+            let act = Act::Nudge(session.clone(), nudge);
+            button(t, Kind::Secondary, None, label, "", act).key(format!("{label}-{session}"))
+        };
+        let words = format!("{}: {}", s.db.name(&a.id), since);
+        let line = row()
+            .key(format!("quiet-{session}"))
+            .mt(12.0)
+            .pl(12.0)
+            .pr(6.0)
+            .py(6.0)
+            .gap(8.0)
+            .items_center()
+            .radius(8.0)
+            .border(1.0, t.line)
+            .child(badge(s, &a.id))
+            .child(cut(words, BODY, t.ink2).grow(1.0))
+            .child(press("Ask it", Nudge::Ask))
+            .child(press("Stop", Nudge::Stop));
+        Some(line)
+    };
+    s.db.agents.iter().filter(mine).filter_map(one).collect()
 }
 
 fn props(s: &State, i: &Issue) -> El {

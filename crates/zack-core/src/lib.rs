@@ -9,6 +9,7 @@ pub use index::{catch_up_redactions, slack_request_visible_sql};
 pub mod issues;
 pub mod meaning;
 pub mod migrate_v1;
+pub mod nudge;
 pub mod projects;
 pub mod ready;
 pub mod requests;

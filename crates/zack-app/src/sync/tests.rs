@@ -5160,6 +5160,34 @@ fn a_question_for_several_answers_is_drawn_with_ticks() {
     assert_eq!(s.toast.as_ref().unwrap().text, "Pick 2 first.");
 }
 
+/// Own words instead of an option are a no with its reason. One press makes a line of the person's
+/// house rules out of it, and nothing is saved before they do that.
+#[test]
+fn a_no_with_a_reason_can_become_a_house_rule() {
+    use crate::state::ToastAct;
+    let mut s = State::mock();
+    let ask = |s: &State| {
+        let mut all = s.db.inbox.iter();
+        let of = |a: &&crate::model::Ask| a.kind == AskKind::Single && a.opts.len() > 1;
+        all.find(of).unwrap().id.clone()
+    };
+    let id = ask(&s);
+    let mut tx = Tx::default();
+    let words = TextEdit::new("Never on\n a Friday.");
+    s.reply.insert(id.clone(), words);
+    s.run(Act::Reply(id), &mut tx);
+    let act = s.toast.as_ref().unwrap().act.clone();
+    assert_eq!(act, ToastAct::Always("Never on\n a Friday.".into()));
+    s.run(Act::Always("Never on\n a Friday.".into()), &mut tx);
+    assert!(zack_proto::House::reserved(&s.page));
+    assert_eq!(s.house_box(true).text.text, "Never on a Friday.");
+    assert!(s.house_box(true).changed());
+    assert!(s.db.page(&s.page).is_none_or(|p| p.md.is_empty()));
+    // The same words twice are one rule.
+    s.run(Act::Always("Never on a Friday.".into()), &mut tx);
+    assert_eq!(s.house_box(true).text.text, "Never on a Friday.");
+}
+
 /// An agent at work whose computer sends signs all the time, but which said nothing since then.
 fn silent(since: DateTime<Utc>) -> Vec<Row> {
     let mut all = rows();
@@ -5187,6 +5215,39 @@ fn an_agent_that_says_nothing_is_quiet_and_not_working() {
     assert_eq!(quiet(2), None);
     assert_eq!(quiet(6).as_deref(), Some("Quiet for 6 min"));
     assert_eq!(quiet(130).as_deref(), Some("Quiet for 2 h"));
+}
+/// Its person asks it or stops it from the open issue. Nobody else has the buttons.
+#[test]
+fn a_quiet_agent_is_asked_or_stopped_from_its_issue() {
+    let now = Utc::now();
+    let mut s = State::mock();
+    s.db = project(
+        silent(now - Duration::minutes(6)),
+        today(),
+        Some(U1.parse().unwrap()),
+    );
+    s.db.clock = Clock(Some((now, Instant::now())));
+    let agent =
+        s.db.agents
+            .iter()
+            .find(|a| !a.on.is_empty())
+            .unwrap()
+            .clone();
+    assert!(agent.session.is_some());
+    s.open = Some(agent.on.clone());
+    let boss = |s: &mut State, who: &str| {
+        let of = |w: &&mut crate::model::Who| w.id == agent.id;
+        s.db.who.iter_mut().find(of).unwrap().boss = who.into();
+    };
+    let buttons = |s: &State| {
+        let issue = s.db.issue(&agent.on).unwrap();
+        !crate::views::inspector::quiet(s, issue).is_empty()
+    };
+    let me = s.db.me.clone();
+    boss(&mut s, &me);
+    assert!(buttons(&s));
+    boss(&mut s, "somebody-else");
+    assert!(!buttons(&s));
 }
 /// The clock of this computer is an hour behind the one of the server.
 #[test]

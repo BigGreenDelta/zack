@@ -79,6 +79,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 51 | push_devices | connection_id, actor_id, endpoint unique, public_key, secret, told, due_at. Ends with its connection |
 | 52 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
 | 53 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 54 | session_nudges | primary key(workspace_id,session_row), actor_id, nudge ask or stop. The last word of a person to a quiet session, gone once its computer took it |
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 

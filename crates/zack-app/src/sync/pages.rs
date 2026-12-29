@@ -5,6 +5,7 @@ use crate::document::{self, Doc};
 use crate::store::{Held, Queued, Work};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use zack_proto::nudge::Nudge;
 
 /// What a save says about a page. Everything a save leaves alone comes from the replica.
 const FIELDS: [&str; 6] = ["slug", "title", "markdown", "project", "purpose", "scope"];
@@ -55,6 +56,8 @@ pub enum PageCmd {
     },
     /// Whether the server hands the house rules to agents.
     House,
+    /// A word to a quiet session. It is said now or not at all, never from a queue hours later.
+    Nudge(String, Nudge),
     /// Show the replica again.
     Refresh,
 }
@@ -647,6 +650,23 @@ impl Worker {
             .await
     }
 
+    /// Whether a computer takes it to the session.
+    async fn nudge(&mut self, session: &str, nudge: Nudge) -> bool {
+        let target = format!("/api/v1/sessions/{session}/nudge");
+        let Ok(url) = self.login.url(&target) else {
+            return false;
+        };
+        let body = json!({"nudge": nudge}).to_string();
+        let r = self
+            .http
+            .post(url)
+            .timeout(std::time::Duration::from_secs(30));
+        let r = self.login.sign(r, "POST", &target, body.as_bytes());
+        let r = r.header("Content-Type", "application/json").body(body);
+        let answer = self.receiving(super::response(r, None, &mut None)).await;
+        answer.is_ok_and(|v| v["reached"] == true)
+    }
+
     /// The server took this save. True when somebody took it back meanwhile.
     pub(super) fn settle_page(&mut self, p: &Pending, reply: &Value) -> Res<bool> {
         let page = page_of(reply);
@@ -911,11 +931,25 @@ impl Worker {
             }
             PageCmd::History { page, cursor } => self.asks.push((page, cursor)),
             PageCmd::House => self.asks_house = true,
+            PageCmd::Nudge(session, nudge) => self.nudges.push((session, nudge)),
         }
     }
 
     /// Fetch the versions somebody asked for. `reached` is false when there is no connection.
     pub(super) async fn answer(&mut self, reached: bool) {
+        for (session, nudge) in std::mem::take(&mut self.nudges) {
+            let told = match reached {
+                true => self.nudge(&session, nudge).await,
+                false => false,
+            };
+            self.tell(match (told, nudge) {
+                (true, Nudge::Ask) => News::Say("Asked. It answers with a comment.".into()),
+                (true, Nudge::Stop) => News::Say("Told to stop.".into()),
+                (false, _) => News::Warn(
+                    "Not told. Its computer is not connected now, open its window.".into(),
+                ),
+            });
+        }
         // Without an answer the next time the view opens asks again.
         if std::mem::take(&mut self.asks_house) && reached {
             let body = json!({"rules": true}).to_string();

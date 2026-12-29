@@ -2036,12 +2036,12 @@ record! {
         #[serde(deserialize_with = "text::<_, 4000>")]
         #[schemars(length(max = 4000))]
         pub question: String,
-        /// What the question is about, for example a plan. It stands below the question, in full.
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
             deserialize_with = "optional_text::<_, 16000>"
         )]
+        /// What the question is about, for example a plan. It stands below the question, in full.
         #[schemars(with = "String")]
         #[schemars(length(max = 16000))]
         pub detail: Option<String>,

@@ -7,6 +7,7 @@ pub mod fsm;
 pub mod house;
 pub mod loopback;
 pub mod mark;
+pub mod nudge;
 pub mod origin;
 pub mod pick;
 pub mod place;

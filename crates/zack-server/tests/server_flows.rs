@@ -47,6 +47,7 @@ const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 mod agent_rights;
 #[path = "server_flows/house.rs"]
 mod house;
+mod nudge;
 #[path = "server_flows/ready.rs"]
 mod ready;
 #[path = "server_flows/runner.rs"]
