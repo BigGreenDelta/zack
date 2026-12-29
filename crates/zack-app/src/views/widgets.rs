@@ -602,6 +602,14 @@ pub fn ghost(t: &Tokens, label: &str, c: Color, act: Act) -> El {
         .child(txt(label, META_M, c));
     focusable(e.role("button").label(label).on_press(on(act)), t)
 }
+/// What a menu of an open issue hangs below. The "+" stands at the end of its line, and a menu below
+/// it would lie over the list beside the panel, so it takes the whole line.
+pub fn below(anchor: &str) -> String {
+    match anchor {
+        "prop-more" => "props".into(),
+        key => key.into(),
+    }
+}
 pub fn icon_button(t: &Tokens, i: &'static Icon, name: &str, act: Act) -> El {
     icon_press(t, i, name, on(act))
 }

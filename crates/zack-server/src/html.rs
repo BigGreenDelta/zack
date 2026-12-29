@@ -2,7 +2,6 @@
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod access;
 mod agents;
-mod computers;
 pub mod digest;
 mod folders;
 pub(crate) mod github;
@@ -137,10 +136,6 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/ssh-key", routing::get(ssh::show).post(ssh::save))
         .route("/agents", routing::get(agents::show).post(agents::save))
         .merge(access::routes())
-        .route(
-            "/computers",
-            routing::get(computers::show).post(computers::save),
-        )
         // One form of line: the server knows what a code is for.
         .route("/{code}", routing::any(line))
         .route("/agents/browser/{id}", routing::get(agents::picture))
@@ -299,6 +294,13 @@ fn fit(text: &str, room: usize) -> (String, bool) {
 pub(crate) fn page(status: u16, title: &str, body: &str) -> Response {
     let card = format!("<article class=\"card\">{body}</article>");
     layout(status, title, "", &card)
+}
+/// The same with its way back to the start above it.
+pub(crate) fn below(back: &str, title: &str, body: &str) -> Response {
+    let main = format!(
+        "<div class=\"bar\"><p><a href=\"/\">{back}</a></p></div><article class=\"card\">{body}</article>"
+    );
+    layout(200, title, " class=\"wide\"", &main)
 }
 /// `attributes` go on the body element, `main` holds the cards.
 fn layout(status: u16, title: &str, attributes: &str, main: &str) -> Response {
@@ -497,7 +499,7 @@ async fn person(app: &App, parts: &Parts) -> Result<Option<Caller>, ErrorCode> {
     match auth::authenticate(app, parts, &[]).await {
         Ok(caller) if caller.human && caller.via == Via::Cookie => {
             // Forms that only take away work from everywhere.
-            let takes = ["/access", "/computers", "/logout"].contains(&parts.uri.path());
+            let takes = ["/access", "/logout"].contains(&parts.uri.path());
             if parts.method == Method::POST && !takes {
                 let p = caller.principal;
                 let mut tx = app.scoped(p.workspace, p.actor).await?;

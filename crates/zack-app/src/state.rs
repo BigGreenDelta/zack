@@ -423,6 +423,10 @@ pub enum Act {
     AddComputer,
     /// A shell on the computer with this name.
     VisitComputer(String),
+    /// What can be done with a computer in Access.
+    ThingMenu(zack_proto::Id),
+    /// How the inbox is ordered.
+    InboxMenu,
     AddKey,
     Services,
     /// What the server shows about a thing on the page Access, by its path there.
@@ -697,6 +701,7 @@ pub fn left(min: i64) -> String {
     match (min / 60, min % 60) {
         (0, 0) => t!("map.under_a_minute").into(),
         (0, m) => t!("model.min", min = m),
+        (h, _) if h >= 48 => tn!("access.days", h / 24),
         (h, 0) => format!("{h} h"),
         (h, m) => t!("state.h_min", h = h, m = m),
     }
@@ -1944,7 +1949,14 @@ impl State {
         let d = &self.db;
         let here = |w: &&Who| !w.gone && (w.human || d.agent(&w.id).is_some());
         let mut all: Vec<&Who> = d.who.iter().filter(here).collect();
-        all.sort_by_cached_key(|w| (w.id != d.me, !w.human, w.name.to_lowercase()));
+        // People first, then the agents of this person and those that are at work.
+        all.sort_by_cached_key(|w| {
+            let agent = d.agent(&w.id).filter(|_| !w.human);
+            let rests =
+                agent.is_some_and(|a| matches!(a.state, AgentState::Idle | AgentState::Unknown));
+            let other = agent.is_some() && w.boss != d.me;
+            (w.id != d.me, !w.human, other, rests, w.name.to_lowercase())
+        });
         all.into_iter()
     }
     fn issue_items(&self, p: Prop, ids: &[String]) -> (&'static str, Vec<MenuItem>) {
@@ -3008,8 +3020,20 @@ impl State {
         }
     }
     /// Whether the time a key has left is on screen.
+    /// The one that can use this key of a collection right now, the longest first.
+    pub fn uses_key(&self, from: &str, key: &str) -> Option<&Lease> {
+        let now = self.db.now();
+        let full = format!("{from}/{key}");
+        let holds = |l: &&Lease| match l.refs.is_empty() {
+            true => l.from == from && l.key.split(", ").any(|k| k == key),
+            false => l.refs.contains(&full),
+        };
+        let open = self.db.leases.iter().filter(|l| l.open(now));
+        open.filter(holds).max_by_key(|l| l.left(now))
+    }
     fn shows_keys(&self) -> bool {
-        self.screen == Screen::Access && !self.unseen()
+        let vault = self.screen == Screen::Agents && self.agent_tab == AgentTab::Vault;
+        (self.screen == Screen::Access || vault) && !self.unseen()
     }
     /// It is over. What the map shows of it goes in the same moment.
     fn take_away(&mut self, end: &End) {
@@ -3603,6 +3627,12 @@ impl State {
         });
         self.guard = guard;
         self.conn = 2;
+    }
+    /// Whether this address is a page of the server this window belongs to.
+    pub fn leads_home(&self, to: &str) -> bool {
+        let home = self.live.as_ref().map(|l| l.origin.as_str());
+        let rest = home.and_then(|home| to.strip_prefix(home));
+        rest.is_some_and(|rest| rest.starts_with('/'))
     }
     /// The server to sign in to: the one just typed, else the one this window belongs to.
     pub(crate) fn origin(&self) -> String {
@@ -4616,6 +4646,23 @@ impl State {
             Act::Screen(act) => self.screen(act),
             // In a terminal, see `run`.
             Act::AddComputer | Act::VisitComputer(_) => {}
+            Act::InboxMenu => {
+                let order = MenuItem {
+                    glyph: Glyph::Icon(&icons::USER),
+                    text: t!("asks.people_first").into(),
+                    on: self.people,
+                    act: Act::PeopleFirst,
+                };
+                self.menu(About::Nothing, "", "inbox-more", vec![order]);
+            }
+            Act::ThingMenu(id) => {
+                let on = actions::On::Thing(id);
+                let Some(name) = self.things().iter().find(|x| x.id == id) else {
+                    return;
+                };
+                let (name, items) = (name.title().to_string(), self.action_items(&on, 1));
+                self.menu(About::Nothing, &name, &format!("thing-{id}"), items);
+            }
             Act::AddKey => self.say(
                 if self.offline {
                     t!("state.needs_a_connection_keys_are")
@@ -5459,7 +5506,7 @@ impl State {
             let waiting = self.db.inbox.iter().filter_map(|a| self.db.issue(&a.issue));
             let waiting = waiting.filter(|i| seen.insert(&i.id));
             group(
-                t!("state.waiting_for_you"),
+                t!("model.needs_you"),
                 waiting
                     .map(|i| row(i, Act::Answer(i.lasting().into())))
                     .collect(),

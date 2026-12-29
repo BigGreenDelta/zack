@@ -19,7 +19,6 @@ use crate::theme::{Accent, Theme};
 use chrono::{TimeDelta, TimeZone, Utc};
 use rune::TextEdit;
 use serde_json::json;
-use std::collections::HashSet;
 use zack_i18n::{own, own_answer};
 use zack_proto::{
     LockState, Presence,
@@ -377,9 +376,9 @@ fn window_command(_: &mut Db, a: &mut Ask) {
     window(
         a,
         "May it run this command?",
-        ["Deny", "Allow once", "Stop asking here"],
+        ["Deny", "Allow once", "Ask in the window from now on"],
     );
-    a.cx = "cargo test --workspace --locked\ndescription: Run all tests\ntimeout: 600000".into();
+    a.cx = "cargo test --workspace --locked\ndescription: Run all tests\ntimeout: 10 min".into();
 }
 fn window_plan(_: &mut Db, a: &mut Ask) {
     window(a, "Is this plan good?", ["Go ahead", "Keep planning", ""]);
@@ -556,6 +555,21 @@ fn history(s: &mut State) {
         id,
     };
     let issue = Id::from_u128(40);
+    let known = |n: u128| {
+        let id = Id::from_u128(n).to_string();
+        Some(crate::model::Remote {
+            id,
+            rev: "0".into(),
+        })
+    };
+    let mut db = s.db.clone();
+    if let Some(i) = db.issue_mut("Z-40") {
+        i.remote = known(40);
+    }
+    if let Some(w) = db.who.row(|w| w.id == "mara") {
+        w.remote = known(7);
+    }
+    s.db = db;
     let new = [
         ("title", json!("Second")),
         ("priority", json!("high")),
@@ -582,6 +596,7 @@ fn history(s: &mut State) {
                 inverse_of: None,
             })
         });
+    s.past.of = known(40);
     s.past.events = events.collect();
 }
 fn scaled(s: &mut State, scale: plan::Scale) {
@@ -642,12 +657,12 @@ fn lives(s: &mut State, n: usize) {
         (Working, None, 12),
         (HandingOff, None, 61),
     ];
-    // The ones with an agent come first, so the team and the table show the same.
-    let on = s.db.agents.iter().map(|a| a.on.clone());
+    // An agent stays on its own issue, so the team, the list and the table show the same.
+    let mut on: Vec<String> = s.db.agents.iter().map(|a| a.on.clone()).collect();
     let open = s.db.issues.iter().filter(|i| !i.draft && i.st != St::Done);
-    let mut on: Vec<String> = on.chain(open.map(|i| i.id.clone())).collect();
-    let mut seen = HashSet::new();
-    on.retain(|id| seen.insert(id.clone()));
+    let free = open.map(|i| i.id.clone()).filter(|id| !on.contains(id));
+    let free: Vec<String> = free.collect();
+    on.extend(free);
     let at = Utc::now();
     let all = (0..n).map(|n| {
         let agent = s.db.agents[n % s.db.agents.len()].id.clone();
@@ -658,7 +673,7 @@ fn lives(s: &mut State, n: usize) {
                 false => format!("session-{n}"),
             },
             agent,
-            issue: on.get(n).cloned(),
+            issue: on.get(n).filter(|id| !id.is_empty()).cloned(),
             state,
             doing,
             sign: Some(at - TimeDelta::seconds(ago)),
@@ -887,6 +902,9 @@ type Scene = (&'static str, fn(&mut State));
 
 pub static SCENES: &[Scene] = &[
     ("inbox-dark", |s| at(s, [Act::Go(Screen::Inbox)])),
+    ("inbox-order", |s| {
+        at(s, [Act::Go(Screen::Inbox), Act::InboxMenu])
+    }),
     ("inbox-limit", |s| card(s, "i2", limit)),
     ("inbox-released", |s| at(s, [Act::Choose("i1".into(), 0)])),
     ("inbox-interrupted-dark", |s| interrupted(s, Theme::Dark)),
@@ -1015,6 +1033,10 @@ pub static SCENES: &[Scene] = &[
     ("wiki-selected-light", |s| selected(s, Theme::Light)),
     ("wiki-payments", |s| {
         at(s, [Act::OpenPage("payments".into())])
+    }),
+    ("wiki-menu", |s| {
+        let menu = crate::state::wiki::Do::Menu("payments".into());
+        at(s, [Act::OpenPage("payments".into()), Act::Wiki(menu)]);
     }),
     ("wiki-facts", |s| {
         at(s, [Act::OpenPage("payments".into())]);

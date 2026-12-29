@@ -113,6 +113,7 @@ pub fn chips(s: &State, i: &Issue) -> El {
         let plus = tip(plus, t!("linear-edit.all_properties")).on_press(on(open(Kind::All, i)));
         e = e.child(focusable(plus, t));
     }
+    let e = e.key("props");
     col().mt(14.0).gap(8.0).child(e).children(runs_out(s, i))
 }
 
@@ -396,7 +397,7 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
         .role("menu")
         .label(format!("{}, {}", x.title(), s.what(&x.ids)))
         .modal_tx(true, close)
-        .anchored(x.anchor.clone(), Edge::Bottom, Align::Start, beside)
+        .anchored(below(&x.anchor), Edge::Bottom, Align::Start, beside)
 }
 
 /// Says what to do when there is nothing to choose.

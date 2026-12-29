@@ -521,7 +521,7 @@ fn paged(rows: &[PgRow], show: &str, from: i64, item: impl Fn(&PgRow) -> Item) -
         "<a href=\"/find?show={show}&amp;from={next}\">{w0}</a>",
         w0 = t!("home.show_more")
     );
-    list(rows, total, 30_000, t!("home.nothing_here"), &more, item)
+    list(rows, total, 28_000, t!("home.nothing_here"), &more, item)
 }
 pub(super) struct Item {
     pub href: Option<String>,
@@ -568,7 +568,8 @@ pub(super) async fn needs(
                   CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END AS tool,
                   coalesce(jsonb_array_length(b.refs),0) AS keys,
                   CASE r.kind WHEN 'ask' THEN r.body->>'question' END AS title,
-                  CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail,false AS replaces
+                  CASE r.kind WHEN 'handoff' THEN r.body->>'need' END AS detail,false AS replaces,
+                  (SELECT o.id FROM rooms o WHERE o.workspace_id=r.workspace_id AND o.notice_id=r.id) AS room
            FROM requests r
            JOIN actors who ON who.workspace_id=r.workspace_id AND who.id=r.requester_id
            LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
@@ -592,7 +593,7 @@ pub(super) async fn needs(
                     WHEN 'page.save' THEN p.frozen_input->>'title'
                     WHEN 'project.save' THEN p.frozen_input->>'name'
                     WHEN 'label.save' THEN p.frozen_input->>'name'
-                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL,p.base_rev<>0
+                    WHEN 'issue.transition' THEN p.frozen_input->>'status' END,NULL,p.base_rev<>0,NULL::uuid
            FROM proposals p
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
@@ -600,7 +601,7 @@ pub(super) async fn needs(
              AND p.state='pending' AND p.expires_at>now()
            UNION ALL
            SELECT i.id,'review',i.review_at,who.name,NULL,i.number,CASE WHEN who.kind='agent' THEN coalesce(who.policy->>'client',who.name) END,0,
-                  i.title,NULL,true FROM issues i
+                  i.title,NULL,true,NULL::uuid FROM issues i
            JOIN actors who ON who.workspace_id=i.workspace_id AND who.id=coalesce(i.assignee_id,i.creator_id)
            WHERE i.workspace_id=$1 AND i.review_at IS NOT NULL AND {live} AND {open} AND {acceptor}=$2
          ) waiting ORDER BY at DESC,id LIMIT $5",
@@ -621,6 +622,10 @@ pub(super) async fn needs(
 }
 /// Where a person decides about a row of `needs`. The page of an issue shows finished work.
 pub(super) fn place(row: &PgRow) -> String {
+    // What came from outside is read where it stands.
+    if let Some(room) = row.get::<Option<Id>, _>("room") {
+        return format!("/outside/{room}");
+    }
     let page = match row.get("kind") {
         "review" => "issues",
         _ => "approve",
@@ -647,6 +652,11 @@ pub(super) fn question(row: &PgRow) -> String {
     match row.get("kind") {
         "key" => key_question(&receiver, keys),
         "handoff" => release_question(&receiver),
+        "ask" if row.get::<Option<Id>, _>("room").is_some() => {
+            zack_proto::card::announced(&zack_i18n::own(&title))
+                .0
+                .to_owned()
+        }
         "ask" => zack_i18n::own(&title).into_owned(),
         "review" | "mention" => title,
         "approval" => t!("html.approve_this_change").into(),
@@ -672,7 +682,11 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
                 text("detail"),
             ]),
             from_agent: row.get("tool"),
-            chip: chip(kind).into(),
+            chip: match row.get::<Option<Id>, _>("room") {
+                Some(_) => t!("home.answer"),
+                None => chip(kind),
+            }
+            .into(),
             until: None,
         }
     }))

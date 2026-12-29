@@ -1,8 +1,11 @@
 //! Who may use what, until when, in one list, and every line ends with one press. What there is
 //! comes from `crate::access`. This page knows no thing of its own.
 use super::*;
-use crate::{access, hub};
-use zack_proto::access::{End, Reads, Receiver, Stands, Thing, Way, What};
+use crate::{access, hub, road};
+use zack_proto::{
+    access::{End, Reads, Receiver, Stands, Thing, Way, What},
+    screen::{Did, Ended, TurnState, What as Act},
+};
 
 pub(super) const PATH: &str = "/access";
 
@@ -10,8 +13,9 @@ pub(super) fn routes() -> Router<Arc<App>> {
     let here = || routing::get(async || redirect(PATH));
     Router::new()
         .route(PATH, routing::get(show).post(save))
-        // What was a list of its own once.
+        // What were lists of their own once.
         .route("/tools", here())
+        .route("/computers", here())
 }
 const INTRO: Words = Words(|| format!("<h1>{}</h1>", t!("access.sign_in")));
 fn sign_in() -> SignIn<'static> {
@@ -23,7 +27,6 @@ fn sign_in() -> SignIn<'static> {
     }
 }
 const ADD: &str = "<code>zack computer add</code>";
-const AGENTS: &str = "<code>zack computer agents on</code>";
 /// The words above a kind of thing, and what stands there while there is none.
 fn kinds() -> [(What, &'static str, String); 6] {
     let none = String::new;
@@ -209,6 +212,36 @@ fn block(thing: &Thing, failed: Option<End>) -> String {
     out + "</li>"
 }
 
+/// What agents wanted and did at the screens, for the person whose computers these are.
+fn history(all: &[(String, Did)]) -> String {
+    let mut list = Bounded::new(24_000);
+    for (to, did) in all.iter().take(50) {
+        let (agent, from, to) = (esc(&did.agent), esc(&did.from), esc(to));
+        let what = match did.what {
+            Act::Now(TurnState::Asks) => t!("screens.did_ask"),
+            Act::Now(TurnState::Looks) => t!("screens.did_look"),
+            Act::Now(TurnState::Acts) => t!("screens.did_act"),
+            Act::Ended(Ended::Refused) => t!("screens.did_refused"),
+            Act::Ended(Ended::Unanswered) => t!("screens.did_unanswered"),
+            Act::Ended(Ended::Stopped) => t!("screens.did_stopped"),
+            Act::Ended(Ended::Escape) => t!("screens.did_escape"),
+            Act::Ended(Ended::Off) => t!("screens.did_off"),
+            Act::Ended(Ended::Time) => t!("screens.did_time"),
+            Act::Ended(Ended::Left) => t!("screens.did_left"),
+            Act::Ended(Ended::Unheard) => t!("screens.did_unheard"),
+        };
+        list.push(&format!(
+            "<li><p><b>{}</b><small>{what} · {}</small></p></li>",
+            t!("screens.did_who", agent = agent, from = from, to = to),
+            home::clock(did.at),
+        ));
+    }
+    format!(
+        "<details><summary>{}</summary><ul class=\"rows\">{}</ul></details>",
+        t!("screens.history"),
+        list.html
+    )
+}
 /// What belongs to a kind and is looked at once in a while. This is the only way there.
 fn more(pages: &[(&str, &str)]) -> String {
     let links = pages
@@ -232,6 +265,13 @@ async fn page(
             return Err(code);
         }
     }
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let log = road::Asker::of(&mut tx, p, true)
+        .await?
+        .log(&mut tx)
+        .await?;
+    drop(tx);
     let status = failed.map_or(200, |(_, code)| code.http_status());
     let token = csrf(app, &holder(caller), PATH);
     let mut main = format!(
@@ -248,9 +288,13 @@ async fn page(
             What::Service if caller.admin => offers(&things),
             What::Machine if !things.is_empty() => {
                 format!(
-                    "<details><summary>{}</summary><p class=\"fine\">{}</p></details>{}",
-                    t!("access.add_a_computer"),
-                    t!("access.about_the_way", add = ADD, agents = AGENTS),
+                    "{}<p class=\"fine\">{}</p>{}",
+                    if log.is_empty() {
+                        String::new()
+                    } else {
+                        history(&log)
+                    },
+                    t!("access.about_the_way", add = ADD),
                     more(&[
                         ("/runner", t!("runner.automatic_start")),
                         ("/ssh-key", t!("trust.ssh_key")),

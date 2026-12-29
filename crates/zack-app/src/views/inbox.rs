@@ -166,7 +166,7 @@ fn whole_line(s: &State, a: &Ask, fit: Fit, room: f32) -> (f32, f32) {
         text => (line, (high(&spelled(text), style, room) / line).round()),
     };
     let cx = if a.suggested.is_some() { "" } else { &*a.cx };
-    let question = lines(&whole(s, &a.q), QUESTION, 26.0, fit.room);
+    let question = lines(&whole(s, asked(s, a).0), QUESTION, 26.0, fit.room);
     let context = lines(&whole(s, cx), CONTEXT, 22.0, fit.room);
     // The space above some lines of one height, their height and how many there are.
     let mut all = match fit.short {
@@ -243,6 +243,14 @@ fn after(e: El, high: f32, left: &mut f32) -> El {
     *left = (*left - space - high).max(0.0);
     e.mt(space)
 }
+/// What a card says, and the page of this Zack that it leads to. An address of anybody else stays in
+/// the words, where one can read it.
+fn asked<'a>(s: &State, a: &'a Ask) -> (&'a str, Option<&'a str>) {
+    match zack_proto::card::announced(&a.q) {
+        (words, Some(to)) if a.kind.tells() && s.leads_home(to) => (words, Some(to)),
+        _ => (&a.q, None),
+    }
+}
 /// The height of the answers as they are drawn, with the space above them.
 fn below(s: &State, a: &Ask, fit: Fit) -> f32 {
     let (least, space) = step(fit);
@@ -279,7 +287,8 @@ pub fn view(s: &State, room: Room) -> El {
         .child(txt(t!("actions.inbox"), BOLD, t.ink).role("heading"))
         .child(txt(d.inbox.len().to_string(), num(BODY), t.ink3))
         .child(gap())
-        .children(people_first(s));
+        .children(people_first(s))
+        .child(icon_button(t, &icons::MORE, t!("context.menu"), Act::InboxMenu).key("inbox-more"));
     let mut list = scroll("inbox-list")
         .pt(8.0)
         .pb(8.0)
@@ -297,7 +306,15 @@ pub fn view(s: &State, room: Room) -> El {
             let part = txt(words, META_M, t.ink3).role("heading");
             list = list.child(part.px(16.0).pt(if n == 0 { 2.0 } else { 14.0 }).pb(6.0));
         }
-        list = list.child(entry(s, &a.id, &a.from, &a.q, &a.issue, &a.at, false));
+        list = list.child(entry(
+            s,
+            &a.id,
+            &a.from,
+            asked(s, a).0,
+            &a.issue,
+            &a.at,
+            false,
+        ));
     }
     if d.inbox.is_empty() {
         // Only where there was something to answer.
@@ -384,7 +401,7 @@ pub fn view(s: &State, room: Room) -> El {
     page.child(list).child(side)
 }
 
-/// The other order of the list, while it is on. Cmd K turns it on.
+/// The other order of the list, while it is on. The menu beside it and Cmd K turn it on.
 fn people_first(s: &State) -> Option<El> {
     let t = &s.t;
     if !s.people {
@@ -688,7 +705,7 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
     };
     // Letter by letter what the answer is for: a sign left out could turn a command into another one.
     // The words have a key of their own for every version.
-    let words = upper.text("question", &whole(s, &a.q), QUESTION, t.ink);
+    let words = upper.text("question", &whole(s, asked(s, a).0), QUESTION, t.ink);
     let words = s.watch(a, col().child(words.role("heading")));
     let question = col().key("asked").mb(6.0).child(words);
     let mut top = if fit.short {
@@ -870,6 +887,11 @@ fn decision(s: &State, a: &Ask, fit: Fit) -> El {
                 )
                 .key("dismiss"),
             );
+        if let (_, Some(to)) = asked(s, a) {
+            let open = Act::OpenUrl(to.into());
+            let open = button(t, Kind::Secondary, None, t!("actions.open"), "", open);
+            foot = foot.child(gap()).child(open.key("open-told"));
+        }
         if mention && !a.issue.is_empty() {
             let open = Act::Open(a.issue.clone());
             let key = if s.unread() { "" } else { "ret" };

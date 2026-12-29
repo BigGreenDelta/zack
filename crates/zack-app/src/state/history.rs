@@ -13,7 +13,7 @@ const MANY: usize = 3;
 #[derive(Clone, Debug, Default)]
 pub struct Local {
     /// The issue at the version somebody asked about it.
-    of: Option<Remote>,
+    pub of: Option<Remote>,
     pub events: Vec<Event>,
     /// There is more before these.
     pub more: bool,

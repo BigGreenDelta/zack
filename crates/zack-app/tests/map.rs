@@ -844,7 +844,7 @@ fn a_review_between_people_is_there_without_any_agent() {
     (ask.asked, ask.issue) = (db.me.clone(), String::new());
     db.inbox = vec![ask].into();
     let mut ui = Ui::new(db);
-    assert!(ui.says("1 waiting for you") && !ui.has("map-connect"));
+    assert!(ui.says("1 needs you") && !ui.has("map-connect"));
     ui.click("map-waiting");
     assert_eq!(ui.0.state.item.as_deref(), Some("review"));
 }

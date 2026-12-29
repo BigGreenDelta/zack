@@ -362,7 +362,7 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     // Every browser can stop it.
     let page = stack.page_of_computers().await;
     assert!(
-        page.contains("uses the screen") && page.contains(job),
+        page.contains("May work there") && page.contains(job),
         "{page}"
     );
     stack.stops(&page).await;
@@ -555,27 +555,22 @@ impl Stack {
         sent.send().await.unwrap().text().await.unwrap()
     }
     async fn page_of_computers(&self) -> String {
-        let page = self.http.get(format!("{}/computers", self.origin));
+        let page = self.http.get(format!("{}/access", self.origin));
         let page = page.header("Cookie", &self.cookie).send().await.unwrap();
         page.text().await.unwrap()
     }
     async fn stops(&self, page: &str) {
-        let turn = &page[page.find("name=\"turn\"").unwrap()..];
-        let turn = after(turn, "value=\"").unwrap();
-        let before = &page[..page.find("name=\"turn\"").unwrap()];
-        let last = |name: &str| {
-            let at = before.rfind(&format!("name=\"{name}\"")).unwrap();
-            let value = &before[at..];
-            let value = &value[value.find("value=\"").unwrap() + 7..];
-            value[..value.find('"').unwrap()].to_owned()
+        let hidden = |after: &str, start: &str| {
+            let (_, rest) = page.split_once(after).unwrap();
+            rest.split('"')
+                .next()
+                .map(|v| format!("{start}{v}"))
+                .unwrap()
         };
-        let turn = turn.split('"').next().unwrap();
-        let form = format!(
-            "action=stop&csrf={}&computer={}&turn={turn}",
-            last("csrf"),
-            last("computer")
-        );
-        let sent = self.http.post(format!("{}/computers", self.origin));
+        let csrf = hidden("name=\"csrf\" value=\"", "");
+        let action = hidden("value=\"end:screen:", "end:screen:");
+        let form = format!("action={action}&csrf={csrf}");
+        let sent = self.http.post(format!("{}/access", self.origin));
         let sent = sent
             .header("Cookie", &self.cookie)
             .header("Origin", &self.origin)

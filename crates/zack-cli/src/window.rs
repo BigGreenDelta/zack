@@ -42,7 +42,7 @@ const ROOM: usize = 16_000;
 
 const RUN: &str = "Allow once";
 const REFUSE: &str = "Deny";
-const LEAVE: &str = "Stop asking here";
+const LEAVE: &str = "Ask in the window from now on";
 const GO: &str = "Go ahead";
 const PLAN: &str = "Keep planning";
 
@@ -254,6 +254,12 @@ fn call(tool: &str, input: &Map<String, Value>) -> (String, String) {
         let value = match value {
             Value::String(s) if !s.contains('\n') => s.clone(),
             Value::String(s) => format!("\n{s}"),
+            // How long it may run, as a person says it.
+            Value::Number(ms) if name == "timeout" => match ms.as_u64() {
+                Some(ms) if ms >= 60_000 && ms % 60_000 == 0 => format!("{} min", ms / 60_000),
+                Some(ms) if ms >= 1000 && ms % 1000 == 0 => format!("{} s", ms / 1000),
+                _ => ms.to_string(),
+            },
             other => other.to_string(),
         };
         lines.push(format!("{name}: {value}"));

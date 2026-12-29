@@ -420,7 +420,11 @@ async fn new_page(
         return Ok(wide(409, title, (&back.0, back.1), "", &main));
     }
     let first = Form {
-        title: row.get("title"),
+        // The issue is not the question. It stands above the field.
+        title: match customer {
+            true => row.get("title"),
+            false => String::new(),
+        },
         text: row.get::<Option<String>, _>("body").unwrap_or_default(),
         company: company.clone().unwrap_or_default(),
         days: Some(if customer { 90 } else { 7 }),
@@ -458,8 +462,12 @@ async fn new_page(
             tagless(value)
         )
     };
+    let about = match customer {
+        true => String::new(),
+        false => format!("<p><b>{}</b></p>", cut(row.get("title"), 180)),
+    };
     let main = format!(
-        "<article class=\"card\">{}<h1>{title}</h1><p>{}</p><form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"challenge\" value=\"{}\">{}<datalist id=\"known\">{names}</datalist>{}<label class=\"f\">{}<textarea class=\"t\" name=\"text\" rows=\"8\" maxlength=\"{}\">\n{}</textarea></label>{}{}{company}<button class=\"p\" name=\"action\" value=\"open\">{w0}</button></form></article>",
+        "<article class=\"card\">{}<h1>{title}</h1>{about}<p>{}</p><form method=\"post\" action=\"{path}\" autocomplete=\"off\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><input type=\"hidden\" name=\"challenge\" value=\"{}\">{}<datalist id=\"known\">{names}</datalist>{}<label class=\"f\">{}<textarea class=\"t\" name=\"text\" rows=\"8\" maxlength=\"{}\">\n{}</textarea></label>{}{}{company}<button class=\"p\" name=\"action\" value=\"open\">{w0}</button></form></article>",
         note(message),
         if customer {
             t!("rooms.customer_sees")
@@ -485,7 +493,13 @@ async fn new_page(
             },
             "title",
             &form.title,
-            "maxlength=\"180\""
+            &match customer {
+                true => "maxlength=\"180\"".to_owned(),
+                false => format!(
+                    "maxlength=\"180\" placeholder=\"{}\"",
+                    t!("rooms.for_example")
+                ),
+            }
         ),
         if customer {
             t!("rooms.read_first")
@@ -633,6 +647,8 @@ async fn room_page(
     );
     // Once somebody has answered, the link is not what the host comes for.
     let answered = said.iter().any(Message::outside);
+    // What is rarely needed waits behind one word at the end of the page.
+    let mut more = String::new();
     if room.open {
         let _ = write!(
             main,
@@ -663,7 +679,7 @@ async fn room_page(
         }
         let _ = if answered {
             write!(
-                main,
+                more,
                 "<details><summary>{a0}</summary>{links}</details>",
                 a0 = t!("rooms.link")
             )
@@ -671,7 +687,7 @@ async fn room_page(
             write!(main, "<p>{w0}</p>{links}", w0 = t!("rooms.send_link"))
         };
         let _ = write!(
-            main,
+            more,
             "<details><summary>{w0}</summary><p>{w1}</p>{}</details>",
             form(&format!(
                 "{}<button name=\"action\" value=\"invite\">{a0}</button>",
@@ -687,7 +703,7 @@ async fn room_page(
         );
         let all = if customer { CUSTOMER } else { QUESTION };
         let _ = write!(
-            main,
+            more,
             "<details><summary>{w0}</summary>{}</details>",
             form(&format!(
                 "{}<button name=\"action\" value=\"longer\">{a0}</button>",
@@ -794,10 +810,15 @@ async fn room_page(
         main += "</div>";
     }
     main += "</section>";
+    let _ = write!(
+        main,
+        "<details class=\"card you\"><summary>{}</summary>{more}",
+        t!("contacts.more")
+    );
     if room.open {
         let _ = write!(
             main,
-            "<details class=\"card you\"><summary>{}</summary>",
+            "<details><summary>{}</summary>",
             t!("rooms.your_agent")
         );
         match grants.iter().find(|g| g.open && g.role == Role::Helper) {
@@ -828,7 +849,7 @@ async fn room_page(
     }
     let _ = write!(
         main,
-        "<details class=\"card you\"><summary>{w0}</summary>{}",
+        "<details><summary>{w0}</summary>{}",
         if sees.is_empty() {
             format!("<p>{w0}</p>", w0 = t!("rooms.only_title"))
         } else {
@@ -864,7 +885,7 @@ async fn room_page(
             w1 = t!("rooms.file_note")
         );
     }
-    main += "</details>";
+    main += "</details></details>";
     let back = match room.about {
         About::Issue(id) => (format!("/issues/{id}"), t!("rooms.back_to_issue")),
         About::Project(_) => (PATH.into(), t!("rooms.back_to_open")),
@@ -892,7 +913,9 @@ async fn one(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respon
         let ask = Query::<Ask>::try_from_uri(&parts.uri);
         let ask = ask.map_err(|_| ErrorCode::NotFound)?.0;
         let Some(seen) = ask.news else {
-            return room_page(&app, &caller, id, 200, None, "", ask.before).await;
+            let page = room_page(&app, &caller, id, 200, None, "", ask.before).await?;
+            app.core.room_seen(caller.principal, id).await?;
+            return Ok(page);
         };
         let reader = Reader::Host(caller.principal, id);
         let last = news(&app, &parts, seen, reader).await?;

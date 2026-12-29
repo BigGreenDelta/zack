@@ -26,10 +26,10 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         ""
     };
     let health = delivery::health(&app, &mut tx, p.workspace).await?;
-    let age = health["oldest_due_seconds"]
-        .as_i64()
-        .map(|age| format!("{age} s"))
-        .unwrap_or_else(|| t!("settings.no_message_due").into());
+    let age = health["oldest_due_seconds"].as_i64();
+    let due = age.map_or_else(String::new, |age| {
+        t!("settings.oldest_due_message", age = format!("{age} s"))
+    });
     let failure = row.get::<Option<&str>, _>("failure");
     let status = if health["invalid_audience"] == true {
         t!("settings.the_slack_recipient_list_is")
@@ -75,21 +75,27 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         ),
         false => String::new(),
     };
+    let (start, end): (&str, &str) = (row.get("slack_start"), row.get("slack_end"));
+    // The same time twice is how the row says that there are none.
+    let quiet_off = start == end;
     let mut body = format!(
         r#"<h1>{logo}Slack</h1><p>{status} {due}</p>{warning}{connect}
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
         <label class="c"><input name="muted" type="checkbox" {checked}> {mute}</label>
-        <h2>{quiet}</h2><p>{wait}</p>
+        <h2>{quiet}</h2>
+        <label class="c"><input name="always" type="checkbox"{always}> {never}</label>
+        <div class="hours"><p>{wait}</p>
         <label class="f">{from} <input class="t" name="start" type="time" value="{}" required></label>
         <label class="f">{until} <input class="t" name="end" type="time" value="{}" required></label>
-        <label class="f">{zone} <input class="t" name="zone" value="{}" placeholder="Europe/Berlin" required></label>
+        <label class="f">{zone} <input class="t" name="zone" value="{}" placeholder="Europe/Berlin" required></label></div>
         <button class="p" name="action" value="save">{save}</button></form>"#,
-        &row.get::<&str, _>("slack_start")[..5],
-        &row.get::<&str, _>("slack_end")[..5],
+        if quiet_off { "22:00" } else { &start[..5] },
+        if quiet_off { "07:00" } else { &end[..5] },
         html::esc(row.get("slack_zone")),
-        due = t!("settings.oldest_due_message", age = age),
         mute = t!("settings.mute_all_slack_notifications"),
         quiet = t!("settings.quiet_hours"),
+        always = if quiet_off { " checked" } else { "" },
+        never = t!("settings.no_quiet_hours"),
         wait = t!("settings.messages_wait_until_quiet_hours"),
         from = t!("settings.from"),
         until = t!("html.until"),
@@ -130,8 +136,7 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
             ));
         }
     }
-    body.push_str(&html::BACK.to_string());
-    Ok(html::page(200, "Slack", &body))
+    Ok(html::below(t!("html.back_to_inbox"), "Slack", &body))
 }
 
 /// What everybody may know: which channel belongs to which project, since when and by whom.
@@ -186,6 +191,8 @@ struct Form {
     csrf: String,
     action: String,
     muted: Option<String>,
+    /// No quiet hours, whatever the times say.
+    always: Option<String>,
     start: Option<String>,
     end: Option<String>,
     zone: Option<String>,
@@ -228,9 +235,13 @@ pub(crate) async fn save(State(app): AppRef, request: Request) -> Result<Respons
                 chrono::NaiveTime::parse_from_str(&s.ok_or(InvalidInput)?, "%H:%M")
                     .map_err(|_| InvalidInput)
             };
+            let (mut start, mut end) = (parse(f.start)?, parse(f.end)?);
+            if f.always.is_some() {
+                (start, end) = (chrono::NaiveTime::MIN, chrono::NaiveTime::MIN);
+            }
             let changed=sqlx::query("UPDATE actors SET slack_muted=$3,slack_start=$4,slack_end=$5,slack_zone=$6
                 WHERE workspace_id=$1 AND id=$2 AND EXISTS(SELECT FROM pg_timezone_names WHERE name=$6)")
-                .bind(p.workspace).bind(p.actor).bind(f.muted.is_some()).bind(parse(f.start)?).bind(parse(f.end)?)
+                .bind(p.workspace).bind(p.actor).bind(f.muted.is_some()).bind(start).bind(end)
                 .bind(f.zone.ok_or(InvalidInput)?).execute(&mut *tx).await.map_err(db)?.rows_affected();
             if changed != 1 {
                 return Err(InvalidInput.into());

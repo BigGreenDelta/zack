@@ -4,7 +4,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::marks;
 use crate::model::*;
-use crate::state::{Act, AgentTab, State};
+use crate::state::{Act, AgentTab, Screen, State, left};
 use crate::theme::Tokens;
 use rune::{El, col, el, row};
 
@@ -255,6 +255,16 @@ fn vault(s: &State) -> El {
                     .px(8.0)
                     .pb(10.0)
                     .children(c.keys.iter().map(|(k, right)| {
+                        // Who can use it right now is worth more than what it is for.
+                        let used = s.uses_key(&c.name, k).map(|l| {
+                            let words = format!("{} · {}", l.who, left(l.left(s.db.now())));
+                            let e = link_cut(t, &words, t.ink, Act::Go(Screen::Access));
+                            row()
+                                .grow(ABOUT_W * 10.0)
+                                .w(0.0)
+                                .min_w(0.0)
+                                .child(e.key(format!("in-use-{k}")))
+                        });
                         row()
                             .h(32.0)
                             .items_center()
@@ -264,7 +274,7 @@ fn vault(s: &State) -> El {
                                     .child(logo(t, k, &icons::LOCK))
                                     .child(cut(k, MONO, t.ink)),
                             )
-                            .child(about(t, right))
+                            .child(used.unwrap_or_else(|| about(t, right)))
                     })),
             );
         }

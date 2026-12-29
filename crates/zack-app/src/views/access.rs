@@ -2,7 +2,7 @@
 //! see `zack_proto::access`. The map shows the same as a picture.
 use super::Room;
 use super::widgets::*;
-use crate::actions::On;
+use crate::actions::{self, On};
 use crate::icons;
 use crate::state::{AccessTab, Act, State, left};
 use crate::theme::Tokens;
@@ -92,7 +92,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
     ];
     let (tools, body) = match s.access_tab {
         AccessTab::List => (vec![], list(s)),
-        AccessTab::Map => (super::map::tools(s, room), super::map::view(s, cx, room)),
+        AccessTab::Map => (super::map::tools(s), super::map::view(s, cx, room)),
     };
     col()
         .grow(1.0)
@@ -276,24 +276,14 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
                 )
                 .child(edged(t, t!("access.keep"), t.ink2, Act::Sure(None)).key("keep"));
         } else {
-            let here = thing.kind == What::Machine && thing.state == Stands::On;
-            acts = acts.children((n == 0 && here).then(|| {
-                ghost(
-                    t,
-                    t!("access.open"),
-                    t.ink2,
-                    Act::VisitComputer(thing.name.clone()),
-                )
-                .label(t!("access.open_a_terminal_on", name = thing.name))
-                .help(t!("access.open_a_terminal_on", name = thing.name))
-                .key(format!("open-{}", thing.id))
-            }));
-            acts = acts.children(whole.then(|| {
-                let words = t!("access.remove_name", name = title(thing));
-                icon_button(t, &icons::X, &words, Act::Sure(Some(sure)))
-                    .key(format!("remove-{}", thing.id))
-            }));
             acts = acts.children(end);
+            let more = n == 0 && !actions::rows(s, &actions::On::Thing(thing.id)).is_empty();
+            let menu = more.then(|| {
+                let press = Act::ThingMenu(thing.id);
+                icon_button(t, &icons::MORE, t!("linear-lists.more_actions"), press)
+                    .key(format!("thing-{}", thing.id))
+            });
+            acts = acts.child(menu.unwrap_or_else(|| el().size(28.0, 28.0)));
         }
         table_row(t)
             .key(format!("access-{}-{id}", thing.id))

@@ -138,6 +138,9 @@ impl State {
         !s.asked
             && !self.demo
             && s.lestack == LeStack::Off
+            // Nobody knows on the first day what it would be for.
+            && !self.db.agents.is_empty()
+            && !self.db.quiet.is_empty()
             && self.screen == super::Screen::Agents
             && self.welcome.is_none()
             && self.locked.is_none()

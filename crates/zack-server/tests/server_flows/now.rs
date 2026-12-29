@@ -364,6 +364,6 @@ async fn the_page_shows_every_session_large_and_to_its_person_alone() {
     .unwrap();
     let many = page(&cookie).await;
     let first = many.split("<li>").nth(1).unwrap();
-    assert!(first.contains("Waiting for you"), "{first}");
+    assert!(first.contains("Needs you"), "{first}");
     assert!(many.matches("<li>").count() > 40);
 }

@@ -381,13 +381,13 @@ fn menu(s: &State, m: &Menu) -> El {
     } else {
         m.title.clone()
     });
-    // To the right of Filter are other controls, and its menu does not hang over them.
+    // To the right of these stands something else, and their menu does not hang over it.
     let align = match &*m.anchor {
-        "filter" => Align::End,
+        "filter" | "inbox-more" => Align::End,
         _ => Align::Start,
     };
     e.modal_tx(true, close)
-        .anchored(m.anchor.clone(), Edge::Bottom, align, 4.0)
+        .anchored(below(&m.anchor), Edge::Bottom, align, 4.0)
 }
 
 /// The app in small, drawn from the tokens it stands for.
@@ -1858,10 +1858,7 @@ pub fn team(s: &State) -> El {
     );
     let mut held = col();
     for (title, rows) in [
-        (
-            t!("state.waiting_for_you"),
-            agents(AgentState::Waiting, true),
-        ),
+        (t!("model.needs_you"), agents(AgentState::Waiting, true)),
         (t!("model.working"), working),
         (
             t!("model.handing_off"),

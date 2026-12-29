@@ -45,15 +45,15 @@ button,a.p,a.b{display:block;width:100%;min-height:48px;margin-top:10px;padding:
 button.p,a.p{background:var(--solid);border-color:transparent;color:#fff}
 button:active,.seg input:active+span{background:var(--sel)}
 button.p:active,a.p:active{background:var(--solid2)}
-button.q{width:auto;margin-left:-8px;padding:10px 8px;border-color:transparent;color:var(--ink2);text-align:left}
+button.q{width:auto;margin-left:-8px;padding:10px 8px;border-color:transparent;text-align:left}
 form{margin-top:20px}
 .note{border:1px solid var(--line2);border-radius:8px;padding:10px 12px;margin-bottom:16px;color:var(--needs);font-size:14px;line-height:22px}
-.fine button.q{display:inline-flex;align-items:center;min-height:44px;margin:0 0 0 4px;padding:0 4px;font-size:13px;font-weight:400;text-decoration:underline;text-underline-offset:3px}
+.fine button.q{display:inline-flex;align-items:center;min-height:44px;margin:0 0 0 4px;padding:0 4px;font-size:13px;font-weight:400}
 .ok{color:var(--done)}
 .fine{font-size:13px;line-height:20px;color:var(--ink3)}
-a{color:var(--link);touch-action:manipulation}
+a,button.q{color:var(--link);text-decoration:underline;text-decoration-color:var(--field);text-underline-offset:3px}a{touch-action:manipulation}
 .back{margin-top:16px}
-.back a,.bar a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;margin:0 -8px;font-size:14px;color:var(--ink2);text-decoration:none}
+.back a,.bar a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px;margin:0 -8px;font-size:14px}
 .no{color:var(--ink3)}
 ul{padding-left:20px;margin-top:8px;color:var(--ink2)}
 @media(max-width:520px){body{line-height:22px;padding-left:calc(12px + env(safe-area-inset-left));padding-right:calc(12px + env(safe-area-inset-right))}
@@ -104,14 +104,14 @@ blockquote{border-left:2px solid var(--line2);padding-left:12px;margin-top:8px;c
 .line{-webkit-user-select:all;user-select:all;cursor:text;color:var(--ink);border:1px solid var(--field);white-space:pre-wrap;overflow-wrap:anywhere}
 .more{display:flex;flex-wrap:wrap;gap:0 16px;margin-top:12px}
 .more span{display:flex;align-items:center;font-size:14px;color:var(--ink3)}
-.more a,summary{display:flex;align-items:center;min-height:44px;font-size:14px;color:var(--ink2);text-decoration:none}
+.more a,summary{display:flex;align-items:center;min-height:44px;font-size:14px}summary{color:var(--ink2)}
 p code{font-size:.93em}
 p b{color:var(--ink);font-weight:500}
 summary{cursor:pointer}
 summary::after{content:"+" / "";margin-left:8px;color:var(--ink3)}
 details[open]>summary::after{content:"–" / ""}
 .files{list-style:none;padding:0;margin:0}
-.files a{display:flex;align-items:center;min-height:44px;border-top:1px solid var(--line);font-size:14px;text-decoration:none}
+.files a{display:flex;align-items:center;min-height:44px;border-top:1px solid var(--line);font-size:14px}
 a.chip{text-decoration:none;display:block;min-height:44px;line-height:24px;margin:-8px;max-width:calc(100% + 16px);border:8px solid transparent;box-shadow:inset 0 0 0 1px var(--line2)}
 .mk{display:inline-block;width:16px;height:16px;margin-right:6px;vertical-align:-3px;background:currentColor;-webkit-mask:var(--mk) center/contain no-repeat;mask:var(--mk) center/contain no-repeat}
 .who{border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
@@ -135,7 +135,8 @@ nav [aria-current],.lists [aria-current]{color:var(--ink);font-weight:600;box-sh
 details .f{margin-top:12px}
 .you{margin-top:12px;padding-block:4px}.you[open]{padding-bottom:12px}.you summary b{color:var(--ink);font-weight:500}
 .ways{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:0 16px;margin-top:4px}
-.ways a{display:flex;align-items:center;min-height:44px;font-size:14px;color:var(--ink);text-decoration:none}
+.ways a{display:flex;align-items:center;min-height:44px;font-size:14px}
 .card+.bar{margin:8px 0;flex-wrap:wrap}.card+.bar p{flex:1 0 100%}
 .state{display:flex;align-items:center;gap:4px;margin-top:8px}.state form{margin:0}.two{display:grid;grid-template-columns:1fr 1fr;gap:0 8px}
+form:has([name=always]:checked) .hours{display:none}
 .say .q{font-size:13px;color:var(--ink3)}
