@@ -6,33 +6,25 @@ use crate::model::{Heard, Project};
 use crate::state::{Act, State};
 use crate::theme::Tokens;
 use rune::{El, col, row};
+use zack_i18n::worded;
 use zack_proto::{SourceKind, SourceOf, mark};
 
-const HEAD: &str = "Said elsewhere";
-const FAILED: &str = "Cannot be loaded right now.";
-const FEWER: &str = "Show fewer";
 /// So many stand there before somebody asks for the rest.
 const FEW: usize = 5;
 
-fn all(n: u32) -> String {
-    format!("Show all {n}")
-}
-fn newest(n: usize, of: u32) -> String {
-    format!("The newest {n} of {of}")
-}
 fn place(source: SourceOf) -> &'static str {
     match source {
         SourceOf::Slack => "Slack",
         SourceOf::Google => "Google",
-        SourceOf::Mail => "Mail",
-        SourceOf::Recording => "Recording",
+        SourceOf::Mail => t!("slack.mail"),
+        SourceOf::Recording => t!("slack.recording"),
     }
 }
 fn kind(kind: SourceKind) -> Option<&'static str> {
     Some(match kind {
-        SourceKind::Huddle => "Huddle",
-        SourceKind::File => "File",
-        SourceKind::Call => "Call",
+        SourceKind::Huddle => t!("slack.huddle"),
+        SourceKind::File => t!("slack.file"),
+        SourceKind::Call => t!("slack.call"),
         SourceKind::Message | SourceKind::Mail | SourceKind::Page => return None,
     })
 }
@@ -56,7 +48,8 @@ fn line(s: &State, x: &Heard) -> El {
             .map(|p| Act::OpenPage(p.id.clone())),
         None => None,
     };
-    let label = format!("{}, {}, {}, {}", x.title, x.author, place(x.source), x.at);
+    let at = worded(&x.at);
+    let label = format!("{}, {}, {}, {at}", x.title, x.author, place(x.source));
     let e = row()
         .key(format!("heard-{}", x.id))
         .h(32.0)
@@ -74,7 +67,7 @@ fn line(s: &State, x: &Heard) -> El {
             row()
                 .w(34.0)
                 .justify_end()
-                .child(txt(&x.at, num(META), t.ink3)),
+                .child(txt(at.clone(), num(META), t.ink3)),
         );
     match act {
         Some(act) => focusable(
@@ -93,12 +86,17 @@ fn line(s: &State, x: &Heard) -> El {
 pub fn section(s: &State, p: &Project) -> Option<El> {
     let t = &s.t;
     let said = s.heard.as_ref().filter(|h| h.of(p))?;
-    let head = txt(HEAD, BOLD, t.ink).mb(4.0);
-    let e = col().mt(24.0).key("heard").role("group").label(HEAD);
+    let head = txt(t!("slack.elsewhere"), BOLD, t.ink).mb(4.0);
+    let e = col()
+        .mt(24.0)
+        .key("heard")
+        .role("group")
+        .label(t!("slack.elsewhere"));
     let Some((lines, total)) = &said.lines else {
-        return said
-            .failed
-            .then(|| e.child(head).child(para(FAILED, BODY, t.ink2)));
+        return said.failed.then(|| {
+            e.child(head)
+                .child(para(t!("slack.cannot_be_loaded"), BODY, t.ink2))
+        });
     };
     if lines.is_empty() {
         return None;
@@ -107,11 +105,22 @@ pub fn section(s: &State, p: &Project) -> Option<El> {
     let rest = row().h(32.0).gap(12.0).items_center();
     let rest = match (lines.len() > FEW, said.all) {
         (false, _) => None,
-        (true, false) => Some(rest.child(link(t, &all(*total), t.ink2, Act::AllHeard(true)))),
+        (true, false) => Some(rest.child(link(
+            t,
+            &t!("slack.show_all", count = total),
+            t.ink2,
+            Act::AllHeard(true),
+        ))),
         (true, true) => {
             let more = *total as usize > lines.len();
-            let more = more.then(|| txt(newest(lines.len(), *total), META, t.ink3));
-            let fewer = link(t, FEWER, t.ink2, Act::AllHeard(false));
+            let more = more.then(|| {
+                txt(
+                    t!("slack.newest", shown = lines.len(), count = total),
+                    META,
+                    t.ink3,
+                )
+            });
+            let fewer = link(t, t!("slack.show_fewer"), t.ink2, Act::AllHeard(false));
             Some(rest.child(fewer).children(more))
         }
     };

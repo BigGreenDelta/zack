@@ -44,6 +44,8 @@ struct Fake {
     /// So many updates with pictures are refused before one is taken.
     unready: usize,
     no_files: bool,
+    /// What everybody set in Slack.
+    language: String,
 }
 fn user(uid: &str, deleted: bool) -> Value {
     json!({"id":uid,"team_id":"T1","is_bot":false,"deleted":deleted,"profile":{"email":if uid=="UA"{"a@example.test"}else{"b@example.test"}}})
@@ -98,6 +100,11 @@ async fn fake(
                 member["profile"]["email"] = json!("changed@example.test");
             }
             json!({"ok":true,"user":member})
+        }
+        "users.info" if !f.language.is_empty() => {
+            let mut user = user(q["user"].as_str().unwrap(), f.deleted);
+            user["locale"] = json!(f.language);
+            json!({"ok":true,"user":user})
         }
         "users.info" => json!({"ok":true,"user":user(q["user"].as_str().unwrap(),f.deleted)}),
         "conversations.open" => {

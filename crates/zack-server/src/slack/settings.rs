@@ -29,72 +29,95 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
     let age = health["oldest_due_seconds"]
         .as_i64()
         .map(|age| format!("{age} s"))
-        .unwrap_or_else(|| "none".into());
+        .unwrap_or_else(|| t!("settings.no_message_due").into());
     let failure = row.get::<Option<&str>, _>("failure");
     let status = if health["invalid_audience"] == true {
-        "The Slack recipient list is invalid. Delivery is off."
+        t!("settings.the_slack_recipient_list_is")
     } else if health["audience_mismatch"] == true {
-        "Servers have different Slack recipient lists. Messages may be missed."
+        t!("settings.servers_have_different_slack_recipient")
     } else if !enabled_for(&app, p.actor) {
-        "Delivery is off for you."
+        t!("settings.delivery_is_off_for_you")
     } else if row.get("slack_muted") {
-        "Slack notifications are muted."
+        t!("settings.slack_notifications_are_muted")
     } else if health["running"] != true {
-        "Delivery is waiting for the Slack worker or installation."
+        t!("settings.delivery_is_waiting_for_the")
     } else if !row.get::<bool, _>("matched") {
-        "No Slack account matches your verified email."
+        t!("settings.no_slack_account_matches_your")
     } else if failure.is_some() {
-        "Check with your admin about Slack delivery."
+        t!("settings.check_with_your_admin_about")
     } else {
-        "Direct messages are enabled."
+        t!("settings.direct_messages_are_enabled")
     };
     let warning = failure
         .map(|reason| {
             format!(
-                "<p>A message for you could not be delivered in the last 24 hours ({}).</p>",
-                html::esc(reason)
+                "<p>{w0}</p>",
+                w0 = t!(
+                    "settings.a_message_for_you_could",
+                    reason = html::esc(reason)
+                )
             )
         })
         .unwrap_or_default();
     let mut body = format!(
-        r#"<h1>{logo}Slack</h1><p>{status} Oldest due message: {age}.</p>{warning}
+        r#"<h1>{logo}Slack</h1><p>{status} {due}</p>{warning}
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
-        <label class="c"><input name="muted" type="checkbox" {checked}> Mute all Slack notifications</label>
-        <h2>Quiet hours</h2><p>Messages wait until quiet hours end. Set equal times to turn this off.</p>
-        <label class="f">From <input class="t" name="start" type="time" value="{}" required></label>
-        <label class="f">Until <input class="t" name="end" type="time" value="{}" required></label>
-        <label class="f">Time zone <input class="t" name="zone" value="{}" placeholder="Europe/Berlin" required></label>
-        <button class="p" name="action" value="save">Save</button></form>"#,
+        <label class="c"><input name="muted" type="checkbox" {checked}> {mute}</label>
+        <h2>{quiet}</h2><p>{wait}</p>
+        <label class="f">{from} <input class="t" name="start" type="time" value="{}" required></label>
+        <label class="f">{until} <input class="t" name="end" type="time" value="{}" required></label>
+        <label class="f">{zone} <input class="t" name="zone" value="{}" placeholder="Europe/Berlin" required></label>
+        <button class="p" name="action" value="save">{save}</button></form>"#,
         &row.get::<&str, _>("slack_start")[..5],
         &row.get::<&str, _>("slack_end")[..5],
         html::esc(row.get("slack_zone")),
-        logo = html::mark::one("Slack")
+        logo = html::mark::one("Slack"),
+        due = t!("settings.oldest_due_message", age = age),
+        mute = t!("settings.mute_all_slack_notifications"),
+        quiet = t!("settings.quiet_hours"),
+        wait = t!("settings.messages_wait_until_quiet_hours"),
+        from = t!("settings.from"),
+        until = t!("html.until"),
+        zone = t!("settings.time_zone"),
+        save = t!("phone.save")
     );
     body.push_str(&channels(&mut tx, p.workspace, &csrf, caller.admin).await?);
     if caller.admin {
         let current:Option<(Id,i64)>=sqlx::query_as("SELECT id,rev FROM connectors WHERE workspace_id=$1 AND slack_bot IS NOT NULL AND enabled AND archived_at IS NULL")
             .bind(p.workspace).fetch_optional(&mut *tx).await.map_err(db)?;
         if let Some((id, rev)) = current {
-            body.push_str(&format!(r#"<h2>Workspace</h2><form method="post">
+            body.push_str(&format!(r#"<h2>{w0}</h2><form method="post">
                 <input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{id}">
                 <input type="hidden" name="rev" value="{rev}">
-                <p>{}</p><p><a href="/api/slack/install">{}</a></p>
-                <p>Disconnecting revokes the bot for everyone.</p>
-                <button name="action" value="disconnect">Disconnect Slack</button></form>"#, words::AGAIN_WHY, words::CONNECT_AGAIN));
+                <p>{more}</p><p><a href="/api/slack/install">{again}</a></p>
+                <p>{w1}</p>
+                <button name="action" value="disconnect">{w2}</button></form>"#,
+                more = words::again_why(), again = words::connect_again(),
+                w0 = t!("settings.workspace"), w1 = t!("settings.disconnecting_revokes_the_bot"), w2 = t!("settings.disconnect_slack")));
         } else {
-            body.push_str(r#"<p><a href="/api/slack/install">Connect Slack</a></p>"#);
+            body.push_str(&format!(
+                "<p><a href=\"/api/slack/install\">{w0}</a></p>",
+                w0 = t!("settings.connect_slack")
+            ));
         }
         let failed:Vec<(String,i64)>=sqlx::query_as("SELECT reason,count(*) FROM notification_outbox
             WHERE workspace_id=$1 AND status='parked' AND reason IS NOT NULL GROUP BY reason ORDER BY 2 DESC LIMIT 10")
             .bind(p.workspace).fetch_all(&mut *tx).await.map_err(db)?;
         for (reason, count) in failed {
             body.push_str(&format!(
-                "<p>Undelivered · {count} · {}</p>",
-                html::esc(&reason)
+                "<p>{w0}</p>",
+                w0 = t!(
+                    "settings.undelivered",
+                    count = count,
+                    reason = html::esc(&reason)
+                )
             ));
         }
     }
-    body.push_str(r#"<p><a href="/">Back to Zack</a></p>"#);
+    body.push_str(&format!(
+        "<p><a href=\"/\">{w0}</a></p>",
+        w0 = t!("settings.back_to_zack")
+    ));
     Ok(html::page(200, "Slack", &body))
 }
 
@@ -110,13 +133,13 @@ async fn channels(tx: &mut Tx<'_>, ws: Id, csrf: &str, admin: bool) -> Result<St
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let mut page = format!("<h2>{}</h2>", words::CHANNELS);
+    let mut page = format!("<h2>{}</h2>", words::channels());
     if ties.is_empty() {
-        page += &format!("<p>{}</p>", words::NO_CHANNELS);
+        page += &format!("<p>{}</p>", words::no_channels());
     }
     for tie in ties {
         let line = words::since(
-            tie.get("name"),
+            Some(tie.get("name")).filter(|n| *n != super::channels::UNNAMED),
             tie.get("project"),
             tie.get("since"),
             tie.get("person"),
@@ -127,7 +150,7 @@ async fn channels(tx: &mut Tx<'_>, ws: Id, csrf: &str, admin: bool) -> Result<St
                 r#"</p><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="id" value="{}">
                 <button name="action" value="stop">{}</button></form>"#,
                 tie.get::<Id, _>("id"),
-                words::STOP
+                words::stop()
             );
         } else {
             page += "</p></form>";

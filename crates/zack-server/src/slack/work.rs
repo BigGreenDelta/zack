@@ -1,7 +1,7 @@
 //! Work that begins in Slack: an issue made from a message or with `/zack`. The person has the rights
 //! they have in Zack, and words of a message stay marked as the words of somebody else.
 use super::*;
-use crate::{json as reply, keys::sha256, problem};
+use crate::{json as reply, keys::sha256, lang, problem};
 use axum::response::Response;
 use std::sync::Arc;
 use zack_core::{Envelope as Write, Output};
@@ -18,11 +18,13 @@ pub(super) struct Person {
     pub role: String,
     pub connector: Id,
     pub bot: Secret,
+    /// As they set it in Slack: `de-DE`.
+    pub language: Option<String>,
 }
 pub(super) type Said<T> = Result<T, &'static str>;
 
 pub(super) fn busy(_: ErrorCode) -> &'static str {
-    words::BUSY
+    words::busy()
 }
 /// The connection to this Slack.
 pub(super) async fn installed(app: &App, team: &str) -> Result<Option<PgRow>, ErrorCode> {
@@ -40,21 +42,25 @@ pub(super) async fn who(app: &App, team: &str, uid: &str) -> Said<Person> {
     let row = installed(app, team)
         .await
         .map_err(busy)?
-        .ok_or(words::APART)?;
+        .ok_or(words::apart())?;
     let (ws, connector): (Id, Id) = (row.get("workspace_id"), row.get("id"));
-    let bot = token(app.core.root.as_ref().ok_or(words::BUSY)?, &row).map_err(busy)?;
+    let bot = token(app.core.root.as_ref().ok_or(words::busy())?, &row).map_err(busy)?;
     let user = app
         .slack
-        .call(&bot, "users.info", json!({"user":uid}))
+        .call(
+            &bot,
+            "users.info",
+            json!({"user":uid,"include_locale":true}),
+        )
         .await;
     let user = match user {
         Ok(user) => user,
-        Err(Failure::Permanent("user_unavailable")) => return Err(words::STRANGER),
-        Err(_) => return Err(words::BUSY),
+        Err(Failure::Permanent("user_unavailable")) => return Err(words::stranger()),
+        Err(_) => return Err(words::busy()),
     };
     let (_, email) = member(&user["user"], team)
         .filter(|(id, _)| *id == uid)
-        .ok_or(words::STRANGER)?;
+        .ok_or(words::stranger())?;
     let mut tx = app.scoped(ws, Id::nil()).await.map_err(busy)?;
     let found: Vec<(Id, String)> = sqlx::query_as(&format!(
         "SELECT a.id,a.role FROM actors a WHERE a.workspace_id=$1 AND a.kind='human' AND lower(a.verified_email)=lower($2) AND {}",
@@ -65,13 +71,14 @@ pub(super) async fn who(app: &App, team: &str, uid: &str) -> Said<Person> {
     .fetch_all(&mut *tx)
     .await
     .map_err(|e| busy(db(e)))?;
-    let [(actor, role)] = <[_; 1]>::try_from(found).map_err(|_| words::STRANGER)?;
+    let [(actor, role)] = <[_; 1]>::try_from(found).map_err(|_| words::stranger())?;
     Ok(Person {
         ws,
         actor,
         role,
         connector,
         bot,
+        language: user["user"]["locale"].as_str().map(str::to_owned),
     })
 }
 
@@ -150,21 +157,28 @@ fn mention(word: &str) -> Option<(char, &str)> {
     name.starts_with(char::is_alphabetic)
         .then_some((sign, name))
 }
+/// A person says it in their language, and Slack has only one command for all.
+const STARTS: [&str; 4] = [
+    "this channel belongs to ",
+    "belongs to ",
+    "dieser channel gehört zu ",
+    "gehört zu ",
+];
 impl Order {
     pub fn read(line: &str) -> Self {
         let line = line.trim();
         let low = line.to_lowercase();
-        if line.is_empty() || low == "help" {
+        if line.is_empty() || matches!(&*low, "help" | "hilfe") {
             return Self::Help;
         }
-        if low == "stop" {
+        if matches!(&*low, "stop" | "stopp") {
             return Self::Stop;
         }
-        for start in ["this channel belongs to ", "belongs to "] {
+        for start in STARTS {
             // The same bytes: these letters have no other length in lower case.
             if line
                 .get(..start.len())
-                .is_some_and(|s| s.eq_ignore_ascii_case(start))
+                .is_some_and(|s| s.to_lowercase() == start)
             {
                 let name = line[start.len()..].trim().trim_start_matches('#');
                 return Self::Belongs(name.trim_end_matches('.').to_owned());
@@ -315,7 +329,7 @@ async fn make(
 }
 fn why(code: ErrorCode) -> String {
     match code {
-        Unavailable => words::BUSY.into(),
+        Unavailable => words::busy().into(),
         code => words::refused(&problem(code, None).message),
     }
 }
@@ -349,31 +363,38 @@ pub(crate) async fn command(app: &Arc<App>, sent: Command) -> Response {
     let (task_app, order) = (app.clone(), sent.clone());
     let mut task = tokio::spawn(async move { ordered(&task_app, &order).await });
     if let Ok(done) = tokio::time::timeout(PATIENCE, &mut task).await {
-        return answer(&done.unwrap_or_else(|_| whisper(words::BUSY)));
+        return answer(&done.unwrap_or_else(|_| whisper(words::busy())));
     }
     let app = app.clone();
     tokio::spawn(async move {
-        let done = task.await.unwrap_or_else(|_| whisper(words::BUSY));
+        let done = task.await.unwrap_or_else(|_| whisper(words::busy()));
         later(&app, &sent.response_url, done).await;
     });
-    answer(&whisper(words::WORKING))
+    answer(&whisper(words::working()))
 }
 async fn ordered(app: &App, sent: &Command) -> Value {
     let order = Order::read(&sent.text);
     if order == Order::Help {
-        return whisper(words::HELP);
+        return whisper(words::help());
     }
     let person = match who(app, &sent.team_id, &sent.user_id).await {
         Ok(person) => person,
         Err(no) => return whisper(no),
     };
+    lang::follow(
+        person.language.as_deref(),
+        obeyed(app, &person, sent, order),
+    )
+    .await
+}
+async fn obeyed(app: &App, person: &Person, sent: &Command, order: Order) -> Value {
     let done = match order {
-        Order::Help => Ok(words::HELP.into()),
+        Order::Help => Ok(words::help().into()),
         Order::Belongs(name) => {
             let place = place(&sent.team_domain, &sent.channel_id);
             channels::tie(
                 app,
-                &person,
+                person,
                 &sent.channel_id,
                 &sent.channel_name,
                 place,
@@ -381,12 +402,12 @@ async fn ordered(app: &App, sent: &Command) -> Value {
             )
             .await
         }
-        Order::Stop => channels::stop(app, &person, &sent.channel_id).await,
+        Order::Stop => channels::stop(app, person, &sent.channel_id).await,
         Order::Issue {
             title,
             project,
             who,
-        } => issue(app, &person, sent, title, project, who).await,
+        } => issue(app, person, sent, title, project, who).await,
     };
     match done {
         Ok(text) | Err(text) => whisper(&text),
@@ -401,10 +422,10 @@ async fn issue(
     who: Option<String>,
 ) -> Result<String, String> {
     if title.is_empty() {
-        return Err(words::NO_TITLE.into());
+        return Err(words::no_title().into());
     }
     if title.chars().count() > 180 {
-        return Err(words::LONG_TITLE.into());
+        return Err(words::long_title().into());
     }
     let late = |e| busy(e).to_owned();
     let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
@@ -434,7 +455,7 @@ async fn issue(
     let (told, url) = make(app, person, &key, fields).await.map_err(why)?;
     Ok(match url.is_empty() {
         true => told,
-        false => format!("{told} <{url}|{}>", words::OPEN),
+        false => format!("{told} <{url}|{}>", words::open()),
     })
 }
 fn fields(
@@ -524,10 +545,10 @@ fn notice(words: &str, url: &str) -> Value {
     if !url.is_empty() {
         blocks.push(
             json!({"type":"actions","elements":[{"type":"button","action_id":"zack.open",
-            "text":text(words::OPEN),"url":url}]}),
+            "text":text(words::open()),"url":url}]}),
         );
     }
-    json!({"type":"modal","title":text(words::FORM),"close":text(words::CLOSE),"blocks":blocks})
+    json!({"type":"modal","title":text(words::form()),"close":text(words::close()),"blocks":blocks})
 }
 fn choice(id: &str, label: &str, options: Vec<Value>, first: Option<Value>) -> Value {
     let mut select = json!({"type":"static_select","action_id":"pick","options":options});
@@ -565,22 +586,23 @@ async fn form(app: &App, person: &Person, payload: &Value) -> Result<Value, Erro
         json!({"type":"input","block_id":id,"label":text(label),"optional":lines,"element":{"type":"plain_text_input",
             "action_id":"text","multiline":lines,"max_length":most,"initial_value":cut(value, most)}})
     };
-    let mut blocks = vec![input("title", words::TITLE, &title, 180, false)];
+    let mut blocks = vec![input("title", words::title(), &title, 180, false)];
     if !projects.is_empty() {
         let first = projects
             .iter()
             .find(|p| Some(p.0) == here)
             .map(|p| option(p.0, &p.1));
         let options = projects.iter().map(|p| option(p.0, &p.1)).collect();
-        blocks.push(choice("project", words::PROJECT, options, first));
+        blocks.push(choice("project", words::project(), options, first));
     }
     let options = people.iter().take(100).map(|p| option(p.0, &p.1)).collect();
-    blocks.push(choice("for", words::FOR, options, None));
-    blocks.push(input("words", words::WORDS, &said.text, 3000, true));
-    let from = json!({"author":cut(&said.author, 160),"link":link});
+    blocks.push(choice("for", words::for_whom(), options, None));
+    blocks.push(input("words", words::words(), &said.text, 3000, true));
+    let author = said.author.as_deref().unwrap_or(words::somebody());
+    let from = json!({"author":cut(author, 160),"link":link});
     Ok(
         json!({"type":"modal","callback_id":MAKE,"private_metadata":from.to_string(),
-        "title":text(words::FORM),"submit":text(words::MAKE),"close":text(words::CLOSE),"blocks":blocks}),
+        "title":text(words::form()),"submit":text(words::make()),"close":text(words::close()),"blocks":blocks}),
     )
 }
 /// *Make an issue* on a message. Slack gets its empty answer, the window opens beside it.
@@ -594,9 +616,10 @@ pub(crate) async fn pressed(app: &Arc<App>, payload: Value) -> Response {
             Ok(person) => person,
             Err(no) => return later(&app, &url, whisper(no)).await,
         };
-        let view = match form(&app, &person, &payload).await {
+        let view = form(&app, &person, &payload);
+        let view = match lang::follow(person.language.as_deref(), view).await {
             Ok(view) => view,
-            Err(_) => return later(&app, &url, whisper(words::BUSY)).await,
+            Err(_) => return later(&app, &url, whisper(words::busy())).await,
         };
         let args = json!({"trigger_id":payload["trigger_id"],"view":view});
         if app
@@ -605,7 +628,7 @@ pub(crate) async fn pressed(app: &Arc<App>, payload: Value) -> Response {
             .await
             .is_err()
         {
-            later(&app, &url, whisper(words::BUSY)).await;
+            later(&app, &url, whisper(words::busy())).await;
         }
     });
     let _ = tokio::time::timeout(PATIENCE, open).await;
@@ -616,49 +639,51 @@ pub(crate) async fn submitted(app: &Arc<App>, payload: Value) -> Response {
     let app = app.clone();
     let task = tokio::spawn(async move { filled(&app, &payload).await });
     let done = match tokio::time::timeout(PATIENCE, task).await {
-        Ok(done) => done.unwrap_or_else(|_| Err(words::BUSY.into())),
-        Err(_) => Err(words::AGAIN.into()),
+        Ok(done) => done.unwrap_or_else(|_| Err(words::busy().into())),
+        Err(_) => Err(words::again().into()),
     };
     answer(&match done {
-        Ok((told, url)) => {
-            // This place shows text as it is.
-            json!({"response_action":"update","view":notice(&plain(&told), &url)})
-        }
+        Ok(view) => json!({"response_action":"update","view":view}),
         Err(why) => json!({"response_action":"errors","errors":{"title":plain(&why)}}),
     })
 }
-async fn filled(app: &App, payload: &Value) -> Result<(String, String), String> {
+async fn filled(app: &App, payload: &Value) -> Result<Value, String> {
+    let part = |name: &str| payload[name]["id"].as_str().unwrap_or_default();
+    let person = who(app, part("team"), part("user")).await?;
+    lang::follow(person.language.as_deref(), saved(app, &person, payload)).await
+}
+async fn saved(app: &App, person: &Person, payload: &Value) -> Result<Value, String> {
     let sent = |path: &Value| path.as_str().unwrap_or_default().to_owned();
     let (team, uid) = (sent(&payload["team"]["id"]), sent(&payload["user"]["id"]));
     let view = &payload["view"];
     let values = &view["state"]["values"];
     let picked = |id: &str| -> Result<Option<Id>, String> {
         match values[id]["pick"]["selected_option"]["value"].as_str() {
-            Some(value) => value.parse().map(Some).map_err(|_| words::BUSY.into()),
+            Some(value) => value.parse().map(Some).map_err(|_| words::busy().into()),
             None => Ok(None),
         }
     };
     let title = sent(&values["title"]["text"]["value"]).trim().to_owned();
     if title.is_empty() {
-        return Err(words::NO_TITLE.into());
+        return Err(words::no_title().into());
     }
     if title.chars().count() > 180 {
-        return Err(words::LONG_TITLE.into());
+        return Err(words::long_title().into());
     }
     let (project, assignee) = (picked("project")?, picked("for")?);
     let from: Value = serde_json::from_str(view["private_metadata"].as_str().unwrap_or("{}"))
-        .map_err(|_| words::BUSY)?;
+        .map_err(|_| words::busy())?;
     let body = quoted(
         &sent(&values["words"]["text"]["value"]),
-        from["author"].as_str().unwrap_or(words::SOMEBODY),
+        from["author"].as_str().unwrap_or(words::somebody()),
         from["link"].as_str(),
     );
-    let person = who(app, &team, &uid).await?;
     let id = sent(&view["id"]);
     let key = ["window", &team, &uid, &id];
-    make(app, &person, &key, fields(title, body, project, assignee))
-        .await
-        .map_err(why)
+    let made = make(app, person, &key, fields(title, body, project, assignee)).await;
+    let (told, url) = made.map_err(why)?;
+    // A window shows text as it is.
+    Ok(notice(&plain(&told), &url))
 }
 /// The words of a message inside an issue, with whose they are and where they stand.
 fn quoted(said: &str, author: &str, link: Option<&str>) -> Option<String> {
@@ -705,6 +730,7 @@ mod tests {
                 "Fix the login #website @claude",
                 issue("Fix the login", Some("website"), Some("claude")),
             ),
+            ("Gehört zu website", Order::Belongs("website".into())),
             (
                 "Look at #12 @ noon, a@b.test",
                 issue("Look at #12 @ noon, a@b.test", None, None),

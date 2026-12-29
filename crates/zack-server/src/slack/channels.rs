@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use zack_core::sources::{self, Said};
 use zack_proto::{SourceKind, SourceOf};
 
+/// Stands for the name of a private channel. No channel can be called this.
+pub(super) const UNNAMED: &str = "#";
 /// This many names are looked up for one message.
 const NAMES: usize = 6;
 
@@ -55,7 +57,7 @@ async fn name(app: &App, ws: Id, bot: &Secret, uid: &str) -> Option<String> {
 }
 
 pub(super) struct Spoken {
-    pub author: String,
+    pub author: Option<String>,
     pub text: String,
 }
 /// Who wrote a message and what, with names in place of IDs.
@@ -79,7 +81,7 @@ pub(super) async fn spoken(app: &App, ws: Id, bot: &Secret, message: &Value) -> 
         }
     }
     Spoken {
-        author: author.unwrap_or_else(|| words::SOMEBODY.into()),
+        author,
         text: named(raw, &names),
     }
 }
@@ -95,11 +97,11 @@ pub(super) async fn tie(
 ) -> Result<String, String> {
     let late = |e| busy(e).to_owned();
     if person.role != "owner" {
-        return Err(words::OWNERS_TIE.into());
+        return Err(words::owners_tie().into());
     }
     let direct =
         channel.starts_with('D') || called == "directmessage" || called.starts_with("mpdm-");
-    let place = place.filter(|_| !direct).ok_or(words::ONLY_CHANNELS)?;
+    let place = place.filter(|_| !direct).ok_or(words::only_channels())?;
     let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
     let (project, shown) = project(&mut tx, person.ws, wanted).await?;
     drop(tx);
@@ -112,15 +114,15 @@ pub(super) async fn tie(
     {
         Ok(_) => {}
         Err(Failure::Permanent("not_in_channel" | "missing_scope")) => {
-            return Err(words::INVITE.into());
+            return Err(words::invite().into());
         }
-        Err(_) => return Err(words::BUSY.into()),
+        Err(_) => return Err(words::busy().into()),
     }
     say(app, person, channel, &words::tied(&work::literal(&shown)))
         .await
         .map_err(late)?;
     let name = match called {
-        "" | "privategroup" => words::PRIVATE_CHANNEL,
+        "" | "privategroup" => UNNAMED,
         name => name,
     };
     let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
@@ -149,7 +151,7 @@ pub(super) async fn tie(
         .map_err(late)?;
     tx.commit().await.map_err(|e| late(db(e)))?;
     app.core.publish_hint(hint);
-    Ok(words::HEARD.into())
+    Ok(words::heard().into())
 }
 /// Takes the tie and, through its trigger, every line away. Says which project it was.
 async fn untie(
@@ -179,7 +181,7 @@ async fn say(app: &App, person: &Person, channel: &str, text: &str) -> Result<()
 pub(super) async fn stop(app: &App, person: &Person, channel: &str) -> Result<String, String> {
     let late = |e| busy(e).to_owned();
     if !matches!(person.role.as_str(), "owner" | "admin") {
-        return Err(words::ADMINS_STOP.into());
+        return Err(words::admins_stop().into());
     }
     let project = end(
         app,
@@ -191,7 +193,7 @@ pub(super) async fn stop(app: &App, person: &Person, channel: &str) -> Result<St
     )
     .await
     .map_err(late)?;
-    let project = project.ok_or(words::NOT_TIED)?;
+    let project = project.ok_or(words::not_tied())?;
     let _ = say(
         app,
         person,
@@ -199,7 +201,7 @@ pub(super) async fn stop(app: &App, person: &Person, channel: &str) -> Result<St
         &words::untied(&work::literal(&project)),
     )
     .await;
-    Ok(words::ENDED.into())
+    Ok(words::ended().into())
 }
 /// Deletes first. That the channel hears of it can fail, the deleting may not wait for that.
 pub(super) async fn end(
@@ -260,6 +262,7 @@ pub(super) async fn end_here(app: &App, p: Principal, tie: Id) -> Result<(), Err
             role: String::new(),
             connector,
             bot,
+            language: None,
         };
         let _ = say(
             app,
@@ -402,9 +405,12 @@ pub(crate) async fn heard(
             external: &external,
             origin: Some(tie.get("id")),
             at,
-            author: (message["user"] != "USLACKBOT").then_some(&*said.author),
+            author: said
+                .author
+                .as_deref()
+                .filter(|_| message["user"] != "USLACKBOT"),
             title: if room && said.text.trim().is_empty() {
-                words::HUDDLE
+                words::huddle()
             } else {
                 &said.text
             },
@@ -421,7 +427,7 @@ pub(crate) async fn heard(
             let name = name
                 .map(str::trim)
                 .find(|n| !n.is_empty())
-                .unwrap_or(words::A_FILE);
+                .unwrap_or(words::a_file());
             let external = format!("{external}/{id}");
             let kind = if huddle(name) {
                 SourceKind::Huddle

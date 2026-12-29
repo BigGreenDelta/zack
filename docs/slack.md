@@ -11,6 +11,8 @@ Zack sends questions and assignments as direct messages. In Slack itself you can
 | `/zack belongs to website` in a channel | From now on the messages, files and huddle notes of this channel stand in the project as dated lines with a link. Only an owner can do this, and Zack has to be in the channel: `/invite @Zack` |
 | `/zack stop` in that channel | The channel no longer belongs to the project, and all its lines are deleted. An owner or admin does this here or at `/slack` on your server |
 
+Zack answers in the language a person set in Slack, German or English. In German, `gehört zu` works like `belongs to`.
+
 Everybody has the same rights as in Zack. Zack finds them by the address of their Slack account. Whoever it does not know gets one sentence about it and nothing else.
 
 When an issue is handed in with pictures or films, they appear in the message that already announced it. That message changes, no second one comes. An agent adds a file with `zack attach Z-12 page.png`. If the issue becomes private or the file is taken away, Zack deletes its copy in Slack.

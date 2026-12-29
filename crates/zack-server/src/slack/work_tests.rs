@@ -116,7 +116,7 @@ async fn a_line_makes_one_issue_as_the_person() {
     .unwrap();
     assert_eq!(open, 0);
 
-    assert_eq!(l.typed("UX", "t2", "Something").await, words::STRANGER);
+    assert_eq!(l.typed("UX", "t2", "Something").await, words::stranger());
     assert_eq!(
         l.typed("UB", "t3", "Something #nowhere").await,
         words::no_project("nowhere")
@@ -125,12 +125,16 @@ async fn a_line_makes_one_issue_as_the_person() {
         l.typed("UB", "t4", "Something @nobody").await,
         words::no_person("nobody")
     );
-    assert_eq!(l.typed("UB", "t5", "").await, words::HELP);
-    assert_eq!(l.typed("UB", "t6", "#website").await, words::NO_TITLE);
+    assert_eq!(l.typed("UB", "t5", "").await, words::help());
+    assert_eq!(l.typed("UB", "t6", "#website").await, words::no_title());
+    l.fake.lock().unwrap().language = "de-DE".into();
+    let told = l.typed("UB", "t8", "Impressum ergänzen #website").await;
+    assert!(told.contains(" in Website angelegt."), "{told}");
+    l.fake.lock().unwrap().language.clear();
     l.sql("UPDATE actors SET enabled=false WHERE workspace_id=$1 AND handle='b'")
         .await;
-    assert_eq!(l.typed("UB", "t7", "Gone").await, words::STRANGER);
-    assert_eq!(l.issues().await.len(), 1);
+    assert_eq!(l.typed("UB", "t7", "Gone").await, words::stranger());
+    assert_eq!(l.issues().await.len(), 2);
 }
 
 #[tokio::test]
@@ -158,7 +162,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
             "for":{"pick":{"selected_option":{"value":l.agent.actor}}}}}}})
     };
     let told = l.action(submit("  ")).await;
-    assert_eq!(told["errors"]["title"], words::NO_TITLE);
+    assert_eq!(told["errors"]["title"], words::no_title());
     for _ in 0..2 {
         let told = l.action(submit("Mend the button")).await;
         assert_eq!(told["response_action"], "update", "{told}");
@@ -180,7 +184,7 @@ async fn a_message_becomes_an_issue_in_a_window() {
     l.action(press("UX")).await;
     let f = l.fake.lock().unwrap();
     assert_eq!(f.views.len(), 1);
-    assert_eq!(f.whispers[0]["text"], words::STRANGER);
+    assert_eq!(f.whispers[0]["text"], words::stranger());
 }
 
 #[tokio::test]
@@ -286,18 +290,18 @@ async fn a_channel_belongs_to_a_project_until_somebody_ends_it() {
 
     assert_eq!(
         l.typed("UB", "t1", "belongs to website").await,
-        words::OWNERS_TIE
+        words::owners_tie()
     );
     l.fake.lock().unwrap().outside = true;
     assert_eq!(
         l.typed("UA", "t2", "belongs to website").await,
-        words::INVITE
+        words::invite()
     );
     l.fake.lock().unwrap().outside = false;
     assert_eq!(
         l.typed("UA", "t3", "This channel belongs to Website.")
             .await,
-        words::HEARD
+        words::heard()
     );
     {
         let f = l.fake.lock().unwrap();
@@ -366,10 +370,10 @@ async fn a_channel_belongs_to_a_project_until_somebody_ends_it() {
     let second =
         json!({"type":"message","channel":"C1","user":"UB","ts":at(6.0),"text":"zebra crossing"});
     assert_eq!(l.said("e8", second.clone()).await, "accepted");
-    assert_eq!(l.typed("UB", "t5", "stop").await, words::ADMINS_STOP);
-    assert_eq!(l.typed("UA", "t6", "stop").await, words::ENDED);
+    assert_eq!(l.typed("UB", "t5", "stop").await, words::admins_stop());
+    assert_eq!(l.typed("UA", "t6", "stop").await, words::ended());
     assert!(l.lines(site).await.is_empty());
-    assert_eq!(l.typed("UA", "t7", "stop").await, words::NOT_TIED);
+    assert_eq!(l.typed("UA", "t7", "stop").await, words::not_tied());
     assert_eq!(l.said("e9", second).await, "ignored");
     // No table keeps a word of it.
     let tables: Vec<String> = sqlx::query_scalar(
