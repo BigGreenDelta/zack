@@ -337,23 +337,17 @@ pub fn progress_ring(t: &Tokens, done: usize, total: usize) -> El {
     }
     rune::canvas(shape).size(16.0, 16.0)
 }
-/// How far a contact is: a ring that fills up, then the two ways it ends.
-pub fn stage_mark(t: &Tokens, s: Stage) -> El {
-    let e = match s {
-        Stage::Lead => ring(t, St::Todo),
-        Stage::Won => ring(t, St::Done),
-        Stage::Lost => disc(t, t.idle, &icons::DISC_CROSS),
-        open => {
-            return progress_ring(t, open as usize, 3)
-                .role("image")
-                .label(s.name());
-        }
+/// The two ways a deal ends.
+fn ended(t: &Tokens, won: bool) -> El {
+    let (e, name) = match won {
+        true => (ring(t, St::Done), t!("model.won")),
+        false => (disc(t, t.idle, &icons::DISC_CROSS), t!("model.lost")),
     };
     row()
         .size(16.0, 16.0)
         .items_center()
         .justify_center()
-        .child(e.role("image").label(s.name()))
+        .child(e.role("image").label(name))
 }
 pub fn glyph(s: &State, g: &Glyph) -> Option<El> {
     let t = &s.t;
@@ -361,7 +355,7 @@ pub fn glyph(s: &State, g: &Glyph) -> Option<El> {
         Glyph::None => return None,
         Glyph::Icon(i) => ic(i, 16.0, t.ink3),
         Glyph::Ring(st) => ring(t, *st),
-        Glyph::Stage(x) => stage_mark(t, *x),
+        Glyph::Ended(how) => ended(t, *how == StageKind::Won),
         Glyph::Far(n) => progress_ring(t, (*n).into(), 100),
         Glyph::Prio(p) => prio(t, *p),
         Glyph::Badge(w) => badge(s, w),

@@ -19,8 +19,11 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use zack_core::crm::mail::{self, Inside, Landed, Mail, Person};
 use zack_proto::{ErrorCode, Id};
 
-/// What Resend tells about one mail, without the attachments.
-const READ_LIMIT: usize = 10 * 1024 * 1024;
+use slim::Slim;
+
+/// The most that is read of what Resend tells about one mail, without the attachments. It takes in
+/// mails of 40 MB, and writes one byte as six at worst.
+const READ_LIMIT: usize = 256 * 1024 * 1024;
 /// How old a signed delivery of Resend may be.
 const FRESH: i64 = 300;
 const RESEND: &str = "https://api.resend.com";
@@ -118,6 +121,9 @@ struct Received {
     authentication: Option<Verdict>,
     #[serde(default)]
     attachments: Vec<Attached>,
+    /// Whether it was too long to read all of it.
+    #[serde(skip)]
+    cut: bool,
 }
 #[derive(Deserialize)]
 struct Verdict {
@@ -213,8 +219,9 @@ async fn resend(State(app): AppRef, request: Request) -> Result<Response, Proble
     file(&app, workspace, letter).await
 }
 
-/// Reads one received mail with the key of the server. None for one that is too long, which it still
-/// is the next time.
+/// Reads one received mail with the key of the server. A text or a page that is too long is cut.
+/// None for one that is too long even so, which it still is the next time: nobody could tell who
+/// sent it.
 async fn fetch(base: &str, key: &str, email: Id) -> Result<Option<Received>, Problem> {
     let asked = async {
         let mut reply = zack_proto::http::builder()
@@ -225,20 +232,26 @@ async fn fetch(base: &str, key: &str, email: Id) -> Result<Option<Received>, Pro
             .send()
             .await?
             .error_for_status()?;
-        let mut body = Vec::new();
+        let (mut body, mut read) = (Slim::default(), 0);
         while let Some(piece) = reply.chunk().await? {
-            body.extend_from_slice(&piece);
-            if body.len() > READ_LIMIT {
+            read += piece.len();
+            if !body.push(&piece) || read > READ_LIMIT {
                 return Ok::<_, reqwest::Error>(None);
             }
         }
         Ok(Some(body))
     };
     match asked.await {
-        Ok(Some(body)) => serde_json::from_slice(&body).map(Some).map_err(|_| {
-            tracing::error!("Resend answered something that is not a mail");
-            ErrorCode::Unavailable.into()
-        }),
+        Ok(Some(body)) => match serde_json::from_slice::<Received>(&body.kept) {
+            Ok(mail) => Ok(Some(Received {
+                cut: body.cut,
+                ..mail
+            })),
+            Err(_) => {
+                tracing::error!("Resend answered something that is not a mail");
+                Err(ErrorCode::Unavailable.into())
+            }
+        },
         Ok(None) => {
             tracing::error!("a received mail is too long");
             Ok(None)
@@ -262,6 +275,7 @@ struct Letter {
     plain: Option<String>,
     html: Option<String>,
     files: Vec<String>,
+    cut: bool,
 }
 
 /// The addresses of a header such as `Ada <ada@example.com>, bo@example.com`, in lower case.
@@ -326,6 +340,7 @@ impl Letter {
             subject: mail.subject.unwrap_or_default(),
             plain: mail.text,
             html: mail.html,
+            cut: mail.cut,
             files: mail
                 .attachments
                 .into_iter()
@@ -337,7 +352,10 @@ impl Letter {
 
     /// What core files: the text without history and signature, and the mail inside it.
     fn read(self) -> Mail {
-        let whole = match self.plain.filter(|t| !t.trim().is_empty()) {
+        let plain = self.plain.filter(|t| !t.trim().is_empty());
+        // A plain text that was cut is far too long for a note anyway, and ends like one.
+        let too_long = self.cut && plain.is_none();
+        let whole = match plain {
             Some(plain) => plain,
             None => self
                 .html
@@ -365,8 +383,10 @@ impl Letter {
             subject: self.subject,
             text: read::join(&text, &files),
             inside,
+            too_long,
         }
     }
 }
 
 mod read;
+mod slim;

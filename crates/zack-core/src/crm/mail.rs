@@ -12,10 +12,13 @@ use crate::{Core, Envelope, HOLD, Tx, contact_visible, parts};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use zack_i18n::{I18N, KEYS, Key};
 use zack_proto::{ErrorCode, ErrorCode::InvalidInput, Hint, Id, Input, Time, parts::Part, same};
 
 /// The most people of one mail, which is what a note can be about.
 const PEOPLE: usize = 50;
+/// The most addresses that a note names as those who got the mail.
+const RECEIVERS: usize = 100;
 /// The longest text of a note.
 const TEXT: usize = 20_000;
 
@@ -38,6 +41,8 @@ pub struct Mail {
     pub subject: String,
     pub text: String,
     pub inside: Inside,
+    /// Whether there was more text than anybody could read, so that a part of it is missing.
+    pub too_long: bool,
 }
 
 /// What a mail carries along.
@@ -230,7 +235,8 @@ pub async fn land(core: &Core, workspace: Id, mail: Mail) -> Result<Landed, Erro
     .await
     .map_err(db)?;
     let team = Team::new(members, core.mail_domain.as_deref());
-    let filing = filing(mail, &team);
+    let too_long = mail.too_long;
+    let mut filing = filing(mail, &team);
     if filing.people.is_empty() && filing.named.is_empty() {
         return Ok(Landed::Dropped);
     }
@@ -241,6 +247,8 @@ pub async fn land(core: &Core, workspace: Id, mail: Mail) -> Result<Landed, Erro
         connection,
         private: false,
     };
+    let spoken = super::setup::language(&mut tx, principal).await?;
+    filing.confess(too_long, spoken.as_deref());
     let mut writer = Writer {
         core,
         principal,
@@ -314,11 +322,35 @@ struct Filing {
     named: Vec<String>,
     from: String,
     to: Vec<String>,
+    /// How many more got it than a note can name.
+    more: usize,
     at: Option<Time>,
     title: String,
     text: String,
 }
 impl Filing {
+    /// Says at the end of the text what is missing in the note.
+    fn confess(&mut self, too_long: bool, language: Option<&str>) {
+        let language = zack_i18n::for_accept_language(language.unwrap_or_default());
+        let word = |key| I18N.text_in(language, key);
+        let mut missing = Vec::new();
+        if too_long {
+            missing.push(word(Key::named(KEYS, "crm_mail.too_long")).to_owned());
+        }
+        if self.more > 0 {
+            let more = word(Key::named(KEYS, "crm_mail.more_receivers"));
+            missing.push(more.replace("{n}", &self.more.to_string()));
+        }
+        if missing.is_empty() {
+            return;
+        }
+        let missing = missing.join("\n");
+        let room = TEXT - missing.chars().count() - 3;
+        if self.text.chars().count() > room {
+            self.text = format!("{}…", cut(&self.text, room));
+        }
+        self.text = format!("{}\n\n{missing}", self.text).trim().to_owned();
+    }
     fn note(&self, about: &[Id], to: Vec<&String>) -> Value {
         let mut note = json!({"id": Id::new_v4(), "expected": "0", "about": {"contacts": about},
             "kind": self.kind, "from": self.from, "to": to});
@@ -389,7 +421,6 @@ fn filing(mail: Mail, team: &Team) -> Filing {
         list.iter()
             .map(|p| p.address.to_lowercase())
             .filter(|a| usable(a) && !team.receives(a))
-            .take(100)
             .collect::<Vec<_>>()
     };
     let sender = mail.from.address.to_lowercase();
@@ -400,6 +431,7 @@ fn filing(mail: Mail, team: &Team) -> Filing {
         named: Vec::new(),
         from: sender.clone(),
         to: receivers(&mail.to),
+        more: 0,
         at: mail.at,
         title: line(&mail.subject, 300),
         text: mail.text,
@@ -442,6 +474,8 @@ fn filing(mail: Mail, team: &Team) -> Filing {
     if !usable(&filing.from) {
         filing.from = String::new();
     }
+    filing.more = filing.to.len().saturating_sub(RECEIVERS);
+    filing.to.truncate(RECEIVERS);
     // A database holds no such character, so the mail would come back again and again.
     filing.text = filing.text.replace('\0', "");
     filing.text = cut(filing.text.trim(), TEXT).to_owned();
@@ -615,6 +649,7 @@ mod tests {
             subject: " Offer\r\n for  you ".into(),
             text: "Ada (ada@example.com), see below.".into(),
             inside,
+            too_long: false,
         }
     }
     fn team() -> Team {

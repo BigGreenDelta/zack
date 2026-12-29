@@ -1803,8 +1803,8 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     ui.key(Key::Enter);
     let anna = ui.contact("Anna Berg");
     assert_eq!(
-        (&*anna.email, &*anna.company, &*anna.project, anna.stage),
-        ("anna@example.com", "Example GmbH", "importer", Stage::Lead)
+        (&*anna.email, &*anna.company, &*anna.project),
+        ("anna@example.com", "Example GmbH", "importer")
     );
     assert_eq!(anna.owner, ui.s().db.me);
     // The company came along, once and as a company.
@@ -1959,7 +1959,7 @@ fn long_and_missing_contact_fields_stay_inside_the_window() {
                 if c.id == "lena" {
                     (c.name, c.company) = (long.trim().into(), long.trim().into());
                 } else {
-                    (c.company, c.email, c.owner, c.next) = Default::default();
+                    (c.company, c.email, c.owner) = Default::default();
                 }
             }
             s.apply(Act::OpenProject("checkout".into()));
@@ -1997,7 +1997,6 @@ fn how_long_a_frame_takes_with_two_thousand_contacts() {
         .map(|n| Contact {
             id: format!("c{n}"),
             name: format!("Contact number {n}"),
-            stage: Stage::ALL[n % 5],
             ..one.clone()
         })
         .map(Arc::new)
@@ -2670,4 +2669,28 @@ fn the_chosen_part_of_a_switch_has_an_edge() {
         assert_eq!(edged[0].label.as_deref(), Some("8 h"));
         assert_eq!(edged[0].border_color, Some(ui.s().t.accent.mark), "{name}");
     }
+}
+
+/// What copies, opens a page or asks for a file needs the window. An entry of a menu or of Cmd K gets
+/// it like a button does.
+#[test]
+fn an_entry_of_cmd_k_copies_what_it_says() {
+    let mut ui = Ui::new();
+    let clip = rune::clipboard::memory();
+    ui.0.use_clipboard(&clip);
+    ui.0.update(|s, tx| {
+        s.run(Act::Open("Z-42".into()), tx);
+        s.run(Act::Palette, tx);
+        s.query = rune::TextEdit::new("copy link");
+        let all: Vec<_> = s.results().into_iter().flatten().collect();
+        let link = all.iter().find(|i| matches!(i.act, Act::CopyLink(_)));
+        s.run(Act::PaletteRun(link.unwrap().id()), tx);
+    });
+    ui.0.frame(0.0);
+    let copied = clip.text();
+    assert_eq!(
+        copied.as_deref().map(String::as_str),
+        Some("zack://issue/Z-42")
+    );
+    assert_eq!(ui.said(), "Link copied");
 }

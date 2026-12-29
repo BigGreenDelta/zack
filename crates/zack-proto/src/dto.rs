@@ -2338,7 +2338,8 @@ record! {
         #[schemars(with = "Option<Somebody>")]
         pub owner: Option<Id>,
         /// Only people without a firm, who have not heard from us for so many days, or never. Firms
-        /// are in company.list. It counts a call that reached somebody, a meeting and a mail we sent.
+        /// are in company.list. It counts a call that reached somebody, a meeting and a mail we sent,
+        /// also where only a deal of theirs is named.
         #[schemars(range(min = 1, max = 3650))]
         pub quiet_days: Option<u32>,
         #[schemars(range(min = 1, max = 100))]
@@ -2366,7 +2367,8 @@ record! {
             skip_serializing_if = "Option::is_none",
             deserialize_with = "clearable_text::<_, 160>"
         )]
-        /// The name of a firm. If it is there, the person belongs to it.
+        /// The name of a firm. If it is there, the person belongs to it. Of several with one name it
+        /// is the one with the domain of a mail address.
         #[schemars(with = "Option<String>", length(max = 160))]
         pub company: Option<Option<String>>,
         #[serde(

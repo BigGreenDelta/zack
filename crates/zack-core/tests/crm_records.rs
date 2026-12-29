@@ -706,15 +706,15 @@ async fn a_note_lands_where_it_belongs() {
         all.map(|n| n["id"].clone()).collect::<Vec<_>>()
     };
     let of = |all: &[&Value]| all.iter().map(|n| n["id"].clone()).collect::<Vec<_>>();
-    // A company also shows what happened with its people, newest first.
+    // A company also shows what happened with its people and their deals, newest first.
     let company = json!({"company":acme["id"]});
     assert_eq!(
         texts(w.ada, company.clone()).await,
-        of(&[&mail, &lunch, &call])
+        of(&[&on_deal, &mail, &lunch, &call])
     );
     assert_eq!(
         texts(w.ada, json!({"contact":anna["id"]})).await,
-        of(&[&lunch, &call])
+        of(&[&on_deal, &lunch, &call])
     );
     assert_eq!(
         texts(w.ada, json!({"deal":deal})).await,
@@ -746,14 +746,14 @@ async fn a_note_lands_where_it_belongs() {
     let mut input = json!({"company":acme["id"],"limit":1});
     loop {
         let page = w.ok(w.ada, "note.list", input.clone()).await;
-        assert_eq!(page["total_count"], 3);
+        assert_eq!(page["total_count"], 4);
         seen.push(page["items"][0]["id"].clone());
         if page["cursor"].is_null() {
             break;
         }
         input["cursor"] = page["cursor"].clone();
     }
-    assert_eq!(seen, of(&[&call, &mail, &lunch]));
+    assert_eq!(seen, of(&[&call, &on_deal, &mail, &lunch]));
 
     // Nobody else changes what it says or what it is about.
     for change in [
@@ -797,11 +797,11 @@ async fn a_note_lands_where_it_belongs() {
     let anna_only = json!({"contact":anna["id"]});
     assert_eq!(
         texts(w.agent, anna_only.clone()).await,
-        of(&[&quiet, &lunch])
+        of(&[&quiet, &on_deal, &lunch])
     );
-    assert_eq!(texts(w.bob, anna_only).await, of(&[&lunch]));
+    assert_eq!(texts(w.bob, anna_only).await, of(&[&on_deal, &lunch]));
     let page = w.ok(w.bob, "contact.list", json!({"id":anna["id"]})).await;
-    assert_eq!(page["items"][0]["notes"]["total_count"], 1);
+    assert_eq!(page["items"][0]["notes"]["total_count"], 2);
     let events = w.ok(w.bob, "event.list", json!({"limit":100})).await;
     assert!(!events.to_string().contains(s(&quiet["id"])));
     // Bob cannot hide a note of somebody else behind a private record of his own.
@@ -875,7 +875,15 @@ async fn dates_follow_what_happened() {
     )
     .await;
     assert_eq!(w.dates("contact", &anna).await, (t.clone(), t.clone()));
-    assert_eq!(w.dates("company", &acme).await, (t.clone(), o.clone()));
+    // Which still counts it, because it was with one of its people.
+    assert_eq!(w.dates("company", &acme).await, (t.clone(), t.clone()));
+    let sql = "SELECT (SELECT max(at) FROM contact_notes n WHERE n.workspace_id=c.workspace_id AND c.id=ANY(n.companies) AND kind<>'note')=c.contacted_at FROM companies c WHERE workspace_id=$1";
+    let own: bool = sqlx::query_scalar(sql)
+        .bind(w.ws)
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    assert!(own, "what is stored is only its own");
 
     // What is private is not told, and what is planned has not happened.
     let secret = w
@@ -1575,4 +1583,293 @@ async fn work_with_a_customer_is_in_the_project_of_its_deal() {
         .await;
     let gone = project(agent, about("contacts", &ben["id"])).await;
     assert_eq!(gone, Value::Null);
+}
+
+/// Two firms can have one name. A mail address tells which of them it is, and without one nobody guesses.
+#[tokio::test]
+async fn of_two_firms_with_one_name_the_domain_decides() {
+    let w = World::new().await;
+    let firm = |name: &str, domain: &str| json!({"name":name,"domain":domain});
+    let first = w.company(w.ada, firm("Nordwind", "nordwind.example")).await;
+    let second = w
+        .company(w.ada, firm("Nordwind GmbH", "nordwind.test"))
+        .await;
+    let agent = w.agent;
+    let of = async |fields: Value| w.contact(agent, fields).await["companies"][0].clone();
+    // The one that is there longer is no better than the other.
+    let mara = json!({"name":"Mara","company":"Nordwind","email":"mara@nordwind.test"});
+    assert_eq!(of(mara).await, second["id"]);
+    let further = json!({"name":"Mio","company":"Nordwind","email":"mio@gmail.com",
+        "emails":["mio@nordwind.example"]});
+    assert_eq!(of(further).await, first["id"]);
+    // Spelled out in full there is only one.
+    let full = json!({"name":"Max","company":"nordwind gmbh"});
+    assert_eq!(of(full).await, second["id"]);
+    // Nothing decides, or something that belongs to neither.
+    for mail in [
+        Value::Null,
+        json!("jo@gmail.com"),
+        json!("jo@elsewhere.example"),
+    ] {
+        let input = saving(None, json!({"name":"Jo","company":"Nordwind","email":mail}));
+        let (code, told) = w.err(agent, "contact.save", input).await;
+        assert_eq!(code, InvalidTransition, "{mail}");
+        for one in [&first, &second] {
+            assert!(told.contains(s(&one["id"])), "{told}");
+        }
+    }
+    // Whoever says which one it is needs no more.
+    let chosen = json!({"name":"Jo","company":"Nordwind","companies":[first["id"]]});
+    assert_eq!(of(chosen).await, first["id"]);
+    // A private one is no choice for a contact that everybody sees, and nobody hears of that of others.
+    let own = w
+        .company(w.ada, json!({"name":"Südwind","scope":"private"}))
+        .await;
+    let shared = w.company(w.ada, json!({"name":"Südwind AG"})).await;
+    let input = json!({"name":"Kim","company":"Südwind"});
+    assert_eq!(of(input.clone()).await, shared["id"]);
+    let bobs = w.contact(w.bob, input.clone()).await;
+    assert_eq!(bobs["companies"][0], shared["id"]);
+    let mut private = input;
+    private["scope"] = json!("private");
+    let (_, told) = w.err(agent, "contact.save", saving(None, private)).await;
+    assert!(told.contains(s(&own["id"])), "{told}");
+}
+
+/// What the lists say of a customer: when it was last, when they heard from us, the next issue, and
+/// whether it is among the quiet ones.
+type Told = (Value, Value, Value, bool);
+impl World {
+    async fn told(&self, who: Principal, kind: &str, of: &Value) -> Told {
+        let op = format!("{kind}.list");
+        let one = self.ok(who, &op, json!({"id":of["id"]})).await["items"][0].clone();
+        let quiet = self.ok(who, &op, json!({"quiet_days":1})).await;
+        let quiet = quiet["items"].as_array().unwrap().iter();
+        let (last, contacted) = (one[kind]["last"].clone(), one[kind]["contacted"].clone());
+        let next = one["next_task"]["title"].clone();
+        (
+            last,
+            contacted,
+            next,
+            { quiet }.any(|q| q[kind]["id"] == of["id"]),
+        )
+    }
+    /// The names in the order that a sort gives, those without a value left out.
+    async fn sorted(&self, who: Principal, kind: &str, field: &str) -> Vec<String> {
+        let input =
+            json!({"rules":[{"field":field,"is":"filled"}],"sort":[{"field":field,"down":true}]});
+        names(&self.ok(who, &format!("{kind}.list"), input).await, kind)
+    }
+}
+
+/// A firm is its people and its deals. Whatever is tied to one of them counts for it.
+#[tokio::test]
+async fn a_customer_counts_what_is_tied_to_its_people_and_its_deals() {
+    let w = World::new().await;
+    let (none, no) = (json!([]), Value::Null);
+    let call = |about: Value, at: &str| json!({"about":about,"kind":"call","text":"x","at":at});
+    let about = |of: &str, one: &Value| json!({of:[one["id"].as_str().or(one.as_str())]});
+    let only = |of: &str, one: &Value| {
+        let mut all = json!({"contacts":[],"companies":[],"deals":[]});
+        all[of] = about(of, one)[of].clone();
+        all
+    };
+    let task = |title: &str, about: &Value, day: &str| json!({"title":title,"assignee":w.ada.actor,"about":about,"due_on":day});
+    let (recent, later) = (ago(60), ago(30));
+
+    // A deal of the firm.
+    let acme = w.company(w.ada, json!({"name":"Acme"})).await;
+    let deal = json!(
+        w.deal("workspace", "open", 1, (&none, &json!([acme["id"]])))
+            .await
+    );
+    // A person of the firm.
+    let birch = w.company(w.ada, json!({"name":"Birch"})).await;
+    let anna = json!({"name":"Anna","companies":[birch["id"]]});
+    let anna = w.contact(w.ada, anna).await;
+    // A person of the firm with a deal that names no firm.
+    let cedar = w.company(w.ada, json!({"name":"Cedar"})).await;
+    let ben = json!({"name":"Ben","companies":[cedar["id"]]});
+    let ben = w.contact(w.ada, ben).await;
+    let bens = json!(
+        w.deal("workspace", "won", 1, (&json!([ben["id"]]), &none))
+            .await
+    );
+    // A person of no firm with a deal.
+    let cleo = w.contact(w.ada, json!({"name":"Cleo"})).await;
+    let cleos = json!(
+        w.deal("workspace", "open", 1, (&json!([cleo["id"]]), &none))
+            .await
+    );
+    // One that has nothing to do with any of it.
+    let dune = w.company(w.ada, json!({"name":"Dune"})).await;
+    let dora = w.contact(w.ada, json!({"name":"Dora"})).await;
+
+    let all = [
+        ("company", &acme, "deals", &deal),
+        ("company", &birch, "contacts", &anna),
+        ("company", &cedar, "deals", &bens),
+        ("contact", &cleo, "deals", &cleos),
+    ];
+    for (kind, of, ..) in all {
+        let now = w.told(w.bob, kind, of).await;
+        assert_eq!(now, (no.clone(), no.clone(), no.clone(), true));
+    }
+    for (_, _, on, one) in all {
+        w.note(w.ada, call(only(on, one), &recent)).await;
+        for (title, day) in [("Later", "2030-02-02"), ("Next", "2030-01-01")] {
+            w.issue(w.ada, task(title, &only(on, one), day))
+                .await
+                .unwrap();
+        }
+    }
+    let known = (json!(recent), json!(recent), json!("Next"), false);
+    for (kind, of, ..) in all {
+        for who in [w.ada, w.agent, w.bob] {
+            assert_eq!(
+                w.told(who, kind, of).await,
+                known,
+                "{} {}",
+                kind,
+                of["name"]
+            );
+        }
+    }
+    for (kind, of) in [("company", &dune), ("contact", &dora)] {
+        let now = w.told(w.bob, kind, of).await;
+        assert_eq!(now, (no.clone(), no.clone(), no.clone(), true));
+    }
+    // The deal is Ben's as much as the firm's. But people take nothing over from their firm.
+    assert_eq!(w.told(w.bob, "contact", &ben).await.0, json!(recent));
+    let dean = json!({"name":"Dean","companies":[acme["id"]]});
+    let dean = w.contact(w.ada, dean).await;
+    let now = w.dates("contact", &dean).await;
+    assert_eq!(now, (no.clone(), no.clone()));
+
+    // The rules and the order of the lists say the same.
+    w.note(w.ada, call(only("deals", &deal), &later)).await;
+    for field in ["last", "contacted"] {
+        let firms = w.sorted(w.bob, "company", field).await;
+        assert_eq!(firms.len(), 3, "{firms:?}");
+        assert_eq!(firms[0], "Acme");
+        assert_eq!(w.sorted(w.bob, "contact", field).await.len(), 3);
+    }
+    assert_eq!(w.sorted(w.bob, "company", "next_task").await.len(), 3);
+    assert_eq!(w.sorted(w.bob, "contact", "next_task").await.len(), 3);
+
+    // Whoever opens the customer reads it there as well.
+    for (kind, of, count) in [
+        ("company", &acme, 2),
+        ("company", &birch, 1),
+        ("company", &cedar, 1),
+        ("contact", &cleo, 1),
+        ("contact", &dora, 0),
+    ] {
+        let list = w.ok(w.bob, "note.list", json!({kind:of["id"]})).await;
+        assert_eq!(list["total_count"], count, "{}", of["name"]);
+    }
+    let page = w.ok(w.bob, "contact.list", json!({"id":cleo["id"]})).await;
+    assert_eq!(page["items"][0]["notes"]["total_count"], 1);
+
+    // What was there before anybody counted like this counts too: nothing but the rows is needed.
+    w.sql("UPDATE companies SET last_at=NULL,contacted_at=NULL WHERE workspace_id=$1")
+        .await;
+    assert_eq!(w.told(w.bob, "company", &birch).await, known);
+}
+
+/// Everybody has their own count: nobody's tells of what they do not see.
+#[tokio::test]
+async fn a_count_tells_nobody_of_what_is_private() {
+    let w = World::new().await;
+    let stranger = w.actor("bob-agent", Some(w.bob.actor)).await;
+    let (none, no) = (json!([]), Value::Null);
+    let acme = w.company(w.ada, json!({"name":"Acme"})).await;
+    let cleo = w.contact(w.ada, json!({"name":"Cleo"})).await;
+    let secret = json!({"name":"Secret","scope":"private","companies":[acme["id"]]});
+    let secret = w.contact(w.ada, secret).await;
+    let firms = json!([acme["id"]]);
+    let hers = w
+        .deal("private", "open", 700, (&json!([cleo["id"]]), &none))
+        .await;
+    let theirs = w.deal("private", "open", 700, (&none, &firms)).await;
+    let (first, at) = (ago(90), ago(60));
+    let note = |about: Value, text: &str, at: &str| json!({"about":about,"kind":"call","text":text,"at":at});
+    let private = |title: &str, about: Value| json!({"title":title,"assignee":w.ada.actor,"about":about,"scope":"private","due_on":"2030-01-01"});
+    let lists = async |who: Principal| {
+        let mut all = vec![];
+        for (kind, of) in [("company", &acme), ("contact", &cleo)] {
+            all.push(w.told(who, kind, of).await);
+        }
+        all
+    };
+    let nothing = vec![(no.clone(), no.clone(), no.clone(), true); 2];
+    for about in [
+        json!({"contacts":[secret["id"]]}),
+        json!({"deals":[theirs]}),
+    ] {
+        w.note(w.ada, note(about.clone(), "hush firm", &first))
+            .await;
+        w.issue(w.ada, private("Hush", about)).await.unwrap();
+    }
+    w.note(w.ada, note(json!({"deals":[hers]}), "hush person", &at))
+        .await;
+    w.issue(w.ada, private("Hush", json!({"deals":[hers]})))
+        .await
+        .unwrap();
+    for who in [w.bob, stranger] {
+        assert_eq!(lists(who).await, nothing);
+        for (op, input) in [
+            ("note.list", json!({"company":acme["id"]})),
+            ("note.list", json!({"contact":cleo["id"]})),
+            ("note.list", json!({"deal":theirs})),
+            ("note.list", json!({"contact":secret["id"]})),
+            ("contact.list", json!({"id":secret["id"]})),
+            ("contact.list", json!({"company":acme["id"]})),
+            ("deal.list", json!({})),
+            ("company.list", json!({"text":"Secret"})),
+            ("issue.list", json!({"filter":{"customers":[acme["id"]]}})),
+        ] {
+            let list = w.ok(who, op, input).await;
+            assert_eq!(list["items"], none, "{op}");
+            assert_eq!(list["total_count"].as_u64().unwrap_or(0), 0, "{op}");
+        }
+        let firm = w.ok(who, "company.list", json!({"id":acme["id"]})).await;
+        let firm = &firm["items"][0];
+        assert_eq!((&firm["contacts"], &firm["open"]), (&json!(0), &none));
+        for field in ["last", "contacted", "next_task"] {
+            assert_eq!(w.sorted(who, "company", field).await.len(), 0);
+            assert_eq!(w.sorted(who, "contact", field).await.len(), 0);
+        }
+        let found = w.ok(who, "search", json!({"query":"Secret hush"})).await;
+        assert!(
+            !found.to_string().to_lowercase().contains("hush"),
+            "{found}"
+        );
+        assert!(!found.to_string().contains(s(&secret["id"])), "{found}");
+    }
+    // Its own person and their agent see all of it.
+    for who in [w.ada, w.agent] {
+        let all = lists(who).await;
+        assert_eq!(all[0], (json!(first), json!(first), json!("Hush"), false));
+        assert_eq!(all[1], (json!(at), json!(at), json!("Hush"), false));
+    }
+    // An agent that may not read what is private counts like anybody else.
+    let blind = w.actor("ada-blind", Some(w.ada.actor)).await;
+    sqlx::query("UPDATE connections SET scopes='{}' WHERE id=$1")
+        .bind(blind.connection)
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    let blind = Principal {
+        private: false,
+        ..blind
+    };
+    assert_eq!(lists(blind).await, nothing);
+    // What is shared later on top of it is all that the others count.
+    let open = ago(120);
+    w.note(w.bob, note(json!({"companies":[acme["id"]]}), "x", &open))
+        .await;
+    let bobs = w.told(w.bob, "company", &acme).await;
+    assert_eq!((&bobs.0, &bobs.1), (&json!(open), &json!(open)));
+    assert_eq!(w.told(w.ada, "company", &acme).await.0, json!(first));
 }

@@ -20,9 +20,9 @@ Put the address of your team into the blind copy of a mail, and the mail stands 
 
 ## Coming from 1.0
 
-The first time 1.1 runs, the contacts of 1.0 become customers by themselves, once. People with the same company become one firm, however its name was written. Each firm, and each person without one, stands in the stage that the furthest of its people had, with its project, its assignee and its next issue. Private contacts stay among themselves. Archived contacts stay archived, and get no stage.
+The first time 1.1 runs, the contacts of 1.0 become customers by themselves, once. People with the same company become one firm, however its name was written. Each firm, and each person without one, stands where the furthest of its people did, with its project, its assignee and what comes next: Won is furthest, then Offer, Talking and Lead. One person who buys is enough, and Lost needs all of them. Private contacts stay among themselves. Archived contacts stay archived, and get no stage.
 
-A computer that still runs 1.0 goes on showing its contacts with their stages, and somebody can work there. A stage that they change moves the customer, unless somebody else from the firm is further. One person who buys is enough for won, and lost needs all of them. A next issue that they choose is about the customer from then on, and a contact that they add gets a stage and its firm. The other way round, 1.0 does not show where a customer was moved in 1.1, so update it soon. What 1.0 cannot do any more is turn a contact private or shared that belongs to a customer: 1.1 says which link is in the way.
+A computer that still runs 1.0 goes on showing its contacts with their stages, and somebody can work there. When a stage changes there, the customer again stands where the furthest of its people does. If somebody moved the customer in 1.1 meanwhile, it only goes further from there, never back. Somebody who gets another company there counts for that firm from then on. A next issue that they choose is about the customer, and a contact that they add gets a stage and its firm. The other way round, 1.0 does not show where a customer was moved in 1.1, so update it soon. What 1.0 cannot do any more is turn a contact private or shared that belongs to a customer: 1.1 says which link is in the way.
 
 ## Bring in what you have
 
@@ -42,6 +42,6 @@ An agent may do the same. It fills in what is empty, and replaces what a person 
 - I just called Anna Berg. Write it down and remind me on Friday.
 - Move Example GmbH to Offer.
 
-Not heard from us means: no call that somebody took, no meeting and no mail of ours.
+Not heard from us means: no call that somebody took, no meeting and no mail of ours. For a firm, each of its people and each of its deals counts.
 
 Whoever does not need customers turns them off for the whole team under [Settings](use.md#settings).

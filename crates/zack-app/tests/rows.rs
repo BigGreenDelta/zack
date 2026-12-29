@@ -476,7 +476,7 @@ fn nothing_done_to_a_board_ends_the_app() {
                 let one = s.db.contacts[0].as_ref().clone();
                 for k in 0..200usize {
                     let mut c = one.clone();
-                    (c.id, c.stage) = (format!("more-{k}"), Stage::ALL[k % Stage::ALL.len()]);
+                    c.id = format!("more-{k}");
                     s.db.contacts.push(c.into());
                 }
                 s.run(Act::OpenProject(one.project), tx);

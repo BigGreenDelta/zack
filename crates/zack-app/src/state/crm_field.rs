@@ -48,8 +48,7 @@ pub fn stage_glyph(db: &Db, stage: &DealStage) -> Glyph {
             let at = ids.iter().position(|id| *id == stage.id).unwrap_or(0) + 1;
             Glyph::Far((at * 100 / (ids.len() + 1)) as u8)
         }
-        StageKind::Won => Glyph::Stage(Stage::Won),
-        StageKind::Lost => Glyph::Stage(Stage::Lost),
+        ends => Glyph::Ended(ends),
     }
 }
 
@@ -247,8 +246,8 @@ fn most(field: &str) -> usize {
         "email" => 254,
         "domain" => 253,
         "address" => 300,
-        "website" | "next_step" => 500,
-        "next" | "reason" => 1000,
+        "website" => 500,
+        "reason" => 1000,
         _ => 4000,
     }
 }

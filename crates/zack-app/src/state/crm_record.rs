@@ -201,10 +201,10 @@ const ELSEWHERE: &[&str] = &[
     "city",
     "country",
     "domains",
+    // An issue is the next step. Only version 1.0 looks at these.
     "next",
-    "parent",
-    "industry",
-    "size",
+    "next_step",
+    "next_on",
     "linkedin",
 ];
 /// The ones that everybody has of a person, also as long as they are empty.
@@ -691,7 +691,6 @@ pub(super) fn answered(s: &mut State, key: &str, said: Result<Value, No>) {
     let names = Names {
         person: &|v| s.db.person_called(v),
         project: &|v| s.db.project_called(v),
-        issue: &|_| String::new(),
     };
     let page = said.map(|page| {
         let all = page["items"].as_array().into_iter().flatten();

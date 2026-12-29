@@ -14,6 +14,9 @@ To get the address, open **Customers** and choose **⋯ › Send mails along**. 
 - You are a member of the team and send from the address you sign in with.
 - Your mail provider signs your mails (DKIM), or the mail passes DMARC. Google Workspace and Microsoft 365 sign with your own domain only after somebody switched DKIM on there.
 - Each mail counts once. Attachments are not kept, their names stand under the text.
+- A mail stands with up to 50 people and shows up to 100 receivers. If more got it, the text says how many.
+- Of a very long mail the beginning is kept. If its text cannot be read whole, the entry says so.
+- A forwarded mail keeps its own day and time zone. If the day cannot be read for certain, it is the day you forwarded it.
 
 Everything else is dropped, and nobody gets an answer.
 

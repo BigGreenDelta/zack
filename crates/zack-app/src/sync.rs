@@ -12,7 +12,10 @@ use chrono::{
     DateTime, Datelike, Days, Duration, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc,
 };
 use ed25519_dalek::{Signer, SigningKey};
-use reqwest::Url;
+use reqwest::{
+    Url,
+    header::{HeaderMap, HeaderName},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -822,6 +825,10 @@ impl Login {
             .timeout(std::time::Duration::from_secs(30));
         if let Some(key) = key {
             r = r.header("Idempotency-Key", key);
+            if from_before(op, &body) {
+                // Instead of the header that is there already.
+                r = r.headers(knew_before());
+            }
         }
         if let Some(restores) = restores {
             r = r.header("If-Zack-Restore", restores);
@@ -3066,6 +3073,21 @@ fn too_new(op: &str, refusal: &Value) -> bool {
             .iter()
             .any(|why| said.starts_with(&format!("{op} {why} "))))
 }
+/// Whether version 1.0 left this write in the queue, with a stage or a next step on the person. The
+/// server refuses that from this version, and moves the deal when 1.0 says it.
+fn from_before(op: &str, body: &[u8]) -> bool {
+    let input = || zack_proto::operation(op)?.parse(body, false).ok();
+    matches!(op, "contact.save" | "deal.save")
+        && input().is_some_and(|input| zack_proto::instead::instead_of(&input).is_some())
+}
+/// What such a write says that its program knows.
+fn knew_before() -> HeaderMap {
+    let knows = zack_proto::knows();
+    let names = knows.split(',').filter(|name| *name != zack_proto::NEWEST);
+    let names = names.collect::<Vec<_>>().join(",");
+    let names = names.parse().expect("static names");
+    HeaderMap::from_iter([(HeaderName::from_static(zack_proto::KNOWS), names)])
+}
 /// A write as an older server takes it, without what says nothing there. True when that is less.
 fn for_older(op: &str, input: &mut Value) -> bool {
     let Some(fields) = input.as_object_mut() else {
@@ -4665,11 +4687,10 @@ fn project_rows(
         let known = v.as_str().and_then(|p| projects.get(p));
         known.cloned().unwrap_or_default()
     };
-    let read = |r: &Row, issue: &str| {
+    let read = |r: &Row| {
         let names = Names {
             person: &person,
             project: &place,
-            issue: &|_| issue.into(),
         };
         let creator = mine(&r.data["creator"]);
         Contact {
@@ -4679,29 +4700,23 @@ fn project_rows(
     };
     let here = |r: &&Row| r.data["archived"] != true;
     // Which row it is, and what the names in it are.
-    let made_of = |r: &Row, next: &str| {
+    let made_of = |r: &Row| {
         let mut of = names.clone();
         std::ptr::hash(r, &mut of);
-        next.hash(&mut of);
         of.finish()
     };
-    db.contacts = built.contacts.all(
-        all("contact").filter(here),
-        |r| made_of(r, &number(&r.data["next"])),
-        |r| Some(read(r, &number(&r.data["next"]))),
-    );
-    db.notes = built.notes.all(
-        all("contact_note").filter(here),
-        |r| made_of(r, ""),
-        |r| {
+    db.contacts = built
+        .contacts
+        .all(all("contact").filter(here), made_of, |r| Some(read(r)));
+    db.notes = built
+        .notes
+        .all(all("contact_note").filter(here), made_of, |r| {
             let names = Names {
                 person: &mine,
                 project: &place,
-                issue: &s,
             };
             Some(Note::read(&r.id, &r.rev, &r.data, names, now))
-        },
-    );
+        });
     let of_row = |r: &Row| {
         let mut of = DefaultHasher::new();
         std::ptr::hash(r, &mut of);

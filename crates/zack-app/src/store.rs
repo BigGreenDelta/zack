@@ -435,7 +435,7 @@ impl Pending {
             "milestone.save" | "cycle.save" | "label.save" | "view.save" | "crm.field"
             | "crm.pipeline" => vec![&v["name"]],
             "company.save" => vec![&v["name"], &v["about"]],
-            "deal.save" => vec![&v["name"], &v["next"], &v["about"], &v["reason"]],
+            "deal.save" => vec![&v["name"], &v["about"], &v["reason"]],
             "contact.save" => CONTACT_FIELDS
                 .into_iter()
                 .chain(["next_step"])
