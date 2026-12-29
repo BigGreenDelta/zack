@@ -26,6 +26,7 @@ pub fn view(s: &State) -> El {
     let archive = Act::Archive(i.id.clone());
     let head = head
         .child(gap())
+        .children(super::time::toggle(s, i))
         .children(
             (!i.draft).then(|| icon_button(t, &icons::ARCHIVE, t!("actions.archive"), archive)),
         )

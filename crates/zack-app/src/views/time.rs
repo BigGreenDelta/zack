@@ -1225,13 +1225,41 @@ pub fn doubt(s: &State, d: &Doubt) -> El {
         ))
 }
 
+/// The timer in the head of an open issue. While it runs it says since when.
+pub fn toggle(s: &State, i: &Issue) -> Option<El> {
+    let t = &s.t;
+    let runs = s.runs_on(&i.id);
+    if i.draft || s.off(Part::Time) && !runs {
+        return None;
+    }
+    let press = act(TimeAct::Toggle(Some(i.lasting().into())));
+    let Some(w) = s.running().filter(|_| runs) else {
+        let e = icon_button(t, &icons::CLOCK, t!("time.start_timer_key"), press);
+        return Some(e.key("issue-timer"));
+    };
+    let spent = hours(w.minutes(s.now()));
+    let e = row()
+        .h(28.0)
+        .px(6.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .hover_fill(t.hover)
+        .child(ic(&icons::CLOCK, 14.0, t.working.glyph))
+        .child(txt(&spent, num(MEDIUM), t.ink))
+        .role("button")
+        .label(format!("{}, {spent}", t!("time.stop_timer")))
+        .on_press(on(press));
+    Some(focusable(tip(e, t!("time.stop_timer_key")), t).key("issue-timer"))
+}
+
 /// Spent time on an issue. A press starts and stops the timer.
 pub fn chip(s: &State, i: &Issue) -> Option<El> {
     let t = &s.t;
     let (people, agents) = s.spent_on_issue(&i.id);
     let runs = s.runs_on(&i.id);
-    // Without any time on it the menu of the issue and the key start the timer.
-    if (s.off(Part::Time) || people + agents == 0) && !runs {
+    // Without any time on it the clock in the head of the issue is enough.
+    if s.off(Part::Time) || people + agents == 0 {
         return None;
     }
     let text = match (people, runs) {
@@ -1291,6 +1319,7 @@ pub fn facts(s: &State, p: &Project) -> Option<El> {
         text = t!("time.hours_by_you", hours = text);
     }
     let mut e = row()
+        .flex_wrap()
         .key("project-time")
         .flex_wrap()
         .shrink()

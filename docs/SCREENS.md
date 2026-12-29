@@ -30,7 +30,7 @@ computer.
 - **Escape twice**, within 0.7 seconds, at that computer. Whatever program is in front, and also in the middle of an
   action. Nobody can tell a press of the agent from one of a person, so two quick ones always count, and an agent gets
   only one into a call.
-- **Stop** in the app on any of the person's computers, on `/computers` in a browser, or `zack screen stop`.
+- **Stop** in the app on any of the person's computers, on `/access` in a browser, or `zack screen stop`.
 - The time, an agent that says it is done or gives up on a call, or the switch.
 - A lost connection. A shell waits for its visitor to come back, a screen does not: after 6 seconds without a sign of the
   other computer the job is over, and the next call asks again.
@@ -86,7 +86,7 @@ is also started without the right to bring programs to the front. A field that t
 ## What is written down
 
 Both computers note which agent asked, looked, acted and how it ended, and when: `zack computer log`. The server keeps the
-last 50 of these for each computer and shows them on `/computers` to the person whose computers they are, and to nobody
+last 50 of these for each computer and shows them on `/access` to the person whose computers they are, and to nobody
 else, also not to their agents. Its audit has only that something happened. **Never a picture, a typed word or the job.** A picture goes to the agent as an image block of its answer and into no file on the
 way. What the agent's own program keeps is up to that program, and it usually sends pictures to the maker of its model.
 

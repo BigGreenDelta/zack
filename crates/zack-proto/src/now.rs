@@ -161,7 +161,7 @@ pub fn line(state: Presence, doing: Option<&Doing>, age: Option<i64>) -> String 
 /// The words of the line and the age behind them. Where a line is too long, the words are cut.
 pub fn parts(state: Presence, doing: Option<&Doing>, age: Option<i64>) -> (String, Option<String>) {
     match state {
-        Presence::WaitingForHuman => return ("Waiting for you".into(), None),
+        Presence::WaitingForHuman => return ("Needs you".into(), None),
         Presence::HandingOff => return ("Waiting for another agent".into(), None),
         Presence::Idle => return ("Idle".into(), None),
         Presence::Working => {}
@@ -208,7 +208,7 @@ mod tests {
         assert_eq!(at(None, None), "Working");
         // A state that is known wins over what the session did before.
         let waits = line(Presence::WaitingForHuman, Some(&edit), Some(8));
-        assert_eq!(waits, "Waiting for you");
+        assert_eq!(waits, "Needs you");
         assert_eq!(standing(Presence::Working, Some(299)), Standing::Working);
         assert_eq!(standing(Presence::Working, Some(300)), Standing::Quiet);
         assert!(Standing::Needs < Standing::Quiet && Standing::Working < Standing::Idle);

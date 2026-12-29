@@ -660,6 +660,23 @@ impl Core {
     }
     /// Deletes an ended room with its links, messages and files, and takes its words off the cards.
     /// What the host added to the issue is theirs and stays.
+    /// The host has the room in front of them, so the card that says so is not needed any more. One
+    /// about a suggestion stays until that was decided.
+    pub async fn room_seen(&self, p: Principal, id: Id) -> Result<(), ErrorCode> {
+        let (mut tx, viewer) = self.room_change(p).await?;
+        let room = mine(&mut tx, &viewer, id).await?;
+        if room.suggestion.is_some() {
+            return Ok(());
+        }
+        let Some(card) = told(&mut tx, viewer.workspace, id).await? else {
+            return Ok(());
+        };
+        if requests::untell(&mut tx, viewer.workspace, card).await? {
+            let by = (viewer.actor, Some(viewer.connection));
+            self.room_done(tx, &room, "room.seen", by).await?;
+        }
+        Ok(())
+    }
     pub async fn room_delete(&self, p: Principal, id: Id) -> Result<(), ErrorCode> {
         let (mut tx, viewer) = self.room_change(p).await?;
         let room = one(&mut tx, viewer.workspace, id).await?;

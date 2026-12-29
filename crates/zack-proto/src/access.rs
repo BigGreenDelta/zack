@@ -146,9 +146,9 @@ impl Thing {
             (What::Key, _) => "Open",
             (_, Stands::On) => "On",
             (_, Stands::Off) => "Off",
-            (_, Stands::Closed) => "Closed. Only somebody at this computer can open it again",
-            (_, Stands::Closing) => "Asked to close. It has not looked since",
-            (_, Stands::Leaving) => "Removed. It has not looked since",
+            (_, Stands::Closed) => "Closed",
+            (_, Stands::Closing) => "Closing",
+            (_, Stands::Leaving) => "Being removed",
             (_, Stands::SignIn) => "Somebody has to sign in there again",
             (_, Stands::Waiting) => "Waits",
             (_, Stands::Named) => "",
@@ -177,7 +177,7 @@ impl Thing {
     pub fn asked(&self) -> &'static str {
         match self.state {
             Stands::Closing => self.says(),
-            _ => "Asked to end. It has not looked since",
+            _ => "Ending",
         }
     }
     /// It was there for this one use, which is over.

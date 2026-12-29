@@ -1896,7 +1896,7 @@ async fn an_open_key_is_on_the_start_page_of_who_gave_it() {
     let road = async |who: &Person| {
         let page = lab.get("/", &who.cookie).await.is(200).body;
         let (_, road) = page.split_once("id=\"road\"").expect("a section");
-        road.split_once("</section>").unwrap().0.to_owned()
+        road.split_once("</details>").unwrap().0.to_owned()
     };
     let both = ["deploy/TOKEN".to_owned(), "store/TOKEN".into()];
     let card = wants(&lab, &agent, &both).await;

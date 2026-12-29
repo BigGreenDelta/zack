@@ -463,6 +463,13 @@ impl State {
             let why = t!("voice.processor_too_old");
             return self.warn(why, ToastAct::None);
         }
+        if place == Place::Page && self.wiki.ed.focus.is_none() {
+            // Nobody clicked into the text, so it goes on at its end.
+            let last = self.wiki.ed.doc.blocks.last().map(|b| b.id);
+            if last.is_some_and(|id| self.wiki.ed.write_below(id)) {
+                self.wiki_turned();
+            }
+        }
         let missing = self.speech.missing(false);
         if !missing.is_empty() {
             let size = Speech::size(&missing);
@@ -489,13 +496,6 @@ impl State {
             };
             let title = t!("voice.written_on_this_computer");
             return self.menu(About::Nothing, title, place.key(), items);
-        }
-        if place == Place::Page && self.wiki.ed.focus.is_none() {
-            // Nobody clicked into the text, so it goes on at its end.
-            let last = self.wiki.ed.doc.blocks.last().map(|b| b.id);
-            if last.is_some_and(|id| self.wiki.ed.write_below(id)) {
-                self.wiki_turned();
-            }
         }
         let (Some(into), Some(dir)) = (self.field_at(place), self.speech.dir.clone()) else {
             return;

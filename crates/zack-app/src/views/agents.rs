@@ -4,9 +4,9 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::marks;
 use crate::model::*;
-use crate::state::{Act, AgentTab, State};
+use crate::state::{Act, AgentTab, Screen, State, left};
 use crate::theme::Tokens;
-use rune::{El, Icon, col, el, row};
+use rune::{El, col, el, row};
 
 pub fn view(s: &State, width: f32) -> El {
     let tab = |l: &str, v| (l.to_string(), s.agent_tab == v, Act::AgentTab(v));
@@ -59,17 +59,6 @@ fn revoke(s: &State, id: String, what: &str, act: Act) -> Vec<El> {
     }
 }
 
-/// The logo a name brings, else the plain icon of what it names.
-fn logo(t: &Tokens, name: &str, plain: &'static Icon) -> El {
-    let plain = || ic(plain, 14.0, t.ink3);
-    let mark = marks::known(name, 16.0, t.ink2).unwrap_or_else(plain);
-    row()
-        .size(16.0, 16.0)
-        .items_center()
-        .justify_center()
-        .child(mark)
-}
-
 /// Actions at the end of a row. The columns keep the width the table head has.
 fn acts(width: f32) -> El {
     row().w(width).gap(8.0).items_center().justify_end()
@@ -77,9 +66,9 @@ fn acts(width: f32) -> El {
 
 fn agents(s: &State, width: f32) -> El {
     // What an agent does is a sentence. Where room is short it gets some from the words beside it.
-    let [name, state_w, machine_w, wake, access] = match width < 900.0 {
-        true => [0.24, 0.35, 0.17, 0.13, 0.11],
-        false => [0.25, 0.27, 0.18, 0.15, 0.15],
+    let [name, state_w, machine_w, wake] = match width < 900.0 {
+        true => [0.26, 0.38, 0.21, 0.15],
+        false => [0.29, 0.33, 0.21, 0.17],
     };
     let t = &s.t;
     let live = s.live.is_some();
@@ -118,7 +107,6 @@ fn agents(s: &State, width: f32) -> El {
         (t!("agents.state"), state_w),
         (t!("agents.machine"), machine_w),
         (t!("agents.wake"), wake),
-        (t!("agents.access"), access),
         ("", 126.0),
     ];
     let rows = s.agents().into_iter().map(|a| {
@@ -167,7 +155,6 @@ fn agents(s: &State, width: f32) -> El {
             .child(cell(state_w, state))
             .child(cell(machine_w, machine))
             .child(cell(wake, row().child(cut(&a.wake, BODY, t.ink2))))
-            .child(cell(access, row().child(cut(&a.access, BODY, t.ink3))))
             .child(acts(126.0).children(revoke(
                 s,
                 format!("a:{}", a.id),
@@ -198,7 +185,7 @@ fn agents(s: &State, width: f32) -> El {
 /// would look like good news.
 fn window_note(t: &Tokens) -> El {
     let note = t!("agents.when_claude_code_or_opencode_waits");
-    para(note, BODY, t.ink3).px(8.0).py(12.0)
+    para(note, META, t.ink3).px(8.0).py(12.0)
 }
 
 /// Columns of the vault: a name, and what is said about it.
@@ -268,6 +255,16 @@ fn vault(s: &State) -> El {
                     .px(8.0)
                     .pb(10.0)
                     .children(c.keys.iter().map(|(k, right)| {
+                        // Who can use it right now is worth more than what it is for.
+                        let used = s.uses_key(&c.name, k).map(|l| {
+                            let words = format!("{} · {}", l.who, left(l.left(s.db.now())));
+                            let e = link_cut(t, &words, t.ink, Act::Go(Screen::Access));
+                            row()
+                                .grow(ABOUT_W * 10.0)
+                                .w(0.0)
+                                .min_w(0.0)
+                                .child(e.key(format!("in-use-{k}")))
+                        });
                         row()
                             .h(32.0)
                             .items_center()
@@ -277,7 +274,7 @@ fn vault(s: &State) -> El {
                                     .child(logo(t, k, &icons::LOCK))
                                     .child(cut(k, MONO, t.ink)),
                             )
-                            .child(about(t, right))
+                            .child(used.unwrap_or_else(|| about(t, right)))
                     })),
             );
         }

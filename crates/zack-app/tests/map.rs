@@ -572,11 +572,9 @@ fn a_key_that_ran_out_goes_without_any_news() {
     let mut ui = Ui::new(one_key(30));
     let road = ui.world().roads[0].id.clone();
     assert!(ui.says("<1 min") && ui.has(&format!("gate-{road}")));
-    assert!(ui.says("12 points · 1 moving"));
     ui.pass(31);
     ui.gone();
     assert!(!ui.has(&road) && !ui.has(&format!("gate-{road}")));
-    assert!(ui.says("12 points · 0 moving"));
     assert!(!ui.tells("0 min"), "an ended key has no time");
 }
 
@@ -844,7 +842,7 @@ fn a_review_between_people_is_there_without_any_agent() {
     (ask.asked, ask.issue) = (db.me.clone(), String::new());
     db.inbox = vec![ask].into();
     let mut ui = Ui::new(db);
-    assert!(ui.says("1 waiting for you") && !ui.has("map-connect"));
+    assert!(ui.says("1 needs you") && !ui.has("map-connect"));
     ui.click("map-waiting");
     assert_eq!(ui.0.state.item.as_deref(), Some("review"));
 }

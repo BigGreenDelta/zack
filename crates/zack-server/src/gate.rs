@@ -86,7 +86,6 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/login", Yes),
     ("POST", "/logout", ENDS),
     ("POST", "/access", ENDS),
-    ("POST", "/computers", ENDS),
     ("POST", "/approve/{id}", Yes),
     (
         "POST",

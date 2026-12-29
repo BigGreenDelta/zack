@@ -4924,10 +4924,11 @@ async fn connect_reports_as_json_and_takes_everything_back() {
         .map(|e| e["event"].as_str().unwrap())
         .collect();
     assert_eq!(kinds[..2], ["waiting", "signed_in"]);
-    assert_eq!(kinds[2..10], ["client"; 8]);
+    // One line for one program: the questions of Claude Code are a second file of the same one.
+    assert_eq!(kinds[2..9], ["client"; 7]);
     // Every entry was started once, as its client does it.
-    assert_eq!(kinds[10..], ["works", "done"]);
-    let works = events[10]["text"].as_str().unwrap();
+    assert_eq!(kinds[9..], ["works", "done"]);
+    let works = events[9]["text"].as_str().unwrap();
     assert!(
         works.contains("Claude Code") && works.contains("Codex"),
         "{works}"
@@ -4966,6 +4967,7 @@ async fn connect_reports_as_json_and_takes_everything_back() {
     fs::write(&codex, with("enabled_tools = [\"zack_read\"]")).unwrap();
     let said = out(&bench.zack(&["doctor"], "").await);
     assert!(!said.contains("enabled_tools"), "{said}");
+    assert!(!said.contains("Questions of"), "{said}");
     fs::write(&codex, &before).unwrap();
     // The end says what to do now, to a person and to an agent that reads only the last line.
     let args = ["connect", "--url", &mock.origin, "--no-daemon"];

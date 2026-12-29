@@ -165,6 +165,13 @@ impl Report {
     pub fn ok(&self) -> bool {
         !matches!(self.outcome, Outcome::Collision(_) | Outcome::Failed(_))
     }
+    /// The program a person knows: the questions of Claude Code are a second file of the same one.
+    pub fn client(&self) -> &'static str {
+        match self.name {
+            QUESTIONS => CLAUDE,
+            name => name,
+        }
+    }
 }
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -562,6 +569,7 @@ struct Target {
     wish: Wish,
 }
 const OPENCODE: &str = "OpenCode";
+const CLAUDE: &str = "Claude Code";
 const QUESTIONS: &str = "Questions of Claude Code";
 /// The configuration files to write into, of every client that is on this machine.
 fn targets(homes: &Homes, receipt: &Receipt) -> Vec<Target> {

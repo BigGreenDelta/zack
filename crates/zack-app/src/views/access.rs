@@ -2,7 +2,7 @@
 //! see `zack_proto::access`. The map shows the same as a picture.
 use super::Room;
 use super::widgets::*;
-use crate::actions::On;
+use crate::actions::{self, On};
 use crate::icons;
 use crate::state::{AccessTab, Act, State, left};
 use crate::theme::Tokens;
@@ -14,12 +14,12 @@ use zack_proto::access::{End, Reads, Receiver, Stands, Thing, Way, What};
 use zack_proto::parts::Part;
 
 /// The same columns under every title, so the eye goes down one line.
-const WHAT_W: f32 = 0.31;
-const WHO_W: f32 = 0.31;
-const MAY_W: f32 = 0.24;
+const WHAT_W: f32 = 0.34;
+const WHO_W: f32 = 0.25;
+const MAY_W: f32 = 0.27;
 const ENDS_W: f32 = 0.14;
-/// Four words fit into it.
-const ACTS_W: f32 = 300.0;
+/// The longest question fits into it: remove now, or keep.
+const ACTS_W: f32 = 212.0;
 const HEADS: [(&str, f32); 5] = [
     ("What", WHAT_W),
     ("Who", WHO_W),
@@ -92,7 +92,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
     ];
     let (tools, body) = match s.access_tab {
         AccessTab::List => (vec![], list(s)),
-        AccessTab::Map => (super::map::tools(s, room), super::map::view(s, cx, room)),
+        AccessTab::Map => (super::map::tools(s), super::map::view(s, cx, room)),
     };
     col()
         .grow(1.0)
@@ -123,7 +123,12 @@ fn list(s: &State) -> El {
         .key("access-missing")
     });
     let there = SECTIONS.iter().filter(|_| !none);
-    let sections = there.enumerate().filter_map(|(n, x)| section(s, x, n == 0));
+    // The names of the columns stand once, above the first line there is.
+    let mut named = false;
+    let sections: Vec<_> = there
+        .enumerate()
+        .filter_map(|(n, x)| section(s, x, n == 0, &mut named))
+        .collect();
     outer.child(
         inner
             .children(missing)
@@ -141,11 +146,14 @@ fn outside(t: &Tokens) -> El {
         "",
         Act::Outside(On::App),
     );
-    let title = table_title(t, t!("rooms.people_outside"));
+    let title = table_title(t, t!("rooms.people_outside"))
+        .min_h(44.0)
+        .py(6.0);
+    let about = para(t!("rooms.app_about"), BODY, t.ink3);
+    let about = about.grow(1.0).w(0.0).min_w(0.0);
     col()
         .mt(28.0)
-        .child(title.child(gap()).child(open.key("outside")))
-        .child(el().py(8.0).child(cut(t!("rooms.app_about"), BODY, t.ink3)))
+        .child(title.child(about).child(open.key("outside")))
 }
 /// What is there may not be true any more, or there is nothing yet.
 pub fn old(s: &State) -> &'static str {
@@ -156,7 +164,7 @@ pub fn old(s: &State) -> &'static str {
         (false, true) => t!("access.not_loaded_old"),
     }
 }
-fn section(s: &State, x: &Section, first: bool) -> Option<El> {
+fn section(s: &State, x: &Section, first: bool, named: &mut bool) -> Option<El> {
     let t = &s.t;
     let now = s.db.now();
     let things: Vec<&Thing> = s
@@ -169,12 +177,16 @@ fn section(s: &State, x: &Section, first: bool) -> Option<El> {
     if things.is_empty() && (x.about.is_empty() || off) {
         return None;
     }
-    let mut title = table_title(t, &worded(x.title)).min_h(44.0).py(6.0).child(
-        para(worded(x.about), BODY, t.ink2)
-            .grow(1.0)
-            .w(0.0)
-            .min_w(0.0),
-    );
+    // Whoever has one knows what it is.
+    let about = if things.is_empty() {
+        worded(x.about)
+    } else {
+        "".into()
+    };
+    let mut title = table_title(t, &worded(x.title))
+        .min_h(44.0)
+        .py(6.0)
+        .child(para(about, BODY, t.ink3).grow(1.0).w(0.0).min_w(0.0));
     if let Some((icon, words, key, act)) = x.add.as_ref().filter(|_| !off) {
         title = title
             .child(button(t, Kind::Secondary, Some(icon), &worded(words), "", act()).key(*key));
@@ -192,8 +204,19 @@ fn section(s: &State, x: &Section, first: bool) -> Option<El> {
     if things.is_empty() {
         return Some(table);
     }
+    // Whoever turns agents off there or takes the computer out also ends what it hands out.
+    let hands_out = x.kind == What::Machine
+        && (!s.shell.shared.is_empty() || s.things().iter().any(|a| a.kind == What::Shelf));
     let rows = things.into_iter().flat_map(|thing| rows(s, thing, now));
-    Some(table.child(heads(t)).children(rows))
+    Some(
+        table
+            .children((!std::mem::replace(named, true)).then(|| heads(t)))
+            .children(rows)
+            .children(hands_out.then(|| {
+                let words = para(t!("road.shares_end"), META, t.ink3);
+                words.px(8.0).py(8.0).key("shares-end")
+            })),
+    )
 }
 
 /// The folders that this computer hands out itself. A press ends that here, without a server.
@@ -253,24 +276,14 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
                 )
                 .child(edged(t, t!("access.keep"), t.ink2, Act::Sure(None)).key("keep"));
         } else {
-            let here = thing.kind == What::Machine && thing.state == Stands::On;
-            acts = acts.children((n == 0 && here).then(|| {
-                ghost(
-                    t,
-                    t!("access.open"),
-                    t.ink2,
-                    Act::VisitComputer(thing.name.clone()),
-                )
-                .label(t!("access.open_a_terminal_on", name = thing.name))
-                .help(t!("access.open_a_terminal_on", name = thing.name))
-                .key(format!("open-{}", thing.id))
-            }));
-            acts = acts.children(whole.then(|| {
-                ghost(t, t!("access.remove"), t.ink3, Act::Sure(Some(sure)))
-                    .label(t!("access.remove_name", name = title(thing)))
-                    .key(format!("remove-{}", thing.id))
-            }));
             acts = acts.children(end);
+            let more = n == 0 && !actions::rows(s, &actions::On::Thing(thing.id)).is_empty();
+            let menu = more.then(|| {
+                let press = Act::ThingMenu(thing.id);
+                icon_button(t, &icons::MORE, t!("linear-lists.more_actions"), press)
+                    .key(format!("thing-{}", thing.id))
+            });
+            acts = acts.child(menu.unwrap_or_else(|| el().size(28.0, 28.0)));
         }
         table_row(t)
             .key(format!("access-{}-{id}", thing.id))
@@ -384,16 +397,15 @@ fn to(to: &Receiver) -> String {
 /// Its picture, whether it is there right now, and its name, which leads to where more is decided.
 fn what(s: &State, thing: &Thing) -> El {
     let t = &s.t;
-    let icon = match thing.kind {
-        What::Machine | What::Screen => ic(&icons::MONITOR, 14.0, t.ink2),
-        What::Shelf => ic(&icons::FOLDER, 14.0, t.ink2),
-        What::Visit => ic(&icons::SCREEN, 14.0, t.ink2),
-        What::Service => match zack_proto::mark::of(&thing.name) {
-            Some(_) => crate::marks::one(&[&thing.name], 14.0, t.ink2),
-            None => ic(&icons::PLUG, 14.0, t.ink2),
-        },
-        What::Key => ic(&icons::KEY, 14.0, t.ink2),
+    let (named, plain) = match thing.kind {
+        // The system of a computer has the logo, its name is what a person called it.
+        What::Machine | What::Screen => (&*thing.about, &icons::MONITOR),
+        What::Shelf => (&*thing.name, &icons::FOLDER),
+        What::Visit => ("", &icons::SCREEN),
+        What::Service => (&*thing.name, &icons::PLUG),
+        What::Key => (&*thing.name, &icons::KEY),
     };
+    let icon = logo(t, named, plain);
     let light = match thing.state {
         Stands::On => dot(8.0, t.working.glyph),
         Stands::SignIn => dot(8.0, t.needs.glyph),

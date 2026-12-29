@@ -111,7 +111,8 @@ async fn computers(
             (Stop::Asked, true) => Stands::Leaving,
             (Stop::Asked, false) => Stands::Closing,
             _ if c.closed => Stands::Closed,
-            _ if c.online => Stands::On,
+            // Somebody is at its screen right now, whatever its last sign was.
+            _ if c.online || c.screen.turn.is_some() => Stands::On,
             _ => Stands::Off,
         };
         let row = rows.get(&c.id).ok_or(ErrorCode::Unavailable)?;
@@ -148,8 +149,7 @@ async fn computers(
             at: row.get("device_label"),
             sealed: vec![],
             state,
-            // What agents did on its screen.
-            page: Some("/computers".into()),
+            page: None,
             removable: !c.removed,
             ways,
         });
@@ -195,7 +195,7 @@ fn screen(c: &Computer) -> Option<Thing> {
         } else {
             state
         },
-        page: Some("/computers".into()),
+        page: None,
         removable: false,
         ways: vec![way],
     })

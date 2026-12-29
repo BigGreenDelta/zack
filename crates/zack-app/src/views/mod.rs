@@ -623,6 +623,8 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
     }
     // The places scroll, so a long list of projects never pushes the dock out of the window.
     // The count on the collapsed inbox sticks out by 2, and the region would cut it.
+    // In a low window the groups stand closer, so that the last place is whole.
+    let apart = if height < 660.0 { 5.0 } else { 12.0 };
     let mut places = scroll("places")
         .mx(-8.0)
         .px(8.0)
@@ -636,7 +638,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             "G A",
             Screen::Issues,
         ))
-        .child(el().h(12.0))
+        .child(el().h(apart))
         .child(go(
             &icons::PROJECT,
             t!("actions.projects"),
@@ -683,7 +685,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             places = places.child(focusable(k, t));
         }
     }
-    places = places.child(el().h(12.0)).child(go(
+    places = places.child(el().h(apart)).child(go(
         &icons::VIEWS,
         t!("actions.views"),
         "G V",
