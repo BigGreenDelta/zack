@@ -1131,6 +1131,7 @@
   "history.let_somebody_use_a_service": "{actor} let somebody use a service",
   "history.linked_one_to_other": "{actor} linked {one} to {other}",
   "history.linked_two_things_in_the_wiki": "{actor} linked two things in the wiki",
+  "history.looked_at_a_room": "{actor} looked at a room",
   "history.looks_at_the_screen_of_a_computer": "{actor} looks at the screen of a computer",
   "history.low": "Low",
   "history.made_a_link_to_sign_in": "{actor} made a link to sign in",

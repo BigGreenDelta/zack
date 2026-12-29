@@ -1131,6 +1131,7 @@
   "history.let_somebody_use_a_service": "{actor} hat jemandem Zugriff auf einen Dienst gegeben",
   "history.linked_one_to_other": "{actor} hat {one} und {other} verbunden",
   "history.linked_two_things_in_the_wiki": "{actor} hat zwei Dinge im Wiki verbunden",
+  "history.looked_at_a_room": "{actor} hat eine Seite für Externe angesehen",
   "history.looks_at_the_screen_of_a_computer": "{actor} sieht den Bildschirm eines Rechners",
   "history.low": "Niedrig",
   "history.made_a_link_to_sign_in": "{actor} hat einen Link zum Anmelden erstellt",
