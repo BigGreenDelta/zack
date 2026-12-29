@@ -51,7 +51,7 @@ For a computer without an unlocked keyring, use `zack connect --store file` or s
 
 With the desktop app installed beside the command and a browser available, run `zack connect --store file` in a local terminal to sign in to both for the first time.
 
-An older file profile tries to move to the keyring on its next write, before any refresh. If the keyring is unavailable, the sign-in keeps refreshing in the same file and the next write tries again. An older profile whose listener runs after sign-out on Linux records `file` so it also works before anyone signs in after a restart.
+An older file profile tries to move to the keyring on its next write, before any refresh. If the keyring is unavailable, the sign-in keeps refreshing in the same file and the next write tries again. On Linux, an older file profile or a fresh sign-in through a computer line records `file` when the listener runs after sign-out. This lets the listener start before anyone signs in after a restart.
 
 Restart older listeners after upgrading. The proof key stays the same. Use `zack connect --switch` to replace it. After a move to the keyring, going back to an older version requires a new sign-in. If the keyring is locked, unlock it in the same user session and try again. If the entry was deleted, sign in again or disconnect.
 

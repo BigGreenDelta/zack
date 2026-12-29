@@ -513,6 +513,13 @@ async fn check(
 }
 /// Name, the name of the computer that let it in, and whether it is reachable after a restart.
 type Named = (String, String, Result<bool, String>);
+// A fresh sign-in must be readable before the first desktop session after boot.
+fn joined_store(store: &Store, lasts: &Result<bool, String>) -> Store {
+    let mut joined = store.clone();
+    joined.file_store |= lasts.is_ok();
+    joined
+}
+
 /// Makes this computer one of a person's, and signs it in if it is not.
 async fn join(
     store: &Store,
@@ -526,18 +533,23 @@ async fn join(
     let client = client.transpose()?;
     let entered = road::enter(origin, line, label, client.as_ref()).await;
     let (fresh, joined) = entered.map_err(|e| road::not_joined(&e))?;
-    let id = match (known, fresh) {
-        (Some(id), _) => id,
-        (None, Some(Fresh { label, key, token })) => {
-            keep(store, origin, (&label, &key), token).await?
-        }
-        (None, None) => return Err(Error::Reconnect(origin.into())),
-    };
-    let mut own: Own = joined.own.clone();
     let lasts = match options.homes.isolated || !options.daemon {
         true => Err("The listener was not set up here.".into()),
         false => service::linger(true),
     };
+    let id = match (known, fresh) {
+        (Some(id), _) => id,
+        (None, Some(Fresh { label, key, token })) => {
+            let joined = joined_store(store, &lasts);
+            let saved = keep(&joined, origin, (&label, &key), token).await;
+            if saved.is_err() && lasts == Ok(true) {
+                let _ = service::linger(false);
+            }
+            saved?
+        }
+        (None, None) => return Err(Error::Reconnect(origin.into())),
+    };
+    let mut own: Own = joined.own.clone();
     own.lingers = lasts == Ok(true);
     own.save(&store.profile_dir(&id)?)?;
     let named = (joined.name.clone(), joined.first.clone(), lasts);
@@ -1720,6 +1732,17 @@ async fn verify(launch: &Launch, env: &BTreeMap<String, String>, store: &Store) 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_computer_line_uses_a_file_when_the_listener_lasts() {
+        let root = std::env::temp_dir().join(format!("zack-join-{}", Id::new_v4()));
+        let mut store = Store::open(&root).unwrap();
+        store.file_store = false;
+        assert!(joined_store(&store, &Ok(false)).file_store);
+        assert!(joined_store(&store, &Ok(true)).file_store);
+        assert!(!joined_store(&store, &Err("No listener".into())).file_store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// The unit as 0.1.0 wrote it, without a receipt and for a program in another folder.
     fn of_0_1(root: &Path, id: &str, more: &str) -> String {
