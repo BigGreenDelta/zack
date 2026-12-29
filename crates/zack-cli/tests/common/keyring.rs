@@ -308,7 +308,7 @@ async fn save_uses_the_keyring_and_keeps_only_progress_on_disk() {
     let mock = bench
         .mock(move |call| {
             if first.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                Answer::Hangup
+                ok(json!({"id":"bad"}))
             } else {
                 save::receipt(call)
             }

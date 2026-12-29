@@ -22,7 +22,10 @@ fn log(rows: &[Value]) -> String {
 }
 #[cfg(target_os = "linux")]
 pub(super) fn save_example(bench: &Bench) -> tokio::process::Command {
-    let rows = [speech(1, "Private message"), speech(2, "/save Private note")];
+    let rows = [
+        speech(1, "Private message"),
+        speech(2, "/save Private note"),
+    ];
     bench.home.write(CLAUDE, &log(&rows));
     save(bench)
 }
