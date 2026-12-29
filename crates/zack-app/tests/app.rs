@@ -1787,6 +1787,7 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     let mut ui = Ui::new();
     // The sidebar has a line with the same word.
     ui.0.update(|s, _| s.crm.fold = true);
+    ui.rest();
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.0.frame(0.0);
     let tabs = |ui: &Ui| {
@@ -2141,8 +2142,14 @@ fn a_note_is_changed_by_its_author_and_removed_by_the_keeper_too() {
         let l: Vec<String> = m.items.iter().map(|i| i.text.clone()).collect();
         l
     };
+    let said = |ui: &Ui| {
+        let all = ui.notes("Lena Vogt");
+        let one = all.iter().find(|n| n.id == "mara Dec 9");
+        one.unwrap().text.clone()
+    };
     // Lena is looked after by Mara. Leo wrote none of her notes.
-    let mut ui = scene("contacts-open");
+    // High enough that every note is in sight.
+    let mut ui = show("contacts-open", Ui::sized(1440.0, 1400.0));
     assert!(!ui.has("note-more-mara Dec 9"));
     ui.0.update(|s, _| s.db.me = "mara".into());
     ui.0.frame(0.0);
@@ -2155,11 +2162,11 @@ fn a_note_is_changed_by_its_author_and_removed_by_the_keeper_too() {
     ui.keys(" In May.");
     ui.key(Key::Enter);
     let text = "Found us through the trade fair. Two shops, one online store. In May.";
-    assert_eq!(ui.notes("Lena Vogt")[1].text, text);
+    assert_eq!(said(&ui), text);
     ui.0.frame(1.0 / 60.0);
     assert!(!ui.has("contact-fix"));
     ui.keys("z");
-    assert_ne!(ui.notes("Lena Vogt")[1].text, text);
+    assert_ne!(said(&ui), text);
 
     // An emptied note keeps its words: removing is its own act.
     ui.0.update(|s, _| {
@@ -2167,7 +2174,7 @@ fn a_note_is_changed_by_its_author_and_removed_by_the_keeper_too() {
         s.contacts.words.clear();
         s.commit_inspector();
     });
-    assert!(!ui.notes("Lena Vogt")[1].text.is_empty());
+    assert!(!said(&ui).is_empty());
 
     // Whoever looks after the contact removes the note of a colleague, but does not rewrite it.
     ui.0.update(|s, _| {
@@ -2176,10 +2183,11 @@ fn a_note_is_changed_by_its_author_and_removed_by_the_keeper_too() {
     });
     ui.0.frame(0.0);
     assert_eq!(items(&mut ui, "mara Dec 9"), ["Remove"]);
+    let had = ui.notes("Lena Vogt").len();
     ui.keys("1");
-    assert_eq!(ui.notes("Lena Vogt").len(), 1);
+    assert_eq!(ui.notes("Lena Vogt").len(), had - 1);
     ui.keys("z");
-    assert_eq!(ui.notes("Lena Vogt").len(), 2);
+    assert_eq!(ui.notes("Lena Vogt").len(), had);
 }
 
 #[test]

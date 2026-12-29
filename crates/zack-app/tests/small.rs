@@ -160,7 +160,7 @@ fn a_list_ends_where_the_panel_over_it_begins() {
             assert!(rows.len() > 1, "{what}: {} rows", rows.len());
             for row in rows {
                 let inside = |r: [f32; 4]| r[1] >= row.rect[1] && r[1] < row.rect[1] + row.rect[3];
-                let texts = all.iter().filter(|e| e.text.is_some() && e.rect[0] < left);
+                let texts = all.iter().filter(|e| e.text.is_some() && beside(e.rect));
                 let mut texts: Vec<_> = texts.filter(|e| inside(e.rect)).collect();
                 texts.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
                 assert!(end(row.rect) <= left, "{what}: a row runs under the panel");

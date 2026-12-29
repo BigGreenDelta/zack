@@ -234,7 +234,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.open.is_some() {
         panel = panel.child(inspector::view(s));
     } else if let Some(r) = s.peeked() {
-        panel = panel.children(crm_record::peek(s, r));
+        panel = panel.children(crm_record::peek(s, r, room));
     }
     let main = sheen(
         t,

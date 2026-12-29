@@ -1021,9 +1021,10 @@ fn whoever_closes_the_dialog_has_the_keys_again() {
             vec![Comes, letter("e"), Gone, close],
         ] {
             let mut d = go_through(&steps);
-            let here = d.ui.state.cur.clone();
+            // The pointer may rest on a draft, and that one takes only a yes or a no.
+            d.at("Z-204");
             d.keys("p1");
-            d.wrote("issue.update", &[&here]);
+            d.wrote("issue.update", &["Z-204"]);
         }
     }
 }

@@ -6,7 +6,7 @@ use super::crm_field::{self as field, read_moment, read_time};
 use super::*;
 use crate::model::{self, Contact, Direction, Id, Names, Note, NoteKind, StageKind, TaskKind};
 use crate::sync::{No, Seen};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use rune::{Key, KeyEvent};
 use std::collections::HashMap;
 use zack_proto::crm_fields::{self, Holds, Known, Points};
@@ -1386,9 +1386,7 @@ impl State {
     }
     /// "Send the offer on Friday 14:00" is what to do and when.
     fn plan_task(&mut self, r: &RecordId, text: &str, kind: TaskKind) {
-        let (words, time) = read_time(text);
-        let (what, day) = read_step(&words, self.today());
-        let day = day.or(time.map(|_| self.today()));
+        let (what, day, time) = read_plan(text, self.today());
         let title: String = what.chars().take(180).collect();
         let desc = if title == what { String::new() } else { what };
         let private = self.record_data(r).is_some_and(|d| d["scope"] == "private");
@@ -1656,6 +1654,22 @@ impl State {
             .collect()
     }
 }
+/// What to do, on which day and when: "Send the offer on Friday 14:00", "Am Freitag anrufen".
+pub fn read_plan(text: &str, today: NaiveDate) -> (String, Option<NaiveDate>, Option<NaiveTime>) {
+    let (words, time) = read_time(text);
+    let (mut what, mut day) = read_step(&words, today);
+    if day.is_none()
+        && let Some(found) = zack_proto::when::find(&words, today)
+        && found.rest.chars().any(char::is_alphanumeric)
+    {
+        let mut rest = found.rest.trim().chars();
+        // What stood behind the day begins the line now.
+        let first = rest.next().into_iter().flat_map(char::to_uppercase);
+        what = first.chain(rest).collect();
+        day = Some(found.day);
+    }
+    (what, day.or(time.map(|_| today)), time)
+}
 /// The word for what somebody writes down.
 pub fn written(write: Write) -> &'static str {
     match write {
@@ -1692,4 +1706,37 @@ pub fn typeable(f: &Known) -> bool {
 /// The time something happened at, as it is read next to it.
 pub fn is_ahead(at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     at > now
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_plan_is_read_from_one_line() {
+        // A Sunday.
+        let today = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d);
+        let new_year = NaiveDate::from_ymd_opt(2027, 1, 1);
+        let at = |h, m| NaiveTime::from_hms_opt(h, m, 0);
+        for (text, what, on, time) in [
+            ("Send the offer on Friday", "Send the offer", new_year, None),
+            (
+                "Am Freitag das Angebot schicken",
+                "Das Angebot schicken",
+                new_year,
+                None,
+            ),
+            (
+                "Send the offer tomorrow 9:30",
+                "Send the offer",
+                day(28),
+                at(9, 30),
+            ),
+            ("Call Tom 14:30", "Call Tom", day(27), at(14, 30)),
+            ("Think about it", "Think about it", None, None),
+        ] {
+            assert_eq!(read_plan(text, today), (what.into(), on, time), "{text}");
+        }
+    }
 }
