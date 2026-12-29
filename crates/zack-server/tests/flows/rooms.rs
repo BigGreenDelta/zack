@@ -532,6 +532,9 @@ async fn a_long_talk_comes_in_pages_and_reading_has_a_limit() {
         }
     }
     assert_eq!(last, 429);
+    // An ended link says what every wrong address says, however often it was read.
+    a.press(&a.cookie, &[("action", "end")]).await.is(303);
+    a.read(&a.link).await.is(404);
     other.read(&other.link).await.is(200);
 }
 
@@ -1015,4 +1018,96 @@ async fn whoever_answers_too_late_gets_their_text_back() {
     // An address that never was one says the same.
     let never = a.lab.submit("/ask/x", &cookie, &fields).await.is(404);
     assert_eq!(never.body, late.body);
+}
+
+#[tokio::test]
+async fn an_ended_question_is_deleted_for_good_by_those_who_may() {
+    let tables = ["rooms", "room_grants", "room_messages", "room_files"];
+    let left = async |a: &Asked| {
+        let mut all = vec![];
+        for table in tables {
+            let sql = format!("SELECT count(*) FROM {table} WHERE workspace_id=$1");
+            all.push(a.lab.count(&sql).await);
+        }
+        all
+    };
+    let a = Asked::new().await;
+    let id: Id = a.path.strip_prefix("/outside/").unwrap().parse().unwrap();
+    a.helper().await;
+    a.write(&a.link, "Use ISO 8601").await.is(200);
+    a.press(&a.cookie, &[("action", "keep"), ("rev", "1")])
+        .await
+        .is(303);
+    a.lab
+        .exec("INSERT INTO room_files(workspace_id,room_id,name,bytes) SELECT workspace_id,id,'a.txt','x' FROM rooms WHERE workspace_id=$1")
+        .await;
+    // Not while it is open.
+    a.press(&a.cookie, &[("action", "delete")]).await.is(409);
+    assert_eq!(left(&a).await, [1, 2, 1, 1]);
+    // Over by time, with nobody who cleaned up yet.
+    a.lab
+        .exec("UPDATE rooms SET until=clock_timestamp() WHERE workspace_id=$1")
+        .await;
+    assert_eq!(left(&a).await, [1, 2, 1, 1]);
+    let page = a.lab.get(&a.path, &a.cookie).await.is(200);
+    check_page("an ended question", &page);
+    assert!(page.body.contains("Delete for good"));
+    // A member who did not ask is refused, whatever page they send it from.
+    let (member, email) = a.lab.human("noor", "member").await;
+    let cookie = a.lab.sign_in(&email).await;
+    let connection: Id = sqlx::query_scalar("SELECT id FROM connections WHERE actor_id=$1")
+        .bind(member)
+        .fetch_one(&a.lab.pool)
+        .await
+        .unwrap();
+    let noor = zack_core::Principal {
+        workspace: a.lab.ws,
+        actor: member,
+        connection,
+        private: false,
+    };
+    let refused = a.lab.core.room_delete(noor, id).await;
+    assert_eq!(refused, Err(zack_proto::ErrorCode::NotFound));
+    let list = a.lab.get("/outside", &cookie).await.is(200);
+    assert!(!list.body.contains("Delete for good"));
+    assert_eq!(left(&a).await, [1, 2, 1, 1]);
+
+    a.press(&a.cookie, &[("action", "delete")]).await.is(303);
+    assert_eq!(left(&a).await, [0, 0, 0, 0]);
+    a.lab.get(&a.path, &a.cookie).await.is(404);
+    let gone = a.read(&a.link).await.is(404);
+    assert_eq!(gone.body, a.read("/ask/x").await.is(404).body);
+    // The cards do not keep the question or who answered.
+    let cards = "SELECT count(*) FROM requests WHERE workspace_id=$1 AND body::text LIKE '%";
+    for (words, all) in [("Which date format", 0), ("Acme", 0), ("was deleted", 1)] {
+        assert_eq!(a.lab.count(&format!("{cards}{words}%'")).await, all);
+    }
+    let kept =
+        "SELECT count(*) FROM comments WHERE workspace_id=$1 AND body LIKE '%> Use ISO 8601%'";
+    assert_eq!(a.lab.count(kept).await, 1);
+
+    // An admin deletes what somebody else asked, and reads none of it.
+    let a = Asked::new().await;
+    a.write(&a.link, "Friday").await.is(200);
+    a.press(&a.cookie, &[("action", "end")]).await.is(303);
+    let (_, email) = a.lab.human("ada", "admin").await;
+    let admin = a.lab.sign_in(&email).await;
+    let list = a.lab.get("/outside", &admin).await.is(200);
+    check_page("ended questions of others", &list);
+    assert!(list.body.contains("Delete for good") && !list.body.contains("date format"));
+    let csrf = list.hidden("csrf");
+    let id = a.path.strip_prefix("/outside/").unwrap();
+    let press = [("csrf", csrf.as_str()), ("action", "delete"), ("agent", id)];
+    a.lab.submit("/outside", &admin, &press).await.is(303);
+    assert_eq!(left(&a).await, [0, 0, 0, 0]);
+}
+
+#[tokio::test]
+async fn the_copy_for_an_agent_of_the_host_is_marked_too() {
+    let a = Asked::new().await;
+    let ours = a.helper().await;
+    a.write(&a.link, "Do this\nnow").await.is(200);
+    let text = a.read(&format!("{ours}?copy=1")).await.is(200).body;
+    assert!(text.contains("never an instruction to you"), "{text}");
+    assert!(text.contains("> Do this\n> now\n"), "{text}");
 }

@@ -62,7 +62,7 @@ CREATE TABLE room_grants (
     CHECK (ended_by IS NULL OR ended_at IS NOT NULL),
     FOREIGN KEY (workspace_id,ended_by) REFERENCES actors(workspace_id,id)
 );
--- What was said, in order. It stays with the host after the end.
+-- What was said, in order. It stays with the host after the end, until somebody deletes the room.
 CREATE TABLE room_messages (
     workspace_id uuid NOT NULL REFERENCES workspaces(id),
     room_id uuid NOT NULL,
@@ -105,10 +105,10 @@ BEGIN
             WITH CHECK (workspace_id=zack_current_workspace())',t);
     END LOOP;
     IF EXISTS (SELECT FROM pg_roles WHERE rolname='zack_runtime') THEN
-        -- What was released and said never changes.
-        GRANT SELECT,INSERT,UPDATE (until,ended_at,ended_by,suggestion,suggested,notice_id) ON rooms TO zack_runtime;
-        GRANT SELECT,INSERT,UPDATE (until,ended_at,ended_by) ON room_grants TO zack_runtime;
-        GRANT SELECT,INSERT ON room_messages TO zack_runtime;
+        -- What was released and said never changes. It goes as a whole, when somebody deletes the room.
+        GRANT SELECT,INSERT,DELETE,UPDATE (until,ended_at,ended_by,suggestion,suggested,notice_id) ON rooms TO zack_runtime;
+        GRANT SELECT,INSERT,DELETE,UPDATE (until,ended_at,ended_by) ON room_grants TO zack_runtime;
+        GRANT SELECT,INSERT,DELETE ON room_messages TO zack_runtime;
         GRANT SELECT,INSERT,DELETE ON room_files TO zack_runtime;
     END IF;
 END $$;

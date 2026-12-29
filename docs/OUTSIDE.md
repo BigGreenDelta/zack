@@ -10,7 +10,9 @@ A question sometimes ends at another company. **Ask outside** on an issue makes 
 
 A page for a customer works the same way. Choose **Page for a customer** on a project. They see the text you wrote, the files you added, and, if you leave that on, how many issues are done and the milestones. They see no issue.
 
-`/outside` on your server lists everything that is open. Owners and admins also see what others have open and with whom, and can end it. They cannot read it.
+Once it has ended, **Delete for good** on its page removes the question, its links and all messages and files from the database. What you added to the issue stays there, and older backups of the server still hold the rest until they are gone.
+
+`/outside` on your server lists everything that is open or has ended. Owners and admins also see what others have there and with whom, and can end and delete it. They cannot read it.
 
 ## What the other side does
 

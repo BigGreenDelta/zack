@@ -365,7 +365,7 @@ pub struct Line {
     pub open: bool,
     pub last: i32,
 }
-/// The rooms of this person. An owner or admin also learns that others have one open, and with whom.
+/// The rooms of this person. An owner or admin also learns that others have one, and with whom.
 pub async fn list(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<Line>, ErrorCode> {
     let rows = sqlx::query(
         "SELECT r.id,r.title,r.project_id IS NOT NULL AS customer,r.host_id,h.name AS host,r.until,zack_room_open(r) AS open,
@@ -373,7 +373,7 @@ pub async fn list(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<Line>, ErrorCo
            ARRAY(SELECT g.name FROM room_grants g WHERE g.workspace_id=r.workspace_id AND g.room_id=r.id
              AND g.role<>'helper' ORDER BY g.created_at,g.id) AS names
          FROM rooms r JOIN actors h ON h.workspace_id=r.workspace_id AND h.id=r.host_id
-         WHERE r.workspace_id=$1 AND (r.host_id=$2 OR $3 AND zack_room_open(r))
+         WHERE r.workspace_id=$1 AND (r.host_id=$2 OR $3)
          ORDER BY open DESC,r.created_at DESC,r.id LIMIT 100",
     )
     .bind(viewer.workspace)
@@ -657,6 +657,39 @@ impl Core {
         }
         let by = (viewer.actor, Some(viewer.connection));
         self.room_done(tx, &room, "room.end", by).await
+    }
+    /// Deletes an ended room with its links, messages and files, and takes its words off the cards.
+    /// What the host added to the issue is theirs and stays.
+    pub async fn room_delete(&self, p: Principal, id: Id) -> Result<(), ErrorCode> {
+        let (mut tx, viewer) = self.room_change(p).await?;
+        let room = one(&mut tx, viewer.workspace, id).await?;
+        if room.host != viewer.actor && !viewer.admin {
+            return Err(NotFound);
+        }
+        if room.open {
+            return Err(InvalidTransition);
+        }
+        if let Some(told) = told(&mut tx, viewer.workspace, id).await? {
+            requests::untell(&mut tx, viewer.workspace, told).await?;
+        }
+        requests::forget_told(&mut tx, viewer.workspace, room.host, id).await?;
+        for (table, column) in [
+            ("room_messages", "room_id"),
+            ("room_files", "room_id"),
+            ("room_grants", "room_id"),
+            ("rooms", "id"),
+        ] {
+            sqlx::query(&format!(
+                "DELETE FROM {table} WHERE workspace_id=$1 AND {column}=$2"
+            ))
+            .bind(viewer.workspace)
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        }
+        let by = (viewer.actor, Some(viewer.connection));
+        self.room_done(tx, &room, "room.delete", by).await
     }
     pub async fn room_file(
         &self,

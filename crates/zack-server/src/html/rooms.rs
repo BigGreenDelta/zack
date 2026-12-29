@@ -672,6 +672,10 @@ async fn room_page(
         ));
     } else {
         main += &format!("<p>{w0}</p>", w0 = t!("rooms.over"));
+        main += &delete(&form(&format!(
+            "<button name=\"action\" value=\"delete\">{w0}</button>",
+            w0 = t!("rooms.delete")
+        )));
     }
     main += "</article>";
     let _ = write!(
@@ -1028,6 +1032,13 @@ async fn one_post(State(app): AppRef, Path(id): Path<Id>, request: Request) -> R
                 Err(code) => Err(code),
             },
             "end" => core.room_end(p, id).await,
+            "delete" => match core.room_delete(p, id).await {
+                Ok(()) => return Ok(redirect(PATH)),
+                Err(ErrorCode::InvalidTransition) => {
+                    return again(409, t!("rooms.end_first")).await;
+                }
+                Err(code) => Err(code),
+            },
             "longer" => {
                 core.room_prolong(p, id, form.days.ok_or(ErrorCode::InvalidInput)?)
                     .await
@@ -1133,6 +1144,14 @@ async fn upload(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Res
 
 // The host: everything that is open
 
+/// The way to delete an ended room. Opening it says what goes, and the press inside does it.
+fn delete(form: &str) -> String {
+    format!(
+        "<details><summary>{w0}</summary><p>{w1}</p>{form}</details>",
+        w0 = t!("rooms.delete"),
+        w1 = t!("rooms.delete_what")
+    )
+}
 async fn list_page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
@@ -1166,19 +1185,33 @@ async fn list_page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
                     n => tn!("rooms.count", n),
                 }
             ),
-            // An owner or admin sees that it is open and can end it, not what is said there.
-            None => format!(
-                "<li><div><span><b>{}</b><small>{} · {} · {when}</small></span><form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"agent\" value=\"{}\"><button name=\"action\" value=\"end\">{a0}</button></form></div></li>",
-                esc(&who),
-                if one.customer {
-                    t!("rooms.page_for_a_customer")
+            // An owner or admin sees that it is there and can end and delete it, not what is said.
+            None => {
+                let (action, word) = if one.open {
+                    ("end", t!("rooms.end"))
                 } else {
-                    t!("rooms.question")
-                },
-                t!("rooms.opened_by", name = cut(&one.host_name, 80)),
-                one.id,
-                a0 = t!("rooms.end")
-            ),
+                    ("delete", t!("rooms.delete"))
+                };
+                let press = format!(
+                    "<form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"agent\" value=\"{}\"><button name=\"action\" value=\"{action}\">{word}</button></form>",
+                    one.id
+                );
+                let about = format!(
+                    "<span><b>{}</b><small>{} · {} · {when}</small></span>",
+                    esc(&who),
+                    if one.customer {
+                        t!("rooms.page_for_a_customer")
+                    } else {
+                        t!("rooms.question")
+                    },
+                    t!("rooms.opened_by", name = cut(&one.host_name, 80))
+                );
+                if one.open {
+                    format!("<li><div>{about}{press}</div></li>")
+                } else {
+                    format!("<li><div>{about}</div>{}</li>", delete(&press))
+                }
+            }
         };
         let list = if one.open { &mut open } else { &mut over };
         list.push(&row);
@@ -1241,11 +1274,15 @@ async fn list_post(State(app): AppRef, request: Request) -> Response {
         let Some(caller) = person(&app, &parts).await? else {
             return Ok(sign_in(PATH).post(&app, &parts, &form).await);
         };
-        if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) || form.action != "end" {
+        if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
             return Err(ErrorCode::Forbidden);
         }
         let id = form.agent.ok_or(ErrorCode::InvalidInput)?;
-        app.core.room_end(caller.principal, id).await?;
+        match form.action.as_str() {
+            "end" => app.core.room_end(caller.principal, id).await?,
+            "delete" => app.core.room_delete(caller.principal, id).await?,
+            _ => return Err(ErrorCode::Forbidden),
+        }
         Ok(redirect(PATH))
     };
     run.await.unwrap_or_else(failed)

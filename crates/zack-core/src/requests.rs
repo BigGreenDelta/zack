@@ -1533,6 +1533,28 @@ pub(crate) async fn untell(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<boo
     frame.stage(tx, itself(workspace, r.requester)).await?;
     Ok(true)
 }
+/// Takes the words off every card about a room, since they name who answered and the question. The
+/// text of such a card ends with the id of the room.
+pub(crate) async fn forget_told(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    host: Id,
+    room: Id,
+) -> Result<(), ErrorCode> {
+    sqlx::query(
+        "UPDATE requests SET body=jsonb_set(body,'{question}',to_jsonb('This question was deleted.'::text)),
+           rev=rev+1,updated_at=clock_timestamp()
+         WHERE workspace_id=$1 AND target_id=$2 AND requester_id=$2 AND kind='ask'
+           AND right(body->>'question',36)=$3::text",
+    )
+    .bind(workspace)
+    .bind(host)
+    .bind(room)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok(())
+}
 /// Whether this card still waits to be read.
 pub(crate) async fn waits(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<bool, ErrorCode> {
     Ok(live(one(tx, workspace, id).await?.state))

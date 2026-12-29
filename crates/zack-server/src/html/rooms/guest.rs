@@ -107,13 +107,14 @@ async fn entered(app: &App, parts: &Parts, token: &str) -> Result<(Id, Room, Gra
     auth::throttle(app, parts, "ask", READS)?;
     let workspace = app.home().await?.ok_or(ErrorCode::NotFound)?;
     let link = opened(app, workspace, token).ok_or(ErrorCode::NotFound)?;
-    let limit = Duration::from_secs(600);
-    app.limiter
-        .hit(format!("ask-read/{link}"), LINK_READS, limit)?;
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     let (room, grant) = rooms::enter(&mut tx, workspace, link)
         .await?
         .ok_or(ErrorCode::NotFound)?;
+    // Only an open link has a limit of its own. An ended one answers like one that never was.
+    let limit = Duration::from_secs(600);
+    app.limiter
+        .hit(format!("ask-read/{link}"), LINK_READS, limit)?;
     Ok((workspace, room, grant))
 }
 /// Only shows. Chat previews and mail scanners open every link they see.
@@ -129,7 +130,8 @@ pub(super) async fn show(
         if preview(&parts) {
             return Ok(glimpse(&app, &room));
         }
-        if ask.copy.is_some() {
+        // An agent of the host gets the text below, marked and with the warning.
+        if ask.copy.is_some() && grant.role.outside() {
             return whole(&app, workspace, &room, &grant).await;
         }
         let reader = Reader::Link(workspace, grant.id);
