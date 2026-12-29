@@ -1,7 +1,7 @@
 //! What the Settings show and change. The look, the sounds, the icon and LeStack belong to this
 //! computer. The account, the morning mail and the parts are on the server, and the window shows its
 //! answer, never a guess.
-use super::{Act, State, ToastAct};
+use super::{Act, Screen, State, ToastAct};
 use crate::platform::{command, icon};
 use serde_json::{Value, json};
 use zack_proto::parts::Part;
@@ -226,6 +226,9 @@ impl State {
     pub(super) fn settings_act(&mut self, act: Do) {
         match act {
             Do::Show(page) => {
+                if self.screen != Screen::Settings {
+                    self.apply(Act::Go(Screen::Settings));
+                }
                 self.settings.page = page;
                 self.settings.report = None;
             }

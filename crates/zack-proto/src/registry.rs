@@ -309,11 +309,64 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
             .collect();
         return Some(json!({ "names": names, "next": LOOK_FIRST }));
     };
+    let part = name.strip_prefix("crm.save.");
+    let name = if part.is_some() { "crm.save" } else { name };
     let op = offered(web).find(|op| op.name == name && op.tool().is_some())?;
     if !parts::has(op.name, off) {
         return None;
     }
-    Some(op.told(true, input.output == Some(true)))
+    let output = input.output == Some(true);
+    if op.name != "crm.save" {
+        return Some(op.told(true, output));
+    }
+    // Only the agent's guide is split. The operation and its wire format stay the same.
+    let Some(part) = part else {
+        return Some(json!({
+            "name": op.name, "kind": op.kind,
+            "parts": ["crm.save.view", "crm.save.field", "crm.save.pipeline", "crm.save.settings"],
+            "next": "Read ops with one of these names. Write crm.save with exactly that field. Only views can be saved without admin rights."
+        }));
+    };
+    let mut field = match (part, output) {
+        ("view", false) => schema::<CrmViewEdit>(),
+        ("field", false) => schema::<FieldEdit>(),
+        ("pipeline", false) => schema::<PipelineEdit>(),
+        ("settings", false) => schema::<CrmSettingsEdit>(),
+        ("view", true) => schema::<CrmView>(),
+        ("field", true) => schema::<Field>(),
+        ("pipeline", true) => schema::<Pipeline>(),
+        ("settings", true) => schema::<CrmSettings>(),
+        _ => return None,
+    };
+    let defs = field.remove("$defs");
+    let mut shape = json!({"type":"object", "properties":{(part):field},
+        "required":[part], "additionalProperties":false});
+    if let Some(mut defs) = defs {
+        // Keep the instructions on stages and moved, and the constraints of every nested type.
+        if part == "pipeline" {
+            compact_pipeline_types(&mut defs);
+        }
+        shape["$defs"] = defs;
+    }
+    let side = if output { "output" } else { "input" };
+    Some(json!({"name":op.name, "kind":op.kind, (side):shape}))
+}
+
+fn compact_pipeline_types(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(compact_pipeline_types),
+        Value::Object(fields) => {
+            fields.remove("description");
+            if matches!(
+                fields.get("type").and_then(Value::as_str),
+                Some("integer" | "number")
+            ) {
+                fields.remove("format");
+            }
+            fields.values_mut().for_each(compact_pipeline_types);
+        }
+        _ => {}
+    }
 }
 
 impl Input {

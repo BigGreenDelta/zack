@@ -8,6 +8,7 @@ pub(crate) mod deals;
 pub(crate) mod hand;
 pub mod import;
 pub(crate) mod links;
+pub mod mail;
 pub mod merge;
 pub(crate) mod notes;
 pub mod query;

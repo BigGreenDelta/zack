@@ -59,6 +59,8 @@ const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 mod agent_rights;
 #[path = "server_flows/company.rs"]
 mod company;
+#[path = "server_flows/crm_mail.rs"]
+mod crm_mail;
 #[path = "server_flows/help.rs"]
 mod help;
 #[path = "server_flows/house.rs"]
@@ -1763,6 +1765,19 @@ async fn what_an_agent_reads_stays_small() {
     let mut largest = (0, "");
     for op in described().filter(|op| op.tool().is_some()) {
         largest = largest.max((read("ops", json!({ "name": op.name })).await, op.name));
+    }
+    for part in [
+        "crm.save.view",
+        "crm.save.field",
+        "crm.save.pipeline",
+        "crm.save.settings",
+    ] {
+        for output in [false, true] {
+            largest = largest.max((
+                read("ops", json!({"name":part, "output":output})).await,
+                part,
+            ));
+        }
     }
     let start = tools + instruction;
     let told = format!(

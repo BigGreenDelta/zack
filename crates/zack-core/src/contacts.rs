@@ -408,7 +408,7 @@ fn addresses(contact: &Contact) -> Vec<String> {
 }
 /// Another contact with one of these addresses, a shared one first. One that is hidden from the
 /// viewer is not found, so nobody learns of it.
-async fn with_address(
+pub(crate) async fn with_address(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     addresses: &[String],

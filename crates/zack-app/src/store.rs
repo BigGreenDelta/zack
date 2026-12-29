@@ -345,7 +345,7 @@ impl Pending {
         fields.retain(|k, v| {
             let old = before
                 .get(k)
-                .or_else(|| Some(before.get("fields")?.get(own_key(k)?)?));
+                .or_else(|| before.get("fields")?.get(own_key(k)?));
             old.is_some_and(|old| old != v) && field(current, k) != v
         });
         Some(fields)

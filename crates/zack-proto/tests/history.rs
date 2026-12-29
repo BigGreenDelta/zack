@@ -1043,7 +1043,9 @@ fn recorded() -> BTreeSet<String> {
         "began.sync_seq",
         "cards.issue",
     ];
-    const SIGNALS: [&str; 10] = [
+    const SIGNALS: [&str; 11] = [
+        // What Resend calls a mail that arrived.
+        "email.received",
         // Sentences of a page.
         "runner.passes",
         "runner.waits",

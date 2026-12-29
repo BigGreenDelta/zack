@@ -8,7 +8,7 @@ use crate::state::crm::CrmAct;
 use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
 use crate::state::*;
-use crate::state::{files, lists, pad, plan, props};
+use crate::state::{crm_lists, files, lists, pad, plan, props};
 use crate::theme::{Accent, Theme};
 use rune::{Key, KeyEvent, KeyFallback, Mods, Tx};
 
@@ -231,6 +231,22 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.pointer = false;
         tx.instant();
         s.run(lists::Do::Step(step(&k)).into(), tx);
+        if let Some(row) = s.cursor_row() {
+            tx.scroll_into_view(row);
+        }
+        return true;
+    }
+    // So it is with the fields and stages of customers.
+    if arrow && only_alt && s.screen == Screen::CrmSetup && s.crm_key(e, false, tx) {
+        return true;
+    }
+    // On a board of customers it moves the card, also to another column.
+    let side = i32::from(matches!(k, K::Right)) - i32::from(matches!(k, K::Left));
+    if only_alt && (arrow || side != 0) && s.on_crm() && s.open.is_none() && !s.team {
+        s.pointer = false;
+        tx.instant();
+        let act = crm_lists::Do::Step(side, step(&k));
+        s.run(Act::Crm(CrmAct::Lists(act)), tx);
         if let Some(row) = s.cursor_row() {
             tx.scroll_into_view(row);
         }

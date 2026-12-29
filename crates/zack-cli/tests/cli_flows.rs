@@ -4093,6 +4093,7 @@ async fn ops_names_all_and_explains_one() {
         destructive.lines().collect::<Vec<_>>(),
         [
             "event.undo",
+            "crm.merge",
             "request.stop",
             "key.revoke",
             "key.receive",

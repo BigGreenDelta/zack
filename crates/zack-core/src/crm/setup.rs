@@ -160,13 +160,14 @@ pub(crate) async fn settings(
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?;
+    let mail = crate::crm::mail::stored(tx, workspace).await?;
     row.map(|row| {
         Ok(CrmSettings {
             id: row.get("id"),
             rev: row.rev_of("rev")?,
             currency: row.get("currency"),
             company_by_mail: row.get("company_by_mail"),
-            mail: None,
+            mail,
         })
     })
     .transpose()
@@ -576,6 +577,9 @@ async fn settings_save(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
+    if edit.new_mail == Some(true) {
+        crate::crm::mail::replace(call.core, tx, workspace).await?;
+    }
     let saved = settings(tx, workspace).await?.ok_or(Unavailable)?;
     record(
         tx,

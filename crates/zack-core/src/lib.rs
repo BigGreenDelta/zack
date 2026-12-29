@@ -55,6 +55,8 @@ pub struct Core {
     pub model: std::sync::OnceLock<std::sync::Arc<dyn zack_memory::meaning::Model>>,
     pub public_origin: String,
     pub dev_mode: bool,
+    /// The domain that mail for the team arrives at. None when the server cannot receive mail.
+    pub mail_domain: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -165,6 +167,7 @@ impl Core {
             model: std::sync::OnceLock::new(),
             public_origin: "http://127.0.0.1:3000".into(),
             dev_mode: false,
+            mail_domain: None,
         }
     }
 
@@ -238,6 +241,7 @@ impl Core {
             // Reading writes nothing, so what every team has from the start is made before.
             if matches!(envelope.input, Input::CrmSetup(_)) {
                 crm::setup::begin(self, p).await?;
+                crm::mail::address(self, p.workspace).await?;
             }
             let mut tx = self.read(p).await?;
             // A revoked connection reads nothing, whatever the operation checks itself.
