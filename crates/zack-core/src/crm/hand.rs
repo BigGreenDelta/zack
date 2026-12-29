@@ -1,6 +1,7 @@
 //! What a person wrote by hand stays, and what a save changed can be put back.
 use crate::Tx;
-use crate::access::{Viewer, db, json, object, refuse};
+use crate::access::{Viewer, db, json, object, refuse, wire, wrong};
+use crate::contacts::some;
 use serde_json::{Map, Value};
 use zack_proto::{ErrorCode::*, *};
 
@@ -29,7 +30,9 @@ fn changed(before: &Value, after: &Value) -> Vec<(String, bool)> {
         let mut flat: Map<String, Value> = Map::new();
         for (name, value) in all.iter().filter(|(_, v)| !v.is_null()) {
             match value.as_object().filter(|_| name == "fields") {
-                Some(own) => flat.extend(own.iter().map(|(k, v)| (format!("fields.{k}"), v.clone()))),
+                Some(own) => {
+                    flat.extend(own.iter().map(|(k, v)| (format!("fields.{k}"), v.clone())))
+                }
                 None => drop(flat.insert(name.clone(), value.clone())),
             }
         }
@@ -92,7 +95,10 @@ pub(crate) async fn by_hand<T: serde::Serialize>(
     if told || replaced.is_empty() || undoing(tx).await? {
         return Ok(held);
     }
-    let old = spoken(tx, viewer.workspace, &object(kind, id), &replaced).await?;
+    let old = match kind {
+        "contact" => spoken(tx, viewer.workspace, &object(kind, id), &replaced).await?,
+        _ => vec![],
+    };
     let theirs: Vec<&str> = replaced
         .iter()
         .filter(|name| held.contains(name) || old.contains(name))
@@ -108,14 +114,14 @@ pub(crate) async fn by_hand<T: serde::Serialize>(
     ))
 }
 /// Whether this write takes an event back. What it puts there was there before.
-async fn undoing(tx: &mut Tx<'_>) -> Result<bool, ErrorCode> {
+pub(crate) async fn undoing(tx: &mut Tx<'_>) -> Result<bool, ErrorCode> {
     sqlx::query_scalar("SELECT COALESCE(current_setting('zack.undo',true),'')<>''")
         .fetch_one(&mut **tx)
         .await
         .map_err(db)
 }
-/// Those of the fields that a person changed last. Records from before `by_hand` know it only from
-/// their history.
+/// Those of the fields that a person changed last. Contacts from before `by_hand` know it only from
+/// their history. The stage that every new one has is nobody's word.
 async fn spoken(
     tx: &mut Tx<'_>,
     workspace: Id,
@@ -127,6 +133,7 @@ async fn spoken(
            FROM audit_events e JOIN actors a ON a.workspace_id=e.workspace_id AND a.id=e.actor_id
            CROSS JOIN LATERAL jsonb_array_elements(e.safe_changes) c
            WHERE e.workspace_id=$1 AND e.subjects @> ARRAY[$2] AND c->>'subject'=$2 AND c->>'field'=ANY($3)
+             AND NOT (c->>'field'='stage' AND c->>'after'='lead' AND COALESCE(c->'before','null')='null')
            ORDER BY c->>'field',e.sync_seq DESC) last WHERE person",
     )
     .bind(workspace)
@@ -137,6 +144,77 @@ async fn spoken(
     .map_err(db)
 }
 
+/// What a save leaves of a line of text: a field that is not named stays, and an empty one is none.
+pub(crate) fn line<const N: usize>(held: &mut Option<String>, input: Option<Option<Short<N>>>) {
+    if let Some(new) = input {
+        *held = new.and_then(Short::filled);
+    }
+}
+/// What a save leaves of a list. An empty one is none.
+pub(crate) fn list<T: PartialEq>(held: &mut Option<Vec<T>>, input: Option<Vec<T>>) {
+    if let Some(new) = input {
+        let mut once = Vec::with_capacity(new.len());
+        for one in new {
+            if !once.contains(&one) {
+                once.push(one);
+            }
+        }
+        *held = some(once);
+    }
+}
+/// The own fields after a save. A key that is left out stays, and null empties it.
+pub(crate) async fn own(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    of: CrmKind,
+    held: Option<FieldValues>,
+    patch: FieldPatch,
+) -> Result<Option<FieldValues>, ErrorCode> {
+    let mut all = held.unwrap_or_default();
+    // `check_fields` of `setup.rs` belongs here as soon as it is there. It knows types and options.
+    let named: Vec<&String> = patch
+        .iter()
+        .filter(|(key, value)| value.is_some() && all.get(*key) != value.as_ref())
+        .map(|(key, _)| key)
+        .collect();
+    let known: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM crm_fields WHERE workspace_id=$1 AND of=$2 AND key=ANY($3)",
+    )
+    .bind(workspace)
+    .bind(wire(&of))
+    .bind(&named)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    if let Some(key) = named.into_iter().find(|key| !known.contains(key)) {
+        return Err(refuse(
+            wrong("fields"),
+            format!("There is no own field {key}."),
+            "crm.setup lists the own fields with their keys.",
+        ));
+    }
+    for (key, value) in patch {
+        match value {
+            Some(value) => all.insert(key, value),
+            None => all.remove(&key),
+        };
+    }
+    Ok((!all.is_empty()).then_some(all))
+}
+
+/// The record as an undo compares it. What Zack says itself, and the name of a company that follows
+/// from a link, may be another one since. That stands in no undo's way.
+pub(crate) fn forgiving(mut now: Value, changes: &[Change]) -> Value {
+    let linked = now.get("companies").is_some_and(|c| !c.is_null())
+        || changes.iter().any(|c| c.field == "companies");
+    for change in changes {
+        let field = &*change.field;
+        if SAID.contains(&field) || field == "company" && linked {
+            now[field] = change.after.clone().unwrap_or(Value::Null);
+        }
+    }
+    now
+}
 /// The save that puts the changed fields of a contact, a company, a deal or a note back. `now` is the
 /// record as it is and `old` with those fields as they were. It names nothing else.
 pub(crate) fn put_back(now: &Value, old: &Value, changes: &[Change]) -> Value {
@@ -157,8 +235,18 @@ pub(crate) fn put_back(now: &Value, old: &Value, changes: &[Change]) -> Value {
                 }
                 patch.into()
             }
+            // Each list on its own, or one that is left out would stay.
+            ("about", Some(old)) if old.is_object() => {
+                let mut about = old.clone();
+                for list in ["contacts", "companies", "deals"] {
+                    if about[list].is_null() {
+                        about[list] = Value::Array(vec![]);
+                    }
+                }
+                about
+            }
             (_, Some(old)) => old.clone(),
-            ("emails" | "domains" | "companies" | "contacts" | "labels", None) => {
+            ("emails" | "domains" | "companies" | "contacts" | "labels" | "to", None) => {
                 Value::Array(vec![])
             }
             ("no_mail" | "pinned" | "archived", None) => false.into(),
@@ -175,7 +263,8 @@ mod tests {
 
     #[test]
     fn a_change_is_named_down_to_the_own_field() {
-        let before = json!({"id":"a","rev":"1","name":"Anna","phone":"1","fields":{"size":3,"tone":"dark"}});
+        let before =
+            json!({"id":"a","rev":"1","name":"Anna","phone":"1","fields":{"size":3,"tone":"dark"}});
         let after = json!({"id":"a","rev":"2","name":"Anna","email":"a@example.com","last":"x","archived":true,
             "fields":{"size":4,"tone":"dark","shop":true}});
         let mut names = changed(&before, &after);

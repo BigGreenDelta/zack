@@ -4556,7 +4556,7 @@ async fn customer(w: &World, who: Principal) -> (String, Value) {
     let anna = contact(
         &project,
         "Anna Berg",
-        json!({"company":"Example GmbH","email":"anna@example.com"}),
+        json!({"company":"Example GmbH","email":format!("anna@p-{project}.example.com")}),
     );
     let anna = w.ok(who, "contact.save", anna).await;
     (project, anna)
@@ -4976,7 +4976,7 @@ async fn a_save_changes_only_what_it_names() {
     let lacks = json!({"id":id(),"expected":"0","project":project});
     assert_eq!(w.err(w.ada, "contact.save", lacks).await, InvalidInput);
     let anna = json!({"id":id(),"expected":"0","project":project,"name":"Anna",
-        "company":null,"email":"anna@example.com","phone":"+49 30 123456","owner":w.ada.actor});
+        "company":null,"email":"anna@gmail.com","phone":"+49 30 123456","owner":w.ada.actor});
     let anna = w.ok(w.ada, "contact.save", anna).await;
     assert_eq!(
         (&anna["stage"], &anna["scope"], &anna["archived"]),
@@ -4995,7 +4995,7 @@ async fn a_save_changes_only_what_it_names() {
     let cleared = json!({"id":anna["id"],"expected":"2","phone":null,"owner":null});
     let after = w.ok(w.ada, "contact.save", cleared).await;
     assert!(after.get("phone").is_none() && after.get("owner").is_none());
-    assert_eq!(after["email"], "anna@example.com");
+    assert_eq!(after["email"], "anna@gmail.com");
     // What every contact has cannot be cleared.
     for field in ["name", "stage", "scope", "archived"] {
         let input = json!({"id":anna["id"],"expected":"3",(field):null});

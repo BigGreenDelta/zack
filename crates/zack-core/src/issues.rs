@@ -7,6 +7,7 @@ use crate::access::{
 };
 use crate::access::{Why, because};
 use crate::backlinks::refresh;
+use crate::crm::links;
 use crate::rights::{self, Saved};
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff};
 use crate::{
@@ -43,7 +44,11 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         ready: row.get::<bool, _>("ready").then_some(true),
         archived: row.get::<bool, _>("archived").then_some(true),
         position: Some(row.get("place")).filter(|p| *p != 0.0),
-        about: about(row.get("about_contacts"), row.get("about_companies"), row.get("about_deals")),
+        about: about(
+            row.get("about_contacts"),
+            row.get("about_companies"),
+            row.get("about_deals"),
+        ),
         task: row.maybe("task")?,
         due_time: row.get("due_time"),
     })
@@ -793,6 +798,15 @@ async fn check(
     {
         return Err(NotFound);
     }
+    if i.due_time.is_some() && i.due_on.is_none() {
+        return Err(wrong("due_time"));
+    }
+    let shared = old.is_some_and(|o| o.scope != i.scope) && !private;
+    if let Some(about) = &i.about
+        && (shared || old.is_none_or(|o| o.about != i.about))
+    {
+        links::fits(tx, viewer, i.scope, about, "about").await?;
+    }
     if let Some(id) = i.assignee
         && (changed(|i| i.assignee).is_some() || private)
     {
@@ -1475,6 +1489,9 @@ async fn candidate(
     }
     if let Some(time) = &p.due_time {
         i.due_time = time.clone().and_then(Short::filled);
+    } else if i.due_on.is_none() {
+        // The time goes with its day.
+        i.due_time = None;
     }
     if let Some(title) = &p.title {
         i.title.clone_from(title);
@@ -1555,6 +1572,10 @@ async fn fit(tx: &mut Tx<'_>, viewer: &Viewer, i: &mut Issue) -> Result<(), Erro
         && (person(tx, ws, id).await.is_err() || !actor_sees_issue(tx, ws, id, i.id).await?)
     {
         i.assignee = None;
+    }
+    if let Some(about) = i.about.take() {
+        let about = links::fitting(tx, viewer, i.scope, &about).await?;
+        i.about = Some(about).filter(|a| !a.is_empty());
     }
     Ok(())
 }

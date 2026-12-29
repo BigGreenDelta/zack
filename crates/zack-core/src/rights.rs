@@ -201,14 +201,15 @@ pub(crate) async fn asks(
     let owner = owner.unwrap_or(viewer.owner);
     reviewer(tx, viewer, owner).await.map(Some)
 }
-/// Whether this caller may change a contact. An agent works on those of its own person and on those
-/// nobody looks after. There is no card for the others, but it can leave a note on them.
+/// Whether this caller may change a contact, a company or a deal with this owner. An agent works on
+/// those of its own person and on those nobody looks after. There is no card for the others, but it
+/// can leave a note on them.
 pub(crate) async fn keeps(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
-    contact: &Contact,
+    owner: Option<Id>,
 ) -> Result<bool, ErrorCode> {
-    Ok(match contact.owner {
+    Ok(match owner {
         Some(owner) if !viewer.human => {
             accountable(tx, viewer.workspace, owner).await? == viewer.owner
         }

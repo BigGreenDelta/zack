@@ -1,0 +1,648 @@
+& co
+& company
+3ao
+3at
+a spol
+a/s
+aat
+ab
+ad
+adsits
+adsitz
+ae
+ag
+ag & co kg
+ag & co kgaa
+aj
+akc spol
+akcionarsko drustvo
+akcionernoe obshhestvo
+akciova spolecnost
+aktiengesellschaft
+aktsionerne tovarystvo
+aktsionerno drujestvo
+aktsionerno druzhestvo sus spetsialna investitsionna tsel
+amba
+and company
+anonimi etaireia
+anonimi viomichaniki emboriki etaireia
+ans
+ao
+aps
+as
+as oy
+asa
+asoy
+associacao comunitaria dos moradores
+association des coproprietaires de
+at
+atomikis epicheirisis
+ay
+ba
+bhd
+bl
+bm
+bt
+bv
+bvba
+c por a
+ca
+cic
+cio
+co
+commv
+company
+coop
+corp
+corporation
+cpt
+crl
+cv
+cvba
+cvoa
+cxa
+da
+dat
+dd
+derzhavne aktsionerne tovarystvo
+dno
+dochp
+doo
+dooel
+dp
+drujestvo s ogranichena otgovornost
+drustvo sa ogranicenom odgovornoscu
+ead
+ec
+ednolichen turgovetz
+ednolichno aktsionerno druzhestvo
+ednolichno druzhestvo s ogranichena otgovornost
+ee
+eg
+egmbh
+ehf
+ei
+eingetragene genossenschaft mit beschrankter haftpflicht
+eirl
+ek
+ekfm
+ekfr
+ent
+eood
+ep
+epe
+esv
+et
+etaireia periorismenis efthinis
+etat
+eterorrithmi etaireia
+eu
+eurl
+ev
+exploitation agricole a responsabilite limitee
+fa
+fcp
+fgup
+fie
+fizychna osoba pidpryyemets
+fkf
+fkp
+fmba
+fop
+g/s
+gag
+gbr
+gesbr
+gesellschaft mit beschrankter haftung
+ggmbh
+gie
+gk
+gmbh
+gmbh & co kg
+gmbh & co kgaa
+gmbh & co ohg
+gp
+gruppa kompanij
+gte
+gufen youxian gongsi)
+hb
+hf
+i/s
+idiotiki kefalaiouchiki etaireia
+ij
+ik
+ike
+iks
+inc
+incorporated
+intreprindere individuala
+intreprinderea individuala
+ip
+jtd
+k/s
+kao
+kb
+kd
+kda
+kf
+kft
+kg
+kgaa
+kht
+kk
+kkt
+kom spol
+komanditna spolocnost
+komanditni spolecnost
+komanditno drustvo
+komanditno druzhestvo
+komanditno druzhestvo s aktzii
+komandytne tovarystvo
+kommanditgesellschaft
+koop
+ks
+kt
+kv
+ky
+lda
+limited
+llc
+lllp
+llp
+lp
+ltd
+ltda
+mb
+mbh
+mbh & co kg
+mchj
+mepe
+monoprosopi etaireia periorismenis efthinis
+mpp
+nl
+nuf
+nv
+nyrt
+oaj
+oao
+obrt
+od
+oe
+og
+ohf
+ohg
+ok
+omorrithmi etaireia
+omorrithmi viomichaniki emboriki etaireia
+ong
+ood
+ooo
+organizatie nonguvernamentala
+ortacko drustvo
+ou
+ovee
+oy
+oyj
+p/s
+pao
+partg
+partg mbb
+partgmbb
+pat
+pc
+peec
+persoana fizica autorizata
+pfa
+plc
+plc ltd
+pllc
+povne tovarystvo
+pp
+prat
+preduzetnik
+private
+prytvatne aktsionerne tovarystvo
+pryvatne pidpryyemstvo
+ps
+pse
+psu
+pt
+pte
+pte ltd
+pty ltd
+publichne aktsionerne tovarystvo
+pvt ltd
+pzii
+qk
+qmj
+rhf
+rt
+rup
+s de rl
+s de rl de cv
+s en c
+s r o
+sa
+sa de cv
+saa
+sab
+sabiedriba ar ierobezotu atbildibu
+sad
+sae
+sagl
+sal
+saoc
+saog
+sapa
+sapi
+sarl
+sas
+sasu
+sc
+sca
+sccl
+sce i
+sci
+scoop
+scop
+scpa
+scra
+scrl
+scs
+sd
+sdn bhd
+se
+se & co kg
+se & co kgaa
+secs
+sem
+sep
+ses
+sf
+sgps
+sgr
+sha
+shpk
+sia
+sicav
+ska
+sl
+sll
+slne
+sm pte ltd
+smba
+snc
+soccol
+societate cu raspundere limitata
+societatea cu raspundere limitata
+societatea cu raspundere limitata cu proprietar unic
+societatea in comandita pe actiuni
+societatea in comandita simpla
+societatea in nume colectiv
+societatea pe actiuni
+societati de persoane
+societe civile immobiliere
+sogepa
+sp
+sp z oo
+sp zoo
+spa
+spj
+spk
+spol s r o
+spol s ro
+spol s ro v likvidaci
+spol s ro v likvidacii
+spol sro
+spol sro v likvidaci
+spol sro v likvidacii
+spolecenstvi vlastniku jednotek
+spolecnost s rucenim omezenym
+spolka komandytowa
+spolka z ograniczona odpowiedzialnoscia
+spolka z ograniczona odpowiedzialnoscia likwidacji
+spolka z oo
+spolocnost s rucenim obmedzenym
+spp
+sprl
+srl
+srl cu proprietar unic
+sro
+sro v likvidacii
+ss
+stg
+stichting
+stiftung & co kg
+subiratelno druzhestvo
+suc de descendants
+syndicat de la copropriete du
+t:mi
+taa
+tapui
+tavarystva z abmezhavanaj adkaznascyu
+tdv
+teo
+tmi
+tob
+tov
+tovarystvo z dodatkvoiu vidpovidalnistiu
+tovarystvo z obmezhenoiu vidpovidalnistiu
+uab
+ud
+ug
+ug & co kg
+ug (haftungsbeschrankt)
+ug (haftungsbeschrankt) & co kg
+ug haftungsbeschrankt
+uk
+ultd
+unlimited
+unltd
+up
+vat
+vea obch spol
+vereniging van mede eigenaars van
+vidkryte aktsionerne tovarystvo
+vof
+vos
+vzw
+wuxian zeren gongsi
+xk
+xt
+xxk
+yk
+yoaj
+youxian gongsi
+youxian zeren gufen gongsi
+zakrytae akcyyanernae tavarystva
+zakryte aktsionerne tovarystvo
+zakrytoe akcionernoe obshhestvo
+zao
+zat
+zrt
+ανωνυμη βιομηχανικη εμπορικη εταιρεια
+ανωνυμη εταιρεια
+ατομικησ επιχειρησησ
+επε
+εταιρεια περιορισμενησ ευθυνησ
+ετερορρυθμη εταιρια
+ιδιωτικη κεφαλαιουχικη εταιρεια
+μεπε
+μονοπροσωπη επε
+οβεε
+οε
+ομορρυθμη βιομηχανικη εμπορικη εταιρεια
+ομορρυθμη εταιρεια
+аат
+аб
+автономная некоммерческая организация
+ад
+адкрытае акцыянернае таварыства
+адсиц
+акционерно дружество
+акционерно дружество със специална инвестиционна цел
+акционерное общество
+акціонерне товариство
+ано
+ао
+артель
+ат
+благотворительное учреждение
+благотворительныи фонд
+бо
+бф
+вiдкрите акцiонерне товариство
+ва
+ват
+вк
+вкксу
+вытворчае аб'яднанне
+ган
+гау
+гбу
+гк
+гку
+го
+государственная академия наук
+государственная компания
+государственная корпорация
+государственное автономное учреждение
+государственное бюджетное учреждение
+государственное казенное учреждение
+государственное унитарное предприятие
+громадська організація
+группа компании
+гс
+гупс
+даз
+дат
+дачэрняя кампанія
+державне акціонерне товариство
+до
+дочп
+дп
+дружество с ограничена отговорност
+еад
+едноличен търговец
+еднолично акционерно дружество
+еднолично дружество с ограничена отговорност
+еоод
+ет
+жбк
+закрите акцiонерне товариство
+закрытае акцыянернае таварыства
+закрытое акционерное общество
+зао
+зат
+зіі
+индивидуальныи предприниматель
+иностранное общество с ограниченнои ответственностью
+интегрированная структура
+иооо
+ип
+казенное предприятие
+канцэрн
+кб
+кд
+кда
+ко
+колхоз
+командитне товариство
+командитно дружество
+командитно дружество с акции
+коммандитное товарищество
+кооперативное хозяиство
+коопхоз
+кп
+крестьянское хозяиство
+кс
+кт
+кх
+мау
+мбу
+межправительственная международная организация
+мкп
+мку
+ммо
+мпп
+муниципальное автономное учреждение
+муниципальное бюджетное учреждение
+муниципальное казенное предприятие
+муниципальное казенное учреждение
+муниципальное унитарное предприятие
+муп
+негосударственныи пенсионныи фонд
+неправительственная международная организация
+нмо
+нпф
+оао
+оас
+общественное учреждение
+общественныи фонд
+общество с дополнительнои ответственностью
+общество с ограниченнои ответственностью
+одв
+одо
+оинно
+ок
+омс
+оо
+оог
+оод
+ооо
+оп
+ор
+осбб
+осн
+осс
+отделение иностраннои некоммерческои неправительственнои организации
+открытое акционерное общество
+оу
+оф
+пt
+пао
+пат
+пзіі
+пк
+по
+повне товариство
+пог
+полное товарищество
+пп
+ппк
+прат
+приватне акціонерне товариство
+приватне підприємство
+производственныи кооператив
+пск
+пт
+публичное акционерное общество
+публичноправовая компания
+публічне акціонерне товариство
+пфо
+піі
+ра
+ран
+религиозная организация
+релігіина організація
+республиканское унитарное предприятие
+ро
+россииская академия наук
+руп
+рыболовецкая артель
+са
+свк
+сд
+сельскохозяиственная артель
+сельскохозяиственныи производственныи кооператив
+ск
+совместное общество с ограниченнои ответственностью
+сок
+сооо
+сп
+сп у формі тов
+спд
+спк
+сс
+сст
+ст
+събирателно дружество
+таа
+таварыства з абмежаванаи адказнасцю
+таварыства з дадатковаи адказнасцю
+тб
+тда
+тдв
+тзов
+тк
+тов
+товариство з додатковою відповідальністю
+товариство з обмеженою відповідальністю
+товарищество на вере
+транснацыяльны канцэрн
+тс
+унитарное предприятие
+унітарнае прадпрыемства
+уп
+учреждение
+фб
+фг
+фгау
+фгбу
+фгку
+фгуп
+федеральное государственное автономное учреждение
+федеральное государственное бюджетное учреждение
+федеральное государственное казенное учреждение
+федеральное государственное унитарное предприятие
+федеральное казенное предприятие
+фермерское хозяиство
+фкп
+фонд
+фоп
+фпг
+фх
+фізична особа підприємець
+фінансовопромислова група
+хк
+хо
+хозяиственное общество
+хозяиственное партнерство
+хозяиственное товарищество
+холдинговая компания
+холдынг
+хп
+хт
+частное предприятие
+частное производственно торговое унитарное предприятие
+частное торговое унитарное предприятие
+частное транспортное унитарное предприятие
+частное унитарное предприятие
+частное учреждение
+чп
+чтуп
+чу
+чуп
+экологическии фонд
+эф
+іп
+上市公司
+公司集团
+公司集團
+担保有限公司
+擔保有限公司
+无限责任公司
+有限公司
+有限合伙
+有限合夥
+有限責任公司
+有限責任股份公司
+有限责任
+有限责任公司
+有限责任股份公司
+無限責任公司
+私人公司
+股份公司
+股份有限公司
+集团公司
+集團公司

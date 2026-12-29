@@ -470,6 +470,23 @@ async fn undo_page(
     after(tx, call.auth, seen, &Output::Public(json(&saved)?)).await
 }
 
+async fn save_customer(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    kind: &str,
+    save: serde_json::Value,
+) -> Result<(), ErrorCode> {
+    match kind {
+        "contact" => drop(crate::contacts::contact_save(tx, call, unjson(save)?).await?),
+        "company" => {
+            drop(crate::crm::companies::company_save(tx, call, unjson(save)?).await?);
+        }
+        "contact_note" => drop(crate::contacts::note_save(tx, call, unjson(save)?).await?),
+        _ => return Err(InvalidTransition),
+    }
+    Ok(())
+}
+
 /// Projects, milestones, cycles, labels, views, contacts and their notes share one shape: a full save under a revision.
 async fn undo_save(
     tx: &mut Tx<'_>,
@@ -480,6 +497,7 @@ async fn undo_save(
     changes: &[Change],
     created: bool,
 ) -> Result<(), ErrorCode> {
+    use crate::crm::{companies, hand};
     use crate::{contacts, projects};
     let workspace = viewer.workspace;
     let (table, current, audience) = match kind {
@@ -537,6 +555,11 @@ async fn undo_save(
             let audience = contacts::audience(tx, workspace, id).await?;
             ("contacts", contact.map(|v| json(&v)), audience)
         }
+        "company" => {
+            let company = companies::companies(tx, viewer, &[id]).await?.pop();
+            let audience = companies::audience(tx, workspace, id).await?;
+            ("companies", company.map(|v| json(&v)), audience)
+        }
         "contact_note" => {
             let note = contacts::notes(tx, viewer, &[id]).await?.pop();
             let audience = match &note {
@@ -558,7 +581,11 @@ async fn undo_save(
             .map(|c| json(&c)),
         (other, _) => other,
     };
-    let current = current.ok_or(StaleRevision)??;
+    let mut current = current.ok_or(StaleRevision)??;
+    let customer = matches!(kind, "contact" | "company" | "contact_note");
+    if customer {
+        current = hand::forgiving(current, changes);
+    }
     let mut value = reverted(current.clone(), changes)?;
     let rev = current["rev"].clone();
     if created {
@@ -567,14 +594,9 @@ async fn undo_save(
         }
         // Somebody may have quoted a contact or a note, so these are archived, by the same rules as
         // any other save. The rest holds no text of its own: without a row, nothing about it is shown.
-        if matches!(kind, "contact" | "contact_note") {
+        if customer {
             let taken = serde_json::json!({"id":id,"expected":rev,"archived":true});
-            if kind == "contact" {
-                contacts::contact_save(tx, call, unjson(taken)?).await?;
-            } else {
-                contacts::note_save(tx, call, unjson(taken)?).await?;
-            }
-            return Ok(());
+            return save_customer(tx, call, kind, taken).await;
         }
         let bound: bool = sqlx::query_scalar(
             "SELECT $2='project' AND EXISTS(SELECT FROM connectors WHERE workspace_id=$1 AND config->>'project'=$3)",
@@ -610,14 +632,9 @@ async fn undo_save(
         return around.stage(tx, call.auth, false).await;
     }
     // A save of a customer changes only what it names.
-    if matches!(kind, "contact" | "contact_note") {
-        let save = crate::crm::hand::put_back(&current, &value, changes);
-        if kind == "contact" {
-            contacts::contact_save(tx, call, unjson(save)?).await?;
-        } else {
-            contacts::note_save(tx, call, unjson(save)?).await?;
-        }
-        return Ok(());
+    if customer {
+        let save = hand::put_back(&current, &value, changes);
+        return save_customer(tx, call, kind, save).await;
     }
     let fields = value.as_object_mut().ok_or(Unavailable)?;
     fields.remove("rev");
