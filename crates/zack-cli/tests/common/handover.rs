@@ -415,3 +415,160 @@ async fn an_offer_becomes_a_card_and_nothing_more() {
     child.kill().await.unwrap();
     assert!(shop.desk.starts().is_empty() && shop.claim().is_none());
 }
+
+/// Nobody is left who could stop it, and somebody else may have the issue soon.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_does_not_outlive_the_last_sign_of_its_computer() {
+    let shop = Shop::new().await;
+    let home = shop.desk.bench.home.0.clone();
+    fs::write(home.join("busy"), "").unwrap();
+    fs::write(home.join("leaves"), "").unwrap();
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    shop.starts(Value::Null).await;
+    let run = || -> Option<Value> {
+        let run = fs::read(shop.place().join("run.json")).ok()?;
+        serde_json::from_slice(&run).ok()
+    };
+    until("the client", || {
+        run().is_some_and(|run| run["open"] == true)
+    })
+    .await;
+    let client = run().unwrap()["client"].as_str().unwrap().to_owned();
+    child.kill().await.unwrap();
+    // A listener that is only started again finds it at work.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(zack_cli::seat::runs(&client));
+    let alive = shop.profile().join("alive");
+    let at: i64 = fs::read_to_string(&alive).unwrap().parse().unwrap();
+    fs::write(&alive, (at - 181).to_string()).unwrap();
+    let started = fs::read_to_string(home.join("leaves")).unwrap();
+    let there = |pid: &str| zack_cli::os::born(pid.parse().unwrap()).is_some();
+    until("the end of all it started", || {
+        !zack_cli::seat::runs(&client) && !started.lines().any(there)
+    })
+    .await;
+    // Back again it says why, and starts nothing.
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    until("a card", || !shop.cards().is_empty()).await;
+    child.kill().await.unwrap();
+    assert!(
+        shop.cards()[0].contains("no connection"),
+        "{:?}",
+        shop.cards()
+    );
+    assert_eq!(shop.desk.starts().len(), 1);
+}
+
+/// The file is there and may run, and what it needs is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broken_client_took_nothing_over() {
+    let shop = Shop::new().await;
+    let commit = git(&shop.repo, "rev-parse HEAD");
+    let files = json!({"commit":commit,"by":"Other","at":"2026-01-02T03:04:05Z"});
+    let handed = json!({"from":"Other","noted":true,"files":files});
+    let bin = shop.repo.with_file_name("bin");
+    fs::rename(bin.join("claude"), bin.join("away")).unwrap();
+    fs::write(bin.join("claude"), "#!/gone/interpreter\n").unwrap();
+    chmod(&bin.join("claude"), 0o755);
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    shop.starts(handed.clone()).await;
+    until("a card", || !shop.cards().is_empty()).await;
+    assert!(shop.cards()[0].contains("It did not start"));
+    assert!(shop.comments().is_empty());
+    assert!(shop.desk.mock.to("/api/v1/runner/arrived").is_empty());
+    until("the end", || !shop.place().join("run.json").exists()).await;
+    // It is repaired, and the same files are in the same folder.
+    fs::rename(bin.join("away"), bin.join("claude")).unwrap();
+    shop.starts(handed).await;
+    until("the word", || !shop.comments().is_empty()).await;
+    child.kill().await.unwrap();
+    assert!(shop.comments()[0].starts_with("Taken over from Other"));
+    assert!(shop.desk.starts()[0].contains("branch zack/z-5,"));
+}
+
+/// The one who gets it reads that something is missing, and where the rest is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_gets_a_part_reads_that_it_is_one() {
+    for (person, part) in [(true, false), (true, true), (false, true), (false, false)] {
+        let shop = Shop::new().await;
+        shop.holds(1);
+        shop.desk_of(1);
+        fs::write(shop.repo.join("file"), "two").unwrap();
+        if part {
+            fs::write(shop.repo.join(".env.example"), "x").unwrap();
+        }
+        let mut leaving = shop.leaving();
+        leaving[0]["person"] = if person { json!("Mara") } else { Value::Null };
+        shop.says(json!({ "leaving": leaving }));
+        let (mut child, _) = listener(&shop.desk.bench).await;
+        until("the departure", || !shop.left().is_empty()).await;
+        child.kill().await.unwrap();
+        let commit = shop.left()[0]["commit"].as_str().unwrap().to_owned();
+        let has = git(&shop.repo, &format!("ls-tree --name-only {commit}"));
+        assert!(!has.contains(".env.example"));
+        let said = shop.comments();
+        match (person, part) {
+            (false, false) => assert!(said.is_empty()),
+            (true, false) => assert_eq!(said, ["All files are on the branch zack/z-5."]),
+            (_, true) => {
+                let start =
+                    format!("Part of the files is on the branch zack/z-5, commit {commit}.");
+                assert!(said[0].starts_with(&start), "{said:?}");
+            }
+        }
+    }
+}
+
+/// The person named another clone, and has not allowed it in the browser yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn work_goes_on_in_the_folder_that_the_server_names() {
+    for allowed in [false, true] {
+        let shop = Shop::new().await;
+        let other = shop.repo.with_file_name("second");
+        git(shop.repo.parent().unwrap(), "clone -q origin second");
+        let mut consent: Value =
+            serde_json::from_slice(&fs::read(shop.profile().join("consent.json")).unwrap())
+                .unwrap();
+        consent["more"] = json!([[PROJECT, other]]);
+        shop.write("consent.json", &consent, &shop.profile());
+        let folder = if allowed { &other } else { &shop.repo };
+        let (mut task, mut known) = (shop.task(Value::Null), shop.known(""));
+        (task["folder"], known["folder"]) = (json!(folder), json!(folder));
+        shop.says(json!({"issues":[task],"then":known}));
+        let (mut child, _) = listener(&shop.desk.bench).await;
+        until("the client", || !shop.desk.starts().is_empty()).await;
+        child.kill().await.unwrap();
+        let name = folder.file_name().unwrap().to_string_lossy();
+        assert!(folder.with_file_name(format!("{name}.zack/z-5")).exists());
+    }
+}
+
+/// It was packed and then the power failed. Meanwhile the person switched this computer off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_packed_needs_a_yes_to_go() {
+    let shop = Shop::new().await;
+    shop.holds(1);
+    let commit = git(&shop.repo, "rev-parse HEAD");
+    let packed = |ask: &mut zack_cli::asks::Ask| {
+        ask.stand = true;
+        ask.leaves = Some(zack_cli::asks::Leaves {
+            since: chrono::Utc::now(),
+            gone: false,
+            told: true,
+            out: Some(zack_cli::asks::Out {
+                commit: Some(commit.clone()),
+                noted: true,
+                branch: None,
+                words: None,
+            }),
+        });
+    };
+    shop.desk.asks().change(ISSUE, packed).unwrap();
+    shop.says(json!({"on":false,"leaving":shop.leaving()}));
+    let (mut child, _) = listener(&shop.desk.bench).await;
+    until("the departure", || !shop.left().is_empty()).await;
+    child.kill().await.unwrap();
+    assert_eq!(shop.left()[0]["commit"], Value::Null);
+    assert!(shop.cards()[0].contains("did not allow this folder"));
+    assert_eq!(git(&shop.repo, "ls-remote origin refs/heads/zack/*"), "");
+}

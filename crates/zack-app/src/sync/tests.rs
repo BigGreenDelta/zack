@@ -994,6 +994,8 @@ struct Fake {
     pages: Vec<(u16, Value)>,
     /// What `inbox.list` answers. It is a read, so `seen` does not list it.
     cards: Vec<Value>,
+    /// Where the agents are.
+    places: Value,
     /// Rows besides the ones of `rows()`, part of every pull.
     more: Vec<Row>,
     /// How the hits of a search were found.
@@ -1245,6 +1247,11 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             200,
             json!({"workspace": workspace, "actor": actor, "connection": connection, "via": via}),
         )
+    } else if line.contains("/runner/places?") {
+        match &f.places {
+            Value::Null => (404, json!({"error": {"code": "not_found"}})),
+            places => (200, places.clone()),
+        }
     } else if line.contains(SYNC) && !f.pages.is_empty() {
         let at = line.split_once("&cursor=").map_or("0", |(_, at)| at);
         f.pages[at.parse::<usize>().unwrap()].clone()
@@ -5286,4 +5293,49 @@ fn the_choice_says_where_an_agent_is() {
     s.find_places();
     hears(&mut s, &about, Readiness::Ready);
     assert!(s.ov.is_none());
+}
+
+/// "Ready" is true for a moment. Once nobody can say it any more the open menu has only the names.
+#[test]
+fn a_choice_says_nothing_that_is_too_old() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    let issue = |s: &State| {
+        let mut all = s.db.issues.iter();
+        all.find(|i| i.remote.is_some()).map(|i| i.id.clone())
+    };
+    wait(&mut ui, "an issue", |s| {
+        issue(s).is_some() && s.db.person("codex-hetzner").is_some()
+    });
+    let agent = ui.state.db.person("codex-hetzner").unwrap();
+    let agent = agent.remote.clone().unwrap().id;
+    let ready = json!([{"agent":agent,"state":"ready","computers":["Laptop"]}]);
+    fake.lock().unwrap().places = ready.clone();
+    let which = issue(&ui.state).unwrap();
+    ui.update(|s, tx| s.run(Act::Open(which.clone()), tx));
+    ui.frame(1.0);
+    ui.update(|s, tx| s.run(Act::PropMenu(crate::state::Prop::Who, vec![which]), tx));
+    ui.frame(1.0);
+    let says = |s: &State| {
+        let Some(crate::state::Overlay::Menu(m)) = &s.ov else {
+            panic!("the menu closed");
+        };
+        m.items.iter().any(|i| i.text.ends_with("Laptop · ready"))
+    };
+    let again = |ui: &mut Window| {
+        let about = ui.state.placing.clone();
+        ui.state.live.as_mut().unwrap().places(about);
+    };
+    // Only this question fails, and then the whole server.
+    for pages in [vec![], vec![(0, Value::Null)]] {
+        wait(&mut ui, "ready", says);
+        fake.lock().unwrap().places = Value::Null;
+        fake.lock().unwrap().pages = pages;
+        again(&mut ui);
+        wait(&mut ui, "only the names", |s| !says(s));
+        fake.lock().unwrap().places = ready.clone();
+        fake.lock().unwrap().pages.clear();
+        again(&mut ui);
+    }
 }
