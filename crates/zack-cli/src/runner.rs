@@ -184,10 +184,8 @@ impl Run {
             said += " The notes are older than the last work.";
         }
         said += &format!(" {}", spoken(self.talk.as_ref()));
-        if let Some(talk) = &self.talk {
-            if !talk.open {
-                said += " It opens when the person there says yes.";
-            }
+        if self.talk.as_ref().is_some_and(|talk| !talk.open) {
+            said += " It opens when the person there says yes.";
         }
         Some(said)
     }
