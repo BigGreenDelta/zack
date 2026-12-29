@@ -1,51 +1,75 @@
-"""What runs inside the two containers of run.py.
+"""What runs inside the containers of run.py, and what local.py uses of it.
 
-    inside.py far <port>            hands on this machine for whoever connects, `zack hands` per connection
-    inside.py line <host> <port> …  the other end: stdin and stdout
-    inside.py model <port> <log>    a model that does what the last message says: CALL <tool> <json>
-    inside.py names <log>           a resolver that knows no name and writes down who was asked for
-    inside.py ask <socket> <json>   one question to `zack agent`, by hand
-    inside.py raw <host> <port> <level> <json>  one request to the hands, by hand
+    inside.py pipe <port> <host> <port>  whatever connects to this port of this machine gets to that one
+    inside.py person <log> <link> <code> the first person of a new server: signs in and approves a computer
+    inside.py ssh <zack> …               in the place of `ssh`: what it should run over there runs here
+    inside.py model <port> <log>         a model that does what the last message says: CALL <tool> <json>
+    inside.py names <log>                a resolver that knows no name and writes down who was asked for
+    inside.py ask <socket> <json>        one question to `zack agent`, by hand
+    inside.py raw <name> <level> <json>  one request to the hands on another computer, by hand
 """
-import http.server, json, os, pathlib, socket, struct, subprocess, sys, threading
+import http.server, json, os, re, socket, struct, subprocess, sys, threading, time, urllib.parse, urllib.request
+
+WHO = "mara@example.test"
 
 
-def pump(read, write, done):
-    while data := read():
-        write(data)
-    done()
+def pump(one, other):
+    try:
+        while data := one.recv(65536):
+            other.sendall(data)
+        other.shutdown(socket.SHUT_WR)
+    except OSError:
+        one.close(), other.close()
 
 
-def far(port):
-    server = socket.create_server(("0.0.0.0", int(port)))
+def pipe(port, host, to):
+    server = socket.create_server(("127.0.0.1", int(port)))
     while True:
         line, _ = server.accept()
-        threading.Thread(target=hands, args=(line,), daemon=True).start()
+        try:
+            there = socket.create_connection((host, int(to)), 10)
+        except OSError:
+            line.close()
+            continue
+        there.settimeout(None)
+        for pair in ((line, there), (there, line)):
+            threading.Thread(target=pump, args=pair, daemon=True).start()
 
 
-def hands(line):
-    with line.makefile("rb") as read:
-        level, seconds = read.readline().decode().split()
-        # A shorter time for the test of the end. The far machine decides about its own time anyway.
-        limit = pathlib.Path("/tmp/limit")
-        if limit.exists():
-            seconds = limit.read_text().strip()
-        child = subprocess.Popen(["zack", "hands", level, seconds], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
-        threading.Thread(target=pump, args=(lambda: read.read1(65536), child.stdin.write, child.stdin.close), daemon=True).start()
-        pump(lambda: child.stdout.read(65536), line.sendall, lambda: line.shutdown(socket.SHUT_RDWR))
+def person(log, link, code):
+    class Stay(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *_):
+            return None
+
+    browser = urllib.request.build_opener(Stay)
+    where = urllib.parse.urlsplit(link)
+    origin, cookies = f"{where.scheme}://{where.netloc}", []
+
+    def send(path, body=None, kind="application/json"):
+        head = {"Origin": origin, "Content-Type": kind, "Cookie": "; ".join(cookies)}
+        try:
+            with browser.open(urllib.request.Request(origin + path, body and body.encode(), head), timeout=30) as answer:
+                cookies.extend(line.split(";")[0] for line in answer.headers.get_all("Set-Cookie", []))
+                return answer.read().decode()
+        except urllib.error.HTTPError as answer:
+            if answer.code != 303:
+                sys.exit(f"{path}: {answer.code} {answer.read().decode()}")
+
+    asked = json.loads(send("/api/auth/email", json.dumps({"email": WHO})))
+    for _ in range(100):
+        if found := re.search(rf"Sign-in code for {re.escape(WHO)}: (\w+)", open(log).read()):
+            break
+        time.sleep(0.05)
+    send("/api/auth/verify", json.dumps({"challenge_id": asked["challenge_id"], "code": found[1]}))
+    page = send(where.path)
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page)
+    send(where.path, urllib.parse.urlencode({"csrf": csrf[1], "action": "approve", "code": code}), "application/x-www-form-urlencoded")
 
 
-def connected(host, port, level, seconds):
-    line = socket.create_connection((host, int(port)))
-    line.sendall(f"{level} {seconds}\n".encode())
-    return line
-
-
-def line(host, port, level, seconds):
-    to = connected(host, port, level, seconds)
-    out = lambda data: (sys.stdout.buffer.write(data), sys.stdout.buffer.flush())
-    threading.Thread(target=pump, args=(lambda: os.read(0, 65536), to.sendall, lambda: to.shutdown(socket.SHUT_WR)), daemon=True).start()
-    pump(lambda: to.recv(65536), out, lambda: None)
+def ssh(zack, *args):
+    program, *rest = args[-1].split()
+    assert program == "zack" and args[-2] == "--", args
+    sys.exit(subprocess.run([zack, *rest]).returncode)
 
 
 def model(port, log):
@@ -98,10 +122,10 @@ def names(log):
         server.sendto(question[:2] + b"\x81\x83" + question[4:6] + b"\0\0\0\0\0\0" + question[12:at + 5], who)
 
 
-def exactly(line, count):
+def exactly(read, count):
     data = b""
     while len(data) < count:
-        more = line.recv(count - len(data))
+        more = read(count - len(data))
         if not more:
             sys.exit("the line closed")
         data += more
@@ -114,23 +138,25 @@ def ask(path, question):
     for letter, data in ((b"q", question.encode()), (b"d", b"")):
         line.sendall(struct.pack(">I", len(data) + 1) + letter + data)
     while True:
-        length = struct.unpack(">I", exactly(line, 4))[0]
-        letter, data = exactly(line, 1), exactly(line, length - 1)
+        length = struct.unpack(">I", exactly(line.recv, 4))[0]
+        letter, data = exactly(line.recv, 1), exactly(line.recv, length - 1)
         print(letter.decode(), data.decode())
         if letter != b"o":
             return
 
 
-def raw(host, port, level, request):
-    line = connected(host, port, level, 60)
-    data = request.encode()
-    line.sendall(struct.pack(">IBII", len(data) + 9, 1, 7, len(data)) + data)
+def raw(name, level, request):
+    hands = subprocess.Popen(["zack", "on", name, "--", "zack", "hands", level, "60"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+    data, read = request.encode(), hands.stdout.read
+    hands.stdin.write(struct.pack(">IBII", len(data) + 9, 1, 7, len(data)) + data)
     while True:
-        length = struct.unpack(">I", exactly(line, 4))[0]
-        kind, number, size = struct.unpack(">BII", exactly(line, 9))
-        rest = exactly(line, length - 9)
+        length = struct.unpack(">I", exactly(read, 4))[0]
+        kind, number, size = struct.unpack(">BII", exactly(read, 9))
+        rest = exactly(read, length - 9)
         if number == 7:
             print(kind, rest[:size].decode())
+            hands.stdin.close()
+            hands.wait(10)
             return
 
 

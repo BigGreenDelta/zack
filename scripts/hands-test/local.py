@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The agent on a real Windows, macOS or Linux: the real `zack`, the real Pi, a scripted model and no account. run.py proves
-what stays at home, which needs two machines. This proves that it starts and works on this system, on this computer and
-with its hands on another one, which here is the same one.
+what stays at home and the way to the other computer. This proves that it starts and works on this system, on this
+computer and with its hands on another one, which here is the same one.
 
     local.py <zack> <empty folder>
 
@@ -141,17 +141,30 @@ def without_bash():
     terminal.leave()
 
 
+def there():
+    """The way of run.py needs a server. Here `ssh` runs on this computer what it should run over there."""
+    folder = OUT / "bin"
+    folder.mkdir(exist_ok=True)
+    line = f'"{sys.executable}" "{HERE / "inside.py"}" ssh "{ZACK}"'
+    if WINDOWS:
+        (folder / "ssh.cmd").write_text(f"@{line} %*\n")
+    else:
+        (folder / "ssh").write_text(f'#!/bin/sh\nexec {line} "$@"\n')
+        (folder / "ssh").chmod(0o700)
+    return {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}
+
+
 def on_another_computer():
-    terminal = Terminal("--on", "FAR-PC", "--through", str(ZACK), "hands")
+    terminal = Terminal("--on", "far-pc", more=there())
     terminal.sees("min left")
     works(terminal, "powershell" if WINDOWS else "bash", HOME / "far.txt")
     terminal.leave()
-    terminal.sees("Everything that the agent started on FAR-PC has stopped.")
+    terminal.sees("Everything that the agent started on far-pc has stopped.")
     true("the visit left nothing", not any((ROOT / "agent" / "visits").iterdir()))
 
 
 def only_looking():
-    terminal = Terminal("--on", "FAR-PC", "--look", "--through", str(ZACK), "hands")
+    terminal = Terminal("--on", "far-pc", "--look", more=there())
     terminal.sees("only looking")
     true("it reads", "Grüße" in terminal.call("read", path=str(HOME / "far.txt")))
     true("it lists", "far.txt" in terminal.call("ls"))
