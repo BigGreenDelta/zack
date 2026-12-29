@@ -102,7 +102,7 @@ fn words_that_look_like_missing_issues_stay_visible_and_editable() {
         assert!(says(&ui, &format!("{line}!")));
         assert_eq!(ui.md(), format!("{line}!"));
     }
-    let mixed = Ui::of("{Z-1}\n{UTF-8}");
+    let mixed = Ui::of("{Z-42}\n{UTF-8}");
     assert!(says(&mixed, "{UTF-8}"));
 }
 
