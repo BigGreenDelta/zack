@@ -1,4 +1,4 @@
-use super::{Picture, Preview};
+use super::{Loaded, Picture, Preview};
 use crate::sync::files::Session;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rune::{ImageLimits, Pixels, RasterFormat};
@@ -106,10 +106,14 @@ pub(super) async fn load(
     session: Session,
     id: Id,
     cached: Option<Cached>,
-) -> Option<(Preview, Option<Cached>)> {
+    resident: Option<u32>,
+) -> Option<Loaded> {
     // Check the current parent even on a hit. Completed file ids are immutable.
     let first = part(&session, id, 0, 1).await?;
     checked(&first, 0, first.size, 1)?;
+    if let Some(size) = resident {
+        return (size == first.size).then_some(Loaded::Checked);
+    }
     let mut preview = Preview {
         name: first.name,
         size: first.size,
@@ -120,11 +124,11 @@ pub(super) async fn load(
         first.mime.as_str(),
         "image/png" | "image/jpeg" | "image/gif" | "image/webp"
     ) {
-        return Some((preview, None));
+        return Some(Loaded::New(preview, None));
     }
     if first.size > PICTURE {
         preview.note = Some("Too large to preview");
-        return Some((preview, None));
+        return Some(Loaded::New(preview, None));
     }
     let cached = cached.filter(|f| f.size == first.size);
     let mut bytes = Vec::new();
@@ -150,7 +154,7 @@ pub(super) async fn load(
         if preview.picture.is_none() {
             preview.note = Some("Too large or invalid");
         }
-        Some((preview, cached))
+        Some(Loaded::New(preview, cached))
     })
     .await
     .ok()?
@@ -233,7 +237,7 @@ mod tests {
                 picture: Some(photo.clone()),
                 note: None,
             };
-            files.complete(id, Some((preview, None)));
+            files.complete(id, Some(Loaded::New(preview, None)));
             assert_eq!(files.previews[&id].picture.is_some(), n <= 7);
             assert_eq!(files.previews[&id].note.is_some(), n == 8);
         }

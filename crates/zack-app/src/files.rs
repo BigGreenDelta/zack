@@ -34,12 +34,15 @@ pub(crate) struct Files {
     shown: HashMap<String, Id>,
     cache: HashMap<Id, read::Cached>,
     checked: HashMap<Id, f64>,
-    loading: Option<(Id, Receiver<Loaded>)>,
+    loading: Option<(Id, Receiver<Option<Loaded>>)>,
     saving: Option<(Id, Receiver<Saved>)>,
     upload: Option<upload::Upload>,
 }
 
-type Loaded = Option<(Preview, Option<read::Cached>)>;
+enum Loaded {
+    Checked,
+    New(Preview, Option<read::Cached>),
+}
 type Saved = Result<(), &'static str>;
 
 impl Files {
@@ -65,10 +68,13 @@ impl Files {
         self.large = None;
     }
 
-    fn complete(&mut self, id: Id, answer: Loaded) {
+    fn complete(&mut self, id: Id, answer: Option<Loaded>) {
+        if matches!(answer, Some(Loaded::Checked)) {
+            return;
+        }
         self.cache.remove(&id);
         self.previews.remove(&id);
-        let Some((mut preview, cached)) = answer else {
+        let Some(Loaded::New(mut preview, cached)) = answer else {
             if self.large == Some(id) {
                 self.large = None;
             }
@@ -131,8 +137,19 @@ impl Files {
                 .find(|id| self.checked.get(id).is_none_or(|at| now - at >= 20.0))
                 .copied()
         {
-            let cached = self.cache.remove(&id);
-            if let Some(rx) = connection.start(move |session| read::load(session, id, cached)) {
+            let resident = self
+                .previews
+                .get(&id)
+                .filter(|p| p.picture.is_some())
+                .map(|p| p.size);
+            let cached = if resident.is_some() {
+                None
+            } else {
+                self.cache.remove(&id)
+            };
+            if let Some(rx) =
+                connection.start(move |session| read::load(session, id, cached, resident))
+            {
                 self.loading = Some((id, rx));
             } else {
                 self.invalidate();

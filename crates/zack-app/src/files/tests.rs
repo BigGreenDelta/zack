@@ -89,22 +89,24 @@ async fn each_read_checks_the_parent_even_on_disk_and_a_refusal_drops_the_pictur
     )
     .await;
     let id = Id::new_v4();
-    let (preview, _) = connection
-        .start(move |s| read::load(s, id, None))
+    let Some(Loaded::New(preview, _)) = connection
+        .start(move |s| read::load(s, id, None, None))
         .unwrap()
         .await
         .unwrap()
-        .unwrap();
+    else {
+        panic!("missing preview")
+    };
     assert_eq!(preview.picture.as_ref().unwrap().pixels.size(), (2, 1));
     let dir = std::env::temp_dir().join(id.to_string());
     std::fs::create_dir(&dir).unwrap();
     let cached = read::Cached::store(&dir, &bytes).unwrap();
     let mut files = Files::default();
-    files.complete(id, Some((preview, Some(cached))));
+    files.complete(id, Some(Loaded::New(preview, Some(cached))));
     files.large = Some(id);
     let cached = files.cache.remove(&id);
     let result = connection
-        .start(move |s| read::load(s, id, cached))
+        .start(move |s| read::load(s, id, cached, None))
         .unwrap()
         .await
         .unwrap();
@@ -421,7 +423,8 @@ async fn a_workspace_update_rechecks_without_closing_or_discarding_pictures() {
         }),
         note: None,
     };
-    s.files.complete(id, Some((preview, Some(cached))));
+    s.files
+        .complete(id, Some(Loaded::New(preview, Some(cached))));
     s.files.large = Some(id);
     s.files.checked.insert(id, 1.);
     s.receive(vec![crate::sync::News::Db(Box::new(s.db.clone()))], 2.);
@@ -508,4 +511,36 @@ async fn mixed_clipboard_pastes_the_text_without_uploading_the_picture() {
     rt.frame(0.7);
     assert_eq!(rt.state.comment.text, text);
     assert!(rt.state.files.upload.is_none());
+}
+
+#[tokio::test]
+async fn an_existing_picture_needs_only_an_access_check_even_without_disk_cache() {
+    let (connection, _login, requests) = server("file.get", vec![(200, part(&png(), 1))]).await;
+    let mut s = issue(connection);
+    let id = Id::new_v4();
+    let pixels = Pixels::from_rgba(2, 1, vec![255; 8]);
+    let signature = pixels.signature();
+    s.files.previews.insert(
+        id,
+        Preview {
+            name: "map.png".into(),
+            size: png().len() as u32,
+            picture: Some(Picture { pixels, width: 2 }),
+            note: None,
+        },
+    );
+    s.files.large = Some(id);
+    s.poll_files(1., &mut Tx::default());
+    let (_, rx) = s.files.loading.take().unwrap();
+    s.files.complete(id, rx.await.unwrap());
+    assert_eq!(
+        s.files.previews[&id]
+            .picture
+            .as_ref()
+            .unwrap()
+            .pixels
+            .signature(),
+        signature
+    );
+    assert_eq!(requests.await.unwrap()[0]["limit"], 1);
 }
