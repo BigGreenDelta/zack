@@ -2954,7 +2954,8 @@ async fn ops_names_all_and_explains_one() {
             "request.stop",
             "key.revoke",
             "key.receive",
-            "key.call"
+            "key.call",
+            "screen.use",
         ]
     );
     let call = out(&run(&["--name", "key.call"]).await);

@@ -263,16 +263,16 @@ mod tests {
     #[tokio::test]
     async fn a_call_that_was_given_up_never_gets_there() {
         let (calls, mut there, carries) = line();
-        let ask = async |text: &str| {
+        let ask = |text: &str| {
             let (reply, answer) = oneshot::channel();
             let call = json!({"tool":"computer","args":{"actions":[{"insert":text}]}});
-            calls.send((call, reply)).await.unwrap();
+            calls.try_send((call, reply)).unwrap();
             answer
         };
-        let first = ask("one").await;
+        let first = ask("one");
         assert!(reads(&mut there).await.unwrap().to_string().contains("one"));
-        drop(ask("two").await);
-        let third = ask("three").await;
+        drop(ask("two"));
+        let third = ask("three");
         let done = |id: u64| format!("{}\n", json!({"id":id,"result":{}}));
         there.write_all(done(1).as_bytes()).await.unwrap();
         assert!(first.await.unwrap().is_ok());
