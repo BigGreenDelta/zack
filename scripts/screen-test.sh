@@ -19,6 +19,8 @@ for _ in $(seq 100); do [ -s "$place/number" ] && break; sleep 0.1; done
 [ -s "$place/number" ] || { cat "$place/xvfb.log" >&2; exit 1; }
 export DISPLAY=:$(cat "$place/number") GTK_MODULES=gail:atk-bridge NO_AT_BRIDGE=0
 unset WAYLAND_DISPLAY XAUTHORITY
+# .cargo/config.toml lets no test reach the network. This one gets cua-driver.
+export HTTPS_PROXY=
 export XDG_CONFIG_HOME=$place/config XDG_CACHE_HOME=$place/cache GSETTINGS_BACKEND=memory
 # shellcheck disable=SC2016 # the inner shell reads its own variables
 dbus-run-session -- bash -c '

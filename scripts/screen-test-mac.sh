@@ -4,6 +4,8 @@
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "Only for CI." >&2; exit 1; }
 cd "$(dirname "$0")/.."
+# .cargo/config.toml lets no test reach the network. This one gets cua-driver.
+export HTTPS_PROXY=
 run() { cargo test --locked -p zack-cli --lib -- --ignored --nocapture the_real_one_types; }
 program=$(ZACK_TEST_ONLY_INSTALL=1 run | sed -n 's/^.*program: //p')
 app=${program%/Contents/MacOS/*}

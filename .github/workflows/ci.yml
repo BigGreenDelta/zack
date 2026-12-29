@@ -356,6 +356,8 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         run: cargo test --locked -p zack-cli --lib -- --ignored --nocapture the_real_one_types
+        env:
+          HTTPS_PROXY: "" # .cargo/config.toml lets no test reach the network. This one gets cua-driver.
       - name: What a person sees
         if: ${{ !cancelled() }}
         timeout-minutes: 10
