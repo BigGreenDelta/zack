@@ -1369,11 +1369,14 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let to = f.said.min(from + most);
         let line = |n: usize| {
             json!({"id": Id::from_u128(n as u128 + 1), "source": "slack", "kind": "message",
-            "at": AT, "author": "Mara", "title": format!("Line {n}"), "link": null})
+            "at": AT, "author": "Mara", "title": format!("Line {n}")})
         };
         let lines: Vec<Value> = (from..to).map(line).collect();
-        let cursor = (to < f.said).then(|| to.to_string());
-        let said = json!({"warning": "w", "items": lines, "cursor": cursor, "total_count": f.said});
+        let mut said = json!({"warning": "w", "items": lines, "total_count": f.said});
+        // What is not there is left out, a null would be refused.
+        if to < f.said {
+            said["cursor"] = json!(to.to_string());
+        }
         let data = json!({"items": [{"id": ask["id"], "sources": said}], "total_count": 1});
         (200, json!({"data": data, "seq": f.rev.to_string()}))
     } else if line.ends_with("/op/inbox.list") {
