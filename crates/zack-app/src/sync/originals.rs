@@ -200,9 +200,11 @@ fn plain(text: &str) -> String {
 fn downloads() -> PathBuf {
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     let home = env(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    let home = home.map(PathBuf::from);
     let folder = env("XDG_DOWNLOAD_DIR").map(PathBuf::from);
-    let folder = folder.or_else(|| Some(PathBuf::from(home?).join("Downloads")));
-    let folder = folder.filter(|f| f.is_dir());
+    let folder = folder.or_else(|| Some(home.as_ref()?.join("Downloads")));
+    // Everybody can read the temporary folder, so the home folder comes first.
+    let folder = folder.filter(|f| f.is_dir()).or(home);
     folder.unwrap_or_else(std::env::temp_dir)
 }
 /// Never over a file that is there. The same file again stays one.

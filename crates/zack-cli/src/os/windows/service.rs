@@ -188,6 +188,10 @@ pub fn service_file(
     }
     Ok((file, format!("{line}\r\n{}\r\n", exe.display())))
 }
+/// 0.1 did not run on Windows.
+pub fn from_0_1(_store: &Store, _id: &str, _file: &[u8]) -> bool {
+    false
+}
 pub fn service_files(store: &Store, id: &str, _homes: &Homes) -> [PathBuf; 1] {
     [store.root().join(file_name(id))]
 }

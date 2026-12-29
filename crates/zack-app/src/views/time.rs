@@ -22,7 +22,7 @@ const WEEK: f32 = 520.0;
 const DAY: f32 = 60.0;
 const DAY_TIGHT: f32 = 46.0;
 const TOTAL: f32 = 64.0;
-const PAID: f32 = 72.0;
+const PAID: f32 = 88.0;
 const AMOUNT: f32 = 124.0;
 
 fn act(a: TimeAct) -> Act {
