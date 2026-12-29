@@ -270,10 +270,10 @@ impl State {
         self.house_sync();
         if self.house.behind {
             let text = "Still getting their version. Save again in a moment.";
-            return self.warn(text.into(), ToastAct::None);
+            return self.warn(text, ToastAct::None);
         }
         if self.house_theirs(own).is_some() {
-            return self.warn("Choose a version first.".into(), ToastAct::None);
+            return self.warn("Choose a version first.", ToastAct::None);
         }
         let rules = self.house_box_mut(own);
         let md = rules.text.text.trim_end().to_string();
