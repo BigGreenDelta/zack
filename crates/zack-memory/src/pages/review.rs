@@ -16,6 +16,9 @@ pub async fn review(
         .await?
         .filter(|p| !p.archived)
         .ok_or(ErrorCode::NotFound)?;
+    if matches!(House::of(&page.slug), Some(House::Own(id)) if id != viewer.actor) {
+        return Err(ErrorCode::Forbidden);
+    }
     if page.rev != input.expected.get() {
         return Err(ErrorCode::StaleRevision);
     }

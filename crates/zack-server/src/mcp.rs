@@ -626,6 +626,7 @@ impl Named {
                     match (field, row) {
                         ("id", Some(kind)) => self.rows.insert(access::object(kind, id)),
                         // Facts and page versions quote their page.
+                        ("parent", Some("page")) => self.rows.insert(access::object("page", id)),
                         ("page", _) => self.rows.insert(access::object("page", id)),
                         // A note quotes what was said to its contact.
                         ("contact", _) => self.rows.insert(access::object("contact", id)),
@@ -665,6 +666,7 @@ impl Named {
                 let proposal = map.get("type").is_some_and(|t| t == "proposal");
                 for (name, value) in map {
                     let row = match name.as_str() {
+                        "parent" if row == Some("page") => row,
                         "items" | "id" | "current" | "outcome" => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
@@ -1233,6 +1235,8 @@ mod tests {
             json!({ "items": [{ "source": { "ref": format!("page:{}", id(4)), "rev": "1" } }] }),
         );
         assert_eq!(rows, [named("page", 4)]);
+        let [rows, _] = list("page.list", json!({"items":[{"id":id(2),"parent":id(4)}]}));
+        assert_eq!(rows, [named("page", 2), named("page", 4)]);
         // A staged page has no page yet, only its proposal.
         let [rows, _] = list(
             "page.save",

@@ -153,6 +153,10 @@ pub(super) async fn wiki_page(
     } else {
         buttons += &button("fix", t!("wiki.fix"));
     }
+    if matches!(zack_proto::House::of(&page.slug), Some(zack_proto::House::Own(id)) if id != p.actor)
+    {
+        buttons.clear();
+    }
     let open = phone::opening(app, caller, &format!("/wiki/{}", page.id));
     let _ = write!(
         main,

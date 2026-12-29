@@ -2248,6 +2248,19 @@ async fn a_hidden_fact_id_is_no_obstacle_and_stays_untouched() {
 #[tokio::test]
 async fn only_a_person_can_review_a_visible_version() {
     let w = World::new().await;
+    let own = w
+        .page(w.ada, &House::Own(w.ada).slug(), "Rules", "Ask first")
+        .await;
+    let check = PageReviewInput {
+        id: own.id,
+        expected: own.rev,
+        action: PageAction::Check,
+    };
+    assert_eq!(
+        write!(w, w.bob, pages::review, check.clone()),
+        Err(ErrorCode::Forbidden)
+    );
+    write!(w, w.ada, pages::review, check).unwrap();
     let page = w.page(w.ada, "guide", "Guide", "Open on Monday").await;
     let change = |expected, action| PageReviewInput {
         id: page.id,

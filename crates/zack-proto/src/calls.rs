@@ -559,6 +559,27 @@ mod tests {
     }
 
     #[test]
+    fn an_older_wiki_keeps_proof_quotes_and_gets_no_review_fields() {
+        let older = "key-call,2026-12";
+        let mut answer = json!({"items":[{"review":{"fixed":true},"evidence":{"quote":"Here"}}]});
+        leave_out("page.history", older, &mut answer);
+        assert_eq!(answer, json!({"items":[{"evidence":{"quote":"Here"}}]}));
+        let mut snapshot = json!({"objects":[
+            {"kind":"page","data":{"review":{"due":true}}},
+            {"kind":"fact","data":{"source":"Guide","quote":"Here","source_ref":"wiki:guide"}}
+        ]});
+        let mut current = snapshot.clone();
+        leave_out_of_page(&knows(), &mut current);
+        assert_eq!(current, snapshot);
+        leave_out_of_page(older, &mut snapshot);
+        assert_eq!(snapshot["objects"][0]["data"], json!({}));
+        assert_eq!(
+            snapshot["objects"][1]["data"],
+            json!({"source_ref":"wiki:guide"})
+        );
+    }
+
+    #[test]
     fn a_host_is_an_exact_name_and_never_an_address() {
         for ok in ["api.stripe.com", "a.b", "xn--bcher-kva.example", "0.a1"] {
             assert!(ok.parse::<Host>().is_ok(), "{ok}");
