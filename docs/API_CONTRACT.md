@@ -29,9 +29,9 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 7 | `event.list` | read | `subject?:Ref,P` | `List<Event>` | zack_read |
 | 8 | `event.undo` | destructive | `event_id:Id` | `Event` | zack_write |
 | 9 | `project.list` | read | `id?:Id,archived?:bool,P` | `List<ProjectDetail>` | zack_read |
-| 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,evidence?:Proof` | `Project` | zack_write |
-| 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date` | `Milestone` | zack_write |
-| 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date` | `Cycle` | zack_write |
+| 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,color?:Color\|null,evidence?:Proof` | `Project` | zack_write |
+| 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date,archived?:bool` | `Milestone` | zack_write |
+| 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date,archived?:bool` | `Cycle` | zack_write |
 | 13 | `label.save` | write | `S,name:str,color:str,evidence?:Proof` | `Label` | zack_write |
 | 14 | `view.save` | write | `S,name:str,filter:Filter,layout:Layout,visibility:Scope` | `View` | zack_write |
 | 15 | `contact.list` | read | `project?:Id,id?:Id,stage?:Stage,archived?:bool,P` | `List<ContactDetail>` | zack_read |
@@ -98,8 +98,9 @@ Proof = {note:str,source_ref:Ref,quote?:str}
 Tier = firma | produkt | beratung
 Side = sales | produkt
 Health = on_track | at_risk | off_track | unknown
+Color = tide | clay | moss | plum | ochre | rose | slate | pine
 Project = Row + {name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,
-  health:Health,archived:bool}
+  health:Health,archived:bool,color?:Color}
 Milestone = Row + {project:Id,name:str,due_on?:Date}
 Cycle = Row + {project?:Id,name:str,start:Date,end:Date}
 Label = Row + {name:str,color:str}

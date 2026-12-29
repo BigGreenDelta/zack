@@ -2094,6 +2094,60 @@ async fn a_brief_stays_small() {
 
 // ---- Catalog, people, connectors ----
 
+/// The colour stays until somebody changes it. A milestone and a cycle are closed by people only, and
+/// one undo brings them back.
+#[tokio::test]
+async fn a_project_has_a_colour_and_what_is_over_is_closed() {
+    let w = World::new().await;
+    let app = id();
+    let project = |expected: &str, more: Value| {
+        let mut v = json!({"id":app,"expected":expected,"name":"App","slug":"app","tier":"firma",
+            "health":"unknown","archived":false});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        v
+    };
+    let saved = w
+        .ok(w.ada, "project.save", project("0", json!({"color":"rose"})))
+        .await;
+    assert_eq!(saved["color"], "rose");
+    let saved = w
+        .ok(w.ada, "project.save", project("1", json!({"goal":"Ship"})))
+        .await;
+    assert_eq!(saved["color"], "rose", "left out it stays");
+    let saved = w
+        .ok(w.ada, "project.save", project("2", json!({"color":null})))
+        .await;
+    assert!(saved.get("color").is_none());
+
+    for (op, mut row) in [
+        ("milestone.save", json!({"project":app,"name":"Beta"})),
+        (
+            "cycle.save",
+            json!({"name":"W1","start":"2027-01-04","end":"2027-01-11"}),
+        ),
+    ] {
+        row["id"] = id().into();
+        row["expected"] = "0".into();
+        w.ok(w.ada, op, row.clone()).await;
+        row["expected"] = "1".into();
+        row["archived"] = true.into();
+        assert_eq!(w.err(w.ada_agent, op, row.clone()).await, Forbidden);
+        w.ok(w.ada, op, row.clone()).await;
+        let closed = w.last_event(w.ada, op).await;
+        let mut late = row.clone();
+        late["expected"] = "2".into();
+        late.as_object_mut().unwrap().remove("archived");
+        assert_eq!(w.err(w.ada, op, late).await, NotFound, "{op}: it is closed");
+        w.undo(w.ada, &closed).await.unwrap();
+        row["expected"] = "3".into();
+        row["name"] = "Open".into();
+        row.as_object_mut().unwrap().remove("archived");
+        assert_eq!(w.ok(w.ada, op, row).await["name"], "Open");
+    }
+}
+
 #[tokio::test]
 async fn the_catalog_keeps_its_rules() {
     let w = World::new().await;
