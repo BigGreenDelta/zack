@@ -1273,6 +1273,12 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     } else if line.ends_with("/op/inbox.list") {
         let data = json!({"items": f.cards, "total_count": f.cards.len()});
         (200, json!({"data": data, "seq": f.rev.to_string()}))
+    } else if line.ends_with("/op/issue.get") {
+        // Which files an open issue has.
+        (
+            200,
+            json!({"data": {"files": []}, "seq": f.rev.to_string()}),
+        )
     } else if line.ends_with("/search") {
         let by = f.found_by;
         let hit = |id: &str| json!({"source": {"ref": id, "rev": "1"}, "found_by": by});
@@ -1310,7 +1316,8 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
         let more = std::mem::take(&mut f.then_denied);
         f.denied.extend(more);
     }
-    let read = refusal.is_none() && line.ends_with("/op/inbox.list");
+    let reads = ["/op/inbox.list", "/op/issue.get"];
+    let read = refusal.is_none() && reads.iter().any(|op| line.ends_with(op));
     f.seen.extend((!read).then(|| Seen {
         line,
         head,
