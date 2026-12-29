@@ -822,10 +822,10 @@ async fn the_last_edit_stays_when_an_older_one_comes_later() {
 /// Somebody who follows the page has to end up with a server that works.
 #[test]
 fn the_pages_name_every_setting() {
-    let deploy = include_str!("../../../../docs/DEPLOY.md");
+    let settings = include_str!("../../../../docs/settings.md");
     let slack = include_str!("../../../../docs/slack.md");
     for name in ["SIGNING_SECRET", "CLIENT_ID", "CLIENT_SECRET", "DELIVERY"] {
         let name = format!("`ZACK_SLACK_{name}`");
-        assert!(deploy.contains(&name) && slack.contains(&name), "{name}");
+        assert!(settings.contains(&name) && slack.contains(&name), "{name}");
     }
 }

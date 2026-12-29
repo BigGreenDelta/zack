@@ -1,9 +1,8 @@
-# Help a customer
+# Help a customer: what can go wrong
 
 A customer calls and something does not work. In Zack you choose **Help a customer**, on the contact or
 with Cmd K. They open a link, press "Show my screen" and share it in their browser. You see it in
-yours. They install nothing and need no account. This page says who has to agree, what can go wrong and
-what answers it.
+yours. How to use it stands in [Help a customer](customer.md). This page is about the risks and the limits.
 
 It only shows. There is no pointer, no keyboard and no mouse of ours on their computer.
 
@@ -94,5 +93,3 @@ Chrome, Edge and Firefox on a computer. Safari is turned away and sent to anothe
 cannot write the small pictures this uses, and nothing here was proven in it. Phones and tablets cannot show their screen in a browser. The page says so and
 shows the address to type on the computer. On a Mac the browser itself needs the permission Screen
 Recording once, and the page says where.
-
-`scripts/help-test/run.py` plays all of this with a real server and real browsers.

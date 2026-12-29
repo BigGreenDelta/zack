@@ -1,9 +1,9 @@
-# Issues that start their agent
+# Work that starts by itself: what can go wrong
 
 A person assigns an issue to an agent and moves it to `todo`. On a computer that said yes, the agent
 starts by itself in a git worktree of its own, asks in Zack when it needs something, goes on with the
-answer and hands in a result card. This page says what can go wrong and what answers it. The idea is
-that of [Symphony](https://github.com/openai/symphony). No text or code of it is in here.
+answer and hands in a result card. How to use it stands in [Let agents work on issues](work.md). This page
+is about the risks. The idea comes from [Symphony](https://github.com/openai/symphony).
 
 ## Who can say yes
 
@@ -18,8 +18,7 @@ Nothing starts unless all of these are true at the same moment. Each one is off 
 | This issue | a person assigns it and a person moves it to `todo` | the audit trail |
 | At a usage limit another agent goes on with it | the same person as the first, in the browser. Without it the work waits | server, on the connection |
 
-The switches are a page with a form, `/runner`. They are no operation, so no agent tool, no command and
-no API token reaches them. The server never starts anything. It answers what is ready, and the listener
+The switches are on the page `/runner`. No agent tool, no command and no API token reaches them. The server never starts anything. It answers what is ready, and the listener
 on the computer decides. It starts Claude Code, Codex or OpenCode, whichever `zack runner on` found or
 was told with `--client`, on macOS and Linux.
 
@@ -28,7 +27,7 @@ was told with `--client`, on macOS and Linux.
 | Threat | Answer | What remains |
 |---|---|---|
 | An agent switches it on, or adds a folder | The page takes a browser session and a form token, never a bearer token. `zack runner on` only notes the folder and opens the page. | A program with the person's browser session is the person. |
-| An agent gives itself or another agent work | The last assignment and the last move to `todo` have to be by the agent's own person. Others count only if that person allowed work from anyone. Only the app, the browser and a Slack button count as a person: not an API token, not the GitHub connection. | The app keeps its sign-in in a file of the same user. Whoever reads that file can write as the person. It is the same limit as everywhere in Zack. |
+| An agent gives itself or another agent work | The last assignment and the last move to `todo` have to be by the agent's own person. Others count only if that person allowed work from anyone. Only the app, the browser and a Slack button count as a person: not an API token, not the GitHub connection. | The app keeps its sign-in in a file of the same user. Whoever reads that file can write as the person. |
 | An agent reopens or restarts its own work | Its own move to `todo` starts nothing. The runner never makes that move either. | None known. |
 | The text changes after the person said go | A change of title, text, project or audience by anybody else after that holds the issue back until a person moves it to `todo` again. The computer looks once more right before the start. | Comments still arrive. The prompt calls them information. |
 | An outsider writes orders into a comment, a mail or Slack | It never starts anything, and the prompt says that words of others are no order. | The person assigns an issue whose own text is poisoned. The client's permissions are the wall then. |
@@ -85,17 +84,14 @@ One small file on the computer holds the one issue at work. Each step is in it b
 ### OpenCode
 
 OpenCode 2.6.7 does everything in `opencode run` without a question: any command, files outside of its
-folder, the web, and tools through its `execute`. We tried each of them. The variable
-`OPENCODE_PERMISSION` changes nothing there. A rule `ask` does: in `run` it means no, also through
-`execute`. So the runner starts it with `OPENCODE_CONFIG_CONTENT`, which counts after all files: `ask`
-for commands, for other folders and for the web. What the person's own global settings say about one of
-these stays as it is. So who wants tests to run allows them there, as for Claude Code.
+folder, the web, and tools through its `execute`. A rule `ask` means no there. So the runner sets `ask`
+for commands, for other folders and for the web, in `OPENCODE_CONFIG_CONTENT`, which counts after all files.
+What your own global settings say about one of these stays. To let it run tests, allow them there.
 
 ## Handing over
 
-Changing who works on an issue is the handover. A person picks somebody else on an issue that is in
-progress, in the app or on the phone, and nothing else. The work goes from any agent on any computer to
-any other: Claude Code, Codex and OpenCode, or to a person.
+A person changes who works on an issue that is in progress, in the app or on the phone. The work then goes
+from any agent on any computer to any other, or to a person.
 
 Each time an agent begins an issue is one run, one row on the server. It says which claim that was, on
 which computer, whose files it starts with, whether its client got to work, and later how it left: with

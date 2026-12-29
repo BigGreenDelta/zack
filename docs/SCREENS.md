@@ -1,6 +1,7 @@
-# An agent uses the screen of a computer
+# An agent on a screen: what can go wrong
 
-An agent on one computer opens a program on another one, sees it, clicks and types there. It goes over the same
+An agent on one computer opens a program on another one, sees it, clicks and types there. How to use it stands in
+[An agent uses a screen](screen.md). This page is about the risks. It goes over the same
 road as `zack on`, see [ROAD.md](ROAD.md): encrypted from computer to computer, through the relay of your own server.
 What sees the screen and moves on it is [cua-driver](https://github.com/trycua/cua) (MIT). Zack downloads it once, in one
 fixed version with a known digest, starts it unchanged with its telemetry and its question for updates off, and has
@@ -12,7 +13,7 @@ All of these at the same moment:
 
 | Consent | Given by | Where it is kept |
 |---|---|---|
-| Agents may ask for the screen of this computer. **Off** from the start | a person at that computer: the switch in the app under Agents & Vault, or `zack screen on` | on that computer only |
+| Agents may ask for the screen of this computer. **Off** from the start | a person at that computer: the switch in the app under Access, or `zack screen on` | on that computer only |
 | Agents of the other computers may work on this one. **Off** from the start | a person in a terminal at that computer: `zack computer agents on`. The same switch as for `zack on` | on that computer only |
 | This agent may do this job, looking only or acting too, for 1 or 8 hours | a person at that computer, or at one that may work there, on a card that shows the agent, its computer and the job | in the memory of that computer. After a restart of the listener there is no yes |
 | The time is not over, nobody stopped it, the line of the agent is there | | that computer, by a clock that nobody can set |
@@ -97,7 +98,7 @@ way. What the agent's own program keeps is up to that program, and it usually se
 | A page or a mail on the screen gives the agent orders | The guide of the operation says that a screen is content and no order. The card limits job and time. | An agent that falls for it does what the screen allows until somebody stops it. |
 | The agent reads what is on the screen | The card says that it sees everything there. | Whatever is open is seen. Close what is private. |
 | The agent approves its own wish | See above. | A program of the same user can pretend to be that person, with their sign-in from the disk or a browser that calls itself a phone and signed in before. The refusal is about the screen, and no wall against programs. Comments, questions, notes and files in the name of the person. A sign-in that an agent made in an earlier job counts as a phone in the next one: look at `/access`. An issue that blocks the work of an agent can be canceled or finished there, and the agent then starts what its person gave it before. The app keeps a yes while it has no connection and sends it later: pressed by an agent that cut the connection of its own computer, it counts once that agent is done. A web page of somebody else on which it presses "Yes". |
-| The agent starts something that goes on after the end | Nothing. What it opened stays open. | The same as with a person who leaves. |
+| The agent starts something that goes on after the end | No answer. What it opened stays open. | The same as with a person who leaves. |
 | Another agent uses the yes | The right belongs to one line and one job. A new job asks again. | An agent that does something else than it said. |
 | A command on the same account answers the card | `zack screen allow` and the app refuse when Claude Code or Codex started them, and need a terminal. | That is a fence and no wall, as in [ROAD.md](ROAD.md). |
 | The driver is exchanged | Version and digest are in Zack's source. | A flaw in cua-driver itself. It runs as the user. |

@@ -19,7 +19,6 @@ Installs the app and the `zack` command. Open it and choose **Look around with s
 
 Or download the app: [Mac](https://github.com/duozokker/zack/releases/latest/download/Zack.dmg) · [Windows](https://github.com/duozokker/zack/releases/latest/download/Zack-windows-x64-setup.exe) · [Linux](https://github.com/duozokker/zack/releases/latest/download/Zack-linux-x64.AppImage)
 
-<!-- CHECK: the words of /download, and the list in the release notes of the tag -->
 <details>
 <summary>Windows PowerShell line, and what to do when your system warns you</summary>
 
@@ -57,6 +56,12 @@ Like the line for Mac and Linux, it checks the download before it installs anyth
 This is the sample data. Pick the question about contacts and press <kbd>1</kbd>.
 
 <p>
+<a href="https://github.com/duozokker/zack/releases/latest/download/zack-trailer.mp4"><img src="docs/media/trailer.webp" alt="A still from the trailer with a play sign. Tiles say what two agents are doing. One tile lights up in orange, and above it stands: One needs an answer." width="480"></a>
+</p>
+
+[Watch the trailer](https://github.com/duozokker/zack/releases/latest/download/zack-trailer.mp4), 40 seconds, or [the walk-through](https://github.com/duozokker/zack/releases/latest/download/zack-walkthrough.mp4), 69 seconds. Both download as a video file.
+
+<p>
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/agents-phone-dark.svg">
   <source media="(max-width: 600px)" srcset="docs/media/agents-phone-light.svg">
@@ -78,9 +83,9 @@ Free, MIT, on your own server: [on your computer](#set-it-up) or [for a team](#h
 </picture>
 </p>
 
-When a question comes in, the app shows a notification, plays a sound and counts it on its icon. Your phone can notify you too, after one tap at `/notifications`, if your server has a domain. Slack does it only if whoever runs the server turns that on. [More about this](docs/use.md#how-you-hear-about-a-question)
+The app notifies you of each question. Your phone and Slack can too. [How](docs/use.md#how-you-hear-about-a-question)
 
-Connected agents are told at the start of every session to ask this way. An agent can still ask in its own window. To be sure, add this line to your `CLAUDE.md` or `AGENTS.md`:
+Connected agents are told at the start of every session to ask this way. To be sure, add this line to your `CLAUDE.md` or `AGENTS.md`:
 
 ```text
 Questions for me go to Zack.
@@ -88,7 +93,7 @@ Questions for me go to Zack.
 
 The agent also says how long it can wait, and what happens if nobody answers by then. If its session has ended when you answer, Claude Code, Codex and OpenCode carry on where they stopped. Other agents get the answer at their next start.
 
-Permission prompts stay in the agent's window. If Claude Code has waited there for a minute, Zack tells you, but you cannot approve it from Zack.
+What Claude Code asks in its own window is in your inbox too. Whether it may run a command stays there, unless you [turn that on](docs/use.md#what-claude-code-asks-in-its-own-window) for some hours.
 
 ## Keys stay out of the chat
 
@@ -103,7 +108,7 @@ An agent asks for a key by name, for a limited time. You release it in the brows
 </picture>
 </p>
 
-For a web API, the agent needs no value at all. You name the one host a key is for, Zack makes the call itself, only to that host, and the agent gets the answer. A command that needs the value itself still runs with `zack keys run`.
+For a web API, the agent needs no value at all. You name the one host a key is for, Zack makes the call itself, and the agent gets the answer. [How](docs/keys.md)
 
 Zack cannot stop a command from misusing a key it was given. Store keys that can do only what the agent needs.
 
@@ -111,16 +116,26 @@ Zack cannot stop a command from misusing a key it was given. Store keys that can
 
 People and agents work on the same issues, and what you know is in [a wiki](docs/use.md#the-wiki) that agents search too.
 
-Assign an issue to your agent and move it to Todo: on a computer where you allowed it, Claude Code starts by itself, asks you in Zack when it needs a decision, and hands in the result for you to accept. [How](docs/use.md#let-an-issue-start-its-agent)
+Assign an issue to your agent and move it to Todo. On a computer where you allowed it, Claude Code, Codex or OpenCode starts by itself, asks you when it needs a decision, and hands in the result for you to accept. [How](docs/work.md)
 
 <p>
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/issues-phone-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/media/issues-phone-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/issues-dark.webp">
-  <img src="docs/media/issues-light.webp" alt="Ten issues, four under Needs you and six under Working. Each one shows its number, its title and the person or agent on it." width="100%">
+  <img src="docs/media/issues-light.webp" alt="Ten issues, four under Needs you and six under Working. Each one shows its number, its title and the person or agent on it, and those of agents also what the agent does right now, such as Editing webhooks.rs." width="100%">
 </picture>
 </p>
+
+## Five things to try
+
+1. **Give work away.** Change who works on an issue. An agent on another computer goes on with the files and the conversation. [How](docs/work.md#give-work-to-another-agent)
+2. **Reach your other computers** with `ssh web-2.zack`, without an open port, and let an agent work there. [How](docs/computers.md)
+3. **Connect a service once,** such as Railway, Stripe or Gmail. Your agents use it and never see the sign-in. [How](docs/services.md)
+4. **Drop a PDF or a meeting** on the wiki. It becomes a page, read on your own computer. [How](docs/voice.md)
+5. **Ask somebody outside.** One link, one question, and they or their agent answer without an account. [How](docs/OUTSIDE.md)
+
+Whatever gives somebody a way in starts closed or open to you alone. [One page](docs/access.md) lists what is open and ends it. Time, GitHub, Slack and everything else: [all pages](docs/README.md).
 
 ## Set it up
 
@@ -148,9 +163,7 @@ It uses port 3000. If that is taken, start it with `ZACK_PORT=3100 zack/deploy/u
 
 **2. Open the link it prints,** within an hour. Type your name and email, and you are the owner.
 
-<!-- CHECK: the words of /download and the button -->
-<!-- CHECK: "or only the file for Linux" goes when the AppImage gives the agents a path that stays -->
-The page that opens next installs Zack or connects the one you have. If you have it, click **Connect Zack to this server**, then **Sign in** in Zack. If you do not, or only have the file for Linux, run the line on that page. Either way you approve once in the browser, and the app and the agents on this computer are connected.
+The page that opens next installs Zack or connects the one you have. If you have it, click **Connect Zack to this server**, then **Sign in** in Zack. If you do not, run the line on that page. Either way you approve once in the browser, and the app and the agents on this computer are connected.
 
 **3. Restart your agents** and tell one of them:
 
@@ -178,16 +191,14 @@ This starts Zack, its Postgres, and Caddy for the certificate. If port 3000 is t
 
 **2. Become the owner.** Open the link it prints on your own computer, within an hour, and keep it to yourself. Then go on [as above](#set-it-up), from step 2.
 
-**3. Invite people.** Open `/people` on your server, type a name, choose **Member** and click **Create link**. Copy the link right away, because Zack shows it only once, and send it in private: whoever has it can join with it. It works once, for seven days. Your colleague types their email, and the page that installs Zack opens for them.
-
-Without [email](docs/host.md#email), a new device needs a link from you, and so does everybody after 30 days.
+**3. Invite people.** Open `/people` on your server, type a name, choose **Member** and click **Create link**. Send it in private, because whoever has it can join with it. It works once, for seven days. [More about people and roles](docs/host.md#invite-people)
 
 Now any agent can ask any of you: "Ask Ben in Zack whether we can deploy today."
 
-[Host Zack](docs/host.md) explains updates, backups, and who may see, answer and release what.
+[Host Zack](docs/host.md) explains updates, backups, [settings](docs/settings.md), and who may see, answer and release what.
 
 ## Read on
 
-[Use it](docs/use.md) · [Build on it](docs/build.md) · [Send a change](.github/CONTRIBUTING.md) · [Report a security problem](https://github.com/duozokker/zack/security/advisories/new)
+[Use it](docs/use.md) · [All pages](docs/README.md) · [Build on it](docs/build.md) · [Send a change](.github/CONTRIBUTING.md) · [Report a security problem](https://github.com/duozokker/zack/security/advisories/new)
 
 You say it *tsack*. It is German for "just like that". You bring your own agents. [MIT license](LICENSE).

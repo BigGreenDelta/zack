@@ -5,7 +5,7 @@ name: Desktop release (v2)
 #
 # It uses no R2 credentials and never touches the v1 update channel.
 #
-# Per release, with names that never change (docs/DEPLOY.md lists them):
+# Per release, with names that never change (docs/releasing.md lists them):
 # Zack.dmg, Zack-macos.zip, Zack-linux-x64.tar.gz, .tar.zst and .AppImage,
 # Zack-windows-x64-setup.exe and .zip, zack-<target> (the bare CLI), install.sh, install.ps1, latest.json
 # (what installed apps ask for updates), SHA256SUMS, and its signatures

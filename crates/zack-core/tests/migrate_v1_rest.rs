@@ -68,7 +68,7 @@ async fn repair(source: &str, v2: &PgPool, dry: bool) -> Result<RestReport, Stri
 async fn rest_run(source: &str, v2: &PgPool, run: Run<'_>) -> Result<RestReport, String> {
     migrate_v1_rest(source, v2, &name_of(v2).await, run).await
 }
-/// As a person asks for it, see docs/DEPLOY.md.
+/// As a person asks for it, see docs/from-v1.md.
 async fn name_of(pool: &PgPool) -> String {
     let sql = "SELECT current_database()||'@'||system_identifier FROM pg_control_system()";
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()

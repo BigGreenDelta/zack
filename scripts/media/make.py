@@ -25,6 +25,7 @@ ASKED = [RAIL, (0.2, "j")]  # the question of codex-mini, with three plain optio
 # Then somebody presses 1, and j to pass the key request, because keys are released in the browser.
 ANSWERED = [*ASKED, (12, "1"), (14, "j")]  # by second 24 the app has put its messages away
 PAGE = (212, 66, 664, 462)  # the wiki page in a window of 680 points
+SCREEN = "screen-00000000-0000-0000-0000-000000000001"  # the card on which an agent asks for a screen
 WIDE = 794  # points the window fills of the 838 a README has, at double size
 
 
@@ -36,13 +37,24 @@ def captures():
             yield f"{name}1-{theme}", scene, size, scale, ANSWERED, 24, None
         for name, scale in (("card", 2), ("pcard", 957 / 395)):
             yield f"{name}-{theme}", scene, (860, 1000), scale, ASKED, 11, "decision"
-        issues, wiki = [RAIL, (0.1, "g"), (0.15, "a")], [RAIL, (0.1, "g"), (0.15, "w"), (0.6, "=page-refunds")]
-        # These heights end between two rows.
-        yield f"issues-{theme}", scene, (860, 499), 2 * WIDE / 860, issues, 1, None
+        wiki = [RAIL, (0.1, "g"), (0.15, "w"), (0.6, "=page-refunds")]
+        # The list with what each agent is doing. These heights end between two rows.
+        now = f"now-list-{theme}"
+        yield f"issues-{theme}", now, (980, 499), 2 * WIDE / 980, [RAIL], 1, None
         yield f"wiki-{theme}", scene, (830, 448), 2 * WIDE / 830, wiki, 2, None
         # A phone gets the same list without the columns in the middle, and the page without its tree.
-        yield f"pissues-{theme}", scene, (860, 499), 3 * 0.82, issues, 1, None
+        yield f"pissues-{theme}", scene, (860, 499), 3 * 0.82, [RAIL, (0.1, "g"), (0.15, "a")], 1, None
         yield f"pwiki-{theme}", scene, (680, 700), 957 / 452, wiki, 2, PAGE
+        # The week of docs/hours.md. A narrow window shows one day.
+        week = {"dark": "time-week", "light": "time-light"}[theme]
+        yield f"time-{theme}", week, (860, 499), 2 * WIDE / 860, [RAIL], 1, None
+        yield f"ptime-{theme}", week, (480, 499), 957 / 420, [RAIL], 1, (52, 8, 472, 491)
+        # The list of docs/access.md, which a phone gets without the columns in the middle, and the card of docs/screen.md.
+        yield f"access-{theme}", f"access-{theme}", (980, 610), 2 * WIDE / 980, [RAIL], 1, None
+        yield f"paccess-{theme}", f"access-{theme}", (980, 610), 3 * 0.88, [RAIL], 1, None
+        asks = {"dark": "screen-asks", "light": "screen-asks-light"}[theme]
+        yield f"screen-{theme}", asks, (860, 300), 2 * WIDE / 800, [RAIL], 1, SCREEN
+        yield f"pscreen-{theme}", asks, (480, 300), 957 / 420, [RAIL], 1, SCREEN
 
 
 def capture(job):
@@ -79,7 +91,8 @@ def stages():
                 yield f"loop{phone}-{theme}-{k}", f"n=loop&i={k}{end}", (343, 804) if phone else (838, 560), 3 if phone else 2
             for name, wide, tall in (("ask", 520, 900), ("key", 662, 1060)):
                 yield f"{name}{phone}-{theme}", f"n=ex&e={name}{end}", (343, tall) if phone else (838, wide), 3 if phone else 2
-        for name, wide, tall in (("issues", 505, 383), ("wiki", 473, 303)):
+        for name, wide, tall in (("issues", 448, 383), ("wiki", 473, 303), ("time", 505, 391),
+                                 ("access", 538, 250), ("screen", 153, 121)):
             yield f"{name}-{theme}", f"n=win&img={name}&h={wide}&t={theme}", (838, wide), 2
             yield f"{name}-phone-{theme}", f"n=win&img=p{name}&h={tall}&t={theme}&phone", (343, tall), 3
     yield "social-preview", "n=social&t=dark", (1280, 640), 1

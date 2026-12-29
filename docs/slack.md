@@ -96,7 +96,7 @@ Make an app at `api.slack.com/apps` **from a manifest** and put your address in 
 | `files:write` | Pictures and films in a message, and deleting them |
 | `channels:history`, `groups:history` | Channels of a project. Slack sends messages only from channels that Zack was invited to |
 
-Then set `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` and `ZACK_SLACK_CLIENT_SECRET` from **Basic Information** of the app, as [DEPLOY.md](DEPLOY.md) says, and let an admin open `/slack` on the server and connect. If Slack was connected before these scopes were added, **Connect again** on that page asks for them. Until then the direct messages go on as before, without pictures.
+Then set `ZACK_SLACK_SIGNING_SECRET`, `ZACK_SLACK_CLIENT_ID` and `ZACK_SLACK_CLIENT_SECRET` from **Basic Information** of the app, as [the settings](settings.md) say, and let an admin open `/slack` on the server and connect. If Slack was connected before these scopes were added, **Connect again** on that page asks for them. Until then the direct messages go on as before, without pictures.
 
 ## Switch it on
 

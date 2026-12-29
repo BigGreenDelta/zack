@@ -1,8 +1,8 @@
-# Time
+# The rules for time
 
-Who worked on what, for how long. One key starts and stops a timer, a phrase adds what was forgotten, one view shows the week.
+How to use it stands in [Track your time](hours.md). This page is for people who work on Zack or need to know exactly how hours are counted.
 
-## Tables (0077)
+## Tables
 
 | Table | Holds |
 |---|---|
@@ -60,7 +60,3 @@ A timer over ten hours, or one that ran while the computer slept, asks once and 
 
 - **Clockify.** The app reads the detailed report as CSV: Time, Export, Import a CSV file. For every person in it, told apart by the address, somebody says who that is or leaves them out. If the file does not say whether the day or the month comes first, or in which time zone the clock hung, the app asks once and shows the first line as it reads it. In the hour that comes twice when the clocks go back, the duration in the report says which one is meant. Without a duration, or if both hours fit it, such a row is left out and counted, unless the entry with its ID is there already. Then the server counts what is new, changed, there already, closed and unclear, and only a yes writes it, as one step. The same file again changes nothing, whichever computer reads it. With an API key, `zack keys set clockify/API_KEY --host api.clockify.me --as header:X-Api-Key` stores it once, and `zack time clockify --key clockify/API_KEY` writes the same table for everybody in that workspace. The server makes the calls and adds the key, so this computer never has it. The table is not written by the command line directly into Zack, because an agent may not say which hours of a person are billable. Hours that came with the report and come again with the key stay one entry with both names. A report has no IDs, so an entry whose times changed in Clockify comes as a new one from there.
 - **Version 1.** `zack migrate-v1-time --workspace <id> --zone <name>` turns `legacy_records` into entries, project settings and locks: approved weeks for their person, submitted ones as handed in, `locked_until` for everybody. Without `--apply` it only counts. An entry that came from Clockify keeps that name. Its entries carry `old`, and the app does not ask to hand in a week that has nothing else. Timers that nobody stopped, hours of agents, tags, cost rates and invoice numbers stay in the archive.
-
-## Not here yet
-
-Proposals from signals, absences, a PDF of hours.

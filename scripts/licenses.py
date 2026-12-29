@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Writes THIRD_PARTY_LICENSES.txt: what is built into the app, the command and the server, with its licence files.
+"""Writes THIRD_PARTY_LICENSES.txt: what is built into the app, the command and the server, with its licence files,
+and THIRD-PARTY-NOTICES.md.
 Stops at a licence that is not listed here, so that somebody looks at it."""
 import json, pathlib, re, subprocess, sys
 
@@ -50,5 +51,6 @@ Its own parts: https://github.com/rust-lang/rust/blob/{rust}/COPYRIGHT
 The server image also has packages of Debian. Their notices are in the image: /usr/share/doc/*/copyright
 """]
 out += ["\n".join(["=" * 80, *crates, "-" * 80, text, ""]) for text, crates in texts.items()]
+out += ["=" * 80, (ROOT / "THIRD-PARTY-NOTICES.md").read_text()]  # the logos and the code that is no crate
 (ROOT / "THIRD_PARTY_LICENSES.txt").write_text("\n".join(out))
 print(f"{len(used)} crates, {len(texts)} texts")

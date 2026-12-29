@@ -1,9 +1,9 @@
-# Every computer of mine reaches every other one
+# Between your computers: what can go wrong
 
 A person adds their computers once. From then on `ssh web-2.zack` and `zack on web-2 -- <command>` work,
-without an open port, an administrator or a third party. This page says what can go wrong and what answers
-it. The network is [iroh](https://github.com/n0-computer/iroh). Its relay runs inside `zack-server`, at
-`/road/`. On the screen this is called **Computers**.
+without an open port, an administrator or a third party. How to use it stands in
+[Your computers](computers.md). This page is about the risks. The network is [iroh](https://github.com/n0-computer/iroh). Its relay runs inside `zack-server`, at
+`/road/`.
 
 ## Who can say yes
 
@@ -51,7 +51,7 @@ the agents a user of their own.
 | Threat | Answer | What remains |
 |---|---|---|
 | A stolen server adds its own key | A computer opens only to a key with a signature that leads to one it knows. The first ones came to it directly. | The server can hide, delay and turn off. |
-| A stolen server changes the install script of a real line | Nothing. That script runs on the new computer. | The new computer is lost. It reaches no other one, unless the person pressed `b`. |
+| A stolen server changes the install script of a real line | No answer. That script runs on the new computer. | The new computer is lost. It reaches no other one, unless the person pressed `b`. |
 | Somebody else uses the line first | The number is not on the screen of the new computer. Without Enter on both nothing is opened. | A person who does not compare. |
 | One computer is broken into and becomes the way to all others | A new one does not come to the others. One that may not do so cannot give it to a further one. | One with `b` reaches all that are open, and can add more. |
 | It ends in a root shell | It runs as the user who pasted the line. The number and the list say "as root". | Whoever pastes as root gets root. |
