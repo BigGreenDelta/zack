@@ -90,6 +90,7 @@ async fn receipt(app: &App, caller: &Caller, key: &str) -> Result<(Seq, Option<I
 
 pub(crate) enum Source {
     Rest(Option<Seq>),
+    Legacy(Option<Seq>),
     Mcp,
 }
 
@@ -104,8 +105,9 @@ pub(crate) async fn run(
     deadline: Deadline,
     source: Source,
 ) -> Result<Reply, ErrorCode> {
+    let crm = !matches!(source, Source::Legacy(_));
     let (mcp, restores) = match source {
-        Source::Rest(restores) => (false, restores),
+        Source::Legacy(restores) | Source::Rest(restores) => (false, restores),
         Source::Mcp => (true, None),
     };
     if !caller.permits(op) || !caller.may_send(&input) {
@@ -163,7 +165,7 @@ pub(crate) async fn run(
     };
     let data = app
         .core
-        .dispatch_at_restore(principal, envelope, deadline, restores)
+        .dispatch_for(principal, envelope, deadline, restores, crm)
         .await?;
     match (before, &key) {
         (None, Some(key)) => written(app, caller, data, key).await,
@@ -856,7 +858,14 @@ async fn op(
         input,
         key,
         deadline,
-        Source::Rest(restores),
+        if zack_proto::names(
+            text(&parts.headers, KNOWS).unwrap_or_default(),
+            zack_proto::NEWEST,
+        ) {
+            Source::Rest(restores)
+        } else {
+            Source::Legacy(restores)
+        },
     )
     .await
     {

@@ -163,6 +163,9 @@ struct Version {
     rev: Rev,
     /// The public record. Its type follows from the kind.
     data: serde_json::Value,
+    /// A note whose contact had no project when this commit was sealed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unbound: bool,
     /// Who could see it then.
     audience: Audience,
     /// Who could read the content of a request then: whoever is in all of these.
@@ -336,7 +339,38 @@ impl Frame {
         }
         self.stage(tx, origin).await
     }
-    async fn save(self, tx: &mut Tx<'_>, origin: Origin, seq: Seq) -> Result<(), ErrorCode> {
+    async fn save(mut self, tx: &mut Tx<'_>, origin: Origin, seq: Seq) -> Result<(), ErrorCode> {
+        // Old installations keep notes only while their first contact belongs to a project.
+        // Freeze the children in this same commit, including when undo restores the project.
+        let moved: Vec<Id> = self
+            .events
+            .iter()
+            .flat_map(|e| &e.changes)
+            .filter_map(|c| match &c.subject {
+                Ref::Object { kind, id }
+                    if kind == "contact"
+                        && c.field == "project"
+                        && c.before.is_some() != c.after.is_some() =>
+                {
+                    Some(*id)
+                }
+                _ => None,
+            })
+            .collect();
+        if !moved.is_empty() {
+            let notes: Vec<(Id, i64)> = sqlx::query_as(
+                "SELECT id,rev FROM contact_notes WHERE workspace_id=$1 AND contact_id=ANY($2)
+                 AND archived_at IS NULL AND source IS NULL AND kind IN ('note','meeting')",
+            )
+            .bind(origin.workspace)
+            .bind(moved)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+            for (id, rev) in notes {
+                self.follow("contact_note", id, Rev::new(rev)?, Audience::workspace());
+            }
+        }
         let mut audiences = serde_json::Map::new();
         let mut ids = Vec::with_capacity(self.events.len());
         for event in self.events {
@@ -498,6 +532,35 @@ pub async fn seal(tx: &mut Tx<'_>, workspace: Id, seq: Seq) -> Result<(), ErrorC
     };
     let mut touches = settled(unjson(staged)?);
     follow_issues(tx, workspace, &mut touches).await?;
+    // Imported activities have a paged timeline. Even a removal must stay off the wire.
+    let notes: Vec<Id> = touches
+        .iter()
+        .filter(|t| t.kind == "contact_note")
+        .map(|t| t.id)
+        .collect();
+    let mut unbound = HashSet::new();
+    if !notes.is_empty() {
+        let mut imported = HashSet::new();
+        let state: Vec<(Id, bool, bool)> = sqlx::query_as(
+            "SELECT n.id,n.source IS NOT NULL,k.project_id IS NULL FROM contact_notes n
+             LEFT JOIN contacts k ON k.workspace_id=n.workspace_id AND k.id=n.contact_id
+             WHERE n.workspace_id=$1 AND n.id=ANY($2)",
+        )
+        .bind(workspace)
+        .bind(notes)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        for (id, paged, missing) in state {
+            if paged {
+                imported.insert(id);
+            }
+            if missing {
+                unbound.insert(id);
+            }
+        }
+        touches.retain(|t| t.kind != "contact_note" || !imported.contains(&t.id));
+    }
     let mut named: HashMap<String, HashMap<Id, usize>> = HashMap::new();
     for (n, touch) in touches.iter().enumerate().filter(|(_, t)| !t.removed) {
         let ids = named.entry(touch.kind.clone()).or_default();
@@ -510,7 +573,10 @@ pub async fn seal(tx: &mut Tx<'_>, workspace: Id, seq: Seq) -> Result<(), ErrorC
         let ids: Vec<Id> = places.keys().copied().collect();
         for (id, version) in versions(tx, workspace, &kind, &ids).await? {
             if let Some(n) = places.remove(&id) {
-                touches[n].version = version;
+                touches[n].version = version.map(|mut v| {
+                    v.unbound = kind == "contact_note" && unbound.contains(&id);
+                    v
+                });
             }
         }
         for n in places.into_values() {
@@ -1242,7 +1308,14 @@ pub(crate) async fn edge_audience(
          UNION SELECT ",
         human_of!("k.workspace_id", "k.creator_id"),
         " FROM contacts k WHERE k.workspace_id=$1 AND k.scope='private' AND (k.id=ANY($7)
-             OR k.id IN (SELECT contact_id FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))"
+             OR k.id IN (SELECT unnest(array_append(contacts,contact_id)) FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))
+         UNION SELECT ", human_of!("k.workspace_id","k.creator_id"),
+        " FROM companies k WHERE k.workspace_id=$1 AND k.scope='private' AND (k.id=ANY($9)
+             OR k.id IN (SELECT unnest(companies) FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))
+         UNION SELECT ", human_of!("k.workspace_id","k.creator_id"),
+        " FROM deals k WHERE k.workspace_id=$1 AND k.scope='private' AND (k.id=ANY($10)
+             OR k.id IN (SELECT unnest(deals) FROM contact_notes WHERE workspace_id=$1 AND id=ANY($8)))
+         UNION SELECT owner_id FROM crm_views WHERE workspace_id=$1 AND id=ANY($11) AND visibility='private'"
     ))
     .bind(workspace)
     .bind(edge)
@@ -1252,6 +1325,9 @@ pub(crate) async fn edge_audience(
     .bind(of("comment"))
     .bind(of("contact"))
     .bind(of("contact_note"))
+    .bind(of("company"))
+    .bind(of("deal"))
+    .bind(of("crm_view"))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -1260,6 +1336,112 @@ pub(crate) async fn edge_audience(
         [owner] => Audience::private(owner, owner),
         _ => Audience::default(),
     })
+}
+
+/// A stored record may name customers that are no longer linked to it. Recheck those ids
+/// too, even when the record itself remains shared. An archive alone is not a loss of access.
+pub(crate) fn customer_links(kind: &str, value: &serde_json::Value) -> Vec<(String, Id)> {
+    let mut ids = Vec::new();
+    let mut add = |kind: &str, id: &serde_json::Value| {
+        if let Some(Ok(id)) = id.as_str().map(str::parse::<Id>) {
+            ids.push((kind.to_owned(), id));
+        }
+    };
+    let about = match kind {
+        "contact_note" => {
+            add("contact", &value["contact"]);
+            &value["about"]
+        }
+        "issue" => &value["about"],
+        "company" => {
+            add("company", &value["parent"]);
+            return ids;
+        }
+        "contact" | "deal" => value,
+        _ => return ids,
+    };
+    for (field, kind) in [
+        ("contacts", "contact"),
+        ("companies", "company"),
+        ("deals", "deal"),
+    ] {
+        for id in about[field].as_array().into_iter().flatten() {
+            add(kind, id);
+        }
+    }
+    ids
+}
+
+/// Keep projectless contacts out of old search results and receipts. Check inside the same
+/// transaction as the write, so an unrepresentable creation cannot leave a hidden record.
+pub(crate) async fn legacy(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    op: &str,
+    output: &mut Output,
+) -> Result<(), ErrorCode> {
+    let Output::Public(value) = output else {
+        return Ok(());
+    };
+    let mut ids = Vec::new();
+    match op {
+        "contact.save" => {
+            if !value["project"].is_string() {
+                return Err(InvalidInput);
+            }
+            ids.push(unjson::<Id>(value["id"].clone())?);
+        }
+        "note.save" => {
+            if !matches!(value["kind"].as_str(), Some("note" | "meeting"))
+                || !value["contact"].is_string()
+            {
+                return Err(InvalidInput);
+            }
+            ids.push(unjson::<Id>(value["contact"].clone())?);
+        }
+        "search" => {
+            for hit in value["items"].as_array().into_iter().flatten() {
+                for r in [&hit["source"]["ref"], &hit["source_ref"]] {
+                    if let Some(Ok(id)) = r
+                        .as_str()
+                        .and_then(|s| s.strip_prefix("contact:"))
+                        .map(str::parse::<Id>)
+                    {
+                        ids.push(id);
+                    }
+                }
+            }
+        }
+        "note.list" => return Err(InvalidInput),
+        _ => return Ok(()),
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let bound: HashSet<Id> = sqlx::query_scalar(
+        "SELECT id FROM contacts WHERE workspace_id=$1 AND id=ANY($2) AND project_id IS NOT NULL",
+    )
+    .bind(workspace)
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?
+    .into_iter()
+    .collect();
+    if op == "search" {
+        if let Some(items) = value["items"].as_array_mut() {
+            items.retain(|hit| {
+                [&hit["source"]["ref"], &hit["source_ref"]].iter().all(|r| {
+                    r.as_str()
+                        .and_then(|s| s.strip_prefix("contact:"))
+                        .is_none_or(|id| id.parse::<Id>().is_ok_and(|id| bound.contains(&id)))
+                })
+            });
+        }
+    } else if !bound.contains(&ids[0]) {
+        return Err(NotFound);
+    }
+    Ok(())
 }
 
 // ---- Replica ----
@@ -1273,11 +1455,17 @@ const KINDS: &[(&str, &str)] = &[
     ("milestone", "milestones"),
     ("cycle", "cycles"),
     ("saved_view", "saved_views"),
+    ("crm_settings", "crm_settings"),
+    ("crm_field", "crm_fields"),
+    ("crm_pipeline", "crm_pipelines"),
+    ("crm_view", "crm_views"),
+    ("company", "companies"),
+    ("contact", "contacts"),
+    ("deal", "deals"),
     ("issue", "issues"),
     ("issue_relation", "issue_relations"),
     ("comment", "comments"),
     ("pr_link", "pr_links"),
-    ("contact", "contacts"),
     ("contact_note", "contact_notes"),
     ("time_project", "time_projects"),
     ("time_lock", "time_locks"),
@@ -1292,8 +1480,71 @@ const KINDS: &[(&str, &str)] = &[
     ("workspace_parts", "workspace_parts"),
 ];
 
+/// None is for a sealed commit, before any viewer looks at it.
+async fn deal_rows(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    viewer: Option<&Viewer>,
+    ids: &[Id],
+) -> Result<Vec<Deal>, ErrorCode> {
+    use crate::{
+        access::Get,
+        contacts::{maybe, some, values},
+    };
+    let rows = sqlx::query(concat!(
+        "SELECT d.* FROM deals d WHERE d.workspace_id=$1 AND d.id=ANY($5) AND ($6 OR ",
+        crate::deal_visible!(),
+        ") ORDER BY d.id"
+    ))
+    .bind(workspace)
+    .bind(viewer.map(|v| v.actor))
+    .bind(viewer.map(|v| v.owner))
+    .bind(viewer.is_some_and(|v| v.delegated))
+    .bind(ids)
+    .bind(viewer.is_none())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    rows.iter()
+        .map(|r| {
+            Ok(Deal {
+                id: r.get("id"),
+                rev: r.rev_of("rev")?,
+                name: r.get("name"),
+                cents: r.get("cents"),
+                currency: r.get("currency"),
+                pipeline: r.get("pipeline_id"),
+                stage: r.get("stage_id"),
+                close_on: r.get("close_on"),
+                owner: r.get("owner_id"),
+                companies: some(r.get("companies")),
+                contacts: some(r.get("contacts")),
+                priority: maybe(r, "priority")?,
+                kind: maybe(r, "kind")?,
+                probability: r.get::<Option<i16>, _>("probability").map(|v| v as u8),
+                next: r.get("next"),
+                about: r.get("about"),
+                reason: r.get("reason"),
+                project: r.get("project_id"),
+                labels: some(r.get("labels")),
+                fields: values(r)?,
+                source: r.get("source"),
+                position: r.get("position"),
+                stage_since: r.get("stage_since"),
+                closed: r.get("closed_at"),
+                last: r.get("last_at"),
+                contacted: r.get("contacted_at"),
+                scope: r.code("scope")?,
+                creator: r.get("creator_id"),
+                created: r.get("created_at"),
+                archived: r.get::<Option<Time>, _>("archived_at").is_some(),
+            })
+        })
+        .collect()
+}
+
 /// Project records as this viewer sees them now. Hidden and missing ids are simply absent.
-async fn rows(
+pub(crate) async fn rows(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     kind: &str,
@@ -1351,6 +1602,33 @@ async fn rows(
         "saved_view" => each!(crate::projects::views(tx, viewer, ids).await?, View),
         "issue" => each!(crate::issues::kept(tx, viewer, ids).await?, Issue),
         "comment" => each!(crate::issues::comments(tx, viewer, ids).await?, Comment),
+        "company" => each!(
+            crate::crm::companies::companies(tx, viewer, ids).await?,
+            Company
+        ),
+        "deal" => each!(
+            deal_rows(tx, viewer.workspace, Some(viewer), ids).await?,
+            Deal
+        ),
+        "crm_view" => each!(
+            crate::crm::setup::views(tx, viewer, Some(ids), None).await?,
+            CrmView
+        ),
+        "crm_field" => each!(
+            crate::crm::setup::stored_fields(tx, viewer.workspace, ids).await?,
+            Field
+        ),
+        "crm_pipeline" => each!(
+            crate::crm::setup::pipelines(tx, viewer.workspace, Some(ids)).await?,
+            Pipeline
+        ),
+        "crm_settings" => each!(
+            crate::crm::setup::settings(tx, viewer.workspace)
+                .await?
+                .into_iter()
+                .filter(|s| ids.contains(&s.id)),
+            CrmSettings
+        ),
         "contact" => each!(crate::contacts::contacts(tx, viewer, ids).await?, Contact),
         "contact_note" => each!(crate::contacts::notes(tx, viewer, ids).await?, ContactNote),
         "time_project" => each!(
@@ -1807,6 +2085,39 @@ async fn versions(
             Comment,
             |c: &Comment| own(c.id)
         ),
+        "company" => each!(
+            crate::crm::companies::stored(tx, workspace, ids).await?,
+            Company,
+            |v: &Company| own(v.id)
+        ),
+        "deal" => each!(
+            deal_rows(tx, workspace, None, ids).await?,
+            Deal,
+            |v: &Deal| own(v.id)
+        ),
+        "crm_view" => each!(
+            crate::crm::setup::stored_views(tx, workspace, ids).await?,
+            CrmView,
+            |v: &CrmView| own(v.id)
+        ),
+        "crm_field" => each!(
+            crate::crm::setup::stored_fields(tx, workspace, ids).await?,
+            Field,
+            |_: &_| everyone()
+        ),
+        "crm_pipeline" => each!(
+            crate::crm::setup::pipelines(tx, workspace, Some(ids)).await?,
+            Pipeline,
+            |_: &_| everyone()
+        ),
+        "crm_settings" => each!(
+            crate::crm::setup::settings(tx, workspace)
+                .await?
+                .into_iter()
+                .filter(|s| ids.contains(&s.id)),
+            CrmSettings,
+            |_: &_| everyone()
+        ),
         "contact" => each!(
             crate::contacts::stored(tx, workspace, ids).await?,
             Contact,
@@ -1941,6 +2252,7 @@ async fn versions(
             Seen::Sources(refs) => (audience_of(tx, workspace, &refs).await?, refs),
         };
         let version = Version {
+            unbound: false,
             rev,
             data,
             audience,
@@ -1977,6 +2289,14 @@ async fn versioned(
         if closed {
             return Ok(None);
         }
+    }
+    let links = customer_links(&kind, &version.data);
+    if !links.is_empty()
+        && crate::access::standings(tx, viewer, &links)
+            .await?
+            .contains(&crate::access::Standing::Hidden)
+    {
+        return Ok(None);
     }
     let mut data = decode_replica_data(&kind, version.data)?;
     match &mut data {
@@ -2211,6 +2531,7 @@ async fn frame(
     viewer: &Viewer,
     row: LogRow,
     readable: &HashSet<Id>,
+    crm: bool,
 ) -> Result<WireFrame, ErrorCode> {
     let mut events = vec![];
     for id in row.event_ids {
@@ -2237,12 +2558,21 @@ async fn frame(
             });
             continue;
         }
+        let unbound = !crm && touch.version.as_ref().is_some_and(|v| v.unbound);
         let row = match touch.version {
             Some(version) => versioned(tx, viewer, touch.kind.clone(), touch.id, version).await?,
             None => None,
         };
         if let Some(row) = row {
-            changes.push(Delta::Upsert { row });
+            if unbound {
+                changes.push(Delta::Remove {
+                    kind: row.kind,
+                    id: row.id,
+                    rev: row.rev,
+                });
+            } else {
+                changes.push(Delta::Upsert { row });
+            }
         } else if let Some(left) = touch.left.filter(|l| l.audience.allows(viewer)) {
             changes.push(Delta::Remove {
                 kind: touch.kind,
@@ -2295,6 +2625,8 @@ struct Snapshot {
     started: Instant,
     high_water: Seq,
     rows: Vec<ReplicaRow>,
+    // A child's page need not contain its parent.
+    unbound: HashSet<Id>,
 }
 static STORE: Mutex<Vec<(Id, Arc<Snapshot>)>> = Mutex::new(vec![]);
 
@@ -2391,6 +2723,19 @@ pub async fn sync_page(
     limit: Option<u32>,
     cursor: Option<&str>,
 ) -> Result<SyncPage, ErrorCode> {
+    sync_page_for(pool, auth, since, epoch, limit, cursor, true).await
+}
+
+/// A pre-CRM installation cannot represent notes on projectless contacts.
+pub async fn sync_page_for(
+    pool: &PgPool,
+    auth: AuthContext,
+    since: Seq,
+    epoch: Option<Seq>,
+    limit: Option<u32>,
+    cursor: Option<&str>,
+    crm: bool,
+) -> Result<SyncPage, ErrorCode> {
     let limit = match limit.unwrap_or(100) {
         n @ 1..=500 => n as usize,
         _ => return Err(InvalidInput),
@@ -2453,6 +2798,15 @@ pub async fn sync_page(
                     connection: viewer.connection,
                     started: Instant::now(),
                     high_water: viewer.head,
+                    unbound: sqlx::query_scalar::<_, Id>(
+                        "SELECT id FROM contacts WHERE workspace_id=$1 AND project_id IS NULL",
+                    )
+                    .bind(viewer.workspace)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(db)?
+                    .into_iter()
+                    .collect(),
                     rows: everything(&mut tx, &viewer).await?,
                 }),
             ),
@@ -2464,6 +2818,9 @@ pub async fn sync_page(
         let end = snapshot.rows.len().min(start + limit);
         let more = end < snapshot.rows.len();
         let mut objects = snapshot.rows[start.min(end)..end].to_vec();
+        if !crm {
+            objects.retain(|row| !matches!(&row.data,PublicDto::ContactNote(n) if n.contact.is_none_or(|id|snapshot.unbound.contains(&id))));
+        }
         if id.is_some() {
             still_open(&mut tx, &viewer, &mut objects).await?;
         }
@@ -2529,7 +2886,7 @@ pub async fn sync_page(
         let readable = crate::audit::readable(&mut tx, &viewer, &events).await?;
         let mut frames = vec![];
         for row in found {
-            let frame = frame(&mut tx, &viewer, row, &readable).await?;
+            let frame = frame(&mut tx, &viewer, row, &readable, crm).await?;
             if frame.origin_keys.is_some()
                 || !(frame.event_ids.is_empty()
                     && frame.changes.is_empty()
@@ -2567,7 +2924,9 @@ async fn everything(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<ReplicaRow>,
         let archived = match *name {
             // An archived project is still a project, and so is a contact. Their rows carry the flag.
             // Removed notes stay out: this may be the first time that somebody sees the contact.
-            "issue_relation" | "project" | "contact" => "",
+            "issue_relation" | "project" | "contact" | "company" | "deal" | "crm_pipeline"
+            | "crm_field" | "crm_settings" => "",
+            "contact_note" => "AND archived_at IS NULL AND source IS NULL",
             "issue" => "AND NOT withdrawn",
             _ => "AND archived_at IS NULL",
         };
@@ -2864,6 +3223,7 @@ async fn in_project(
             "SELECT EXISTS(SELECT FROM milestones WHERE workspace_id=$1 AND id=$2 AND project_id=$3)"
         }
         "cycle" => "SELECT EXISTS(SELECT FROM cycles WHERE workspace_id=$1 AND id=$2 AND project_id=$3)",
+        "deal" => "SELECT EXISTS(SELECT FROM deals WHERE workspace_id=$1 AND id=$2 AND project_id=$3)",
         "contact" => "SELECT EXISTS(SELECT FROM contacts WHERE workspace_id=$1 AND id=$2 AND project_id=$3)",
         "contact_note" => {
             "SELECT EXISTS(SELECT FROM contact_notes n JOIN contacts k ON k.workspace_id=n.workspace_id AND k.id=n.contact_id
