@@ -1744,6 +1744,8 @@
   "voice.download_once": "Einmal {{size}} laden",
   "voice.drop_files_here": "Dateien hier ablegen",
   "voice.enough_files": "{{n}} Dateien auf einmal reichen",
+  "voice.fail_disk": "Auf dieser Festplatte ist nicht genug Platz.",
+  "voice.fail_download": "Das Modell kam nicht an. Prüf die Verbindung und versuch es nochmal.",
   "voice.fail_engine": "Das Sprachmodell läuft auf diesem Rechner nicht",
   "voice.fail_long": "Länger als sechs Stunden",
   "voice.fail_no_model": "Das Sprachmodell ist nicht auf diesem Rechner",

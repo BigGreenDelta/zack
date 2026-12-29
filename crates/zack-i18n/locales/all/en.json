@@ -1744,6 +1744,8 @@
   "voice.download_once": "Download {{size}} once",
   "voice.drop_files_here": "Drop files here",
   "voice.enough_files": "{{n}} files at once are enough",
+  "voice.fail_disk": "There is not enough room on this disk.",
+  "voice.fail_download": "The model did not come. Check the connection and try again.",
   "voice.fail_engine": "The speech model does not run on this computer",
   "voice.fail_long": "Longer than six hours",
   "voice.fail_no_model": "The speech model is not on this computer",
