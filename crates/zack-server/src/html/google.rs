@@ -11,7 +11,8 @@ use crate::{
 use axum::extract::Query;
 
 const PATH: &str = "/google";
-const INTRO: &str = "<h1>Sign in to go on</h1><p>Google is connected from the browser only.</p>";
+const NAME: &str = "Google";
+const INTRO: Words = Words(|| intro(t!("google.sign_in"), t!("google.only_in_the_browser")));
 /// Google's own page for this, with the right kind of entry chosen already.
 const CONSOLE: &str = "https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&amp;clientType=web&amp;isAgent=true";
 
@@ -47,33 +48,50 @@ async fn setup_page(
     let origin = &app.core.public_origin;
     let state = match &id {
         Some(id) => format!(
-            "<p>Google is set up. Everybody signs in for themselves, for each thing on its own.</p><p class=\"fine\">Client ID: {}</p>",
-            esc(id)
+            "<p>{w1}</p><p class=\"fine\">{}</p>",
+            t!("google.client_id_is", id = esc(id)),
+            w1 = t!("google.set_up")
         ),
-        None => "<p>Google wants to know every Zack by name. This is done once, and then everybody can sign in with their own account.</p>".into(),
+        None => format!("<p>{}</p>", t!("google.wants_to_know")),
     };
     let how = match caller.admin {
         false if id.is_some() => String::new(),
-        false => "<p>An owner or admin does this.</p>".into(),
+        false => format!("<p>{}</p>", t!("google.an_owner_does_this")),
         true => {
             let steps = format!(
-                "<ol><li><a href=\"{CONSOLE}\" target=\"_blank\" rel=\"noreferrer\">Open Google's page</a> and create a client of the type <b>Web application</b>.</li><li>As the authorized redirect URI, enter this address:<input class=\"t\" readonly value=\"{}{CALLBACK}\" aria-label=\"Redirect URI\"></li><li>Copy the client ID and the secret here.</li></ol><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label class=\"f\">Client ID<input class=\"t\" name=\"name\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"….apps.googleusercontent.com\" required></label><label class=\"f\">Client secret<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\" required></label><button class=\"p\" name=\"action\" value=\"set\">Save</button></form><p class=\"fine\">With Google Workspace, choose the audience Internal, so everybody in the company can sign in. While Google shows the entry as Testing, every sign-in ends after 7 days.</p>",
+                "<ol><li><a href=\"{CONSOLE}\" target=\"_blank\" rel=\"noreferrer\">{w2}</a>{w3}</li><li>{w4}<input class=\"t\" readonly value=\"{}{CALLBACK}\" aria-label=\"{uri}\"></li><li>{w5}</li></ol><form method=\"post\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><label class=\"f\">{w6}<input class=\"t\" name=\"name\" autocomplete=\"off\" spellcheck=\"false\" placeholder=\"….apps.googleusercontent.com\" required></label><label class=\"f\">{w7}<input class=\"t\" name=\"value\" type=\"password\" autocomplete=\"off\" required></label><button class=\"p\" name=\"action\" value=\"set\">{w8}</button></form><p class=\"fine\">{w9}</p>",
                 esc(origin),
-                csrf(app, &holder(caller), PATH)
+                csrf(app, &holder(caller), PATH),
+                w2 = t!("google.open_the_page"),
+                uri = t!("google.redirect_uri"),
+                w3 = t!("google.create_a_client"),
+                w4 = t!("google.redirect"),
+                w5 = t!("google.copy_both"),
+                w6 = t!("google.client_id"),
+                w7 = t!("google.client_secret"),
+                w8 = t!("google.save"),
+                w9 = t!("google.audience")
             );
             match id {
                 None => steps,
                 Some(_) => format!(
-                    "<details><summary>Enter it again…</summary><p>Another client ID signs everybody out of Google here.</p>{steps}</details>"
+                    "<details><summary>{w10}</summary><p>{w11}</p>{steps}</details>",
+                    w10 = t!("google.enter_again"),
+                    w11 = t!("google.another_client")
                 ),
             }
         }
     };
     let main = format!(
-        "<article class=\"card\">{}<h1>Google</h1>{state}{how}</article>",
+        "<article class=\"card\">{}<h1>{NAME}</h1>{state}{how}</article>",
         note(message)
     );
-    Ok(wide(200, "Google", (access::PATH, "access"), &main))
+    Ok(wide(
+        200,
+        NAME,
+        (access::PATH, t!("tools.back_to_access")),
+        &main,
+    ))
 }
 async fn setup(State(app): AppRef, request: Request) -> Response {
     let (parts, _) = request.into_parts();
@@ -98,7 +116,7 @@ async fn setup_post(State(app): AppRef, request: Request) -> Response {
         match google::set_client(&app, &caller, &form.name, secret).await {
             Ok(()) => Ok(redirect(PATH)),
             Err(ErrorCode::InvalidInput) => {
-                let why = "That is not a client ID and its secret. The ID ends with .apps.googleusercontent.com.";
+                let why = t!("google.not_a_client");
                 setup_page(&app, &caller, Some(why)).await
             }
             Err(code) => Err(code),
@@ -120,10 +138,10 @@ pub(super) fn card(
 ) -> String {
     let what = match purpose {
         Purpose::Mail => {
-            "Zack can then read your mail for your own agents. It cannot send, change or delete anything, and nobody else's agents get to it."
+            t!("google.may_read_mail")
         }
         Purpose::Files => {
-            "Zack can then read your files in Google Drive. It cannot change or delete anything there."
+            t!("google.may_read_files")
         }
     };
     let press = |class: &str, action: &str, label: &str| {
@@ -142,29 +160,33 @@ pub(super) fn card(
             }),
             ..,
         ) => format!(
-            "<p>You are signed in as {}. Only you see this.</p>{}",
-            cut(email, 120),
-            press("", "disconnect", "Sign out of Google")
+            "<p>{}</p>{}",
+            t!("google.signed_in_as", email = cut(email, 120)),
+            press("", "disconnect", t!("google.sign_out"))
         ),
         (_, None, true) => format!(
-            "<p>Google does not know this Zack yet. That is set up once for everybody.</p><a class=\"p\" href=\"{PATH}\">Set up Google</a>"
+            "<p>{w12}</p><a class=\"p\" href=\"{PATH}\">{w13}</a>",
+            w12 = t!("google.unknown_once"),
+            w13 = t!("google.set_up_google")
         ),
         (_, None, false) => format!(
-            "<p>Google does not know this Zack yet. Send an owner or admin here: {}{PATH}</p>",
-            esc(&app.core.public_origin)
+            "<p>{w14}{}{PATH}</p>",
+            esc(&app.core.public_origin),
+            w14 = t!("google.unknown_send")
         ),
         (Some(_), ..) => format!(
-            "<p>Google ended your sign-in.</p>{}",
-            press(first, "connect", "Sign in again")
+            "<p>{w15}</p>{}",
+            press(first, "connect", t!("google.sign_in_again")),
+            w15 = t!("google.ended")
         ),
         (None, ..) => format!(
             "<p>{what}</p>{}",
-            press(first, "connect", "Sign in with Google")
+            press(first, "connect", t!("google.sign_in_with"))
         ),
     };
     let title = match purpose {
-        Purpose::Mail => "Your Gmail",
-        Purpose::Files => "Your Google Drive",
+        Purpose::Mail => t!("google.your_gmail"),
+        Purpose::Files => t!("google.your_drive"),
     };
     format!(
         "<section class=\"card\">{}<h2>{title}</h2>{body}</section>",
@@ -193,8 +215,8 @@ async fn one_page(
     );
     Ok(wide(
         200,
-        "Google",
-        (purpose.page(), "where you were"),
+        NAME,
+        (purpose.page(), t!("google.where_you_were")),
         &main,
     ))
 }
@@ -202,12 +224,12 @@ fn words(trouble: &Trouble) -> &'static str {
     tracing::warn!(trouble = trouble.kind(), "nobody was signed in to Google");
     match trouble {
         Trouble::SignIn => {
-            "Google did not allow it, or a box there was left empty. Nothing was connected."
+            t!("google.not_allowed")
         }
         Trouble::Rejected(_) => {
-            "Google does not take the client ID and secret of this Zack. An owner or admin enters them again under Google."
+            t!("google.client_refused")
         }
-        _ => "Google cannot be reached right now. Try again in a moment.",
+        _ => t!("google.unreachable"),
     }
 }
 async fn one(State(app): AppRef, Path(slug): Path<String>, request: Request) -> Response {
@@ -234,7 +256,7 @@ async fn one_post(State(app): AppRef, Path(slug): Path<String>, request: Request
         }
         match form.action.as_str() {
             "connect" => match google::begin(&app, &caller, purpose).await {
-                Ok(address) => Ok(onward("Google", &address)),
+                Ok(address) => Ok(onward(NAME, &address)),
                 Err(ErrorCode::NotFound) => one_page(&app, &caller, purpose, None).await,
                 Err(code) => Err(code),
             },
@@ -261,11 +283,7 @@ async fn back(State(app): AppRef, Query(back): Query<Back>, request: Request) ->
             Ok((purpose, Err(trouble))) => {
                 one_page(&app, &caller, purpose, Some(words(&trouble))).await
             }
-            Err(ErrorCode::Expired) => Ok(notice(
-                410,
-                "This sign-in is over",
-                "It works once, for 10 minutes, in the browser that began it. Start again where you came from.",
-            )),
+            Err(ErrorCode::Expired) => Ok(notice(410, t!("google.over"), t!("google.over_about"))),
             Err(code) => Err(code),
         }
     };

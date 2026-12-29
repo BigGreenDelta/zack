@@ -4,6 +4,7 @@ use crate::model::*;
 use crate::theme::Bead;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use zack_i18n::{lower, t, tn, worded};
 use zack_proto::access::{self, Receiver, Thing};
 use zack_proto::{Id, PassKind};
 
@@ -41,13 +42,13 @@ impl Kind {
     ];
     pub fn name(self) -> &'static str {
         match self {
-            Kind::People => "People",
-            Kind::Agents => "Agents",
-            Kind::Machines => "Computers",
-            Kind::Services => "Services",
-            Kind::Folders => "Folders",
-            Kind::Visitors => "Visitors",
-            Kind::Keys => "Keys",
+            Kind::People => t!("state.people"),
+            Kind::Agents => t!("state.agents"),
+            Kind::Machines => t!("access.computers"),
+            Kind::Services => t!("access.services"),
+            Kind::Folders => t!("access.folders"),
+            Kind::Visitors => t!("access.visitors"),
+            Kind::Keys => t!("access.keys"),
         }
     }
     /// People and agents stand on the left, places on the right.
@@ -307,7 +308,7 @@ impl Point for Thing {
     fn spot(&self, _: &Look) -> Option<Spot> {
         let (kind, what) = place(self);
         let groups = self.ways.iter().filter_map(|w| match w.to {
-            Receiver::Owners | Receiver::Admins => Some(w.to.words().to_lowercase()),
+            Receiver::Owners | Receiver::Admins => Some(lower(&worded(&w.to.words()))),
             _ => None,
         });
         let groups: BTreeSet<String> = groups.collect();
@@ -315,7 +316,8 @@ impl Point for Thing {
             id: kind.of(&what),
             name: match kind {
                 Kind::Machines => what.clone(),
-                _ => self.title().into(),
+                _ if self.name.is_empty() => worded(self.title()).into(),
+                _ => self.name.clone(),
             },
             what,
             kind,
@@ -370,8 +372,8 @@ impl Way for Given<'_> {
             issue,
             title: match (&way.part, thing.kind) {
                 (Some(part), _) => part.clone(),
-                (_, PassKind::Visit) => thing.says().into(),
-                _ => thing.may(way.level).into(),
+                (_, PassKind::Visit) => worded(thing.says()).into(),
+                _ => worded(thing.may(way.level)).into(),
             },
             bead,
             last: way.used,
@@ -510,7 +512,7 @@ impl Way for Keys<'_> {
             issue,
             title: match self.names.first() {
                 Some(one) if self.names.len() == 1 => one.to_string(),
-                _ => format!("{} keys", self.names.len()),
+                _ => tn!("agents.keys", self.names.len()),
             },
             bead,
             last: self.leases.iter().filter_map(|x| x.used).max(),
@@ -598,16 +600,12 @@ impl World {
         let mut who: HashMap<&str, usize> = HashMap::new();
         let mut machines: HashMap<&str, usize> = HashMap::new();
         let mut keys: HashMap<&str, usize> = HashMap::new();
-        let mut places: HashMap<(Kind, &str), usize> = HashMap::new();
         for (n, s) in self.spots.iter().enumerate() {
             let kind = match s.kind {
                 Kind::People | Kind::Agents => &mut who,
                 Kind::Machines => &mut machines,
                 Kind::Keys => &mut keys,
-                Kind::Services | Kind::Folders | Kind::Visitors => {
-                    places.insert((s.kind, &s.what), n);
-                    continue;
-                }
+                Kind::Services | Kind::Folders | Kind::Visitors => continue,
             };
             kind.insert(&s.what, n);
         }
@@ -624,11 +622,7 @@ impl World {
         }
         for Given(thing, _, from) in given {
             let (kind, what) = place(thing);
-            let to = match kind {
-                Kind::Machines => machines.get(&*what),
-                _ => places.get(&(kind, &*what)),
-            };
-            quiet.push((who.get(from), to));
+            quiet.push((who.get(from), self.index.get(&kind.of(&what))));
         }
         let quiet = quiet.into_iter().filter_map(|(a, b)| Some([*a?, *b?]));
         let quiet: Vec<[usize; 2]> = quiet.collect();

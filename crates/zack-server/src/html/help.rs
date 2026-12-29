@@ -1,7 +1,7 @@
 //! A customer shows us their screen: the page that makes the link, the page of the person outside in
 //! their language, and the page where we look. See docs/HELP.md.
 use super::*;
-use crate::help::{self as desk, By, MINUTES, Stage, Visit};
+use crate::help::{self as desk, By, MINUTES, Visit};
 use axum::extract::Query;
 use qrcode::{Color, QrCode};
 use zack_core::access::open_sql;
@@ -406,8 +406,8 @@ fn path_for(contact: Option<Id>) -> String {
 }
 fn sign_in(parts: &Parts) -> SignIn<'_> {
     let intro = match Tongue::of(parts) {
-        Tongue::De => "<h1>Anmelden, um einem Kunden zu helfen</h1>",
-        Tongue::En => "<h1>Sign in to help a customer</h1>",
+        Tongue::De => Words(|| "<h1>Anmelden, um einem Kunden zu helfen</h1>".into()),
+        Tongue::En => Words(|| "<h1>Sign in to help a customer</h1>".into()),
     };
     SignIn {
         path: parts.uri.path_and_query().map_or(PATH, |p| p.as_str()),

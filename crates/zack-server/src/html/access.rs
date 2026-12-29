@@ -17,48 +17,80 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/tools", here())
         .route("/computers", here())
 }
+const INTRO: Words = Words(|| format!("<h1>{}</h1>", t!("access.sign_in")));
 fn sign_in() -> SignIn<'static> {
     SignIn {
         path: PATH,
-        intro: "<h1>Sign in to see who may use what</h1>",
+        intro: INTRO,
         front: false,
         kept: String::new(),
     }
 }
+const ADD: &str = "<code>zack computer add</code>";
 /// The words above a kind of thing, and what stands there while there is none.
-const KINDS: [(PassKind, &str, &str); 5] = [
-    (
-        PassKind::Machine,
-        "Computers",
-        "None yet. In a terminal on a computer that is signed in, run <code>zack computer add</code>. From then on your computers reach each other, through this server.",
-    ),
-    (PassKind::Screen, "Screens", ""),
-    (PassKind::Service, "Services", "None is open to you."),
-    (PassKind::Shelf, "Folders", ""),
-    (
-        PassKind::Visit,
-        "Visitors",
-        "Nobody shows you their screen.",
-    ),
-];
-/// To whom. Escaped.
+fn kinds() -> [(PassKind, &'static str, String); 5] {
+    let none = String::new;
+    [
+        (
+            PassKind::Machine,
+            t!("access.computers"),
+            t!("access.no_computers", command = ADD),
+        ),
+        (PassKind::Screen, t!("access.screens"), none()),
+        (
+            PassKind::Service,
+            t!("access.services"),
+            t!("access.no_services").into(),
+        ),
+        (PassKind::Shelf, t!("access.folders"), none()),
+        (
+            PassKind::Visit,
+            t!("access.visitors"),
+            t!("access.no_visitors").into(),
+        ),
+    ]
+}
+/// To whom, escaped. A name stays as it was written.
 fn who(to: &Receiver) -> String {
-    cut(&to.words(), 140)
+    let words = to.words();
+    match to {
+        Receiver::Person {
+            me: false,
+            agents: false,
+            ..
+        } => cut(&words, 140),
+        _ => cut(&worded(&words), 140),
+    }
+}
+/// The name of a thing as it was written, or words where nobody here knows one. Escaped.
+fn title(thing: &Thing, most: usize) -> String {
+    match thing.name.is_empty() {
+        true => cut(&worded(thing.title()), most),
+        false => cut(thing.title(), most),
+    }
 }
 /// How far a way goes and when it ends. Escaped.
 fn terms(thing: &Thing, way: &Way) -> String {
-    let mut all = vec![thing.may(way.level).to_owned()];
+    let mut all = vec![worded(thing.may(way.level)).into_owned()];
     all.extend(
         way.part
             .as_ref()
-            .map(|part| format!("Only {}", cut(part, 120))),
+            .map(|part| t!("access.only_part", part = cut(part, 120))),
     );
     all.push(match (way.until, way.issue) {
-        (Some(until), _) => format!("Until {}", home::clock(until)),
-        (None, Some(issue)) => format!("Until Z-{issue} is closed"),
-        (None, None) => "Until somebody ends it".into(),
+        (Some(until), _) => t!("access.until", time = home::clock(until)),
+        (None, Some(issue)) => {
+            t!(
+                "access.until_the_issue_closes",
+                issue = format!("Z-{issue}")
+            )
+        }
+        (None, None) => t!("access.until_somebody_ends_it").into(),
     });
-    all.extend(way.used.map(|at| format!("Last used {}", home::ago(at))));
+    all.extend(
+        way.used
+            .map(|at| t!("access.last_used", at = home::ago(at))),
+    );
     all.join(" · ")
 }
 /// How a button names what it ends.
@@ -82,26 +114,30 @@ fn pressed(action: &str) -> Option<End> {
     Some(end)
 }
 fn block(thing: &Thing) -> String {
-    let name = cut(thing.title(), 120);
+    let name = title(thing, 120);
     let name = match &thing.page {
         Some(page) => format!("<a href=\"{}\">{name}</a>", esc(page)),
         None => name,
     };
     let about = match thing.about.as_str() {
         "" => String::new(),
-        about => format!("{} · ", cut(about, 120)),
+        about => format!("{} · ", cut(&worded(about), 120)),
     };
     let mut out = format!(
         "<li class=\"thing\"><p><b>{name}</b><small>{about}{}</small></p>",
-        thing.says()
+        worded(thing.says())
     );
     for way in &thing.ways {
         let end = match way.ends {
             true => format!(
-                "<button name=\"action\" value=\"{}\" aria-label=\"End: {}, {}\">End</button>",
+                "<button name=\"action\" value=\"{}\" aria-label=\"{}\">{}</button>",
                 value("end", thing, Some(way)),
-                cut(thing.title(), 60),
-                who(&way.to)
+                t!(
+                    "access.end_for",
+                    what = title(thing, 60),
+                    who = who(&way.to)
+                ),
+                t!("access.end")
             ),
             false => String::new(),
         };
@@ -113,13 +149,16 @@ fn block(thing: &Thing) -> String {
         );
     }
     if thing.ways.is_empty() && !matches!(thing.state, Stands::Leaving) {
-        out += "<div><small>Nobody may use it.</small></div>";
+        let _ = write!(out, "<div><small>{}</small></div>", t!("access.nobody_may"));
     }
     if thing.removable {
         let _ = write!(
             out,
-            "<details><summary>Remove…</summary><p>It is signed out and no longer reaches your others. To have it back, add it again.</p><button name=\"action\" value=\"{}\">Remove {name}</button></details>",
-            value("remove", thing, None)
+            "<details><summary>{}</summary><p>{}</p><button name=\"action\" value=\"{}\">{}</button></details>",
+            t!("access.remove_more"),
+            t!("access.remove_about"),
+            value("remove", thing, None),
+            t!("access.remove_name", name = name)
         );
     }
     out + "</li>"
@@ -129,16 +168,27 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let all = access::all(app, caller).await?.things;
     let token = csrf(app, &holder(caller), PATH);
     let mut main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div><section class=\"card\" id=\"access\"><h1>Access</h1><p>Who may use what, and until when. Every line ends with one press.</p><p class=\"fine\">As of {}.</p></section>",
-        home::clock(Utc::now())
+        "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div><section class=\"card\" id=\"access\"><h1>{}</h1><p>{}</p><p class=\"fine\">{}</p></section>",
+        t!("access.back_to_home"),
+        t!("access.access"),
+        t!("access.intro"),
+        t!("map.as_of", time = home::clock(Utc::now()))
     );
     let mut room = Bounded::new(30_000);
-    for (kind, title, none) in KINDS {
+    for (kind, title, none) in kinds() {
         let things: Vec<&Thing> = all.iter().filter(|thing| thing.kind == kind).collect();
         let more = match kind {
             PassKind::Service if caller.admin => offers(&things),
-            PassKind::Machine if !things.is_empty() => "<p class=\"fine\">Everything between them goes through this server, which cannot read it. To add one, run <code>zack computer add</code> in a terminal on one of them.</p>".into(),
-            PassKind::Visit => "<p class=\"more\"><a href=\"/help\">Help a customer</a></p>".into(),
+            PassKind::Machine if !things.is_empty() => {
+                format!(
+                    "<p class=\"fine\">{}</p>",
+                    t!("access.about_the_way", command = ADD)
+                )
+            }
+            PassKind::Visit => format!(
+                "<p class=\"more\"><a href=\"/help\">{}</a></p>",
+                t!("access.help_a_customer")
+            ),
             _ => String::new(),
         };
         if things.is_empty() && none.is_empty() {
@@ -163,16 +213,20 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
                 "<form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><ul class=\"rows ends\">{rows}</ul></form>"
             );
             if room.full {
-                card += "<p>There are more. The Zack app shows all of them.</p>";
+                let _ = write!(card, "<p>{}</p>", t!("access.there_are_more"));
             }
         }
         main += &card;
         main += &more;
         main += "</section>";
     }
-    main += "<p class=\"more\"><a href=\"/keys\">Keys</a></p>";
+    let _ = write!(
+        main,
+        "<p class=\"more\"><a href=\"/keys\">{}</a></p>",
+        t!("access.keys")
+    );
     let main = format!("{main}<script>{}</script>", home::FRESH);
-    let mut page = layout(200, "Access", " class=\"wide\"", &main);
+    let mut page = layout(200, t!("access.access"), " class=\"wide\"", &main);
     page.headers_mut()
         .insert(header::CONTENT_SECURITY_POLICY, home::WITH_FRESH.clone());
     Ok(page)
@@ -185,14 +239,17 @@ fn offers(connected: &[&Thing]) -> String {
         if connected.iter().all(|one| one.page.as_ref() != Some(&page)) {
             let _ = write!(
                 rows,
-                "<li><a href=\"{page}\"><span><b>{}</b><small>{}</small></span><span class=\"chip\">Connect</span></a></li>",
-                known.name, known.about
+                "<li><a href=\"{page}\"><span><b>{}</b><small>{}</small></span><span class=\"chip\">{}</span></a></li>",
+                known.name,
+                worded(known.about),
+                t!("access.connect")
             );
         }
     }
     let own = format!(
-        "<p class=\"more\"><a href=\"{}\">Another service…</a></p>",
-        tools::OWN
+        "<p class=\"more\"><a href=\"{}\">{}</a></p>",
+        tools::OWN,
+        t!("access.another_service")
     );
     match rows.is_empty() {
         true => own,

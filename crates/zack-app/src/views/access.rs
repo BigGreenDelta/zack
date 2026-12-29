@@ -3,11 +3,12 @@
 use super::Room;
 use super::widgets::*;
 use crate::icons;
-use crate::model::*;
 use crate::state::{AccessTab, Act, State, left};
 use crate::theme::Tokens;
 use chrono::{DateTime, Utc};
 use rune::{Cx, El, Icon, col, el, row};
+use std::borrow::Cow;
+use zack_i18n::{t, tn, worded};
 use zack_proto::PassKind;
 use zack_proto::access::{End, Receiver, Stands, Thing, Way};
 
@@ -24,7 +25,7 @@ const HEADS: [(&str, f32); 5] = [
     ("Ends in", ENDS_W),
     ("", ACTS_W),
 ];
-/// What kinds of things there are. One without a sentence is only there with a thing of it.
+/// What kinds of things there are, in English: [`worded`] where they are drawn. One without a sentence is only there with a thing of it.
 struct Section {
     kind: PassKind,
     title: &'static str,
@@ -73,7 +74,10 @@ const SECTIONS: [Section; 5] = [
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
     let tab = |l: &str, v| (l.to_string(), s.access_tab == v, Act::AccessTab(v));
-    let tabs = vec![tab("List", AccessTab::List), tab("Map", AccessTab::Map)];
+    let tabs = vec![
+        tab(t!("access.list"), AccessTab::List),
+        tab(t!("access.map"), AccessTab::Map),
+    ];
     let (tools, body) = match s.access_tab {
         AccessTab::List => (vec![], list(s)),
         AccessTab::Map => (super::map::tools(s, room), super::map::view(s, cx, room)),
@@ -81,23 +85,23 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
     col()
         .grow(1.0)
         .min_h(0.0)
-        .child(header(&s.t, "Access", tabs, tools))
+        .child(header(&s.t, t!("access.access"), tabs, tools))
         .child(body)
 }
 
 fn list(s: &State) -> El {
     let (outer, inner) = tables("access");
-    let missing = s.access.is_none().then(|| {
+    let missing = s.allowed.is_none().then(|| {
         let words = match s.offline {
-            true => "No connection. Computers, services and visitors show up when it is back.",
-            false => "Computers, services and visitors are not here yet.",
+            true => t!("access.no_connection"),
+            false => t!("access.not_here_yet"),
         };
         para(words, BODY, s.t.ink3)
             .px(8.0)
             .py(12.0)
             .key("access-missing")
     });
-    let there = SECTIONS.iter().filter(|_| s.access.is_some());
+    let there = SECTIONS.iter().filter(|_| s.allowed.is_some());
     let sections = there.enumerate().filter_map(|(n, x)| section(s, x, n == 0));
     outer.child(inner.children(missing).children(sections).child(keys(s)))
 }
@@ -108,12 +112,15 @@ fn section(s: &State, x: &Section, first: bool) -> Option<El> {
     if things.is_empty() && x.about.is_empty() {
         return None;
     }
-    let mut title = table_title(t, x.title)
-        .min_h(44.0)
-        .py(6.0)
-        .child(para(x.about, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0));
+    let mut title = table_title(t, &worded(x.title)).min_h(44.0).py(6.0).child(
+        para(worded(x.about), BODY, t.ink2)
+            .grow(1.0)
+            .w(0.0)
+            .min_w(0.0),
+    );
     if let Some((icon, words, key, act)) = &x.add {
-        title = title.child(button(t, Kind::Secondary, Some(icon), words, "", act()).key(*key));
+        title = title
+            .child(button(t, Kind::Secondary, Some(icon), &worded(words), "", act()).key(*key));
     }
     let mut table = col().key(format!("access-{}", x.title)).child(title);
     if !first {
@@ -123,7 +130,7 @@ fn section(s: &State, x: &Section, first: bool) -> Option<El> {
         return Some(table);
     }
     let rows = things.into_iter().flat_map(|thing| rows(s, thing, now));
-    Some(table.child(table_head(t, &HEADS)).children(rows))
+    Some(table.child(heads(t)).children(rows))
 }
 
 /// One line for each who may use it. The first one names the thing.
@@ -144,18 +151,25 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
                 way: None,
             };
             acts = acts
-                .child(edged(t, "Remove now", t.needs.ink, Act::End(end)).key("remove-now"))
-                .child(edged(t, "Keep", t.ink2, Act::Sure(None)).key("keep"));
+                .child(
+                    edged(t, t!("access.remove_now"), t.needs.ink, Act::End(end)).key("remove-now"),
+                )
+                .child(edged(t, t!("access.keep"), t.ink2, Act::Sure(None)).key("keep"));
         } else {
             let here = thing.kind == PassKind::Machine && thing.state == Stands::On;
             acts = acts.children((n == 0 && here).then(|| {
-                ghost(t, "Open", t.ink2, Act::VisitComputer(thing.name.clone()))
-                    .label(format!("Open a terminal on {}", thing.name))
-                    .key(format!("open-{}", thing.id))
+                ghost(
+                    t,
+                    t!("access.open"),
+                    t.ink2,
+                    Act::VisitComputer(thing.name.clone()),
+                )
+                .label(t!("access.open_a_terminal_on", name = thing.name))
+                .key(format!("open-{}", thing.id))
             }));
             acts = acts.children(whole.then(|| {
-                ghost(t, "Remove", t.ink3, Act::Sure(Some(sure)))
-                    .label(format!("Remove {}", thing.title()))
+                ghost(t, t!("access.remove"), t.ink3, Act::Sure(Some(sure)))
+                    .label(t!("access.remove_name", name = title(thing)))
                     .key(format!("remove-{}", thing.id))
             }));
             acts = acts.children(end);
@@ -176,10 +190,10 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
     };
     if ways.is_empty() {
         let words = match thing.state {
-            Stands::On | Stands::Off => "Nobody may use it",
-            _ => thing.says(),
+            Stands::On | Stands::Off => t!("access.nobody").into(),
+            _ => worded(thing.says()),
         };
-        let words = row().child(cut(words, BODY, t.ink3).help_when_truncated(words));
+        let words = row().child(cut(&*words, BODY, t.ink3).help_when_truncated(&*words));
         return vec![line(0, [words, row(), row()], None)];
     }
     let each = ways.iter().enumerate().map(|(n, way)| {
@@ -189,16 +203,19 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
                 thing: thing.id,
                 way: Some(way.id),
             };
-            edged(t, "End", t.ink2, Act::End(end))
-                .label(format!("End: {}, {}", thing.title(), way.to.words()))
+            edged(t, t!("access.end"), t.ink2, Act::End(end))
+                .label(t!("access.end_for", what = title(thing), who = to(&way.to)))
                 .key(format!("end-{}", way.id))
         });
         // What the server has to pass on first is not over yet.
         let closing = thing.state == Stands::Closing && way.id == thing.id;
         let may = match (&way.part, closing) {
-            (_, true) => thing.says().to_owned(),
-            (Some(part), _) => format!("{}, only {part}", thing.may(way.level)),
-            _ => thing.may(way.level).to_owned(),
+            (_, true) => worded(thing.says()),
+            (Some(part), _) => {
+                let may = worded(thing.may(way.level));
+                t!("access.only", may = may, part = part).into()
+            }
+            _ => worded(thing.may(way.level)),
         };
         let cells = [
             who(s, &way.to),
@@ -208,6 +225,30 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
         line(n, cells, end)
     });
     each.collect()
+}
+fn heads(t: &Tokens) -> El {
+    let words = HEADS.map(|(words, _)| worded(words));
+    let cells: Vec<_> = words.iter().zip(HEADS).map(|(l, x)| (&**l, x.1)).collect();
+    table_head(t, &cells)
+}
+/// The name of a thing as it was written, or words where nobody here knows one.
+fn title(thing: &Thing) -> Cow<'_, str> {
+    match thing.name.is_empty() {
+        true => worded(thing.title()),
+        false => thing.title().into(),
+    }
+}
+/// To whom. A name stays as it was written.
+fn to(to: &Receiver) -> String {
+    let words = to.words();
+    match to {
+        Receiver::Person {
+            me: false,
+            agents: false,
+            ..
+        } => words,
+        _ => worded(&words).into_owned(),
+    }
 }
 /// Its picture, whether it is there right now, and its name, which leads to where more is decided.
 fn what(s: &State, thing: &Thing) -> El {
@@ -231,36 +272,37 @@ fn what(s: &State, thing: &Thing) -> El {
             row()
                 .radius(4.0)
                 .hover_fill(t.hover)
-                .child(cut(thing.title(), MEDIUM, t.ink))
+                .child(cut(title(thing), MEDIUM, t.ink))
                 .role("button")
-                .label(format!("Open {}", thing.title()))
+                .label(t!("access.open_name", name = title(thing)))
                 .on_press(on(Act::Thing(page.clone()))),
             t,
         ),
-        None => row().child(cut(thing.title(), MEDIUM, t.ink)),
+        None => row().child(cut(title(thing), MEDIUM, t.ink)),
     };
     // A state that is not what one would expect says so. The rest is what the thing is.
-    let about = match thing.state {
+    let (about, ink) = match thing.state {
         Stands::SignIn => (thing.says(), t.needs.ink),
         _ if thing.kind == PassKind::Visit => (thing.says(), t.ink3),
         _ => (&*thing.about, t.ink3),
     };
+    let about = worded(about);
     row()
-        .label(format!("{}, {}", thing.title(), thing.says()))
+        .label(format!("{}, {}", title(thing), worded(thing.says())))
         .child(light)
         .child(icon)
         .child(name.shrink().min_w(0.0))
         .child(
-            cut(about.0, BODY, about.1)
+            cut(&*about, BODY, ink)
                 .grow(1.0)
                 .w(0.0)
-                .help_when_truncated(about.0),
+                .help_when_truncated(&*about),
         )
 }
-fn who(s: &State, to: &Receiver) -> El {
+fn who(s: &State, receiver: &Receiver) -> El {
     let t = &s.t;
-    let words = to.words();
-    let face = match to {
+    let words = to(receiver);
+    let face = match receiver {
         Receiver::Person { me: true, .. } => Some(s.db.me.clone()),
         Receiver::Person { name, .. } | Receiver::Agent { name, .. } => {
             let known = s.db.who.iter().find(|w| w.name == *name);
@@ -279,16 +321,15 @@ fn who(s: &State, to: &Receiver) -> El {
 fn ends(t: &Tokens, way: &Way, now: DateTime<Utc>) -> El {
     let Some(until) = way.until else {
         let words = match way.issue {
-            Some(n) => format!("When Z-{n} closes"),
-            None => "No end".into(),
+            Some(n) => t!("access.when_the_issue_closes", issue = format!("Z-{n}")),
+            None => t!("access.no_end").into(),
         };
         return cut(words, BODY, t.ink3);
     };
     let min = (until - now).num_minutes().max(0);
     let words = match min / (24 * 60) {
         0 => left(min),
-        1 => "1 day".into(),
-        days => format!("{days} days"),
+        days => tn!("access.days", days),
     };
     txt(words, num(BODY), if min < 10 { t.needs.ink } else { t.ink })
 }
@@ -296,19 +337,19 @@ fn ends(t: &Tokens, way: &Way, now: DateTime<Utc>) -> El {
 /// Which agent can read a key right now. The keys themselves are in the Vault.
 fn keys(s: &State) -> El {
     let t = &s.t;
-    let about = "Agents that can read a key right now. You open one when an agent asks for it.";
-    let title = table_title(t, "Keys")
+    let about = t!("access.about_keys");
+    let title = table_title(t, t!("access.keys"))
         .min_h(44.0)
         .py(6.0)
         .child(para(about, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0));
     let rows = s.db.leases.iter().map(|l| {
         let place = match l.all {
-            true => format!("May use it on {}, all agents", l.machine),
-            false => format!("May use it on {}", l.machine),
+            true => t!("access.key_on_all", machine = l.machine),
+            false => t!("access.key_on", machine = l.machine),
         };
         let ends = if l.min < 10 { t.needs.ink } else { t.ink };
-        let end = edged(t, "End", t.ink2, Act::Revoke(l.id.clone()))
-            .label(format!("End: {}, {}", l.key, l.who))
+        let end = edged(t, t!("access.end"), t.ink2, Act::Revoke(l.id.clone()))
+            .label(t!("access.end_for", what = l.key, who = l.who))
             .key(format!("end-l:{}", l.id));
         table_row(t)
             .key(format!("lease-{}", l.id))
@@ -334,13 +375,13 @@ fn keys(s: &State) -> El {
     let mut table = col().mt(28.0).key("access-Keys").child(title);
     if s.vault_unavailable || s.db.leases.is_empty() {
         let words = match s.vault_unavailable {
-            true => "Key access is unavailable. Open this page again to retry.",
-            false => "No agent can read a key right now.",
+            true => t!("access.keys_unavailable"),
+            false => t!("access.no_key_open"),
         };
         table = table.child(txt(words, BODY, t.ink3).px(8.0).py(8.0));
     }
     if !s.db.leases.is_empty() {
-        table = table.child(table_head(t, &HEADS)).children(rows);
+        table = table.child(heads(t)).children(rows);
     }
     table
 }

@@ -9,8 +9,8 @@ use rune::{El, col, el, row};
 pub fn view(s: &State) -> El {
     let tab = |l: &str, v| (l.to_string(), s.agent_tab == v, Act::AgentTab(v));
     let tabs = vec![
-        tab("Agents", AgentTab::Agents),
-        tab("Vault", AgentTab::Vault),
+        tab(t!("state.agents"), AgentTab::Agents),
+        tab(t!("agents.vault"), AgentTab::Vault),
     ];
     col()
         .grow(1.0)

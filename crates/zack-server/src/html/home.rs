@@ -301,16 +301,19 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
 pub(super) const FRESH: &str = r#"for(const t of document.querySelectorAll("time")){const d=new Date(t.dateTime),o={hour:"2-digit",minute:"2-digit"};if(d.toDateString()!=new Date().toDateString())o.month="short",o.day="numeric";t.textContent=d.toLocaleString([],o)}addEventListener("pageshow",e=>{if(e.persisted)location.reload()});document.addEventListener("visibilitychange",()=>{if(!document.hidden)location.reload()})"#;
 pub(super) static WITH_FRESH: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(FRESH));
 /// A time that stays true while the page lies open. Escaped.
+/// A day and a time where the page has no way to know the clock of whoever reads it.
+pub(super) fn dated(at: Time) -> String {
+    let day = at.format("%b %-d").to_string();
+    format!("{}, {}", worded(&day), at.format("%H:%M UTC"))
+}
 pub(super) fn clock(at: Time) -> String {
-    let form = if at.date_naive() == Utc::now().date_naive() {
-        "%H:%M UTC"
-    } else {
-        "%b %-d, %H:%M UTC"
-    };
+    let mut words = at.format("%H:%M UTC").to_string();
+    if at.date_naive() != Utc::now().date_naive() {
+        words = dated(at);
+    }
     format!(
-        "<time datetime=\"{}\">{}</time>",
-        at.format("%Y-%m-%dT%H:%M:%SZ"),
-        at.format(form)
+        "<time datetime=\"{}\">{words}</time>",
+        at.format("%Y-%m-%dT%H:%M:%SZ")
     )
 }
 /// The query that shows every computer.
@@ -654,13 +657,13 @@ async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
     .await
     .map_err(db)?;
     let total = rows.first().map_or(0, |row| row.get("total"));
-    let empty = "Nothing is on its way.";
+    let empty = t!("map.nothing_page");
     Ok(list(
         &rows,
         total,
         6_000,
         empty,
-        "And # more in the Zack app.",
+        t!("home.and_more_in_the_zack"),
         |row| {
             let who: String = row.get("who");
             let ends = row.get::<Option<Time>, _>("ends");
@@ -675,7 +678,7 @@ async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
                 },
                 detail: joined(&[
                     Some(match row.get::<Option<String>, _>("place") {
-                        Some(place) => format!("{who} on {place}"),
+                        Some(place) => t!("map.who_on", who = who, place = place),
                         None => who,
                     }),
                     row.get::<Option<i64>, _>("number")
@@ -687,10 +690,10 @@ async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCo
                 },
                 from_agent: row.get("tool"),
                 chip: match (ends, row.get("state")) {
-                    (Some(_), _) => "until ".into(),
-                    (_, "waiting_for_human") => "Waiting".into(),
-                    (_, "handing_off") => "Handing off".into(),
-                    _ => "Working".into(),
+                    (Some(_), _) => t!("map.until").into(),
+                    (_, "waiting_for_human") => t!("model.waiting").into(),
+                    (_, "handing_off") => t!("model.handing_off").into(),
+                    _ => t!("model.working").into(),
                 },
                 until: ends,
             }
@@ -703,7 +706,11 @@ fn named_keys(refs: &Value) -> String {
     let names: Vec<&str> = names.filter_map(|r| r["ref"].as_str()).collect();
     match names[..] {
         [one] => one.into(),
-        _ => format!("{} keys: {}", names.len(), names.join(", ")),
+        _ => t!(
+            "map.keys_named",
+            count = names.len(),
+            names = names.join(", ")
+        ),
     }
 }
 pub(super) async fn issues(

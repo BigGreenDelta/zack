@@ -1700,9 +1700,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         let whole = serde_json::to_string_pretty(&call.arguments);
         let whole = whole.map_err(|_| ErrorCode::Unavailable)?;
         found.calls = true;
-        let says = format!("{} says", call.service);
-        found.card.note("Calls", &call.name);
-        found.card.note("With", &whole);
+        let says = t!("hub.says", service = call.service);
+        found.card.note(t!("hub.calls"), &call.name);
+        found.card.note(t!("hub.with"), &whole);
         found.card.note(&says, &call.about);
     }
     if body["open"].is_array() {
@@ -2090,7 +2090,12 @@ fn card(
         let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, part(PART)).0);
     }
     for text in &d.opens {
-        let _ = write!(rows, "<dt>Access</dt><dd>{}</dd>", fit(text, part(PART)).0);
+        let _ = write!(
+            rows,
+            "<dt>{}</dt><dd>{}</dd>",
+            t!("access.access"),
+            fit(text, part(PART)).0
+        );
     }
     // Without its buttons a question still says what they would have been.
     if d.kind == Kind::Ask && d.open() && !d.options.is_empty() && d.hides() {
@@ -2124,10 +2129,10 @@ fn card(
         );
     }
     if d.agreed() && !d.keys.is_empty() {
-        let open = d.open_until.map_or("Closed".into(), |at| {
-            format!("Open until {}", at.format("%b %-d, %H:%M UTC"))
+        let open = d.open_until.map_or(t!("access.closed_key").into(), |at| {
+            t!("access.open_until", time = home::dated(at))
         });
-        let _ = write!(rows, "<dt>Access</dt><dd>{open}</dd>");
+        let _ = write!(rows, "<dt>{}</dt><dd>{open}</dd>", t!("access.access"));
     }
     if !rows.is_empty() {
         let _ = write!(out, "<dl>{rows}</dl>");
@@ -2244,18 +2249,16 @@ fn card(
                 );
             }
             if d.calls {
-                out.push_str(
-                    "<p>This can delete something for good. A yes counts for this one call.</p>",
-                );
+                let _ = write!(out, "<p>{}</p>", t!("hub.deletes"));
             }
             if d.calls || !d.opens.is_empty() {
                 let yes = if d.calls {
-                    "Allow this call"
+                    t!("hub.allow")
                 } else {
-                    "Give access"
+                    t!("hub.give")
                 };
                 out.push_str(&button("p", "allow", yes));
-                out.push_str(&button("", "no", "No"));
+                out.push_str(&button("", "no", t!("hub.no")));
             }
             for (n, option) in d.options.iter().enumerate() {
                 if d.several {
@@ -2528,7 +2531,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                     ErrorCode::Forbidden | ErrorCode::NotFound
                         if latest.calls || !latest.opens.is_empty() =>
                     {
-                        "This is not there any more, or only an owner or admin can open it. Nothing was changed."
+                        t!("hub.not_there")
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
                         t!("html.you_may_not_decide_this")
@@ -2921,11 +2924,7 @@ async fn line(State(app): AppRef, Path(code): Path<String>, request: Request) ->
     };
     drop(request);
     if browser {
-        return notice(
-            200,
-            "This line belongs in a terminal",
-            "Paste all of it into a terminal on the computer that you want to add.",
-        );
+        return notice(200, t!("hub.terminal"), t!("hub.terminal_about"));
     }
     let open = match crate::road::is_open(&app, &code).await {
         Ok(open) => open,

@@ -13,6 +13,7 @@ use chrono::TimeDelta;
 use rune::{Color, Cx, El, LineCap, Shape, StrokeStyle, col, el, row};
 use std::collections::HashSet;
 use std::f32::consts::TAU;
+use zack_i18n::{lower, t, tn, worded};
 
 /// The header of the page above, and the table head.
 const HEADER: f32 = 44.0;
@@ -33,11 +34,15 @@ pub fn tools(s: &State, room: Room) -> Vec<El> {
     let (moving, mine) = w.count();
     let mut line = row().items_center();
     if room.list() >= NARROW {
-        let words = format!("{} · {moving} moving", points(w.spots.len()));
+        let words = format!(
+            "{} · {}",
+            tn!("map.points", w.spots.len()),
+            t!("map.moving", moving = moving)
+        );
         line = line.child(txt(words, num(META), t.ink3));
     }
     if let Some(id) = w.first_ask() {
-        let words = format!("{mine} waiting for you");
+        let words = tn!("map.waiting_for_you", mine);
         if room.list() >= NARROW {
             line = line.child(txt(" · ", META, t.ink3));
         }
@@ -57,12 +62,6 @@ pub fn tools(s: &State, room: Room) -> Vec<El> {
         ));
     }
     vec![line]
-}
-fn points(n: usize) -> String {
-    match n {
-        1 => "1 point".into(),
-        n => format!("{n} points"),
-    }
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
@@ -87,7 +86,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
         draw.all(size)
     };
     let missing = s.vault_unavailable.then(|| {
-        let words = "Key access is unavailable. Open keys are missing here until it is back.";
+        let words = t!("map.keys_unavailable");
         row()
             .key("map-keys-unavailable")
             .min_h(FOOT)
@@ -113,14 +112,14 @@ fn nobody(t: &Tokens) -> El {
         t,
         Kind::Primary,
         Some(&icons::PLUG),
-        "Connect an agent",
+        t!("agents.connect_an_agent"),
         "",
         press,
     );
     empty(
         t,
-        "Nobody is on the map yet",
-        "Connect an agent, and you see here who works where and which keys are open.",
+        t!("map.nobody"),
+        t!("map.nobody_about"),
         Some(button.key("map-connect")),
     )
 }
@@ -147,22 +146,27 @@ fn connected(w: &World, spot: &str) -> Option<String> {
     let first = first.join(", ");
     match all.len() {
         0 => None,
-        n if n > NAMES => Some(format!("Connected with {first} and {} more", n - NAMES)),
-        _ => Some(format!("Connected with {first}")),
+        n if n > NAMES => Some(t!("map.connected_more", names = first, more = n - NAMES)),
+        _ => Some(t!("map.connected", names = first)),
     }
 }
 
 /// What stands at the end of a way's words, and whether somebody has to act on it.
 fn meta(s: &State, r: &Road) -> (String, bool) {
     if let Some(at) = r.silent {
-        return (format!("No sign for {}", age(s.db.now(), at)), false);
+        let seen = age(s.db.now(), at);
+        return (t!("sync.no_sign_for", seen = worded(&seen)), false);
     }
     match (&r.gate, &r.end) {
-        (Gate::Ask { who, .. }, _) if who.is_empty() => ("Waits for an answer".into(), true),
-        (Gate::Ask { who, .. }, _) => (format!("{who} decides"), true),
-        (_, End::Back(_)) => (format!("to {}", end_name(s, r)), false),
+        (Gate::Ask { who, .. }, _) if who.is_empty() => {
+            (t!("map.waits_for_an_answer").into(), true)
+        }
+        (Gate::Ask { who, .. }, _) => (t!("map.decides", who = who), true),
+        (_, End::Back(_)) => (t!("map.to", who = end_name(s, r)), false),
         _ => (
-            r.last.map(|at| age(s.db.now(), at)).unwrap_or_default(),
+            r.last
+                .map(|at| worded(&age(s.db.now(), at)).into_owned())
+                .unwrap_or_default(),
             false,
         ),
     }
@@ -180,20 +184,28 @@ fn from_name(s: &State, r: &Road) -> String {
 /// The whole way in words, for whoever does not see the line.
 fn said(s: &State, r: &Road) -> String {
     let mut said = format!("{} {}", r.issue, r.title).trim().to_string();
-    said += &format!(". From {}", from_name(s, r));
-    if r.end.spot().is_some() {
-        said += &format!(" to {}", end_name(s, r));
-    }
+    let who = from_name(s, r);
+    said += ". ";
+    said += &match r.end.spot() {
+        Some(_) => t!("map.said_from_to", who = who, where = end_name(s, r)),
+        None => t!("map.said_from", who = who),
+    };
     match &r.gate {
-        Gate::Open { left: min, .. } => said += &format!(". Open for {}", left(*min)),
+        Gate::Open { left: min, .. } => {
+            said += ". ";
+            said += &t!("map.said_open", time = left(*min));
+        }
         Gate::Ask { .. } => said += &format!(". {}", meta(s, r).0),
         Gate::Free => {}
     }
     let now = s.db.now();
     said += &match (r.silent, r.last) {
-        (Some(at), _) => format!(". No sign for {}", age(now, at)),
-        (_, Some(at)) if young(now - at) => ". Moved just now".into(),
-        (_, Some(at)) => format!(". Moved {} ago", age(now, at)),
+        (Some(at), _) => {
+            let seen = age(now, at);
+            format!(". {}", t!("sync.no_sign_for", seen = worded(&seen)))
+        }
+        (_, Some(at)) if young(now - at) => format!(". {}", t!("map.said_moved_now")),
+        (_, Some(at)) => format!(". {}", t!("map.said_moved", at = worded(&age(now, at)))),
         _ => String::new(),
     };
     said + "."
@@ -221,7 +233,11 @@ fn words(s: &State, r: &Road) -> El {
             let i = s.db.issue(&r.issue);
             let draft = i.is_some_and(|i| i.draft);
             let number = i.map_or(&*r.issue, |i| i.number());
-            txt(if draft { "Draft" } else { number }, num(META), t.ink3)
+            txt(
+                if draft { t!("model.draft") } else { number },
+                num(META),
+                t.ink3,
+            )
         }))
         .child(
             cut(&r.title, META_M, t.ink)
@@ -239,12 +255,7 @@ fn words(s: &State, r: &Road) -> El {
 fn list(s: &State, w: &World) -> El {
     let t = &s.t;
     if w.roads.is_empty() {
-        return empty(
-            t,
-            "Nothing is on its way",
-            "Work, handovers and open keys show up here as soon as they move.",
-            None,
-        );
+        return empty(t, t!("map.nothing"), t!("map.nothing_about"), None);
     }
     let rows = w.roads.iter().map(|r| {
         let mut under = from_name(s, r);
@@ -252,7 +263,7 @@ fn list(s: &State, w: &World) -> El {
             under += &format!(" → {}", end_name(s, r));
         }
         if let Gate::Open { left: min, .. } = r.gate {
-            under += &format!(" · open for {}", left(min));
+            under += &format!(" · {}", t!("map.open_for", time = left(min)));
         }
         let colour = ink(t, r);
         focusable(
@@ -296,7 +307,7 @@ impl Draw<'_> {
     fn all(&self, size: [f32; 2]) -> El {
         let (t, x) = (self.t, self.plan.x);
         let title = |left: f32, words: &str| txt(words, META, t.ink3).absolute(left, 8.0).inert();
-        let half = rune::text::measure("Decision", &[], META, None).0 / 2.0;
+        let half = rune::text::measure(t!("map.decision"), &[], META, None).0 / 2.0;
         let head = el()
             .h(HEAD)
             .w_full()
@@ -305,10 +316,10 @@ impl Draw<'_> {
                     .h(1.0)
                     .fill(t.line),
             )
-            .child(title(x.l0, "Who"))
-            .child(title(x.c0 + 2.0, "What"))
-            .child(title(x.gate - half, "Decision"))
-            .child(title(x.r0, "Where"));
+            .child(title(x.l0, t!("map.who")))
+            .child(title(x.c0 + 2.0, t!("map.what")))
+            .child(title(x.gate - half, t!("map.decision")))
+            .child(title(x.r0, t!("map.where")));
         let height = self.plan.height - HEAD;
         let page = el()
             .size(size[0], height)
@@ -469,12 +480,12 @@ impl Draw<'_> {
                         .child(txt(kind.name(), META, t.ink3))
                         .child(txt(n.to_string(), num(META), t.ink3)),
                     Row::Folded(kind, n) | Row::Unfolded(kind, n) => {
-                        let many = kind.name().to_lowercase();
+                        let many = lower(kind.name());
                         let (words, icon, said) = match line.what {
                             Row::Folded(..) => (
-                                row().child(txt(format!("{n} quiet"), num(META), t.ink3)),
+                                row().child(txt(t!("map.quiet", count = n), num(META), t.ink3)),
                                 &icons::CHEV,
-                                format!("Show {n} quiet {many}"),
+                                t!("map.show_quiet", count = n, kind = many),
                             ),
                             _ => (
                                 row()
@@ -482,7 +493,7 @@ impl Draw<'_> {
                                     .child(txt(kind.name(), META, t.ink3))
                                     .child(txt(n.to_string(), num(META), t.ink3)),
                                 &icons::DOWN,
-                                format!("Fold the quiet {many}"),
+                                t!("map.fold_quiet", kind = many),
                             ),
                         };
                         focusable(
@@ -522,8 +533,7 @@ impl Draw<'_> {
         let ink = if busy { t.ink } else { t.ink3 };
         let aside = match p.kind {
             map::Kind::Machines if p.agents == 0 => String::new(),
-            map::Kind::Machines if p.agents == 1 => "1 agent".into(),
-            map::Kind::Machines => format!("{} agents", p.agents),
+            map::Kind::Machines => tn!("map.agents", p.agents),
             _ if dense => String::new(),
             // Its road leads to the machine too, so the name goes first.
             _ => {
@@ -571,30 +581,30 @@ impl Draw<'_> {
     fn said(&self, p: &Spot) -> String {
         let mut said = p.name.clone();
         let kind = match p.kind {
-            map::Kind::People => "person",
-            map::Kind::Agents => "agent",
-            map::Kind::Machines => "computer",
-            map::Kind::Services => "service",
-            map::Kind::Folders => "folder",
-            map::Kind::Visitors => "visitor",
-            map::Kind::Keys => "keys",
+            map::Kind::People => t!("map.person"),
+            map::Kind::Agents => t!("map.agent"),
+            map::Kind::Machines => t!("map.computer"),
+            map::Kind::Services => t!("map.service"),
+            map::Kind::Folders => t!("map.folder"),
+            map::Kind::Visitors => t!("map.visitor"),
+            map::Kind::Keys => t!("map.a_collection"),
         };
-        said += &format!(", {kind}");
-        if !p.at.is_empty() {
-            said += &format!(" on {}", p.at);
-        }
+        said += ", ";
+        said += &match &*p.at {
+            "" => kind.to_string(),
+            place => t!("map.is_at", what = kind, place = place),
+        };
         let silent = |r: &Road| r.silent.is_some() && r.from == p.id;
         if p.kind == map::Kind::Agents {
             said += &match self.world.roads.iter().any(silent) {
-                true if p.state == AgentState::Idle => ", no sign for a while".into(),
-                _ => format!(", {}", p.state.name().to_lowercase()),
+                true if p.state == AgentState::Idle => format!(", {}", t!("map.no_sign")),
+                _ => format!(", {}", lower(p.state.name())),
             };
         }
         let touch = |r: &&Road| r.from == p.id || r.places().any(|x| x == p.id);
         said += &match self.world.roads.iter().filter(touch).count() {
-            0 => ", quiet".into(),
-            1 => ", 1 way".into(),
-            n => format!(", {n} ways"),
+            0 => format!(", {}", t!("map.is_quiet")),
+            n => format!(", {}", tn!("map.ways", n)),
         };
         match connected(self.world, &p.id) {
             Some(names) => format!("{said}. {names}."),
@@ -612,9 +622,9 @@ impl Draw<'_> {
         let names = connected(self.world, &p.id);
         let names = match (names, &*p.also) {
             (Some(names), "") => names,
-            (Some(names), also) => format!("{names}. Open to {also}"),
-            (None, "") => "Connected with nothing yet".into(),
-            (None, also) => format!("Open to {also}"),
+            (Some(names), also) => format!("{names}. {}", t!("map.open_to", who = also)),
+            (None, "") => t!("map.connected_with_nothing").into(),
+            (None, also) => t!("map.open_to", who = also),
         };
         Some(
             col()
@@ -704,11 +714,11 @@ impl Draw<'_> {
             };
             let (label, act) = match &r.gate {
                 Gate::Open { left: min, .. } => (
-                    format!("{}, open for {}. Open the list", r.title, left(*min)),
+                    t!("map.open_the_list", title = r.title, time = left(*min)),
                     Act::AccessTab(AccessTab::List),
                 ),
                 _ => (
-                    format!("{}. Open the question", meta(self.s, r).0),
+                    t!("map.open_the_question", what = meta(self.s, r).0),
                     leads(r),
                 ),
             };
@@ -755,14 +765,17 @@ impl Draw<'_> {
         let parts = [
             (
                 line(1.0, 19.0, 2.0, c).line([10.0, 8.0], [19.0, 8.0], 2.75, LineCap::Round, t.ink),
-                "Something moves, colour of its project",
+                t!("map.legend_moves"),
             ),
-            (line(1.0, 19.0, 1.0, faint(t, 0.13)), "May go there, quiet"),
+            (line(1.0, 19.0, 1.0, faint(t, 0.13)), t!("map.legend_quiet")),
             (
                 open.stroke(circle(mid, 6.0, 0.7), 2.0, c),
-                "Open until the ring is empty",
+                t!("map.legend_open"),
             ),
-            (disc(asks, mid, 2.75, t.needs.glyph), "Waits for an answer"),
+            (
+                disc(asks, mid, 2.75, t.needs.glyph),
+                t!("map.waits_for_an_answer"),
+            ),
         ];
         let words = |l: &str| rune::text::measure(l, &[], META, None).0 + 28.0 + 20.0;
         let fits = parts.iter().map(|p| words(p.1)).sum::<f32>() + 32.0 <= width;

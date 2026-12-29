@@ -87,7 +87,7 @@ impl State {
     }
     /// What the server says about who may use what.
     pub fn things(&self) -> &[zack_proto::access::Thing] {
-        self.access.as_ref().map_or(&[], |all| &all.things)
+        self.allowed.as_ref().map_or(&[], |all| &all.things)
     }
     pub fn world(&self) -> Rc<World> {
         let now = self.db.now();
@@ -181,7 +181,7 @@ impl State {
         self.map.over.take_if(|id| !there(id));
         // The keys of the first answer were open before, and so were those after a failed one.
         let keys_before = std::mem::replace(&mut self.map.keys_seen, self.db.leases_read);
-        let access_before = std::mem::replace(&mut self.map.access_seen, self.access.is_some());
+        let access_before = std::mem::replace(&mut self.map.access_seen, self.allowed.is_some());
         let times = world.roads.iter().map(|r| (r.id.clone(), r.last));
         let Some(seen) = self.map.seen.replace(times.collect()) else {
             return false;

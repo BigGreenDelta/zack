@@ -597,7 +597,7 @@ pub struct State {
     pub map: Map,
     pub vault_unavailable: bool,
     /// Who may use what. None before the first answer and without one.
-    pub access: Option<Access>,
+    pub allowed: Option<Access>,
     /// What somebody ended and the server has not answered. No list from before brings it back.
     ending: Vec<End>,
     /// Something was ended just now, and the line below it may have moved up under the pointer.
@@ -818,7 +818,7 @@ impl State {
             access_tab: AccessTab::List,
             map: Map::default(),
             vault_unavailable: false,
-            access: None,
+            allowed: None,
             ending: vec![],
             ended: false,
             ov: None,
@@ -909,7 +909,7 @@ impl State {
     pub fn mock() -> Self {
         let mut s = Self::new(demo::db(), Theme::Dark, Accent::Steel);
         s.page = "payments".into();
-        s.access = Some(demo::access());
+        s.allowed = Some(demo::access());
         s.wiki_sync();
         s.pending.push((60.0, Timer::Lease));
         s
@@ -2372,7 +2372,7 @@ impl State {
             let zack = self.live.is_some().then(crate::signin::cli).flatten();
             if !zack.is_some_and(|zack| terminal::open(&zack, &args)) {
                 tx.copy(format!("zack {}", args.join(" ")));
-                self.say("Copied. Paste it into a terminal.", ToastAct::None);
+                self.say(t!("access.paste_into_a_terminal"), ToastAct::None);
             }
         }
         if let Act::CopyAddress(u) = &act {
@@ -2664,7 +2664,7 @@ impl State {
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, s.access.clone(), failed)
+            (link, s.vault_unavailable, s.allowed.clone(), failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
         let asked = self.asked_from_map();
@@ -2680,15 +2680,15 @@ impl State {
                     if let Some(all) = &mut found {
                         self.ending.iter().for_each(|end| all.take(end));
                     }
-                    if self.access != found {
-                        self.access = found;
+                    if self.allowed != found {
+                        self.allowed = found;
                         self.map.forget();
                     }
                 }
                 sync::News::Ended(end, done) => {
                     self.ending.retain(|e| *e != end);
                     if !done {
-                        let said = "That did not work, so it is still open. Try it again.";
+                        let said = t!("access.still_open");
                         self.warn(said, ToastAct::None);
                     }
                 }
@@ -3956,7 +3956,7 @@ impl State {
                 if self.ended_just_now() {
                     return;
                 }
-                if let Some(all) = &mut self.access {
+                if let Some(all) = &mut self.allowed {
                     all.take(&end);
                     self.map.forget();
                 }
@@ -3991,9 +3991,9 @@ impl State {
             ),
             Act::Services | Act::Thing(_) => self.say(
                 if self.offline {
-                    "Needs a connection. That is done in your browser."
+                    t!("access.needs_a_connection")
                 } else {
-                    "Goes on in your browser"
+                    t!("access.goes_on_in_the_browser")
                 },
                 ToastAct::None,
             ),

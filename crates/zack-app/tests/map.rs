@@ -25,7 +25,7 @@ impl Ui {
         s.freeze();
         s.replace_db(db);
         // What the server says about computers and services has its own tests below.
-        s.access = Some(Default::default());
+        s.allowed = Some(Default::default());
         let mut rt = Runtime::new(s, views::view, (w, h), Env::new(true, 1.0));
         rt.hooks.on_key_capture = Some(keys::capture);
         rt.poll = Some(State::poll);

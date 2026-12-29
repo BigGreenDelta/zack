@@ -130,9 +130,9 @@ pub const LAST_NUMBER: u32 = 62;
 pub fn access() -> Access {
     let now = Utc::now();
     let id = |n: u128| Id::from_u128(n);
-    let ago = |minutes| now - TimeDelta::minutes(minutes);
+    let ago = |minutes: i64| now - TimeDelta::minutes(minutes);
     // Half a minute more, so that the number stays the same for a while.
-    let end = |minutes| Some(now + TimeDelta::seconds(minutes * 60 + 30));
+    let end = |minutes: i64| Some(now + TimeDelta::seconds(minutes * 60 + 30));
     let me = || Receiver::Person {
         id: id(1),
         name: s("Leo"),
@@ -187,7 +187,13 @@ pub fn access() -> Access {
                 Stands::On,
                 vec![own(100), way(120, person(3, "Jonas"), Look, end(95))],
             ),
-            computer(101, "Mac Studio", "macOS", Stands::On, vec![own(101)]),
+            computer(
+                101,
+                t!("demo.mac_studio"),
+                "macOS",
+                Stands::On,
+                vec![own(101)],
+            ),
             computer(
                 102,
                 "hetzner-01",
@@ -201,7 +207,7 @@ pub fn access() -> Access {
                     PassKind::Service,
                     200,
                     "Railway",
-                    "Runs the shop",
+                    t!("demo.runs_the_shop"),
                     Stands::On,
                     vec![
                         way(220, Receiver::Admins, Look, None),
@@ -220,7 +226,7 @@ pub fn access() -> Access {
                     PassKind::Service,
                     201,
                     "GitHub",
-                    "Code and pull requests",
+                    t!("demo.code_and_pull_requests"),
                     Stands::On,
                     vec![way(222, Receiver::Everyone, Work, None)],
                 )
@@ -228,8 +234,8 @@ pub fn access() -> Access {
             thing(
                 PassKind::Shelf,
                 300,
-                "Contracts",
-                "On the Mac Studio",
+                t!("demo.contracts"),
+                t!("demo.on_the_mac_studio"),
                 Stands::On,
                 vec![way(320, person(2, "Mara"), Look, end(3 * 24 * 60))],
             ),
@@ -238,7 +244,7 @@ pub fn access() -> Access {
                 ..thing(
                     PassKind::Visit,
                     400,
-                    "Bakery Winkler",
+                    t!("demo.bakery_winkler"),
                     "",
                     Stands::On,
                     vec![way(400, me(), Look, end(25))],
@@ -332,7 +338,7 @@ pub fn db() -> Db {
                 who: s("opencode-studio"),
                 machine: s(t!("demo.mac_studio")),
                 min: 134,
-                from: s("Deploy"),
+                from: s(t!("demo.deploy")),
                 given: Some(480),
                 ..Lease::default()
             },
@@ -342,7 +348,7 @@ pub fn db() -> Db {
                 who: s("claude-macbook"),
                 machine: s(t!("demo.macbook_pro")),
                 min: 47,
-                from: s("Payments"),
+                from: s(t!("demo.payments")),
                 given: Some(60),
                 ..Lease::default()
             },

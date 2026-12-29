@@ -60,7 +60,7 @@ fn access(s: &mut State, tab: AccessTab, t: Theme) {
 /// Every state that a computer can have, one after the other, and a service that lost its sign-in.
 fn access_states(s: &mut State) {
     use zack_proto::access::Stands;
-    let all = s.access.as_mut().expect("the sample");
+    let all = s.allowed.as_mut().expect("the sample");
     let one = all.things[1].clone();
     let service = all.things.iter_mut().find(|t| t.kind == PassKind::Service);
     service.expect("a service").state = Stands::SignIn;
@@ -279,7 +279,7 @@ pub static SCENES: &[Scene] = &[
     ("access-light", |s| access(s, AccessTab::List, Theme::Light)),
     ("access-states", access_states),
     ("access-new", |s| {
-        s.access = Some(Default::default());
+        s.allowed = Some(Default::default());
         s.db.leases = vec![].into();
         access(s, AccessTab::List, Theme::Dark);
     }),

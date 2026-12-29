@@ -59,7 +59,10 @@ pub fn worded(en: &str) -> Cow<'_, str> {
 }
 /// The sentences that come with their places filled: from the server, a card and `zack connect`.
 fn filled(en: &str) -> Option<String> {
-    const SENTENCES: [Key; 4] = [
+    const SENTENCES: [Key; 7] = [
+        Key::named(KEYS, "access.and_their_agents"),
+        Key::named(KEYS, "access.agent_of"),
+        Key::named(KEYS, "access.as_administrator"),
         Key::named(KEYS, "card.can_call"),
         Key::named(KEYS, "card.receives_the_key"),
         Key::named(KEYS, "card.this_card_cannot_show_all"),
@@ -283,6 +286,9 @@ mod tests {
                 "Codex kann api.example.com aufrufen, ohne den Key zu sehen.",
             ),
             ("Codex receives the key.", "Codex bekommt den Key."),
+            ("Kim and their agents", "Kim und eigene Agents"),
+            ("Codex, agent of Kim", "Codex, Agent von Kim"),
+            ("Linux, as administrator", "Linux, als Administrator"),
             ("", ""),
         ] {
             assert_eq!(worded(en), de);

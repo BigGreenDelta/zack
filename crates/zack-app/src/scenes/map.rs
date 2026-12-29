@@ -228,7 +228,7 @@ pub fn long(points: usize) -> Db {
 pub(super) fn show(s: &mut State, db: Db, theme: Theme) {
     s.replace_db(db);
     // The companies have no services or visitors of their own.
-    s.access = Some(Default::default());
+    s.allowed = Some(Default::default());
     let map = Act::AccessTab(AccessTab::Map);
     super::at(s, [Act::Theme(theme), map]);
 }
