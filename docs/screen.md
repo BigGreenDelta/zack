@@ -4,7 +4,7 @@ For programs that only have a window. An agent sees the screen of one of your co
 
 ## Start
 
-1. At the computer with the program, turn on **My agents may use this computer** in the app under **Access**, or run `zack screen on`. The first time, this downloads [cua-driver](https://github.com/trycua/cua), the program that sees the screen. A Mac then asks for two switches, both for **CuaDriver**.
+1. At the computer with the program, turn on **My agents may use this computer** in the app under **Access**, or run `zack screen on`. The first time, this downloads [cua-driver](https://github.com/trycua/cua), the program that sees the screen. A Mac then asks for two switches, both for **CuaDriver**, and once more before its first picture: press **Allow**.
 2. For an agent on another computer, also run `zack computer agents on` there.
 3. Tell the agent what to do. A card shows which agent asks and for which job. Choose **Look only** or **Look and act**, for 1 hour or 8 hours.
 
@@ -30,7 +30,7 @@ While an agent acts on a computer, Zack takes no approval or answer from there, 
 | | |
 | --- | --- |
 | Windows | Not in programs that run as administrator |
-| macOS | After the two switches, Accessibility and Screen Recording |
+| macOS | After the two switches, Accessibility and Screen Recording, and **Allow** for the first picture |
 | Linux with X11 | Yes |
 | Linux with Wayland | Only some programs. Escape may not reach Zack there, **Stop** does |
 

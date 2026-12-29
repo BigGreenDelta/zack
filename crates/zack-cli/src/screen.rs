@@ -168,6 +168,8 @@ async fn set_up(store: &Store) -> Result<Vec<String>> {
             }
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
+        screen.sees(store).await?;
+        screen.end().await;
     }
     #[cfg(target_os = "linux")]
     {

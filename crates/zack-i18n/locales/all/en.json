@@ -3079,7 +3079,7 @@
   "runner.this_turns_the_project_on": "This turns the project on for everybody, also on other computers that were allowed for it before.",
   "runner.work_that_starts_by_itself": "Work that starts by itself",
   "runner.works_in_its_own_copy": "{{agent}} works in its own copy, runs as you and hands everything in. It is told not to merge, push or release.",
-  "screens.a_minute_first": "Zack gets what it needs, once. On a Mac two switches in System Settings follow, one after the other.",
+  "screens.a_minute_first": "Zack gets what it needs, once. On a Mac two switches in System Settings follow, one after the other. Then macOS asks once more whether CuaDriver may take pictures of the screen: press Allow.",
   "screens.acts": "{{agent}} on {{from}} uses the screen of {{place}} until {{end}}",
   "screens.acts_here": "{{agent}} on {{from}} uses the screen of this computer until {{end}}",
   "screens.app_without_zack": "This app has no zack command beside it. Install Zack again.",
