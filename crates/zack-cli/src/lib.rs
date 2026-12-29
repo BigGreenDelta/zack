@@ -25,6 +25,7 @@ pub mod os;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
+mod save;
 pub mod seat;
 pub mod setup;
 pub mod terms;
