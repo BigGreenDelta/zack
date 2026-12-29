@@ -1,6 +1,5 @@
 //! Frame: sidebar, main panel, and the layers above it.
 pub mod access;
-pub mod access;
 pub mod agents;
 pub mod contacts;
 pub mod inbox;
