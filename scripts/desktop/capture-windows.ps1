@@ -223,6 +223,7 @@ foreach ($theme in 'dark', 'light', 'black', 'glass') {
   if (-not $h) {
     $end = if ($app.HasExited) { "it ended with $($app.ExitCode)" } else { 'it runs without a window' }
     Check "the $theme window stays ($($end): $("$(Get-Content $said -Raw)".Trim()))" $false
+    Get-Content "$data\app.log" -Tail 20 -ErrorAction SilentlyContinue | ForEach-Object { Note "      $_" }
     Get-Process zack-app -ErrorAction SilentlyContinue | Stop-Process -Force
     continue
   }

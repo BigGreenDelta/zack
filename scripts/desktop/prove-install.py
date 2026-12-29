@@ -271,6 +271,10 @@ def quit_app():
     for pid in apps():
         os.kill(pid, signal.SIGTERM)
     soon("the app is closed", lambda: not apps())
+    if not MAC:
+        # No desktop is without a window manager, but this one is: Xvfb starts over when its last program
+        # goes, and refuses whoever comes in that moment.
+        time.sleep(1)
 
 
 def open_app():
@@ -283,8 +287,23 @@ def open_app():
 
 def app_runs(how):
     pid = soon(f"the installed app runs, {how}", app)
-    time.sleep(5)
+    for _ in range(20):
+        time.sleep(0.25)
+        if app() != pid:
+            tell_apps(pid)
+            break
     check(app() == pid, f"the installed app runs, {how}")
+
+
+def tell_apps(pid):
+    """What became of the app that was process `pid`, for the log."""
+    print(f"The app was process {pid}. Now there are: {programs('zack-app') or 'none'}")
+    print(run("ps", "-axww", "-o", "pid,ppid,lstart,stat,comm,args").stdout)
+    log = DATA / "app.log"
+    print(f"The app said:\n{log.read_text(errors='replace')[-6000:] if log.exists() else 'nothing'}")
+    if not MAC:
+        print(run("sh", "-c", "sudo dmesg | tail -15; sudo journalctl -n 60 --no-pager; ls -la /var/crash; "
+                  "coredumpctl --no-pager info zack-app | head -80").stdout, flush=True)
 
 
 def app_shows_the_workspace():
