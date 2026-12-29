@@ -922,7 +922,7 @@ fn a_person_and_a_deal_offer_no_field_of_version_1_0() {
         for filled in [true, false] {
             let all = ui.s().facts(&r, &[], filled);
             let names: Vec<_> = all.iter().map(|f| f.name().into_owned()).collect();
-            let old = |n: &String| ["stage", "next", "next_step", "next_on"].contains(&&**n);
+            let old = |n: &String| ["stage", "next"].contains(&&**n);
             assert!(!names.iter().any(old), "{names:?}");
         }
     }

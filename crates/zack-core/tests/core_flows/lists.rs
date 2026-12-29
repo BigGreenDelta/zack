@@ -231,7 +231,6 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
     let cycle = json!({"id": id(), "expected": "0", "name": "Week", "start": "2026-01-05",
         "end": "2026-01-11"});
     let contact = json!({"id": id(), "expected": "0", "project": project, "name": "Buyer"});
-    let follow_up = json!({"id": id(), "expected": "0", "project": project, "name":"Buyer", "next_step":"Call"});
     w.ok(w.ada, "contact.save", contact.clone()).await;
     let note = json!({"id":id(), "expected":"0", "contact":contact["id"], "text":"Met"});
     let company = id();
@@ -253,8 +252,6 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
     let table = [
         ("contact.save", &contact, "role", json!("Buyer")),
         ("contact.save", &contact, "website", json!("example.com")),
-        ("contact.save", &contact, "next_step", json!("Call")),
-        ("contact.save", &follow_up, "next_on", json!("2027-01-08")),
         (
             "contact.save",
             &contact,

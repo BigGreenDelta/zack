@@ -252,11 +252,10 @@ fn filled(of: CrmKind, keep: &Row, gone: &Row) -> Row {
     }
     match of {
         Person => {
-            let step = ["next_id", "next_step", "next_on"];
             // An issue as the next step belongs to the project of the contact.
-            let fits = blank(gone, "next_id") || new.get("project_id") == gone.get("project_id");
-            if step.iter().all(|c| blank(keep, c)) && step.iter().any(|c| !blank(gone, c)) && fits {
-                take(&mut new, &step);
+            let fits = new.get("project_id") == gone.get("project_id");
+            if blank(keep, "next_id") && !blank(gone, "next_id") && fits {
+                take(&mut new, &["next_id"]);
             }
             let main = new.get("email").cloned().unwrap_or_default();
             let other = gone.get("email").cloned().unwrap_or_default();
@@ -857,10 +856,7 @@ fn apart(of: CrmKind, before: &Before, keep: &Row, gone: &Row) -> Row {
     };
     // Those that belong together go back together.
     let mut groups: Vec<Vec<&str>> = gaps(of).iter().map(|g| g.to_vec()).collect();
-    groups.extend([
-        vec!["next_id", "next_step", "next_on"],
-        vec!["company", "companies"],
-    ]);
+    groups.push(vec!["company", "companies"]);
     let mut back = before.was.clone();
     back.retain(
         |column, _| match groups.iter().find(|g| g.contains(&&**column)) {

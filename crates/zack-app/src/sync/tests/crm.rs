@@ -482,7 +482,7 @@ fn only_what_version_1_0_left_here_names_a_stage_of_a_person() {
     let (fake, device, ui) = open();
     drop(ui);
     let mut store = Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
-    let old = json!({"id": C1, "expected": "3", "stage": "offer", "next_step": "Call them"});
+    let old = json!({"id": C1, "expected": "3", "stage": "offer"});
     let left = Pending {
         key: "left".into(),
         op: "contact.save".into(),
@@ -513,10 +513,7 @@ fn only_what_version_1_0_left_here_names_a_stage_of_a_person() {
     });
     wait(&mut ui, "both", |s| s.queued == 0 && arrived(3));
     let sent = bodies(&fake, "contact.save");
-    assert_eq!(
-        (&sent[0]["stage"], &sent[0]["next_step"]),
-        (&json!("offer"), &json!("Call them"))
-    );
+    assert_eq!(sent[0]["stage"], "offer");
     assert_eq!(sent[1]["name"], "Lena Ott");
     let fake = fake.lock().unwrap();
     let writes = fake

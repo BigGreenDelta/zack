@@ -464,10 +464,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
     ),
     (
         "contact-details",
-        &[(
-            &["contact.", "row.contact"],
-            &["role", "website", "next_step", "next_on"],
-        )],
+        &[(&["contact.", "row.contact"], &["role", "website"])],
     ),
     (
         NEWEST,

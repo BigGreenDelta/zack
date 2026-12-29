@@ -96,11 +96,6 @@ async fn an_old_field_is_refused_with_the_call_that_does_it_now() {
         ),
         (
             "contact.save",
-            json!({"id":anna,"expected":"1","next_step":"Call","next_on":"2027-01-08"}),
-            "issue.create",
-        ),
-        (
-            "contact.save",
             json!({"id":anna,"expected":"1","next":issue}),
             "issue.create",
         ),
@@ -120,7 +115,7 @@ async fn an_old_field_is_refused_with_the_call_that_does_it_now() {
         // Nor does its input name them, and a person's own newer program hears the same.
         let shape = desk.ok("ops", json!({"name":op})).await;
         let fields = shape["input"]["properties"].as_object().unwrap();
-        for name in ["stage", "next", "next_step", "next_on", "quiet_days"] {
+        for name in ["stage", "next", "quiet_days"] {
             let sent = input.get(name).is_some();
             assert!(!(sent && fields.contains_key(name)), "{op} {name}");
         }
@@ -133,7 +128,7 @@ async fn an_old_field_is_refused_with_the_call_that_does_it_now() {
     let saved = desk.ok("contact.save", saved).await;
     for contact in [&list["items"][0]["contact"], &saved] {
         assert_eq!(contact["name"], "Anna Berger");
-        for name in ["stage", "next", "next_step", "next_on"] {
+        for name in ["stage", "next"] {
             assert!(contact.get(name).is_none(), "{contact}");
         }
     }
@@ -150,7 +145,7 @@ async fn a_program_of_the_first_version_may_still_send_them() {
         .await
         .is(200);
     let input = json!({"id":Id::new_v4(),"expected":"0","project":project,"name":"Ben",
-        "stage":"offer","next_step":"Call"});
+        "stage":"offer"});
     let request = Request::post("/api/v1/op/contact.save")
         .header(header::COOKIE, &desk.cookie)
         .header(header::ORIGIN, "null")
@@ -160,10 +155,7 @@ async fn a_program_of_the_first_version_may_still_send_them() {
         .header("idempotency-key", format!("old-{}", Id::new_v4()));
     let request = request.body(Body::from(input.to_string())).unwrap();
     let saved = lab.send(request).await.is(200).json()["data"].clone();
-    assert_eq!(
-        (&saved["stage"], &saved["next_step"]),
-        (&json!("offer"), &json!("Call"))
-    );
+    assert_eq!(saved["stage"], "offer");
 }
 
 #[tokio::test]

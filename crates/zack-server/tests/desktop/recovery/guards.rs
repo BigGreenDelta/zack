@@ -625,7 +625,7 @@ async fn a_person_and_a_deal_are_saved_online_and_offline() {
     let ops: Vec<_> = waits.iter().map(|p| &*p.op).collect();
     assert_eq!(ops, ["contact.save", "deal.save"]);
     for p in &waits {
-        for old in ["stage", "next", "next_step", "next_on"] {
+        for old in ["stage", "next"] {
             assert!(p.input.get(old).is_none(), "{p:?}");
         }
     }

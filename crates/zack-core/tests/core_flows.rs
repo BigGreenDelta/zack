@@ -4597,14 +4597,11 @@ fn noted(contact: &Value, text: &str, extra: Value) -> Value {
 }
 
 #[tokio::test]
-async fn a_contact_can_have_a_dated_follow_up_without_an_issue() {
+async fn a_contact_can_have_a_role_and_a_website() {
     let w = World::new().await;
-    let (project, c) = customer(&w, w.ada).await;
+    let (_, c) = customer(&w, w.ada).await;
     let mut all = Followers::new(&w, &[w.ada, w.bob, w.ada_agent]).await;
     for invalid in [
-        json!({"next_on":"2027-01-08"}),
-        json!({"next_step":"Call", "next_on":"2027-02-29"}),
-        json!({"next_step":"a".repeat(501)}),
         json!({"role":"r".repeat(161)}),
         json!({"website":"w".repeat(2049)}),
     ] {
@@ -4613,55 +4610,26 @@ async fn a_contact_can_have_a_dated_follow_up_without_an_issue() {
             InvalidInput
         );
     }
-    let input = changed(
-        &c,
-        json!({"role":" Buyer ", "website":" example.org ",
-        "next_step":" Send quote ", "next_on":"2027-01-08"}),
-    );
+    let input = changed(&c, json!({"role":" Buyer ", "website":" example.org "}));
     let saved = w.ok(w.ada_agent, "contact.save", input).await;
     assert_eq!(saved["role"], "Buyer");
     assert_eq!(saved["website"], "example.org");
-    assert_eq!(saved["next_step"], "Send quote");
-    assert_eq!(saved["next_on"], "2027-01-08");
-    assert!(saved.get("next").is_none());
     let list = w.ok(w.bob, "contact.list", json!({"id":c["id"]})).await;
     assert_eq!(list["items"][0]["contact"], saved);
-    all.follow("dated contact step").await;
+    all.follow("a role and a website").await;
 
-    let issue = w
-        .issue_with(w.ada, json!({"title":"Call", "project":project}))
-        .await;
-    let both = changed(&saved, json!({"next":issue["id"]}));
-    assert_eq!(w.err(w.ada, "contact.save", both).await, InvalidInput);
-    let linked = w
-        .ok(
-            w.ada,
-            "contact.save",
-            json!({"id":c["id"], "expected":saved["rev"],
-        "next_step":null,"next":issue["id"],"role":null,"website":"  "}),
-        )
-        .await;
-    assert_eq!(linked["next"], issue["id"]);
-    for key in ["role", "website", "next_step", "next_on"] {
-        assert!(linked.get(key).is_none());
+    let none = json!({"id":c["id"], "expected":saved["rev"], "role":null, "website":"  "});
+    let none = w.ok(w.ada, "contact.save", none).await;
+    for key in ["role", "website"] {
+        assert!(none.get(key).is_none());
     }
     let event = w.last_event(w.ada, "contact.save").await;
     w.undo(w.ada, &event).await.unwrap();
     let list = w.ok(w.ada, "contact.list", json!({"id":c["id"]})).await;
     let restored = &list["items"][0]["contact"];
-    assert_eq!(restored["next_step"], "Send quote");
-    assert_eq!(restored["next_on"], "2027-01-08");
-    assert!(restored.get("next").is_none());
-    let undated = w
-        .ok(
-            w.ada,
-            "contact.save",
-            changed(restored, json!({"next_on":null})),
-        )
-        .await;
-    assert_eq!(undated["next_step"], "Send quote");
-    assert!(undated.get("next_on").is_none());
-    all.follow("date removed").await;
+    assert_eq!(restored["role"], "Buyer");
+    assert_eq!(restored["website"], "example.org");
+    all.follow("both are back").await;
 }
 
 #[tokio::test]

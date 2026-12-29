@@ -640,11 +640,7 @@ record! {
         pub phone: Option<String>,
         pub role: Option<String>,
         pub website: Option<String>,
-        // These four are for programs of 1.0. An agent does not get them, see `instead`.
-        #[schemars(skip)]
-        pub next_step: Option<String>,
-        #[schemars(skip)]
-        pub next_on: Option<Date>,
+        // This and `next` are for programs of 1.0. An agent does not get them, see `instead`.
         #[serde(default)]
         #[schemars(skip)]
         pub stage: Stage,
@@ -2399,16 +2395,7 @@ record! {
         )]
         #[schemars(with = "Option<String>", length(max = 2048))]
         pub website: Option<Option<String>>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "clearable_text::<_, 500>"
-        )]
-        // This, next_on, stage and next come only from a program of 1.0, see `instead`.
-        #[schemars(skip)]
-        pub next_step: Option<Option<String>>,
-        #[schemars(skip)]
-        pub next_on: Option<Option<Date>>,
+        // This and `next` come only from a program of 1.0, see `instead`.
         #[schemars(skip)]
         pub stage: Option<Stage>,
         #[schemars(with = "Option<Somebody>")]

@@ -201,10 +201,8 @@ const ELSEWHERE: &[&str] = &[
     "city",
     "country",
     "domains",
-    // An issue is the next step. Only version 1.0 looks at these.
+    // An issue is the next step. Only version 1.0 looks at this.
     "next",
-    "next_step",
-    "next_on",
     "linkedin",
 ];
 /// The ones that everybody has of a person, also as long as they are empty.

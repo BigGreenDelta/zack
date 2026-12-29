@@ -1444,9 +1444,9 @@ async fn what_went_private_is_named_nowhere() {
     assert_eq!(made["about"], json!({"contacts":[jo["id"]]}));
 }
 
-/// A next step that somebody cannot see any more is replaced by the one they write.
+/// Null says nothing about a next step that somebody cannot see any more.
 #[tokio::test]
-async fn a_hidden_next_step_gives_way() {
+async fn a_hidden_next_step_stays() {
     let w = World::new().await;
     let agent = w.actor("bob-agent", Some(w.bob.actor)).await;
     for who in [w.bob, agent] {
@@ -1455,19 +1455,9 @@ async fn a_hidden_next_step_gives_way() {
         let jo = w.contact(w.ada, next).await;
         let hide = json!({"id":task["id"],"expected":task["rev"],"patch":{"scope":"private"}});
         w.ok(w.ada, "issue.update", hide).await;
-        // Null says nothing about what they do not know.
-        let kept = w
-            .save(who, "contact.save", Some(&jo), json!({"next":null}))
+        w.save(who, "contact.save", Some(&jo), json!({"next":null}))
             .await;
         assert_eq!(w.get(w.ada, "contact", &jo).await["next"], task["id"]);
-        let new = json!({"next_step":"Call"});
-        let new = w.save(who, "contact.save", Some(&kept), new).await;
-        assert_eq!(new["next_step"], "Call");
-        let own = w.get(w.ada, "contact", &jo).await;
-        assert_eq!(
-            (&own["next"], &own["next_step"]),
-            (&Value::Null, &json!("Call"))
-        );
     }
 }
 

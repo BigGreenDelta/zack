@@ -607,12 +607,11 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         .await;
     }
     let contact = Id::new_v4().to_string();
-    // As 1.0 wrote it, whose next step is still on the contact.
+    // As 1.0 wrote it, whose stage is still on the contact.
     mara.op_knowing(
         "contact.save",
         json!({ "id": contact, "expected": "0", "project": project, "name": "Nora Print",
-            "company": "Printshop", "stage": "talking", "role": "Buyer", "website": "print.example",
-            "next_step": "Send quote", "next_on": "2027-01-08" }),
+            "company": "Printshop", "stage": "talking", "role": "Buyer", "website": "print.example" }),
         "contact-details",
     )
     .await;
@@ -729,7 +728,7 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         assert!(readme.contains(line), "{line}\n{readme}");
     }
     for line in [
-        "## Contacts\n\n- **Nora Print · Buyer · Printshop · print.example · Talking** · next: Send quote (2027-01-08)",
+        "## Contacts\n\n- **Nora Print · Buyer · Printshop · print.example · Talking**",
         " · Meeting · ",
         "Wants toner monthly, see [Z-2 Fix the printer](Z-2%20fix-the-printer.md).",
     ] {
