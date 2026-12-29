@@ -216,7 +216,7 @@ pub fn standing(kind: &str, id: &str, actor: &str, reader: &str) -> String {
             SELECT 'fact'::text,{id} UNION
             SELECT split_part(_s.source_ref,':',1),split_part(_s.source_ref,':',2)::uuid FROM _chain _b
                 JOIN memory_facts _s ON _s.workspace_id=$1 AND _s.id=_b.id
-                WHERE _b.kind='fact' AND _s.source_ref !~ '^(wiki:|Z-|ZCK-)'
+                WHERE _b.kind='fact' AND _s.source_ref !~ '^(saved:|wiki:|Z-|ZCK-)'
          ) SELECT max(coalesce({},2)) FROM _chain) ELSE {} END,2)",
         own("_chain.kind", "_chain.id"),
         own(kind, id)

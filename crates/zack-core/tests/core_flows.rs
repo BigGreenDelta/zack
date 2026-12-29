@@ -13,6 +13,8 @@ mod comment_edit;
 mod common;
 #[path = "core_flows/files.rs"]
 mod files;
+#[path = "core_flows/saved_use.rs"]
+mod saved_use;
 
 const ROOT: [u8; 32] = [7; 32];
 

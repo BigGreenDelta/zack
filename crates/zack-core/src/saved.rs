@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{Row as _, postgres::PgRow};
 use zack_proto::{ErrorCode::*, *};
 
+mod redact;
+pub(super) use redact::redact;
+
 async fn scope(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<(), ErrorCode> {
     sqlx::query("SELECT set_config('zack.saved_connection',$1,true)")
         .bind(viewer.connection.to_string())
@@ -48,10 +51,10 @@ async fn revision(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<i64, Error
 pub(super) async fn check_receipt(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
-    saved: SavedReceipt,
+    id: Id,
 ) -> Result<(), ErrorCode> {
     scope(tx, viewer).await?;
-    revision(tx, viewer, saved.id).await?;
+    revision(tx, viewer, id).await?;
     Ok(())
 }
 
@@ -207,7 +210,8 @@ pub(super) async fn get(
     let viewer = reader(tx, auth).await?;
     let cursors = Cursor::new(auth, &("saved.get", input.id))?;
     let start: i32 = cursors.read(input.cursor.as_deref())?.unwrap_or(1);
-    if !(1..=2_000_000).contains(&start) {
+    // Replacing short passages can make a part longer than the original upload limit.
+    if !(1..=i32::MAX - CHARS).contains(&start) {
         return Err(CursorExpired);
     }
     // PostgreSQL counts characters here, so a page never splits a UTF-8 sequence.
@@ -304,14 +308,18 @@ pub async fn still_visible(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     ids: &[Id],
+    since: Seq,
 ) -> Result<bool, ErrorCode> {
     scope(tx, viewer).await?;
     let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND id=ANY($3)",
+        "SELECT count(*) FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND id=ANY($3)
+         AND NOT EXISTS(SELECT FROM audit_events e JOIN actors a ON a.workspace_id=$1 AND a.id=e.actor_id
+            WHERE e.workspace_id=$1 AND e.op='saved.redact' AND e.sync_seq>$4 AND coalesce(a.owner_id,a.id)=$2)",
     )
     .bind(viewer.workspace)
     .bind(viewer.reader())
     .bind(ids)
+    .bind(since.get())
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
@@ -350,6 +358,21 @@ pub(super) async fn delete(
     .execute(&mut **tx)
     .await
     .map_err(db)?;
+    let cited: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM saved_chats c JOIN memory_facts f
+         ON f.workspace_id=$1 AND f.source_ref='saved:'||c.id
+         WHERE c.workspace_id=$1 AND c.owner_id=$2 AND c.session=$3)",
+    )
+    .bind(auth.workspace)
+    .bind(auth.actor)
+    .bind(&session)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if cited {
+        // The fact keeps its revision but a replica may hold the former title and quote.
+        crate::sync::bump_epoch(tx, auth.workspace).await?;
+    }
     sqlx::query("DELETE FROM saved_chats WHERE workspace_id=$1 AND owner_id=$2 AND session=$3")
         .bind(auth.workspace)
         .bind(auth.actor)

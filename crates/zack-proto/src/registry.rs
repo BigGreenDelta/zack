@@ -153,6 +153,7 @@ registry! {
 "page.get",PageGet,PageGetInput,PageGetOutput,Read,Public,true;
 "page.save",PageSave,PageSaveInput,PageSaveOutput,Write,Public,true;
 "page.review",PageReview,PageReviewInput,PageReviewOutput,Write,Public,false;
+"page.list",PageList,PageListInput,List<PageSummary>,Read,Public,true;
 "page.due",PageDue,PageDueInput,PageDueOutput,Read,Public,true;
 "page.history",PageHistory,PageHistoryInput,PageHistoryOutput,Read,Public,true;
 "fact.list",FactList,FactListInput,FactListOutput,Read,Public,true;
@@ -182,6 +183,7 @@ registry! {
 "saved.list",SavedList,SavedListInput,List<SavedChat>,Read,Public,true;
 "saved.get",SavedGet,SavedGetInput,SavedGetOutput,Read,Public,true;
 "saved.mark",SavedMark,SavedMarkInput,SavedReceipt,Write,Public,true;
+"saved.redact",SavedRedact,SavedRedactInput,SavedRedactOutput,Write,Public,true;
 "saved.delete",SavedDelete,SavedDeleteInput,SavedDeleteOutput,Destructive,Public,false;
 }
 
@@ -232,6 +234,7 @@ impl Input {
             IssueToday(v) => v.limit,
             IssueGet(v) => v.limit,
             ProposalList(v) => v.limit,
+            PageList(v) => v.limit,
             PageDue(v) => v.limit,
             PageHistory(v) => v.limit,
             FactList(v) => v.limit,
@@ -247,6 +250,7 @@ impl Input {
         let existing_revision = match self {
             IssueUpdate(v) => Some(v.expected),
             SavedMark(v) => Some(v.expected),
+            SavedRedact(v) => Some(v.expected),
             SavedDelete(v) => Some(v.expected),
             IssueTransition(v) => Some(v.expected),
             IssueRelate(v) => Some(v.expected),
@@ -296,6 +300,10 @@ impl Input {
             },
             SavedAdd(v) => v.valid(),
             SavedMark(v) => v.valid(),
+            SavedRedact(v) => {
+                (1..=50).contains(&v.passages.len())
+                    && v.passages.iter().all(|p| !p.expose().is_empty())
+            }
             SavedList(v) => v
                 .query
                 .as_ref()

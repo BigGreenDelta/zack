@@ -3544,6 +3544,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let (kind, id) = source.split_once(':')?;
         let parent = |field: &str| all(kind).find(|r| r.id == id)?.data[field].as_str();
         Some(match kind {
+            "saved" => FactLink::Saved(id.parse().ok()?),
             "page" => FactLink::Page(slugs.get(id)?.clone()),
             "fact" => FactLink::Page(slugs.get(parent("page")?)?.clone()),
             "issue" => FactLink::Issue(numbered(ids.get(id)?)),
@@ -3573,7 +3574,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                     date: day(&f.data["valid_from"]).unwrap_or_default(),
                     text: s(&f.data["text"]),
                     source: source.unwrap_or("Source").into(),
-                    link: fact_link(&reference),
+                    link: fact_link(&reference).filter(|link| {
+                        let here =
+                            matches!(link, FactLink::Page(page) if page == &slugs[r.id.as_str()]);
+                        !(here && source.is_some_and(|s| s.starts_with("Saved chat, ")))
+                    }),
                     quote: f.data["quote"].as_str().map(String::from),
                     byline: format!(
                         "{} · {} · {}",

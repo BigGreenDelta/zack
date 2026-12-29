@@ -2859,6 +2859,26 @@ async fn word_commands_reach_their_operations() {
         mock.op("request.wait")[0].json(),
         json!({"since":"5","seconds":0})
     );
+    let since = "2026-12-01T00:00:00Z";
+    assert!(
+        run(&[
+            "page",
+            "list",
+            "--parent",
+            &id.to_string(),
+            "--changed-since",
+            since,
+            "--limit",
+            "7"
+        ])
+        .await
+        .status
+        .success()
+    );
+    assert_eq!(
+        mock.op("page.list")[0].json(),
+        json!({"parent":id,"changed_since":since,"limit":7})
+    );
     let refused = run(&["issue", "transition", "Z-12", "--status", "todo"]).await;
     assert!(err(&refused).contains("--expected 4"), "{}", err(&refused));
     assert!(mock.op("issue.transition").is_empty());

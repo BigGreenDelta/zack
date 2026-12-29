@@ -1006,22 +1006,26 @@ fn citation(
 ) -> String {
     let reference = fact.source_ref.to_string();
     let label = cut(fact.source.as_deref().unwrap_or(fallback), 400);
-    let path = fact
-        .source
-        .as_deref()
-        .and_then(|s| links.path(s.trim()))
-        .or_else(|| match &fact.source_ref {
-            Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
-            Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
-            Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
-            Ref::Object { kind, .. } if kind == "comment" => parents
-                .get(&reference)
-                .map(|id| format!("/issues/{id}#comments")),
-            Ref::Object { kind, .. } if kind == "fact" => {
-                parents.get(&reference).map(|id| format!("/wiki/{id}"))
-            }
-            _ => None,
-        });
+    let legacy = fact.source.as_deref().and_then(|s| links.path(s.trim()));
+    let path = match &fact.source_ref {
+        Ref::Object { kind, id } if kind == "saved" => Some(format!("/wiki/saved/{id}")),
+        _ if legacy.is_some() => legacy,
+        Ref::Object { kind, id }
+            if kind == "page" && *id == fact.page && label.starts_with("Saved chat, ") =>
+        {
+            None
+        }
+        Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
+        Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
+        Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
+        Ref::Object { kind, .. } if kind == "comment" => parents
+            .get(&reference)
+            .map(|id| format!("/issues/{id}#comments")),
+        Ref::Object { kind, .. } if kind == "fact" => {
+            parents.get(&reference).map(|id| format!("/wiki/{id}"))
+        }
+        _ => None,
+    };
     let source = match path {
         Some(path) => format!("<a href=\"{path}\">{label}</a>"),
         None => label,

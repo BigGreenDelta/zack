@@ -536,3 +536,180 @@ async fn shared_pages_and_facts_only_link_to_the_readers_saved_chats() {
         .await
         .is(404);
 }
+
+#[tokio::test]
+async fn saved_fact_details_follow_the_reader_in_the_browser_and_mcp() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let trusted = private_agent(&lab, &cookie).await;
+    let limited = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let (_, email) = lab.human("noor", "member").await;
+    let other = lab.sign_in(&email).await;
+    let page = lab
+        .put_page(owner, "calendar", "Calendar", "workspace", "")
+        .await;
+    let chat = lab
+        .browser_op(&cookie, "saved.add", &part("A winter surprise"))
+        .await
+        .is(200)
+        .json();
+    let id = chat["data"]["id"].as_str().unwrap();
+    let fact = |text: &str| {
+        json!({"id":Id::new_v4(),"page":page,"kind":"decision","text":text,
+        "source_ref":format!("saved:{id}"),"quote":"winter surprise","valid_from":"2026-01-03T12:00:00Z"})
+    };
+    lab.browser_op(&cookie, "fact.record", &fact("Published sentence"))
+        .await
+        .is(200);
+    for (who, allowed) in [(&cookie, true), (&other, false)] {
+        let html = lab.get("/wiki/calendar", who).await.is(200).body;
+        assert!(html.contains("Published sentence"));
+        assert_eq!(
+            html.contains(&format!("href=\"/wiki/saved/{id}\"")),
+            allowed
+        );
+        assert_eq!(html.contains("Winter plans"), allowed);
+        assert_eq!(html.contains("winter surprise"), allowed);
+        assert_eq!(html.contains("Saved chat, 2 Jan 2026"), !allowed);
+    }
+    let args = json!({"op":"fact.list","input":{"page":page}});
+    for large in [false, true] {
+        if large {
+            for _ in 0..3 {
+                lab.browser_op(&cookie, "fact.record", &fact(&"x".repeat(3700)))
+                    .await
+                    .is(200);
+            }
+        }
+        for (device, allowed) in [(&trusted, true), (&limited, false)] {
+            let (answer, error) = device
+                .tool_full(&lab, "/mcp", "zack_read", args.clone())
+                .await;
+            assert!(!error);
+            let text = answer.to_string();
+            assert!(text.contains("Published sentence"));
+            for word in ["Winter plans", "winter surprise", id] {
+                assert_eq!(text.contains(word), allowed);
+            }
+        }
+    }
+    let (preview, _) = trusted.tool(&lab, "/mcp", "zack_read", args).await;
+    let uri = preview["file"].as_str().unwrap();
+    lab.exec_with("UPDATE connections SET scopes=array_remove(scopes,'private') WHERE workspace_id=$1 AND id=$2",trusted.id("connection_id")).await;
+    let reply = trusted
+        .rpc(&lab, "/mcp", "resources/read", json!({"uri":uri}))
+        .await;
+    assert_eq!(reply["error"]["data"]["status"], 404);
+    lab.browser_op(&cookie, "saved.delete", &json!({"id":id,"expected":"1"}))
+        .await
+        .is(200);
+    let html = lab.get("/wiki/calendar", &cookie).await.is(200).body;
+    assert!(html.contains("chat is gone"));
+    assert!(!html.contains(id));
+}
+
+#[tokio::test]
+async fn mcp_lists_only_readable_page_summaries_without_a_write() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let trusted = private_agent(&lab, &cookie).await;
+    let limited = lab.connect(&cookie, "Codex", "zack-cli").await;
+    let parent = lab
+        .put_page(owner, "guide", "Guide", "workspace", "Text")
+        .await;
+    lab.put_page(
+        owner,
+        "guide/day",
+        "Day",
+        "workspace",
+        "No body in the list",
+    )
+    .await;
+    lab.put_page(owner, "guide/night", "Night", "private", "Hidden")
+        .await;
+    let list = json!({"op":"page.list","input":{"parent":parent}});
+    let events = "SELECT count(*) FROM audit_events WHERE workspace_id=$1";
+    let before = lab.count(events).await;
+    for (device, count) in [(&trusted, 2), (&limited, 1)] {
+        let (answer, failed) = device.tool(&lab, "/mcp", "zack_read", list.clone()).await;
+        assert!(!failed, "{answer}");
+        assert_eq!(answer["data"]["total_count"], count);
+        assert!(!answer.to_string().contains("markdown"));
+        assert_eq!(answer.to_string().contains("Night"), count == 2);
+    }
+    assert_eq!(lab.count(events).await, before);
+}
+
+#[tokio::test]
+async fn redaction_withdraws_large_mcp_answers_and_never_echoes_passages() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let agent = private_agent(&lab, &cookie).await;
+    let hidden = "Orchid-567";
+    let chat = lab
+        .browser_op(
+            &cookie,
+            "saved.add",
+            &part(&format!("{hidden} {}", "x".repeat(12000))),
+        )
+        .await
+        .is(200)
+        .json();
+    let id = chat["data"]["id"].as_str().unwrap();
+    let page = lab
+        .put_page(owner, "garden", "Garden", "workspace", "")
+        .await;
+    for _ in 0..3 {
+        let fact = json!({"id":Id::new_v4(),"page":page,"kind":"decision","text":"y".repeat(3800),
+            "source_ref":format!("saved:{id}"),"quote":hidden,"valid_from":"2026-01-03T12:00:00Z"});
+        lab.browser_op(&cookie, "fact.record", &fact).await.is(200);
+    }
+    let resource = async |uri: &str| {
+        agent
+            .rpc(
+                &lab,
+                "/mcp",
+                "resources/read",
+                json!({"uri":format!("{uri}?limit=262144")}),
+            )
+            .await
+    };
+    let mut uris = vec![];
+    let get = json!({"op":"saved.get","input":{"id":id}});
+    let list = json!({"op":"fact.list","input":{"page":page}});
+    for args in [&get, &list] {
+        let (preview, failed) = agent.tool(&lab, "/mcp", "zack_read", args.clone()).await;
+        assert!(!failed);
+        let uri = preview["file"].as_str().unwrap().to_owned();
+        assert!(resource(&uri).await.to_string().contains(hidden));
+        uris.push(uri);
+    }
+    let input = json!({"id":id,"expected":"1","passages":[hidden]});
+    let args = json!({"op":"saved.redact","input":input,"idempotency_key":"redact-from-agent-1"});
+    let (reply, failed) = agent.tool(&lab, "/mcp", "zack_write", args).await;
+    assert!(!failed);
+    assert_eq!(reply["data"], json!({"transcript":1,"title":0,"note":0}));
+    assert!(!reply.to_string().contains(hidden));
+    for uri in uris {
+        assert_eq!(resource(&uri).await["error"]["data"]["status"], 404);
+    }
+    for args in [get, list] {
+        let (fresh, failed) = agent.tool_full(&lab, "/mcp", "zack_read", args).await;
+        assert!(!failed);
+        assert!(!fresh.to_string().contains(hidden));
+    }
+    let stale = lab
+        .browser_op(&cookie, "saved.redact", &input)
+        .await
+        .is(409);
+    assert!(!stale.body.contains(hidden));
+    let invalid = json!({"id":id,"expected":"2","passages":[hidden,""]});
+    let bad = lab
+        .browser_op(&cookie, "saved.redact", &invalid)
+        .await
+        .is(400);
+    assert!(!bad.body.contains(hidden));
+    let html = lab.get(&format!("/wiki/saved/{id}"), &cookie).await.is(200);
+    assert!(html.body.contains("[removed]"));
+    assert!(!html.body.contains(hidden));
+}
