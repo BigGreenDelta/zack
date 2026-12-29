@@ -25,7 +25,10 @@ pub(super) async fn show(
             limit: Some(20),
             cursor: page.cursor,
         };
-        let data = fetch(&app, &caller, Input::IssueToday(Box::new(input))).await?;
+        let data = match fetch(&app, &caller, Input::IssueToday(Box::new(input))).await {
+            Err(ErrorCode::CursorExpired) => return Ok(redirect(TODAY)),
+            result => result?,
+        };
         let page: IssueTodayOutput =
             serde_json::from_value(data).map_err(|_| ErrorCode::Unavailable)?;
         let more = page.cursor.as_ref().map_or_else(String::new, |cursor| {

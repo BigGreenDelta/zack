@@ -315,3 +315,11 @@ async fn today_and_next_read_the_agents_own_assignments_over_mcp() {
         assert!(error);
     }
 }
+
+#[tokio::test]
+async fn today_restarts_after_an_expired_cursor() {
+    let lab = Lab::new().await;
+    let (_, cookie) = lab.owner().await;
+    let page = lab.get("/today?cursor=expired", &cookie).await.is(303);
+    assert_eq!(page.header("location"), "/today");
+}
