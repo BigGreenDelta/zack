@@ -40,6 +40,7 @@ use zack_cli::{
     dir::Dir,
     door,
     error::Error,
+    keep,
     keys::dangerous_env,
     os,
     profile::{Profile, Store},
@@ -7027,4 +7028,101 @@ async fn a_question_from_a_shell_of_codex_remembers_its_thread() {
             "{calls}"
         );
     }
+}
+/// A person takes messages of an older thread into the wiki. Only the chosen ones leave the computer,
+/// after a yes, without what looks like a secret, and as a suggestion of a private page.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_chosen_messages_of_a_thread_become_a_private_suggestion() {
+    let bench = Bench::new();
+    let project = Id::from_u128(5);
+    let mock = bench.mock(move |call| match &*call.target {
+        "/api/v1/op/project.list" => {
+            ok(json!({"items":[{"id":project,"slug":"zck"}],"cursor":null}))
+        }
+        "/api/v1/op/page.save" => ok(json!({"type":"proposal"})),
+        _ => refused(404, "not_found"),
+    });
+    let mock = mock.await;
+    let client = bench.sign_in(&mock.origin, 900);
+    system::t3(&bench.home.0);
+    let home = bench.home.0.join(".t3");
+    let runs = json!({"origin":"http://127.0.0.1:1"}).to_string();
+    bench.home.write(".t3/userdata/server-runtime.json", &runs);
+    let threads = json!([
+        {"threadId":"thread:new","title":"Today","updatedAt":"2026-12-28T10:00:00.000Z"},
+        {"threadId":"thread:old","title":"How we ship\u{1b}[2J","updatedAt":"2026-05-02T10:00:00.000Z"},
+        {"threadId":"-x","title":"How","updatedAt":"2026-05-02T10:00:00.000Z"}]);
+    fs::write(home.join("threads"), threads.to_string()).unwrap();
+    let key = format!("ghp_{}", "aB3".repeat(12));
+    let shown = json!({"thread":{},"messages":[
+        {"role":"user","createdBy":"user","text":"keep me out"},
+        {"role":"user","createdBy":"user","text":"We ship on Friday."},
+        {"role":"system","createdBy":"system","text":"noise"},
+        {"role":"assistant","createdBy":"agent","text":format!("Noted: {key}\n```\nopen")},
+        {"role":"user","createdBy":"agent","text":"from elsewhere"}]});
+    fs::write(home.join("thread"), shown.to_string()).unwrap();
+    let programs = bench.home.0.join("bin");
+    let choose = async |typed: &str| {
+        let mut said = vec![];
+        let mut typed = typed.as_bytes();
+        let done = keep::choose(
+            &client,
+            "zck",
+            home.clone(),
+            Some(programs.as_path()),
+            &bench.home.0,
+            &mut typed,
+            &mut said,
+        );
+        (done.await.unwrap(), String::from_utf8(said).unwrap())
+    };
+    // Whoever stops anywhere sent nothing.
+    for typed in [
+        "",
+        "1\n",
+        "how\n1\n",
+        "how\n1\n2-3\n",
+        "how\n1\n2-3\n\n",
+        "how\n1\n2-3\n\nno\n",
+    ] {
+        let (done, _) = choose(typed).await;
+        assert_eq!(done, "Nothing was sent.", "{typed:?}");
+    }
+    assert!(mock.op("page.save").is_empty());
+
+    let (done, said) = choose("how\n1\n9\n2-3\n\nyes\n").await;
+    assert!(done.contains("waits for you"), "{done}");
+    assert!(said.contains("Numbers from 1 to 4") && said.contains("looked like a secret"));
+    assert!(!said.contains('\u{1b}') && !said.contains(&key), "{said}");
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains("-- thread:old") && !calls.contains("thread:new"));
+    let saved = mock.op("page.save");
+    assert_eq!(saved.len(), 1);
+    let saved: Value = serde_json::from_slice(&saved[0].body).unwrap();
+    let input: zack_proto::PageSaveInput = serde_json::from_value(saved).unwrap();
+    assert_eq!(input.scope, zack_proto::Scope::Private);
+    assert_eq!(input.project, Some(project));
+    assert!(input.title.starts_with("How we ship"));
+    let source = input.markdown.lines().next().unwrap();
+    assert!(
+        source.contains("How we ship") && source.contains("2 of 4 messages"),
+        "{source}"
+    );
+    let body = &input.markdown;
+    assert!(
+        body.contains("**You**\n\nWe ship on Friday.") && body.contains("**Agent**\n\nNoted: ")
+    );
+    for other in ["keep me out", "noise", "elsewhere", &key] {
+        assert!(!body.contains(other), "{body}");
+    }
+    let proof = input.evidence.unwrap();
+    assert_eq!(proof.source_ref.to_string(), format!("project:{project}"));
+
+    // An agent, or a program, does not get this far.
+    let output = bench
+        .zack(&["keep", "--project", "zck"], "how\n1\n1\n\nyes\n")
+        .await;
+    assert!(!output.status.success() && err(&output).contains("Only a person"));
+    assert_eq!(mock.op("page.save").len(), 1);
 }
