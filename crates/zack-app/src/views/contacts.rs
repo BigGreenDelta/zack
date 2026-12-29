@@ -12,6 +12,7 @@ use crate::state::contacts::{ContactAct, read_step, step_title};
 use crate::state::{Act, State, wiki_links};
 use rune::{Cx, El, GrowthSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
 use std::rc::Rc;
+use zack_proto::parts::Part;
 
 /// Where the list starts below the window's top: the panel's margin, its header and the add line.
 const BAR: f32 = 92.0;
@@ -36,7 +37,8 @@ pub fn header_end(s: &State, p: &Project, head: El, width: f32) -> El {
         act(ContactAct::ProjectMenu),
     );
     let menu = menu.key("project-menu");
-    if !on && !s.db.contacts.iter().any(|c| c.project == p.id) {
+    let none = || !s.db.contacts.iter().any(|c| c.project == p.id);
+    if !on && (s.off(Part::Contacts) || none()) {
         return head.child(gap()).child(menu);
     }
     let tab = |name: &str, x: bool| (name.to_string(), on == x, act(ContactAct::Tab(x)));

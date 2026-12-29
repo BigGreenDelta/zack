@@ -9,6 +9,7 @@ use crate::state::{Act, PTab, Screen, State};
 use crate::table::Row as _;
 use chrono::{Datelike, NaiveDate, Weekday};
 use rune::{Cx, El, Phase, col, el, row};
+use zack_proto::parts::Part;
 
 pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     if let Some(p) = s.proj.as_ref().and_then(|p| s.db.project(p)) {
@@ -16,7 +17,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     }
     let t = &s.t;
     let mut tabs = vec![("Overview", PTab::Overview), ("Roadmap", PTab::Roadmap)];
-    if s.db.cycle.is_some() {
+    if s.db.cycle.is_some() && !s.off(Part::Cycles) {
         tabs.push(("Cycles", PTab::Cycles));
     }
     let mut ptab = s.ptab;

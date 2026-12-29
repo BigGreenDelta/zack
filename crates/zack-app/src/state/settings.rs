@@ -357,6 +357,29 @@ mod tests {
         s.apply(Act::Go(Screen::Wiki));
         assert_eq!(s.screen, Screen::Wiki);
     }
+    /// Neither Cmd K nor a project shows what a part held.
+    #[test]
+    fn cmd_k_and_the_project_leave_it_out_too() {
+        let mut s = open();
+        let (page, contact) = (s.db.pages[0].name.clone(), s.db.contacts[0].name.clone());
+        let finds = |s: &mut State, name: &str| {
+            s.apply(Act::Palette);
+            s.query = rune::TextEdit::new(name);
+            let rows = s.results().into_iter().flatten().collect::<Vec<_>>();
+            s.apply(Act::CloseOverlay);
+            rows.iter()
+                .any(|r| r.text.contains(name) && !matches!(r.act, Act::New(_)))
+        };
+        assert!(finds(&mut s, &page) && finds(&mut s, &contact));
+        for part in [Part::Wiki, Part::Contacts] {
+            s.apply(Act::Settings(Do::Part(part, false)));
+        }
+        assert!(!finds(&mut s, &page) && !finds(&mut s, &contact));
+        assert!(
+            !s.db.pages.is_empty() && !s.db.contacts.is_empty(),
+            "nothing is lost"
+        );
+    }
     #[test]
     fn nobody_stays_in_a_part_that_somebody_turned_off() {
         let mut s = State::mock();

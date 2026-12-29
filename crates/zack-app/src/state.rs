@@ -4581,6 +4581,9 @@ impl State {
             .map(|i| row(i, Act::Open(i.lasting().into())))
             .collect();
         let mut contacts = self.contact_results(&q, &hit);
+        if self.off(Part::Contacts) {
+            contacts.clear();
+        }
         let named = |items: &[PalItem]| {
             items
                 .first()
@@ -4608,7 +4611,9 @@ impl State {
                 .map(|p| plain(Glyph::Bead(p.bead), &p.name, Act::OpenProject(p.id.clone())))
                 .collect(),
         );
-        let mut pages: Vec<_> = self.db.pages.iter().filter(|p| hit(&p.name)).collect();
+        let wiki = !self.off(Part::Wiki);
+        let pages = self.db.pages.iter().filter(|p| wiki && hit(&p.name));
+        let mut pages: Vec<_> = pages.collect();
         pages.sort_by_key(|p| !whole(&p.name));
         group(
             "Pages",
@@ -4650,7 +4655,7 @@ impl State {
                         let i = self.db.issues.iter().find(|i| same(&i.remote))?;
                         (!listed.contains(&i.id)).then(|| row(i, Act::Open(i.lasting().into())))
                     }
-                    "page" => {
+                    "page" if wiki => {
                         let p = self.db.pages.iter().find(|p| same(&p.remote))?;
                         let icon = Glyph::Icon(&icons::PAGE);
                         (!hit(&p.name)).then(|| plain(icon, &p.name, Act::OpenPage(p.id.clone())))
