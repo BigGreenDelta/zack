@@ -167,13 +167,24 @@ impl Computer {
     async fn is_up(&self) {
         let until = Instant::now() + Duration::from_secs(30);
         while !self.log.lock().unwrap().contains("Listening for") {
-            assert!(Instant::now() < until, "it does not start");
+            let log = self.log.lock().unwrap().clone();
+            assert!(Instant::now() < until, "it does not start: {log}");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
     /// Runs `zack` in a terminal of its own.
     async fn terminal(&self, args: &[&str]) -> (Terminal, Log) {
         Terminal::start(&self.cli.command(args).await)
+    }
+    /// What somebody at this computer does, and what they read then.
+    async fn person(&self, args: &[&str]) -> String {
+        let (mut run, said) = self.terminal(args).await;
+        let done = run.success().await;
+        // The end of the program can be here before its last words.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let said = said.lock().unwrap().clone();
+        assert!(done, "{args:?}: {said}");
+        said
     }
     async fn line(&self, name: &str) -> Line {
         let (adding, screen) = self.terminal(&["computer", "add", "--name", name]).await;
@@ -191,7 +202,11 @@ impl Computer {
         }
     }
     /// Adds a new computer that was never signed in. `both`: it may come to the others too.
+    /// Agents may work there, because these tests have no terminal and count as such.
     async fn add(&self, stack: &Stack, name: &str, both: bool) -> Self {
+        self.add_for(stack, name, both, true).await
+    }
+    async fn add_for(&self, stack: &Stack, name: &str, both: bool, agents: bool) -> Self {
         let mut line = self.line(name).await;
         let (cli, mut joining, log) = join(stack, &line.both()).await;
         let number = line.number().await;
@@ -214,6 +229,11 @@ impl Computer {
                 .contains(&format!("<b>{name}</b>"))
         );
         joining.press("\r");
+        seen(&log, "the question about agents", |log| {
+            log.contains("May your agents work here too?").then_some(())
+        })
+        .await;
+        joining.press(if agents { "y\r" } else { "\r" });
         let done = joining.success().await;
         assert!(done, "{}", log.lock().unwrap());
         assert!(
@@ -445,6 +465,8 @@ async fn a_line_opens_a_computer_for_ssh() {
         said.contains("may come to this computer").then_some(())
     })
     .await;
+    b.refused(&a, "zack computer agents on").await;
+    a.person(&["computer", "agents", "on"]).await;
     assert_eq!(show(&b.runs(&a, "echo in").await.stdout).trim(), "in");
 
     // The list, the page and the diary say the same.
@@ -461,7 +483,7 @@ async fn a_line_opens_a_computer_for_ssh() {
     );
     let diary = b.says(&["computer", "log"]).await;
     assert!(
-        diary.contains(&format!("{}  came here", a.name())),
+        diary.contains(&format!("{}  an agent came here", a.name())),
         "{diary}"
     );
     assert!(!diary.contains("65536"), "nobody notes what was typed");
@@ -737,6 +759,104 @@ async fn a_removed_computer_is_out_at_once() {
         list.contains("removed, but it has not looked since"),
         "{list}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agents_work_on_a_computer_only_after_a_person_there_allowed_it() {
+    let stack = Stack::new().await;
+    let a = Computer::first(&stack).await;
+    let b = a.add_for(&stack, "b", false, false).await;
+
+    // An agent has no terminal.
+    let echo = ["on", "b", "--", "git", "--version"];
+    let run = a.cli.run(&echo, "").await;
+    assert!(!run.status.success() && run.stdout.is_empty());
+    let said = show(&run.stderr);
+    assert!(
+        said.contains("in a terminal on b: zack computer agents on"),
+        "{said}"
+    );
+    b_refuses(&a, &b).await;
+    // A person has one, and it does not help an agent that runs in one.
+    assert!(a.person(&echo).await.contains("git version"));
+    let mut inside = a.cli.command(&echo).await;
+    let (mut inside, said) = Terminal::start(inside.env("CLAUDECODE", "1"));
+    assert!(!inside.success().await);
+    assert!(!said.lock().unwrap().contains("git version"));
+
+    // It cannot allow itself in either, also not without `zack`.
+    let no = b.cli.run(&["computer", "agents", "on"], "").await;
+    assert!(show(&no.stderr).contains("Only a person"));
+    #[cfg(unix)]
+    {
+        let id = b.cli.field("profile_id");
+        let socket = b.cli.home.0.join(format!("zack/daemon-{id}.sock"));
+        for order in [
+            json!({"type":"computers","do":{"agents":true}}),
+            json!({"type":"computers","do":{"close":false}}),
+            json!({"type":"computers","do":{"allow":"a"}}),
+            json!({"type":"computer_add"}),
+            json!({"type":"computer_answer","yes":true,"both":true}),
+        ] {
+            let mut order = order;
+            if fs::File::open("/dev/tty").is_ok() {
+                // Somebody runs this test in a terminal. The variable of an agent is not theirs.
+                order = json!({"type":"nothing"});
+            }
+            let reply = zack_cli::daemon::ask(&socket, &order).await;
+            let reply = reply.map_or_else(|e| e.to_string(), |reply| reply.to_string());
+            assert!(
+                reply.contains("Only a person") || order["type"] == "nothing",
+                "{reply}"
+            );
+        }
+    }
+    b_refuses(&a, &b).await;
+
+    b.person(&["computer", "agents", "on"]).await;
+    assert_eq!(show(&a.runs(&b, "echo in").await.stdout).trim(), "in");
+    let mut open = a.ssh(&[], &b, &echoes()).await;
+    let mut open = open.stdin(Stdio::piped()).spawn().unwrap();
+    let (mut input, mut output) = (open.stdin.take().unwrap(), open.stdout.take().unwrap());
+    self::echo(&mut input, &mut output, "one\n").await;
+    // On the phone it can only be taken away, and whoever is there has to go.
+    let page = stack.get("/computers").await.is(200);
+    assert!(page.body.contains("Agents may work there"), "{}", page.body);
+    let id: Id = sqlx::query_scalar("SELECT id FROM machines WHERE workspace_id=$1 AND name='b'")
+        .bind(stack.ws)
+        .fetch_one(&stack.pool)
+        .await
+        .unwrap();
+    let (csrf, id) = (page.hidden("csrf"), id.to_string());
+    let press = [("csrf", &*csrf), ("computer", &id), ("action", "agents")];
+    stack.submit("/computers", &press).await.is(303);
+    let ended = tokio::time::timeout(Duration::from_secs(20), open.wait()).await;
+    assert!(!ended.expect("it ends").unwrap().success());
+    b_refuses(&a, &b).await;
+    assert!(b.own()["agents_allowed"] == false);
+    assert!(
+        b.says(&["computer", "log"])
+            .await
+            .contains("an agent came here")
+    );
+
+    // A sign-in that may only read changes nothing.
+    sqlx::query("UPDATE connections SET scopes='{read}' WHERE workspace_id=$1 AND id=$2")
+        .bind(stack.ws)
+        .bind(text(&a.cli.profile["connection_id"]).parse::<Id>().unwrap())
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    assert!(a.says(&["computer", "list"]).await.contains("b "));
+    for what in ["close", "remove"] {
+        let run = a.cli.run(&["computer", what, "b"], "").await;
+        assert!(!run.status.success(), "{what}");
+    }
+    let touched = "SELECT count(*) FROM machines WHERE workspace_id=$1 AND (removed_at IS NOT NULL OR asked_at IS NOT NULL)";
+    assert_eq!(stack.count(touched).await, 0);
+}
+async fn b_refuses(a: &Computer, b: &Computer) {
+    a.refused(b, "b lets no agents in").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

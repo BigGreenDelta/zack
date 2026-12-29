@@ -36,6 +36,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/computers/join", routing::post(join))
         .route("/api/v1/computers/sign", routing::post(sign))
         .route("/api/v1/computers/close", routing::post(close))
+        .route("/api/v1/computers/agents", routing::post(agents))
         .route("/api/v1/computers/remove", routing::post(remove))
         .route("/api/v1/computers/said", routing::post(said))
 }
@@ -81,6 +82,17 @@ pub(crate) async fn signed(
     let (parts, body) = read(request).await?;
     let caller = auth::authenticate(app, &parts, &body).await?;
     if caller.via != auth::Via::Bearer || !caller.principal.private || !caller.reads() {
+        return Err(ErrorCode::Forbidden.into());
+    }
+    Ok((caller, body))
+}
+/// The same for a change. A sign-in that may only read changes no computer.
+async fn changes(
+    app: &App,
+    request: Request,
+) -> Result<(auth::Caller, axum::body::Bytes), Problem> {
+    let (caller, body) = signed(app, request).await?;
+    if !caller.writes() {
         return Err(ErrorCode::Forbidden.into());
     }
     Ok((caller, body))
@@ -259,7 +271,7 @@ struct First {
 }
 /// The first computer of a person signs for itself.
 async fn first(State(app): AppRef, request: Request) -> Result<Response, Problem> {
-    let (caller, body) = signed(&app, request).await?;
+    let (caller, body) = changes(&app, request).await?;
     let First { computer, word } = input(&body)?;
     let who = caller.principal;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
@@ -303,7 +315,7 @@ struct NewLine {
 }
 /// The caller made the code and a key. It keeps the key to itself.
 async fn line(State(app): AppRef, request: Request) -> Result<Response, Problem> {
-    let (caller, body) = signed(&app, request).await?;
+    let (caller, body) = changes(&app, request).await?;
     let new: NewLine = input(&body)?;
     if !is_code(&new.code) {
         return Err(ErrorCode::InvalidInput.into());
@@ -452,7 +464,7 @@ struct Join {
 /// A computer that is signed in already uses the code of a line. A new one does it with the grant in
 /// `oauth.rs`, which signs it in.
 async fn join(State(app): AppRef, request: Request) -> Result<Response, Problem> {
-    let (caller, body) = signed(&app, request).await?;
+    let (caller, body) = changes(&app, request).await?;
     let Join { code, computer } = input(&body)?;
     let who = caller.principal;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
@@ -483,7 +495,7 @@ struct Sign {
 }
 /// A computer says that the new one belongs to them. Only now the new one has any rights.
 async fn sign(State(app): AppRef, request: Request) -> Result<Response, Problem> {
-    let (caller, body) = signed(&app, request).await?;
+    let (caller, body) = changes(&app, request).await?;
     let Sign { id, word } = input(&body)?;
     let who = caller.principal;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
@@ -538,7 +550,7 @@ struct One {
 /// Asks a computer to let nobody in any more. Everybody may do this for their own, their agents as
 /// well. Only somebody at that computer can open it again.
 async fn close(State(app): AppRef, request: Request) -> Result<Response, Problem> {
-    let (caller, body) = signed(&app, request).await?;
+    let (caller, body) = changes(&app, request).await?;
     let One { id } = input(&body)?;
     let who = caller.principal;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
@@ -546,6 +558,36 @@ async fn close(State(app): AppRef, request: Request) -> Result<Response, Problem
     drop(tx);
     ask_to_close(&app, &asker, id).await?;
     answer(&serde_json::json!({}))
+}
+/// Asks a computer to let no agents in any more. Only a person at that computer lets them in again.
+async fn agents(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (caller, body) = changes(&app, request).await?;
+    let One { id } = input(&body)?;
+    let who = caller.principal;
+    let mut tx = app.scoped(who.workspace, who.actor).await?;
+    let asker = Asker::of(&mut tx, who, caller.human).await?;
+    drop(tx);
+    ask_agents_out(&app, &asker, id).await?;
+    answer(&serde_json::json!({}))
+}
+pub(crate) async fn ask_agents_out(app: &App, asker: &Asker, id: Id) -> Result<(), ErrorCode> {
+    let who = asker.who;
+    let mut tx = app.scoped(who.workspace, who.actor).await?;
+    oauth::lock_workspace(&mut tx, who.workspace).await?;
+    let connection: Option<Id> = sqlx::query_scalar(
+        "UPDATE machines SET agents_asked_at=clock_timestamp()
+         WHERE workspace_id=$1 AND id=$2 AND person_id=$3 AND name IS NOT NULL AND removed_at IS NULL
+         RETURNING connection_id",
+    )
+    .bind(who.workspace)
+    .bind(id)
+    .bind(asker.person)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db)?;
+    let connection = connection.ok_or(ErrorCode::NotFound)?;
+    let subjects = [("connection", connection)];
+    done(app, tx, asker, "computer.agents", &subjects).await
 }
 pub(crate) async fn ask_to_close(app: &App, asker: &Asker, id: Id) -> Result<(), ErrorCode> {
     let who = asker.who;
@@ -574,21 +616,29 @@ pub(crate) async fn ask_to_close(app: &App, asker: &Asker, id: Id) -> Result<(),
 }
 /// What a computer says about itself: nobody comes in any more, or somebody there opened it again.
 async fn said(State(app): AppRef, request: Request) -> Result<Response, Problem> {
-    let (caller, body) = signed(&app, request).await?;
-    let Said { closed, asked } = input(&body)?;
+    let (caller, body) = changes(&app, request).await?;
+    let Said {
+        closed,
+        asked,
+        agents_allowed,
+        agents_asked,
+    } = input(&body)?;
     let who = caller.principal;
     let mut tx = app.scoped(who.workspace, who.actor).await?;
     // A word to stop that it has not heard yet stays.
     sqlx::query(
         "UPDATE machines SET closed=$3,looked_at=CASE WHEN $3 THEN clock_timestamp() END,
-            asked_at=CASE WHEN $3 THEN asked_at END
+            asked_at=CASE WHEN $3 THEN asked_at END,agents_allowed=$5,agents_asked_at=NULL
          WHERE workspace_id=$1 AND connection_id=$2 AND removed_at IS NULL
-           AND coalesce((extract(epoch FROM asked_at)*1000000)::bigint,0)=$4",
+           AND coalesce((extract(epoch FROM asked_at)*1000000)::bigint,0)=$4
+           AND coalesce((extract(epoch FROM agents_asked_at)*1000000)::bigint,0)=$6",
     )
     .bind(who.workspace)
     .bind(who.connection)
     .bind(closed)
     .bind(asked)
+    .bind(agents_allowed)
+    .bind(agents_asked)
     .execute(&mut *tx)
     .await
     .map_err(db)?;
@@ -597,7 +647,7 @@ async fn said(State(app): AppRef, request: Request) -> Result<Response, Problem>
     answer(&serde_json::json!({}))
 }
 async fn remove(State(app): AppRef, request: Request) -> Result<Response, Problem> {
-    let (caller, body) = signed(&app, request).await?;
+    let (caller, body) = changes(&app, request).await?;
     let One { id } = input(&body)?;
     let who = caller.principal;
     let mut tx = app.scoped(who.workspace, who.actor).await?;

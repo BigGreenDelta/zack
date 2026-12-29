@@ -8,6 +8,7 @@ use crate::{
     os::{self, Listener as Door, service},
     profile::Store,
     road::{
+        self,
         gate::{Road, Yes},
         host::Shell,
     },
@@ -56,6 +57,9 @@ enum Command {
     /// Goes to another computer. After the reply the line carries what `ssh` says, and nothing else.
     Road {
         to: String,
+        /// What the caller says about itself.
+        #[serde(default = "yes")]
+        agent: bool,
     },
     /// Adds a computer. It answers with every step until the last one, or until the line closes.
     ComputerAdd {
@@ -70,9 +74,26 @@ enum Command {
         act: Act,
     },
 }
+fn yes() -> bool {
+    true
+}
+impl Command {
+    /// It lets somebody in, so only a person may say it.
+    fn opens(&self) -> bool {
+        match self {
+            Self::ComputerAdd { .. } | Self::ComputerAnswer { .. } => true,
+            Self::Computers { act } => {
+                matches!(act, Act::Close(false) | Act::Allow(_) | Act::Agents(true))
+            }
+            _ => false,
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Act {
+    /// Whether agents may work here.
+    Agents(bool),
     List,
     /// Another process wrote the key of this computer.
     Again,
@@ -252,13 +273,15 @@ impl Daemon {
         if !os::same_user(&stream) {
             return;
         }
+        let caller = os::caller(&stream);
         let (read, mut write) = stream.into_split();
         let mut read = BufReader::new(read);
         let Some(first) = line(&mut read).await else {
             return;
         };
-        if let Ok(Command::Road { to }) = serde_json::from_str(&first) {
-            return self.road.go(&to, read, write).await;
+        if let Ok(Command::Road { to, agent }) = serde_json::from_str(&first) {
+            let agent = agent || road::is_agent_at(caller);
+            return self.road.go(&to, agent, read, write).await;
         }
         // Replies and texts for the sessions behind this line share it.
         let (to, mut lines) = mpsc::unbounded_channel::<Value>();
@@ -276,13 +299,13 @@ impl Daemon {
         let id = self.peers.fetch_add(1, Ordering::Relaxed);
         tokio::select! {
             () = writer => {}
-            () = self.clone().hear(id, first, read, to) => {}
+            () = self.clone().hear((id, caller), first, read, to) => {}
         }
         self.waker.detach(id);
     }
     async fn hear(
         self: Arc<Self>,
-        id: u64,
+        (id, caller): (u64, Option<u32>),
         first: String,
         mut read: impl tokio::io::AsyncBufRead + Unpin,
         to: mpsc::UnboundedSender<Value>,
@@ -293,6 +316,9 @@ impl Daemon {
         let mut adding = JoinSet::new();
         while let Some(text) = next {
             let reply = match serde_json::from_str(&text) {
+                Ok(command) if Command::opens(&command) && road::is_agent_at(caller) => {
+                    json!({"error":"Only a person can do this. Open a terminal on this computer and run it there yourself."})
+                }
                 Ok(Command::Attach { open }) => {
                     self.waker.attach(id, &to, open);
                     Value::Null
@@ -325,6 +351,7 @@ impl Daemon {
                         Act::Again => road.again().map(|()| json!({})),
                         Act::Close(closed) => road.close(closed).await.map(|()| json!({})),
                         Act::Stop(name) => road.stop(&name, false).await.map(|()| json!({})),
+                        Act::Agents(allowed) => road.agents(allowed).await.map(|()| json!({})),
                         Act::Allow(name) => road.allow(&name).await.map(|()| json!({})),
                         Act::Remove(name) => road.stop(&name, true).await.map(|()| json!({})),
                     };
