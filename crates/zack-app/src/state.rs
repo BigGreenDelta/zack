@@ -1571,7 +1571,8 @@ impl State {
         let is = |id: String| w.remote.as_ref().is_some_and(|r| r.id == id);
         let place = self.places.iter().find(|p| is(p.agent.to_string()));
         place.map_or(w.name.clone(), |p| {
-            let state = match p.halted {
+            let halted = p.halted.filter(|h| h.holds(self.db.now()));
+            let state = match halted {
                 Some(Halted::LimitedUntil(at)) => {
                     t!("resume.is_limited_until", at = sync::moment(at))
                 }

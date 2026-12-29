@@ -206,6 +206,14 @@ pub fn text(requests: &[Id]) -> String {
     )
 }
 
+/// OpenCode's record does not say whether it changed. It is asked again after this long, so often.
+const AGAIN: (Duration, u8) = (Duration::from_secs(300), 12);
+/// What `Waker::limits` knows of a session.
+enum Seen {
+    Working,
+    /// The record was read this far, and how often so far.
+    Read(Option<Mark>, Instant, u8),
+}
 /// A client that keeps a line open, and what it said last.
 struct Peer {
     to: mpsc::UnboundedSender<Value>,
@@ -1142,8 +1150,11 @@ impl Waker {
             self.full(seat, until).await;
         }
         for ask in unread {
-            // Its person gets a new card for the new limit, see `limits`.
-            if ask.go.is_some() {
+            // Its person gets a new card for the new limit. The window can be closed.
+            if ask.go.is_some() && ending.why == Why::Limit {
+                let asks = self.asks.list()?;
+                let card = card_of(seat, &ending);
+                self.limited(card, seat.clone(), &ending, &asks).await?;
                 self.asks.done(ask.request);
                 continue;
             }
@@ -1501,7 +1512,7 @@ impl Waker {
     async fn presence(&self) -> Error {
         let mut told: BTreeMap<Id, (Presence, bool, Instant)> = BTreeMap::new();
         let mut prompts: HashMap<Id, Instant> = HashMap::new();
-        let mut seen: HashMap<Id, Option<Mark>> = HashMap::new();
+        let mut seen: HashMap<Id, Seen> = HashMap::new();
         loop {
             let result = async {
                 self.beats(&mut told).await?;
@@ -1652,7 +1663,7 @@ impl Waker {
     }
     /// Sessions that a person opened, and what stopped them. At a limit the person is asked once what
     /// becomes of it. `seen` is how far each record was read.
-    async fn limits(&self, seen: &mut HashMap<Id, Option<Mark>>) -> Result<()> {
+    async fn limits(&self, seen: &mut HashMap<Id, Seen>) -> Result<()> {
         let asks = self.asks.list()?;
         let mut seats: BTreeMap<Id, (Seat, Presence)> = BTreeMap::new();
         for open in held(&self.peers).values().flat_map(|p| &p.open) {
@@ -1667,7 +1678,7 @@ impl Waker {
         seen.retain(|id, _| seats.contains_key(id));
         for (id, (seat, state)) in seats {
             if state != Presence::Idle {
-                seen.insert(id, None);
+                seen.insert(id, Seen::Working);
                 continue;
             }
             if seat.hosted || runner::started(&self.client, &seat)?.is_some() {
@@ -1675,14 +1686,20 @@ impl Waker {
             }
             let read = seat.clone();
             let mark = blocking(move || read.mark()).await;
-            if seen.get(&id) == Some(&mark) {
-                continue;
-            }
+            let times = match seen.get(&id) {
+                Some(Seen::Read(was, at, times)) if *was == mark => {
+                    if mark.is_some() || at.elapsed() < AGAIN.0 || *times >= AGAIN.1 {
+                        continue;
+                    }
+                    times + 1
+                }
+                _ => 1,
+            };
             let Some(ending) = ending::of(&seat).await else {
                 continue;
             };
             let card = asks.iter().find(|a| a.go.is_some() && a.seat.same(&seat));
-            let about = |e: &Ending| (seat::digest(&format!("limit:{id}:{}", e.at)), e.clone());
+            let about = |e: &Ending| (card_of(&seat, e), e.clone());
             let limit = ending.as_ref().filter(|e| e.why == Why::Limit).map(about);
             if let Some(card) = card
                 && limit.as_ref().is_none_or(|(new, _)| *new != card.request)
@@ -1690,7 +1707,10 @@ impl Waker {
                 // It goes on already, so nobody has to decide that any more.
                 match card.answered {
                     None => self.withdraw(card).await?,
-                    Some(a) if a.at > crate::now() => self.asks.done(card.request),
+                    // Unless its service failed, and then it is tried again.
+                    Some(a) if a.at > crate::now() && ending.is_none() => {
+                        self.asks.done(card.request);
+                    }
                     Some(_) => {}
                 }
             }
@@ -1717,7 +1737,7 @@ impl Waker {
                 }
                 _ => {}
             }
-            seen.insert(id, mark);
+            seen.insert(id, Seen::Read(mark, Instant::now(), times));
         }
         Ok(())
     }
@@ -1795,6 +1815,10 @@ impl Desk {
         let owed = [&self.started, &self.told, &self.shut];
         self.wake.is_some() || !self.receipts.is_empty() || owed.iter().any(|ids| !ids.is_empty())
     }
+}
+/// The id of the card about this limit of this session. Whoever sees it twice asks once.
+fn card_of(seat: &Seat, limit: &Ending) -> Id {
+    seat::digest(&format!("limit:{}:{}", seat.id(), limit.at))
 }
 /// `None` if the server does not want it, for example because it is older than this.
 fn refusable<T>(reply: Result<T>) -> Result<Option<T>> {

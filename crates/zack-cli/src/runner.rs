@@ -270,9 +270,9 @@ impl Runner {
             if theirs.is_ok_and(|p| p.signed_in()) {
                 return Ok(IDLE);
             }
-            // Nobody comes back for it.
+            // Nobody comes back for it. What rests here is another one.
             end(self.client.store(), run).await?;
-            return self.over();
+            return self.free();
         }
         // Only with a free place somebody can go on.
         if run.is_none() {
@@ -1180,6 +1180,9 @@ impl Runner {
         }
         // Without a network it is still there, and all profiles share this place.
         let _ = own::remove(&place(store)?, RUN);
+        for runner in &all {
+            let _ = own::remove(&runner.dir, RESTS);
+        }
         let here = if left.is_empty() { "" } else { " here" };
         Ok(format!("Stopped{here}.{left}"))
     }

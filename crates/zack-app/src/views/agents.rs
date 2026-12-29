@@ -104,7 +104,8 @@ fn agents(s: &State) -> El {
             BODY,
             t.ink,
         ));
-        if !a.on.is_empty() {
+        // In a narrow window the time of a limit needs the whole place.
+        if !a.on.is_empty() && a.account(&s.db).is_none() {
             state = state.child(link(t, &a.on, t.ink2, Act::Open(a.on.clone())));
         }
         let what = if live {

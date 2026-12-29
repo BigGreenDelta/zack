@@ -308,6 +308,75 @@ async fn a_window_says_how_it_was_started() {
     window.kill().await.unwrap();
     child.kill().await.unwrap();
 }
+/// It goes on after the answer, and stops again before it read anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_stops_again_is_not_forgotten() {
+    for kind in ["limit", "service"] {
+        let shop = Shop::new().await;
+        shop.says(json!({"paused":{"go":CARD}}));
+        let seat = shop.desk.seat(1);
+        let record = format!("claude/projects/p/{}.jsonl", seat.session);
+        let limit = ends("limit", soon(8));
+        shop.desk.bench.home.write(&record, &format!("{limit}\n"));
+        let (mut child, socket) = listener(&shop.desk.bench).await;
+        let window = Window::open(&shop.desk, &socket, 1).await;
+        until("the question", || !shop.accounts().is_empty()).await;
+        let first = shop.accounts()[0]["ask"].clone();
+        window.close();
+        shop.client(Some(&ends(kind, soon(3600))));
+        shop.answers(&first, CARD);
+        shop.desk.signal(first.as_str().unwrap());
+        until("the next turn", || !shop.desk.starts().is_empty()).await;
+        let card = first.as_str().unwrap().parse().unwrap();
+        if kind == "limit" {
+            until("the next card", || {
+                let mut all = shop.accounts();
+                all.retain(|said| said["ask"].is_string() && said["ask"] != first);
+                !all.is_empty()
+            })
+            .await;
+        } else {
+            until("the next try", || {
+                let ask = shop.desk.asks().get(card).unwrap().unwrap();
+                ask.rested == 1 && ask.answered.is_some_and(|a| a.at > now())
+            })
+            .await;
+            // A look at the record does not take it away.
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            assert!(shop.desk.asks().get(card).unwrap().is_some());
+        }
+        child.kill().await.unwrap();
+    }
+}
+/// OpenCode has no record that shows whether it changed.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_in_opencode_gets_its_card_too() {
+    let shop = Shop::new().await;
+    shop.says(json!({"paused":{"go":CARD}}));
+    let line = json!({"type":"idle","time":{"created":now().timestamp_millis()},
+        "error":{"type":"provider.rate-limit","message":"Later","retryAfterMs":7_200_000}});
+    let said = json!({"data":[line]}).to_string();
+    let said = shop.desk.bench.home.write("said.json", &said);
+    let script = format!("#!/bin/sh\ncat '{}'\n", said.display());
+    script::program(&shop.home().join("bin/opencode"), &script);
+    let mut seat = json!(shop.desk.seat(1));
+    seat["host"] = json!("opencode");
+    seat["session"] = json!("ses_1");
+    let (mut child, socket) = listener(&shop.desk.bench).await;
+    let mut line = os::connect(&socket).await.unwrap();
+    for state in ["working", "idle"] {
+        let news = json!({"type":"attach","open":[{"seat":seat,"state":state,"new":false}]});
+        let sent = line.write_all(format!("{news}\n").as_bytes()).await;
+        sent.unwrap();
+        tokio::time::sleep(Duration::from_secs(6)).await;
+    }
+    until("the question", || !shop.accounts().is_empty()).await;
+    let said = shop.accounts()[0].clone();
+    assert!(said["halted"]["limited_until"].is_string() && said["ask"].is_string());
+    assert_eq!(said["client"], "OpenCode");
+    child.kill().await.unwrap();
+}
 fn time(account: &Value) -> chrono::DateTime<chrono::Utc> {
     let at = &account["halted"]["limited_until"];
     at.as_str().unwrap().parse().unwrap()
