@@ -1317,7 +1317,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         | Overlay::File(_)
         | Overlay::Import(_)
         | Overlay::Pad
-        | Overlay::Crm(_) => vec![],
+        | Overlay::Merge => vec![],
         Overlay::Evidence | Overlay::Question { .. } => vec![send()],
         Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys | Overlay::Adding => vec![],
     };

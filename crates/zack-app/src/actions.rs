@@ -842,10 +842,6 @@ fn about_customers(s: &State) -> Vec<Row> {
                 Act::Go(CrmImport),
             )
         },
-        Row {
-            also: t!("crm_app.merge_also"),
-            ..row(&icons::COPY, t!("crm_app.merge"), "", 0, Act::Go(CrmMerge))
-        },
     ]
 }
 

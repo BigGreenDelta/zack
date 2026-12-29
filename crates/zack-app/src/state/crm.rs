@@ -23,12 +23,6 @@ pub enum CrmAct {
     Import(crm_import::Do),
     Merge(crm_merge::Do),
 }
-/// A dialog of one of the modules.
-#[derive(Clone, Debug)]
-pub enum Sheet {
-    Import(crm_import::Sheet),
-    Merge(crm_merge::Sheet),
-}
 /// The module that asked the server for something and gets the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asker {
@@ -69,7 +63,7 @@ impl Screen {
     /// The screens about customers. Without that part of Zack none of them is there.
     pub fn crm(self) -> bool {
         use Screen::*;
-        matches!(self, Customers | CrmImport | CrmMerge)
+        matches!(self, Customers | CrmImport)
     }
 }
 
@@ -124,7 +118,6 @@ impl State {
         match self.crm_screen() {
             Screen::Customers => crm_lists::follow(self),
             Screen::CrmImport => crm_import::opened(self),
-            Screen::CrmMerge => crm_merge::opened(self),
             _ => {}
         }
     }
@@ -215,16 +208,7 @@ impl State {
         }
         match self.crm_screen() {
             Screen::Customers => crm_lists::key(self, e, typing, tx),
-            Screen::CrmImport => crm_import::key(self, e, typing, tx),
-            Screen::CrmMerge => crm_merge::key(self, e, typing, tx),
             _ => false,
-        }
-    }
-    /// A key in a dialog of a module.
-    pub(crate) fn sheet_key(&mut self, sheet: &Sheet, e: &KeyEvent, tx: &mut Tx) -> bool {
-        match sheet {
-            Sheet::Import(x) => crm_import::sheet_key(self, x, e, tx),
-            Sheet::Merge(x) => crm_merge::sheet_key(self, x, e, tx),
         }
     }
     /// The text fields on screen, for the caret: a name, what it belongs to, and whether it is there.
@@ -235,18 +219,9 @@ impl State {
         }
         all.extend(match self.crm_screen() {
             Screen::Customers => crm_lists::fields(self),
-            Screen::CrmImport => crm_import::fields(self),
-            Screen::CrmMerge => crm_merge::fields(self),
             _ => vec![],
         });
         all
-    }
-    /// The caret stands in a field of the open dialog of a module.
-    pub(super) fn sheet_writes(&self, sheet: &Sheet) -> bool {
-        match sheet {
-            Sheet::Import(x) => crm_import::writes(self, x),
-            Sheet::Merge(x) => crm_merge::writes(self, x),
-        }
     }
     /// Somebody leaves what they typed in: a field that is edited in place saves now.
     pub(super) fn crm_commit(&mut self) {

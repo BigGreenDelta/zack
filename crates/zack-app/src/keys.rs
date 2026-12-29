@@ -436,7 +436,10 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         }
         Overlay::Props(_) => props::key(s, e, tx),
         Overlay::Plan(_) => plan::key(s, e, tx),
-        Overlay::Crm(sheet) => s.sheet_key(&sheet, e, tx),
+        Overlay::Merge => {
+            let yes = matches!(k, K::Enter) && e.mods.cmd;
+            yes && go(s, crm_merge::does(crm_merge::Do::Merge))
+        }
         Overlay::File(_) => match k {
             K::Left => go(s, Act::Files(files::Do::Step(-1))),
             K::Right => go(s, Act::Files(files::Do::Step(1))),

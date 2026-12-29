@@ -8,6 +8,7 @@ use crate::icons;
 use crate::model::{Company, Contact, CrmKind, Customer, Direction, Note, NoteKind, RecordId};
 use crate::state::crm_field as field;
 use crate::state::crm_lists;
+use crate::state::crm_merge;
 use crate::state::crm_record::{Adding, Do, Write, field_icon, read_plan, typeable};
 use crate::state::{Act, Prop, State};
 use rune::{El, TextStyle, col, row, text_input};
@@ -456,10 +457,13 @@ fn about(s: &State, p: &Contact) -> El {
     });
     let away = Do::Away(p.id.clone()).into();
     let away = ghost(t, t!("contacts.remove"), t.ink3, away).key("person-away");
+    let same = crm_merge::does(crm_merge::Do::With(r.clone()));
+    let same = ghost(t, t!("crm_bring.merge_with_row"), t.ink3, same).key("person-merge");
     let end = row().ml(-6.0).items_center().child(plus.key("person-more"));
     let e = col().key(format!("about-{}", p.id)).pl(12.0).mb(6.0);
     let e = e.border_sides([0.0, 0.0, 0.0, 1.0], t.line);
-    e.children(lines).child(end.child(gap()).child(away))
+    e.children(lines)
+        .child(end.child(gap()).child(same).child(away))
 }
 
 // ── What happened ──────────────────────────────────────────────────────────

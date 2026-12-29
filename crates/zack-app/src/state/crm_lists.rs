@@ -306,7 +306,7 @@ pub(super) fn act(s: &mut State, act: Do) {
         Do::Add => add_typed(s, false),
         Do::AddAnyway => add_typed(s, true),
         Do::More => s.customers_menu(),
-        Do::Mail => {}
+        Do::Mail => s.say(t!("crm_bring.copied"), ToastAct::None),
         Do::Back(id) => s.bring_customer_back(&id),
         act => s.stage_act(act),
     }

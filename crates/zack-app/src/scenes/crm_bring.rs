@@ -1,4 +1,4 @@
-//! Every state of bringing customers in and of merging two, with made up answers. For pictures.
+//! Bringing customers in and making one of two, with made up answers. For pictures.
 use super::*;
 use crate::model::wire_id;
 use crate::state::crm_import::{Do as Bring, Table};
@@ -106,10 +106,10 @@ fn columns() -> Value {
 fn problems() -> Value {
     json!([
         {"of": "contact", "outside": "77", "name": "Ada Example",
-            "says": "Two records in HubSpot have the address ada@example.com. The newer one is left out."},
+            "why": "several_fit", "says": ""},
         {"of": "company", "outside": "12", "name": "Northwind GmbH & Co. KG",
-            "says": "The domain belongs to another company here."},
-        {"of": "contact", "outside": "91", "says": "A contact without a name and without an address."},
+            "why": "kept_here", "with": "city", "says": ""},
+        {"of": "contact", "outside": "91", "why": "no_name", "says": ""},
     ])
 }
 fn everything(s: &State, done: u32) -> Value {
@@ -142,7 +142,6 @@ fn in_state(s: &mut State, state: &str, done: u32, more: Value) {
     bring(s, Bring::Show(RUN.parse().unwrap_or_default()));
 }
 fn files(s: &mut State) {
-    page(s, vec![], false);
     let table = |file: &str, of, rows: usize| Table {
         file: file.into(),
         of,
@@ -152,12 +151,11 @@ fn files(s: &mut State) {
     s.crm.import.files = vec![
         table(
             "hubspot-crm-exports-all-contacts-2026-12-29.csv",
-            Some(ImportKind::Contact),
+            ImportKind::Contact,
             4180,
         ),
-        table("companies.csv", Some(ImportKind::Company), 1240),
-        table("deals.zip / all-deals.csv", Some(ImportKind::Deal), 386),
-        table("liste-vom-stand.csv", None, 57),
+        table("companies.csv", ImportKind::Company, 1240),
+        table("deals.zip / all-deals.csv", ImportKind::Deal, 386),
     ];
 }
 fn earlier(s: &mut State) {
@@ -185,19 +183,13 @@ fn elsewhere(s: &mut State) {
 }
 fn refused(s: &mut State) {
     page(s, vec![], true);
-    bring(s, Bring::Look(zack_proto::ImportSource::Hubspot));
+    bring(s, Bring::Hubspot);
     s.import_heard(Err(crate::sync::No {
         code: String::new(),
         text: "No connection to the server.".into(),
         said: Value::Null,
     }));
 }
-fn undo_sheet(s: &mut State) {
-    in_state(s, "done", 100, json!({}));
-    let id = RUN.parse().unwrap_or_default();
-    bring(s, Bring::AskUndo(id));
-}
-
 /// Two people with one address, and two companies with one name.
 fn doubled(s: &mut State) -> RecordId {
     let mut db = s.db.clone();
@@ -219,86 +211,56 @@ fn doubled(s: &mut State) -> RecordId {
     s.replace_db(db);
     RecordId::new(CrmKind::Contact, "00000000-0000-0000-0000-0000000000a1")
 }
-fn pairs(s: &mut State) {
-    doubled(s);
-    at(s, [Act::Go(Screen::CrmMerge)]);
-}
 fn find(s: &mut State) {
     let one = doubled(s);
+    at(s, [Act::Go(Screen::Customers)]);
     merging(s, Merge::With(one));
 }
 fn both(s: &mut State) {
-    let one = doubled(s);
+    find(s);
     let two = RecordId::new(CrmKind::Contact, "00000000-0000-0000-0000-0000000000b2");
-    at(s, [Act::Go(Screen::CrmMerge)]);
-    merging(s, Merge::Pair(one, two));
+    merging(s, Merge::Other(two));
 }
-fn merged(s: &mut State) {
-    both(s);
-    merging(s, Merge::Merge);
-    s.merge_heard(Ok(
-        json!({"event_id": "00000000-0000-0000-0000-0000000000e1"}),
-    ));
+fn how(s: &mut State) {
+    page(s, vec![], false);
+    bring(s, Bring::How);
 }
-fn record_menu(s: &mut State) {
-    let one = doubled(s);
-    at(s, [Act::Crm(CrmAct::Open(one)), Act::Palette]);
-    // The first letters of the row, in the language of the window.
-    let words: String = t!("crm_bring.merge_with_row").chars().take(5).collect();
-    s.query = TextEdit::new(words);
-    s.palette_typed();
-}
-fn typed(s: &mut State) {
-    doubled(s);
-    contacts(s, []);
-    s.crm.lists.add = TextEdit::new("Alex Sample, alex.sample@example.com");
+fn from_files(s: &mut State) {
+    in_state(s, "ready", 0, json!({"source": "csv", "account": null}));
+    files(s);
+    s.crm.import.on = RUN.parse().ok();
 }
 
 pub(super) fn show(s: &mut State, name: &str) {
+    let waits = |why: &str| json!({"waits_for": {"why": why}});
     match name {
         "empty" => nothing_yet(s),
         "settings" => settings(s, Page::Team),
         "palette" => palette(s, "hubspot"),
-        "ways" => page(s, vec![], false),
-        "ways-key" => page(s, vec![], true),
-        "files" => files(s),
-        "earlier" => {
-            earlier(s);
-            bring(s, Bring::Start);
-        }
+        "first" => page(s, vec![], true),
+        "how" => how(s),
+        "earlier" => earlier(s),
         "reading" => in_state(
             s,
             "reading",
             0,
-            json!({"columns": [], "people": [], "problems": [], "problems_count": 0}),
+            json!({"people": [], "columns": [], "problems": [], "problems_count": 0}),
         ),
-        "preview" => in_state(s, "ready", 0, json!({})),
+        "ready" => in_state(s, "ready", 0, json!({})),
+        "ready-files" => from_files(s),
+        "ready-all" => {
+            in_state(s, "ready", 0, json!({}));
+            bring(s, Bring::All);
+        }
         "writing" => in_state(s, "writing", 43, json!({})),
         "elsewhere" => elsewhere(s),
         "done" => in_state(s, "done", 100, json!({})),
-        "stopped" => in_state(
-            s,
-            "stopped",
-            43,
-            json!({
-            "waits": "HubSpot asks for a pause. Go on in an hour."}),
-        ),
-        "failed" => in_state(
-            s,
-            "failed",
-            12,
-            json!({
-            "waits": "HubSpot does not take this key."}),
-        ),
-        "undo" => undo_sheet(s),
+        "stopped" => in_state(s, "stopped", 43, waits("day_over")),
+        "failed" => in_state(s, "failed", 12, waits("key_wrong")),
         "undone" => in_state(s, "undone", 100, json!({})),
         "refused" => refused(s),
-        "merge-menu" => record_menu(s),
-        "merge-pairs" => pairs(s),
-        "merge-find" => find(s),
-        "merge-both" => both(s),
-        "merge-done" => merged(s),
-        "merge-typed" => typed(s),
+        "find" => find(s),
+        "both" => both(s),
         _ => {}
     }
 }

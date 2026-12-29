@@ -545,8 +545,7 @@ impl State {
             t!("crm_bring.import"),
             Act::Go(Screen::CrmImport),
         )];
-        let mail = self.db.crm_settings.first().and_then(|x| x.mail.clone());
-        if mail.is_some() {
+        if self.crm_mail().is_some() {
             items.push(item(
                 &icons::COPY,
                 t!("crm_table.send_mails_along"),
@@ -559,6 +558,10 @@ impl State {
             Do::Tab(Tab::Archive).into(),
         ));
         self.menu(About::Nothing, t!("crm_app.customers"), "crm-more", items);
+    }
+    /// The address that puts a mail to its customer.
+    pub(super) fn crm_mail(&self) -> Option<String> {
+        self.db.crm_settings.first().and_then(|x| x.mail.clone())
     }
     /// Whoever is away, one for each customer: with a firm come its people and its deals.
     pub fn customers_away(&self) -> Vec<(RecordId, String)> {

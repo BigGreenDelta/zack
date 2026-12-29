@@ -359,11 +359,27 @@ fn tasks(db: &mut Db) {
     ];
     // The day from today and the time. Nobody has planned anything for a few.
     let days = [
-        (-3, ""), (-1, "10:00"), (0, "16:30"), (0, ""), (1, "09:00"), (1, ""), (2, "14:00"), (3, ""),
-        (3, "11:15"), (5, ""), (6, ""), (8, "15:00"), (9, ""), (14, ""), (21, "10:30"),
+        (-3, ""),
+        (-1, "10:00"),
+        (0, "16:30"),
+        (0, ""),
+        (1, "09:00"),
+        (1, ""),
+        (2, "14:00"),
+        (3, ""),
+        (3, "11:15"),
+        (5, ""),
+        (6, ""),
+        (8, "15:00"),
+        (9, ""),
+        (14, ""),
+        (21, "10:30"),
     ];
     let open = db.deals.iter().take(33).enumerate();
-    let open: Vec<_> = open.filter(|(n, _)| n % 8 != 5).map(|(_, d)| d.clone()).collect();
+    let open: Vec<_> = open
+        .filter(|(n, _)| n % 8 != 5)
+        .map(|(_, d)| d.clone())
+        .collect();
     let mut made = vec![];
     for (n, d) in open.iter().enumerate() {
         let (days, time) = days[n * 4 % days.len()];

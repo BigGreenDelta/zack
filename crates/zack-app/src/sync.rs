@@ -3756,6 +3756,18 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending], days: DaysOf) -> Ve
         }
         let (kind, id) = (p.kind(), p.input["id"].as_str().unwrap_or_default());
         let at = rows.iter().position(|r| r.is(kind, id));
+        // A stage that goes gives its deals to another one.
+        let moved = p.input["moved"].as_object();
+        for (from, to) in moved
+            .into_iter()
+            .flatten()
+            .filter(|_| kind == "crm_pipeline")
+        {
+            let there = |r: &&mut Arc<Row>| r.kind == "deal" && r.data["stage"] == from.as_str();
+            for deal in rows.iter_mut().filter(there) {
+                Arc::make_mut(deal).data["stage"] = to.clone();
+            }
+        }
         let set = |rows: &mut Vec<Arc<Row>>, k: &str, v: Value| {
             if let Some(n) = at {
                 Arc::make_mut(&mut rows[n]).data[k] = v;
@@ -3824,6 +3836,9 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending], days: DaysOf) -> Ve
                     let data = &mut Arc::make_mut(&mut rows[n]).data;
                     crate::model::merge(data, &p.input);
                     data["unsent"] = json!(true);
+                    if let Some(data) = data.as_object_mut() {
+                        data.remove("moved");
+                    }
                     if moved {
                         let now = Utc::now();
                         crate::model::moved(data, ends.as_deref(), &p.input, now, days);

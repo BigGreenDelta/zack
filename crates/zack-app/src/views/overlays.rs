@@ -93,7 +93,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Menu(m) => menu(s, m),
         Overlay::Props(x) => super::props::sheet(s, size, x),
         Overlay::Plan(x) => super::plan::sheet(s, size, x),
-        Overlay::Crm(x) => super::crm::sheet(s, size, x),
+        Overlay::Merge => super::crm_merge::sheet(s, size),
         Overlay::File(id) => super::files::large(s, size, *id)?,
         Overlay::Pad => super::pad::view(s, size),
         Overlay::Import(found) => import(s, size, found),
@@ -2112,6 +2112,10 @@ fn message(s: &State, x: &Toast, words: El) -> El {
         ToastAct::Comment(id) => {
             e.pr(6.0)
                 .child(quiet(t!("contacts.edit"), "", Act::EditComment(id.clone())))
+        }
+        ToastAct::Unmerge(event) => {
+            let act = crm_merge::does(crm_merge::Do::Undo(*event));
+            e.pr(6.0).child(quiet(t!("actions.undo"), "", act))
         }
         ToastAct::Copy(words) => {
             let act = Act::Voice(crate::state::voice::Voice::Copy(words.clone()));

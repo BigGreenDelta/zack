@@ -3,10 +3,9 @@
 use super::issues::{ROOMY, TIGHT, age, blank_card, blank_row, clamp, end_card, end_row, grip};
 use super::issues::{WORDS, chips, filter_button, layouts, rows_or_cards};
 use super::widgets::*;
-use super::{Room, crm_import, crm_merge};
+use super::{Room, crm_import};
 use crate::icons;
 use crate::model::{Customer, Deal, DealStage, Issue, StageKind};
-use crate::state::crm::Sheet;
 use crate::state::crm_field::{cash, stage_glyph};
 use crate::state::crm_lists::{Do, Tab};
 use crate::state::{Act, Screen, State, ToastAct};
@@ -26,7 +25,6 @@ const LONG: i64 = 14;
 pub(super) fn view(s: &State, cx: &mut Cx<State>, room: Room) -> El {
     match s.screen {
         Screen::CrmImport => return crm_import::view(s, room),
-        Screen::CrmMerge => return crm_merge::view(s, room),
         _ => {}
     }
     let t = &s.t;
@@ -94,12 +92,6 @@ fn archive(s: &State) -> El {
     });
     let (outer, inner) = tables("archive");
     outer.child(inner.children(rows))
-}
-pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
-    match sheet {
-        Sheet::Import(x) => crm_import::sheet(s, size, x),
-        Sheet::Merge(x) => crm_merge::sheet(s, size, x),
-    }
 }
 /// What stands at the end of the header, here and in a project. `words`: there is room for them.
 pub(super) fn tools(s: &State, words: bool) -> Option<El> {

@@ -1650,33 +1650,39 @@ pub static SCENES: &[Scene] = &[
     ("crm-list", |s| customers(s, false)),
     ("crm-board", |s| customers(s, true)),
     ("crm-import", |s| at(s, [Act::Go(Screen::CrmImport)])),
-    ("crm-merge", |s| at(s, [Act::Go(Screen::CrmMerge)])),
     ("crm-bring-empty", |s| crm_bring::show(s, "empty")),
     ("crm-bring-settings", |s| crm_bring::show(s, "settings")),
     ("crm-bring-palette", |s| crm_bring::show(s, "palette")),
-    ("crm-bring-ways", |s| crm_bring::show(s, "ways")),
-    ("crm-bring-ways-key", |s| crm_bring::show(s, "ways-key")),
-    ("crm-bring-files", |s| crm_bring::show(s, "files")),
+    ("crm-bring-first", |s| crm_bring::show(s, "first")),
+    ("crm-bring-how", |s| crm_bring::show(s, "how")),
     ("crm-bring-earlier", |s| crm_bring::show(s, "earlier")),
     ("crm-bring-reading", |s| crm_bring::show(s, "reading")),
-    ("crm-bring-preview", |s| crm_bring::show(s, "preview")),
+    ("crm-bring-ready", |s| crm_bring::show(s, "ready")),
+    ("crm-bring-ready-files", |s| {
+        crm_bring::show(s, "ready-files")
+    }),
+    ("crm-bring-ready-all", |s| crm_bring::show(s, "ready-all")),
     ("crm-bring-writing", |s| crm_bring::show(s, "writing")),
     ("crm-bring-elsewhere", |s| crm_bring::show(s, "elsewhere")),
     ("crm-bring-done", |s| crm_bring::show(s, "done")),
     ("crm-bring-stopped", |s| crm_bring::show(s, "stopped")),
     ("crm-bring-failed", |s| crm_bring::show(s, "failed")),
-    ("crm-bring-undo", |s| crm_bring::show(s, "undo")),
     ("crm-bring-undone", |s| crm_bring::show(s, "undone")),
     ("crm-bring-refused", |s| crm_bring::show(s, "refused")),
-    ("crm-bring-merge-menu", |s| crm_bring::show(s, "merge-menu")),
-    ("crm-bring-merge-pairs", |s| {
-        crm_bring::show(s, "merge-pairs")
+    ("crm-merge-find", |s| crm_bring::show(s, "find")),
+    ("crm-merge-both", |s| crm_bring::show(s, "both")),
+    ("crm-filter", |s| {
+        customers(s, false);
+        at(s, [Act::FilterMenu]);
     }),
-    ("crm-bring-merge-find", |s| crm_bring::show(s, "merge-find")),
-    ("crm-bring-merge-both", |s| crm_bring::show(s, "merge-both")),
-    ("crm-bring-merge-done", |s| crm_bring::show(s, "merge-done")),
-    ("crm-bring-merge-typed", |s| {
-        crm_bring::show(s, "merge-typed")
+    ("crm-more", |s| {
+        customers(s, false);
+        at(s, [Act::from(List::More)]);
+    }),
+    ("crm-stage", |s| {
+        customers(s, false);
+        let stage = s.db.pipelines[0].stages[1].id;
+        at(s, [Act::from(List::Name(stage))]);
     }),
     ("crm-record", |s| record(s, |s| deal_in(s, 3), [])),
     ("crm-record-company", |s| record(s, a_company, [])),

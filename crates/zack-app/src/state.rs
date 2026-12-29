@@ -78,7 +78,6 @@ pub enum Screen {
     /// The customers of the team, as a list and as a board.
     Customers,
     CrmImport,
-    CrmMerge,
 }
 /// The same thing twice: who may use what.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,7 +328,8 @@ pub enum Overlay {
         issue: String,
     },
     /// A dialog about customers.
-    Crm(crm::Sheet),
+    /// Two people or two firms become one, see [`crm_merge`].
+    Merge,
 }
 
 #[derive(Clone, Debug)]
@@ -560,6 +560,8 @@ pub enum ToastAct {
     Page(String),
     /// These words refused something. They can become a rule for the own agents.
     Always(String),
+    /// Makes two of what a merge made one, by its event on the server.
+    Unmerge(Id),
     /// Puts these words into the clipboard.
     Copy(String),
     /// This copy goes to Applications. It stays until something else is said.
@@ -1844,9 +1846,7 @@ impl State {
 
     fn menu(&mut self, about: About, title: &str, anchor: &str, items: Vec<MenuItem>) {
         let back = match self.ov.take() {
-            Some(o @ (Overlay::NewIssue | Overlay::NewProject | Overlay::Crm(_))) => {
-                Some(Box::new(o))
-            }
+            Some(o @ (Overlay::NewIssue | Overlay::NewProject)) => Some(Box::new(o)),
             _ => None,
         };
         let sel = items.iter().position(|i| i.on).unwrap_or(0);
@@ -2841,6 +2841,11 @@ impl State {
         }
         if let Act::Voice(voice::Voice::Copy(words)) = &act {
             tx.copy(words.clone());
+        }
+        if let Act::Crm(crm::CrmAct::Lists(crm_lists::Do::Mail)) = act
+            && let Some(mail) = self.crm_mail()
+        {
+            tx.copy(mail);
         }
         if let Act::CopyLine(id) = &act
             && let Some(q) = self.db.quiet.iter().find(|q| q.id == *id)

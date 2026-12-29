@@ -150,7 +150,7 @@ impl State {
             Some(Overlay::Props(_)) => any(&[&self.props.find]),
             Some(Overlay::Plan(_)) => any(&[&self.plan.text, &self.plan.days]),
             Some(Overlay::ViewForm) => any(&[&self.lists.form.name]),
-            Some(Overlay::Crm(sheet)) => self.sheet_writes(sheet),
+            Some(Overlay::Merge) => any(&[&self.crm.merge.find]),
             Some(_) => false,
             None => self.place_below().is_some(),
         }

@@ -6,9 +6,10 @@ use zack_app::model::*;
 use zack_app::state::crm::CrmAct;
 use zack_app::state::crm_import::{self, Do as Bring};
 use zack_app::state::crm_merge::{self, Do as Merge};
-use zack_app::state::{Act, Overlay, Screen, State};
+use zack_app::state::{Act, Overlay, Screen, State, ToastAct};
 use zack_app::sync::No;
 use zack_app::{keys, views};
+use zack_proto::ImportKind;
 
 struct Ui(Runtime<State>);
 impl Ui {
@@ -96,11 +97,13 @@ fn preview(id: &str) -> Value {
         json!({
             "counts": [count("contact", 120, 0, 117), count("company", 30, 0, 27)],
             "people": [{"outside": "41000001", "name": "Mia Sample", "email": "mia@example.com",
-                "records": 12}],
-            "columns": [{"of": "contact", "column": "Kundennummer", "field": "fields.kundennummer",
+                "records": 12}, {"outside": "41000002", "name": "Nora Known", "records": 3,
+                "is": "00000000-0000-0000-0000-000000000001"}],
+            "columns": [{"of": "contact", "column": "Vorname", "field": "first_name",
+                "guessed": false}, {"of": "contact", "column": "Kundennummer", "field": "fields.kundennummer",
                 "samples": ["K-1001", "K-1002"], "guessed": true}],
             "problems": [{"of": "contact", "outside": "77", "name": "Ada Example",
-                "says": "The address is used twice."}],
+                "why": "bad_value", "with": "email", "says": ""}],
             "problems_count": 3
         }),
     )
@@ -125,22 +128,21 @@ fn at_import() -> Ui {
 }
 
 #[test]
-fn a_key_leads_through_the_preview_to_the_import_and_back() {
+fn a_key_leads_through_what_comes_in_to_the_import_and_back() {
     let mut ui = at_import();
+    // Without a key the page says how to get one, and sees by itself when it is there.
+    ui.click("bring-hubspot");
     assert!(ui.says("crm.objects.deals.read") && ui.says("api.hubapi.com"));
-    ui.click("bring-look-key");
     assert_eq!(ui.asked().len(), 1, "no key yet, so nothing starts");
     ui.hears(key_list());
-    // The key named hubspot is taken, never another one.
-    assert!(ui.says("hubspot/TOKEN"));
-    ui.click("bring-mails");
-    assert!(!ui.says("sales-email-read"));
-    ui.click("bring-look-key");
+    assert!(!ui.says("crm.objects.deals.read"));
+    ui.click("bring-hubspot");
     let start = ui.last_asked()["start"].clone();
     assert_eq!(
         (&start["source"], &start["mails"]),
-        (&json!("hubspot"), &json!(false))
+        (&json!("hubspot"), &json!(true))
     );
+    // The key for HubSpot is taken, never another one.
     assert_eq!(
         start["key"],
         json!({"ref": "hubspot/TOKEN", "version": "2"})
@@ -165,15 +167,23 @@ fn a_key_leads_through_the_preview_to_the_import_and_back() {
     ui.run(crm_import_show(&id));
     ui.hears(preview(&id));
     for words in [
-        "This will happen",
+        "This comes in",
+        "117 new · 1 changed · 2 the same",
+        "Still unclear",
         "Mia Sample",
         "Kundennummer",
         "K-1001",
-        "guessed",
+        "does not fit there",
+        "Ada Example",
+        "2 more",
     ] {
         assert!(ui.says(words), "{words}");
     }
-    assert!(ui.says("Ada Example") && ui.says("And 2 more"));
+    // What Zack is sure of stays a press away.
+    assert!(!ui.says("Nora Known") && !ui.says("Vorname"));
+    ui.click("bring-all");
+    assert!(ui.says("Nora Known") && ui.says("Vorname"));
+    ui.click("bring-all");
 
     ui.click("bring-person-41000001");
     let person = ui.s().db.who.iter().find(|w| w.human).unwrap().name.clone();
@@ -181,6 +191,7 @@ fn a_key_leads_through_the_preview_to_the_import_and_back() {
     let sent = ui.last_asked()["run"].clone();
     assert_eq!(sent["step"], "look");
     assert!(sent["people"]["41000001"].is_string(), "{sent}");
+    assert!(ui.says("Mia Sample"), "what was just said does not vanish");
     ui.hears(preview(&id));
 
     ui.click("bring-column-Contact-Kundennummer");
@@ -192,14 +203,14 @@ fn a_key_leads_through_the_preview_to_the_import_and_back() {
     );
     ui.hears(preview(&id));
 
-    ui.click("bring-write");
+    ui.click("bring-Write");
     assert_eq!(ui.last_asked()["run"]["step"], "write");
     ui.hears(run(
         &id,
         "writing",
         json!({"counts": [count("contact", 120, 60, 57)]}),
     ));
-    assert!(ui.says("50%") && ui.says("You can go on working"));
+    assert!(ui.says("50%") && ui.says("60 of 120") && ui.says("You can go on working"));
     ui.run(Act::Go(Screen::Inbox));
     ui.run(Act::Go(Screen::CrmImport));
     ui.hears(run(&id, "writing", json!({})));
@@ -211,13 +222,10 @@ fn a_key_leads_through_the_preview_to_the_import_and_back() {
         json!({"counts": [count("contact", 120, 120, 117)]}),
     ));
     assert!(ui.says("See the customers"));
-    ui.click("bring-undo");
-    assert!(ui.says("Take everything back?"));
-    ui.click("bring-undo-yes");
+    ui.click("bring-Undo");
     assert_eq!(ui.last_asked()["run"]["step"], "undo");
-    assert!(ui.s().ov.is_none());
     ui.hears(run(&id, "undone", json!({})));
-    assert!(ui.says("Everything is taken back"));
+    assert!(ui.says("Taken back"));
 }
 fn crm_import_show(id: &str) -> Act {
     Act::Crm(CrmAct::Import(Bring::Show(id.parse().unwrap())))
@@ -227,8 +235,9 @@ fn crm_import_show(id: &str) -> Act {
 fn a_run_somebody_closed_is_found_again() {
     let mut ui = Ui::new(State::mock(), Screen::CrmImport);
     let id = "00000000-0000-0000-0000-000000000077";
-    ui.hears(run(id, "stopped", json!({"waits": "Release the key."})));
-    assert!(ui.says("Stopped") && ui.says("Release the key."));
+    let waits = json!({"waits_for": {"why": "key_not_released"}});
+    ui.hears(run(id, "stopped", waits));
+    assert!(ui.says("Stopped") && ui.says("Release the key"));
     ui.click("bring-another");
     assert!(ui.says("Earlier imports"));
     ui.click(&format!("bring-run-{id}"));
@@ -236,14 +245,25 @@ fn a_run_somebody_closed_is_found_again() {
 }
 
 #[test]
+fn what_was_only_looked_at_does_not_come_back() {
+    let mut ui = Ui::new(State::mock(), Screen::CrmImport);
+    let id = "00000000-0000-0000-0000-000000000077";
+    ui.hears(preview(id));
+    ui.hears(key_list());
+    ui.click("bring-another");
+    let sent = ui.last_asked()["run"].clone();
+    assert_eq!((&sent["id"], &sent["step"]), (&json!(id), &json!("undo")));
+}
+
+#[test]
 fn a_refusal_stands_there_and_a_lost_word_goes_again_as_it_was() {
     let mut ui = at_import();
     ui.hears(key_list());
-    ui.click("bring-look-key");
+    ui.click("bring-hubspot");
     ui.refused("forbidden", "You may not use this key.");
     assert!(ui.says("You may not use this key."));
     assert!(!ui.says("Try again"));
-    ui.click("bring-look-key");
+    ui.click("bring-hubspot");
     let first = ui.last_asked();
     ui.refused("", "No connection");
     ui.click("bring-failed");
@@ -283,8 +303,7 @@ fn files_are_sent_in_parts_and_only_the_last_one_says_so() {
     let mut ui = at_import();
     ui.hears(key_list());
     ui.run(Act::Crm(CrmAct::Import(Bring::Add(vec![a.clone(), b, c]))));
-    assert!(ui.says("600 rows") && ui.says("1 row") && ui.says("Companies"));
-    ui.click("bring-look-files");
+    // Nobody has to say that Zack should look.
     let start = ui.last_asked()["start"].clone();
     assert_eq!(start["source"], "csv");
     assert!(start.get("key").is_none());
@@ -320,7 +339,19 @@ fn files_are_sent_in_parts_and_only_the_last_one_says_so() {
         parts[1]["columns"],
         json!(["Record ID", "First Name", "Last Name", "Email"])
     );
-    assert!(!ui.s().crm.import.busy() && ui.s().crm.import.files.is_empty());
+    assert!(!ui.s().crm.import.busy());
+    // One more file makes a new run of all four, and what was only looked at goes.
+    ui.hears(run(&id, "ready", json!({"source": "csv"})));
+    let more = a.with_file_name("more.csv");
+    std::fs::write(&more, "Email\nlast@example.com\n").unwrap();
+    ui.run(Act::Crm(CrmAct::Import(Bring::Add(vec![more]))));
+    let asked = ui.asked();
+    let [.., undo, again] = &asked[..] else {
+        panic!("{asked:?}")
+    };
+    assert_eq!(undo.1["run"]["step"], "undo");
+    assert_eq!(again.1["start"]["source"], "csv");
+    assert_eq!(ui.s().crm.import.files.len(), 4);
     let zone = start["zone"].as_str();
     assert!(
         zone.is_none_or(|z| z.contains('/') || z == "UTC"),
@@ -330,7 +361,7 @@ fn files_are_sent_in_parts_and_only_the_last_one_says_so() {
 }
 
 #[test]
-fn a_file_that_fits_nothing_asks_what_is_in_it() {
+fn a_file_that_tells_nothing_holds_people_and_an_empty_one_says_so() {
     let dir = std::env::temp_dir().join(format!("zack-bring-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&dir).unwrap();
     let odd = dir.join("odd.csv");
@@ -339,12 +370,8 @@ fn a_file_that_fits_nothing_asks_what_is_in_it() {
     std::fs::write(&empty, "a,b\n").unwrap();
     let mut ui = at_import();
     ui.run(Act::Crm(CrmAct::Import(Bring::Add(vec![odd, empty]))));
-    assert!(ui.says("What is in it?") && ui.says("empty.csv"));
-    ui.click("bring-look-files");
-    assert_eq!(ui.asked().len(), 1, "only the keys are still asked for");
-    ui.click("bring-kind-0");
-    ui.pick("Deals");
-    ui.click("bring-look-files");
+    assert!(ui.says("empty.csv"));
+    assert_eq!(ui.s().crm.import.files[0].of, ImportKind::Contact);
     assert!(ui.last_asked().get("start").is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -372,78 +399,53 @@ fn doubled() -> State {
 }
 
 #[test]
-fn two_of_one_are_found_shown_merged_and_taken_back() {
-    let mut ui = Ui::new(doubled(), Screen::CrmMerge);
-    let pair = ui.s().crm.merge.pairs.iter();
-    let n = pair
-        .enumerate()
-        .find(|(_, p)| p.a.id.ends_with("a1") || p.b.id.ends_with("a1"));
-    let n = n.expect("the two with one address").0;
-    ui.click(&format!("merge-pair-{n}"));
-    let (keep, gone) = (
-        ui.s().crm.merge.first.clone(),
-        ui.s().crm.merge.other.clone(),
-    );
-    let (keep, gone) = (keep.unwrap(), gone.unwrap());
-    let lines = crm_merge::compare(ui.s(), &keep, &gone);
-    let line = |name: &str| {
-        lines
-            .iter()
-            .find(|l| l.name == name)
-            .unwrap_or_else(|| panic!("{name}"))
-    };
-    // What one lacks comes from the other, and "no mail" wins.
-    assert_eq!(line("Phone").after, "+49 1");
-    assert_eq!(line("Mobile").after, "+49 170 2");
-    assert_eq!(line("No mail").after, "Yes");
-    assert!(ui.says("Afterwards") && ui.says("T. Person"));
-
+fn two_of_one_become_one_and_two_again() {
+    let mut ui = Ui::new(doubled(), Screen::Customers);
+    let one = |id: &str| RecordId::new(CrmKind::Contact, format!("{}{id}", "0".repeat(8)));
+    let [a, b] = ["a1", "b2"].map(|x| one(&format!("-0000-0000-0000-0000000000{x}")));
+    ui.run(Act::Crm(CrmAct::Merge(Merge::With(a.clone()))));
+    assert!(ui.says("Who is the same as Test Person?"));
+    // Without a word whoever shares an address stands there.
+    assert_eq!(crm_merge::choices(ui.s()), [b.clone()]);
+    ui.click("merge-choice-0");
+    let both = |ui: &Ui| (ui.s().crm.merge.keep.clone(), ui.s().crm.merge.gone.clone());
+    let now = both(&ui);
     ui.click("merge-swap");
-    assert_eq!(ui.s().crm.merge.first, Some(gone.clone()));
+    assert_eq!(both(&ui), (now.1.clone(), now.0.clone()));
     ui.click("merge-swap");
     ui.click("merge-go");
-    let (op, sent) = ui.s().crm.merge.asked().expect("sent");
-    assert_eq!((op, &sent["of"]), ("crm.merge", &json!("contact")));
+    let sent = ui.s().crm.merge.asked().expect("sent").clone();
+    let ids = now.0.zip(now.1).unwrap();
     assert_eq!(
-        (&sent["keep"], &sent["gone"]),
-        (&json!(keep.id), &json!(gone.id))
+        (&sent["of"], &sent["keep"], &sent["gone"]),
+        (&json!("contact"), &json!(ids.0.id), &json!(ids.1.id))
     );
     assert!(sent.get("expected").is_some() && sent.get("gone_expected").is_some());
+    // A refusal stands in the dialog, and nothing is lost.
+    let no = No {
+        code: "stale_revision".into(),
+        text: "Somebody changed it meanwhile.".into(),
+        said: Value::Null,
+    };
+    ui.0.update(|s, _| s.merge_heard(Err(no)));
+    ui.draw();
+    assert!(ui.says("Somebody changed it meanwhile.") && !ui.s().crm.merge.busy());
+    ui.click("merge-go");
     let event = "00000000-0000-0000-0000-0000000000e1";
     ui.0.update(|s, _| s.merge_heard(Ok(json!({"contact": null, "event_id": event}))));
     ui.draw();
-    assert!(ui.says("is now part of"));
-    ui.click("merge-undo");
-    let (op, sent) = ui.s().crm.merge.asked().expect("sent");
-    assert_eq!((op, &sent["event_id"]), ("event.undo", &json!(event)));
+    assert!(ui.s().ov.is_none() && ui.says("is now part of"));
+    let act = ui.s().toast.as_ref().unwrap().act.clone();
+    assert_eq!(act, ToastAct::Unmerge(event.parse().unwrap()));
+    ui.run(crm_merge_undo(event));
+    let sent = ui.s().crm.merge.asked().expect("sent");
+    assert_eq!(sent["event_id"], event);
     ui.0.update(|s, _| s.merge_heard(Ok(json!({}))));
     ui.draw();
     assert!(ui.says("Both are there again"));
 }
-
-#[test]
-fn any_two_can_be_chosen_from_one_of_them() {
-    let mut ui = Ui::new(doubled(), Screen::Customers);
-    let one = RecordId::new(CrmKind::Contact, "00000000-0000-0000-0000-0000000000a1");
-    ui.run(Act::Crm(CrmAct::Merge(Merge::With(one.clone()))));
-    assert_eq!(ui.s().screen, Screen::CrmMerge);
-    assert!(ui.says("Merge Test Person with"));
-    // Without a word the ones that look like it stand there.
-    assert_eq!(crm_merge::choices(ui.s(), &one).len(), 1);
-    ui.click("merge-choice-0");
-    assert!(ui.s().crm.merge.other.is_some());
-    // A refusal stands there, and nothing is lost.
-    ui.click("merge-go");
-    ui.0.update(|s, _| {
-        s.merge_heard(Err(No {
-            code: "stale_revision".into(),
-            text: "Somebody changed it meanwhile.".into(),
-            said: Value::Null,
-        }))
-    });
-    ui.draw();
-    assert!(ui.says("Somebody changed it meanwhile."));
-    assert!(ui.s().crm.merge.other.is_some() && !ui.s().crm.merge.busy());
+fn crm_merge_undo(event: &str) -> Act {
+    Act::Crm(CrmAct::Merge(Merge::Undo(event.parse().unwrap())))
 }
 
 #[test]
