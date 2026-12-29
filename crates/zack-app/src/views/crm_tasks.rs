@@ -7,7 +7,7 @@ use crate::icons;
 use crate::model::*;
 use crate::state::crm::CrmAct;
 use crate::state::crm_tasks::{
-    Do, Line, OUTCOMES, Sheet, Typed, Walk, When, Whom, kind_icon, kind_name, measured, on as about,
+    Block, By, Do, Line, Of, OUTCOMES, Sheet, Typed, Walk, What, When, Whom, kind_icon, kind_name, measured, on as about,
     outcome_name, read,
 };
 use crate::state::{Act, State};
@@ -62,51 +62,106 @@ fn list(s: &State, room: Room) -> El {
         button(t, Kind::Primary, Some(&icons::PLAY), &name, keys, act(Do::Work)).key("task-work")
     });
     let head = header(t, t!("crm_app.tasks"), tabs, work.into_iter().collect());
-    let body = if lines.is_empty() {
+    let blocks = s.task_blocks();
+    let body = if blocks.is_empty() {
         let (title, hint) = match x.everybody {
+            _ if !lines.is_empty() => (t!("crm_day.nothing_planned"), t!("crm_day.nothing_planned_hint")),
             true => (t!("crm_day.no_tasks"), t!("crm_day.no_tasks_hint")),
             false => (t!("crm_day.none_of_yours"), t!("crm_day.none_of_yours_hint")),
         };
         scroll("crm-tasks").child(empty(t, title, hint, None))
     } else {
-        groups(s, lines, width)
+        groups(s, blocks, width)
     };
+    let part = |name: &str, by| (None, name.to_string(), x.by == by, act(Do::By(by)));
+    let by = segment(
+        t,
+        t!("crm_day.grouped"),
+        vec![
+            part(t!("crm_day.group_day"), By::Day),
+            part(t!("crm_day.group_customer"), By::Customer),
+            part(t!("crm_day.group_month"), By::Month),
+        ],
+    );
+    let by = row().px(if width < TIGHT { 12.0 } else { 16.0 }).py(8.0).child(by);
     col()
         .grow(1.0)
         .min_h(0.0)
         .child(head)
         .child(add_line(s, width).mr(room.covered))
+        .child(by)
         .child(body.mr(room.covered))
 }
 
-fn groups(s: &State, lines: Vec<Line>, width: f32) -> El {
+/// "Today", "Tomorrow", or the day.
+fn near(s: &State, l: &Line) -> Option<String> {
+    let day = l.day?;
+    Some(match l.when {
+        When::Today => t!("contacts.today").into(),
+        When::Tomorrow => t!("lists.tomorrow").into(),
+        When::Overdue => s.say_day(day),
+        _ => s.say_weekday(day),
+    })
+}
+/// The mark and the name of a block, and what its head says at the end.
+fn block_head(s: &State, b: &Block) -> (El, String, Option<El>) {
     let t = &s.t;
-    let mut all = lines.into_iter().peekable();
-    let groups = When::ALL.into_iter().filter_map(|when| {
-        let mut of = vec![];
-        while let Some(line) = all.next_if(|l| l.when == when) {
-            of.push(line);
+    let icon = |i| ic(i, 14.0, t.ink3);
+    match &b.of {
+        Of::When(when) => {
+            let mark = match when {
+                When::Overdue => ic(&icons::CLOCK, 14.0, t.needs.glyph),
+                When::Done => ring(t, St::Done),
+                _ => icon(&icons::CALENDAR),
+            };
+            (mark, when.name().into(), None)
         }
-        if of.is_empty() {
-            return None;
+        Of::Month(day) => {
+            let name = worded(&day.format("%B").to_string()).into_owned();
+            (icon(&icons::CALENDAR), format!("{name} {}", day.format("%Y")), None)
         }
-        let mark = match when {
-            When::Overdue => ic(&icons::CLOCK, 14.0, t.needs.glyph),
-            When::Done => ring(t, St::Done),
-            _ => ic(&icons::CALENDAR, 14.0, t.ink3),
-        };
-        let folded = s.crm.tasks.folded(when);
+        Of::Deals => (icon(&icons::DEAL), t!("crm_day.nothing_planned_for").into(), None),
+        Of::Customer(None) => (icon(&icons::TASK), t!("crm_day.no_customer").into(), None),
+        Of::Customer(Some(r)) => {
+            let mark = match r.kind {
+                CrmKind::Company => &icons::COMPANY,
+                CrmKind::Deal => &icons::DEAL,
+                _ => &icons::USER,
+            };
+            let name = s.db.record_name(r).unwrap_or_default().to_string();
+            let next = b.lines.iter().find(|l| l.day.is_some());
+            let late = next.is_some_and(|l| l.when == When::Overdue);
+            let day = next.and_then(|l| near(s, l));
+            let day = day.map(|d| txt(d, num(META), if late { t.needs.ink } else { t.ink2 }));
+            let stage = s.task_stage(r);
+            let more = row()
+                .min_w(0.0)
+                .shrink()
+                .gap(10.0)
+                .items_center()
+                .children(stage.map(|x| tag(t, &x).min_w(0.0).shrink()))
+                .children(day);
+            (icon(mark), name, Some(more))
+        }
+    }
+}
+
+fn groups(s: &State, blocks: Vec<Block>, width: f32) -> El {
+    let groups = blocks.into_iter().map(|b| {
+        let key = b.key();
+        let folded = s.crm.tasks.folded(&key);
+        let (mark, name, more) = block_head(s, &b);
+        let of = b.lines;
         let head = Head {
-            key: format!("tasks-{when:?}"),
+            key: format!("tasks-{key}"),
             mark,
-            name: when.name().into(),
+            name,
             count: of.len(),
             refuses: None,
-            fold: act(Do::Fold(when)),
+            fold: act(Do::Fold(key.clone())),
         };
-        let mut g = col()
-            .key(format!("group-{when:?}"))
-            .child(head.group(s, None, 0.0, 16.0, folded));
+        let head = head.group(s, None, 0.0, 16.0, folded).children(more);
+        let mut g = col().key(format!("group-{key}")).child(head);
         if !folded {
             let of = Rc::new(of);
             let names = of.clone();
@@ -122,7 +177,7 @@ fn groups(s: &State, lines: Vec<Line>, width: f32) -> El {
                     .scroll_anchor_off_top(),
             );
         }
-        Some(g)
+        g
     });
     let groups: Vec<El> = groups.collect();
     scroll("crm-tasks")
@@ -167,10 +222,71 @@ fn circle(s: &State, line: &Line, name: &str) -> El {
     focusable(tip(e, help).on_press(on(act(Do::Finish(line.key.clone())))), t)
 }
 
+/// An open deal that nothing is planned for: whose it is, how far and how much.
+fn deal(s: &State, l: &Line, d: &zack_proto::Deal, width: f32) -> El {
+    let t = &s.t;
+    let cur = s.crm.tasks.cur == l.key;
+    let mut e = row()
+        .h(ROW)
+        .mx(8.0)
+        .pl(10.0)
+        .pr(8.0)
+        .gap(8.0)
+        .items_center()
+        .radius(6.0)
+        .hover_group();
+    if cur {
+        e = e.fill(t.cursor);
+    }
+    let of = d.companies.iter().flatten().next();
+    let of = of.and_then(|id| s.db.company(&id.to_string()));
+    let of = of.map(|c| cut(&*c.name, BODY, t.ink3));
+    let stage = s.db.deal_stage(d).map(|x| tag(t, &x.name));
+    let amount = d.cents.map(|c| super::crm_report::whole(c, &d.currency));
+    let mut e = e
+        .child(row().w(24.0).justify_center().child(ic(&icons::DEAL, 16.0, t.ink3)))
+        .child(row().grow(1.0).w(0.0).min_w(0.0).child(cut(&*d.name, BODY, t.ink)));
+    if width >= TIGHT {
+        e = e.child(row().grow(0.6).w(0.0).min_w(0.0).children(of));
+    }
+    if width >= ROOMY {
+        e = e.children(amount.map(|a| txt(a, num(META), t.ink2)));
+    }
+    let e = e.children(stage).child(badge(s, &s.db.person_of(d.owner)));
+    row_acts(s, e, l, &d.name, cur)
+}
+/// What every line does under the pointer and on a press.
+fn row_acts(s: &State, e: El, l: &Line, title: &str, cur: bool) -> El {
+    let t = &s.t;
+    let (over, open) = (l.key.clone(), l.key.clone());
+    let e = e
+        .children(cur.then(|| tick(t).key("tick")))
+        .held(t.pressed)
+        .key(l.key.clone())
+        .role("option")
+        .label(match l.what {
+            What::Deal => title.to_string(),
+            _ => format!("{title}, {}", l.when.name()),
+        })
+        .checked(cur)
+        .on_hover_change(move |s: &mut State, on, tx| {
+            tx.instant();
+            if on && s.ov.is_none() {
+                s.crm.tasks.cur.clone_from(&over);
+            }
+        })
+        .on_press(on(act(Do::Open(open))));
+    actions::menu(e, about(s, l))
+}
+
 fn line(s: &State, l: &Line, width: f32) -> El {
     let t = &s.t;
-    let issue = s.db.issue(&l.id).filter(|_| !l.step);
-    let contact = s.db.contact(&l.id).filter(|_| l.step);
+    if l.what == What::Deal {
+        return s.db.deal(&l.id).map_or_else(el, |d| deal(s, l, d, width));
+    }
+    let by = s.crm.tasks.by;
+    let issue = s.db.issue(&l.id).filter(|_| l.what == What::Task);
+    let contact = s.db.contact(&l.id).filter(|_| l.what == What::Step);
     let (title, who) = match (issue, contact) {
         (Some(i), _) => (&*i.title, &*i.who),
         (_, Some(c)) => (&*c.next_step, &*c.owner),
@@ -211,7 +327,9 @@ fn line(s: &State, l: &Line, width: f32) -> El {
         .child(row().grow(1.0).w(0.0).min_w(0.0).child(cut(title, BODY, ink)));
     if !tight {
         let with = s.task_about(l);
-        let with = with.first().map(|r| customer(s, r, format!("with-{}", l.key), l));
+        // The block has the name of the company already.
+        let with = with.first().filter(|r| by != By::Customer || r.kind != CrmKind::Company);
+        let with = with.map(|r| customer(s, r, format!("with-{}", l.key), l, by != By::Customer));
         let share = if roomy { 0.7 } else { 0.6 };
         e = e.child(row().grow(share).w(0.0).min_w(0.0).children(with));
     }
@@ -229,34 +347,19 @@ fn line(s: &State, l: &Line, width: f32) -> El {
         );
     }
     let e = e.child(when_text(s, l, issue, !tight)).child(badge(s, who));
-    let e = match cur {
-        true => e.child(tick(t).key("tick")),
-        false => e,
-    };
-    let (over, open) = (l.key.clone(), l.key.clone());
-    let e = e
-        .held(t.pressed)
-        .key(l.key.clone())
-        .role("option")
-        .label(format!("{title}, {}", l.when.name()))
-        .checked(cur)
-        .on_hover_change(move |s: &mut State, on, tx| {
-            tx.instant();
-            if on && s.ov.is_none() {
-                s.crm.tasks.cur.clone_from(&over);
-            }
-        })
-        .on_press(on(act(Do::Open(open))));
-    actions::menu(e, about(s, l))
+    row_acts(s, e, l, title, cur)
 }
-/// Time and day. The group already says "today" and "tomorrow", so there only the time stands.
+/// Time and day. A group by day says "today" and "tomorrow" itself, so there only the time stands.
 fn when_text(s: &State, l: &Line, i: Option<&Issue>, wide: bool) -> El {
     let t = &s.t;
     let late = l.when == When::Overdue;
     let time = i.map(|i| &*i.due_time).filter(|x| !x.is_empty());
     let time = time.filter(|_| l.when != When::Done);
-    let day = l.day.filter(|_| !matches!(l.when, When::Today | When::Tomorrow));
+    let said = s.crm.tasks.by == By::Day;
+    let day = l.day.filter(|_| !said || !matches!(l.when, When::Today | When::Tomorrow));
     let day = day.map(|d| match l.when {
+        When::Today => t!("contacts.today").into(),
+        When::Tomorrow => t!("lists.tomorrow").into(),
         When::Week => worded(&d.format("%A").to_string()).into_owned(),
         _ => s.say_day(d),
     });
@@ -268,11 +371,11 @@ fn when_text(s: &State, l: &Line, i: Option<&Issue>, wide: bool) -> El {
     e.children(day.map(|d| txt(d, num(META), ink)))
         .children(time.map(|x| txt(x, num(META), if late { ink } else { t.ink2 })))
 }
-/// A customer in a line, with the company of a person. It opens beside the list.
-fn customer(s: &State, r: &RecordId, key: String, l: &Line) -> El {
+/// A customer in a line, with the company of a person if `firm`. It opens beside the list.
+fn customer(s: &State, r: &RecordId, key: String, l: &Line, firm_: bool) -> El {
     let t = &s.t;
     let name = s.db.record_name(r).unwrap_or_default();
-    let firm = s.db.contact(&r.id).filter(|_| r.kind == CrmKind::Contact);
+    let firm = s.db.contact(&r.id).filter(|_| firm_ && r.kind == CrmKind::Contact);
     let firm = firm.map(|c| &*c.company).filter(|c| !c.is_empty());
     let e = row()
         .key(key)
@@ -430,8 +533,8 @@ fn walk(s: &State, w: &Walk, room: Room) -> El {
 
 fn card(s: &State, w: &Walk, l: &Line, width: f32) -> El {
     let t = &s.t;
-    let issue = s.db.issue(&l.id).filter(|_| !l.step);
-    let contact = s.db.contact(&l.id).filter(|_| l.step);
+    let issue = s.db.issue(&l.id).filter(|_| l.what == What::Task);
+    let contact = s.db.contact(&l.id).filter(|_| l.what == What::Step);
     let title = issue.map(|i| &*i.title).or(contact.map(|c| &*c.next_step));
     let kind = issue.map(|i| i.task.unwrap_or(TaskKind::Todo));
     let side = if width < TIGHT { 16.0 } else { 24.0 };
@@ -440,11 +543,7 @@ fn card(s: &State, w: &Walk, l: &Line, width: f32) -> El {
         None => (&icons::USER, t!("crm_rules.next_step")),
     };
     let late = l.when == When::Overdue;
-    let day = l.day.map(|d| match l.when {
-        When::Today => t!("contacts.today").into(),
-        When::Tomorrow => t!("lists.tomorrow").into(),
-        _ => s.say_weekday(d),
-    });
+    let day = near(s, l);
     let time = issue.map(|i| i.due_time.clone()).unwrap_or_default();
     let day = day.map(|d| {
         let ink = if late { t.needs.ink } else { t.ink3 };

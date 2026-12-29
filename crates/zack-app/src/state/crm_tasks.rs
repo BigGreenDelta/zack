@@ -11,7 +11,9 @@ use zack_proto::when;
 pub enum Do {
     /// The tasks of everybody, or only the own ones.
     Everybody(bool),
-    Fold(When),
+    By(By),
+    /// Closes a block, or opens it, by its key.
+    Fold(String),
     /// Reads the line that is being typed.
     Typed,
     /// Makes a task of that line.
@@ -89,14 +91,59 @@ impl When {
     }
 }
 
-/// One line of the list: a task, or the next step of a contact.
+/// How the list is put together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum By {
+    #[default]
+    Day,
+    /// One block for each company.
+    Customer,
+    /// What has a day, by month, and then the open deals that nothing is planned for.
+    Month,
+}
+/// What a block of the list is about.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Of {
+    When(When),
+    /// A company, or a person without one. `None`: tasks without a customer.
+    Customer(Option<RecordId>),
+    /// By its first day.
+    Month(NaiveDate),
+    /// The open deals that nothing is planned for.
+    Deals,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub of: Of,
+    pub lines: Vec<Line>,
+}
+impl Block {
+    pub fn key(&self) -> String {
+        match &self.of {
+            Of::When(when) => format!("{when:?}"),
+            Of::Customer(Some(r)) => format!("of-{}", r.id),
+            Of::Customer(None) => "of-nobody".into(),
+            Of::Month(day) => day.format("%Y-%m").to_string(),
+            Of::Deals => "deals".into(),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Task,
+    /// The next step that stands in a contact.
+    Step,
+    /// A deal that nothing is planned for.
+    Deal,
+}
+/// One line of the list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// The key on screen. It outlives the number that an issue gets later.
     pub key: String,
-    /// The lasting ID of the issue, or the ID of the contact.
+    /// The lasting ID of the issue, or the ID of the contact or the deal.
     pub id: String,
-    pub step: bool,
+    pub what: What,
     pub when: When,
     pub day: Option<NaiveDate>,
 }
@@ -161,11 +208,12 @@ pub fn outcome_name(key: &str) -> &'static str {
 #[derive(Default)]
 pub struct Local {
     pub everybody: bool,
+    pub by: By,
     /// The key of the line under the cursor, and where it stood last.
     pub cur: String,
     place: usize,
-    /// Groups that are not as they are at first: finished ones are closed, all others open.
-    turned: HashSet<When>,
+    /// The blocks that are not as they are at first: finished ones are closed, all others open.
+    turned: HashSet<String>,
     pub add: TextEdit,
     pub typed: Typed,
     pub whom: Whom,
@@ -176,8 +224,8 @@ pub struct Local {
     pub wide: bool,
 }
 impl Local {
-    pub fn folded(&self, when: When) -> bool {
-        self.turned.contains(&when) != (when == When::Done)
+    pub fn folded(&self, block: &str) -> bool {
+        self.turned.contains(block) != (block == "Done")
     }
 }
 
@@ -195,7 +243,11 @@ impl State {
         let (today, x) = (self.today(), &self.crm.tasks);
         let own = |who: &str| x.everybody || self.db.is_mine(who);
         let mut all: Vec<(_, Line)> = vec![];
-        for i in self.db.issues.iter().filter(|i| is_task(i) && own(&i.who)) {
+        // An issue can be the next step of a contact without saying so itself.
+        let steps = self.db.contacts.iter().filter_map(|c| self.db.next_step(c));
+        let steps: HashSet<&str> = steps.map(|i| &*i.id).collect();
+        let here = |i: &Issue| is_task(i) || steps.contains(&*i.id) && !i.draft && i.stored != Stored::Canceled;
+        for i in self.db.issues.iter().filter(|i| here(i) && own(&i.who)) {
             let (id, done) = (i.lasting().to_string(), finished(i));
             let ahead = |d: &Due| today + chrono::TimeDelta::days((d.day - self.db.timeline.today).into());
             let day = i.due.as_ref().map(ahead);
@@ -206,7 +258,7 @@ impl State {
             let line = Line {
                 key: format!("task-{id}"),
                 id,
-                step: false,
+                what: What::Task,
                 when,
                 day,
             };
@@ -226,7 +278,7 @@ impl State {
             let line = Line {
                 key: format!("step-{}", c.id),
                 id: c.id.clone(),
-                step: true,
+                what: What::Step,
                 when,
                 day: c.next_on,
             };
@@ -236,23 +288,149 @@ impl State {
         all.sort_by(|a, b| a.0.cmp(&b.0));
         all.into_iter().map(|(_, line)| line).collect()
     }
-    /// The lines that are on screen.
-    fn task_rows(&self) -> Vec<Line> {
-        let mut all = self.task_lines();
-        all.retain(|l| !self.crm.tasks.folded(l.when));
+    /// The list as it stands on screen, closed blocks too.
+    pub fn task_blocks(&self) -> Vec<Block> {
+        let lines = self.task_lines();
+        let mut all: Vec<Block> = vec![];
+        let by = self.crm.tasks.by;
+        let month = |l: &Line| l.day.and_then(|d| d.with_day(1));
+        // The lines come by their day, so the block with the next one begins first.
+        let mut places: HashMap<String, usize> = HashMap::new();
+        for line in lines {
+            let of = match by {
+                By::Day => Of::When(line.when),
+                _ if line.when == When::Done => continue,
+                By::Customer => Of::Customer(self.task_customer(&line)),
+                By::Month if line.when == When::Overdue => Of::When(When::Overdue),
+                By::Month => match month(&line) {
+                    Some(day) => Of::Month(day),
+                    None => continue,
+                },
+            };
+            let mut block = Block { of, lines: vec![] };
+            let at = *places.entry(block.key()).or_insert(all.len());
+            if at == all.len() {
+                block.lines.push(line);
+                all.push(block);
+            } else {
+                all[at].lines.push(line);
+            }
+        }
+        match by {
+            By::Day => {}
+            // What belongs to no customer stands below them.
+            By::Customer => all.sort_by_key(|b| b.of == Of::Customer(None)),
+            By::Month => {
+                let lines = self.idle_deals();
+                if !lines.is_empty() {
+                    all.push(Block { of: Of::Deals, lines });
+                }
+            }
+        }
         all
     }
+    /// The company that a line belongs to, or the person when there is none.
+    fn task_customer(&self, line: &Line) -> Option<RecordId> {
+        let all = self.task_about(line);
+        let firm = |id: &str| {
+            let there = self.db.company(id)?;
+            Some(RecordId::new(CrmKind::Company, &*there.id))
+        };
+        let company = |r: &RecordId| match r.kind {
+            CrmKind::Company => firm(&r.id),
+            CrmKind::Contact => firm(self.db.contact(&r.id)?.companies.first()?),
+            CrmKind::Deal => {
+                let of = self.db.deal(&r.id)?.companies.as_ref()?.first()?;
+                firm(&of.to_string())
+            }
+            CrmKind::Task => None,
+        };
+        all.iter().find_map(company).or_else(|| all.first().cloned())
+    }
+    /// How far a customer is: the stage of the open deal that is furthest.
+    pub fn task_stage(&self, customer: &RecordId) -> Option<String> {
+        let db = &self.db;
+        let deals = match customer.kind {
+            CrmKind::Deal => db.deal(&customer.id).into_iter().collect(),
+            _ => db.deals_of(&customer.id),
+        };
+        let open = |d: &&Rec<Deal>| self.deal_far(d).is_some();
+        let far = deals.into_iter().filter(open).max_by_key(|d| self.deal_far(d))?;
+        Some(db.deal_stage(far)?.name.to_string())
+    }
+    /// The place of its stage in the pipeline, for an open deal.
+    fn deal_far(&self, deal: &Deal) -> Option<usize> {
+        let stages = &self.db.pipeline(&deal.pipeline)?.stages;
+        let at = stages.iter().position(|x| x.id == deal.stage)?;
+        (stages[at].kind == zack_proto::StageKind::Open).then_some(at)
+    }
+    /// The open deals that nothing with a day is planned for, by anybody: neither for the deal nor
+    /// for its people and companies. The furthest stage comes first.
+    fn idle_deals(&self) -> Vec<Line> {
+        let mut planned: HashSet<String> = HashSet::new();
+        for i in self.db.issues.iter() {
+            if is_task(i) && !finished(i) && i.due.is_some() {
+                planned.extend(i.about.iter().map(|r| wire_id(&r.id).to_string()));
+            }
+        }
+        for c in self.db.contacts.iter() {
+            let step = self.db.next_step(c).is_some_and(|i| i.due.is_some());
+            if step || !c.next_step.is_empty() && c.next_on.is_some() {
+                planned.insert(wire_id(&c.id).to_string());
+            }
+        }
+        let own = |who: &str| self.crm.tasks.everybody || self.db.is_mine(who);
+        let idle = |d: &Deal| {
+            let mut kin = d.contacts.iter().chain(&d.companies).flatten();
+            own(&self.db.person_of(d.owner))
+                && !planned.contains(&d.id.to_string())
+                && !kin.any(|id| planned.contains(&id.to_string()))
+        };
+        let mut all: Vec<_> = self
+            .db
+            .deals
+            .iter()
+            .filter(|d| idle(d))
+            .filter_map(|d| Some((self.deal_far(d)?, d)))
+            .collect();
+        all.sort_by_key(|(far, d)| (std::cmp::Reverse((*far, d.cents)), &d.name));
+        let line = |(_, d): (_, &Arc<Rec<Deal>>)| Line {
+            key: format!("idle-{}", d.id),
+            id: d.id.to_string(),
+            what: What::Deal,
+            when: When::Later,
+            day: None,
+        };
+        all.into_iter().map(line).collect()
+    }
+    /// The lines that are on screen.
+    fn task_rows(&self) -> Vec<Line> {
+        let mut all = self.task_blocks();
+        all.retain(|b| !self.crm.tasks.folded(&b.key()));
+        all.into_iter().flat_map(|b| b.lines).collect()
+    }
     fn task_line(&self, key: &str) -> Option<Line> {
-        self.task_lines().into_iter().find(|l| l.key == key)
+        let all = match key.starts_with("idle-") {
+            true => self.idle_deals(),
+            false => self.task_lines(),
+        };
+        all.into_iter().find(|l| l.key == key)
     }
     /// The customers of a line, people first.
     pub fn task_about(&self, line: &Line) -> Vec<RecordId> {
-        if line.step {
-            return vec![RecordId::new(CrmKind::Contact, &*line.id)];
+        match line.what {
+            What::Task => {}
+            What::Step => return vec![RecordId::new(CrmKind::Contact, &*line.id)],
+            What::Deal => return vec![RecordId::new(CrmKind::Deal, &*line.id)],
         }
         let all = self.db.issue(&line.id).map(|i| i.about.clone());
         let mut all = all.unwrap_or_default();
         all.retain(|r| self.db.record_name(r).is_some());
+        if all.is_empty() {
+            let its = |c: &&Arc<Contact>| self.db.next_step(c).is_some_and(|i| i.lasting() == line.id);
+            let of = self.db.contacts.iter().filter(its);
+            all = of.map(|c| RecordId::new(CrmKind::Contact, &*c.id)).collect();
+        }
         all.sort_by_key(|r| r.kind != CrmKind::Contact);
         all
     }
@@ -412,9 +590,13 @@ pub(super) fn act(s: &mut State, act: Do) {
             s.crm.tasks.everybody = all;
             follow(s);
         }
-        Do::Fold(when) => {
-            if !s.crm.tasks.turned.remove(&when) {
-                s.crm.tasks.turned.insert(when);
+        Do::By(by) => {
+            s.crm.tasks.by = by;
+            follow(s);
+        }
+        Do::Fold(block) => {
+            if !s.crm.tasks.turned.remove(&block) {
+                s.crm.tasks.turned.insert(block);
             }
             follow(s);
         }
@@ -444,7 +626,7 @@ pub(super) fn act(s: &mut State, act: Do) {
             }
         }
         Do::Later(key, by) => {
-            if let Some(line) = s.task_line(&key).filter(|l| l.when != When::Done) {
+            if let Some(line) = s.task_line(&key).filter(|l| l.when != When::Done && l.what != What::Deal) {
                 later(s, &line, by);
             }
         }
@@ -461,7 +643,7 @@ pub(super) fn act(s: &mut State, act: Do) {
             s.menu(About::Nothing, "", &format!("kind-{key}"), items.into());
         }
         Do::Kind(key, kind) => {
-            if let Some(line) = s.task_line(&key).filter(|l| !l.step) {
+            if let Some(line) = s.task_line(&key).filter(|l| l.what == What::Task) {
                 let on = RecordId::new(CrmKind::Task, line.id);
                 s.save_record(kind_name(kind), &on, json!({ "task": kind }), None);
             }
@@ -469,7 +651,7 @@ pub(super) fn act(s: &mut State, act: Do) {
         Do::Open(key) => {
             s.crm.tasks.cur.clone_from(&key);
             match s.task_line(&key) {
-                Some(line) if line.step => show(s, &line),
+                Some(line) if line.what != What::Task => show(s, &line),
                 Some(line) => {
                     s.crm.peek = None;
                     s.apply(Act::Open(line.id));
@@ -570,16 +752,20 @@ fn add_typed(s: &mut State) {
 }
 
 fn finish(s: &mut State, line: &Line) {
-    if line.step {
-        let on = RecordId::new(CrmKind::Contact, &*line.id);
-        let none = json!({"next_step": null, "next_on": null});
-        s.save_record(t!("crm_day.step_done"), &on, none, None);
-    } else {
-        let to = match line.when {
-            When::Done => St::Todo,
-            _ => St::Done,
-        };
-        s.apply(Act::Status(vec![line.id.clone()], to));
+    match line.what {
+        What::Step => {
+            let on = RecordId::new(CrmKind::Contact, &*line.id);
+            let none = json!({"next_step": null, "next_on": null});
+            s.save_record(t!("crm_day.step_done"), &on, none, None);
+        }
+        What::Task => {
+            let to = match line.when {
+                When::Done => St::Todo,
+                _ => St::Done,
+            };
+            s.apply(Act::Status(vec![line.id.clone()], to));
+        }
+        What::Deal => {}
     }
 }
 /// From its day on, or from today when that has passed.
@@ -587,9 +773,9 @@ fn later(s: &mut State, line: &Line, by: i64) {
     let from = line.day.map_or(s.today(), |d| d.max(s.today()));
     let day = from + chrono::TimeDelta::days(by);
     let msg = t!("crm_day.moved_to", day = s.say_weekday(day));
-    let (kind, field) = match line.step {
-        true => (CrmKind::Contact, "next_on"),
-        false => (CrmKind::Task, "due_on"),
+    let (kind, field) = match line.what {
+        What::Step => (CrmKind::Contact, "next_on"),
+        _ => (CrmKind::Task, "due_on"),
     };
     s.save_record(msg, &RecordId::new(kind, &*line.id), json!({ field: day }), None);
 }
@@ -632,7 +818,7 @@ fn next(s: &mut State, done: bool) {
         let (said, outcome) = (w.said.text.trim().to_string(), w.outcome);
         let mut then = read(&w.next.text, s.today());
         let title = s.db.issue(&line.id).map(|i| (i.title.clone(), i.task));
-        let (title, kind) = match line.step {
+        let (title, kind) = match line.what == What::Step {
             true => (s.db.contact(&line.id).map_or(String::new(), |c| c.next_step.clone()), None),
             false => title.unwrap_or_default(),
         };
@@ -847,9 +1033,11 @@ pub(super) fn meant(s: &State) -> Option<On> {
 }
 /// What the menu of a line is about.
 pub fn on(_: &State, line: &Line) -> On {
-    match line.step {
-        true => On::Records(vec![RecordId::new(CrmKind::Contact, &*line.id)]),
-        false => On::Issues(vec![line.id.clone()]),
+    let record = |kind| On::Records(vec![RecordId::new(kind, &*line.id)]);
+    match line.what {
+        What::Task => On::Issues(vec![line.id.clone()]),
+        What::Step => record(CrmKind::Contact),
+        What::Deal => record(CrmKind::Deal),
     }
 }
 /// The scroll panes around that row, from the outside in.

@@ -16,7 +16,7 @@ use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::time::bring::{Tried, Whose};
 use crate::state::time::{Doubt, Spot as Cell, TimeAct};
 use crate::state::voice::{Fetching, Field, Now, Place, Voice};
-use crate::state::{crm_report, crm_tasks};
+use crate::state::{crm_report, crm_setup, crm_tasks};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use chrono::{TimeDelta, TimeZone, Utc};
@@ -36,6 +36,10 @@ use zack_proto::{
 pub mod map;
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
+    // Like ZACK_LANGUAGE: the same scene in the other look.
+    if std::env::var("ZACK_THEME").is_ok_and(|t| t == "light") && s.t.theme != Theme::Light {
+        s.apply(Act::Theme(Theme::Light));
+    }
     for a in acts {
         s.apply(a);
     }
@@ -44,6 +48,10 @@ fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
 }
 fn tasks(act: crm_tasks::Do) -> Act {
     Act::Crm(CrmAct::Tasks(act))
+}
+fn setup(s: &mut State, all: impl IntoIterator<Item = crm_setup::Do>) {
+    let all = all.into_iter().map(|a| Act::Crm(CrmAct::Setup(a)));
+    at(s, std::iter::once(Act::Go(Screen::CrmSetup)).chain(all));
 }
 fn report(act: crm_report::Do) -> Act {
     Act::Crm(CrmAct::Report(act))
@@ -1606,6 +1614,55 @@ pub static SCENES: &[Scene] = &[
             at(s, [tasks(crm_tasks::Do::Next(true))]);
         }
         s.toast = None;
+    }),
+    ("crm-tasks-customer", |s| {
+        s.crm.tasks.everybody = true;
+        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::By(crm_tasks::By::Customer))]);
+    }),
+    ("crm-tasks-month", |s| {
+        s.crm.tasks.everybody = true;
+        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::By(crm_tasks::By::Month))]);
+    }),
+    ("crm-setup-deals", |s| {
+        let of = crm_setup::Do::Of(CrmKind::Deal);
+        setup(s, [of, crm_setup::Do::Builtin]);
+    }),
+    ("crm-setup-field", |s| {
+        use zack_proto::FieldType::Choice;
+        let id = s.db.fields.iter().find(|f| f.r#type == Choice).map(|f| f.id.clone());
+        setup(s, [crm_setup::Do::Field(id)]);
+    }),
+    ("crm-setup-field-new", |s| {
+        setup(s, [crm_setup::Do::Field(None), crm_setup::Do::SaveField]);
+    }),
+    ("crm-setup-pipelines", |s| {
+        setup(s, [crm_setup::Do::Show(crm_setup::Tab::Pipelines)]);
+    }),
+    ("crm-setup-two", |s| {
+        let show = crm_setup::Do::Show(crm_setup::Tab::Pipelines);
+        setup(s, [show, crm_setup::Do::NewPipeline]);
+        s.toast = None;
+    }),
+    ("crm-setup-stage", |s| {
+        use crm_setup::{Do, Doing};
+        let id = s.setup_pipeline().map(|p| p.stages[1].id);
+        let show = Do::Show(crm_setup::Tab::Pipelines);
+        let does = [Doing::Task, Doing::Tell, Doing::Set].map(Do::AddAction);
+        setup(s, [show, Do::Stage(id)].into_iter().chain(does));
+        s.crm.setup.action(0, false).text = t!("crm_day.sample_ask").into();
+    }),
+    ("crm-setup-stage-gone", |s| {
+        use crm_setup::Do;
+        let id = s.setup_pipeline().map(|p| p.stages[1].id);
+        let show = Do::Show(crm_setup::Tab::Pipelines);
+        setup(s, [show, Do::Stage(id), Do::DropStage]);
+    }),
+    ("crm-setup-general", |s| {
+        setup(s, [crm_setup::Do::Show(crm_setup::Tab::General)]);
+    }),
+    ("crm-setup-member", |s| {
+        s.db.who.iter_mut().for_each(|w| w.admin = false);
+        setup(s, [crm_setup::Do::Show(crm_setup::Tab::Pipelines)]);
     }),
     ("crm-report-dollars", |s| {
         let dollars = crm_report::Do::Currency("USD".into());

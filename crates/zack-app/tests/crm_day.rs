@@ -3,7 +3,8 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
 use zack_app::model::*;
 use zack_app::state::crm::CrmAct;
 use zack_app::state::crm_report::{self, Pick, Sheet};
-use zack_app::state::crm_tasks::{self, When, Whom};
+use zack_app::state::crm_setup::{self, Tab};
+use zack_app::state::crm_tasks::{self, By, Of, What, When, Whom};
 use zack_app::state::{Act, Overlay, Screen, State};
 use zack_app::{keys, views};
 
@@ -40,6 +41,9 @@ impl Ui {
     fn report(&mut self, act: crm_report::Do) {
         self.run(Act::Crm(CrmAct::Report(act)));
     }
+    fn setup(&mut self, act: crm_setup::Do) {
+        self.run(Act::Crm(CrmAct::Setup(act)));
+    }
     fn key(&mut self, key: Key) {
         let mods = Mods::default();
         self.0.key(KeyEvent { key, mods });
@@ -63,14 +67,14 @@ fn the_tasks_stand_by_day_and_mine_come_first() {
     let mine = ui.s().task_lines();
     assert!(ui.whens().is_sorted(), "{mine:?}");
     let who = |s: &State, id: &str| s.db.issue(id).unwrap().who.clone();
-    assert!(mine.iter().filter(|l| !l.step).all(|l| who(ui.s(), &l.id) == "leo"));
+    assert!(mine.iter().filter(|l| l.what == What::Task).all(|l| who(ui.s(), &l.id) == "leo"));
     assert!(ui.has("tasks-Overdue") && ui.has(&mine[0].key));
     ui.keys("m");
     let all = ui.s().task_lines();
     assert!(all.len() > mine.len());
-    assert!(all.iter().any(|l| !l.step && who(ui.s(), &l.id) == "mara"));
+    assert!(all.iter().any(|l| l.what == What::Task && who(ui.s(), &l.id) == "mara"));
     // A contact with a next step stands among them, and leads to that contact.
-    let step = all.iter().find(|l| l.step).unwrap().clone();
+    let step = all.iter().find(|l| l.what == What::Step).unwrap().clone();
     let about = ui.s().task_about(&step);
     assert_eq!(about, [RecordId::new(CrmKind::Contact, &*step.id)]);
 }
@@ -136,7 +140,7 @@ fn working_through_writes_the_call_and_the_next_task_in_one_step() {
     assert_eq!(next.title, before.issue(&id).unwrap().title);
     assert_eq!((&*next.due_time, next.task), ("10:00", Some(TaskKind::Call)));
     assert_eq!((walk(&ui).at, walk(&ui).finished), (1, 1));
-    ui.run(Act::Undo);
+    ui.run(Act::Undo { sure: true });
     let db = &ui.s().db;
     assert_eq!(db.issues.len(), before.issues.len());
     assert_eq!(db.notes.len(), before.notes.len());
@@ -194,4 +198,235 @@ fn the_report_of_one_person_has_only_theirs() {
         Pick::Person(Some(mara)),
     )));
     assert_eq!(format!("{:?}", ui.s().ov.as_ref().unwrap()), format!("{open:?}"));
+}
+
+#[test]
+fn by_customer_the_next_appointment_comes_first() {
+    let mut ui = Ui::at(Screen::Tasks, 1440.0);
+    ui.tasks(crm_tasks::Do::Everybody(true));
+    let open = |s: &State| {
+        let all = s.task_lines().into_iter();
+        all.filter(|l| l.when != When::Done).count()
+    };
+    ui.tasks(crm_tasks::Do::By(By::Customer));
+    let blocks = ui.s().task_blocks();
+    // Every open line is in one block, and nothing that is finished.
+    assert_eq!(blocks.iter().map(|b| b.lines.len()).sum::<usize>(), open(ui.s()));
+    let named = blocks.iter().filter(|b| b.of != Of::Customer(None));
+    let first: Vec<_> = named.map(|b| b.lines[0].day).collect();
+    let days: Vec<_> = first.iter().flatten().collect();
+    assert!(days.is_sorted() && first[..days.len()].iter().all(Option::is_some));
+    let firm = blocks.iter().find_map(|b| match &b.of {
+        Of::Customer(Some(r)) if r.kind == CrmKind::Company => Some(r.clone()),
+        _ => None,
+    });
+    let firm = firm.unwrap();
+    assert!(ui.has(&format!("tasks-of-{}", firm.id)));
+    // The head says how far they are: the stage of an open deal of that company.
+    if let Some(stage) = ui.s().task_stage(&firm) {
+        let db = &ui.s().db;
+        let deals = db.deals_of(&firm.id);
+        assert!(deals.iter().any(|d| *db.deal_stage(d).unwrap().name == *stage));
+    }
+}
+
+#[test]
+fn by_month_the_open_deals_without_a_day_stand_below() {
+    let mut ui = Ui::at(Screen::Tasks, 1440.0);
+    ui.tasks(crm_tasks::Do::Everybody(true));
+    ui.tasks(crm_tasks::Do::By(By::Month));
+    let blocks = ui.s().task_blocks();
+    let months = blocks.iter().filter_map(|b| match b.of {
+        Of::Month(day) => Some(day),
+        _ => None,
+    });
+    let months: Vec<_> = months.collect();
+    assert!(!months.is_empty() && months.is_sorted());
+    let deals = blocks.last().unwrap();
+    assert_eq!(deals.of, Of::Deals);
+    let place = |s: &State, id: &str| {
+        let d = s.db.deal(id).unwrap();
+        let stages = &s.db.pipeline(&d.pipeline).unwrap().stages;
+        stages.iter().position(|x| x.id == d.stage).unwrap()
+    };
+    let far: Vec<_> = deals.lines.iter().map(|l| place(ui.s(), &l.id)).collect();
+    assert!(far.is_sorted_by(|a, b| a >= b), "{far:?}");
+    // With a task that has a day, the deal is planned and leaves the list.
+    let first = deals.lines[0].clone();
+    let name = ui.s().db.deal(&first.id).unwrap().name.clone();
+    ui.keys("n");
+    ui.keys(&format!("Call {name} tomorrow"));
+    ui.key(Key::Enter);
+    let blocks = ui.s().task_blocks();
+    let there = |l: &crm_tasks::Line| l.id == first.id;
+    assert!(!blocks.iter().flat_map(|b| &b.lines).any(there));
+}
+
+// ── Settings ───────────────────────────────────────────────────────────────
+
+fn field<'a>(s: &'a State, name: &str) -> &'a zack_proto::Field {
+    s.db.fields.iter().find(|f| *f.name == *name).unwrap()
+}
+#[test]
+fn a_field_is_made_moved_and_switched_off() {
+    let mut ui = Ui::at(Screen::CrmSetup, 1440.0);
+    let count = ui.s().db.fields.len();
+    ui.setup(crm_setup::Do::Field(None));
+    assert!(ui.s().crm.setup.field.name.focused);
+    // Without a name it says so and stays open.
+    ui.key(Key::Enter);
+    assert!(ui.has("setup-wrong") && ui.s().db.fields.len() == count);
+    ui.keys("Größe der Kasse");
+    ui.setup(crm_setup::Do::Type(zack_proto::FieldType::Choice));
+    ui.0.update(|s, _| {
+        s.crm.setup.option(0).text = "Klein".into();
+        s.crm.setup.option(1).text = "Groß".into();
+    });
+    ui.setup(crm_setup::Do::Required);
+    ui.key(Key::Enter);
+    assert!(ui.s().ov.is_none(), "{:?}", ui.s().crm.setup.field.wrong);
+    let f = field(ui.s(), "Größe der Kasse").clone();
+    assert_eq!((f.of, &*f.key, f.required), (CrmKind::Contact, "groesse_der_kasse", Some(true)));
+    let keys: Vec<String> = f.options.iter().flatten().map(|o| o.key.to_string()).collect();
+    assert_eq!(keys, ["klein", "gross"]);
+
+    // A new name keeps the keys, so nothing that is filled in gets lost.
+    let id = f.id.to_string();
+    ui.setup(crm_setup::Do::Field(Some(id.clone())));
+    ui.0.update(|s, _| s.crm.setup.option(1).text = "Riesig".into());
+    ui.setup(crm_setup::Do::SaveField);
+    let options = field(ui.s(), "Größe der Kasse").options.clone().unwrap();
+    assert_eq!((&*options[1].key, &*options[1].name), ("gross", "Riesig"));
+
+    // It stands last. By key it goes up, and dropped on the first one it is the first.
+    let order = |ui: &Ui| crm_setup::order(ui.s());
+    let own = format!("field-{id}");
+    assert_eq!(order(&ui).last(), Some(&own));
+    let first = order(&ui)[0].clone();
+    if first != own {
+        ui.setup(crm_setup::Do::Drop(own.clone(), first));
+        assert_eq!(order(&ui)[0], own);
+    }
+    ui.setup(crm_setup::Do::OffField(id.clone(), true));
+    assert!(!order(&ui).contains(&own) && ui.has(&format!("off-{id}")));
+    ui.run(Act::Undo { sure: true });
+    assert!(order(&ui).contains(&own));
+}
+
+#[test]
+fn a_stage_with_deals_asks_where_they_go() {
+    let mut ui = Ui::at(Screen::CrmSetup, 1440.0);
+    ui.setup(crm_setup::Do::Show(Tab::Pipelines));
+    let stages = |s: &State| s.setup_pipeline().unwrap().stages.clone();
+    let before = stages(ui.s());
+    let open = |x: &&zack_proto::DealStage| x.kind == zack_proto::StageKind::Open;
+    let with = |s: &State, id: Id| s.db.deals.iter().filter(|d| d.stage == id).count();
+    let gone = before.iter().filter(open).find(|x| with(ui.s(), x.id) > 0).unwrap().clone();
+    let count = with(ui.s(), gone.id);
+    ui.setup(crm_setup::Do::Stage(Some(gone.id)));
+    ui.setup(crm_setup::Do::DropStage);
+    // It is still there, and a stage of the same kind is offered.
+    assert_eq!(stages(ui.s()), before);
+    let home = ui.s().crm.setup.stage.to.unwrap();
+    assert!(before.iter().filter(open).any(|x| x.id == home));
+    assert!(ui.has(&format!("home-{home}")));
+    let was = with(ui.s(), home);
+    ui.key(Key::Enter);
+    assert!(!stages(ui.s()).iter().any(|x| x.id == gone.id));
+    assert_eq!((with(ui.s(), gone.id), with(ui.s(), home)), (0, was + count));
+    // One step back brings both.
+    ui.run(Act::Undo { sure: true });
+    assert_eq!(stages(ui.s()), before);
+    assert_eq!((with(ui.s(), gone.id), with(ui.s(), home)), (count, was));
+    // The one for won deals has to stay.
+    let won = before.iter().find(|x| x.kind == zack_proto::StageKind::Won).unwrap();
+    ui.setup(crm_setup::Do::Stage(Some(won.id)));
+    ui.setup(crm_setup::Do::DropStage);
+    assert!(ui.has("setup-wrong") && stages(ui.s()) == before);
+}
+
+#[test]
+fn a_stage_says_what_it_asks_for_and_what_it_does() {
+    let mut ui = Ui::at(Screen::CrmSetup, 1440.0);
+    ui.setup(crm_setup::Do::Show(Tab::Pipelines));
+    ui.setup(crm_setup::Do::Stage(None));
+    ui.keys("Trial");
+    ui.setup(crm_setup::Do::Need("amount".into()));
+    ui.key(Key::Escape);
+    ui.0.update(|s, _| s.crm.setup.stage.percent.text = "140".into());
+    ui.setup(crm_setup::Do::AddAction(crm_setup::Doing::Task));
+    ui.setup(crm_setup::Do::SaveStage);
+    assert!(ui.has("setup-wrong"));
+    ui.0.update(|s, _| {
+        s.crm.setup.stage.percent.text = "40".into();
+        s.crm.setup.stage.days.text = "10".into();
+        s.crm.setup.action(0, false).text = "Ask how it goes".into();
+        s.crm.setup.action(0, true).text = "3".into();
+    });
+    ui.setup(crm_setup::Do::SaveStage);
+    let all = ui.s().setup_pipeline().unwrap().stages.clone();
+    let at = all.iter().position(|x| *x.name == *"Trial").unwrap();
+    let made = &all[at];
+    assert_eq!((made.probability, made.stale_days), (40, Some(10)));
+    assert_eq!(&*made.needs.as_ref().unwrap()[0], "amount");
+    let does = &made.on_enter.as_ref().unwrap()[0];
+    let zack_proto::StageAction::Task { title, days, to, .. } = does else {
+        panic!("{does:?}")
+    };
+    assert_eq!((&**title, *days, *to), ("Ask how it goes", 3, None));
+    // An open one stands before those where a deal ends, and goes up by key.
+    assert_eq!(all[at + 1].kind, zack_proto::StageKind::Won);
+    ui.0.update(|s, _| s.crm.setup.cur = format!("stage-{}", made.id));
+    let mods = Mods { alt: true, ..Mods::default() };
+    ui.0.key(KeyEvent { key: Key::Up, mods });
+    ui.settle();
+    assert_eq!(ui.s().setup_pipeline().unwrap().stages[at - 1].id, made.id);
+}
+
+#[test]
+fn goals_and_the_name_are_saved_when_somebody_leaves_them() {
+    let mut ui = Ui::at(Screen::CrmSetup, 1440.0);
+    ui.setup(crm_setup::Do::Show(Tab::Pipelines));
+    let mara = wire_id("mara");
+    ui.0.update(|s, _| {
+        s.crm.setup.name.text = "Shops".into();
+        s.crm.setup.goal(mara).text = "12.500".into();
+    });
+    ui.setup(crm_setup::Do::Show(Tab::General));
+    let p = ui.s().setup_pipeline().unwrap();
+    assert_eq!(p.name, "Shops");
+    let goal = p.goals.iter().flatten().find(|g| g.person == mara).unwrap();
+    assert_eq!(goal.money.cents, 1_250_000);
+
+    ui.setup(crm_setup::Do::Currency("CHF".into()));
+    assert_eq!(ui.s().db.currency(), "CHF");
+    let was = crm_setup::by_mail(ui.s());
+    ui.setup(crm_setup::Do::ByMail);
+    assert_eq!(crm_setup::by_mail(ui.s()), !was);
+}
+
+#[test]
+fn whoever_is_no_admin_sees_it_and_changes_nothing() {
+    let mut ui = Ui::at(Screen::CrmSetup, 1440.0);
+    ui.0.update(|s, _| s.db.who.iter_mut().for_each(|w| w.admin = false));
+    ui.settle();
+    assert!(ui.has("setup-note") && !ui.has("field-new"));
+    let before = ui.s().db.clone();
+    ui.setup(crm_setup::Do::Show(Tab::Pipelines));
+    assert!(!ui.has("stage-new") && !ui.has("pipeline-name"));
+    ui.setup(crm_setup::Do::Stage(None));
+    ui.setup(crm_setup::Do::NewPipeline);
+    ui.setup(crm_setup::Do::ByMail);
+    assert!(ui.s().ov.is_none());
+    assert_eq!(ui.s().db.pipelines.len(), before.pipelines.len());
+}
+
+#[test]
+fn the_settings_lead_there_and_back() {
+    use zack_app::state::settings::{Do as Set, Page};
+    let mut ui = Ui::at(Screen::Settings, 960.0);
+    ui.run(Act::Go(Screen::CrmSetup));
+    assert!(ui.has("crm-setup"));
+    ui.run(Act::Settings(Set::Show(Page::Team)));
+    assert_eq!((ui.s().screen, ui.s().settings.page), (Screen::Settings, Page::Team));
 }

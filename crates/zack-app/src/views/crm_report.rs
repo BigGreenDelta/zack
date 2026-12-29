@@ -119,9 +119,15 @@ pub fn view(s: &State, room: Room) -> El {
     let inner = (width - 2.0 * side).min(1240.0);
     let two = inner >= 880.0;
     let each = if two { (inner - 16.0) / 2.0 } else { inner };
-    let pair = |a: El, b: El| match two {
-        true => row().gap(16.0).child(a.w(each)).child(b.w(each)),
-        false => col().gap(16.0).child(a).child(b),
+    let (won, did_) = (goals(s, out, each), activities(s, out, each));
+    let lost = reasons(s, out, each);
+    let people = match two {
+        true => row()
+            .gap(16.0)
+            .items_start()
+            .child(col().w(each).gap(16.0).child(won).child(lost))
+            .child(did_.w(each)),
+        false => col().gap(16.0).child(won).child(did_).child(lost),
     };
     let body = col()
         .w(inner)
@@ -129,8 +135,7 @@ pub fn view(s: &State, room: Room) -> El {
         .child(figures(s, out, inner))
         .child(forecast(s, out, inner))
         .child(pipeline(s, out, inner))
-        .child(pair(goals(s, out, each), activities(s, out, each)))
-        .child(pair(reasons(s, out, each), el()));
+        .child(people);
     let body = row().w_full().justify_center().py(16.0).pb(64.0).child(body);
     page.child(scroll("crm-report").child(body))
 }
