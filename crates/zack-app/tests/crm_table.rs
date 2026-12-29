@@ -666,3 +666,13 @@ fn the_shift_key_makes_a_range() {
     ui.key(Key::Escape);
     assert!(ui.s().crm.lists.sel.is_empty());
 }
+
+/// Without an order somebody asked for, what is still open stands before what is over.
+#[test]
+fn deals_that_are_over_come_last() {
+    let ui = Ui::table(Screen::Deals);
+    let ids = ui.ids();
+    let over: Vec<bool> = ids.iter().map(|id| ui.deal(id).closed.is_some()).collect();
+    assert!(over.contains(&true) && over.contains(&false));
+    assert!(over.is_sorted());
+}
