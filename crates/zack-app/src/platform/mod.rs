@@ -217,7 +217,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     notify::poll(s);
     let ended = leave::poll(s);
     let offered = moving::poll(s);
-    dressed | linked | updated | asked | ended | offered
+    let shown = crate::screens::poll(s);
+    shown | dressed | linked | updated | asked | ended | offered
 }
 
 #[cfg(test)]

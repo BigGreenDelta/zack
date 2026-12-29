@@ -330,6 +330,7 @@ pub enum Act {
     RevokeAgent(String),
     Take(sync::Take, String),
     CopyComputerAdd,
+    Screen(crate::screens::ScreenAct),
     Revoke(String),
     AddKey,
     OpenVault,
@@ -656,6 +657,8 @@ pub struct State {
     pub(crate) refused: Option<String>,
     /// What the last sign-in left open about the agents on this computer.
     pub agents_open: Option<String>,
+    /// What agents want and do at the screens of the computers.
+    pub screens: crate::screens::Screens,
     pub live: Option<sync::Handle>,
     /// The desktop around the views: window, notifications, updates.
     pub shell: crate::platform::Shell,
@@ -829,6 +832,7 @@ impl State {
             legacy: vec![],
             refused: None,
             agents_open: None,
+            screens: Default::default(),
             live: None,
             shell: Default::default(),
             undo: vec![],
@@ -3792,6 +3796,7 @@ impl State {
                     live.take(what, id);
                 }
             }
+            Act::Screen(act) => self.screen(act),
             Act::CopyComputerAdd => self.say("Copied. Paste it into a terminal.", ToastAct::None),
             Act::Revoke(id) => {
                 let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {

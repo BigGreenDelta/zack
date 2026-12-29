@@ -149,6 +149,7 @@ fn state_of(c: &Computer) -> &'static str {
         (Stop::Asked, false) => "Asked to close, has not looked since",
         (Stop::Asked, true) => "Removed, has not looked since",
         _ if c.closed => "Closed",
+        _ if c.online && c.screen.on => "On, agents may ask for its screen",
         _ if c.online => "On",
         _ => "Off",
     }
@@ -234,7 +235,11 @@ fn computers(s: &State) -> Option<El> {
             .child(cell(0.33, row().child(cut(system, BODY, t.ink2))))
             .child(hang(ACTS_W).children(acts))
     });
-    let mut table = col().mt(28.0).key("computers").child(title);
+    let mut table = col()
+        .mt(28.0)
+        .key("computers")
+        .child(title)
+        .children(super::screens::switch(s));
     if !shown.is_empty() {
         table = table.child(table_head(t, &heads)).children(rows);
     }

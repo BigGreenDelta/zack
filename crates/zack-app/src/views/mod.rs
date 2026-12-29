@@ -7,6 +7,7 @@ pub mod issues;
 pub mod motion;
 pub mod overlays;
 pub mod projects;
+pub mod screens;
 pub mod welcome;
 pub mod widgets;
 pub mod wiki;
@@ -204,6 +205,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_h(0.0)
             .mr(8.0)
             .mb(8.0)
+            .children(screens::notices(s, room.width + 2.0))
             .children(s.agents_open.as_deref().map(|text| agents_open(t, text)))
             .children(s.legacy.iter().enumerate().map(|(n, l)| legacy(t, n, l)))
             .child(panel),
@@ -255,7 +257,7 @@ fn notices_height(s: &State, width: f32) -> f32 {
         let button = rune::text::measure(AGAIN, &[], MEDIUM, None).0 + 20.0;
         notice_height(text, ONCE_MORE, button, width)
     });
-    old.chain(agents).sum()
+    old.chain(agents).sum::<f32>() + screens::height(s, width)
 }
 /// A line above the panel that stays until the person did something about it.
 fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {

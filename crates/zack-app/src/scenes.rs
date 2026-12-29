@@ -4,9 +4,13 @@ use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
 use crate::state::*;
 use crate::theme::{Accent, Theme};
+use chrono::{TimeZone, Utc};
 use rune::TextEdit;
 use serde_json::json;
-use zack_proto::card::{Base, suggestion};
+use zack_proto::{
+    card::{Base, suggestion},
+    screen::TurnState,
+};
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     for a in acts {
@@ -74,6 +78,24 @@ fn computers(s: &mut State) {
     let all = serde_json::from_value(all.collect()).expect("computers");
     s.computers = Some(all);
     at(s, [Act::Go(Screen::Agents)]);
+}
+/// An agent at a screen: `on` one of the computers, or this one.
+fn screen(s: &mut State, here: &str, turns: &[(&str, &str)]) {
+    computers(s);
+    s.freeze();
+    s.screens.here = Some(here.into());
+    let until = Utc.with_ymd_and_hms(2026, 7, 16, 14, 30, 0).unwrap();
+    let all = s.computers.iter_mut().flatten();
+    for c in all.filter(|c| c.name == here || turns.iter().any(|(on, _)| *on == c.name)) {
+        let turn = turns.iter().zip(1..).find(|((on, _), _)| *on == c.name);
+        let turn = turn.map(|((_, state), n)| {
+            json!({
+                "id": format!("{n:032x}"), "from": "studio", "agent": "Claude Code", "state": state, "until": until,
+                "job": "Open the invoice from the printer shop in the mail program and save it under Taxes 2026",
+            })
+        });
+        c.screen = serde_json::from_value(json!({"on": true, "turn": turn})).expect("screen");
+    }
 }
 /// One question alone in the Inbox.
 fn card(s: &mut State, id: &str, f: impl FnOnce(&mut Db, &mut Ask)) {
@@ -271,6 +293,32 @@ pub static SCENES: &[Scene] = &[
     ("agents-computers-light", |s| {
         at(s, [Act::Theme(Theme::Light)]);
         computers(s);
+    }),
+    ("screen-asks", |s| screen(s, "studio", &[("web-2", "asks")])),
+    ("screen-asks-light", |s| {
+        screen(s, "studio", &[("web-2", "asks")]);
+        s.apply(Act::Theme(Theme::Light));
+    }),
+    ("screen-acts", |s| {
+        screen(s, "web-2", &[("web-2", "acts")]);
+        s.apply(Act::Go(Screen::Inbox));
+    }),
+    ("screen-acts-light", |s| {
+        screen(s, "web-2", &[("web-2", "acts")]);
+        s.apply(Act::Theme(Theme::Light));
+        s.apply(Act::Go(Screen::Inbox));
+    }),
+    // Two at once, and one that was told to stop.
+    ("screen-two", |s| {
+        screen(s, "studio", &[("web-2", "looks"), ("build", "acts")]);
+        let all = s.computers.iter_mut().flatten();
+        let turns = all.filter_map(|c| c.screen.turn.as_mut());
+        turns.for_each(|turn| turn.stopping = turn.state == TurnState::Acts);
+    }),
+    ("screen-off", |s| {
+        screen(s, "studio", &[]);
+        let me = s.computers.iter_mut().flatten().next().expect("one");
+        me.screen = Default::default();
     }),
     ("projects-overview", |s| projects(s, PTab::Overview)),
     ("projects-roadmap", |s| projects(s, PTab::Roadmap)),

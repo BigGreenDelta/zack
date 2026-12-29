@@ -31,6 +31,7 @@ lucide! {
     LIST = "list", r##"<path d="M3 5h.01"/><path d="M3 12h.01"/><path d="M3 19h.01"/><path d="M8 5h13"/><path d="M8 12h13"/><path d="M8 19h13"/>"##;
     BOARD = "board", r##"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="M15 3v18"/>"##;
     FILTER = "filter", r##"<path d="M2 5h20"/><path d="M6 12h12"/><path d="M9 19h6"/>"##;
+    EYE = "eye", r##"<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>"##;
     X = "x", r##"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"##;
     CHECK = "check", r##"<path d="M20 6 9 17l-5-5"/>"##;
     RIGHT = "right", r##"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"##;

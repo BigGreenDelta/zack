@@ -13,7 +13,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
 mod pages;
@@ -769,6 +773,8 @@ struct Worker {
     /// Issues whose proof the window waits for. A round asks for them at its end.
     looks: Vec<String>,
     computers_open: bool,
+    /// The server said that something about them changed. An agent may ask for a screen.
+    computers_changed: Arc<AtomicBool>,
     takes: Vec<(Take, Id)>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
@@ -887,6 +893,7 @@ impl Worker {
             cmds,
             looks: Vec::new(),
             computers_open: false,
+            computers_changed: Default::default(),
             takes: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
@@ -1260,7 +1267,13 @@ impl Worker {
         self.restore_conflicts();
         let (hint, mut hints) = chan::channel::<()>(1);
         // Subscribe before the first pull, so nothing falls in between.
-        tokio::spawn(stream(self.logins.subscribe(), self.http.clone(), hint));
+        let changed = self.computers_changed.clone();
+        tokio::spawn(stream(
+            self.logins.subscribe(),
+            self.http.clone(),
+            hint,
+            changed,
+        ));
         let mut wait = 1;
         loop {
             self.unconfirmed = false;
@@ -1909,7 +1922,8 @@ impl Worker {
                 ));
             }
         }
-        if !self.computers_open {
+        let changed = ok && self.computers_changed.swap(false, Ordering::Relaxed);
+        if !self.computers_open && !changed {
             return;
         }
         let login = self.login.clone();
@@ -2435,6 +2449,7 @@ async fn stream(
     mut logins: watch::Receiver<Option<Login>>,
     http: reqwest::Client,
     hint: chan::Sender<()>,
+    computers: Arc<AtomicBool>,
 ) {
     use std::time::Duration;
     let mut wait = 1;
@@ -2456,7 +2471,11 @@ async fn stream(
             while let Ok(Ok(Some(chunk))) =
                 tokio::time::timeout(Duration::from_secs(60), res.chunk()).await
             {
-                if buf.feed(&chunk)
+                let hit = buf.feed(&chunk);
+                if std::mem::take(&mut buf.computers) {
+                    computers.store(true, Ordering::Relaxed);
+                }
+                if hit
                     && matches!(
                         hint.try_send(()),
                         Err(chan::error::TrySendError::Closed(()))
@@ -2480,6 +2499,8 @@ async fn stream(
 struct Sse {
     line: Vec<u8>,
     change: bool,
+    /// One of them was about the computers.
+    computers: bool,
 }
 impl Sse {
     fn feed(&mut self, chunk: &[u8]) -> bool {
@@ -2497,6 +2518,7 @@ impl Sse {
                 hit |= std::mem::take(&mut self.change);
             } else if let Some(e) = line.strip_prefix("event:") {
                 self.change = matches!(e.trim(), "change" | "computers");
+                self.computers |= e.trim() == "computers";
             }
         }
         hit

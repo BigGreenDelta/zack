@@ -11,6 +11,7 @@ pub mod model;
 pub mod platform;
 #[cfg(any(debug_assertions, feature = "tooling"))]
 pub mod scenes;
+pub mod screens;
 pub mod signin;
 pub mod sound;
 pub mod state;
