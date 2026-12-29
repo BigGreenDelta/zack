@@ -2,8 +2,8 @@
 use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{
-    self, AgentState, Ask, AskKind, Clock, Closed, CrmKind, Db, DealStage, Does, Filter, Heard,
-    Opt, RecordId, St, StageKind, Suggested, wire_id,
+    self, AgentState, Ask, AskKind, Clock, Closed, Contact, CrmKind, Db, DealStage, Does, Filter,
+    Heard, Opt, RecordId, St, StageKind, Suggested, wire_id,
 };
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
@@ -601,6 +601,30 @@ fn lanes(s: &mut State, t: Theme) {
     lists(s, t, acts);
     at(s, [Do::Hide(Group::Status(St::Backlog)).into()]);
 }
+/// Work for customers among the other issues: a firm, a person with a firm and a person alone.
+fn customers(s: &mut State, acts: impl IntoIterator<Item = Act>) {
+    issues(s);
+    let alone = s.db.contacts.iter().find(|c| c.companies.is_empty());
+    let with = s.db.contacts.iter().find(|c| !c.companies.is_empty());
+    let person = |c: &Contact| RecordId::new(CrmKind::Contact, &*c.id);
+    let (alone, with) = (alone.map(|c| person(c)), with.map(|c| person(c)));
+    let firm = |n: usize| Some(RecordId::new(CrmKind::Company, &*s.db.companies[n].id));
+    for (id, whose) in [
+        ("Z-42", firm(5)),
+        ("Z-38", firm(12)),
+        ("Z-45", firm(3)),
+        ("Z-44", with),
+        ("Z-58", firm(8)),
+        ("Z-50", alone),
+        ("Z-48", firm(21)),
+    ] {
+        let about = whose.map_or(vec![], |r| s.db.as_customer(&r));
+        if let Some(i) = s.db.issue_mut(id) {
+            i.about = about;
+        }
+    }
+    at(s, acts);
+}
 fn view_form(s: &mut State, t: Theme) {
     lists(s, t, []);
     let prio = Filter::HIGH.into();
@@ -1097,6 +1121,35 @@ pub static SCENES: &[Scene] = &[
     ("lists-lanes-light", |s| lanes(s, Theme::Light)),
     ("lists-view-form", |s| view_form(s, Theme::Dark)),
     ("lists-view-form-light", |s| view_form(s, Theme::Light)),
+    ("customer-list", |s| customers(s, [])),
+    ("customer-board", |s| customers(s, [Act::Board(true)])),
+    ("customer-groups", |s| {
+        customers(s, [Act::GroupBy(By::Customer)]);
+    }),
+    ("customer-chip", |s| {
+        customers(s, [Act::Open("Z-58".into())])
+    }),
+    ("customer-property", |s| {
+        let all = props::Do::Open(props::Kind::All, vec!["Z-58".into()]);
+        customers(s, [Act::Open("Z-58".into()), Act::Props(all)]);
+    }),
+    ("customer-pick", |s| {
+        let ask = props::Do::Open(props::Kind::Customer, vec!["Z-58".into()]);
+        customers(s, [Act::Open("Z-58".into()), Act::Props(ask)]);
+    }),
+    ("customer-new", |s| {
+        let ask = props::Do::Open(props::Kind::Customer, vec!["Z-58".into()]);
+        customers(s, [Act::Open("Z-58".into()), Act::Props(ask)]);
+        s.props.find = TextEdit::new("Tee");
+    }),
+    ("customer-filter", |s| customers(s, [Act::FilterBy(11)])),
+    ("customer-filtered", |s| {
+        let filter = Filter {
+            customer: Some(true),
+            ..Filter::default()
+        };
+        customers(s, [Act::SetFilter(filter)]);
+    }),
     ("lists-views", |s| at(s, [Act::Go(Screen::Views)])),
     ("lists-views-light", |s| {
         at(s, [Act::Theme(Theme::Light), Act::Go(Screen::Views)]);

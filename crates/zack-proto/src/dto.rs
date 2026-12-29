@@ -580,6 +580,7 @@ pub enum By {
     Priority,
     Assignee,
     Project,
+    Customer,
     Milestone,
     Cycle,
     Label,
@@ -893,6 +894,10 @@ record! {
         pub assignees: Option<Vec<Id>>,
         /// Open work past its day, or due within seven days.
         pub due: Option<Soon>,
+        /// Whether it has a customer.
+        pub customer: Option<bool>,
+        // Any of these firms, people or deals. A firm finds the issues of its people and deals too.
+        pub customers: Option<Vec<Id>>,
     }
 }
 #[derive(

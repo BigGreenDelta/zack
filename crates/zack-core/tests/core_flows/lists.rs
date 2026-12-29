@@ -69,6 +69,87 @@ async fn a_filter_takes_several_people_and_days() {
 }
 
 #[tokio::test]
+async fn a_filter_finds_the_issues_of_a_customer() {
+    let w = World::new().await;
+    let save = async |op: &str, who: Principal, mut fields: Value| {
+        (fields["id"], fields["expected"]) = (json!(id()), json!("0"));
+        w.ok(who, op, fields).await["id"].clone()
+    };
+    let firm = save("company.save", w.ada, json!({"name":"Flowers"})).await;
+    let other = save("company.save", w.ada, json!({"name":"Books"})).await;
+    let person = json!({"name":"Buyer","companies":[firm]});
+    let person = save("contact.save", w.ada, person).await;
+    let hers = json!({"name":"Hidden","scope":"private"});
+    let hers = save("company.save", w.ada, hers).await;
+    for (title, about) in [
+        ("Firm", json!({"companies":[firm]})),
+        ("Person", json!({"contacts":[person]})),
+        ("Other", json!({"companies":[other]})),
+    ] {
+        w.issue_with(w.ada, json!({"title":title,"about":about}))
+            .await;
+    }
+    let own = json!({"title":"Own","scope":"private","about":{"companies":[hers]}});
+    w.issue_with(w.ada, own).await;
+    w.issue(w.ada, "Nobody").await;
+
+    // A firm finds what is to do with its people, and a person only their own.
+    let of = |ids: Value| json!({"customers": ids});
+    assert_eq!(w.titles(w.bob, of(json!([firm]))).await, ["Firm", "Person"]);
+    assert_eq!(w.titles(w.bob, of(json!([person]))).await, ["Person"]);
+    let both = w.titles(w.bob, of(json!([person, other]))).await;
+    assert_eq!(both, ["Person", "Other"]);
+    let (with, without) = (json!({"customer":true}), json!({"customer":false}));
+    let all = w.titles(w.bob, with.clone()).await;
+    assert_eq!(all, ["Firm", "Person", "Other"]);
+    assert_eq!(w.titles(w.bob, without.clone()).await, ["Nobody"]);
+    // A private customer is there for whoever added it.
+    assert_eq!(w.titles(w.ada, of(json!([hers]))).await, ["Own"]);
+    assert!(w.titles(w.bob, of(json!([hers]))).await.is_empty());
+
+    // A view keeps it, and the list of the view asks the same.
+    let look = json!({"group":"customer"});
+    let view = json!({"id":id(),"expected":"0","name":"Sales","filter":{"customer":true,"customers":[other]},
+        "layout":"list","visibility":"workspace","display":look});
+    let view = w.ok(w.ada, "view.save", view).await;
+    assert_eq!(view["filter"]["customers"], json!([other]));
+    assert_eq!(view["display"], look);
+    let list = w.ok(w.bob, "issue.list", json!({"view":view["id"]})).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+
+    // Put away, nobody finds the customer any more, so the issue stands without one.
+    let gone = json!({"id":other,"expected":"1","archived":true});
+    w.ok(w.ada, "company.save", gone).await;
+    assert_eq!(w.titles(w.bob, without).await, ["Other", "Nobody"]);
+    assert_eq!(w.titles(w.bob, with).await, ["Firm", "Person"]);
+}
+
+#[tokio::test]
+async fn a_filter_tells_nobody_about_the_hidden_customer_of_a_draft() {
+    let w = World::new().await;
+    let firm = id();
+    let made = json!({"id":firm,"expected":"0","name":"Quiet"});
+    w.ok(w.ada, "company.save", made).await;
+    let source = w.issue(w.ada, "Source").await;
+    let draft = json!({"id":id(),"mode":"draft","evidence":proof(s(&source["id"])),
+        "fields":{"title":"Drafted","about":{"companies":[firm]}}});
+    w.ok(w.ada_agent, "issue.create", draft).await;
+    let of = json!({"customers":[firm],"include_drafts":true});
+    let with = json!({"customer":true,"include_drafts":true});
+    assert_eq!(w.titles(w.ada, of.clone()).await, ["Drafted"]);
+    assert_eq!(w.titles(w.ada, with.clone()).await, ["Drafted"]);
+    // Now only somebody else may see the customer.
+    sqlx::query("UPDATE companies SET scope='private',creator_id=$1 WHERE id=$2")
+        .bind(w.bob.actor)
+        .bind(firm.parse::<Id>().unwrap())
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    assert!(w.titles(w.ada, of).await.is_empty());
+    assert!(w.titles(w.ada, with).await.is_empty());
+}
+
+#[tokio::test]
 async fn a_view_keeps_its_picture_and_its_look_until_it_is_put_away() {
     let w = World::new().await;
     let id = id();
@@ -267,6 +348,8 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
         ("view.save", "filter.assignees"),
         ("view.save", "filter.due"),
         ("view.save", "filter.ready"),
+        ("view.save", "filter.customer"),
+        ("view.save", "filter.customers"),
         // A new version keeps the use, and a collection its two people, see `zack-vault`.
         ("key.set", "use"),
         ("key.collection", "two_yeses"),

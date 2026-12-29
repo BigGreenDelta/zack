@@ -22,9 +22,9 @@ use zack_core::{
     sync,
 };
 use zack_proto::{
-    ApiError, ApiReply, Card, ErrorCode, Filter, Id, Input, KNOWS, Kind, OpChannel, Operation,
-    OpsInput, Proposal, Rev, Seq, ViewSaveInput, is_field, leave_out, operation, ops_for_agents,
-    parts, unknown_fields, web_operation,
+    ApiError, ApiReply, By, Card, Display, ErrorCode, Filter, Id, Input, KNOWS, Kind, OpChannel,
+    Operation, OpsInput, Proposal, Rev, Seq, ViewSaveInput, is_field, leave_out, operation,
+    ops_for_agents, parts, unknown_fields, web_operation,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -903,14 +903,14 @@ async fn keep_filter(
     }
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let old: Option<serde_json::Value> =
-        sqlx::query_scalar("SELECT filter FROM saved_views WHERE workspace_id=$1 AND id=$2")
+    let old: Option<(serde_json::Value, Option<serde_json::Value>)> =
+        sqlx::query_as("SELECT filter,display FROM saved_views WHERE workspace_id=$1 AND id=$2")
             .bind(p.workspace)
             .bind(view.id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(db)?;
-    let Some(old) = old else {
+    let Some((old, look)) = old else {
         return Ok(());
     };
     let old: Filter = serde_json::from_value(old).map_err(|_| ErrorCode::Unavailable)?;
@@ -928,6 +928,21 @@ async fn keep_filter(
     }
     if lacks("ready") {
         new.ready = new.ready.or(old.ready);
+    }
+    if lacks("customers") {
+        new.customer = new.customer.or(old.customer);
+        new.customers = new.customers.take().or(old.customers);
+        // It read a view by customer as one that says nothing about its groups.
+        let look: Option<Display> = look.and_then(|v| serde_json::from_value(v).ok());
+        if let (Some(old), Some(Some(new))) = (look, &mut view.display) {
+            for (new, old) in [
+                (&mut new.group, old.group),
+                (&mut new.lanes, old.lanes),
+                (&mut new.sort, old.sort),
+            ] {
+                *new = new.or(old.filter(|by| *by == By::Customer));
+            }
+        }
     }
     Ok(())
 }

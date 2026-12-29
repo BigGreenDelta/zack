@@ -763,6 +763,28 @@ mod tests {
         assert_eq!(created["mode"], "commit");
         assert_eq!(created["evidence"], json!({"note":"n","source_ref":"Z-1"}));
         assert!(created["id"].is_string() && created.get("expected").is_none());
+        let sales = ["--customer", "true", "--customers", id];
+        assert_eq!(
+            input("issue.list", &sales).unwrap(),
+            json!({"filter":{"customer":true,"customers":[id]}})
+        );
+        // The customer of an issue goes in and out like any other field.
+        let set = [
+            id,
+            "--expected",
+            "3",
+            "--about",
+            &format!(r#"{{"companies":["{id}"]}}"#),
+        ];
+        assert_eq!(
+            input("issue.update", &set).unwrap()["patch"],
+            json!({"about":{"companies":[id]}})
+        );
+        let unset = [id, "--expected", "3", "--about", "null"];
+        assert_eq!(
+            input("issue.update", &unset).unwrap()["patch"],
+            json!({"about":null})
+        );
         assert_eq!(
             input("issue.get", &["Z-12"]).unwrap(),
             json!({"ref":"Z-12"})

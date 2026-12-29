@@ -304,6 +304,17 @@ fn id_of(value: &Value) -> Option<Id> {
     value.as_str()?.parse().ok()
 }
 
+/// The one customer that somebody reads of an issue: its firm, or else the person, or else the deal.
+fn customer(about: &Value) -> Option<(&'static str, Id)> {
+    [
+        ("company", "companies"),
+        ("contact", "contacts"),
+        ("deal", "deals"),
+    ]
+    .into_iter()
+    .find_map(|(kind, all)| Some((kind, ids(about.get(all)).first().copied()?)))
+}
+
 fn ids(value: Option<&Value>) -> Vec<Id> {
     value
         .and_then(Value::as_array)
@@ -612,6 +623,18 @@ impl Line<'_> {
                     &[("thing", self.named("project", id))],
                 ),
                 None => say("{actor} took {it} out of its project"),
+            },
+            "about" => match after.and_then(customer) {
+                Some((kind, id)) => {
+                    // Its name alone: the sentence says already what it is.
+                    let name = self.names.name(kind, id).map(|n| text(self.shown(&n)));
+                    let thing = name.unwrap_or_else(|| self.named(kind, id));
+                    self.say(
+                        "{actor} set the customer{of} to {thing}",
+                        &[("thing", thing)],
+                    )
+                }
+                None => say("{actor} removed the customer{of}"),
             },
             "milestone" => match after.and_then(id_of) {
                 Some(id) => self.say(

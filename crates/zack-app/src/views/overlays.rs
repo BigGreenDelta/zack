@@ -824,12 +824,24 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
     let day = due_chip(s);
     let labels = (!s.db.labels.is_empty()).then(|| label_chip(s));
     let hidden = private(t, d.private, Act::DraftMenu(Prop::Private));
+    // Only of an issue that somebody began at a customer. A press takes it away.
+    let whose = s.draft_customer().map(|l| {
+        let name = format!("{}: {l}", t!("customer.customer"));
+        let act = Act::Props(props::Do::DraftCustomer);
+        let g = ic(&icons::USERS, 14.0, t.ink3);
+        let chip = prop_chip(s, "new-Customer".into(), name, g, l, act);
+        chip.help(t!("customer.leave_out"))
+    });
     if d.line {
         let more =
             button(t, Kind::Quiet, None, t!("contacts.more"), "", Act::Spread).key("new-more");
         // The buttons stay where they are, only the chips take a second line.
         let chips = row().flex_wrap().grow(1.0).w(0.0).min_w(0.0).gap(6.0);
-        let chips = chips.child(hidden).child(day).child(project);
+        let chips = chips
+            .child(hidden)
+            .child(day)
+            .child(project)
+            .children(whose);
         let props = row()
             .mt(8.0)
             .gap(6.0)
@@ -859,6 +871,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
         .mt(8.0)
         .gap(6.0)
         .child(project)
+        .children(whose)
         .child(prop(
             s,
             Prop::Priority,
@@ -1022,7 +1035,7 @@ fn field_of_record<'a>(db: &'a Db, op: &str, field: &'a str) -> Option<&'a str> 
     }
     Some(match field {
         "about" if op == "note.save" => t!("crm_app.field_with"),
-        "about" => t!("crm_app.field_about"),
+        "about" => t!("customer.customer"),
         "address" => t!("crm_app.field_address"),
         "cents" => t!("crm_app.field_amount"),
         "city" => t!("crm_app.field_city"),

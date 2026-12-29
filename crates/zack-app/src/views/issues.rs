@@ -199,12 +199,10 @@ pub(crate) fn arranged(s: &State) -> Vec<Entry> {
     } else {
         t!("linear-lists.then_group_by")
     };
+    let groups = s.divisions();
     vec![
-        Entry::more(
-            t!("issues.group_by"),
-            all(&By::GROUPS, x.group, Act::GroupBy),
-        ),
-        Entry::more(lanes, all(&By::GROUPS, x.lanes, |by| Do::Lanes(by).into())),
+        Entry::more(t!("issues.group_by"), all(&groups, x.group, Act::GroupBy)),
+        Entry::more(lanes, all(&groups, x.lanes, |by| Do::Lanes(by).into())),
         Entry::more(t!("issues.sort_by"), all(&By::SORTS, x.sort, Act::SortBy)),
         Entry::Line,
         Entry::act(
@@ -384,6 +382,7 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
                 Some(p) => bead(t, p.bead),
                 None => ic(&icons::PROJECT, 14.0, t.ink3),
             },
+            Group::Customer(_) => ic(&icons::USERS, 14.0, t.ink3),
             Group::All => ic(&icons::LIST, 14.0, t.ink3),
             Group::Milestone(_) => ic(&icons::MILESTONE, 14.0, t.ink3),
             Group::Cycle(_) => ic(&icons::CYCLE, 14.0, t.ink3),
@@ -675,6 +674,32 @@ fn kin(s: &State, i: &Issue, roomy: bool) -> Vec<El> {
     }
     out
 }
+/// Whom the issue is for, in the room that nobody else needs: the title and what stands behind it
+/// stay whole. Where only a letter or two of the name would be left, it is not there. Where the group
+/// says it, nobody has to say it again.
+fn customer(s: &State, i: &Issue, high: f32) -> Option<El> {
+    const ICON: f32 = 13.0;
+    const GAP: f32 = 5.0;
+    let t = &s.t;
+    let x = s.shape();
+    if x.group == By::Customer || x.lanes == By::Customer {
+        return None;
+    }
+    let name = s.customer_name(i)?;
+    let whole = rune::text::measure(name, &[], META, None).0.ceil() + ICON + GAP;
+    let e = row()
+        .w(whole.min(96.0))
+        .grow(1.0)
+        .h(high)
+        .gap(GAP)
+        .items_center()
+        .child(ic(&icons::USERS, ICON, t.ink3))
+        .child(cut(name, META, t.ink3));
+    // What does not fit behind the post goes to a second line, and that one is cut away.
+    let e = row().flex_wrap().child(el().w(1.0).h(high)).child(e);
+    let e = e.w(0.0).min_w(0.0).grow(1.0).h(high).clip_rounded(0.0);
+    Some(e.key("customer"))
+}
 /// How many of its sub-issues are done.
 fn progress(s: &State, i: &Issue) -> Option<El> {
     let t = &s.t;
@@ -779,7 +804,9 @@ pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
     if depth == 0 {
         e = e.children(kin(s, i, roomy));
     }
-    e = e.child(gap());
+    let whose = customer(s, i, 18.0).filter(|_| !tight);
+    let whose = whose.map(|e| low(e.h(19.0)));
+    e = e.child(whose.unwrap_or_else(gap));
     if i.draft && !tight {
         e = e.child(approve(s, i));
     } else if roomy && (line.is_none() || width >= LABELS) {
@@ -829,6 +856,9 @@ fn interactive(e: El, s: &State, i: &Issue) -> El {
     let mut label = format!("{} {}, {}", i.number(), i.title, i.st.name());
     if let Some(line) = s.lives.issue(i) {
         label = format!("{label}, {}", line.said);
+    }
+    if let Some(name) = s.customer_name(i) {
+        label = format!("{label}, {name}");
     }
     let e = e
         .key(format!("row-{}", i.id))
@@ -1243,7 +1273,7 @@ fn card(s: &State, i: &Issue, line: f32, height: Option<f32>) -> El {
                 .children(questions(s, i))
                 .children(github_byline(t, i))
                 .children(elsewhere(s, i).map(|who| cut(who, META, t.ink3)))
-                .child(gap())
+                .child(customer(s, i, 16.0).unwrap_or_else(gap))
                 .child(badge(s, &i.who)),
         )
         .child(

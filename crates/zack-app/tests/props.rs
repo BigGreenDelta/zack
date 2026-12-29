@@ -3,7 +3,7 @@
 use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
 use std::sync::Arc;
 use zack_app::actions::{self, On};
-use zack_app::model::{Due, Label, St, Stored};
+use zack_app::model::{CrmKind, Due, Label, RecordId, St, Stored};
 use zack_app::state::props::{Do, Kind, Link};
 use zack_app::state::{Act, Overlay, Screen, State, ToastAct};
 use zack_app::{keys, views};
@@ -52,6 +52,12 @@ impl Ui {
     fn draw(&mut self) {
         for _ in 0..3 {
             self.0.frame(1.0 / 60.0);
+        }
+    }
+    /// Until nothing slides any more.
+    fn rest(&mut self) {
+        for _ in 0..60 {
+            self.draw();
         }
     }
     fn act(&mut self, act: Act) {
@@ -900,4 +906,178 @@ fn half_a_title_waits_under_its_own_issue() {
     assert_eq!(text(&ui), "Later");
     ui.act(Act::Open(ONE.into()));
     assert_eq!(ui.label("sub-add"), "Add sub-issue");
+}
+
+// ── The customer ───────────────────────────────────────────────────────────
+
+fn firm(s: &State, name: &str) -> RecordId {
+    let found = s.db.companies.iter().find(|c| c.name == name);
+    RecordId::new(CrmKind::Company, &*found.expect(name).id)
+}
+fn person(s: &State, alone: bool) -> RecordId {
+    let mut all = s.db.contacts.iter();
+    let one = all.find(|c| c.companies.is_empty() == alone && !c.private);
+    RecordId::new(CrmKind::Contact, &*one.unwrap().id)
+}
+fn customer(ui: &Ui) -> &str {
+    ui.s().customer_name(ui.issue(ONE)).unwrap_or_default()
+}
+
+#[test]
+fn a_customer_is_found_by_typing_and_goes_back_with_one_undo() {
+    let mut ui = Ui::open(bare);
+    ui.ask(Kind::All);
+    let at = |ui: &Ui, key: &str| ui.el(key).rect[1];
+    assert!(at(&ui, "choice-project") < at(&ui, "choice-customer"));
+    assert!(at(&ui, "choice-customer") < at(&ui, "choice-due"));
+    ui.click("choice-customer");
+    ui.keys("vogt fl");
+    let rows = ui.shown("choice-");
+    assert_eq!(
+        rows[0],
+        format!("choice-{}", firm(ui.s(), "Vogt Flowers").id)
+    );
+    assert!(rows.len() > 2, "its people as well: {rows:?}");
+    ui.key(Key::Enter);
+    assert_eq!(customer(&ui), "Vogt Flowers");
+    assert_eq!(ui.label("prop-Customer"), "Customer: Vogt Flowers");
+    assert_eq!(ui.toast(), "Customer of Z-40: Vogt Flowers");
+    ui.undo();
+    assert!(customer(&ui).is_empty() && !ui.has("prop-Customer"));
+
+    // A person brings their firm along, and the firm is what one reads.
+    let who = person(ui.s(), false);
+    ui.act(Act::Props(Do::Customer(
+        vec![ONE.into()],
+        Some(who.clone()),
+    )));
+    let named = ui.s().db.contact(&who.id).unwrap().companies[0].clone();
+    assert_eq!(customer(&ui), ui.s().db.company(&named).unwrap().name);
+    assert!(ui.issue(ONE).about.contains(&who));
+    ui.ask(Kind::Customer);
+    assert_eq!(ui.shown("choice-")[0], format!("choice-{}", who.id));
+    // Taken away from the same list.
+    ui.act(Act::Props(Do::Run(String::new())));
+    assert!(ui.issue(ONE).about.is_empty());
+}
+
+#[test]
+fn a_new_customer_is_one_step() {
+    let mut ui = Ui::open(bare);
+    let all = |ui: &Ui| (ui.s().db.companies.len(), ui.s().db.deals.len());
+    let (firms, deals) = all(&ui);
+    ui.ask(Kind::Customer);
+    ui.keys("Rosehip Tea");
+    assert_eq!(ui.shown("choice-"), ["choice-new"]);
+    assert_eq!(ui.label("choice-new"), "New customer “Rosehip Tea”");
+    ui.key(Key::Enter);
+    assert_eq!(customer(&ui), "Rosehip Tea");
+    assert_eq!(all(&ui), (firms + 1, deals + 1));
+    let db = &ui.s().db;
+    let deal = db.deals.last().unwrap();
+    let first = db.open_pipelines().next().unwrap().stages[0].id;
+    assert_eq!((&*deal.name, deal.stage), ("Rosehip Tea", first));
+    ui.undo();
+    assert!(customer(&ui).is_empty());
+    assert_eq!(all(&ui), (firms, deals));
+    // Who is there already is not made twice.
+    ui.ask(Kind::Customer);
+    ui.keys("vogt flowers");
+    assert!(!ui.has("choice-new"));
+}
+
+#[test]
+fn a_private_customer_stays_with_private_issues() {
+    let hide = |s: &mut State| {
+        bare(s);
+        let id = firm(s, "Vogt Flowers").id;
+        let c = s.db.companies.iter_mut().find(|c| c.id == id).unwrap();
+        Arc::make_mut(c).is.scope = zack_proto::Scope::Private;
+    };
+    let mut ui = Ui::open(hide);
+    let hidden = firm(ui.s(), "Vogt Flowers");
+    let row = format!("choice-{}", hidden.id);
+    ui.ask(Kind::Customer);
+    ui.keys("vogt flowers");
+    assert!(!ui.has(&row));
+    ui.key(Key::Escape);
+    ui.act(Act::Props(Do::Private(vec![ONE.into()], true)));
+    ui.act(Act::Props(Do::Customer(vec![ONE.into()], Some(hidden))));
+    assert_eq!(customer(&ui), "Vogt Flowers");
+    // The others would read the name.
+    ui.act(Act::Props(Do::Private(vec![ONE.into()], false)));
+    assert!(ui.issue(ONE).private);
+    // What only one person sees makes only that.
+    let new = Do::NewCustomer(vec![ONE.into()], "Quiet".into());
+    ui.act(Act::Props(new));
+    let c = &ui.s().db.companies.last().unwrap();
+    assert_eq!((&*c.name, c.scope), ("Quiet", zack_proto::Scope::Private));
+}
+
+#[test]
+fn the_chip_opens_the_customer() {
+    let mut ui = Ui::open(bare);
+    let to = firm(ui.s(), "Vogt Flowers");
+    ui.act(Act::Props(Do::Customer(vec![ONE.into()], Some(to.clone()))));
+    ui.rest();
+    ui.click("prop-Customer");
+    assert_eq!(ui.s().record(), Some(&to));
+    // What somebody writes down there is for them, until they say otherwise.
+    ui.act(Act::New("Call back".into()));
+    assert_eq!(ui.label("new-Customer"), "Customer: Vogt Flowers");
+    ui.act(Act::Create);
+    let db = &ui.s().db;
+    let i = db.issues.iter().find(|i| i.title == "Call back").unwrap();
+    assert_eq!(ui.s().customer_name(i), Some("Vogt Flowers"));
+    ui.act(Act::Crm(zack_app::state::crm::CrmAct::Open(to)));
+    ui.act(Act::New("Something else".into()));
+    ui.rest();
+    ui.click("new-Customer");
+    ui.rest();
+    assert!(!ui.has("new-Customer") && ui.has("new-title"));
+    ui.act(Act::Create);
+    let mut all = ui.s().db.issues.iter();
+    let i = all.find(|i| i.title == "Something else").unwrap();
+    assert!(i.about.is_empty());
+}
+
+#[test]
+fn a_name_takes_no_room_from_a_row() {
+    for width in [960.0, 1100.0, 1440.0] {
+        let look = |with: bool, board: bool| {
+            let mut ui = Ui::sized((width, 900.0), |s| {
+                let r = firm(s, "Copper Kettle Kitchens");
+                for i in s.db.issues.iter_mut().map(Arc::make_mut) {
+                    i.about = if with { vec![r.clone()] } else { vec![] };
+                }
+            });
+            ui.act(Act::Board(board));
+            let all = ui.0.elements();
+            let rows: Vec<_> = all
+                .iter()
+                .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("row-")))
+                .map(|e| (e.key.clone(), e.rect))
+                .collect();
+            let names = ui.shown("customer").len();
+            (rows, names)
+        };
+        for board in [false, true] {
+            let (plain, named) = (look(false, board), look(true, board));
+            assert_eq!(plain.0, named.0, "{width} {board}");
+            assert!(plain.1 == 0 && named.1 > 5, "{width} {board}");
+        }
+    }
+}
+
+#[test]
+fn without_contacts_nobody_reads_of_customers() {
+    let mut ui = Ui::open(|s| {
+        bare(s);
+        let to = firm(s, "Vogt Flowers");
+        s.db.issue_mut(ONE).unwrap().about = vec![to];
+        s.db.crm = false;
+    });
+    assert!(!ui.has("prop-Customer") && ui.shown("customer").is_empty());
+    ui.ask(Kind::All);
+    assert!(!ui.has("choice-customer"));
 }
