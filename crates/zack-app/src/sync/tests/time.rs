@@ -132,6 +132,33 @@ fn a_cell_takes_hours_and_gives_them_back() {
     }
 }
 
+/// What somebody did before starts again with one press: the same place, words and price, a new time.
+#[test]
+fn an_entry_starts_again_with_one_press() {
+    let mut s = State::mock();
+    s.apply(Act::Go(crate::state::Screen::Time));
+    let old = s.time_recent()[0].clone();
+    let all = s.db.work.len();
+    s.db.work_mut(&old.id).unwrap().billable = !old.billable;
+    s.apply(Act::Time(TimeAct::Again(old.id.clone())));
+    let new = s.running().unwrap().clone();
+    assert_eq!(
+        (&new.issue, &new.project, &new.note, new.billable),
+        (&old.issue, &old.project, &old.note, !old.billable)
+    );
+    assert!(new.id != old.id && new.start > old.end.unwrap() && new.locked == old.locked);
+    assert_eq!(s.db.work.len(), all + 1);
+    // Each thing stands there once, and what runs does not.
+    let names: Vec<_> = s
+        .time_recent()
+        .iter()
+        .map(|w| (&w.issue, &w.note))
+        .collect();
+    let once: HashSet<_> = names.iter().collect();
+    assert_eq!(once.len(), names.len());
+    assert!(!names.contains(&(&old.issue, &old.note)));
+}
+
 /// Hours that came after their day was closed are in no budget. They stand beside it.
 #[test]
 fn late_hours_are_in_no_budget() {

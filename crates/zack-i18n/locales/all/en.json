@@ -1848,6 +1848,7 @@
   "time.show": "Show",
   "time.span": "{{from}} to {{to}}",
   "time.start": "Start",
+  "time.start_again": "Start again",
   "time.start_timer": "Start timer",
   "time.start_timer_key": "Start timer, T",
   "time.still_to_come": "This time is still to come.",

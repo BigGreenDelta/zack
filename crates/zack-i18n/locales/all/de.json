@@ -1848,6 +1848,7 @@
   "time.show": "Zeigen",
   "time.span": "{{from}} bis {{to}}",
   "time.start": "Start",
+  "time.start_again": "Nochmal starten",
   "time.start_timer": "Timer starten",
   "time.start_timer_key": "Timer starten, T",
   "time.still_to_come": "Diese Zeit kommt erst noch.",

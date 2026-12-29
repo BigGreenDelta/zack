@@ -418,6 +418,7 @@ pub static SCENES: &[Scene] = &[
         time(s, []);
         at(s, [Act::Open("Z-42".into())]);
     }),
+    ("time-again", |s| time(s, [TimeAct::AgainMenu])),
     ("time-doubt", |s| {
         runs(s, 11);
         time(s, []);

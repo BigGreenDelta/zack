@@ -573,6 +573,11 @@ fn add_line(s: &State, width: f32) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
         .child(ic(&icons::PLUS, 16.0, t.ink3))
         .child(input.grow(1.0).min_w(0.0));
+    if s.time.add.text.trim().is_empty() && !s.time_recent().is_empty() {
+        let again = act(TimeAct::AgainMenu);
+        let again = icon_button(t, &icons::PLAY, t!("time.start_again"), again);
+        e = e.child(again.key("time-again"));
+    }
     if !s.time.add.text.trim().is_empty() {
         e = e.children(caps(t, "ret", false));
     } else if !s.time.add.focused {
@@ -1007,6 +1012,17 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
             .justify_end()
             .child(txt(hours(w.minutes(now)), num(MEDIUM), ink)),
     );
+    if !tight && !s.time_team() && w.who == s.db.me && !w.agent {
+        // What runs cannot start again. The room stays, so all hours stand below each other.
+        e = e.child(match w.runs() {
+            true => el().size(28.0, 28.0),
+            false => {
+                let again = act(TimeAct::Again(w.id.clone()));
+                icon_button(t, &icons::PLAY, t!("time.start_again"), again)
+                    .key(format!("time-again-{}", w.id))
+            }
+        });
+    }
     e = e.child(match mine {
         true => icon_button(
             t,

@@ -16,6 +16,9 @@ pub enum TimeAct {
     Stop(Option<DateTime<Utc>>),
     /// It was right after all.
     GoOn,
+    /// A new timer with the words, the place and the price of this entry, and the ones to choose from.
+    Again(String),
+    AgainMenu,
     /// Go to the week and start typing.
     New,
     /// What was typed becomes an entry or a timer.
@@ -817,6 +820,30 @@ impl State {
         self.change(msg, |db| Self::put_work(db, new));
         self.send_new_work(&w, said.billable);
     }
+    /// What you did last, each thing once, the newest first. What is gone or runs is not in it.
+    pub fn time_recent(&self) -> Vec<&Work> {
+        let mut out: Vec<&Work> = vec![];
+        let there = |w: &Work| {
+            (w.issue.is_empty() || self.db.issue(&w.issue).is_some())
+                && (w.project.is_empty() || self.db.project(&w.project).is_some())
+                && !(w.issue.is_empty() && w.project.is_empty() && w.note.is_empty())
+        };
+        let mine = self.db.work.iter().map(|w| &**w);
+        let mut mine: Vec<&Work> = mine
+            .filter(|w| w.who == self.db.me && !w.agent && there(w))
+            .collect();
+        mine.sort_by_key(|w| std::cmp::Reverse(w.start));
+        for w in mine {
+            let same =
+                |o: &&Work| (&o.issue, &o.project, &o.note) == (&w.issue, &w.project, &w.note);
+            if !out.iter().any(same) {
+                out.push(w);
+            }
+        }
+        out.retain(|w| !w.runs());
+        out.truncate(8);
+        out
+    }
     /// The phrase that says what this entry says now.
     fn time_words(&self, w: &Work) -> String {
         let number = w.issue.strip_prefix("Z-").and_then(|n| n.parse().ok());
@@ -1260,7 +1287,7 @@ impl State {
             act: Act::Time(act),
         };
         match act {
-            Toggle(_) | Stop(_) if self.asks_when() => {}
+            Toggle(_) | Stop(_) | Again(_) if self.asks_when() => self.ov = None,
             Toggle(issue) => {
                 let now = self.now();
                 let issue = issue.unwrap_or_default();
@@ -1280,6 +1307,41 @@ impl State {
                 self.time.doubt = None;
             }
             Stop(at) => self.stop(at.unwrap_or_else(|| self.now())),
+            Again(id) => {
+                self.ov = None;
+                let Some(old) = self.work(&id).filter(|w| w.who == self.db.me) else {
+                    return;
+                };
+                let mut w = self.new_work(&old.issue, &old.project, self.now());
+                (w.note, w.billable) = (old.note, old.billable);
+                let new = w.clone();
+                self.change("", |db| Self::put_work(db, new));
+                self.send_new_work(&w, Some(w.billable));
+                self.time.doubt = None;
+            }
+            AgainMenu => {
+                let all = self.time_recent().into_iter().map(|w| {
+                    let place = Spot {
+                        who: String::new(),
+                        project: w.project.clone(),
+                        issue: w.issue.clone(),
+                    };
+                    let name = match (w.issue.is_empty() && w.project.is_empty(), &*w.note) {
+                        (true, note) => note.to_owned(),
+                        (_, "") => self.time_name(&place),
+                        (_, note) => format!("{}: {note}", self.time_name(&place)),
+                    };
+                    let bead = self.db.project(&w.project).map(|p| Glyph::Bead(p.bead));
+                    item(
+                        bead.unwrap_or(Glyph::None),
+                        name,
+                        false,
+                        Again(w.id.clone()),
+                    )
+                });
+                let all = all.collect();
+                self.menu(About::Nothing, t!("time.start_again"), "time-again", all);
+            }
             GoOn => {
                 if let Some(d) = self.time.doubt.take() {
                     self.time.asked.clone_from(&d.id);
