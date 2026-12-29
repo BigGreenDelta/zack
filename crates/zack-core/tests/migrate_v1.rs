@@ -98,8 +98,8 @@ async fn unowned(source: String, target: String) {
            ('12000000-0000-4000-8000-000000000009','10000000-0000-4000-8000-000000000009','bot','zk_bot',repeat('0',64));
          INSERT INTO comment(id,task_id,author_id,body) VALUES
            ('32000000-0000-4000-8000-000000000009','30000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000009','From the bot');
-         INSERT INTO doc_entry(id,doc_id,at,kind,text,source,actor_id) VALUES
-           ('42000000-0000-4000-8000-000000000009','40000000-0000-4000-8000-000000000001','2025-01-07Z','decision','Bot fact','chat','10000000-0000-4000-8000-000000000009');",
+         INSERT INTO doc_entry(id,doc_id,at,kind,text,source,quote,actor_id) VALUES
+           ('42000000-0000-4000-8000-000000000009','40000000-0000-4000-8000-000000000001','2025-01-07Z','decision','Bot fact','chat','Open Monday','10000000-0000-4000-8000-000000000009');",
     )
     .execute(&v1)
     .await
@@ -146,7 +146,8 @@ async fn unowned(source: String, target: String) {
         "SELECT count(*) FROM comments WHERE id='32000000-0000-4000-8000-000000000009'
            AND author_id='10000000-0000-4000-8000-000000000009' AND body='From the bot'",
         "SELECT count(*) FROM memory_facts WHERE id='42000000-0000-4000-8000-000000000009'
-           AND author_id='10000000-0000-4000-8000-000000000009' AND text=E'Bot fact\n\nSource: chat'",
+           AND author_id='10000000-0000-4000-8000-000000000009' AND source='chat' AND quote='Open Monday'
+           AND text=E'Bot fact\n\nSource: chat\nQuote: Open Monday'",
     ] {
         assert_eq!(count(&v2, sql).await, 1, "{sql}");
     }
