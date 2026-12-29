@@ -119,6 +119,8 @@ fn reason(error: Error) -> &'static str {
             400..=499 => t!("mail.busy"),
             _ => t!("mail.refused"),
         }
+    } else if error.is_response() {
+        t!("mail.response")
     } else if error.is_client() {
         t!("mail.starttls")
     } else {

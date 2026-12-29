@@ -91,6 +91,10 @@ impl Relay {
     }
 
     async fn receive(&self, starttls: bool, recipient: &str) -> String {
+        self.receive_with_login(starttls, recipient, 235).await
+    }
+
+    async fn receive_with_login(&self, starttls: bool, recipient: &str, status: u16) -> String {
         let (mut socket, _) = self.accept().await;
         if starttls {
             expect(&mut socket, "220 ready", "EHLO ").await;
@@ -112,8 +116,8 @@ impl Relay {
             keys::unb64(login.trim_start_matches("AUTH PLAIN ").trim()).unwrap(),
             b"\0team\0never-print-this"
         );
-        if recipient.is_empty() {
-            tls.write_all(b"535 refused never-print-this\r\n")
+        if status != 235 {
+            tls.write_all(format!("{status} refused never-print-this\r\n").as_bytes())
                 .await
                 .unwrap();
             return String::new();
@@ -171,14 +175,17 @@ async fn test_mail_checks_the_certificate_and_never_prints_the_relays_reply() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("TLS"));
 
-    for recipient in ["", "ben@example.test"] {
+    for status in [535, 550, 235] {
         let mut cmd = send();
-        let (output, data) = tokio::join!(cmd.output(), relay.receive(false, recipient));
+        let (output, data) = tokio::join!(
+            cmd.output(),
+            relay.receive_with_login(false, "ben@example.test", status)
+        );
         let output = output.unwrap();
         let all = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
         assert!(!all.contains("never-print-this"));
-        assert_eq!(output.status.success(), !recipient.is_empty(), "{all}");
-        if recipient.is_empty() {
+        assert_eq!(output.status.success(), status == 235, "{all}");
+        if status != 235 {
             assert!(all.contains("SMTP_USER"));
         } else {
             assert!(all.contains("accepted"));
@@ -267,6 +274,28 @@ async fn a_relay_without_starttls_gets_neither_login_nor_mail() {
     let output = output.unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("TLS"));
+}
+
+#[tokio::test]
+async fn extra_data_after_starttls_is_an_unexpected_reply() {
+    let relay = Relay::new().await;
+    let mut cmd = relay.configure(mail::server(), "starttls");
+    cmd.args(mail::TEST);
+    let extra = async {
+        let (mut socket, _) = relay.accept().await;
+        expect(&mut socket, "220 ready", "EHLO ").await;
+        expect(&mut socket, "250-relay\r\n250 STARTTLS", "STARTTLS").await;
+        socket
+            .write_all(b"220 go ahead\r\n250 never-print-this\r\n")
+            .await
+            .unwrap();
+    };
+    let (output, ()) = tokio::join!(cmd.output(), extra);
+    let output = output.unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("unexpected SMTP reply"), "{error}");
+    assert!(!error.contains("never-print-this"));
 }
 
 #[tokio::test]
