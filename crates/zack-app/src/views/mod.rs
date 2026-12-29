@@ -462,7 +462,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             .justify_center()
             .fill(t.needs.solid)
             .role("status")
-            .label(t!("mod.waiting_for_you", n = n));
+            .label(tn!("mod.waiting_for_you", n));
         inbox = inbox.child(if mini {
             count
                 // Beside the icon, however wide the rail is.
@@ -675,9 +675,9 @@ fn presence(s: &State, mini: bool) -> El {
     let lead: Vec<_> = d.waiting().chain(d.working()).take(shown).collect();
     let words = match (wait, work) {
         (0, 0) => t!("mod.all_quiet").to_string(),
-        (w, 0) => t!("mod.waiting", w = w),
-        (0, w) => t!("mod.working", w = w),
-        (a, b) => t!("mod.waiting_working", a = a, b = b),
+        (w, 0) => tn!("mod.waiting", w),
+        (0, w) => tn!("mod.working", w),
+        (a, b) => format!("{} · {}", tn!("mod.waiting", a), tn!("mod.working", b)),
     };
     // Each badge and its dot take 21. Two long numbers move them together, down to where the dots stand
     // on the edges of their neighbors.
@@ -723,7 +723,9 @@ fn presence(s: &State, mini: bool) -> El {
     } else {
         e = e.child(cut(words, num(META), t.ink2).grow(1.0));
     }
-    let label = t!("mod.working_waiting_for_you_open", work = work, wait = wait);
+    let working = tn!("mod.working", work);
+    let waiting = tn!("mod.waiting_for_you", wait);
+    let label = format!("{working}, {waiting}. {}", t!("mod.open_team"));
     focusable(
         e.role("button")
             .label(label)

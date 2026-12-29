@@ -348,7 +348,8 @@ fn name(s: &State, p: &Page) -> String {
     } else {
         &p.name
     };
-    if title.is_empty() {
+    // A page without a title is stored with this one.
+    if title.is_empty() || title == "Untitled" {
         t!("wiki.untitled")
     } else {
         title
