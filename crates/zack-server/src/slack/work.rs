@@ -516,7 +516,7 @@ fn fields(
 }
 
 /// Undoes what Slack does to text: `&lt;`, `<https://x|label>`, `<@U1|anna>`. Names that are not in
-/// the text itself stay as their ID, and an empty one is left out.
+/// the text itself stay as their ID.
 pub(super) fn plain(text: &str) -> String {
     named(text, &Default::default())
 }
@@ -538,11 +538,8 @@ pub(super) fn named(text: &str, names: &std::collections::HashMap<String, String
         match chars.next() {
             Some('@') => {
                 let id = chars.as_str();
-                let name = label.or(names.get(id).map(String::as_str)).unwrap_or(id);
-                if !name.is_empty() {
-                    out.push('@');
-                    out += name;
-                }
+                out.push('@');
+                out += label.or(names.get(id).map(String::as_str)).unwrap_or(id);
             }
             Some('#') => {
                 out.push('#');

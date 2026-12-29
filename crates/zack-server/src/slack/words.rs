@@ -75,6 +75,9 @@ pub fn close() -> &'static str {
 pub fn somebody() -> &'static str {
     t!("slack.somebody")
 }
+pub fn someone() -> &'static str {
+    t!("slack.someone")
+}
 pub fn huddle() -> &'static str {
     t!("slack.huddle")
 }

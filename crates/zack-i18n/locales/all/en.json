@@ -2329,6 +2329,7 @@
   "slack.show_older": "Show older",
   "slack.since": "{{channel}} belongs to {{project}} since {{day}}, tied by {{person}}.",
   "slack.somebody": "Somebody in Slack",
+  "slack.someone": "someone",
   "slack.stop": "Stop and delete its lines",
   "slack.stranger": "Zack does not know the address you use in Slack. Ask an admin of Zack to invite it.",
   "slack.tied": "This channel belongs to *{{project}}* in Zack now. From here on its messages and files stand there as dated lines with a link, and everybody in Zack can read them. Editing or deleting a message here does the same there. An owner or admin ends it with `/zack stop`, then all of it is gone there.",

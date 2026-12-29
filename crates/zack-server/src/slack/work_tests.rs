@@ -573,8 +573,21 @@ async fn nothing_leaves_for_slack_while_sending_is_off() {
     assert_eq!(lines.len(), 2);
     let unknown = lines.iter().find(|x| x["title"] != "Hello").unwrap();
     let title = unknown["title"].as_str().unwrap();
-    assert!(title.contains("@B") && !title.contains("UY"), "{title}");
+    assert_eq!(title, "Ask @someone or @B");
     assert!(unknown["author"].is_null(), "{unknown}");
+    // A message that is nothing but such a name still stands there, with its date and link.
+    let ts = format!("{}.000300", Utc::now().timestamp() + 1);
+    let said = json!({"type":"message","channel":"C1","user":"UX","ts":ts,"text":"<@UY>"});
+    assert_eq!(l.said("e3", said).await, "accepted");
+    let lines = l.lines(site).await;
+    let only: Vec<_> = lines.iter().filter(|x| x["title"] == "@someone").collect();
+    assert_eq!((lines.len(), only.len()), (3, 1), "{lines:?}");
+    let link = format!(
+        "https://acme.slack.com/archives/C1/p{}",
+        ts.replace('.', "")
+    );
+    assert_eq!(only[0]["link"], json!(link));
+    assert!(only[0]["at"].is_string(), "{lines:?}");
     assert_eq!(
         l.fake.lock().unwrap().calls,
         calls,
@@ -724,6 +737,13 @@ async fn a_refused_command_does_nothing_when_it_comes_again() {
     assert_eq!(l.typed("UA", "r3", line).await, words::heard());
     l.typed("UA", "r2", "stop").await;
     assert_eq!(l.ties().await.len(), 1);
+    // Nor does one that was refused, once the person may do it.
+    assert_eq!(l.typed("UB", "r4", "stop").await, words::admins_stop());
+    l.sql("UPDATE actors SET role='admin' WHERE workspace_id=$1 AND handle='b'")
+        .await;
+    l.typed("UB", "r4", "stop").await;
+    assert_eq!(l.ties().await.len(), 1);
+    assert_eq!(l.typed("UB", "r5", "stop").await, words::ended());
 }
 
 #[tokio::test]
