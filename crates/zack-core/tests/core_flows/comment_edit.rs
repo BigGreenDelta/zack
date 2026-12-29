@@ -35,9 +35,17 @@ async fn one_writer_wins_and_readers_keep_the_history() {
     let body = changes.iter().find(|c| c["field"] == "body").unwrap();
     assert_eq!(body["before"], "Original");
     assert_eq!(body["after"], winner["body"]);
-    assert_eq!(w.undo(w.ada, &posted).await, Err(StaleRevision));
     let after = delta(&w, w.bob, &before).await.unwrap();
     assert_eq!(after.rows, snapshot(&w, w.bob, 100).await.rows);
+    assert_eq!(w.undo(w.ada_agent, &posted).await, Err(Forbidden));
+    assert_eq!(w.undo(w.ada, &event).await, Err(InvalidTransition));
+    let withdrawn = w.undo(w.ada, &posted).await.unwrap();
+    let changes = withdrawn["changes"].as_array().unwrap();
+    let body = changes.iter().find(|c| c["field"] == "body").unwrap();
+    assert_eq!(body["before"], winner["body"]);
+    assert_eq!(w.get(w.bob, "Z-1").await["comments"]["total_count"], 0);
+    assert_eq!(w.last_event(w.bob, "comment.edit").await, event);
+    assert_eq!(w.undo(w.ada, &posted).await, Err(InvalidTransition));
 }
 
 #[tokio::test]
