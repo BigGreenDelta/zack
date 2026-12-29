@@ -8,7 +8,6 @@ use crate::access::{
     Cursor, Get, Viewer, cited, db, json, object, page_size, refuse, rows_by_id, visible, wire,
     wrong,
 };
-use crate::backlinks::refresh;
 use crate::contacts::{maybe, some, values};
 use crate::projects::guard;
 use crate::sync::{Audience, Frame, bump_epoch, diff};
@@ -586,7 +585,6 @@ pub(crate) async fn write(
         false => vec![],
     };
     frame.stage(tx, call.auth).await?;
-    refresh(tx, call.auth.into(), EntityKind::Company, saved.id).await?;
     // Beyond that a search still finds them through their company.
     for id in people.into_iter().take(200) {
         crate::contacts::indexed(tx, call, id).await?;

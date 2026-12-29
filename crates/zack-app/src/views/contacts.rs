@@ -274,6 +274,7 @@ fn contact_row(s: &State, c: &Contact, next: Option<&Issue>, wide: bool) -> El {
     // The names stand under the name of their stage.
     let mut e = e.child(el().w(16.0)).child(who);
     if wide {
+        let up = s.since(s.db.notes_of(&c.id).first().map(|n| n.at));
         e =
             e.child(
                 half().children(
@@ -283,7 +284,7 @@ fn contact_row(s: &State, c: &Contact, next: Option<&Issue>, wide: bool) -> El {
             )
             .child(badge(s, &c.owner))
             .child(row().w(34.0).justify_end().child(txt(
-                worded(&c.up),
+                worded(&up),
                 num(META),
                 t.ink3,
             )));
@@ -432,7 +433,7 @@ fn contact(s: &State, c: &Contact) -> El {
             &x.company,
             |s| &mut s.contacts.company,
         ))
-        .child(detail(s, t!("people.role"), "contact-role", &x.role, |s| {
+        .child(detail(s, t!("contacts.role"), "contact-role", &x.role, |s| {
             &mut s.contacts.role
         }))
         .child(detail(
@@ -471,11 +472,13 @@ fn contact(s: &State, c: &Contact) -> El {
         )
         .child(details)
         .child(section(s, t!("contacts.next_step"), "").child(next_step(s, c)));
-    if !c.notes.is_empty() {
-        let count = c.notes.len().to_string();
-        let count = if c.notes.len() > 1 { &count } else { "" };
+    let notes = s.db.notes_of(&c.id);
+    if !notes.is_empty() {
+        let count = notes.len().to_string();
+        let count = if notes.len() > 1 { &count } else { "" };
         body = body.child(
-            section(s, t!("contacts.notes"), count).children(c.notes.iter().map(|n| note(s, c, n))),
+            section(s, t!("contacts.notes"), count)
+                .children(notes.into_iter().map(|n| note(s, c, n))),
         );
     }
     drawer(
@@ -563,7 +566,7 @@ fn next_step(s: &State, c: &Contact) -> El {
         .placeholder(t!("contacts.send_the_offer_on_friday"), t.ink3)
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.contacts.step)
-        .on_submit(|s: &mut State, tx| {
+        .on_submit(move |s: &mut State, tx| {
             tx.instant();
             s.run(act(ContactAct::SaveFollowUp), tx);
             tx.blur();
@@ -629,7 +632,7 @@ fn note(s: &State, c: &Contact, n: &Note) -> El {
         .gap(8.0)
         .items_center()
         .child(txt(s.db.name(&n.who), MEDIUM, t.ink))
-        .children(n.meeting.then(|| txt(t!("contacts.meeting"), BODY, t.ink3)));
+        .children((n.kind == NoteKind::Meeting).then(|| txt(t!("contacts.meeting"), BODY, t.ink3)));
     let fixing = s.contacts.fix.as_ref() == Some(&n.id);
     if !fixing && (s.db.is_mine(&n.who) || s.db.keeps(c)) {
         let menu = act(ContactAct::NoteMenu(n.id.clone()));
@@ -695,7 +698,7 @@ fn entry(s: &State, n: &Note, words: El) -> El {
         .hover_group()
         .child(row().h(20.0).items_center().child(badge(s, &n.who)))
         .child(words.grow(1.0).w(0.0).min_w(0.0))
-        .child(txt(worded(&n.at), num(META).lh(20.0), s.t.ink3))
+        .child(txt(worded(&s.day_of(n.at)), num(META).lh(20.0), s.t.ink3))
 }
 
 fn composer(s: &State) -> El {

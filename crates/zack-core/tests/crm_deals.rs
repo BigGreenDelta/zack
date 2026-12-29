@@ -679,11 +679,15 @@ async fn the_list_finds_what_was_asked_for() {
     let roof = w.deal(w.ada, json!({"companies":[firm["id"]]})).await;
     let won = w.deal(w.bob, json!({"name":"Door_1","stage":st[5]})).await;
     let gone = w.deal(w.bob, json!({"name":"Gone","archived":true})).await;
-    w.sql("UPDATE deals SET last_at=now()-interval '9 days' WHERE workspace_id=$1 AND name='Roof'")
+    w.sql("UPDATE deals SET last_at=now()-interval '9 days',created_at=now()-interval '20 days' WHERE workspace_id=$1 AND name='Roof'")
         .await;
     for (ask, found) in [
         (json!({}), vec![&won, &roof]),
-        (json!({"text":"100%"}), vec![&roof]),
+        (json!({"text":"rÓof"}), vec![&roof]),
+        (
+            json!({"rules":{"any":[{"all":[{"field":"stage","is":"any_of","value":[st[5]]}]}]}}),
+            vec![&won],
+        ),
         (json!({"text":"r_1"}), vec![&won]),
         (json!({"text":"r_o"}), vec![]),
         (json!({"state":"won"}), vec![&won]),
@@ -704,6 +708,19 @@ async fn the_list_finds_what_was_asked_for() {
         };
         let items = seen["items"].as_array().unwrap().iter().collect();
         assert_eq!(ids(items), ids(found), "{ask}");
+    }
+    // In the order that was asked for.
+    for (down, first) in [(false, &won), (true, &roof)] {
+        let ask = json!({"sort":[{"field":"name","down":down}],"limit":1});
+        let page = w.list(w.ada, ask.clone()).await;
+        assert_eq!(
+            (&page["items"][0]["id"], &page["total_count"]),
+            (&first["id"], &json!(2))
+        );
+        let next = w
+            .list(w.ada, with(ask, json!({"cursor":page["cursor"]})))
+            .await;
+        assert_ne!(next["items"][0]["id"], first["id"]);
     }
 }
 
@@ -1044,4 +1061,83 @@ async fn the_report_knows_the_way_through_the_stages_and_what_people_did() {
     assert_eq!(did(w.ada, w.bob).await, [0, 2, 0, 0, 1]);
     assert_eq!(did(w.bob, w.ada).await, [0, 0, 0, 1, 0]);
     assert_eq!(did(w.ada, w.ada).await, [1, 0, 0, 1, 0]);
+}
+
+/// Who else may read something is up to the person it belongs to.
+#[tokio::test]
+async fn only_whose_a_deal_is_changes_who_sees_it() {
+    let w = World::new().await;
+    w.sql(&format!(
+        "UPDATE connections SET scopes=ARRAY['{}'] WHERE workspace_id=$1",
+        access::PRIVATE_SCOPE
+    ))
+    .await;
+    for (from, to) in [("private", "workspace"), ("workspace", "private")] {
+        let deal = w.deal(w.ada, json!({ "scope": from })).await;
+        let turn = World::on(&deal, json!({"scope":to,"told":true}));
+        for who in [w.ada_agent, w.bob, w.bob_agent] {
+            let code = w.err(who, "deal.save", turn.clone()).await;
+            assert!([NotFound, Forbidden].contains(&code), "{from}: {code:?}");
+        }
+        let turned = w.ok(w.ada, "deal.save", turn).await;
+        assert_eq!(turned["scope"], to);
+    }
+}
+
+#[tokio::test]
+async fn a_deal_moves_its_people_and_companies_only_forward() {
+    let w = World::new().await;
+    let st = w.stages().await;
+    let mut ids = vec![];
+    for (table, lifecycle) in [
+        ("companies", "NULL"),
+        ("companies", "'evangelist'"),
+        ("contacts", "'lead'"),
+        ("contacts", "'other'"),
+    ] {
+        let id = id();
+        w.sql(&format!(
+            "INSERT INTO {table}(workspace_id,id,creator_id,name,lifecycle) VALUES($1,'{id}','{}','X',{lifecycle})",
+            w.ada.actor
+        ))
+        .await;
+        ids.push(id);
+    }
+    let now = async || -> Vec<(Option<String>, i64)> {
+        sqlx::query_as(
+            "SELECT lifecycle,rev FROM (SELECT id,lifecycle,rev FROM companies UNION ALL SELECT id,lifecycle,rev FROM contacts) a
+             JOIN unnest($1::uuid[]) WITH ORDINALITY i(id,n) USING(id) ORDER BY n",
+        )
+        .bind(ids.iter().map(|i| i.parse().unwrap()).collect::<Vec<Id>>())
+        .fetch_all(&w.admin)
+        .await
+        .unwrap()
+    };
+    let is = |a: Option<&str>, ra, c: &str, rc| {
+        let one = |v: Option<&str>, r| (v.map(str::to_owned), r);
+        [
+            one(a, ra),
+            one(Some("evangelist"), 1),
+            one(Some(c), rc),
+            one(Some("other"), 1),
+        ]
+    };
+    let links = json!({"companies":ids[..2],"contacts":ids[2..]});
+    // Nobody hears through a customer that there is a private deal.
+    w.deal(w.ada, with(links.clone(), json!({"scope":"private"})))
+        .await;
+    assert_eq!(now().await, is(None, 1, "lead", 1));
+    let deal = w.deal(w.ada, json!({})).await;
+    let deal = w.edit(w.ada, &deal, links).await;
+    assert_eq!(now().await, is(Some("opportunity"), 2, "opportunity", 2));
+    let won = w.edit(w.ada, &deal, json!({"stage":st[5]})).await;
+    assert_eq!(now().await, is(Some("customer"), 3, "customer", 3));
+    // Neither losing it nor taking the move back makes them less.
+    w.undo(w.ada, &won).await.unwrap();
+    let deal = w.read(w.ada, &won).await;
+    w.edit(w.ada, &deal, json!({"stage":st[6]})).await;
+    assert_eq!(now().await, is(Some("customer"), 3, "customer", 3));
+    // Every computer hears of it, with the deal that did it.
+    let news = "SELECT count(*) FROM sync_log,jsonb_array_elements(mutations) m WHERE workspace_id=$1 AND m->>'kind' IN ('company','contact')";
+    assert_eq!(w.count(news).await, 4);
 }

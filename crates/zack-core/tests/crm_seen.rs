@@ -423,3 +423,124 @@ async fn renaming_a_pipeline_and_changing_the_currency_are_reversible() {
         before["settings"]["currency"]
     );
 }
+
+#[tokio::test]
+async fn first_setup_moves_an_old_backlink_to_the_note_that_wrote_it() {
+    let l = Lab::new().await;
+    let [page, contact, note, company] = std::array::from_fn(|_| Id::new_v4());
+    l.ok("page.save",json!({"id":page,"expected":"0","slug":"price-list","title":"Prices","markdown":"Prices","scope":"workspace","purpose":"knowledge"})).await;
+    let w = l.owner.workspace;
+    let mut tx = l.db.begin().await.unwrap();
+    // Simulate the former document with the timeline folded into its contact.
+    sqlx::query("INSERT INTO contacts(workspace_id,id,creator_id,name,company) VALUES($1,$2,$3,'Customer','[[price-list]]')")
+        .bind(w).bind(contact).bind(l.owner.actor).execute(&mut *tx).await.unwrap();
+    zack_memory::index::refresh(&mut tx, w, EntityKind::Contact, contact)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE contacts SET company=NULL WHERE workspace_id=$1 AND id=$2")
+        .bind(w)
+        .bind(contact)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO companies(workspace_id,id,creator_id,name,scope) VALUES($1,$2,$3,'Other','private')")
+        .bind(w).bind(company).bind(l.owner.actor).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO contact_notes(workspace_id,id,author_id,contact_id,contacts,companies,kind,text,at)
+        VALUES($1,$2,$3,$4,ARRAY[$4::uuid],ARRAY[$5::uuid],'note','[[price-list]]',now())")
+        .bind(w).bind(note).bind(l.owner.actor).bind(contact).bind(company).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    l.ok("crm.setup", json!({})).await;
+    let input = json!({"ref":"wiki:price-list"});
+    let backlinks = l.ok("page.get", input.clone()).await;
+    assert_eq!(
+        backlinks["backlinks"],
+        json!([format!("contact_note:{note}")]),
+        "{backlinks}"
+    );
+    let other = l
+        .call(l.other, "page.get", input, Id::new_v4(), true)
+        .await
+        .unwrap();
+    assert_eq!(other["backlinks"], json!([]), "{other}");
+}
+
+#[tokio::test]
+async fn legacy_receipts_for_a_contact_and_note_end_with_the_project_link() {
+    let l = Lab::new().await;
+    let [project, contact, note, ck, nk] = std::array::from_fn(|_| Id::new_v4());
+    l.ok("project.save",json!({"id":project,"expected":"0","name":"Company","slug":"sales","tier":"firma","health":"unknown","archived":false})).await;
+    let contact_input = json!({"id":contact,"expected":"0","name":"Baker","project":project});
+    let note_input = json!({"id":note,"expected":"0","contact":contact,"text":"Call on Monday"});
+    let writes = [
+        ("contact.save", contact_input, ck),
+        ("note.save", note_input, nk),
+    ];
+    for (op, input, key) in &writes {
+        l.call(l.owner, op, input.clone(), *key, false)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE contacts SET project_id=NULL,rev=rev+1 WHERE workspace_id=$1 AND id=$2")
+        .bind(l.owner.workspace)
+        .bind(contact)
+        .execute(&l.db)
+        .await
+        .unwrap();
+    for (op, input, key) in writes {
+        assert_eq!(
+            l.call(l.owner, op, input.clone(), key, false)
+                .await
+                .unwrap_err(),
+            ErrorCode::NotFound
+        );
+        assert!(l.call(l.owner, op, input, key, true).await.is_ok());
+    }
+}
+
+#[tokio::test]
+async fn company_mentions_in_own_fields_reach_the_page_only_for_its_readers() {
+    let l = Lab::new().await;
+    let [page, company] = std::array::from_fn(|_| Id::new_v4());
+    l.ok("page.save",json!({"id":page,"expected":"0","slug":"service","title":"Service","markdown":"Repairs","scope":"workspace","purpose":"knowledge"})).await;
+    let w = l.owner.workspace;
+    let mut tx = l.db.begin().await.unwrap();
+    let since = sync::head(&mut tx, w).await.unwrap();
+    sqlx::query("INSERT INTO companies(workspace_id,id,creator_id,name,scope,fields) VALUES($1,$2,$3,'Studio','private',$4)")
+        .bind(w).bind(company).bind(l.owner.actor).bind(json!({"terms":"[[service]]"})).execute(&mut *tx).await.unwrap();
+    let mut f = Frame::default();
+    f.event(
+        "company.save",
+        vec![Ref::Object {
+            kind: "company".into(),
+            id: company,
+        }],
+        vec![],
+        false,
+        Audience::private(l.owner.actor, l.owner.actor),
+    );
+    f.upsert("company", company, Rev::from(1));
+    f.stage(&mut tx, l.owner).await.unwrap();
+    sync::next_seq(&mut tx, w).await.unwrap();
+    tx.commit().await.unwrap();
+    let wanted = format!("company:{company}");
+    let input = json!({"ref":"wiki:service"});
+    let backlinks = l.ok("page.get", input.clone()).await;
+    assert_eq!(backlinks["backlinks"], json!([wanted]), "{backlinks}");
+    let other = l
+        .call(l.other, "page.get", input, Id::new_v4(), true)
+        .await
+        .unwrap();
+    assert_eq!(other["backlinks"], json!([]), "{other}");
+    assert!(
+        l.page(l.owner, since, true)
+            .await
+            .to_string()
+            .contains(&wanted)
+    );
+    assert!(
+        !l.page(l.other, since, true)
+            .await
+            .to_string()
+            .contains(&company.to_string())
+    );
+}

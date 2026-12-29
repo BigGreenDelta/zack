@@ -1,10 +1,10 @@
 //! Which customers a record may name. A shared record never points at a private one, so whoever
 //! sees a record sees everything it names, and nothing has to be hidden when it is read.
 use crate::access::{
-    Get, Viewer, accountable, because, db, object, person, refuse, standing_sql, wire, wrong,
+    Get, Viewer, accountable, because, db, object, person, refuse, standing_sql, wrong,
 };
 use crate::contacts::some;
-use crate::sync::{Audience, Frame};
+use crate::sync::Audience;
 use crate::{Tx, human_of, issue_live, issue_visible, rights};
 use sqlx::Row;
 use std::collections::HashMap;
@@ -297,56 +297,4 @@ pub(crate) async fn next_tasks(
         Ok((row.get("about"), task))
     };
     rows.iter().map(task).collect()
-}
-
-/// What a deal says about its people and companies: `Opportunity` once there is one, `Customer` once
-/// it is won. It only moves forward, and it is nobody's word, so a person can set another one. A private
-/// deal says so only about private ones, or everybody could tell that there is one. Call it with the
-/// frame of the deal, before that is staged. An event of its own for each keeps the undo of the deal
-/// apart.
-pub(crate) async fn forward(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    frame: &mut Frame,
-    (contacts, companies): (&[Id], &[Id]),
-    to: Lifecycle,
-    scope: Scope,
-) -> Result<(), ErrorCode> {
-    let place = |l: &Lifecycle| Lifecycle::ALL.iter().position(|a| a == l);
-    let before: Vec<String> = Lifecycle::ALL
-        .iter()
-        .filter(|l| **l != Lifecycle::Other && place(l) < place(&to))
-        .map(wire)
-        .collect();
-    for ((kind, table), ids) in KINDS.into_iter().zip([contacts, companies]) {
-        let rows = sqlx::query(&format!(
-            "WITH old AS (SELECT id,lifecycle FROM {table} WHERE workspace_id=$1 AND id=ANY($2) AND archived_at IS NULL
-               AND (lifecycle IS NULL OR lifecycle=ANY($3)) AND ($5 OR scope='private'))
-             UPDATE {table} r SET lifecycle=$4,rev=r.rev+1,updated_at=now() FROM old WHERE r.workspace_id=$1 AND r.id=old.id
-             RETURNING r.id,r.rev,r.scope,r.creator_id,old.lifecycle"
-        ))
-        .bind(workspace)
-        .bind(ids)
-        .bind(&before)
-        .bind(wire(&to))
-        .bind(scope != Scope::Private)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
-        for row in &rows {
-            let subject = object(kind, row.get("id"));
-            let old: Option<String> = row.get("lifecycle");
-            let change = Change {
-                subject: subject.clone(),
-                field: "lifecycle".into(),
-                before: old.map(Into::into),
-                after: Some(wire(&to).into()),
-            };
-            let who = circle(tx, workspace, row.code("scope")?, row.get("creator_id")).await?;
-            let op = format!("{kind}.save");
-            frame.event(&op, vec![subject], vec![change], true, who);
-            frame.upsert(kind, row.get("id"), row.rev_of("rev")?);
-        }
-    }
-    Ok(())
 }

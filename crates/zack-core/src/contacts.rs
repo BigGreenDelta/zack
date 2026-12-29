@@ -928,7 +928,6 @@ pub async fn note_save(
     }
     notes::happened(tx, workspace, &mut frame, old, &saved).await?;
     frame.stage(tx, call.auth).await?;
-    refresh(tx, call.auth.into(), EntityKind::ContactNote, saved.id).await?;
     Ok(saved)
 }
 /// Stores the note as it is given. Whoever calls has checked it.

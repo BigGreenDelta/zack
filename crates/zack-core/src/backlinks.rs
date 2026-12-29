@@ -252,7 +252,61 @@ impl Around {
     }
 }
 
-/// Bring the search document and the links of a written issue, comment or contact up to date.
+/// Before CRM a single contact document owned every link in its timeline. The SQL
+/// migration separates the text. Re-parse the affected Markdown with the regular parser
+/// when this workspace first uses CRM, so page and graph replicas see the change too.
+pub(crate) async fn separate_timelines(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    frame: &mut Frame,
+) -> Result<(), ErrorCode> {
+    let rows: Vec<(bool, Id)> = sqlx::query_as(
+        "SELECT false,e.object_id FROM memory_entities e
+           JOIN contacts c ON c.workspace_id=$1 AND c.id=e.object_id
+           JOIN memory_edges x ON x.workspace_id=$1 AND x.from_id=e.id AND x.predicate='wikilink'
+           WHERE e.workspace_id=$1 AND e.kind='contact'
+         UNION SELECT true,m.object_id FROM link_mentions m
+           JOIN contact_notes n ON n.workspace_id=$1 AND n.id=m.object_id
+           WHERE m.workspace_id=$1 AND m.kind='contact_note' AND n.source IS NULL",
+    )
+    .bind(workspace)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let records = rows
+        .into_iter()
+        .map(|(note, id)| {
+            let kind = if note {
+                EntityKind::ContactNote
+            } else {
+                EntityKind::Contact
+            };
+            (kind, id)
+        })
+        .collect();
+    refresh_in_frame(tx, workspace, frame, records).await
+}
+
+/// A single customer write can also create a company. Capture the old and new graph
+/// once, and publish its changes with the records that caused them.
+pub(crate) async fn refresh_in_frame(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    frame: &mut Frame,
+    records: Vec<(EntityKind, Id)>,
+) -> Result<(), ErrorCode> {
+    if records.is_empty() {
+        return Ok(());
+    }
+    let ids = records.iter().map(|(_, id)| *id).collect();
+    let around = Around::read(tx, workspace, ids, false).await?;
+    for (kind, id) in records {
+        zack_memory::index::refresh(tx, workspace, kind, id).await?;
+    }
+    around.touch(tx, workspace, frame, false).await
+}
+
+/// Bring the search document and links of a written record up to date.
 pub(crate) async fn refresh(
     tx: &mut Tx<'_>,
     origin: Origin,
