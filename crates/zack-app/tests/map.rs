@@ -390,6 +390,9 @@ fn only_quiet_points_fold() {
     assert!(ui.has(&idle));
     ui.click(&line);
     ui.settle();
+    // What goes stays for a moment.
+    ui.0.frame(0.5);
+    ui.settle();
     assert!(!ui.0.state.map.open && !ui.has(&idle), "folded again");
 }
 
@@ -477,6 +480,7 @@ fn the_time_on_the_map_goes_on_by_itself() {
     assert!(ui.says("42 min"));
     ui.0.state.db.clock.0.as_mut().unwrap().0 += TimeDelta::seconds(61);
     ui.0.frame(61.0);
+    ui.settle();
     assert!(ui.says("41 min"));
 }
 
