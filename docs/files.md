@@ -8,7 +8,7 @@ Open **Folders** in the browser, at `/folders` on your server.
 
 - **Google Drive:** press **Sign in with Google**, choose a folder and give it a name. An owner or admin [sets Google up once](services.md#gmail).
 - **A shared link:** paste the link of a Drive folder that is set to "Anyone with the link". It needs no setup.
-- **A folder on your computer:** run `zack share .` in it. That computer has to be on when an agent reads.
+- **A folder on your computer:** run `zack share .` in it and say yes in the browser. It is shared for seven days, or longer with `--days 30`. The computer has to be on when an agent reads, and its screen says so when somebody reads from elsewhere. Hidden files and files with keys, such as `.env` or `id_rsa`, never leave it.
 
 ## Who sees it
 
@@ -24,4 +24,4 @@ If the folder is "Meet Recordings", choose under **Meetings** where they go. Eac
 
 ## Stop
 
-Press **End** beside a person on the page of the folder, or **Stop sharing** for all of it. On the computer, `zack share` lists what is shared from there and `zack share --stop .` ends it.
+Press **End** beside a person on the page of the folder, or **Stop sharing** for all of it. On the computer, `zack share` lists what is shared from there, `zack share --stop .` ends one folder and `zack share --stop` all of them. `zack computer close` and `zack computer agents off` end them too.
