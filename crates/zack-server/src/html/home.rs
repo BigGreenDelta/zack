@@ -56,6 +56,10 @@ impl Writer<'_> {
 }
 /// The common part of Markdown. All text is escaped, so stored HTML stays text.
 fn markdown(text: &str, out: &mut Bounded) {
+    linked_markdown(text, out, &saved::Links::default());
+}
+fn linked_markdown(text: &str, out: &mut Bounded, links: &saved::Links) {
+    let inline = |s: &str| inline(s, links);
     let mut w = Writer { out, open: None };
     let mut fence = None;
     for line in text.lines() {
@@ -135,19 +139,19 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
     let digits = number.len() <= 9 && number.bytes().all(|b| b.is_ascii_digit());
     Some((number.parse().ok().filter(|_| digits)?, item))
 }
-fn inline(text: &str) -> String {
+fn inline(text: &str, links: &saved::Links) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some(at) = rest.find(['`', '*', '[', '{', '!']) {
-        out.push_str(&prose(&rest[..at]));
+        out.push_str(&links.prose(prose(&rest[..at])));
         rest = &rest[at..];
-        let (html, used) = span(rest).unwrap_or_else(|| (rest[..1].into(), 1));
+        let (html, used) = span(rest, links).unwrap_or_else(|| (rest[..1].into(), 1));
         out.push_str(&html);
         rest = &rest[used..];
     }
-    out + &prose(rest)
+    out + &links.prose(prose(rest))
 }
 /// The span that starts here, and how many bytes of the text it takes.
-fn span(text: &str) -> Option<(String, usize)> {
+fn span(text: &str, links: &saved::Links) -> Option<(String, usize)> {
     let between = |open: &str, close: &str| {
         let (inner, _) = text.strip_prefix(open)?.split_once(close)?;
         (!inner.is_empty()).then_some((inner, open.len() + inner.len() + close.len()))
@@ -160,7 +164,9 @@ fn span(text: &str) -> Option<(String, usize)> {
     }
     if let Some((link, used)) = between("[[", "]]") {
         let (slug, label) = link.split_once('|').unwrap_or((link, link));
-        let path = if Ref::is_issue_key(slug) {
+        let path = if let Some(path) = links.path(slug) {
+            path
+        } else if Ref::is_issue_key(slug) {
             issue_path(slug)?
         } else {
             wiki_path(slug)?
@@ -211,6 +217,14 @@ fn span(text: &str) -> Option<(String, usize)> {
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;
+    if !label.contains(['[', ']'])
+        && let Some(path) = links.path(url)
+    {
+        return Some((
+            format!(r#"<a href="{path}">{}</a>"#, prose(label)),
+            label.len() + url.len() + 4,
+        ));
+    }
     let web = url.starts_with("https://") || url.starts_with("http://");
     (web && !label.contains(['[', ']']) && !url.contains(char::is_whitespace)).then(|| {
         (
@@ -985,24 +999,29 @@ pub(super) async fn issue_page(
 /// Only server paths are links. A supplied label or quote is always plain text.
 fn citation(
     fact: &Fact,
+    links: &saved::Links,
     parents: &std::collections::HashMap<String, Id>,
     fallback: &str,
     full: bool,
 ) -> String {
     let reference = fact.source_ref.to_string();
     let label = cut(fact.source.as_deref().unwrap_or(fallback), 400);
-    let path = match &fact.source_ref {
-        Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
-        Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
-        Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
-        Ref::Object { kind, .. } if kind == "comment" => parents
-            .get(&reference)
-            .map(|id| format!("/issues/{id}#comments")),
-        Ref::Object { kind, .. } if kind == "fact" => {
-            parents.get(&reference).map(|id| format!("/wiki/{id}"))
-        }
-        _ => None,
-    };
+    let path = fact
+        .source
+        .as_deref()
+        .and_then(|s| links.path(s.trim()))
+        .or_else(|| match &fact.source_ref {
+            Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
+            Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
+            Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
+            Ref::Object { kind, .. } if kind == "comment" => parents
+                .get(&reference)
+                .map(|id| format!("/issues/{id}#comments")),
+            Ref::Object { kind, .. } if kind == "fact" => {
+                parents.get(&reference).map(|id| format!("/wiki/{id}"))
+            }
+            _ => None,
+        });
     let source = match path {
         Some(path) => format!("<a href=\"{path}\">{label}</a>"),
         None => label,
@@ -1074,9 +1093,10 @@ async fn wiki_page(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let (name, tool) = actor(&mut tx, p.workspace, page.author).await?;
+    let links = saved::Links::load(&mut tx, caller, &page.markdown, &known.items).await?;
     drop(tx);
     let mut text = Bounded::new(room(18_000));
-    markdown(&page.markdown, &mut text);
+    linked_markdown(&page.markdown, &mut text, &links);
     let mut main = format!(
         "<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {} by {}{}{}</span></div><h1>{}</h1>{}{}</article>",
         cut(&page.slug, 120),
@@ -1134,9 +1154,9 @@ async fn wiki_page(
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
             "<li><div><span>{}<small>Since {} · {}</small></span><span class=\"chip\">{}</span></div></li>",
-            cut(&fact.text, 800),
+            links.prose(cut(&fact.text, 800)),
             fact.valid_from.format("%b %-d, %Y"),
-            citation(fact, &parents, fallback, full),
+            citation(fact, &links, &parents, fallback, full),
             words(kind.as_str().unwrap_or_default())
         ));
     }
@@ -1175,7 +1195,13 @@ mod tests {
             "author":id,"valid_from":"2026-01-01T00:00:00Z"
         }))
         .unwrap();
-        let html = citation(&fact, &Default::default(), "Guide", false);
+        let html = citation(
+            &fact,
+            &Default::default(),
+            &Default::default(),
+            "Guide",
+            false,
+        );
         assert!(html.contains(&format!("href=\"/wiki/{id}\"")));
         assert!(html.contains("&lt;b&gt;Notes&lt;/b&gt;"));
         assert!(html.contains("A &amp; B"));
@@ -1196,6 +1222,7 @@ mod tests {
     #[test]
     fn markdown_shows_v1_picture_width_and_allows_empty_captions() {
         let url = "/api/v1/files/00000000-0000-4000-8000-000000000001";
+        let inline = |s: &str| inline(s, &Default::default());
         let html = inline(&format!(r#"![a]({url} "=480") ![]({url}) end"#));
         assert_eq!(
             html,

@@ -793,3 +793,6 @@ async fn import_fact_sources(source: String, target: String) {
 
 #[path = "migrate_v1/extensions.rs"]
 mod extensions;
+
+#[path = "migrate_v1/chats.rs"]
+mod chats;

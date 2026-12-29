@@ -45,6 +45,30 @@ Review the warnings before inviting anyone. For events tied to a deleted restric
 project, only human workspace owners who were already in the audience can read
 the archived event. If no eligible reader remains, the report counts the omission.
 
+## Saved chats
+
+The full import keeps a transcript when its creator is a person or their agent
+and any filing job names that same person. It requires the v1 fast-save marker
+or a filing job with chat session and part metadata and no other origin.
+Meetings, other documents and unverified sources follow the restricted archive
+rules. Use the original v1 backup even if an earlier run archived the sources.
+
+The `saved_chats` report counts original parts by app and filing state. Unknown
+app names are grouped under `other` to keep free text out of the report.
+`archive_only` counts sources left to the archive by reason. With a target,
+`deleted_in_v2` counts parts suppressed by an owner's deletion. Identical uploads
+keep one copy and both addresses. `tables.source` counts addresses, including
+duplicates. A repeat leaves the current filing result untouched.
+
+Older single saves without a session use `source:<id>` and part 1. The importer
+uses explicit message times or the CLI's UTC header. A save time alone says
+nothing about when the conversation happened. Active jobs become waiting,
+failed and obsolete jobs become failed. Completed saves with accepted or
+pending citations become filed. The rest of the completed saves become skipped.
+Only visible pages appear in a chat. New imports leave transcript history and
+the filing job's request and answer out of the archive. Earlier archive records
+remain unchanged.
+
 ## What stays behind
 
 The full report counts each extension table, including empty ones. The archive is
@@ -61,7 +85,7 @@ additional `task#key` and `task#number` counts measure spellings, not source row
 | ours_agent_project | Archive agent grants after checking access |
 | ours_agent_rules | Archive the rules as text |
 | ours_agent_set | Archive which agents had limits after checking access |
-| ours_chore | Archive job requests and results without resuming leases |
+| ours_chore | Archive jobs without resuming leases. Omit private chat requests and answers |
 | ours_chore_access | Archive the request for its person |
 | ours_chore_agent | Archive worker settings |
 | ours_chore_pick | Archive project order |
