@@ -2036,7 +2036,7 @@ record! {
         /// The person may pick more than one option. The answer names them all, with commas between.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub several: bool,
-        /// Asks to open these for you, all with one yes. With an issue they close when it does. Takes no options.
+        /// Opens these for you with one yes, until the issue closes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[schemars(length(max = 8))]
         pub open: Vec<Want>,
@@ -2044,14 +2044,16 @@ record! {
     }
 }
 record! {
-    /// Something that is there and not open to you yet.
     pub struct Want {
-        /// Today only "service".
+        /// service
+        #[schemars(with = "String")]
         pub kind: PassKind,
-        /// Its short name, like railway.
+        /// Like railway.
         #[serde(deserialize_with = "text::<_, 180>")]
         #[schemars(length(max = 180))]
         pub name: String,
+        /// look
+        #[schemars(with = "String")]
         pub level: Level,
     }
 }
