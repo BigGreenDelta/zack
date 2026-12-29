@@ -49,6 +49,8 @@ zack report       # print what a bug report needs. Nothing is sent
 
 For a computer without an unlocked keyring, use `zack connect --store file` or set `ZACK_CREDENTIAL_STORE=file` before running the installer or signing in. This allows plaintext in the private profile and stays with it, including when the listener starts without a desktop session. It cannot move an existing keyring sign-in to disk. Use `zack connect --switch --store file` for a new one.
 
+With the desktop app installed beside the command and a browser available, run `zack connect --store file` in a local terminal to sign in to both for the first time.
+
 An older file profile tries to move to the keyring on its next write, before any refresh. If the keyring is unavailable, the sign-in keeps refreshing in the same file and the next write tries again. An older profile whose listener runs after sign-out on Linux records `file` so it also works before anyone signs in after a restart.
 
 Restart older listeners after upgrading. The proof key stays the same. Use `zack connect --switch` to replace it. After a move to the keyring, going back to an older version requires a new sign-in. If the keyring is locked, unlock it in the same user session and try again. If the entry was deleted, sign in again or disconnect.
