@@ -3075,6 +3075,12 @@ async fn the_agent_carries_the_program_it_was_last_at_work_in() {
     assert!(card.body.contains("<b>build-01</b>"));
     let drawing = lab.get("/marks/codex.svg", "").await.is(200);
     assert_eq!(drawing.header("content-type"), "image/svg+xml");
+    // A page with a logo names the sheet that knows the drawings, any other page does without.
+    let sheet = agents.body.split_once("href=\"/marks.css").unwrap().1;
+    let sheet = format!("/marks.css{}", sheet.split('"').next().unwrap());
+    let sheet = lab.get(&sheet, "").await.is(200);
+    assert!(sheet.header("content-type").starts_with("text/css"));
+    assert!(sheet.body.contains(".mk-codex{--mk:url(/marks/codex.svg)}"));
 }
 
 #[tokio::test]

@@ -1,11 +1,49 @@
 //! Logos before the names of agents and services, as files of our own origin. A page carries a few
 //! bytes per name, whatever the drawing weighs.
+use crate::keys::sha256;
 use axum::{
     extract::Path,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use std::{fmt::Write, sync::LazyLock};
 use zack_proto::mark;
+
+/// Which class is which drawing. A file of its own, so a page pays for one line and not for every
+/// logo there is.
+static SHEET: LazyLock<String> = LazyLock::new(|| {
+    let mut css = String::new();
+    for m in mark::MARKS.iter().chain([&mark::NEUTRAL]) {
+        let _ = writeln!(css, ".mk-{}{{--mk:url(/marks/{}.svg)}}", m.id, m.id);
+    }
+    css
+});
+/// The address changes with the content, so a browser never keeps an old list.
+static LINK: LazyLock<String> = LazyLock::new(|| {
+    let version = hex::encode(&sha256(SHEET.as_bytes())[..4]);
+    format!("<link rel=\"stylesheet\" href=\"/marks.css?v={version}\">")
+});
+/// What the head of a page needs if there is a logo in `main`.
+pub(super) fn link(main: &str) -> &'static str {
+    if main.contains("<i class=\"mk ") {
+        &LINK
+    } else {
+        ""
+    }
+}
+pub(super) async fn sheet() -> impl IntoResponse {
+    served("text/css; charset=utf-8", SHEET.as_str())
+}
+fn served(kind: &'static str, body: &'static str) -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        body,
+    )
+}
 
 /// The logo of an agent, the neutral one if its name says nothing.
 pub(crate) fn one(name: &str) -> String {
@@ -24,15 +62,7 @@ pub(crate) async fn file(Path(file): Path<String>) -> Response {
     let Some(svg) = file.strip_suffix(".svg").and_then(mark::file) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    (
-        [
-            (header::CONTENT_TYPE, "image/svg+xml"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-        ],
-        svg,
-    )
-        .into_response()
+    served("image/svg+xml", svg).into_response()
 }
 
 #[cfg(test)]
@@ -40,11 +70,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_mark_has_its_rule_in_the_style_sheet() {
-        for m in mark::MARKS.iter().chain([&mark::NEUTRAL]) {
-            let rule = format!(".mk-{}{{--mk:url(/marks/{}.svg)}}", m.id, m.id);
-            assert!(super::super::CSS.contains(&rule), "{rule}");
-        }
+    fn only_a_page_with_a_logo_asks_for_the_sheet() {
+        assert!(SHEET.contains(".mk-codex{--mk:url(/marks/codex.svg)}\n"));
+        assert!(link(&format!("<b>{}Codex</b>", one("codex"))).contains("/marks.css?v="));
+        assert_eq!(link("<b>Codex</b>"), "");
     }
 
     #[test]

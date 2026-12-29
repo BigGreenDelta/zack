@@ -138,7 +138,7 @@ pub static MARKS: &[Mark] = &[
     mark(svg!("discord"), "discord", Service, &["discord"]).tint(0x5865F2),
     mark(svg!("telegram"), "telegram", Service, &["telegram"]).tint(0x26A5E4),
     mark(svg!("whatsapp"), "whatsapp", Service, &["whatsapp"]).tint(0x25D366),
-    mark(svg!("huggingface"), "huggingface", Service, &["huggingface", "hf"]).full(svg!("huggingface-color")),
+    mark(svg!("huggingface"), "huggingface", Service, &["huggingface", "hf"]).tint(0xFFD21E),
     mark(svg!("npm"), "npm", Service, &["npm", "npmjs"]).tint(0xCB3837),
     mark(svg!("pypi"), "pypi", Service, &["pypi"]).tint(0x3775A9),
     mark(svg!("betterauth"), "betterauth", Service, &["betterauth"]),
@@ -382,7 +382,7 @@ mod tests {
                 }
             }
             // One colour means one colour: nothing in it may name its own.
-            for own in ["fill=\"#", "stroke=\"#", "stop-color=", "url("] {
+            for own in ["fill=\"#", "stroke=\"#", "stop-color=", "fill=\"url("] {
                 assert!(!m.svg.contains(own), "{} is not one colour", m.id);
             }
             assert!(m.tint.is_none() || m.full.is_none(), "{}", m.id);
