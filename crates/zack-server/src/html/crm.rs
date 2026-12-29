@@ -1,22 +1,21 @@
-//! The customers on the way: contacts, companies, deals and tasks, one record with a call in one
-//! tap, what was said and what comes next, in one form. Every read and write is an operation, so
-//! rights, the off switch and history are the ones of everywhere else.
+//! The customers on the way: a list of contacts, companies and deals with a search, and the page of
+//! a record to call, to mail, to write down what was said and what comes next. What comes next is an
+//! ordinary issue. Every read and write is an operation, so rights, the off switch and history are the
+//! ones of everywhere else.
 use super::{
     home::*,
     phone::{back_in, shell_with, too_long},
     *,
 };
 use axum::extract::Query;
-use chrono::{Days, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{Days, NaiveDate, NaiveDateTime};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, json};
-use std::{cell::Cell, collections::HashMap};
+use std::collections::HashMap;
 use zack_core::{crm::query::Setup, issue_live};
 use zack_proto::{
-    CompanyDetail, ContactDetail, ContactNote, CrmKind, CrmSetupOutput, Date, Deal, DealListOutput,
-    DealStage, Field, Issue as Task, List, NoteKind, Pipeline, StageKind,
-    crm_fields::{self, Holds, Known, Points},
-    parts::Part,
+    CompanyDetail, ContactDetail, ContactNote, CrmSetupOutput, Date, Deal, DealListOutput,
+    DealStage, List, NoteKind, Pipeline, StageKind, parts::Part,
 };
 
 pub(super) const CSS: &str = include_str!("crm.css");
@@ -30,26 +29,24 @@ const TITLE: usize = 180;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route(HOME, routing::get(lists).post(lists_post))
+        .route(HOME, routing::get(lists))
         .route("/crm/{kind}/{id}", routing::get(record).post(record_post))
 }
 
-tokio::task_local! {
-    static SHOWN: Cell<bool>;
-}
-/// Keeps what [`learn`] found for the bar at the bottom of this request.
-pub(super) async fn remember(request: Request, next: axum::middleware::Next) -> Response {
-    SHOWN.scope(Cell::new(false), next.run(request)).await
-}
-/// Called where a person is signed in: a team that switched the customers off sees no way to them.
-pub(super) async fn learn(app: &App, caller: &Caller) {
+/// Whether this team has its customers in Zack.
+async fn on(app: &App, caller: &Caller) -> bool {
     let off = api::hidden(app, caller).await;
-    let on = off.is_ok_and(|off| !off.contains(&Part::Contacts));
-    let _ = SHOWN.try_with(|shown| shown.set(on));
+    off.is_ok_and(|off| !off.contains(&Part::Contacts))
 }
-pub(super) fn tab() -> Option<(&'static str, &'static str)> {
-    let on = SHOWN.try_with(Cell::get).unwrap_or(false);
-    on.then(|| (HOME, t!("crm_phone.crm")))
+/// The one way to the customers, a line of the start page.
+pub(super) async fn entry(app: &App, caller: &Caller) -> String {
+    if !on(app, caller).await {
+        return String::new();
+    }
+    format!(
+        "<div class=\"card you\"><a href=\"{HOME}\">{}</a></div>",
+        t!("crm_phone.customers")
+    )
 }
 
 // Reading and writing through the operations
@@ -121,13 +118,6 @@ impl Of {
             Self::Deal => "deals",
         }
     }
-    fn kind(self) -> CrmKind {
-        match self {
-            Self::Contact => CrmKind::Contact,
-            Self::Company => CrmKind::Company,
-            Self::Deal => CrmKind::Deal,
-        }
-    }
     fn title(self) -> &'static str {
         match self {
             Self::Contact => t!("crm_app.contacts"),
@@ -157,8 +147,7 @@ async fn peek(
     }
     let (table, phone) = match of {
         Of::Contact => ("contacts", "coalesce(nullif(r.phone,''),r.mobile)"),
-        Of::Company => ("companies", "r.phone"),
-        Of::Deal => ("deals", "NULL::text"),
+        _ => ("companies", "r.phone"),
     };
     let rows = sqlx::query(&format!(
         "SELECT r.id,r.name,{phone} AS phone FROM {table} r
@@ -260,35 +249,9 @@ fn money(cents: i64, currency: &str) -> String {
         text.push(c);
     }
     match cents % 100 {
-        0 => format!("{text} {}", tagless(currency)),
-        rest => format!("{text}{point}{:02} {}", rest.abs(), tagless(currency)),
+        0 => format!("{text}\u{a0}{}", tagless(currency)),
+        rest => format!("{text}{point}{:02}\u{a0}{}", rest.abs(), tagless(currency)),
     }
-}
-/// What somebody typed as an amount, in cents. The last dot or comma with one or two digits behind
-/// it is the decimal one.
-fn cents(text: &str) -> Option<i64> {
-    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let (whole, rest) = match text.rfind(['.', ',']) {
-        Some(at) if (1..=2).contains(&(text.len() - at - 1)) => (&text[..at], &text[at + 1..]),
-        _ => (&*text, ""),
-    };
-    let digits: String = whole.chars().filter(|c| !matches!(c, '.' | ',')).collect();
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if !rest.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let part: i64 = match rest.len() {
-        0 => 0,
-        1 => rest.parse::<i64>().ok()? * 10,
-        _ => rest.parse().ok()?,
-    };
-    digits
-        .parse::<i64>()
-        .ok()?
-        .checked_mul(100)?
-        .checked_add(part)
 }
 /// What a phone dials: the digits and the plus of a number as somebody wrote it.
 fn dial(phone: &str) -> Option<String> {
@@ -352,9 +315,7 @@ fn some(text: Option<&str>, max: usize) -> String {
 struct Look {
     show: String,
     q: String,
-    who: String,
     from: String,
-    ok: String,
 }
 async fn lists(State(app): AppRef, Query(look): Query<Look>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
@@ -362,10 +323,10 @@ async fn lists(State(app): AppRef, Query(look): Query<Look>, request: Request) -
         let Some(caller) = person(&app, &parts).await? else {
             return Ok(front(HOME).show(&app, &parts, 200, None));
         };
-        if tab().is_none() {
+        if !on(&app, &caller).await {
             return Ok(switched_off());
         }
-        list_page(&app, &caller, &look, 200, None).await
+        list_page(&app, &caller, &look).await
     };
     run.await.unwrap_or_else(failed)
 }
@@ -377,56 +338,30 @@ fn switched_off() -> Response {
     );
     page(403, t!("crm_phone.switched_off"), &body)
 }
-fn done_note(ok: &str) -> String {
-    let text = match ok {
-        "saved" => t!("crm_phone.saved"),
-        "moved" => t!("crm_phone.moved"),
-        "done" => t!("crm_phone.task_done"),
-        _ => return String::new(),
-    };
-    format!("<div class=\"note ok\" role=\"status\">{text}</div>")
-}
-async fn list_page(
-    app: &App,
-    caller: &Caller,
-    look: &Look,
-    status: u16,
-    message: Option<&str>,
-) -> Result<Response, ErrorCode> {
-    let show = ["companies", "deals", "tasks"]
+async fn list_page(app: &App, caller: &Caller, look: &Look) -> Result<Response, ErrorCode> {
+    let show = ["companies", "deals"]
         .into_iter()
         .find(|s| *s == look.show)
         .unwrap_or("contacts");
     let q: String = look.q.trim().chars().take(200).collect();
-    let who = ["mine", "won", "lost"]
-        .into_iter()
-        .find(|w| *w == look.who && (show == "deals" || *w == "mine"))
-        .filter(|_| show != "tasks")
-        .unwrap_or("");
-    let (search, found, filters) = match show {
-        "companies" => {
-            let found = companies(app, caller, &q, who, &look.from).await?;
-            (t!("crm_phone.search_companies"), found, &["", "mine"][..])
-        }
-        "deals" => {
-            let found = deals(app, caller, &q, who, &look.from).await?;
-            let filters = &["", "mine", "won", "lost"][..];
-            (t!("crm_phone.search_deals"), found, filters)
-        }
-        "tasks" => {
-            let found = tasks(app, caller, &q).await?;
-            (t!("crm_phone.search_tasks"), found, &[][..])
-        }
-        _ => {
-            let found = contacts(app, caller, &q, who, &look.from).await?;
-            (t!("crm_phone.search_contacts"), found, &["", "mine"][..])
-        }
+    let (search, rows) = match show {
+        "companies" => (
+            t!("crm_phone.search_companies"),
+            companies(app, caller, &q, &look.from).await?,
+        ),
+        "deals" => (
+            t!("crm_phone.search_deals"),
+            deals(app, caller, &q, &look.from).await?,
+        ),
+        _ => (
+            t!("crm_phone.search_contacts"),
+            contacts(app, caller, &q, &look.from).await?,
+        ),
     };
     let tabs = [
         ("contacts", t!("crm_app.contacts")),
         ("companies", t!("crm_app.companies")),
         ("deals", t!("crm_app.deals")),
-        ("tasks", t!("crm_app.tasks")),
     ];
     let tabs: String = tabs
         .into_iter()
@@ -439,63 +374,13 @@ async fn list_page(
             format!("<a href=\"{HOME}?show={name}\"{on}>{label}</a>")
         })
         .collect();
-    let filters: String = filters
-        .iter()
-        .map(|w| {
-            let label = match *w {
-                "mine" => t!("phone.mine"),
-                "won" => t!("crm_rules.state_won"),
-                "lost" => t!("crm_rules.state_lost"),
-                _ if show == "deals" => t!("crm_rules.state_open"),
-                _ => t!("crm_app.all"),
-            };
-            let on = if *w == who {
-                " aria-current=\"page\""
-            } else {
-                ""
-            };
-            let asked = match q.is_empty() {
-                true => String::new(),
-                false => format!("&amp;q={}", encode(&q)),
-            };
-            format!("<a href=\"{HOME}?show={show}&amp;who={w}{asked}\"{on}>{label}</a>")
-        })
-        .collect();
-    let filters = match filters.is_empty() {
-        true => String::new(),
-        false => format!("<div class=\"sub\">{filters}</div>"),
-    };
-    let hidden = match who.is_empty() {
-        true => String::new(),
-        false => format!("<input type=\"hidden\" name=\"who\" value=\"{who}\">"),
-    };
-    let form = match show {
-        // The buttons of the rows are one form.
-        "tasks" => {
-            let opening = opening(app, caller, HOME);
-            format!("{opening}{}</form>", found.html)
-        }
-        _ => found.html,
-    };
     let main = format!(
-        "{}{}<div class=\"lists\">{tabs}</div><form class=\"find\" action=\"{HOME}\" role=\"search\"><input type=\"hidden\" name=\"show\" value=\"{show}\">{hidden}<input class=\"t\" type=\"search\" name=\"q\" value=\"{}\" placeholder=\"{search}\" aria-label=\"{search}\" enterkeyhint=\"search\"></form>{filters}<section class=\"card crm\">{form}</section>",
-        note(message),
-        done_note(&look.ok),
+        "<div class=\"lists\">{tabs}</div><form class=\"find\" action=\"{HOME}\" role=\"search\"><input type=\"hidden\" name=\"show\" value=\"{show}\"><input class=\"t\" type=\"search\" name=\"q\" value=\"{}\" placeholder=\"{search}\" aria-label=\"{search}\" enterkeyhint=\"search\"></form><section class=\"card crm\">{rows}</section>",
         tagless(&q),
     );
     let head = format!("<style>{CSS}</style>");
-    Ok(shell_with(
-        status,
-        t!("crm_phone.crm"),
-        HOME,
-        0,
-        &head,
-        &main,
-    ))
-}
-/// Markup of the rows of a list.
-struct Rows {
-    html: String,
+    let title = t!("crm_phone.customers");
+    Ok(shell_with(200, title, HOME, 0, &head, &main))
 }
 /// What a path can carry of a search.
 fn encode(text: &str) -> String {
@@ -511,12 +396,7 @@ fn encode(text: &str) -> String {
     out
 }
 /// The rows within the size of a page, and the way to the next ones.
-fn drawn(
-    rows: impl IntoIterator<Item = String>,
-    empty: &str,
-    next: Option<String>,
-    before: String,
-) -> Rows {
+fn drawn(rows: impl IntoIterator<Item = String>, q: &str, next: Option<String>) -> String {
     let mut out = Bounded::new(24_000);
     let mut any = false;
     for row in rows {
@@ -526,9 +406,11 @@ fn drawn(
         }
     }
     if !any {
-        return Rows {
-            html: format!("{before}<p>{empty}</p>"),
+        let empty = match q.is_empty() {
+            true => t!("crm_app.nothing_yet"),
+            false => t!("phone.nothing_found"),
         };
+        return format!("<p>{empty}</p>");
     }
     let more = next.map_or(String::new(), |href| {
         format!(
@@ -536,50 +418,30 @@ fn drawn(
             t!("home.show_more")
         )
     });
-    Rows {
-        html: format!("{before}<ul class=\"cl\">{}</ul>{more}", out.html),
-    }
+    format!("<ul class=\"cl\">{}</ul>{more}", out.html)
 }
-fn further(show: &str, q: &str, who: &str, cursor: Option<&str>) -> Option<String> {
+fn further(show: &str, q: &str, cursor: Option<&str>) -> Option<String> {
     let cursor = cursor?;
     let mut href = format!("{HOME}?show={show}&amp;from={}", encode(cursor));
-    for (name, value) in [("q", q), ("who", who)] {
-        if !value.is_empty() {
-            let _ = write!(href, "&amp;{name}={}", encode(value));
-        }
+    if !q.is_empty() {
+        let _ = write!(href, "&amp;q={}", encode(q));
     }
     Some(href)
 }
 /// The input of a list, with what somebody asked for.
-fn asked(q: &str, who: &str, me: Id, from: &str) -> Map<String, Value> {
+fn asked(q: &str, from: &str) -> Value {
     let mut input = Map::new();
     input.insert("limit".into(), ROWS.into());
     if !q.is_empty() {
         input.insert("text".into(), q.into());
     }
-    if who == "mine" {
-        input.insert("owner".into(), json!(me));
-    }
     if !from.is_empty() {
         input.insert("cursor".into(), from.into());
     }
-    input
+    input.into()
 }
-fn nothing(q: &str) -> &'static str {
-    match q.is_empty() {
-        true => t!("crm_app.nothing_yet"),
-        false => t!("phone.nothing_found"),
-    }
-}
-async fn contacts(
-    app: &App,
-    caller: &Caller,
-    q: &str,
-    who: &str,
-    from: &str,
-) -> Result<Rows, ErrorCode> {
-    let input = asked(q, who, caller.principal.actor, from);
-    let found: List<ContactDetail> = call(app, caller, "contact.list", input.into()).await?;
+async fn contacts(app: &App, caller: &Caller, q: &str, from: &str) -> Result<String, ErrorCode> {
+    let found: List<ContactDetail> = call(app, caller, "contact.list", asked(q, from)).await?;
     let rows = found.items.iter().map(|found| {
         let c = &found.contact;
         let detail = dotted([some(c.company.as_deref(), 60), some(c.role.as_deref(), 60)]);
@@ -591,42 +453,35 @@ async fn contacts(
         let end = ring(phone, &c.name);
         row(&path(Of::Contact, c.id), &c.name, &detail, &end)
     });
-    let next = further("contacts", q, who, found.cursor.as_deref());
-    Ok(drawn(rows, nothing(q), next, String::new()))
+    let next = further("contacts", q, found.cursor.as_deref());
+    Ok(drawn(rows, q, next))
 }
-async fn companies(
-    app: &App,
-    caller: &Caller,
-    q: &str,
-    who: &str,
-    from: &str,
-) -> Result<Rows, ErrorCode> {
-    let input = asked(q, who, caller.principal.actor, from);
-    let found: List<CompanyDetail> = call(app, caller, "company.list", input.into()).await?;
+async fn companies(app: &App, caller: &Caller, q: &str, from: &str) -> Result<String, ErrorCode> {
+    let found: List<CompanyDetail> = call(app, caller, "company.list", asked(q, from)).await?;
     let rows = found.items.iter().map(|found| {
         let c = &found.company;
-        let people = match found.contacts {
-            0 => String::new(),
-            n => tn!("crm_phone.contacts", n).into(),
-        };
-        let open = found.open.first();
-        let worth = open.map_or(String::new(), |m| money(m.cents, &m.currency));
-        let place = c.city.as_deref().or(c.domain.as_deref());
-        let detail = dotted([some(place, 60), people, worth]);
+        let place = some(c.city.as_deref().or(c.domain.as_deref()), 60);
         let end = ring(c.phone.as_deref(), &c.name);
-        row(&path(Of::Company, c.id), &c.name, &detail, &end)
+        row(&path(Of::Company, c.id), &c.name, &place, &end)
     });
-    let next = further("companies", q, who, found.cursor.as_deref());
-    Ok(drawn(rows, nothing(q), next, String::new()))
+    let next = further("companies", q, found.cursor.as_deref());
+    Ok(drawn(rows, q, next))
 }
 /// A deal in a list: what it is worth, where it stands and when it should close.
-fn deal_row(deal: &Deal, stage: &str, company: Option<&str>, clock: &Clock, open: bool) -> String {
+fn deal_row(
+    deal: &Deal,
+    stage: Option<&DealStage>,
+    company: Option<&str>,
+    clock: &Clock,
+) -> String {
+    let open = stage.is_some_and(|s| s.kind == StageKind::Open);
     let day = deal.close_on.map(|day| {
         let late = open && day < clock.today;
         let class = if late { " class=\"late\"" } else { "" };
         format!("<span{class}>{}</span>", clock.day(day))
     });
-    let detail = dotted([some(company, 60), cut(stage, 40), day.unwrap_or_default()]);
+    let stage = some(stage.map(|s| &*s.name), 40);
+    let detail = dotted([some(company, 60), stage, day.unwrap_or_default()]);
     let end = deal.cents.map_or(String::new(), |c| {
         format!("<span class=\"amt\">{}</span>", money(c, &deal.currency))
     });
@@ -638,21 +493,8 @@ fn stage_of<'a>(pipelines: &'a [Pipeline], id: Id) -> Option<&'a DealStage> {
         .flat_map(|p| &p.stages)
         .find(|s| s.id == id)
 }
-async fn deals(
-    app: &App,
-    caller: &Caller,
-    q: &str,
-    who: &str,
-    from: &str,
-) -> Result<Rows, ErrorCode> {
-    let mut input = asked(q, who, caller.principal.actor, from);
-    let state = match who {
-        "won" => "won",
-        "lost" => "lost",
-        _ => "open",
-    };
-    input.insert("state".into(), state.into());
-    let found: DealListOutput = call(app, caller, "deal.list", input.into()).await?;
+async fn deals(app: &App, caller: &Caller, q: &str, from: &str) -> Result<String, ErrorCode> {
+    let found: DealListOutput = call(app, caller, "deal.list", asked(q, from)).await?;
     let setup: CrmSetupOutput = call(app, caller, "crm.setup", json!({"of":"deal"})).await?;
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
@@ -668,79 +510,12 @@ async fn deals(
         let stage = stage_of(&setup.pipelines, deal.stage);
         let company = deal.companies.as_ref().and_then(|c| c.first());
         let company = company.and_then(|id| companies.get(id));
-        deal_row(
-            deal,
-            stage.map_or("", |s| &s.name),
-            company.map(|c| c.name.as_str()),
-            &clock,
-            state == "open",
-        )
+        deal_row(deal, stage, company.map(|c| c.name.as_str()), &clock)
     });
-    // What all of them are worth, one sum for each currency.
-    let mut sums: Vec<(&str, i64)> = vec![];
-    for sum in &found.sums {
-        match sums.iter_mut().find(|(c, _)| *c == sum.currency) {
-            Some((_, cents)) => *cents += sum.cents,
-            None => sums.push((&sum.currency, sum.cents)),
-        }
-    }
-    let total = tn!("crm_phone.deals", found.total_count);
-    let sums = sums.into_iter().filter(|(_, cents)| *cents != 0);
-    let head = dotted(
-        [total.to_string()]
-            .into_iter()
-            .chain(sums.map(|(currency, cents)| money(cents, currency))),
-    );
-    let head = match found.total_count {
-        0 => String::new(),
-        _ => format!("<p class=\"fine sum\">{head}</p>"),
-    };
-    let next = further("deals", q, who, found.cursor.as_deref());
-    Ok(drawn(rows, nothing(q), next, head))
+    let next = further("deals", q, found.cursor.as_deref());
+    Ok(drawn(rows, q, next))
 }
 
-/// Open issues of this person that are about a customer: their tasks.
-async fn mine(app: &App, caller: &Caller) -> Result<(Vec<Task>, bool), ErrorCode> {
-    let me = caller.principal.actor;
-    let open = ["triage", "backlog", "todo", "in_progress", "in_review"];
-    let mut found = vec![];
-    let mut cursor: Option<String> = None;
-    for _ in 0..3 {
-        let mut input = Map::new();
-        input.insert("limit".into(), 100.into());
-        input.insert("filter".into(), json!({"assignee":me,"status":open}));
-        if let Some(cursor) = cursor.take() {
-            input.insert("cursor".into(), cursor.into());
-        }
-        let page: List<Task> = call(app, caller, "issue.list", input.into()).await?;
-        let task = |i: &Task| i.task.is_some() || i.about.as_ref().is_some_and(|a| !a.is_empty());
-        found.extend(page.items.into_iter().filter(task));
-        cursor = page.cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    found.sort_by_key(|i| {
-        let due = (i.due_on.is_none(), i.due_on, i.due_time.is_none());
-        (due, i.due_time.clone(), i.number)
-    });
-    Ok((found, cursor.is_some()))
-}
-/// The first record a task is about, contacts first.
-fn about(task: &Task) -> Option<(Of, Id)> {
-    let about = task.about.as_ref()?;
-    let first = |of, ids: &[Id]| ids.first().map(|id| (of, *id));
-    first(Of::Contact, about.contacts())
-        .or_else(|| first(Of::Deal, about.deals()))
-        .or_else(|| first(Of::Company, about.companies()))
-}
-fn done_button(id: Id, rev: Rev, title: &str) -> String {
-    format!(
-        "<button class=\"act\" name=\"action\" value=\"done:{id}:{rev}\" aria-label=\"{}\">{}</button>",
-        cut(&t!("crm_app.finish", name = title), 90),
-        t!("model.done")
-    )
-}
 /// When a task is due, red if that day is over.
 fn due(clock: &Clock, day: Option<Date>, time: Option<&str>) -> String {
     let Some(day) = day else {
@@ -754,90 +529,6 @@ fn due(clock: &Clock, day: Option<Date>, time: Option<&str>) -> String {
     let time = time.map_or(String::new(), |t| format!(" {}", cut(t, 5)));
     format!("<span{class}>{}{time}</span>", clock.day(day))
 }
-async fn tasks(app: &App, caller: &Caller, q: &str) -> Result<Rows, ErrorCode> {
-    let (all, more) = mine(app, caller).await?;
-    let p = caller.principal;
-    let mut tx = app.scoped(p.workspace, p.actor).await?;
-    let viewer = Viewer::load(&mut tx, p).await?;
-    let clock = Clock::load(&mut tx, &viewer).await?;
-    let mut names = HashMap::new();
-    for of in [Of::Contact, Of::Deal, Of::Company] {
-        let ids: Vec<Id> = all
-            .iter()
-            .filter_map(about)
-            .filter_map(|(k, id)| (k == of).then_some(id))
-            .collect();
-        for (id, peek) in peek(&mut tx, &viewer, of, &ids).await? {
-            names.insert(id, (of, peek));
-        }
-    }
-    let needle = q.to_lowercase();
-    let fits = |task: &&Task| {
-        let name = about(task).and_then(|(_, id)| names.get(&id));
-        needle.is_empty()
-            || task.title.to_lowercase().contains(&needle)
-            || name.is_some_and(|(_, p)| p.name.to_lowercase().contains(&needle))
-    };
-    let shown: Vec<&Task> = all.iter().filter(fits).collect();
-    let group = |task: &Task| match task.due_on {
-        Some(day) if day < clock.today => t!("lists.overdue"),
-        Some(day) if day == clock.today => t!("contacts.today"),
-        Some(_) => t!("crm_phone.upcoming"),
-        None => t!("state.no_date"),
-    };
-    let mut out = Bounded::new(24_000);
-    let mut last = "";
-    let mut count = 0;
-    for task in &shown {
-        let found = about(task).and_then(|(of, id)| Some((of, id, names.get(&id)?)));
-        let (who, call) = match &found {
-            Some((of, id, (_, peek))) => {
-                let link = format!("<a href=\"{}\">{}</a>", path(*of, *id), cut(&peek.name, 60));
-                let call = (task.task == Some(zack_proto::TaskKind::Call))
-                    .then(|| ring(peek.phone.as_deref(), &peek.name));
-                (link, call.unwrap_or_default())
-            }
-            None => (String::new(), String::new()),
-        };
-        let when = due(&clock, task.due_on, task.due_time.as_deref());
-        let detail = dotted([when, who]);
-        let detail = match detail.is_empty() {
-            true => String::new(),
-            false => format!("<small>{detail}</small>"),
-        };
-        let heading = group(task);
-        let heading = match heading == last {
-            true => String::new(),
-            false => {
-                last = heading;
-                format!("<li class=\"h\"><h2>{heading}</h2></li>")
-            }
-        };
-        let piece = format!(
-            "{heading}<li><div class=\"m\"><a href=\"/issues/{}\"><b>{}</b></a>{detail}</div>{call}{}</li>",
-            task.id,
-            cut(&task.title, 120),
-            done_button(task.id, task.rev, &task.title)
-        );
-        if !out.push(&piece) {
-            break;
-        }
-        count += 1;
-    }
-    if count == 0 {
-        return Ok(Rows {
-            html: format!("<p>{}</p>", nothing(q)),
-        });
-    }
-    let more = match more || count < shown.len() {
-        true => format!("<p class=\"fine\">{}</p>", t!("crm_phone.more_tasks")),
-        false => String::new(),
-    };
-    Ok(Rows {
-        html: format!("<ul class=\"cl\">{}</ul>{more}", out.html),
-    })
-}
-
 // A record
 
 /// What a record page is drawn from.
@@ -846,7 +537,7 @@ struct Subject {
     id: Id,
     name: String,
     private: bool,
-    /// As the operations answer it, for its fields.
+    /// As the operations answer it.
     data: Value,
     phones: Vec<String>,
     mail: Option<String>,
@@ -902,15 +593,15 @@ async fn subject(app: &App, caller: &Caller, of: Of, id: Id) -> Result<Subject, 
         data,
     })
 }
-/// The open tasks about a record, those due first. No operation lists them by record.
-async fn open_tasks(
+/// The open issues about a record, those due first. No operation lists them by record.
+async fn coming(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     of: Of,
     id: Id,
 ) -> Result<Vec<sqlx::postgres::PgRow>, ErrorCode> {
     sqlx::query(&format!(
-        "SELECT i.id,i.rev,i.title,i.due_on,i.due_time FROM issues i
+        "SELECT i.id,i.title,i.due_on,i.due_time FROM issues i
          WHERE i.workspace_id=$1 AND i.about_{many}<>'{{}}' AND i.about_{many} @> ARRAY[$5::uuid]
            AND i.status NOT IN ('done','canceled') AND {live} AND {open}
          ORDER BY i.due_on NULLS LAST,i.due_time NULLS LAST,i.number LIMIT 10",
@@ -928,7 +619,7 @@ async fn open_tasks(
     .map_err(db)
 }
 
-/// What a form of a record page or of the task list sends.
+/// What the form of a record page sends.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Typed {
@@ -939,19 +630,12 @@ struct Typed {
     challenge: Option<Id>,
     otp: String,
     magic: String,
-    rev: Option<Rev>,
     kind: String,
     outcome: String,
     text: String,
     then: String,
     due: String,
     day: String,
-    time: String,
-    stage: String,
-    reason: String,
-    /// `need_` fields of a stage, and `done` boxes.
-    #[serde(flatten)]
-    more: HashMap<String, String>,
 }
 impl Typed {
     /// For the sign-in below a form that somebody filled in.
@@ -976,7 +660,6 @@ impl Typed {
             ("then", &self.then),
             ("due", &self.due),
             ("day", &self.day),
-            ("time", &self.time),
             ("by", &self.by),
         ];
         let fields = fields.into_iter().filter(|(_, v)| !v.is_empty());
@@ -1015,13 +698,13 @@ async fn record(
         let Some(caller) = person(&app, &parts).await? else {
             return Ok(front(&at).show(&app, &parts, 200, None));
         };
-        if tab().is_none() {
+        if !on(&app, &caller).await {
             return Ok(switched_off());
         }
         let subject = subject(&app, &caller, of, id).await?;
         let view = View {
             before: seen.before,
-            ok: seen.ok,
+            saved: seen.ok == "saved",
             ..View::default()
         };
         record_page(&app, &caller, &subject, view).await
@@ -1038,151 +721,13 @@ fn named(kind: &str, id: &str) -> Result<(Of, Id), ErrorCode> {
 struct View<'a> {
     status: Option<u16>,
     message: Option<String>,
-    /// What is in the address: older entries, and what was just done.
+    /// What is in the address: older entries, and whether something was just saved.
     before: String,
-    ok: String,
+    saved: bool,
     /// What somebody typed, for a form that comes back.
     typed: Option<&'a Typed>,
-    /// The stage that asked for fields, and which.
-    asks: Option<Asked>,
 }
-type Asked = (Id, Vec<String>);
 
-/// A field of a record as a person reads it, or nothing for what is empty.
-fn shown(
-    field: &Known,
-    data: &Value,
-    clock: &Clock,
-    currency: &str,
-    people: &[(Id, String)],
-) -> String {
-    let name = field.name();
-    let value = match name.strip_prefix("fields.") {
-        Some(key) => &data["fields"][key],
-        None => &data[&*name],
-    };
-    let text = value.as_str().unwrap_or_default();
-    let option = |key: &str| match field {
-        Known::Builtin(b) => word(&format!("{}_{key}", b.word)).to_owned(),
-        Known::Own(f) => {
-            let all = f.options.iter().flatten();
-            let found = all.into_iter().find(|o| &*o.key == key);
-            found.map_or_else(|| key.to_owned(), |o| o.name.to_string())
-        }
-    };
-    let day = |text: &str| {
-        let day = text.get(..10).and_then(|d| d.parse::<NaiveDate>().ok());
-        day.map(|d| clock.day(d)).unwrap_or_default()
-    };
-    match field.holds() {
-        _ if value.is_null() => String::new(),
-        Holds::Text | Holds::Long | Holds::Mail | Holds::Phone | Holds::Link => cut(text, 600),
-        Holds::Texts => {
-            let all = value.as_array().into_iter().flatten();
-            let all: Vec<&str> = all.filter_map(Value::as_str).collect();
-            cut(&all.join(", "), 300)
-        }
-        Holds::Number => cut(&value.to_string(), 30),
-        Holds::Money => value.as_i64().map_or(String::new(), |c| money(c, currency)),
-        Holds::Percent => format!("{} %", cut(&value.to_string(), 10)),
-        Holds::Date | Holds::Moment => day(text),
-        Holds::Yesno => match value.as_bool() {
-            Some(true) => t!("crm_app.yes").into(),
-            _ => String::new(),
-        },
-        Holds::Choice => cut(&option(text), 120),
-        Holds::Choices => {
-            let all = value.as_array().into_iter().flatten();
-            let all: Vec<String> = all.filter_map(Value::as_str).map(option).collect();
-            cut(&all.join(", "), 300)
-        }
-        Holds::One(Points::Person) => {
-            let id = text.parse::<Id>().ok();
-            let name = id.and_then(|id| people.iter().find(|(p, _)| *p == id));
-            name.map_or(String::new(), |(_, n)| cut(n, 80))
-        }
-        _ => String::new(),
-    }
-}
-/// The name of a field in the language of the person.
-fn field_name(field: &Known) -> String {
-    match field {
-        Known::Builtin(b) => word(b.word).to_owned(),
-        Known::Own(f) => cut(&f.name, 60),
-    }
-}
-/// The words of a key that is known only while the program runs.
-fn word(key: &str) -> &'static str {
-    match zack_i18n::KEYS.binary_search(&key) {
-        Ok(_) => zack_i18n::I18N.text_in(
-            zack_i18n::now(),
-            zack_i18n::Key::named(zack_i18n::KEYS, key),
-        ),
-        Err(_) => "",
-    }
-}
-/// The fields of a record: what somebody needs before a call first, the rest behind one tap.
-fn facts(
-    subject: &Subject,
-    setup: &CrmSetupOutput,
-    clock: &Clock,
-    people: &[(Id, String)],
-) -> String {
-    // Said above already, or nothing to read.
-    const ABOVE: [&str; 8] = [
-        "name",
-        "company",
-        "companies",
-        "contacts",
-        "cents",
-        "stage",
-        "close_on",
-        "currency",
-    ];
-    const FIRST: [&str; 6] = [
-        "owner",
-        "lifecycle",
-        "lead",
-        "next_step",
-        "next_on",
-        "email",
-    ];
-    let currency = subject
-        .deal
-        .as_ref()
-        .map_or(&*setup.settings.currency, |d| &d.currency);
-    let all = crm_fields::all(subject.of.kind(), &setup.fields);
-    let (mut first, mut rest) = (Bounded::new(3_000), Bounded::new(5_000));
-    for field in all {
-        let name = field.name();
-        let meta = ["source", "created", "creator", "labels", "scope", "number"];
-        if field.computed() || ABOVE.contains(&&*name) || meta.contains(&&*name) {
-            continue;
-        }
-        let value = shown(&field, &subject.data, clock, currency, people);
-        if value.is_empty() {
-            continue;
-        }
-        let line = format!("<dt>{}</dt><dd>{value}</dd>", field_name(&field));
-        match FIRST.contains(&&*name) {
-            true => first.push(&line),
-            false => rest.push(&line),
-        };
-    }
-    let mut out = String::new();
-    if !first.html.is_empty() {
-        let _ = write!(out, "<dl>{}</dl>", first.html);
-    }
-    if !rest.html.is_empty() {
-        let _ = write!(
-            out,
-            "<details><summary>{}</summary><dl>{}</dl></details>",
-            t!("crm_app.details"),
-            rest.html
-        );
-    }
-    out
-}
 /// What a form holds when it is drawn again.
 fn held<'a>(typed: Option<&'a Typed>, get: fn(&'a Typed) -> &'a str) -> &'a str {
     typed.map_or("", get)
@@ -1194,86 +739,61 @@ fn radio(name: &str, value: &str, label: &str, on: bool) -> String {
     )
 }
 /// What was said, and what comes next. One button saves both.
-fn log_form(
-    open: &str,
-    subject: &Subject,
-    typed: Option<&Typed>,
-    tasks: &[(Id, Rev, String)],
-) -> String {
-    let kind = held(typed, |t| &t.kind);
-    let kind = match kind {
-        "note" | "call" | "email" | "meeting" => kind,
-        _ if subject.phones.is_empty() => "note",
-        _ => "call",
+fn log_form(open: &str, rings: bool, typed: Option<&Typed>) -> String {
+    let kind = match held(typed, |t| &t.kind) {
+        kind @ ("note" | "call") => kind,
+        _ if rings => "call",
+        _ => "note",
     };
-    let kinds = [
-        ("call", t!("crm_app.call")),
-        ("note", t!("contacts.note")),
-        ("email", t!("crm_app.mail")),
-        ("meeting", t!("crm_app.meeting")),
-    ];
-    let kinds: String = kinds
+    let kinds: String = [("call", t!("crm_app.call")), ("note", t!("contacts.note"))]
         .iter()
         .map(|(v, label)| radio("kind", v, label, *v == kind))
         .collect();
     let outcome = held(typed, |t| &t.outcome);
-    let outcomes = [
+    let outcomes: String = [
         ("connected", t!("crm_app.outcome_connected")),
         ("no_answer", t!("crm_app.outcome_no_answer")),
-        ("busy", t!("crm_app.outcome_busy")),
-        ("voicemail", t!("crm_app.outcome_voicemail")),
-        ("wrong_number", t!("crm_app.outcome_wrong_number")),
-    ];
-    let outcomes: String = outcomes
-        .iter()
-        .map(|(v, label)| radio("outcome", v, label, *v == outcome))
-        .collect();
+    ]
+    .iter()
+    .map(|(v, label)| radio("outcome", v, label, *v == outcome))
+    .collect();
     let due = held(typed, |t| &t.due);
-    let days = [
-        ("", t!("state.no_date")),
+    let days: String = [
         ("0", t!("contacts.today")),
         ("1", t!("lists.tomorrow")),
-        ("3", t!("crm_phone.in_3_days")),
         ("7", t!("crm_phone.in_a_week")),
-    ];
-    let days: String = days
-        .iter()
-        .map(|(v, label)| radio("due", v, label, *v == due))
-        .collect();
-    let done: String = tasks
-        .iter()
-        .take(3)
-        .enumerate()
-        .map(|(n, (id, rev, title))| {
-            format!(
-                "<label class=\"c\"><input type=\"checkbox\" name=\"done{n}\" value=\"{id}:{rev}\">{}</label>",
-                cut(&t!("crm_phone.also_done", title = title), 140)
-            )
-        })
-        .collect();
+    ]
+    .iter()
+    .map(|(v, label)| radio("due", v, label, *v == due))
+    .collect();
     format!(
-        "{open}<h2>{w0}</h2><div class=\"seg four\" role=\"radiogroup\" aria-label=\"{w0}\">{kinds}</div><fieldset class=\"outcome\"><legend>{w1}</legend><div class=\"chips\">{outcomes}</div></fieldset><label class=\"f\">{w2}<textarea class=\"t\" name=\"text\" rows=\"3\">\n{}</textarea></label><fieldset><legend>{w3}</legend><input class=\"t\" name=\"then\" value=\"{}\" placeholder=\"{w4}\" aria-label=\"{w3}\"><div class=\"chips\">{days}</div><div class=\"when\"><label class=\"f\">{w5}<input class=\"t\" type=\"date\" name=\"day\" value=\"{}\"></label><label class=\"f\">{w6}<input class=\"t\" type=\"time\" name=\"time\" value=\"{}\"></label></div></fieldset>{done}<button class=\"p\" name=\"action\" value=\"log\">{w7}</button></form>",
+        "{open}<div class=\"seg two\" role=\"radiogroup\">{kinds}</div><div class=\"chips outcome\" role=\"radiogroup\" aria-label=\"{w1}\">{outcomes}</div><label class=\"f\">{w2}<textarea class=\"t\" name=\"text\" rows=\"3\">\n{}</textarea></label><label class=\"f\">{w3}<input class=\"t\" name=\"then\" value=\"{}\" placeholder=\"{w4}\"></label><div class=\"chips\">{days}</div><label class=\"f\">{w5}<input class=\"t\" type=\"date\" name=\"day\" value=\"{}\"></label><button class=\"p\" name=\"action\" value=\"log\">{w6}</button></form>",
         tagless(held(typed, |t| &t.text)),
         tagless(held(typed, |t| &t.then)),
         tagless(held(typed, |t| &t.day)),
-        tagless(held(typed, |t| &t.time)),
-        w0 = t!("crm_phone.log"),
         w1 = t!("crm_app.field_outcome"),
         w2 = t!("contacts.what_was_said"),
         w3 = t!("crm_rules.next_step"),
         w4 = t!("crm_phone.next_hint"),
         w5 = t!("crm_phone.day"),
-        w6 = t!("crm_rules.due_time"),
-        w7 = t!("phone.save"),
+        w6 = t!("phone.save"),
     )
 }
-fn kind_word(kind: NoteKind) -> &'static str {
-    match kind {
-        NoteKind::Note => t!("contacts.note"),
-        NoteKind::Call => t!("crm_app.call"),
-        NoteKind::Email => t!("crm_app.mail"),
-        NoteKind::Meeting => t!("crm_app.meeting"),
+fn kind_key(kind: NoteKind) -> zack_i18n::Key {
+    macro_rules! key {
+        ($name:literal) => {
+            const { zack_i18n::Key::named(zack_i18n::KEYS, $name) }
+        };
     }
+    match kind {
+        NoteKind::Note => key!("contacts.note"),
+        NoteKind::Call => key!("crm_app.call"),
+        NoteKind::Email => key!("crm_app.mail"),
+        NoteKind::Meeting => key!("crm_app.meeting"),
+    }
+}
+fn kind_word(kind: NoteKind) -> &'static str {
+    zack_i18n::I18N.text_in(zack_i18n::now(), kind_key(kind))
 }
 fn outcome_word(outcome: &str) -> &'static str {
     match outcome {
@@ -1313,7 +833,9 @@ fn past(
         let meta = dotted([when, author.map_or(String::new(), |(_, n)| cut(n, 60))]);
         // The word of its kind alone says nothing the line above does not.
         let title = note.title.as_deref();
-        let title = title.filter(|t| *t != kind_word(note.kind));
+        // Whoever wrote it may read another language than whoever looks.
+        let word = |locale| zack_i18n::I18N.text_in(locale, kind_key(note.kind));
+        let title = title.filter(|t| (0..2).all(|locale| *t != word(locale)));
         let title = title.map_or(String::new(), |t| format!("<b>{}</b>", cut(t, 140)));
         let (text, _) = fit(&note.text, 1_800);
         let body = match text.trim().is_empty() {
@@ -1342,141 +864,6 @@ fn past(
     format!("<ul class=\"past\">{}</ul>{older}", out.html)
 }
 
-/// The inputs for what a stage asks of a deal, where they can be asked here.
-fn need_input(
-    need: &str,
-    fields: &[Field],
-    currency: &str,
-    people: &[(Id, String)],
-    typed: Option<&Typed>,
-) -> Option<String> {
-    let field = crm_fields::find(CrmKind::Deal, need, fields)?;
-    let key = format!("need_{}", need.strip_prefix("fields.").unwrap_or(need));
-    let value = typed
-        .and_then(|t| t.more.get(&key))
-        .map_or("", String::as_str);
-    let value = tagless(value);
-    let label = match need {
-        "cents" => t!("crm_phone.amount_in", currency = currency),
-        _ => field_name(&field),
-    };
-    let key = tagless(&key);
-    let input = |kind: &str| {
-        format!("<input class=\"t\" type=\"{kind}\" name=\"{key}\" value=\"{value}\" required>")
-    };
-    let pick = |options: Vec<(String, String)>| {
-        let mut out = String::from("<option value=\"\"></option>");
-        for (id, name) in options.into_iter().take(100) {
-            let on = if tagless(&id) == value {
-                " selected"
-            } else {
-                ""
-            };
-            let _ = write!(
-                out,
-                "<option value=\"{}\"{on}>{}</option>",
-                tagless(&id),
-                cut(&name, 80)
-            );
-        }
-        format!("<select class=\"t\" name=\"{key}\" required>{out}</select>")
-    };
-    let control = match field.holds() {
-        Holds::Money | Holds::Number | Holds::Percent => {
-            format!(
-                "<input class=\"t\" inputmode=\"decimal\" name=\"{key}\" value=\"{value}\" required>"
-            )
-        }
-        Holds::Date => input("date"),
-        Holds::Text | Holds::Mail | Holds::Phone | Holds::Link => input("text"),
-        Holds::Long => {
-            format!("<textarea class=\"t\" name=\"{key}\" rows=\"2\" required>\n{value}</textarea>")
-        }
-        Holds::One(Points::Person) => pick(
-            people
-                .iter()
-                .map(|(id, n)| (id.to_string(), n.clone()))
-                .collect(),
-        ),
-        Holds::Choice => pick(match field {
-            Known::Own(f) => f
-                .options
-                .iter()
-                .flatten()
-                .map(|o| (o.key.to_string(), o.name.to_string()))
-                .collect(),
-            Known::Builtin(b) => b
-                .options
-                .iter()
-                .map(|o| (o.to_string(), word(&format!("{}_{o}", b.word)).to_owned()))
-                .collect(),
-        }),
-        Holds::Yesno => pick(vec![
-            ("yes".into(), t!("crm_app.yes").into()),
-            ("no".into(), t!("crm_app.no").into()),
-        ]),
-        _ => return None,
-    };
-    Some(format!("<label class=\"f\">{label}{control}</label>"))
-}
-/// Where the deal stands, and the way to another stage.
-fn move_form(
-    open: &str,
-    deal: &Deal,
-    setup: &CrmSetupOutput,
-    people: &[(Id, String)],
-    view: &View,
-) -> String {
-    let Some(pipeline) = setup.pipelines.iter().find(|p| p.id == deal.pipeline) else {
-        return String::new();
-    };
-    let asks = view.asks.as_ref();
-    let chosen = asks.map_or(deal.stage, |(stage, _)| *stage);
-    let options: String = pipeline
-        .stages
-        .iter()
-        .map(|s| {
-            let on = if s.id == chosen { " selected" } else { "" };
-            let end = if s.kind == StageKind::Open {
-                ""
-            } else {
-                " class=\"end\""
-            };
-            format!(
-                "<option value=\"{}\"{end}{on}>{}</option>",
-                s.id,
-                cut(&s.name, 60)
-            )
-        })
-        .collect();
-    let needs: String = asks
-        .map(|(_, needs)| {
-            let inputs = needs.iter().map(|need| {
-                need_input(need, &setup.fields, &deal.currency, people, view.typed).unwrap_or_else(
-                    || {
-                        let name = crm_fields::find(CrmKind::Deal, need, &setup.fields)
-                            .map_or_else(|| cut(need, 60), |f| field_name(&f));
-                        format!("<p>{}</p>", t!("crm_phone.set_in_app", name = name))
-                    },
-                )
-            });
-            format!(
-                "<div class=\"need\"><p>{}</p>{}</div>",
-                t!("crm_app.stage_needs"),
-                inputs.collect::<String>()
-            )
-        })
-        .unwrap_or_default();
-    let reason = view.typed.map_or("", |t| &t.reason);
-    format!(
-        "{open}<input type=\"hidden\" name=\"rev\" value=\"{}\"><label class=\"f\">{}<select class=\"t\" name=\"stage\">{options}</select></label><label class=\"f why\">{}<input class=\"t\" name=\"reason\" value=\"{}\"></label>{needs}<button name=\"action\" value=\"move\">{}</button></form>",
-        deal.rev,
-        t!("crm_rules.stage"),
-        t!("crm_phone.reason"),
-        tagless(reason),
-        t!("crm_phone.move")
-    )
-}
 async fn record_page(
     app: &App,
     caller: &Caller,
@@ -1486,7 +873,6 @@ async fn record_page(
     let p = caller.principal;
     let (of, id) = (subject.of, subject.id);
     let here = path(of, id);
-    let setup: CrmSetupOutput = call(app, caller, "crm.setup", json!({"of":of.name()})).await?;
     let mut ask = Map::new();
     ask.insert(of.name().into(), json!(id));
     ask.insert("limit".into(), PAST.into());
@@ -1494,15 +880,6 @@ async fn record_page(
         ask.insert("cursor".into(), view.before.clone().into());
     }
     let notes: List<ContactNote> = call(app, caller, "note.list", ask.into()).await?;
-    let linked: Option<DealListOutput> = match of {
-        Of::Deal => None,
-        _ => {
-            let mut input = Map::new();
-            input.insert(of.name().into(), json!(id));
-            input.insert("limit".into(), 10.into());
-            Some(call(app, caller, "deal.list", input.into()).await?)
-        }
-    };
     let staff: Option<List<ContactDetail>> = match of {
         Of::Company => Some(
             call(
@@ -1515,11 +892,15 @@ async fn record_page(
         ),
         _ => None,
     };
+    let setup: Option<CrmSetupOutput> = match of {
+        Of::Deal => Some(call(app, caller, "crm.setup", json!({"of":"deal"})).await?),
+        _ => None,
+    };
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let clock = Clock::load(&mut tx, &viewer).await?;
     let people = members(&mut tx, p.workspace).await?;
-    let tasks = open_tasks(&mut tx, &viewer, of, id).await?;
+    let next = coming(&mut tx, &viewer, of, id).await?;
     let companies = match of {
         Of::Company => HashMap::new(),
         _ => peek(&mut tx, &viewer, Of::Company, &subject.companies).await?,
@@ -1580,12 +961,13 @@ async fn record_page(
     if subject.no_mail {
         let _ = write!(reach, "<p class=\"fine\">{}</p>", t!("crm_rules.no_mail"));
     }
-    let (mut amount, mut stands) = (String::new(), String::new());
-    let mut move_form_html = String::new();
+    let mut worth = String::new();
     if let Some(deal) = &subject.deal {
-        let stage = stage_of(&setup.pipelines, deal.stage);
+        let stage = setup
+            .as_ref()
+            .and_then(|s| stage_of(&s.pipelines, deal.stage));
         if let Some(cents) = deal.cents {
-            amount = format!("<p class=\"big\">{}</p>", money(cents, &deal.currency));
+            worth = format!("<p class=\"big\">{}</p>", money(cents, &deal.currency));
         }
         let open = stage.is_some_and(|s| s.kind == StageKind::Open);
         let day = deal.close_on.map(|day| {
@@ -1600,57 +982,69 @@ async fn record_page(
                 clock.day(day)
             )
         });
-        stands = format!(
-            "<p class=\"under\">{}</p>",
-            dotted([some(stage.map(|s| &*s.name), 60), day.unwrap_or_default()])
-        );
-        move_form_html = move_form(&opening(app, caller, &here), deal, &setup, &people, &view);
+        let stands = dotted([some(stage.map(|s| &*s.name), 60), day.unwrap_or_default()]);
+        let _ = write!(worth, "<p class=\"under\">{stands}</p>");
     }
     let head = format!(
-        "<article class=\"card crm\"><h1>{}</h1>{under}{amount}{stands}<div class=\"reach\">{reach}</div>{move_form_html}{}</article>",
+        "<article class=\"card crm\"><h1>{}</h1>{under}{worth}<div class=\"reach\">{reach}</div></article>",
         cut(&subject.name, 180),
-        facts(subject, &setup, &clock, &people)
     );
 
-    let open_list: Vec<(Id, Rev, String)> = tasks
-        .iter()
-        .map(|r| {
-            let rev: i64 = r.get("rev");
-            let rev = Rev::new(rev).unwrap_or(Rev::ZERO);
-            (r.get("id"), rev, r.get("title"))
-        })
-        .collect();
+    // The people of a company or a deal, each ready to ring.
+    let mut rings = !subject.phones.is_empty();
+    let mut rows = String::new();
+    for d in staff.iter().flat_map(|s| &s.items) {
+        let c = &d.contact;
+        let phone = c.phone.as_deref().or(c.mobile.as_deref());
+        rings |= phone.and_then(dial).is_some();
+        rows += &row(
+            &path(Of::Contact, c.id),
+            &c.name,
+            &some(c.role.as_deref(), 60),
+            &ring(phone, &c.name),
+        );
+    }
+    for c in subject.contacts.iter().take(10) {
+        if let Some(peek) = others.get(c) {
+            rings |= peek.phone.as_deref().and_then(dial).is_some();
+            rows += &row(
+                &path(Of::Contact, *c),
+                &peek.name,
+                "",
+                &ring(peek.phone.as_deref(), &peek.name),
+            );
+        }
+    }
+    if !rows.is_empty() {
+        rows = format!(
+            "<article class=\"card crm\"><h2>{}</h2><ul class=\"cl\">{rows}</ul></article>",
+            t!("crm_app.contacts")
+        );
+    }
+    // Where the record has no number of its own, its people come first.
+    let (first, last) = match subject.phones.is_empty() {
+        true => (rows, String::new()),
+        false => (String::new(), rows),
+    };
     let log = format!(
-        "<article class=\"card crm log\" id=\"log\">{}</article>",
-        log_form(
-            &opening(app, caller, &here),
-            subject,
-            view.typed,
-            &open_list
-        )
+        "<article class=\"card crm log\">{}</article>",
+        log_form(&opening(app, caller, &here), rings, view.typed)
     );
     let mut todo = String::new();
-    if !tasks.is_empty() {
-        let mut rows = Bounded::new(4_000);
-        for (row, (task, rev, title)) in tasks.iter().zip(&open_list) {
-            let day: Option<Date> = row.get("due_on");
-            let time: Option<String> = row.get("due_time");
+    if !next.is_empty() {
+        let mut list = Bounded::new(4_000);
+        for issue in &next {
+            let task: Id = issue.get("id");
+            let title: String = issue.get("title");
+            let day: Option<Date> = issue.get("due_on");
+            let time: Option<String> = issue.get("due_time");
             let when = due(&clock, day, time.as_deref());
-            let when = match when.is_empty() {
-                true => when,
-                false => format!("<small>{when}</small>"),
-            };
-            rows.push(&format!(
-                "<li><div class=\"m\"><a href=\"/issues/{task}\"><b>{}</b></a>{when}</div>{}</li>",
-                cut(title, 120),
-                done_button(*task, *rev, title)
-            ));
+            list.push(&row(&format!("/issues/{task}"), &title, &when, ""));
         }
         todo = format!(
-            "<article class=\"card crm\"><h2>{}</h2>{}<ul class=\"cl\">{}</ul></form></article>",
-            t!("crm_phone.open_tasks"),
-            opening(app, caller, &here),
-            rows.html
+            "<article class=\"card crm\"><h2>{}</h2><ul class=\"cl\">{}</ul></article>",
+            t!("crm_phone.coming"),
+            list.html
         );
     }
     let history = format!(
@@ -1658,73 +1052,21 @@ async fn record_page(
         t!("crm_app.history"),
         past(&notes, &at, &clock, &people, &here)
     );
-    let mut related = String::new();
-    if let Some(staff) = staff.as_ref().filter(|s| !s.items.is_empty()) {
-        let rows: String = staff
-            .items
-            .iter()
-            .map(|d| {
-                let c = &d.contact;
-                let phone = c.phone.as_deref().or(c.mobile.as_deref());
-                row(
-                    &path(Of::Contact, c.id),
-                    &c.name,
-                    &some(c.role.as_deref(), 60),
-                    &ring(phone, &c.name),
-                )
-            })
-            .collect();
-        let _ = write!(
-            related,
-            "<article class=\"card crm\"><h2>{}</h2><ul class=\"cl\">{rows}</ul></article>",
-            t!("crm_app.contacts")
-        );
-    }
-    if of == Of::Deal {
-        let mut rows = String::new();
-        for c in subject.contacts.iter().take(10) {
-            if let Some(peek) = others.get(c) {
-                rows += &row(
-                    &path(Of::Contact, *c),
-                    &peek.name,
-                    "",
-                    &ring(peek.phone.as_deref(), &peek.name),
-                );
-            }
-        }
-        if !rows.is_empty() {
-            let _ = write!(
-                related,
-                "<article class=\"card crm\"><h2>{}</h2><ul class=\"cl\">{rows}</ul></article>",
-                t!("crm_app.contacts")
-            );
-        }
-    }
-    if let Some(deals) = linked.as_ref().filter(|d| !d.items.is_empty()) {
-        let rows: String = deals
-            .items
-            .iter()
-            .map(|deal| {
-                let stage = stage_of(&setup.pipelines, deal.stage);
-                let open = stage.is_some_and(|s| s.kind == StageKind::Open);
-                deal_row(deal, stage.map_or("", |s| &s.name), None, &clock, open)
-            })
-            .collect();
-        let _ = write!(
-            related,
-            "<article class=\"card crm\"><h2>{}</h2><ul class=\"cl\">{rows}</ul></article>",
-            t!("crm_app.deals")
-        );
-    }
     let back = format!(
         "<div class=\"bar\"><p><a href=\"{HOME}?show={}\">‹ {}</a></p></div>",
         of.many(),
         of.title()
     );
+    let saved = match view.saved {
+        true => format!(
+            "<div class=\"note ok\" role=\"status\">{}</div>",
+            t!("crm_phone.saved")
+        ),
+        false => String::new(),
+    };
     let main = format!(
-        "{back}{}{}{head}{log}{todo}{history}{related}",
+        "{back}{}{saved}{head}{first}{log}{todo}{history}{last}",
         note(view.message.as_deref()),
-        done_note(&view.ok),
     );
     let extra = view.typed.map_or(0, |t| 6 * (t.text.len() + t.then.len()));
     let style = format!("<style>{CSS}</style>");
@@ -1750,59 +1092,6 @@ fn refused(code: ErrorCode) -> &'static str {
         _ => t!("phone.zack_could_not_save_this"),
     }
 }
-/// Finishes a task that a button named as `id:rev`.
-async fn finish(app: &App, caller: &Caller, form: &Typed, named: &str) -> Result<(), ErrorCode> {
-    let (id, rev) = named.split_once(':').ok_or(ErrorCode::InvalidInput)?;
-    let id: Id = id.parse().map_err(|_| ErrorCode::InvalidInput)?;
-    let rev: Rev = rev.parse()?;
-    let input = json!({"id":id,"expected":rev,"status":"done"});
-    let part = format!("done:{id}");
-    let reply = save(app, caller, form, &part, "issue.transition", input).await?;
-    match reply.staged() {
-        true => Err(ErrorCode::Forbidden),
-        false => Ok(()),
-    }
-}
-async fn lists_post(State(app): AppRef, Query(look): Query<Look>, request: Request) -> Response {
-    let run = async {
-        let (parts, form) = submitted_as::<Typed>(&app, request).await?;
-        let Some(caller) = person(&app, &parts).await? else {
-            let door = front(HOME);
-            return Ok(door.post(&app, &parts, &form.login()).await);
-        };
-        if tab().is_none() {
-            return Ok(switched_off());
-        }
-        let look = Look {
-            show: "tasks".into(),
-            ..look
-        };
-        if !csrf_valid(&app, &holder(&caller), HOME, &form.csrf) {
-            let message = t!("phone.this_page_was_open_too");
-            return list_page(&app, &caller, &look, 403, Some(message)).await;
-        }
-        let named = form
-            .action
-            .strip_prefix("done:")
-            .ok_or(ErrorCode::InvalidInput)?;
-        match finish(&app, &caller, &form, named).await {
-            Ok(()) => Ok(redirect(&format!("{HOME}?show=tasks&ok=done"))),
-            Err(ErrorCode::NotFound) => Err(ErrorCode::NotFound),
-            Err(code) => {
-                list_page(
-                    &app,
-                    &caller,
-                    &look,
-                    code.http_status(),
-                    Some(refused(code)),
-                )
-                .await
-            }
-        }
-    };
-    run.await.unwrap_or_else(unread)
-}
-
 /// What the form asks to remember: a note, a task or both.
 struct Plan {
     note: Option<Value>,
@@ -1824,7 +1113,7 @@ async fn plan(
         return wrong(413, &words);
     }
     let kind = match &*form.kind {
-        "call" | "email" | "meeting" => &*form.kind,
+        "call" => "call",
         _ => "note",
     };
     let outcome = match kind {
@@ -1848,7 +1137,7 @@ async fn plan(
             Err(_) => return wrong(400, t!("crm_phone.no_day")),
         }
     } else if !form.due.is_empty() {
-        let ahead = ["0", "1", "3", "7"].into_iter().find(|d| *d == form.due);
+        let ahead = ["0", "1", "7"].into_iter().find(|d| *d == form.due);
         let Some(ahead) = ahead.and_then(|d| d.parse().ok()) else {
             return wrong(400, t!("crm_phone.no_day"));
         };
@@ -1861,14 +1150,6 @@ async fn plan(
         title = first.chain(rest).collect();
         day = Some(found.day);
     }
-    let time = match form.time.as_str() {
-        "" => None,
-        time => match NaiveTime::parse_from_str(time.get(..5).unwrap_or(time), "%H:%M") {
-            Ok(time) => Some(time),
-            Err(_) => return wrong(400, t!("crm_phone.no_day")),
-        },
-    };
-    let day = day.or(time.map(|_| clock.today));
     let said = !text.is_empty() || !outcome.is_empty();
     let planned = !title.is_empty() || day.is_some();
     if !said && !planned {
@@ -1892,8 +1173,6 @@ async fn plan(
         } else {
             note["title"] = kind_word(match kind {
                 "call" => NoteKind::Call,
-                "email" => NoteKind::Email,
-                "meeting" => NoteKind::Meeting,
                 _ => NoteKind::Note,
             })
             .into();
@@ -1901,7 +1180,7 @@ async fn plan(
         if !outcome.is_empty() {
             note["outcome"] = outcome.into();
         }
-        if matches!(kind, "call" | "email") {
+        if kind == "call" {
             note["direction"] = "out".into();
         }
         note
@@ -1909,10 +1188,23 @@ async fn plan(
     let task = match planned {
         false => None,
         true => {
+            let person = match subject.of {
+                Of::Deal if kind == "call" && title.is_empty() => {
+                    let mut tx = app.scoped(p.workspace, p.actor).await?;
+                    let viewer = Viewer::load(&mut tx, p).await?;
+                    let found = peek(&mut tx, &viewer, Of::Contact, &subject.contacts).await?;
+                    let mut ids = subject.contacts.iter();
+                    ids.find_map(|c| found.get(c).map(|c| c.name.clone()))
+                }
+                _ => None,
+            };
             let title = match title.is_empty() {
                 false => title,
                 true => match kind {
-                    "call" => t!("crm_phone.call_name", name = &subject.name),
+                    "call" => t!(
+                        "crm_phone.call_name",
+                        name = person.as_ref().unwrap_or(&subject.name)
+                    ),
                     _ => t!("crm_phone.follow_up", name = &subject.name),
                 },
             };
@@ -1929,9 +1221,6 @@ async fn plan(
             }
             if let Some(day) = day {
                 fields["due_on"] = json!(day);
-            }
-            if let Some(time) = time {
-                fields["due_time"] = time.format("%H:%M").to_string().into();
             }
             Some(json!({"id":born(form,"task"),"mode":"commit","fields":fields}))
         }
@@ -1976,84 +1265,6 @@ async fn concerns(app: &App, caller: &Caller, subject: &Subject) -> Result<Value
     Ok(about.into())
 }
 
-/// Moves the deal of this page, or says what the stage still wants.
-async fn move_deal(
-    app: &App,
-    caller: &Caller,
-    subject: &Subject,
-    form: &Typed,
-) -> Result<Result<(), Asked>, ErrorCode> {
-    let deal = subject.deal.as_ref().ok_or(ErrorCode::NotFound)?;
-    let stage: Id = form.stage.parse().map_err(|_| ErrorCode::InvalidInput)?;
-    let setup: CrmSetupOutput = call(app, caller, "crm.setup", json!({"of":"deal"})).await?;
-    let pipeline = setup.pipelines.iter().find(|p| p.id == deal.pipeline);
-    let target = pipeline.and_then(|p| p.stages.iter().find(|s| s.id == stage));
-    let Some(target) = target else {
-        return Err(ErrorCode::InvalidInput);
-    };
-    if target.id == deal.stage {
-        return Ok(Ok(()));
-    }
-    let rev = form.rev.ok_or(ErrorCode::InvalidInput)?;
-    let mut input = json!({"id":subject.id,"expected":rev,"stage":stage});
-    let mut missing: Vec<String> = vec![];
-    for need in target.needs.iter().flatten() {
-        let need: &str = need;
-        let key = need.strip_prefix("fields.");
-        let has = match key {
-            Some(key) => &subject.data["fields"][key],
-            None => &subject.data[need],
-        };
-        let empty = has.is_null()
-            || has.as_str().is_some_and(|s| s.trim().is_empty())
-            || has.as_array().is_some_and(Vec::is_empty);
-        let typed = form.more.get(&format!("need_{}", key.unwrap_or(need)));
-        let typed = typed.map(|v| v.trim()).filter(|v| !v.is_empty());
-        let reason = need == "reason" && !form.reason.trim().is_empty();
-        match typed {
-            Some(typed) => {
-                let field = crm_fields::find(CrmKind::Deal, need, &setup.fields);
-                let holds = field.map(|f| f.holds());
-                let value = match holds {
-                    Some(Holds::Money) => cents(typed).map(Value::from),
-                    Some(Holds::Number | Holds::Percent) => {
-                        let n = typed.replace(',', ".");
-                        match need {
-                            "probability" => n.parse::<u8>().ok().map(Value::from),
-                            _ => n.parse::<f64>().ok().map(Value::from),
-                        }
-                    }
-                    Some(Holds::Yesno) => Some(Value::from(typed == "yes")),
-                    _ => Some(Value::from(typed)),
-                };
-                let Some(value) = value else {
-                    missing.push(need.into());
-                    continue;
-                };
-                match key {
-                    Some(key) => input["fields"][key] = value,
-                    None => input[need] = value,
-                }
-            }
-            None if empty && !reason => missing.push(need.into()),
-            None => {}
-        }
-    }
-    let reason = form.reason.trim();
-    if target.kind != StageKind::Open && !reason.is_empty() {
-        input["reason"] = reason.into();
-    }
-    if !missing.is_empty() {
-        return Ok(Err((stage, missing)));
-    }
-    let reply = save(app, caller, form, "move", "deal.save", input).await;
-    match reply {
-        Ok(reply) if reply.staged() => Err(ErrorCode::Forbidden),
-        Ok(_) => Ok(Ok(())),
-        Err(code) => Err(code),
-    }
-}
-
 async fn record_post(
     State(app): AppRef,
     Path((kind, id)): Path<(String, String)>,
@@ -2063,13 +1274,12 @@ async fn record_post(
         let (of, id) = named(&kind, &id)?;
         let here = path(of, id);
         let (mut parts, form) = submitted_as::<Typed>(&app, request).await?;
-        let again = async |caller: &Caller, status: u16, message: String, asks| {
+        let again = async |caller: &Caller, status: u16, message: String| {
             let subject = subject(&app, caller, of, id).await?;
             let view = View {
                 status: Some(status),
                 message: (!message.is_empty()).then_some(message),
                 typed: Some(&form),
-                asks,
                 ..View::default()
             };
             record_page(&app, caller, &subject, view).await
@@ -2079,53 +1289,37 @@ async fn record_post(
                 kept: form.kept(),
                 ..front(&here)
             };
-            let draw = async |caller: &Caller, message: &str| {
-                again(caller, 200, message.to_owned(), None).await
-            };
+            let draw =
+                async |caller: &Caller, message: &str| again(caller, 200, message.to_owned()).await;
             return back_in(&app, &mut parts, &form.login(), door, draw).await;
         };
-        if tab().is_none() {
+        if !on(&app, &caller).await {
             return Ok(switched_off());
         }
         // The record first: what is hidden from somebody stays the same answer for every press.
         let subject = subject(&app, &caller, of, id).await?;
         if !csrf_valid(&app, &holder(&caller), &here, &form.csrf) {
             let message = t!("phone.this_page_was_open_too").to_owned();
-            return again(&caller, 403, message, None).await;
-        }
-        if let Some(named) = form.action.strip_prefix("done:") {
-            return match finish(&app, &caller, &form, named).await {
-                Ok(()) => Ok(redirect(&format!("{here}?ok=done"))),
-                Err(ErrorCode::NotFound) => Err(ErrorCode::NotFound),
-                Err(code) => again(&caller, code.http_status(), refused(code).into(), None).await,
-            };
-        }
-        if form.action == "move" {
-            return match move_deal(&app, &caller, &subject, &form).await {
-                Ok(Ok(())) => Ok(redirect(&format!("{here}?ok=moved"))),
-                Ok(Err(asks)) => again(&caller, 200, String::new(), Some(asks)).await,
-                Err(ErrorCode::NotFound) => Err(ErrorCode::NotFound),
-                Err(code) => again(&caller, code.http_status(), refused(code).into(), None).await,
-            };
+            return again(&caller, 403, message).await;
         }
         if form.action != "log" {
             return Err(ErrorCode::InvalidInput);
         }
         let plan = match plan(&app, &caller, &subject, &form).await? {
             Ok(plan) => plan,
-            Err((status, message)) => return again(&caller, status, message, None).await,
+            Err((status, message)) => return again(&caller, status, message).await,
         };
         let noted = plan.note.is_some();
         if let Some(note) = plan.note {
             match save(&app, &caller, &form, "note", "note.save", note).await {
                 Ok(reply) if reply.staged() => {
                     let message = t!("phone.you_may_not_do_this").to_owned();
-                    return again(&caller, 403, message, None).await;
+                    return again(&caller, 403, message).await;
                 }
                 Ok(_) => {}
                 Err(ErrorCode::NotFound) => return Err(ErrorCode::NotFound),
                 Err(code) => {
-                    return again(&caller, code.http_status(), refused(code).into(), None).await;
+                    return again(&caller, code.http_status(), refused(code).into()).await;
                 }
             }
         }
@@ -2142,16 +1336,7 @@ async fn record_post(
                 true => t!("crm_phone.half_saved", why = refused(code)),
                 false => refused(code).into(),
             };
-            return again(&caller, code.http_status(), message, None).await;
-        }
-        for n in 0..3 {
-            if let Some(named) = form.more.get(&format!("done{n}")) {
-                // Somebody else may have finished it meanwhile. What was written stays saved.
-                if let Err(code) = finish(&app, &caller, &form, named).await {
-                    let message = t!("crm_phone.saved_task_open", why = refused(code));
-                    return again(&caller, code.http_status(), message, None).await;
-                }
-            }
+            return again(&caller, code.http_status(), message).await;
         }
         Ok(redirect(&format!("{here}?ok=saved")))
     };

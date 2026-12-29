@@ -284,8 +284,9 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let road = on_the_road(&mut tx, &viewer).await?;
     let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
+    let customers = crm::entry(app, caller).await;
     let main = format!(
-        "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
+        "<section class=\"card\"><h1>{w0}</h1>{needs}</section>{customers}
 <details class=\"card you\" id=\"road\"><summary>{act}</summary><p class=\"fine\">{as_of}</p>{road}</details>
 <details class=\"card you\"><summary><span>{w1} <b>{}</b></span></summary>
 <div class=\"ways\"><a href=\"/access\">{access}</a><a href=\"/agents\">{w4}</a><a href=\"/people\">{w3}</a><a href=\"/notifications\">{w2}</a><a href=\"/slack\">{}Slack</a>{}</div>

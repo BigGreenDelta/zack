@@ -176,7 +176,6 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/install", routing::get(install))
         .route("/install.sh", routing::get(install))
         .route("/install.ps1", routing::get(install_windows))
-        .layer(axum::middleware::from_fn(crm::remember))
         .layer(axum::middleware::from_fn(crate::lang::speak))
         .layer(tower_http::compression::CompressionLayer::new())
 }
@@ -501,10 +500,7 @@ impl Form {
 /// The signed-in person. Agents and API tokens have no business on these pages.
 async fn person(app: &App, parts: &Parts) -> Result<Option<Caller>, ErrorCode> {
     match auth::authenticate(app, parts, &[]).await {
-        Ok(caller) if caller.human && caller.via == Via::Cookie => {
-            crm::learn(app, &caller).await;
-            Ok(Some(caller))
-        }
+        Ok(caller) if caller.human && caller.via == Via::Cookie => Ok(Some(caller)),
         Ok(_) | Err(ErrorCode::Unauthenticated) => Ok(None),
         Err(code) => Err(code),
     }

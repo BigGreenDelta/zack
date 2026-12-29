@@ -41,13 +41,12 @@ pub(super) fn shell_with(
     main: &str,
 ) -> Response {
     let tabs = [
-        Some(("/", t!("actions.inbox"))),
-        Some((now::NOW, t!("now.now"))),
-        crm::tab(),
-        Some((FIND, t!("phone.find"))),
-        Some((NEW, t!("actions.new_issue"))),
+        ("/", t!("actions.inbox")),
+        (now::NOW, t!("now.now")),
+        (FIND, t!("phone.find")),
+        (NEW, t!("actions.new_issue")),
     ];
-    let tabs = tabs.into_iter().flatten().map(|(path, name)| {
+    let tabs = tabs.map(|(path, name)| {
         let on = if path == here {
             " aria-current=\"page\""
         } else {
@@ -55,7 +54,7 @@ pub(super) fn shell_with(
         };
         format!("<a href=\"{path}\"{on}>{name}</a>")
     });
-    let main = format!("{main}<nav>{}</nav>", tabs.collect::<String>());
+    let main = format!("{main}<nav>{}</nav>", tabs.concat());
     let class = " class=\"wide tabs\"";
     sized(PAGE_LIMIT + extra, status, title, class, head, &main)
 }

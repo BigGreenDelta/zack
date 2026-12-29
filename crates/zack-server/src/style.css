@@ -134,6 +134,8 @@ nav [aria-current],.lists [aria-current]{color:var(--ink);font-weight:600;box-sh
 .moves{display:grid;grid-template-columns:1fr 1fr;gap:0 8px}
 details .f{margin-top:12px}
 .you{margin-top:12px;padding-block:4px}.you[open]{padding-bottom:12px}.you summary b{color:var(--ink);font-weight:500}
+.you>a{display:flex;align-items:center;min-height:44px;font-size:14px;color:var(--ink2);text-decoration:none}
+.you>a::after{content:"›" / "";margin-left:8px;color:var(--ink3)}
 .ways{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:0 16px;margin-top:4px}
 .ways a{display:flex;align-items:center;min-height:44px;font-size:14px}
 .card+.bar{margin:8px 0;flex-wrap:wrap}.card+.bar p{flex:1 0 100%}
