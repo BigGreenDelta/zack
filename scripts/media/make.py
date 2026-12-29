@@ -92,7 +92,7 @@ def stages():
             for name, wide, tall in (("ask", 520, 900), ("key", 662, 1060)):
                 yield f"{name}{phone}-{theme}", f"n=ex&e={name}{end}", (343, tall) if phone else (838, wide), 3 if phone else 2
         for name, wide, tall in (("issues", 448, 383), ("wiki", 473, 303), ("time", 505, 391),
-                                 ("access", 538, 250), ("screen", 153, 121)):
+                                 ("access", 538, 238), ("screen", 153, 121)):
             yield f"{name}-{theme}", f"n=win&img={name}&h={wide}&t={theme}", (838, wide), 2
             yield f"{name}-phone-{theme}", f"n=win&img=p{name}&h={tall}&t={theme}&phone", (343, tall), 3
     yield "social-preview", "n=social&t=dark", (1280, 640), 1

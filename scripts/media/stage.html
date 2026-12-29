@@ -62,8 +62,8 @@ if(n==='loop'){const shot=st>1?1:0
  size(343,776);s.innerHTML=`<div class="win" style="${box(12,46,319,718)};background:var(--app)"><div style="position:absolute;inset:${top}px 0 0;background:var(--list);box-shadow:0 -1px 0 var(--line)"></div>${cut(14,top+4,293,304,56,11,l)}${cut(8,8,303,376,422,37,c)}${held(8+27*c,8+177*c,347*c,54*c,6)}</div>`+say(0,11)}}
 if(n==='win'&&ph&&q.get('img')==='pissues'){const z=.82,H=+q.get('h'),part=(x,w,sx)=>`<div style="position:absolute;overflow:hidden;${box(x,0,w,H-24)}"><img src="../../target/media/pissues-${th}.png" style="position:absolute;width:${860*z}px;left:${-sx*z}px;top:${-52*z}px"></div>`
  size(343,H);s.innerHTML=`<div class="win" style="${box(12,12,319,H-24)};background:var(--list)">${part(0,275,85)}${part(275,7,631)}${part(282,37,763.5)}</div>`}
-else if(n==='win'&&ph&&q.get('img')==='paccess'){const z=.88,H=+q.get('h'),part=(x,w,sx)=>`<div style="position:absolute;overflow:hidden;${box(x,4,w,H-28)}"><img src="../../target/media/paccess-${th}.png" style="position:absolute;width:${980*z}px;left:${-sx*z}px;top:${-114*z}px"></div>`
- size(343,H);s.innerHTML=`<div class="win" style="${box(12,12,319,H-24)};background:var(--list)">${part(0,258,60)}${part(262,57,908)}</div>`}
+else if(n==='win'&&ph&&q.get('img')==='paccess'){const z=.84,H=+q.get('h'),part=(x,w,sx)=>`<div style="position:absolute;overflow:hidden;${box(x,4,w,H-28)}"><img src="../../target/media/paccess-${th}.png" style="position:absolute;width:${980*z}px;left:${-sx*z}px;top:${-114*z}px"></div>`
+ size(343,H);s.innerHTML=`<div class="win" style="${box(12,12,319,H-24)};background:var(--list)">${part(0,277,62)}${part(277,42,876)}</div>`}
 else if(n==='win'){size(ph?343:838,+q.get('h'));s.innerHTML=ph?win(q.get('img'),12,12,319,10):win(q.get('img'),22,22,794)}
 if(n==='ex'){const k=q.get('e')==='key',e=EX[q.get('e')],show=(x,y,w)=>k?page(x,y,w):win((ph?'p':'')+'card',x,y,w,ph?10:12)
  if(!ph){const H=Math.max(e.ch,430)+48,y0=(H-e.ch)/2;size(838,H);const ah=e.ah,bh=k?149:112,ay=y0,by=k?ay+ah+16:Math.max(ah+48,y0+e.opt-10,y0+ah+16),back=k?by+34:Math.max(by+34,y0+e.opt+18)
