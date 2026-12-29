@@ -76,6 +76,9 @@ pub struct Ask {
     /// The server has it. Without that it may never have got there.
     #[serde(default)]
     pub known: bool,
+    /// The process that brings the answer into the client's window, see `window` and `seat::born`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hook: Option<String>,
 }
 impl Ask {
     /// The session can still get the news.
@@ -246,6 +249,7 @@ impl Asks {
             woken: None,
             left: Left::No,
             known: false,
+            hook: None,
         })?;
         Ok(true)
     }

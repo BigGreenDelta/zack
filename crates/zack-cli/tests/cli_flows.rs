@@ -1257,6 +1257,40 @@ fn adapters_merge_into_every_client_and_keep_the_rest() {
     }
 }
 
+/// The hook that brings the questions of Claude Code into Zack stands beside those of the user.
+#[test]
+fn the_hook_for_questions_comes_and_goes_and_other_hooks_stay() {
+    let bench = Bench::new();
+    let mine = json!({"theme":"dark","hooks":{
+        "PermissionRequest":[{"matcher":"Bash","hooks":[{"type":"command","command":"/x/zack hook"}]}],
+        "Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}});
+    let file = bench.home.write(".claude/settings.json", mine.to_string());
+    let homes = Homes::at(&bench.home.0);
+    let read = || -> Value { serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap() };
+    let handler = |profile: &str| {
+        json!({"type":"command","command":EXE,
+        "args":["hook","--profile",profile],"timeout":43200})
+    };
+    let name = "Questions of Claude Code";
+    for (profile, outcome) in [
+        (PROFILE, Outcome::Installed),
+        (PROFILE, Outcome::Unchanged),
+        ("other-0a1b2c3d", Outcome::Updated),
+    ] {
+        let reports = install_clients(&homes, &bench.store, &launch(profile, false));
+        let report = reports.iter().find(|r| r.name == name).unwrap();
+        assert_eq!(report.outcome, outcome);
+        let mut expected = mine.clone();
+        let groups = expected["hooks"]["PermissionRequest"]
+            .as_array_mut()
+            .unwrap();
+        groups.push(json!({"hooks":[handler(profile)]}));
+        assert_eq!(read(), expected);
+    }
+    remove_clients(&bench.store);
+    assert_eq!(read(), mine);
+}
+
 #[test]
 fn foreign_entries_and_broken_files_stay_untouched() {
     let bench = Bench::new();

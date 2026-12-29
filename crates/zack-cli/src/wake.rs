@@ -16,6 +16,7 @@ use crate::{
     runner,
     seat::{self, Host, Look, Mark, Proof, Seat},
     terms::{self, Allowed},
+    window,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -1426,12 +1427,20 @@ impl Waker {
                 continue;
             }
             let id = card.seat.id();
+            if let Some(hook) = &card.hook {
+                // It takes its card back itself, unless it was killed.
+                match seat::runs(hook) {
+                    true => drop(shown.insert(id)),
+                    false => window::withdraw(&self.client, &self.asks, card.request).await?,
+                }
+                continue;
+            }
             if asking.contains_key(&id) || self.started.elapsed() < GATHER {
                 shown.insert(id);
             } else if card.answered.is_some() {
                 self.asks.done(card.request);
             } else {
-                self.withdraw(&card).await?;
+                window::withdraw(&self.client, &self.asks, card.request).await?;
             }
         }
         for (id, (seat, prompt)) in asking {
@@ -1449,28 +1458,16 @@ impl Waker {
                 "{} {what}. You can only decide this in the terminal on {label}. Nothing can be approved here.",
                 seat.host.name(),
             );
-            let card = json!({"question":question,"notice":true});
+            let about = "To answer that from Zack for a while, run this there: zack answers all";
+            let about =
+                (seat.host == Host::Claude && prompt == Prompt::Permission).then_some(about);
+            let mut card = json!({"question":question,"notice":true});
+            if let Some(about) = about {
+                card["detail"] = json!(about);
+            }
             self.ask_owner(Id::new_v4(), &seat, Role::Window, 1, card)
                 .await?;
         }
-        Ok(())
-    }
-    async fn withdraw(&self, card: &Ask) -> Result<()> {
-        let id = card.request;
-        let reply = self
-            .client
-            .call_op("request.list", &json!({"id":id}), None)
-            .await?;
-        let found = &reply.data()["items"][0];
-        if found["state"] == "pending" {
-            let input = json!({"id":id,"expected":found["rev"],"reason":"Answered in the window."});
-            match self.client.call_op("request.stop", &input, None).await {
-                // Decided in the same moment.
-                Err(Error::Api(_)) | Ok(_) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        self.asks.done(id);
         Ok(())
     }
 }

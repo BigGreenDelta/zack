@@ -31,6 +31,7 @@ pub mod terms;
 pub mod tidy;
 pub mod toml_section;
 pub mod wake;
+pub mod window;
 pub mod yaml_entry;
 
 pub use door::dir;
@@ -118,6 +119,18 @@ pub enum Command {
         #[command(subcommand)]
         action: RunnerAction,
     },
+    /// What you may answer from Zack that Claude Code asks in its own window.
+    Answers {
+        /// off, questions (also plans), or all (also whether a command may run).
+        #[arg(value_enum)]
+        which: Option<window::Which>,
+        /// How long `all` lasts.
+        #[arg(long, default_value_t = 12, value_name = "HOURS")]
+        hours: u32,
+    },
+    /// Claude Code runs this when it asks its person something.
+    #[command(hide = true)]
+    Hook,
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
     /// Compact briefing.
@@ -574,6 +587,17 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 RunnerAction::Stop => runner::Runner::stop(&Store::from_env()?).await?,
                 RunnerAction::Status => runner()?.status().await?,
             })?;
+        }
+        Command::Answers { which, hours } => {
+            let store = Store::from_env()?;
+            let profile = store.select(profile.as_deref())?;
+            let said = window::answers(&store, &profile, which, hours)?;
+            commands::print_line(&said)?;
+        }
+        Command::Hook => {
+            let store = Store::from_env()?;
+            let profile = store.select(profile.as_deref())?;
+            window::hook(store, &profile).await;
         }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
         Command::Prime { since, project } => {
