@@ -110,7 +110,7 @@ open_app() {
   if running; then say 'Zack is open. Quit it and open it again to use the new version'; return; fi
   # The command is a link into the app.
   if [ "$os" = apple-darwin ]; then app=$(readlink "$BIN/zack") && open -a "${app%/Contents/*}"; else
-    mkdir -p "$data" && (cd "$HOME" && nohup "$HOME/.local/bin/zack-app" >"$data/app.log" 2>&1 &)
+    (cd "$HOME" && nohup "$HOME/.local/bin/zack-app" >/dev/null 2>&1 &)
   fi
 }
 

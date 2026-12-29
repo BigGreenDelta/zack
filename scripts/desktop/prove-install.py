@@ -271,6 +271,10 @@ def quit_app():
     for pid in apps():
         os.kill(pid, signal.SIGTERM)
     soon("the app is closed", lambda: not apps())
+    if not MAC:
+        # No desktop is without a window manager, but this one is: Xvfb starts over when its last program
+        # goes, and refuses whoever comes in that moment.
+        time.sleep(1)
 
 
 def open_app():

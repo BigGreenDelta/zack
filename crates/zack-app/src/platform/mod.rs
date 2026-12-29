@@ -12,6 +12,7 @@ pub mod frame;
 pub mod glass;
 pub mod icon;
 mod install;
+pub mod last;
 pub mod leave;
 pub mod links;
 pub mod menu;
@@ -129,6 +130,7 @@ pub fn claim(what: Option<&str>, dir: Option<&std::path::Path>) -> Result<bool, 
         rune_update::dialog::alert(rune_update::dialog::Kind::Error, NAME, e);
     })?;
     if !first {
+        last::note("handed over to the Zack that is open, or to the updated one");
         return Ok(false);
     }
     notify::register();
@@ -188,6 +190,8 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
             s.shell.zoom = place.zoom();
             s.shell.place = place;
             s.shell.window = Some(w);
+            #[cfg(target_os = "linux")]
+            anywhere::opened();
             moving::look(s);
             s.shell.hand = Some(updates.clone());
             icon::start(s.settings.light);
