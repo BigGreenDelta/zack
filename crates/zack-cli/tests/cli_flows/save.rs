@@ -1,0 +1,299 @@
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const SESSION: &str = "11111111-2222-3333-4444-555555555555";
+const CLAUDE: &str = ".claude/projects/demo/11111111-2222-3333-4444-555555555555.jsonl";
+const CODEX: &str = ".codex/sessions/2026/01/02/rollout-2026-01-02T10-00-00-11111111-2222-3333-4444-555555555555.jsonl";
+
+fn save(bench: &Bench) -> tokio::process::Command {
+    let mut command = bench.command(&["save", "--from-command"]);
+    command
+        .env("CLAUDE_CODE_SESSION_ID", SESSION)
+        .env_remove("FAST_SAVE_STATE_DIR")
+        .env_remove("AGENT_SKILLS_ENV")
+        .env_remove("XDG_STATE_HOME");
+    command
+}
+fn speech(id: u8, text: &str) -> Value {
+    json!({"type":"user","uuid":id.to_string(),"timestamp":format!("2026-01-01T01:00:{id:02}Z"),"message":{"content":text}})
+}
+fn log(rows: &[Value]) -> String {
+    rows.iter().map(|v| format!("{v}\r\n")).collect()
+}
+fn receipt(call: &Call) -> Answer {
+    let input: zack_proto::SavedAddInput = serde_json::from_slice(&call.body).unwrap();
+    let id = Id::from_u128(input.part.into());
+    ok(json!({"id":id,"rev":"1","url":format!("/wiki/saved/{id}")}))
+}
+fn link(mock: &Mock, n: u128) -> String {
+    format!("{}/wiki/saved/{}", mock.origin, Id::from_u128(n))
+}
+fn checkpoint(bench: &Bench) -> Value {
+    let state = tree(&bench.store.dir(PROFILE).unwrap());
+    let bytes = state
+        .iter()
+        .find(|(p, _)| p.to_string_lossy().starts_with("save-") && p.extension().unwrap() == "json")
+        .unwrap()
+        .1;
+    serde_json::from_slice(bytes).unwrap()
+}
+
+#[tokio::test]
+async fn claude_only_sends_speech_once_and_reads_the_note_without_a_shell() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    let note = "ASAP: $HOME $(false) ' \" | ;\nsecond line";
+    let call = json!({"type":"tool_use","input":{"command":"zack save --from-command"}});
+    let mut rows = vec![
+        json!({"type":"user","uuid":"1","cwd":r"D:\Work\demo","message":{"content":"Plan <system-reminder>hidden</system-reminder>"}}),
+        speech(1, "hidden duplicate"),
+        json!({"type":"assistant","message":{"content":[{"type":"thinking","text":"hidden"},{"type":"text","text":"Check"},{"type":"tool_use","input":"hidden"}]}}),
+        json!({"type":"user","message":{"content":[{"type":"tool_result","content":"hidden"},{"type":"image","text":"hidden"}]}}),
+        json!({"type":"user","isCompactSummary":true,"message":{"content":"hidden"}}),
+        json!({"type":"user","isSidechain":true,"message":{"content":"hidden"}}),
+        json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt","prompt":"while waiting"}}),
+        json!({"type":"user","toolUseResult":{"answers":{"Which?":"Blue"}}}),
+        json!({"type":"assistant","message":{"content":[{"type":"text","text":"Done, password: /a,b;42"},{"type":"text","text":"Also done.\u{0}SURROGATE"}]}}),
+        speech(
+            9,
+            &format!(
+                "<command-name>/mcp__my-server__save</command-name>\n<command-args>{note}</command-args>"
+            ),
+        ),
+        json!({"type":"assistant","uuid":"10","message":{"content":[{"type":"text","text":"Saving."},call]}}),
+    ];
+    bench
+        .home
+        .write(CLAUDE, &log(&rows).replace("SURROGATE", r"\ud800"));
+    let (a, b) = tokio::join!(async { save(&bench).output().await.unwrap() }, async {
+        save(&bench).output().await.unwrap()
+    });
+    let output = out(&a) + &out(&b);
+    assert!(
+        output.contains(&format!("Saved, urgent: {}\n", link(&mock, 1))),
+        "{output} {} {}",
+        err(&a),
+        err(&b)
+    );
+    assert!(output.contains(&format!(
+        "Saved already, nothing new since: {}\n",
+        link(&mock, 1)
+    )));
+    let calls = mock.op("saved.add");
+    assert_eq!(calls.len(), 1);
+    let input = calls[0].json();
+    assert_eq!(input["note"], note);
+    assert_eq!(input["folder"], "demo");
+    assert_eq!(input["urgent"], true);
+    assert_eq!(input["title"], "Plan");
+    let text = input["text"].as_str().unwrap();
+    for keep in [
+        "Which?\nAnswer: Blue",
+        "Check",
+        "while waiting",
+        "Also done.�",
+        "[secret removed]",
+    ] {
+        assert!(text.contains(keep), "{text}");
+    }
+    for omit in ["hidden", "<command", "/save", "/a,b;42", "Saving."] {
+        assert!(!text.contains(omit), "{text}");
+    }
+    let state = checkpoint(&bench);
+    assert_eq!(state["cursor"]["last_id"], "10");
+    assert!(!state.to_string().contains("Plan"));
+    rows.push(json!({"type":"assistant","message":{"content":format!("**Saved, urgent:** {}\n\nMore work",link(&mock,1))}}));
+    rows.push(speech(12, "/save"));
+    bench.home.write(CLAUDE, &log(&rows));
+    assert_eq!(
+        out(&save(&bench).output().await.unwrap()),
+        format!("Saved: {}\n", link(&mock, 2))
+    );
+    let second = mock.op("saved.add")[1].json();
+    let text = second["text"].as_str().unwrap();
+    assert!(text.contains("More work") && !text.contains("Which?") && !text.contains("Saved"));
+    assert_eq!(second["part"], 2);
+    assert!(second.get("note").is_none());
+}
+
+#[tokio::test]
+async fn codex_uses_full_session_and_counts_every_line() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    let item = |role: &str, text: &str| json!({"type":"response_item","payload":{"type":"message","role":role,"content":[{"type":"input_text","text":text}]}});
+    let mut rows = vec![
+        json!({"type":"session_meta","payload":{"cwd":r"C:\Workspace\Codex demo"}}),
+        item("developer", "hidden"),
+        item("user", "# AGENTS.md instructions\nhidden"),
+        item("user", "Question"),
+        item("assistant", "Reply"),
+        item("user", "[$save](/skills/save/SKILL.md) срочно keep this"),
+        json!({"type":"response_item","payload":{"type":"function_call","arguments":"zack save --from-command"}}),
+        json!({"type":"response_item","payload":{"type":"function_call_output","output":"NOT SAVED: hidden"}}),
+        item("assistant", "NOT SAVED: hidden"),
+        item("assistant", "More"),
+    ];
+    bench.home.write(CODEX, &log(&rows));
+    let mut nested = save(&bench);
+    nested.env("CODEX_THREAD_ID", SESSION);
+    assert!(err(&nested.output().await.unwrap()).contains("NOT SAVED: Both session IDs"));
+    assert!(err(&save(&bench).output().await.unwrap()).contains("No readable log"));
+    assert!(mock.op("saved.add").is_empty());
+    let result = nested
+        .args(["--session", "555555555555"])
+        .output()
+        .await
+        .unwrap();
+    assert!(result.status.success(), "{}", err(&result));
+    let input = mock.op("saved.add")[0].json();
+    assert_eq!(input["app"], "Codex");
+    assert_eq!(input["session"], SESSION);
+    assert_eq!(input["note"], "срочно keep this");
+    assert_eq!(input["urgent"], true);
+    assert_eq!(input["folder"], "Codex demo");
+    assert!(input["text"].as_str().unwrap().contains("Reply"));
+    assert!(!input.to_string().contains("hidden"));
+    assert_eq!(checkpoint(&bench)["cursor"]["last_id"], "line-9");
+    let mut codex = save(&bench);
+    codex
+        .env_remove("CLAUDE_CODE_SESSION_ID")
+        .env("CODEX_THREAD_ID", SESSION);
+    assert!(out(&codex.output().await.unwrap()).starts_with("Saved already"));
+    rows.push(item("user", "Follow up"));
+    bench.home.write(CODEX, &log(&rows));
+    assert!(codex.output().await.unwrap().status.success());
+    let next = mock.op("saved.add")[1].json();
+    assert!(next.to_string().contains("Follow up") && !next.to_string().contains("Reply"));
+    bench.home.write(CLAUDE, &log(&[speech(1, "Other client")]));
+    assert!(
+        err(&save(&bench)
+            .args(["--session", SESSION])
+            .output()
+            .await
+            .unwrap())
+        .contains("Multiple matching")
+    );
+    assert_eq!(mock.op("saved.add").len(), 2);
+}
+
+#[tokio::test]
+async fn retries_the_unconfirmed_part_before_sending_later_speech() {
+    let bench = Bench::new();
+    let count = AtomicUsize::new(0);
+    let mock = bench
+        .mock(move |call| match count.fetch_add(1, Ordering::SeqCst) {
+            0 => Answer::Hangup,
+            1 => ok(json!({"id":"bad"})),
+            _ => receipt(call),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let mut rows = vec![speech(1, "Before"), speech(2, "/save")];
+    bench.home.write(CLAUDE, &log(&rows));
+    assert!(err(&save(&bench).output().await.unwrap()).starts_with("NOT SAVED:"));
+    assert!(checkpoint(&bench)["cursor"].is_null());
+    rows.push(speech(3, "After"));
+    bench.home.write(CLAUDE, &log(&rows));
+    let result = save(&bench).output().await.unwrap();
+    assert_eq!(
+        out(&result),
+        format!("Saved: {}\n", link(&mock, 2)),
+        "{}",
+        err(&result)
+    );
+    let calls = mock.op("saved.add");
+    assert_eq!(calls.len(), 4);
+    for call in &calls[1..3] {
+        assert_eq!(call.body, calls[0].body);
+        assert_eq!(
+            call.headers["idempotency-key"],
+            calls[0].headers["idempotency-key"]
+        );
+    }
+    let text = calls[3].json()["text"].as_str().unwrap().to_owned();
+    assert!(text.contains("After") && !text.contains("\nBefore\n"));
+    assert_eq!(checkpoint(&bench)["cursor"]["last_id"], "3");
+}
+
+#[tokio::test]
+async fn strips_context_and_scrubs_metadata_and_environment_before_sending() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    let rows = [
+        speech(1, "[Orca: items [a].]\n<<<\nhidden\n>>>\n\nMy own question"),
+        speech(2, "/save important detail"),
+        speech(
+            3,
+            "──── From: agent\nhidden\n────────────────────\n\n[Agent mail. End.]\n\nMy own reply",
+        ),
+        json!({"type":"custom-title","customTitle":"token: 1234abcd5678"}),
+        json!({"type":"user","cwd":format!("demo/{CANARY}"),"message":{"content":"<skill>hidden"}}),
+        speech(
+            4,
+            "Zack chat save request.\nhidden\n/save-asap password: $a|b;42",
+        ),
+    ];
+    bench.home.write(CLAUDE, &log(&rows));
+    let output = save(&bench).arg("--urgent").output().await.unwrap();
+    assert!(
+        out(&output).starts_with("Saved, urgent: "),
+        "{}",
+        err(&output)
+    );
+    let input = mock.op("saved.add")[0].json();
+    assert_eq!(input["folder"], "[secret removed]");
+    assert_eq!(input["note"], "password: [secret removed]");
+    for omit in ["hidden", "1234abcd5678", CANARY, "$a|b;42"] {
+        assert!(!input.to_string().contains(omit));
+    }
+    for keep in ["My own question", "important detail", "My own reply"] {
+        assert!(input.to_string().contains(keep));
+    }
+}
+
+#[tokio::test]
+async fn oversized_speech_resumes_at_the_first_missing_part() {
+    let bench = Bench::new();
+    let count = AtomicUsize::new(0);
+    let mock = bench
+        .mock(move |call| match count.fetch_add(1, Ordering::SeqCst) {
+            1 => ok(json!({"id":"bad"})),
+            _ => receipt(call),
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    let long = "🪴".repeat(500_010);
+    bench.home.write(
+        CLAUDE,
+        &log(&[speech(1, "Title"), speech(2, &long), speech(3, "/save")]),
+    );
+    let first = save(&bench).output().await.unwrap();
+    assert!(err(&first).starts_with("NOT SAVED:"), "{}", err(&first));
+    let state = checkpoint(&bench);
+    assert_eq!(state["pending"]["confirmed"], 1);
+    assert!(state["cursor"].is_null());
+    let second = save(&bench).output().await.unwrap();
+    assert_eq!(
+        out(&second),
+        format!("Saved: {}\n", link(&mock, 2)),
+        "{}",
+        err(&second)
+    );
+    let calls = mock.op("saved.add");
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[1].body, calls[2].body);
+    let mut seen = 0;
+    for (i, call) in calls[..2].iter().enumerate() {
+        assert!(call.body.len() < 4 * 1024 * 1024);
+        let input = call.json();
+        assert_eq!(input["part"], i + 1);
+        let text = input["text"].as_str().unwrap();
+        assert!(text.chars().count() <= 2_000_000);
+        seen += text.matches('🪴').count();
+    }
+    assert_eq!(seen, 500_010);
+    assert_eq!(checkpoint(&bench)["cursor"]["part"], 2);
+}

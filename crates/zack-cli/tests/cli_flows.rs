@@ -4,6 +4,8 @@
 #[cfg(unix)]
 #[path = "common/script.rs"]
 mod script;
+#[path = "cli_flows/save.rs"]
+mod save;
 // `way_out` needs some more of it.
 #[allow(dead_code)]
 #[cfg_attr(unix, path = "common/unix.rs")]

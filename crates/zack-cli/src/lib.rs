@@ -114,6 +114,8 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["foreground", "socket"])]
         install_service: bool,
     },
+    /// Save this Claude Code or Codex chat privately. Reads the note from the log.
+    Save(save::Args),
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
     /// Attach or download a file.
@@ -555,6 +557,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             }
         }
         Command::File { action } => files::run(&open()?, action).await?,
+        Command::Save(args) => save::run(args, open).await?,
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
         Command::Prime { since, project } => {
             let since =
