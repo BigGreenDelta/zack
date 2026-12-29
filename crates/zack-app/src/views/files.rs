@@ -143,13 +143,13 @@ fn file(s: &State, link: Link) -> El {
     let preview = s.files.previews.get(&id);
     let name = preview.map_or(link.label.as_str(), |f| &f.name);
     if let Some(p) = preview.and_then(|f| f.picture.as_ref()) {
-        let (w, h) = p.size();
-        let cap = w.min(link.width.map_or(w, u32::from));
+        let (w, h) = p.pixels.size();
+        let cap = link.width.map_or(p.width, |n| p.width.min(u32::from(n)));
         let picture = el()
             .w_full()
             .max_w(cap as f32)
             .aspect_ratio(w as f32 / h as f32)
-            .pixels(p)
+            .pixels(&p.pixels)
             .clip_rounded(6.0)
             .role("button")
             .label(format!("Enlarge {name}"))
@@ -172,7 +172,8 @@ fn file(s: &State, link: Link) -> El {
         .child(cut(name, MEDIUM, if preview.is_some() { t.ink } else { t.ink3 }).grow(1.0));
     if let Some(f) = preview {
         focusable(
-            line.child(txt(size(f.size), META, t.ink3))
+            line.children(f.note.map(|note| txt(note, META, t.ink3)))
+                .child(txt(size(f.size), META, t.ink3))
                 .hover_fill(t.hover)
                 .role("button")
                 .label(format!("Save {name}"))
@@ -187,7 +188,7 @@ fn file(s: &State, link: Link) -> El {
 pub(super) fn large(s: &State, (w, h): (f32, f32)) -> Option<El> {
     let id = s.files.large?;
     let file = s.files.previews.get(&id)?;
-    let p = file.picture.as_ref()?;
+    let p = &file.picture.as_ref()?.pixels;
     let (x, y) = p.size();
     let scale = ((w - 64.0) / x as f32).min((h - 100.0) / y as f32).min(1.0);
     let close = |s: &mut State, tx: &mut Tx| {

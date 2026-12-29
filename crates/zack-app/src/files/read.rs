@@ -1,29 +1,32 @@
-use super::Preview;
+use super::{Picture, Preview};
 use crate::sync::files::Session;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rune::{ImageCache, ImageLimits, Pixels, RasterFormat};
+use rune::{ImageLimits, Pixels, RasterFormat};
 use serde_json::json;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use zack_proto::{FILE_PART, FileGetOutput, Id};
 
 const PICTURE: u32 = 16 * 1024 * 1024;
 pub(super) const FILE: u32 = 50 * 1024 * 1024;
+const SIDE: u32 = 2048;
 const LIMITS: ImageLimits = ImageLimits::new()
-    .with_max_side(8192)
-    .with_max_pixels(12_000_000)
-    .with_max_alloc(48_000_000)
+    .with_max_source_side(8192)
+    .with_max_source_pixels(50_000_000)
+    .with_max_source_alloc(200_000_000)
+    .with_max_side(SIDE)
+    .with_max_pixels((SIDE * SIDE) as u64)
+    .with_max_alloc((SIDE * SIDE * 4) as u64)
     .with_first_frame_only(true)
     .with_mips(false);
 
-fn allowed(bytes: &[u8], mime: &str) -> Option<()> {
+fn allowed(bytes: &[u8], mime: &str) -> Option<u32> {
     if bytes.len() > PICTURE as usize {
         return None;
     }
-    let (_, format) = rune::probe_raster_with_format(bytes, LIMITS).ok()?;
+    let (info, format) = rune::probe_raster_with_format(bytes, LIMITS).ok()?;
     if !matches!(
         (format, mime),
         (RasterFormat::Png, "image/png")
@@ -33,15 +36,16 @@ fn allowed(bytes: &[u8], mime: &str) -> Option<()> {
     ) {
         return None;
     }
-    Some(())
+    Some(info.upright_size?[0])
 }
 
-fn picture(bytes: Vec<u8>, mime: &str) -> Option<Pixels> {
-    allowed(&bytes, mime)?;
-    let cache = ImageCache::new(Arc::new(|| {}));
-    let image = cache.load_with_limits(bytes, LIMITS);
-    image.wait().ok()?;
-    Some(image.pixels().clone())
+fn picture(bytes: &[u8], mime: &str) -> Option<Picture> {
+    let width = allowed(bytes, mime)?;
+    let (w, h, rgba) = rune::raster_rgba_contain(bytes, SIDE, SIDE, LIMITS).ok()?;
+    Some(Picture {
+        pixels: Pixels::from_rgba(w, h, rgba),
+        width,
+    })
 }
 
 // The handle owns the cache entry. No addressable copy survives a crash,
@@ -110,13 +114,16 @@ pub(super) async fn load(
         name: first.name,
         size: first.size,
         picture: None,
+        note: None,
     };
-    if first.size > PICTURE
-        || !matches!(
-            first.mime.as_str(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-        )
-    {
+    if !matches!(
+        first.mime.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    ) {
+        return Some((preview, None));
+    }
+    if first.size > PICTURE {
+        preview.note = Some("Too large to preview");
         return Some((preview, None));
     }
     let cached = cached.filter(|f| f.size == first.size);
@@ -139,7 +146,10 @@ pub(super) async fn load(
         } else if let Some(dir) = crate::app::data_dir() {
             cached = Cached::store(&dir, &bytes);
         }
-        preview.picture = picture(bytes, &first.mime);
+        preview.picture = picture(&bytes, &first.mime);
+        if preview.picture.is_none() {
+            preview.note = Some("Too large or invalid");
+        }
         Some((preview, cached))
     })
     .await
@@ -189,7 +199,10 @@ mod tests {
     #[test]
     fn check_dimensions_before_the_decoder_sees_any_pixels() {
         let mut png = rune::encode_png_rgba8(1, 1, &[255; 4]).unwrap();
-        for (w, h) in [(8193u32, 1u32), (1, 8193), (4096, 4096), (0, 1)] {
+        png[16..20].copy_from_slice(&8000u32.to_be_bytes());
+        png[20..24].copy_from_slice(&6250u32.to_be_bytes());
+        assert_eq!(allowed(&png, "image/png"), Some(8000));
+        for (w, h) in [(8193u32, 1u32), (1, 8193), (8000, 6251), (0, 1)] {
             png[16..20].copy_from_slice(&w.to_be_bytes());
             png[20..24].copy_from_slice(&h.to_be_bytes());
             assert!(allowed(&png, "image/png").is_none());
@@ -202,6 +215,39 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn a_phone_photo_fits_the_preview_without_losing_its_original_width() {
+        let png = rune::encode_png_rgba8(4032, 3024, &vec![255; 4032 * 3024 * 4]).unwrap();
+        let photo = picture(&png, "image/png").unwrap();
+        assert_eq!(photo.pixels.size(), (2048, 1536));
+        assert_eq!(photo.width, 4032);
+
+        let mut files = crate::files::Files::default();
+        for n in 1..=8 {
+            let id = Id::new_v4();
+            let preview = Preview {
+                name: "photo.png".into(),
+                size: png.len() as u32,
+                picture: Some(photo.clone()),
+                note: None,
+            };
+            files.complete(id, Some((preview, None)));
+            assert_eq!(files.previews[&id].picture.is_some(), n <= 7);
+            assert_eq!(files.previews[&id].note.is_some(), n == 8);
+        }
+    }
+
+    #[test]
+    fn rotation_applies_to_the_pixels_and_the_inline_width() {
+        let mut png = rune::encode_png_rgba8(2, 1, &[255; 8]).unwrap();
+        // PNG eXIf chunk with TIFF orientation 6 (a clockwise quarter turn).
+        let exif = b"\0\0\0\x1aeXIfII*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0\xb7H\x11)";
+        png.splice(33..33, exif.iter().copied());
+        let photo = picture(&png, "image/png").unwrap();
+        assert_eq!(photo.pixels.size(), (1, 2));
+        assert_eq!(photo.width, 1);
     }
 
     #[test]
@@ -220,7 +266,7 @@ mod tests {
             ("image/gif", gif),
         ] {
             assert!(allowed(&bytes, "image/svg+xml").is_none());
-            assert_eq!(picture(bytes, mime).unwrap().size(), (1, 1));
+            assert_eq!(picture(&bytes, mime).unwrap().pixels.size(), (1, 1));
         }
     }
 

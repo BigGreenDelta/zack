@@ -16,7 +16,14 @@ use zack_proto::Id;
 pub(crate) struct Preview {
     pub name: String,
     pub size: u32,
-    pub picture: Option<Pixels>,
+    pub picture: Option<Picture>,
+    pub note: Option<&'static str>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Picture {
+    pub pixels: Pixels,
+    pub width: u32,
 }
 
 #[derive(Default)]
@@ -84,13 +91,14 @@ impl Files {
             .chain([&preview])
             .filter_map(|p| p.picture.as_ref())
             .map(|p| {
-                let (w, h) = p.size();
+                let (w, h) = p.pixels.size();
                 u64::from(w) * u64::from(h)
             })
             .sum::<u64>()
             > 24_000_000
         {
             preview.picture = None;
+            preview.note = Some("Preview limit reached");
         }
         if preview.picture.is_none() && self.large == Some(id) {
             self.large = None;

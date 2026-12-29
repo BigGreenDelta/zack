@@ -95,7 +95,7 @@ async fn each_read_checks_the_parent_even_on_disk_and_a_refusal_drops_the_pictur
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(preview.picture.as_ref().unwrap().size(), (2, 1));
+    assert_eq!(preview.picture.as_ref().unwrap().pixels.size(), (2, 1));
     let dir = std::env::temp_dir().join(id.to_string());
     std::fs::create_dir(&dir).unwrap();
     let cached = read::Cached::store(&dir, &bytes).unwrap();
@@ -415,7 +415,11 @@ async fn a_workspace_update_rechecks_without_closing_or_discarding_pictures() {
     let preview = Preview {
         name: "map.png".into(),
         size: cached.size,
-        picture: Some(Pixels::from_rgba(2, 1, vec![255; 8])),
+        picture: Some(Picture {
+            pixels: Pixels::from_rgba(2, 1, vec![255; 8]),
+            width: 2,
+        }),
+        note: None,
     };
     s.files.complete(id, Some((preview, Some(cached))));
     s.files.large = Some(id);
@@ -468,4 +472,25 @@ fn wiki_words_and_links_work_on_both_sides_of_a_file() {
     click(&mut rt, "[[regions]]");
     rt.frame(0.7);
     assert_eq!(rt.state.page, "regions");
+}
+
+#[tokio::test]
+async fn an_oversized_picture_explains_why_only_the_file_row_is_shown() {
+    let mut first = part(&png(), 1);
+    first["size"] = json!(16 * 1024 * 1024 + 1);
+    let (connection, _login, requests) = server("file.get", vec![(200, first)]).await;
+    let mut s = issue(connection);
+    let id = Id::new_v4();
+    s.desc_edit = TextEdit::new(format!("![Map](/api/v1/files/{id})"));
+    s.files.visible("photo", id, true);
+    s.poll_files(1., &mut Tx::default());
+    let (_, rx) = s.files.loading.take().unwrap();
+    s.files.complete(id, rx.await.unwrap());
+    let rt = window(s);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Too large to preview"))
+    );
+    assert_eq!(requests.await.unwrap()[0]["limit"], 1);
 }
