@@ -1105,9 +1105,6 @@ fn told(
             uuid(change, "id"),
         );
         itself |= kind == entity && id == own;
-        if saved(kind, id) {
-            return Err("saved chat history stays in v1");
-        }
         let sides = [&change["before"], &change["after"]];
         plan.owners(kind, id, &sides, &mut private)?;
     }
@@ -1153,7 +1150,11 @@ fn told(
         fields.remove("open");
     }
     if let Some(changes) = event["changes"].as_array_mut() {
-        changes.retain(|c| tells(c["entity"].as_str().unwrap_or_default()));
+        // Check the original audience above before stripping private chat changes.
+        changes.retain(|c| {
+            let kind = c["entity"].as_str().unwrap_or_default();
+            tells(kind) && !saved(kind, uuid(c, "id"))
+        });
     }
     Ok(readers
         .into_iter()

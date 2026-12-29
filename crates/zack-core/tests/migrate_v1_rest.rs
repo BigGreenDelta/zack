@@ -2204,3 +2204,43 @@ async fn repair_reports_missing_chats_except_deleted_sessions() {
         assert_eq!(count(&w.v2, "SELECT count(*) FROM saved_chats WHERE session='s2'").await, 0);
     }).await;
 }
+
+#[tokio::test]
+async fn mixed_history_keeps_the_page_without_the_saved_chat_change() {
+    between_databases(async |w: World| {
+        run(
+            &w.v1,
+            "INSERT INTO source(occurred_at,id,created_by,kind,title,text,meta)
+            SELECT now(),md5('1')::uuid,id,'transcript','Chat','Private text',
+              jsonb_build_object('origin','fast-save') FROM actor WHERE handle='ada'",
+        )
+        .await;
+        let id: Id = sqlx::query_scalar("SELECT md5('1')::uuid")
+            .fetch_one(&w.v1)
+            .await
+            .unwrap();
+        told(
+            &w.v1,
+            "doc",
+            HANDBUCH,
+            "Filed a chat",
+            json!([
+                {"entity":"doc","id":HANDBUCH,"before":{"title":"old"},"after":{"title":"new"}},
+                {"entity":"source","id":id,"before":{"text":"Private text"},"after":{"meta":{}}}
+            ]),
+        )
+        .await;
+        w.import().await;
+        assert_eq!(
+            count(
+                &w.v2,
+                "SELECT count(*) FROM legacy_records WHERE source_table='event'
+            AND data->>'summary'='Filed a chat' AND jsonb_array_length(data->'changes')=1
+            AND data#>>'{changes,0,entity}'='doc' AND data::text NOT LIKE '%Private text%'"
+            )
+            .await,
+            1
+        );
+    })
+    .await;
+}
