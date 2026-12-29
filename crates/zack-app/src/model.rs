@@ -1343,6 +1343,18 @@ pub struct Before {
     /// One for each table.
     marks: Vec<Marks>,
 }
+impl Before {
+    /// This change and the one right after it, as one step to undo.
+    pub fn then(mut self, mut later: Before) -> Before {
+        let (mut mine, mut next) = (self.marks.iter_mut(), later.marks.into_iter());
+        tables!(self.rows, later.rows, |t, old| {
+            if let (Some(marks), Some(next)) = (mine.next(), next.next()) {
+                marks.then(t, old, next);
+            }
+        });
+        self
+    }
+}
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",

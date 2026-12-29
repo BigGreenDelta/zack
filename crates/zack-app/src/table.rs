@@ -118,6 +118,31 @@ pub struct Marks {
     /// Nobody noted what changed, so these are all the rows there were.
     whole: bool,
 }
+impl Marks {
+    /// This change and the one right after it, taken back as one. `rows` holds the old rows of this
+    /// change, and gets those of the other.
+    pub fn then<T: Row>(&mut self, rows: &mut Table<T>, later: &mut Table<T>, next: Marks) {
+        if self.whole {
+            return;
+        }
+        if next.whole {
+            // Its rows are all there were between the two. What was before the first is worked out.
+            later.rewind(Past {
+                marks: std::mem::take(self),
+                rows: std::mem::take(&mut **rows),
+            });
+            std::mem::swap(rows, later);
+            self.whole = true;
+            return;
+        }
+        for row in later.iter() {
+            if !rows.iter().any(|r| r.id() == row.id()) {
+                rows.push(row.clone());
+            }
+        }
+        self.list.extend(next.list);
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 enum Mark {
     /// Stood at this place, changed or gone since.

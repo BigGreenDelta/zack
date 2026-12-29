@@ -11,6 +11,7 @@ use crate::signin::{Agent, Step};
 use crate::state::adding::{Add, Item, Stage};
 use crate::state::contacts::ContactAct;
 use crate::state::crm::CrmAct;
+use crate::state::{crm_report, crm_tasks};
 use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::settings::{Do as Set, LeStack, Page};
 use crate::state::time::bring::{Tried, Whose};
@@ -40,6 +41,12 @@ fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     }
     s.pointer = false;
     s.freeze();
+}
+fn tasks(act: crm_tasks::Do) -> Act {
+    Act::Crm(CrmAct::Tasks(act))
+}
+fn report(act: crm_report::Do) -> Act {
+    Act::Crm(CrmAct::Report(act))
 }
 fn at_agents(s: &mut State) {
     at(s, [Act::Go(Screen::Agents)]);
@@ -1566,6 +1573,60 @@ pub static SCENES: &[Scene] = &[
     ("crm-peek", |s| {
         let on = RecordId::new(CrmKind::Company, &*s.db.companies[0].id);
         at(s, [Act::Go(Screen::Companies), Act::Crm(CrmAct::Peek(on))]);
+    }),
+    ("crm-tasks-all", |s| {
+        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Everybody(true))]);
+    }),
+    ("crm-tasks-typed", |s| {
+        at(s, [Act::Go(Screen::Tasks)]);
+        let who = s.db.contacts[20].name.clone();
+        s.crm.tasks.add = TextEdit::new(t!("crm_day.sample_line", name = who));
+        at(s, [tasks(crm_tasks::Do::Typed)]);
+    }),
+    ("crm-tasks-none", |s| {
+        s.db.issues.retain(|i| i.about.is_empty());
+        at(s, [Act::Go(Screen::Tasks)]);
+    }),
+    ("crm-tasks-work", |s| {
+        s.crm.tasks.wide = true;
+        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Work)]);
+    }),
+    ("crm-tasks-work-typed", |s| {
+        s.crm.tasks.wide = true;
+        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Work)]);
+        at(s, [tasks(crm_tasks::Do::Outcome("connected"))]);
+        if let Some(w) = &mut s.crm.tasks.walk {
+            w.said = TextEdit::new(t!("crm_app.sample_call_later"));
+            w.next = TextEdit::new(t!("crm_day.sample_next"));
+        }
+    }),
+    ("crm-tasks-work-end", |s| {
+        at(s, [Act::Go(Screen::Tasks), tasks(crm_tasks::Do::Work)]);
+        while s.crm.tasks.walk.as_ref().is_some_and(|w| w.on().is_some()) {
+            at(s, [tasks(crm_tasks::Do::Next(true))]);
+        }
+        s.toast = None;
+    }),
+    ("crm-report-dollars", |s| {
+        let dollars = crm_report::Do::Currency("USD".into());
+        at(s, [Act::Go(Screen::Reports), report(dollars)]);
+    }),
+    ("crm-report-around", |s| {
+        let around = crm_report::Do::Period(crm_report::Period::Around);
+        at(s, [Act::Go(Screen::Reports), report(around)]);
+    }),
+    ("crm-report-person", |s| {
+        let who = crm_report::Do::Person(Some(wire_id("mara")));
+        at(s, [Act::Go(Screen::Reports), report(who)]);
+    }),
+    ("crm-report-behind", |s| {
+        let won = crm_report::Do::Behind(crm_report::Pick::Won);
+        at(s, [Act::Go(Screen::Reports), report(won)]);
+    }),
+    ("crm-report-none", |s| {
+        s.db.deals.retain(|_| false);
+        let last = crm_report::Do::Period(crm_report::Period::LastYear);
+        at(s, [Act::Go(Screen::Reports), report(last)]);
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),
