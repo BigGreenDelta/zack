@@ -98,6 +98,7 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/runner", Yes),
     ("POST", "/ssh-key", Yes),
     ("POST", "/wiki/{*slug}", Yes),
+    ("POST", "/saved/{id}/{action}", Yes),
     ("POST", "/keys", Yes),
     ("POST", "/keys/collections", Yes),
     ("POST", "/keys/use", Yes),
