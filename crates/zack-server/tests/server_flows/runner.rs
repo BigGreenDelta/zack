@@ -353,6 +353,24 @@ async fn at_a_limit_the_work_waits_until_a_person_says_otherwise() {
     assert!(!passes().await);
     assert_eq!(shop.on().await, ON);
 
+    // The list of what is signed in says how its account is.
+    for (set, words) in [
+        ("limited_until=now()+interval '9 days'", "Limited until "),
+        ("signed_out=true", "Its client is signed out"),
+        ("signed_out=false,limited_until=now()", "Your agent · "),
+    ] {
+        let sql = format!("UPDATE connections SET {set} WHERE workspace_id=$1 AND id=$2");
+        sqlx::query(&sql)
+            .bind(shop.lab.ws)
+            .bind(shop.agent.id("connection_id"))
+            .execute(&shop.lab.pool)
+            .await
+            .unwrap();
+        let home = shop.lab.get("/", &shop.cookie).await.is(200);
+        assert!(home.body.contains(words), "{words}");
+        let halted = home.body.contains("Limited") || home.body.contains("client is signed");
+        assert_eq!(halted, !words.starts_with("Your"));
+    }
     // Only the signed computer of an agent says how its account is.
     let path = "/api/v1/runner/account";
     shop.signed(&shop.app, "POST", path).await.is(403);

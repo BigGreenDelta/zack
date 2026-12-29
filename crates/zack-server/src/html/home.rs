@@ -3,7 +3,7 @@
 use super::*;
 use sqlx::postgres::PgRow;
 use zack_core::access::{open_sql, standing_sql};
-use zack_core::{issue_acceptor, issue_live, rights};
+use zack_core::{account, issue_acceptor, issue_live, rights};
 use zack_proto::{Fact, FactListInput, List, Page, Vouched, VouchedBy};
 
 /// Rows per list.
@@ -285,7 +285,7 @@ async fn computers(
     let rows = sqlx::query(
         "SELECT *,count(*) OVER () AS total FROM (
            SELECT c.id,a.id=$2 AS me,a.name,coalesce(c.host,c.device_label) AS place,c.client_id='zack-web' AS web,
-                  coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at
+                  coalesce(t.last_used_at,c.last_used_at) AS used,c.created_at,c.signed_out,CASE WHEN c.limited_until>now() THEN c.limited_until END AS limited
            FROM connections c JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id
            LEFT JOIN token_families f ON f.workspace_id=c.workspace_id AND f.connection_id=c.id
            LEFT JOIN api_tokens t ON t.workspace_id=c.workspace_id AND t.id=c.id
@@ -293,7 +293,7 @@ async fn computers(
              AND a.enabled AND a.archived_at IS NULL
              AND (f.revoked_at IS NULL AND f.expires_at>now() OR t.id IS NOT NULL AND t.revoked_at IS NULL)
            UNION ALL
-           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at
+           SELECT t.id,a.id=$2,a.name,t.name,false,t.last_used_at,t.created_at,false,NULL
            FROM api_tokens t JOIN actors a ON a.workspace_id=t.workspace_id AND a.id=t.actor_id
            WHERE t.workspace_id=$1 AND $2 IN (a.id,a.owner_id) AND t.revoked_at IS NULL
              AND a.enabled AND a.archived_at IS NULL
@@ -326,8 +326,17 @@ async fn computers(
             format!("<button name=\"action\" value=\"end:{id}\">Sign out</button>")
         };
         let whose = if me { "" } else { "Your agent · " };
+        // What its computer said about its account.
+        let account = match row.get::<Option<Time>, _>("limited") {
+            _ if row.get("signed_out") => " · Its client is signed out".into(),
+            Some(at) => {
+                let at = account::clock(tx, p.workspace, p.actor, at).await?;
+                format!(" · Limited until {at}")
+            }
+            None => String::new(),
+        };
         let piece = format!(
-            "<li><div><span><b>{title}</b><small>{whose}{used}</small></span>{end}</div></li>"
+            "<li><div><span><b>{title}</b><small>{whose}{used}{account}</small></span>{end}</div></li>"
         );
         if !out.push(&piece) {
             break;
