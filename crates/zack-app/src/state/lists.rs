@@ -1243,7 +1243,12 @@ impl State {
         let ids =
             |all: &[String], to: fn(String) -> Group| named(all.iter().cloned().map(to).collect());
         if !f.st.is_empty() {
-            let name = named(f.st.iter().copied().map(Group::Status).collect());
+            let active = f.st.len() == Filter::ACTIVE.len()
+                && Filter::ACTIVE.iter().all(|x| f.st.contains(x));
+            let name = match active {
+                true => t!("issues.active").into(),
+                false => named(f.st.iter().copied().map(Group::Status).collect()),
+            };
             add(0, t!("linear-lists.filter_status", name = name), &|f| {
                 f.st.clear()
             });
