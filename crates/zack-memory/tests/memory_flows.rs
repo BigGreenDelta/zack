@@ -1984,12 +1984,13 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
     // The code of today also reads contacts. Their tables touch nothing that is tested here.
     let contacts = std::fs::read_to_string(directory.join("0015_contacts.sql")).unwrap();
     sqlx::raw_sql(&contacts).execute(&pool).await.unwrap();
-    // Exercise today's writer on both sides of 0008. Install only its derived
-    // indexes here so the pre-0008 audience still comes from 0007.
+    // Today's writer uses the derived indexes and issue aliases. Keep the
+    // pre-0008 audience from 0007 while exercising both sides of 0008.
     for file in [
         "0020_link_mentions.sql",
         "0021_search_candidates.sql",
         "0022_search_backfill.sql",
+        "9001_issue_keys.sql",
     ] {
         sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
             .execute(&pool)
@@ -2129,7 +2130,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
             .total_count,
         2
     );
-    assert_eq!(tables(&pool).await, (48, 48));
+    assert_eq!(tables(&pool).await, (50, 50));
 
     // The owner can still publish the old name on purpose.
     let current = read!(w, ada, pages::get, get(object("page", plan))).unwrap();
