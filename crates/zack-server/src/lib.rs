@@ -16,6 +16,7 @@ pub mod health;
 pub mod help;
 pub mod html;
 mod hub;
+mod hubspot;
 pub mod keys;
 mod lang;
 mod mail;
@@ -503,6 +504,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     if let Some(stop) = app.config.stopping.clone() {
         tokio::spawn(slack::run(app.clone(), stop.clone()));
         tokio::spawn(folders::meetings::run(app.clone(), stop.clone()));
+        tokio::spawn(hubspot::run(app.clone(), stop.clone()));
         tokio::spawn(html::push::run(app.clone(), stop.clone()));
         tokio::spawn(html::digest::run(app.clone(), stop));
     }

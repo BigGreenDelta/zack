@@ -1,6 +1,6 @@
 //! What the columns, the people and the names of a run mean, once all of its rows are there.
 use super::values::{self, Way};
-use super::{Column, Outside, Run, keep};
+use super::{Outside, Run, keep};
 use crate::Tx;
 use crate::access::{db, wire};
 use serde_json::{Map, Value, json};

@@ -12,6 +12,8 @@ use tokio_rustls::{
 };
 use zack_server::outside::Outside;
 
+mod hubspot;
+
 const KEY: &str = "sk_live/CANARY+9948271";
 const HOST: &str = "api.pay.test";
 
@@ -33,7 +35,8 @@ impl Pki {
              DNS:mcp.railway.com,DNS:backboard.railway.com,DNS:mcp.context7.com,\
              DNS:oauth2.googleapis.com,DNS:gmailmcp.googleapis.com,\
              DNS:www.googleapis.com,DNS:drive.google.com,DNS:docs.google.com,\
-             DNS:drive.usercontent.google.com,DNS:doc-1.googleusercontent.com\n"
+             DNS:drive.usercontent.google.com,DNS:doc-1.googleusercontent.com,\
+             DNS:api.hubapi.com\n"
         );
         std::fs::write(dir.join("c.cnf"), config).unwrap();
         let openssl = |args: &str| {

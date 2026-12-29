@@ -612,7 +612,7 @@ async fn records(
         for (why, with) in &shaped.problems {
             run.problem(of, who.clone(), *why, with.clone());
         }
-        let mut out = |run: &mut Run, why| {
+        let out = |run: &mut Run, why| {
             run.problem(of, who.clone(), why, None);
         };
         let Some((id, several)) = target else {
