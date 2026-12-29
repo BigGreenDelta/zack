@@ -184,7 +184,6 @@ fn tools(s: &State) -> El {
         ))
         .child(today.key("timeline-today"))
         .child(gap())
-        .child(cut(t!("linear-edit.drag_a_bar_or_its_ends"), META, t.ink3))
 }
 
 pub fn roadmap(s: &State, width: f32) -> El {

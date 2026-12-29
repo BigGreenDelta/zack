@@ -999,14 +999,6 @@ fn entry(s: &State, w: &Work, width: f32) -> El {
         let mark = ic(&icons::LOCK, 12.0, t.ink3).role("image");
         e = e.child(mark.label(label).help(help));
     }
-    if w.agent && mine && !tight {
-        e = e.child(ghost(
-            t,
-            t!("time.count_as_mine"),
-            t.ink2,
-            act(TimeAct::Take(w.id.clone())),
-        ));
-    }
     let ink = if w.runs() && !w.agent {
         t.working.ink
     } else {
@@ -1238,7 +1230,8 @@ pub fn chip(s: &State, i: &Issue) -> Option<El> {
     let t = &s.t;
     let (people, agents) = s.spent_on_issue(&i.id);
     let runs = s.runs_on(&i.id);
-    if s.off(Part::Time) && !runs {
+    // Without any time on it the menu of the issue and the key start the timer.
+    if (s.off(Part::Time) || people + agents == 0) && !runs {
         return None;
     }
     let text = match (people, runs) {
@@ -1351,7 +1344,7 @@ pub fn terms(s: &State, p: &Project) -> Option<El> {
         .on_press(on(act(TimeAct::Paid(p.id.clone(), !w.billable))));
     let mut e = row()
         .flex_wrap()
-        .mt(12.0)
+        .mt(4.0)
         .gap(8.0)
         .items_center()
         .child(focusable(switch, t));

@@ -5,7 +5,7 @@ use super::{files, props};
 use crate::icons;
 use crate::model::*;
 use crate::state::voice::Place;
-use crate::state::{Act, Looked, State, pad};
+use crate::state::{Act, Looked, State};
 use crate::theme::Tokens;
 use rune::{Align, Color, El, Side as Edge, col, el, row, text_input};
 use zack_i18n::worded;
@@ -164,10 +164,6 @@ pub fn view(s: &State) -> El {
         .child(
             input
                 .py(7.0)
-                .child(
-                    icon_button(t, &icons::PEN, t!("linear-edit.draw"), pad::Do::Open.into())
-                        .key("draw"),
-                )
                 .child(icon_button(
                     t,
                     &icons::CLIP,

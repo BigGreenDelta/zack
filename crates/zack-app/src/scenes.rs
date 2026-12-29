@@ -632,7 +632,8 @@ fn heard(s: &mut State, all: bool) {
     let lines = lines.collect();
     let project = s.db.project("checkout").map(|p| Said::new(p, lines));
     s.heard = project;
-    at(s, [Act::AllHeard(all)]);
+    let said = plan::Do::Below("checkout".into(), plan::Below::Said).into();
+    at(s, [said, Act::AllHeard(all)]);
 }
 
 fn github(s: &mut State, theme: Theme) {
@@ -1275,7 +1276,12 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Open("Z-42".into())]);
     }),
     ("time-project", |s| {
-        at(s, [Act::OpenProject("checkout".into())])
+        let worth = plan::Do::Below("checkout".into(), plan::Below::Worth);
+        at(s, [Act::OpenProject("checkout".into()), worth.into()])
+    }),
+    ("project-documents", |s| {
+        let pages = plan::Do::Below("checkout".into(), plan::Below::Pages);
+        at(s, [Act::OpenProject("checkout".into()), pages.into()])
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),
