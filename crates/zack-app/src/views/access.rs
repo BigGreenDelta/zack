@@ -173,7 +173,13 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
             thing: thing.id,
             way,
         };
-        (end, s.ending.contains(&end), s.still_open.contains(&end))
+        let failed = if s.unconfirmed_ends.contains(&end) {
+            Some(Cow::from(t!("access.not_confirmed")))
+        } else {
+            let refused = s.still_open.contains(&end);
+            refused.then(|| t!("access.refused").into())
+        };
+        (end, s.ending.contains(&end), failed)
     };
     let waits = |id| {
         let words = txt(t!("access.ending"), META_M, t.ink3);
@@ -223,8 +229,7 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
             .children(spread(cells))
             .child(acts)
     };
-    let failed = |refused: bool| refused.then(|| Cow::from(t!("access.refused")));
-    let stays = failed(press(None).2);
+    let stays = press(None).2;
     if ways.is_empty() {
         let words = stays.unwrap_or_else(|| match thing.state {
             Stands::Closed | Stands::Leaving => worded(thing.says()),
@@ -243,7 +248,7 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
         let end = way
             .ends
             .then(|| if waiting { waits(way.id) } else { button() });
-        let refused = failed(refused).or_else(|| stays.clone().filter(|_| n == 0));
+        let refused = refused.or_else(|| stays.clone().filter(|_| n == 0));
         let ink = if refused.is_some() {
             t.needs.ink
         } else {

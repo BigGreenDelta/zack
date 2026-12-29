@@ -55,7 +55,7 @@ fn a_way_stays_until_the_server_has_ended_it() {
     ui.update(|s, tx| {
         s.poll(1.0, tx);
     });
-    let denied = ("old-token".into(), "/access/end", 503, "unavailable");
+    let denied = ("old-token".into(), "/access/end", 409, "conflict");
     fake.lock().unwrap().denied.push(denied);
     run(&mut ui, Act::End(before[1]));
     wait(&mut ui, "the refusal", |s| s.still_open == before[1..]);
@@ -64,7 +64,8 @@ fn a_way_stays_until_the_server_has_ended_it() {
     assert!(shown.iter().any(|w| w == "That did not work. Still open"));
 
     // Without an answer the list is old, and says so. It is not empty.
-    fake.lock().unwrap().denied[0].1 = "/api/v1/access";
+    let away = || ("old-token".into(), LIST, 503, "unavailable");
+    fake.lock().unwrap().denied = vec![away()];
     ui.update(|s, _| s.live.as_mut().unwrap().access(true));
     wait(&mut ui, "a list that failed", |s| s.access_old);
     assert_eq!(ways(&ui.state), before[1..]);
@@ -77,4 +78,52 @@ fn a_way_stays_until_the_server_has_ended_it() {
     fake.lock().unwrap().denied.clear();
     ui.update(|s, _| s.live.as_mut().unwrap().access(true));
     wait(&mut ui, "the list again", |s| !s.access_old);
+
+    // It is over, but neither the answer nor the list arrives. The row says neither the one nor the other.
+    let says = |ui: &mut Window, text: &str| words(ui).iter().any(|w| w == text);
+    let (unsure, open) = ("Not confirmed yet", "That did not work. Still open");
+    let mut at = 1.0;
+    let mut end = |ui: &mut Window, end: End| {
+        at += 1.0;
+        ui.update(|s, tx| {
+            s.poll(at, tx);
+            s.run(Act::End(end), tx);
+        });
+    };
+    {
+        let mut f = fake.lock().unwrap();
+        (f.ended_unheard, f.denied) = (true, vec![away()]);
+    }
+    end(&mut ui, before[1]);
+    wait(&mut ui, "no answer", |s| {
+        s.access_old && s.unconfirmed_ends == before[1..]
+    });
+    assert!(ui.state.ending.is_empty() && ui.state.still_open.is_empty());
+    assert_eq!(ways(&ui.state), before[1..]);
+    assert!(says(&mut ui, unsure) && !says(&mut ui, open));
+    fake.lock().unwrap().denied.clear();
+    ui.update(|s, _| s.live.as_mut().unwrap().access(true));
+    wait(&mut ui, "the truth", |s| s.unconfirmed_ends.is_empty());
+    assert!(ways(&ui.state).is_empty() && ui.state.still_open.is_empty());
+    assert!(!says(&mut ui, unsure) && !says(&mut ui, open));
+
+    // One that never got there is still open, as the next list says.
+    let github = ui.state.things().iter().find(|t| t.name == "GitHub");
+    let github = github.map(|t| End {
+        kind: t.kind,
+        thing: t.id,
+        way: Some(t.ways[0].id),
+    });
+    let github = github.unwrap();
+    {
+        let mut f = fake.lock().unwrap();
+        f.ended_unheard = false;
+        let gate = ("old-token".into(), "/access/end", 503, "unavailable");
+        f.denied = vec![gate];
+    }
+    end(&mut ui, github);
+    wait(&mut ui, "the list that knows it", |s| {
+        s.still_open == [github]
+    });
+    assert!(says(&mut ui, open) && !says(&mut ui, unsure));
 }

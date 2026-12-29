@@ -42,6 +42,14 @@ pub struct Hit {
     pub related: bool,
 }
 
+/// What became of an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    Done,
+    Refused,
+    /// No answer came. It can have worked all the same, and only the next list says so.
+    Unknown,
+}
 /// Worker to UI.
 pub enum News {
     Unreadable(Legacy),
@@ -49,8 +57,8 @@ pub enum News {
     VaultUnavailable(bool),
     /// Who may use what. None if it could not be asked for.
     Access(Option<Access>),
-    /// What was pressed there is done, or it did not work.
-    Ended(End, bool),
+    /// What the server said to a press there.
+    Ended(End, Ended),
     Link {
         offline: bool,
         queued: usize,
@@ -1935,7 +1943,12 @@ impl Worker {
         let (http, login) = (self.http.clone(), self.login.clone());
         for end in std::mem::take(&mut self.ends) {
             let done = self.receiving(login.access(&http, Some(end))).await;
-            self.tell(News::Ended(end, done.is_ok()));
+            let done = match done {
+                Ok(_) => Ended::Done,
+                Err(Fail::No(_) | Fail::Lost(_)) => Ended::Refused,
+                Err(Fail::Uncertain | Fail::Later(_) | Fail::Reset) => Ended::Unknown,
+            };
+            self.tell(News::Ended(end, done));
         }
         if !self.access_open {
             return;

@@ -91,6 +91,11 @@ impl Ui {
         self.0.state.db.clock.0.as_mut().unwrap().0 += TimeDelta::seconds(seconds);
         self.0.frame(seconds as f64);
     }
+    /// What goes stays for a moment.
+    fn gone(&mut self) {
+        self.0.frame(0.5);
+        self.settle();
+    }
     fn hears(&mut self, news: Vec<News>) {
         self.0.update(|s, tx| {
             let now = tx.clock();
@@ -394,9 +399,7 @@ fn only_quiet_points_fold() {
     assert!(ui.has(&idle));
     ui.click(&line);
     ui.settle();
-    // What goes stays for a moment.
-    ui.0.frame(0.5);
-    ui.settle();
+    ui.gone();
     assert!(!ui.0.state.map.open && !ui.has(&idle), "folded again");
 }
 
@@ -571,7 +574,7 @@ fn a_key_that_ran_out_goes_without_any_news() {
     assert!(ui.says("<1 min") && ui.has(&format!("gate-{road}")));
     assert!(ui.says("12 points · 1 moving"));
     ui.pass(31);
-    ui.settle();
+    ui.gone();
     assert!(!ui.has(&road) && !ui.has(&format!("gate-{road}")));
     assert!(ui.says("12 points · 0 moving"));
     assert!(!ui.tells("0 min"), "an ended key has no time");
@@ -1044,11 +1047,51 @@ fn a_visitor_is_on_the_map_while_they_show_their_screen() {
             .count()
     };
     assert_eq!(given(&ui), 0);
+    // It does not say that anybody may go there either. The list still ends it.
+    let place = Kind::Visitors.of(&visit.id.to_string());
+    let beside = |ui: &Ui| ui.0.state.world().beside(&place).count();
+    assert_eq!(beside(&ui), 0);
+    ui.act(Act::AccessTab(AccessTab::List));
+    assert!(ui.has(&format!("end-{}", visit.id)));
+    ui.act(Act::AccessTab(AccessTab::Map));
     show(&mut ui, vec![visit]);
+    assert_eq!(beside(&ui), 1);
     assert!(ui.says("Winkler") && ui.says("Visitors"));
     assert_eq!(given(&ui), 1);
     show(&mut ui, vec![]);
     assert!(!ui.says("Winkler") && !ui.says("Visitors"));
+}
+/// A group has no line, so its words go in the moment its time is over, without any news.
+#[test]
+fn a_group_is_named_until_its_time_is_over() {
+    let mut db = company(12);
+    let now = db.now();
+    let until = |to, seconds| access::Way {
+        until: Some(now + TimeDelta::seconds(seconds)),
+        ..way(seconds as u128, to, None)
+    };
+    let ways = vec![until(Receiver::Admins, 40), until(Receiver::Owners, 70)];
+    let service = thing(What::Service, 7, "Railway", ways);
+    let place = Kind::Services.of(&service.id.to_string());
+    (db.leases, db.agents, db.inbox) = (vec![].into(), vec![].into(), vec![].into());
+    let mut ui = Ui::new(db);
+    ui.hears(vec![News::Access(Some(Access {
+        things: vec![service.clone()],
+    }))]);
+    // Pinned, it says who else may use it.
+    ui.click(&place);
+    ui.settle();
+    assert!(ui.tells("admins") && ui.tells("owners"));
+    ui.0.state.offline = true;
+    ui.pass(45);
+    ui.gone();
+    assert!(!ui.tells("admins") && ui.tells("owners"));
+    ui.pass(30);
+    ui.gone();
+    assert!(!ui.tells("owners"));
+    // The same for whoever builds it anew from the old list.
+    let w = World::of(&ui.0.state.db, &[service]);
+    assert_eq!(w.spot(&place).unwrap().also, "");
 }
 /// To ask for something is no way to use it, neither as a line nor in words.
 #[test]
@@ -1166,6 +1209,6 @@ fn a_key_that_ran_out_leaves_the_list() {
     ui.settle();
     assert!(ui.has(&button));
     ui.pass(100);
-    ui.settle();
+    ui.gone();
     assert!(!ui.has(&button));
 }

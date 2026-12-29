@@ -603,6 +603,8 @@ pub struct State {
     pub ending: Vec<End>,
     /// What the server did not end. It stays there and says so.
     pub still_open: Vec<End>,
+    /// Whether these are over nobody knows, until the next list comes.
+    pub unconfirmed_ends: Vec<End>,
     /// Something was ended just now, and the line below it may have moved up under the pointer.
     ended: bool,
     pub cols: HashSet<String>,
@@ -825,6 +827,7 @@ impl State {
             access_old: false,
             ending: vec![],
             still_open: vec![],
+            unconfirmed_ends: vec![],
             ended: false,
             ov: None,
             team: false,
@@ -2501,8 +2504,16 @@ impl State {
         if !ticks && self.shows_quiet() {
             self.after(60.0, Timer::Quiet);
         }
+        // One that is set already stays: what it was for can be over by now, and not drawn yet.
+        let set = self.timers.iter().find(|t| matches!(t.1, Timer::Map));
+        let set = set.filter(|_| self.shows_keys());
+        let set = set.map(|t| (t.0 - now).max(0.0));
         self.timers.retain(|t| !matches!(t.1, Timer::Map));
-        if let Some(turns) = self.map_turns() {
+        if let Some(turns) = set
+            .into_iter()
+            .chain(self.map_turns())
+            .min_by(f64::total_cmp)
+        {
             self.after(turns, Timer::Map);
         }
         self.timers
@@ -2710,6 +2721,15 @@ impl State {
                     if found.is_some() && self.allowed != found {
                         self.allowed = found;
                     }
+                    // A new list knows what became of an end without an answer.
+                    if !self.access_old {
+                        for end in std::mem::take(&mut self.unconfirmed_ends) {
+                            match self.allowed.as_ref().is_some_and(|all| all.holds(&end)) {
+                                true => self.still_open.push(end),
+                                false => self.take_away(&end),
+                            }
+                        }
+                    }
                     let things = self.allowed.iter().flat_map(|all| &all.things);
                     let there: Vec<_> = things.map(|t| (t.kind, t.id)).collect();
                     self.still_open
@@ -2719,8 +2739,9 @@ impl State {
                 sync::News::Ended(end, done) => {
                     self.ending.retain(|e| *e != end);
                     match done {
-                        true => self.take_away(&end),
-                        false => self.still_open.push(end),
+                        sync::Ended::Done => self.take_away(&end),
+                        sync::Ended::Refused => self.still_open.push(end),
+                        sync::Ended::Unknown => self.unconfirmed_ends.push(end),
                     }
                 }
                 sync::News::Locked(text) => closed |= self.close(text),
@@ -3986,6 +4007,7 @@ impl State {
                 if let Some(live) = &mut self.live {
                     if !self.ending.contains(&end) {
                         self.still_open.retain(|e| *e != end);
+                        self.unconfirmed_ends.retain(|e| *e != end);
                         self.ending.push(end);
                         live.end(end);
                     }

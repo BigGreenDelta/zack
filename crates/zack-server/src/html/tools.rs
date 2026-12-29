@@ -331,13 +331,18 @@ fn service_page(
         )
     };
     let open = |pass: &&Given| pass.level > Level::Ask;
+    // Whoever may only ask learns its name, and neither where it is nor how it stands.
+    let sees = caller.admin || shown.level > Some(Level::Ask);
+    let about = match sees {
+        true => format!("<p>{}</p>", esc(&worded(&known.about))),
+        false => String::new(),
+    };
     let mut main = format!(
-        "<section class=\"card\">{}<h1>{}{name}</h1><p>{}</p>",
+        "<section class=\"card\">{}<h1>{}{name}</h1>{about}",
         note(message),
-        mark::service(&known.name),
-        esc(&worded(&known.about))
+        mark::service(&known.name)
     );
-    if shown.signed_out {
+    if sees && shown.signed_out {
         let _ = write!(main, "<p>{ended}</p>", ended = t!("hub.ended", name = name));
         if caller.admin {
             main += &form(&format!(
@@ -457,7 +462,6 @@ fn service_page(
         }
         main += "</section>";
     }
-    let sees = caller.admin || shown.level > Some(Level::Ask);
     if sees {
         main += &tools_card(caller, shown, &form);
     }
@@ -551,9 +555,14 @@ async fn named(app: &App, caller: &Caller, slug: &str) -> Result<Known, ErrorCod
     }
     let found = setup::show(app, caller, slug).await?;
     let found = found.ok_or(ErrorCode::NotFound)?;
-    match caller.admin || found.level.is_some() {
-        true => Ok(found.server.known()),
-        false => Err(ErrorCode::NotFound),
+    match (caller.admin, found.level) {
+        (true, _) | (_, Some(Level::Look | Level::Work)) => Ok(found.server.known()),
+        // Its host is no news for whoever may only ask, on no page of it.
+        (_, Some(Level::Ask)) => Ok(Known {
+            about: "".into(),
+            ..found.server.known()
+        }),
+        (_, None) => Err(ErrorCode::NotFound),
     }
 }
 /// Whichever page this person gets of this service.

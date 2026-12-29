@@ -346,7 +346,7 @@ impl Point for Thing {
     fn spot(&self, l: &Look) -> Option<Spot> {
         let (kind, id) = place(self, l);
         // Whoever may only ask cannot use it yet.
-        let ways = self.ways.iter().filter(|w| w.level > Level::Ask);
+        let ways = self.open(l.now).filter(|w| w.level > Level::Ask);
         let groups = ways.filter_map(|w| match w.to {
             Receiver::Owners | Receiver::Admins => Some(lower(&worded(&w.to.words()))),
             _ => None,
@@ -393,10 +393,6 @@ pub fn turns(things: &[Thing], now: DateTime<Utc>) -> Option<DateTime<Utc>> {
 impl Way for Given<'_> {
     fn road(&self, l: &Look) -> Option<Road> {
         let Self(thing, way, from) = self;
-        // Nobody opened the link yet, so nothing comes through it.
-        if thing.state == access::Stands::Waiting {
-            return None;
-        }
         let used = way.used.filter(|at| l.now - *at < Self::LATELY);
         let gate = match way.until {
             Some(until) => Gate::Open {
@@ -624,7 +620,10 @@ impl World {
         w.ways(&l, keys.values());
 
         let look = &l;
-        let given = things.iter().copied().flat_map(|t| {
+        // Nobody opened the link yet, so nothing comes through it.
+        let there = things.iter().copied();
+        let there = there.filter(|t| t.state != access::Stands::Waiting);
+        let given = there.flat_map(|t| {
             // To ask for something is no way to use it.
             let ways = t.open(look.now).filter(|way| way.level > Level::Ask);
             ways.flat_map(move |way| {
@@ -647,7 +646,12 @@ impl World {
         let turns = ends
             .chain(signs.filter_map(fresh))
             .chain(words)
-            .chain(given.iter().filter_map(|g| Given::next(g.1, l.now)));
+            // Also of those without a line: a group stands there in words, and an invitation goes.
+            .chain(
+                things
+                    .iter()
+                    .filter_map(|t| turns(std::slice::from_ref(*t), l.now)),
+            );
         w.until = turns.min();
         w
     }

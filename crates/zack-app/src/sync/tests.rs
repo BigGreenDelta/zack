@@ -987,6 +987,8 @@ struct Fake {
     more: Vec<Row>,
     /// Who may use what, and nothing for a server that does not know the page.
     access: Option<zack_proto::access::Access>,
+    /// It ends what it was told to, and its answer does not arrive.
+    ended_unheard: bool,
     /// How the hits of a search were found.
     found_by: &'static str,
     /// Issues somebody deletes with the next commit.
@@ -1236,6 +1238,10 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             200,
             json!({"workspace": workspace, "actor": actor, "connection": connection, "via": via}),
         )
+    } else if f.ended_unheard && line == "POST /api/v1/access/end" {
+        let end = serde_json::from_slice(&body).unwrap();
+        f.access.as_mut().unwrap().take(&end);
+        return;
     } else if let Some(all) = f
         .access
         .as_mut()

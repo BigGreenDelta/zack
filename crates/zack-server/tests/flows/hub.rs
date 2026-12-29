@@ -1991,7 +1991,29 @@ async fn an_owner_adds_a_service_by_its_address() {
     hub.service.world().token = "another".into();
     assert!(hub.call(&hub.agent, "our-books/get-logs").await.1);
     let page = lab.get("/tools/our-books", &hub.cookie).await.is(200);
-    assert!(page.body.contains("Sign in again"));
+    assert!(page.body.contains("Sign in again") && page.body.contains("ended the sign-in"));
+    // Without the grant of the agent this person may only ask, so its page has the name alone.
+    let list = theirs().await;
+    let (csrf, end) = (list.hidden("csrf"), buttons(&list.body).remove(0));
+    let press = [("csrf", csrf.as_str()), ("action", end.as_str())];
+    lab.submit("/access", &hub.other_cookie, &press)
+        .await
+        .is(303);
+    let page = lab.get("/tools/our-books", &hub.other_cookie).await;
+    let page = page.is(200).body;
+    assert!(
+        page.contains("Our Books") && page.contains("May ask"),
+        "{page}"
+    );
+    for hidden in [
+        "other.test",
+        "ended the sign-in",
+        "Sign in again",
+        "get-logs",
+        "echo",
+    ] {
+        assert!(!page.contains(hidden), "{hidden}: {page}");
+    }
     hub.press("our-books", &[("action", "disconnect")])
         .await
         .is(303);

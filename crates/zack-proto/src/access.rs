@@ -222,6 +222,15 @@ impl Receiver {
     }
 }
 impl Access {
+    /// Whether what this ends is open, and nobody ended it.
+    pub fn holds(&self, end: &End) -> bool {
+        let mut things = self.things.iter();
+        let thing = things.find(|t| t.kind == end.kind && t.id == end.thing);
+        thing.is_some_and(|t| match end.way {
+            Some(way) => t.ways.iter().any(|w| w.id == way && !w.ending),
+            None => t.state != Stands::Leaving,
+        })
+    }
     /// Takes away what the server has ended, until it says the rest itself.
     pub fn take(&mut self, end: &End) {
         let at = |t: &Thing| t.kind == end.kind && t.id == end.thing;
