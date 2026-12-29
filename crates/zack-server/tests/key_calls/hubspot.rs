@@ -201,8 +201,8 @@ async fn hubspot(State(account): State<Arc<Mutex<Account>>>, request: Request<Bo
     if account.closed.iter().any(|c| path.contains(c)) {
         return refuse(403, "MISSING_SCOPES");
     }
-    let query = parts.uri.query().unwrap_or_default();
-    let query = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+    let whole = reqwest::Url::parse(&format!("https://{HUB}{}", parts.uri)).unwrap();
+    let query = whole.query_pairs().into_owned().collect();
     let body = serde_json::from_slice(&body).unwrap_or_default();
     let path: Vec<&str> = path.trim_matches('/').split('/').collect();
     Json(account.answer(&path, &query, &body)).into_response()
@@ -214,9 +214,11 @@ struct Move {
     account: Arc<Mutex<Account>>,
     outside: Outside,
     stop: watch::Sender<bool>,
+    /// The command line does it, and not the person in the window.
+    by_agent: bool,
 }
 impl Move {
-    async fn new(account: Account) -> Self {
+    async fn new(account: Account, by_agent: bool) -> Self {
         let account = Arc::new(Mutex::new(account));
         let mut held = None;
         let shop = Shop::with("bearer", HUB, |pki, _| {
@@ -232,7 +234,7 @@ impl Move {
         })
         .await;
         let (stop, _) = watch::channel(false);
-        let mut this = Self { shop, account, outside: held.unwrap(), stop };
+        let mut this = Self { shop, account, outside: held.unwrap(), stop, by_agent };
         this.restart();
         this
     }
@@ -249,9 +251,15 @@ impl Move {
     fn fake(&self) -> std::sync::MutexGuard<'_, Account> {
         self.account.lock().unwrap()
     }
+    fn who(&self) -> &Device {
+        if self.by_agent { &self.shop.agent } else { &self.shop.app }
+    }
+    async fn release(&self) {
+        self.shop.release_to(self.who(), std::slice::from_ref(&self.shop.key), false).await;
+    }
     async fn import(&self, input: Value) -> Value {
         let idem = format!("import-{}", Id::new_v4());
-        let reply = self.shop.agent.op(&self.shop.lab, "crm.import", input, &idem).await.is(200);
+        let reply = self.who().op(&self.shop.lab, "crm.import", input, &idem).await.is(200);
         assert!(!reply.body.contains("CANARY"), "{}", reply.body);
         reply.json()["data"]["runs"][0].take()
     }
@@ -279,7 +287,8 @@ impl Move {
         self.until(run, |r| r["state"] == state).await
     }
     async fn row(&self, sql: &str) -> Value {
-        let row = sqlx::query_scalar(&format!("SELECT to_jsonb(x) FROM ({sql}) x")).bind(self.shop.lab.ws);
+        let one = format!("SELECT to_jsonb(x) FROM ({sql}) x");
+        let row = sqlx::query_scalar(&one).bind(self.shop.lab.ws);
         row.fetch_one(&self.shop.lab.pool).await.unwrap_or_else(|e| panic!("{sql}: {e}"))
     }
 }
@@ -289,8 +298,8 @@ fn count<'a>(run: &'a Value, of: &str) -> &'a Value {
 
 #[tokio::test]
 async fn an_account_comes_over_with_everything_that_belongs_together() {
-    let m = Move::new(Account::new()).await;
-    m.shop.release(false).await;
+    let m = Move::new(Account::new(), false).await;
+    m.release().await;
     let run = m.begin(true).await;
     let look = m.state(&run, "ready").await;
     assert_eq!(look["account"], "4711");
@@ -362,14 +371,14 @@ async fn it_waits_goes_on_and_says_which_right_is_missing() {
         (502, None, json!("bad gateway")),
     ]
     .into();
-    let mut m = Move::new(account).await;
+    let mut m = Move::new(account, true).await;
 
     // Nobody released the key yet.
     let run = m.begin(false).await;
     let waits = m.state(&run, "stopped").await;
     assert_eq!(waits["waits"]["why"], "key_not_released", "{waits}");
     assert!(m.fake().asked.is_empty());
-    m.shop.release(false).await;
+    m.release().await;
 
     // HubSpot does not know the key any more.
     m.fake().renewed = true;
@@ -393,6 +402,12 @@ async fn it_waits_goes_on_and_says_which_right_is_missing() {
     assert_eq!(missing.len(), 1, "{missing:?}");
     assert_eq!(missing[0]["says"], "The key has no right to read this. Add crm.objects.deals.read to it in HubSpot.");
     assert!(!m.fake().asked.iter().any(|a| a.line.contains("/2026-09/emails")), "nobody asked for mails");
+    // An agent makes no fields, here as little as anywhere else.
+    let admin: Vec<_> = look["problems"].as_array().unwrap().iter().filter(|p| p["why"] == "admin_only").collect();
+    assert!(admin.iter().any(|p| p["says"] == "Only an admin can make Coffee order."), "{look}");
+    // The person sees what their agent does.
+    let seen = m.shop.app.op(&m.shop.lab, "crm.import", json!({}), "import-seen-000001").await.is(200).json();
+    assert_eq!(seen["data"]["runs"][0]["id"], run);
 
     // The day is over there. That passes by itself.
     m.fake().first.push_back((429, None, json!({"policyName": "DAILY"})));
@@ -409,8 +424,8 @@ async fn an_account_with_very_many_fields_comes_in_whole() {
     let more = (0..60).map(|n| property(&long(n), &format!("Field {n}"), "string", "text", own.clone()));
     account.properties.get_mut("companies").unwrap().extend(more);
     account.records.get_mut("companies").unwrap()[0].1[long(59)] = "the last one".into();
-    let m = Move::new(account).await;
-    m.shop.release(false).await;
+    let m = Move::new(account, false).await;
+    m.release().await;
     let run = m.begin(false).await;
     m.state(&run, "ready").await;
     m.step(&run, "write").await;

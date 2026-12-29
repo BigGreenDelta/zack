@@ -471,3 +471,43 @@ async fn an_account_and_its_export_are_the_same_customers() {
     assert_eq!(ida, json!({"email": "ida@new.example", "emails": ["ida@nordlicht.example"]}));
     let _ = id(&json!(run));
 }
+
+/// How long a real move takes, and how long one step holds the workspace. Run it with --ignored --nocapture.
+#[tokio::test]
+#[ignore = "measures a run of 25,000 records"]
+async fn a_large_account_in_small_steps() {
+    let w = World::new().await;
+    let (mut firms, mut people, mut calls) = ("Record ID|Company name".to_owned(), "Record ID|First name|Last name|Email|Associated Company IDs".to_owned(), "Record ID|Activity type|Activity date|Note body|Associated Contact IDs".to_owned());
+    for n in 0..500 {
+        firms += &format!("\n{n}|Firm {n} GmbH");
+    }
+    for n in 0..4500 {
+        people += &format!("\n{n}|Person|No {n}|p{n}@mail{}.example|{}", n % 500, n % 500);
+    }
+    for n in 0..20_000 {
+        calls += &format!("\n{n}|Note|2024-01-02 10:00|{} {n}|{}", "We talked about the offer and the next steps. ".repeat(8), n % 4500);
+    }
+    let start = std::time::Instant::now();
+    let look = w.files(w.ada, json!({}), &[("company", &firms), ("contact", &people), ("note", &calls)]).await;
+    println!("sent and looked through after {:?}", start.elapsed());
+    let run: Id = look["id"].as_str().unwrap().parse().unwrap();
+    w.step(w.ada, &run.to_string(), "write").await;
+    let (start, mut longest, mut steps) = (std::time::Instant::now(), Duration::ZERO, 0);
+    loop {
+        let one = std::time::Instant::now();
+        let next = import::advance(&w.core, w.ada.workspace, run).await.unwrap();
+        longest = longest.max(one.elapsed());
+        steps += 1;
+        if next == Next::Rest {
+            break;
+        }
+    }
+    println!("written after {:?} in {steps} steps, the longest took {longest:?}", start.elapsed());
+    assert_eq!(w.count("SELECT count(*) FROM contact_notes WHERE workspace_id=$1").await, 20_000);
+    // Nobody else can write while a step runs.
+    assert!(longest < Duration::from_secs(20), "{longest:?}");
+    let start = std::time::Instant::now();
+    w.step(w.ada, &run.to_string(), "undo").await;
+    w.drive(&run.to_string()).await;
+    println!("taken back after {:?}", start.elapsed());
+}

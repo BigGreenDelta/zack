@@ -28,6 +28,8 @@ use zack_proto::{
     Scope, Status, Time, TimeEntry, Vouched, read_reply, sheet,
 };
 
+mod customers;
+
 #[derive(clap::Args)]
 pub struct Args {
     /// A new or empty folder.
@@ -105,6 +107,7 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
             return Err(unreadable());
         }
     }
+    customers::fetch(client, &mut data).await?;
     let counts = Book::default().write(client, &mut data, &root).await?;
     data.close()?;
     Ok(counts)
@@ -285,17 +288,20 @@ impl Book {
         if times.lines().count() > 1 {
             write(root, "time.csv", &times)?;
         }
-        let counts = [
+        let customers = customers::folder(&self, data, root)?;
+        let mut counts = vec![
             count(issues.len(), "issue"),
             count(projects.len(), "project"),
             count(pages.len(), "page"),
-        ]
-        .join(", ");
+        ];
+        counts.extend(customers.clone());
+        let counts = counts.join(", ");
         let mut text = format!("# Zack export\n\n{counts}.\n");
         self.sections(&mut text, Id::nil());
         text.push_str(&format!(
-            "\n[Facts](memory/facts.md) · `data/` holds the same and more, one file per kind, each \
-             row as the server sends it.\n\n{MISSING}\n"
+            "\n[Facts](memory/facts.md){} · `data/` holds the same and more, one file per kind, each \
+             row as the server sends it.\n\n{MISSING}\n",
+            if customers.is_some() { " · [Customers](customers/README.md)" } else { "" }
         ));
         write(root, README, &text)?;
         Ok(counts)
@@ -534,13 +540,23 @@ impl Book {
         Ok(())
     }
 
-    /// Contacts with their notes, under their project.
+    /// Contacts with their notes, under their project. All of them are in `customers/`.
     fn contacts(&mut self, data: &Data) -> Result<()> {
         let notes = data.each::<ContactNote>("contact_note");
         let mut notes = notes.collect::<Result<Vec<_>>>()?;
         notes.sort_by_key(|(id, note)| (note.at, *id));
+        let mut said: HashMap<Id, Vec<ContactNote>> = HashMap::new();
+        for (_, note) in notes {
+            if let Some(contact) = note.contact {
+                said.entry(contact).or_default().push(note);
+            }
+        }
         for row in data.each::<Contact>("contact") {
             let (id, contact) = row?;
+            // Everybody is in `customers/`. Here are those who belong to a project.
+            if contact.project.is_none() {
+                continue;
+            }
             let (owner, from) = self.owner("project", contact.project);
             let head = [
                 Some(contact.name),
@@ -563,7 +579,7 @@ impl Book {
             let next = contact.next.map(|next| format!("issue:{next}"));
             let next = next.and_then(|next| self.to(&from, &next));
             entry.extend(next.map(|next| format!(" · next: {next}")));
-            for (_, note) in notes.iter().filter(|(_, note)| note.contact == Some(id)) {
+            for note in said.get(&id).into_iter().flatten() {
                 let with = plain(&note.attendees.join(", "));
                 let text = self.markdown(&from, &note.text);
                 entry.push_str(&format!(

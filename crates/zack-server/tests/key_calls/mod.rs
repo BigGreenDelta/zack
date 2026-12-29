@@ -366,13 +366,16 @@ impl Shop {
             .await
     }
     async fn release_all(&self, refs: &[Value], show: bool) -> (Value, String) {
+        self.release_to(&self.agent, refs, show).await
+    }
+    async fn release_to(&self, to: &Device, refs: &[Value], show: bool) -> (Value, String) {
         let mut ask = json!({ "refs": refs, "minutes": 30, "reason": "Refund an order",
-            "target": { "actor": self.agent.text("actor_id"), "connection": self.agent.text("connection_id") } });
+            "target": { "actor": to.text("actor_id"), "connection": to.text("connection_id") } });
         if show {
             ask["show"] = json!(true);
         }
         let idem = format!("shop-request-{}", Id::new_v4());
-        let batch = self.agent.op(&self.lab, "key.request", ask, &idem).await;
+        let batch = to.op(&self.lab, "key.request", ask, &idem).await;
         assert!(batch.status.is_success(), "{}", batch.body);
         let batch = batch.json()["data"].take();
         let path = format!("/approve/{}", batch["id"].as_str().unwrap());

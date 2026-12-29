@@ -168,7 +168,7 @@ async fn people(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
         let by_name = by_name.next().filter(|_| by_name.next().is_none());
         let is = by_mail.or(by_name).map(|(id, ..)| *id);
         // What only one person sees belongs to nobody else.
-        person.is = is.filter(|id| run.scope == Scope::Workspace || *id == run.auth.actor);
+        person.is = is.filter(|id| run.scope == Scope::Workspace || *id == run.owner);
     }
     // Who looks after nothing that comes over is nobody's question.
     run.people.retain(|p| p.records > 0);

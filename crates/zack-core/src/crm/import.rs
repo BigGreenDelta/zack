@@ -80,6 +80,8 @@ struct Column {
 struct Run {
     id: Id,
     auth: AuthContext,
+    /// The person behind it, who may have let an agent do it.
+    owner: Id,
     source: ImportSource,
     account: String,
     key: Option<KeyRef>,
@@ -112,6 +114,7 @@ fn run(row: &PgRow) -> Result<Run, ErrorCode> {
             connection: row.get("connection_id"),
             private: row.get("private"),
         },
+        owner: row.get("owner_id"),
         source: unwire(row.get("source"))?,
         account: row.get("account"),
         key: row.get::<Option<Value>, _>("key").map(unjson).transpose()?,
@@ -133,7 +136,11 @@ fn run(row: &PgRow) -> Result<Run, ErrorCode> {
 }
 impl Run {
     async fn load(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Option<Self>, ErrorCode> {
-        let row = sqlx::query("SELECT * FROM crm_imports WHERE workspace_id=$1 AND id=$2 FOR UPDATE")
+        let row = sqlx::query(concat!(
+            "SELECT *,",
+            human_of!("$1", "crm_imports.actor_id"),
+            " AS owner_id FROM crm_imports WHERE workspace_id=$1 AND id=$2 FOR UPDATE"
+        ))
             .bind(workspace)
             .bind(id)
             .fetch_optional(&mut **tx)
@@ -252,23 +259,25 @@ impl Run {
 
 pub async fn crm_import(tx: &mut Tx<'_>, call: Call<'_>, input: CrmImportInput) -> Result<CrmImportOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
-    // It speaks for a person: whose records these are here, and what a whole team gets.
-    if !viewer.human {
-        return Err(Forbidden);
-    }
     let one = match (input.start, input.rows, input.run) {
-        (Some(input), ..) => start(tx, call, input).await?,
+        (Some(input), ..) => start(tx, call, &viewer, input).await?,
         (_, Some(input), _) => rows(tx, &viewer, input).await?,
         (.., Some(input)) => step(tx, call, &viewer, input).await?,
         _ => {
-            let rows = sqlx::query(
-                "SELECT * FROM crm_imports WHERE workspace_id=$1 AND (actor_id=$2 OR $3 AND scope='workspace')
+            let rows = sqlx::query(concat!(
+                "SELECT *,",
+                human_of!("$1", "crm_imports.actor_id"),
+                " AS owner_id FROM crm_imports WHERE workspace_id=$1 AND (actor_id=$2 OR $3 AND scope='workspace'
+                   OR $5 AND ",
+                human_of!("$1", "crm_imports.actor_id"),
+                "=$2)
                  ORDER BY created_at DESC,id DESC LIMIT $4",
-            )
+            ))
             .bind(viewer.workspace)
             .bind(viewer.actor)
             .bind(viewer.admin)
             .bind(RUNS)
+            .bind(viewer.human)
             .fetch_all(&mut **tx)
             .await
             .map_err(db)?;
@@ -279,14 +288,16 @@ pub async fn crm_import(tx: &mut Tx<'_>, call: Call<'_>, input: CrmImportInput) 
     };
     Ok(CrmImportOutput { runs: vec![one.answer()] })
 }
-/// A run that this viewer may look at and decide about.
+/// A run that this viewer may look at and decide about: their own, one of their agents, and for an
+/// admin every one for the whole team. An agent has only its own.
 async fn mine(tx: &mut Tx<'_>, viewer: &Viewer, id: Id) -> Result<Run, ErrorCode> {
     let run = Run::load(tx, viewer.workspace, id).await?.ok_or(NotFound)?;
-    let open = run.auth.actor == viewer.actor || viewer.admin && run.scope == Scope::Workspace;
+    let theirs = viewer.human && run.owner == viewer.actor;
+    let open = run.auth.actor == viewer.actor || theirs || viewer.admin && run.scope == Scope::Workspace;
     if open { Ok(run) } else { Err(NotFound) }
 }
 
-async fn start(tx: &mut Tx<'_>, call: Call<'_>, input: ImportStart) -> Result<Run, ErrorCode> {
+async fn start(tx: &mut Tx<'_>, call: Call<'_>, viewer: &Viewer, input: ImportStart) -> Result<Run, ErrorCode> {
     let auth = call.auth;
     let zone = input.zone.unwrap_or_else(|| "UTC".into());
     let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_timezone_names WHERE name=$1)")
@@ -300,6 +311,10 @@ async fn start(tx: &mut Tx<'_>, call: Call<'_>, input: ImportStart) -> Result<Ru
     // A deal needs a pipeline and a currency, and what a run would do is counted against them.
     super::setup::first_use(tx, auth.workspace).await?;
     let scope = input.scope.unwrap_or(Scope::Workspace);
+    // An agent could not see what it brings.
+    if scope == Scope::Private && !viewer.delegated {
+        return Err(Forbidden);
+    }
     let made = sqlx::query(
         "INSERT INTO crm_imports(workspace_id,id,actor_id,connection_id,private,source,account,key,mails,zone,scope)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING",
@@ -310,7 +325,7 @@ async fn start(tx: &mut Tx<'_>, call: Call<'_>, input: ImportStart) -> Result<Ru
     .bind(auth.connection)
     .bind(auth.private)
     .bind(wire(&input.source))
-    .bind(account(input.name.as_deref().unwrap_or_default(), scope, auth.actor))
+    .bind(account(input.name.as_deref().unwrap_or_default(), scope, viewer.owner))
     .bind(input.key.as_ref().map(json).transpose()?)
     .bind(input.mails.unwrap_or(false))
     .bind(zone)
@@ -324,10 +339,10 @@ async fn start(tx: &mut Tx<'_>, call: Call<'_>, input: ImportStart) -> Result<Ru
     Run::load(tx, auth.workspace, input.id).await?.ok_or(Unavailable)
 }
 /// What only one person sees is a world of its own: the same customer can be there for everybody too.
-fn account(name: &str, scope: Scope, actor: Id) -> String {
+fn account(name: &str, scope: Scope, owner: Id) -> String {
     match scope {
         Scope::Workspace => name.replace('#', " "),
-        Scope::Private => format!("{}#{actor}", name.replace('#', " ").chars().take(140).collect::<String>()),
+        Scope::Private => format!("{}#{owner}", name.replace('#', " ").chars().take(140).collect::<String>()),
     }
 }
 
@@ -459,7 +474,7 @@ async fn step(tx: &mut Tx<'_>, call: Call<'_>, viewer: &Viewer, input: ImportRun
             if let Some(id) = is {
                 let found = crate::access::person(tx, viewer.workspace, id).await;
                 let human = found.is_ok_and(|p| p.human);
-                if !human || run.scope == Scope::Private && id != run.auth.actor {
+                if !human || run.scope == Scope::Private && id != run.owner {
                     return Err(wrong("people"));
                 }
             }
@@ -634,7 +649,7 @@ pub async fn advance(core: &Core, workspace: Id, id: Id) -> Result<Next, ErrorCo
     };
     if next == Next::Rest && writes {
         // One line in the history says that it happened. The records say where they come from.
-        let only = Audience::actors([run.auth.actor]);
+        let only = Audience::private(run.owner, run.auth.actor);
         frame.event("crm.import", vec![], vec![], false, only);
     }
     run.save(&mut tx).await?;
@@ -745,7 +760,7 @@ pub async fn take(core: &Core, workspace: Id, id: Id, batch: Batch) -> Result<bo
         return Ok(false);
     }
     if let Some(name) = batch.account {
-        run.account = account(&name, run.scope, run.auth.actor);
+        run.account = account(&name, run.scope, run.owner);
     }
     for (outside, name, email) in batch.people {
         if !run.people.iter().any(|p| p.outside == outside) {

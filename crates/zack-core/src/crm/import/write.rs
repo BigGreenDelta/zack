@@ -853,7 +853,10 @@ pub(super) async fn touch(tx: &mut Tx<'_>, workspace: Id, frame: &mut Frame, of:
     }
     let kind = match of {
         ImportKind::Contact => EntityKind::Contact,
+        ImportKind::Company => EntityKind::Company,
+        ImportKind::Deal => EntityKind::Deal,
         ImportKind::Task => EntityKind::Issue,
+        // The database does it for what was said.
         _ => return Ok(()),
     };
     zack_memory::index::refresh(tx, workspace, kind, id).await?;
