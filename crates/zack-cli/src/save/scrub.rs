@@ -72,7 +72,7 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
             ),
             insensitive(r"(\b(?:bearer|basic)\s+)(?=[a-z._~+/=-]*\d)[a-z0-9._~+/=-]{12,}"),
             insensitive(r#"(\bcookie["'`*_\\]*\s*:[ \t]*)[^\s=;]+=[^\n"'`]{6,}"#),
-            re(r#"(://[^\s/:@"'`]{0,200}:)[^\s/@"'`[]{1,200}(?=@)"#),
+            re(r#"(://[^\s/:@"'`]{0,200}:)[^\s/"'`[]+(?=@)"#),
             insensitive(
                 r#"([?&#](?:x-(?:amz|goog)-(?:signature|credential|security-token)|signature|sig|hmac|token|[a-z]{1,12}_token|auth|authkey|key|api_?key|secret|client_secret|password|pwd|pass|code|ticket|session|sid|jwt|st|resourcekey|policy)=)[^&\s"'`<>)[\]]{6,}"#,
             ),

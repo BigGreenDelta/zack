@@ -65,6 +65,7 @@
   ["secrets","curl -H 'X: Bearer abc123def456ghi'","curl -H 'X: Bearer [secret removed]'",1],
   ["secrets","Cookie: sid=abcdef123; theme=dark","Cookie: [secret removed]",1],
   ["secrets","postgres://app:hunter2@db:5432/x","postgres://app:[secret removed]@db:5432/x",1],
+  ["secrets","postgres://app:hunt@er2@db.example/x","postgres://app:[secret removed]@db.example/x",1],
   ["secrets","https://b.example/a?X-Amz-Signature=deadbeef0123&x=1","https://b.example/a?X-Amz-Signature=[secret removed]&x=1",1],
   ["secrets","https://b.example/a?sv=1&sig=Zm9v%2Bbar","https://b.example/a?sv=1&sig=[secret removed]",1],
   ["secrets","https://b.example/cb#access_token=abcd1234efgh","https://b.example/cb#access_token=[secret removed]",1],
