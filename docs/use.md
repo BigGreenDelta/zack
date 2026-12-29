@@ -95,7 +95,7 @@ To end access early, choose **Revoke** under Agents & Vault. That stops Zack fro
 
 Open **Folders** in the browser, from the app under Keys or at `/folders` of your server.
 
-- **Google Drive:** press "Sign in at Google", choose a folder and give it a name. An owner or admin sets this up once for everybody. The page says which four steps that takes at Google.
+- **Google Drive:** press "Sign in with Google", choose a folder and give it a name. An owner or admin sets Google up once for everybody, and the page says what to press there.
 - **A shared link:** paste the link of a Drive folder that is set to "Anyone with the link". It needs no setup.
 - **Your computer:** run `zack share .` in the folder. `zack share` lists what is shared from here, and `zack share --stop .` ends it.
 

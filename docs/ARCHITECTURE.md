@@ -220,7 +220,7 @@ Zack is a client of other MCP servers, so an agent needs no account of its own t
 
 ### Folders of others
 
-Agents read files that lie elsewhere without an account there. `files/` in `zack-server` reads, `zack_core::shelves` says who may, and `/folders` is where people decide.
+Agents read files that lie elsewhere without an account there. `folders/` in `zack-server` reads, `zack_core::shelves` says who may, and `/folders` is where people decide.
 
 - **Three places.** Google Drive with the sign-in of the person who shares. A Drive folder that is open to everybody with its link, which needs no app and no sign-in, and where only names can be searched. A folder of a computer.
 - **Google once for a company.** The same entry at Google serves mail and files, and each person signs in for the files on their own (`google::token` with the purpose `files`). The only scope for it is `drive.readonly`, and Drive only ever gets GET.

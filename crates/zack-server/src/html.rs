@@ -1097,7 +1097,7 @@ struct Decision {
 struct Pick {
     shelf: Id,
     name: String,
-    files: Vec<crate::files::Item>,
+    files: Vec<crate::folders::Item>,
     more: bool,
     /// Why there are none.
     trouble: Option<String>,
@@ -2288,7 +2288,7 @@ async fn look(app: &Arc<App>, caller: &Caller, d: &mut Decision) -> Result<(), E
         let Some(shelf) = shelf.filter(|shelf| shelf.owner == p.actor) else {
             continue;
         };
-        let found = crate::files::candidates(app, p.workspace, &shelf, &words).await;
+        let found = crate::folders::candidates(app, p.workspace, &shelf, &words).await;
         let trouble = found.as_ref().err().map(|trouble| trouble.told(&shelf));
         let (files, more) = found.unwrap_or_default();
         d.picks.push(Pick {

@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use crate::{
-    files::{self, Item, Trouble, meetings},
+    folders::{self, Item, Trouble, meetings},
     google::Purpose,
     hub::setup::{Mine, Somebody, mine, team},
 };
@@ -253,7 +253,7 @@ async fn all_post(State(app): AppRef, request: Request) -> Response {
         }
         match form.action.as_str() {
             "signout" => Ok(sign_out(&app, &caller, PATH).await),
-            "link" => match files::linked(&form.place) {
+            "link" => match folders::linked(&form.place) {
                 Some(id) => Ok(redirect(&format!("{NEW}?link={id}"))),
                 None => {
                     let wrong = "This is not the link of a folder in Google Drive.";
@@ -281,7 +281,7 @@ async fn drive(State(app): AppRef, Query(inside): Query<Inside>, request: Reques
         };
         let p = caller.principal;
         let inside = inside.folder.as_deref();
-        let (folder, below) = match files::browse(&app, p.workspace, p.actor, inside).await {
+        let (folder, below) = match folders::browse(&app, p.workspace, p.actor, inside).await {
             Ok(found) => found,
             Err(Trouble::Code(code)) => return Err(code),
             Err(trouble) => return list_page(&app, &caller, 200, Some(yours(&trouble))).await,
@@ -366,7 +366,7 @@ struct Found {
 async fn found(app: &Arc<App>, caller: &Caller, asked: &Asked) -> Result<Found, Trouble> {
     let p = caller.principal;
     if let Some(id) = &asked.drive {
-        let (folder, _) = files::browse(app, p.workspace, p.actor, Some(id)).await?;
+        let (folder, _) = folders::browse(app, p.workspace, p.actor, Some(id)).await?;
         let folder = folder.ok_or(Trouble::Gone)?;
         return Ok(Found {
             about: match &folder.owner {
@@ -380,7 +380,7 @@ async fn found(app: &Arc<App>, caller: &Caller, asked: &Asked) -> Result<Found, 
         });
     }
     if let Some(id) = &asked.link {
-        let (name, _) = files::open_link(app, id).await?;
+        let (name, _) = folders::open_link(app, id).await?;
         return Ok(Found {
             place: Place::Link(id.clone()),
             name,

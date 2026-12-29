@@ -117,7 +117,7 @@ SOFTWARE.
 
 ## omni
 
-`crates/zack-server/src/files/drive.rs` and `crates/zack-server/src/hub/google.rs` follow
-`connectors/google` of [getomnico/omni](https://github.com/getomnico/omni) (Apache License 2.0,
-https://www.apache.org/licenses/LICENSE-2.0). Both files are changed: no index, no permissions, no
-shortcuts, and sign-ins in the store of Zack.
+`crates/zack-server/src/folders/drive.rs` follows `connectors/google` of
+[getomnico/omni](https://github.com/getomnico/omni) (Apache License 2.0,
+https://www.apache.org/licenses/LICENSE-2.0). It is changed: no index, no permissions, no shortcuts,
+and sign-ins in the store of Zack.

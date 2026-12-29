@@ -3,7 +3,7 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    calls, files, hub, is_json, json, not_json,
+    calls, folders, hub, is_json, json, not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
@@ -913,8 +913,8 @@ async fn run(
         });
     }
     let looked = match &input {
-        Input::FileFind(input) => json!(files::find(app, caller, *input.clone()).await?),
-        Input::FileRead(input) => json!(files::read(app, caller, *input.clone()).await?),
+        Input::FileFind(input) => json!(folders::find(app, caller, *input.clone()).await?),
+        Input::FileRead(input) => json!(folders::read(app, caller, *input.clone()).await?),
         _ => Value::Null,
     };
     if !looked.is_null() {

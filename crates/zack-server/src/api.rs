@@ -640,12 +640,12 @@ async fn op(
     // Nothing of a file is written here, and nothing else changes by looking.
     let looked = match &input {
         Input::FileFind(input) => Some(
-            crate::files::find(&app, &caller, *input.clone())
+            crate::folders::find(&app, &caller, *input.clone())
                 .await
                 .map(serde_json::to_value),
         ),
         Input::FileRead(input) => Some(
-            crate::files::read(&app, &caller, *input.clone())
+            crate::folders::read(&app, &caller, *input.clone())
                 .await
                 .map(serde_json::to_value),
         ),
