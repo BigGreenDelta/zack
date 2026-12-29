@@ -72,7 +72,7 @@ fn computers(s: &mut State) {
         json!({
             "id": id, "key": key, "name": name, "system": system, "root": *name == "web-2",
             "closed": closed, "online": online, "removed": removed, "stop": stop, "asked": 0,
-            "signed": signed,
+            "signed": signed, "agents_allowed": *name == "studio",
         })
     });
     let all = serde_json::from_value(all.collect()).expect("computers");

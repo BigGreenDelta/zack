@@ -25,6 +25,7 @@ const FILES: &[&str] = &[
     "icons.rs",
     "alone.rs",
     "main.rs",
+    "terminal.rs",
 ];
 /// Names, keys on a keyboard, and what other programs read. The same in every language.
 const NAMES: &[&str] = &[
@@ -72,6 +73,9 @@ const NAMES: &[&str] = &[
     "Connect to my Zack workspace: open https://zack.example/connect/K7Q4-M2XD and follow the steps there. The code works once and expires in 10 minutes.",
     "Zack: request {request} was answered after you went on with its fallback. Read it with request.list, then change what the answer changes.",
     "Zack: request {request} changed. Read it with request.list, then continue the work that waited for it.",
+    "zack {}",
+    "zack computer agents on",
+    "zack: This line was used already or is too old. Run zack computer add again. Nothing was changed here.",
     // Only with a flag for developers.
     "Ship the importer today?",
     "asking: focused {}",
@@ -102,8 +106,8 @@ const CALLS: &[&str] = &[
     "query",
     "query_as",
     "query_scalar",
-    "key",
-    "role",
+    ".key",
+    ".role",
     "json",
     "env",
     "var",
@@ -126,7 +130,7 @@ fn texts(source: &str) -> Vec<Text> {
     let (mut out, mut calls, mut word) = (vec![], vec![], String::new());
     let (mut i, mut line, mut fixed) = (0, 1, None);
     // A name directly before a bracket is the call. `!` and spaces between them do not matter.
-    let mut name = String::new();
+    let (mut name, mut dot) = (String::new(), false);
     while i < c.len() {
         let next = c.get(i + 1).copied().unwrap_or(' ');
         if c[i] == '/' && next == '/' {
@@ -201,6 +205,9 @@ fn texts(source: &str) -> Vec<Text> {
                 fixed = Some(calls.len());
             }
             name = std::mem::take(&mut word);
+            if std::mem::take(&mut dot) {
+                name.insert(0, '.');
+            }
         }
         match c[i] {
             '(' | '[' | '{' => calls.push(std::mem::take(&mut name)),
@@ -213,7 +220,10 @@ fn texts(source: &str) -> Vec<Text> {
             ';' if fixed == Some(calls.len()) => fixed = None,
             '\n' => line += 1,
             '!' | ' ' | ';' => {}
-            _ => name.clear(),
+            other => {
+                dot = other == '.';
+                name.clear();
+            }
         }
         i += 1;
     }
@@ -298,6 +308,10 @@ fn spoken(text: &str) -> bool {
         [first, ..] => title(first) || plain.contains(". ") || words.len() > 3,
     }
 }
+/// `.key("…")` names a part of the view. A function `key` can draw its text.
+fn passes(call: &str) -> bool {
+    CALLS.contains(&call) || CALLS.contains(&call.trim_start_matches('.'))
+}
 fn known(text: &str) -> bool {
     let json = text
         .replace('\\', "\\\\")
@@ -336,7 +350,7 @@ fn every_sentence_has_its_german() {
         let source = &source[..end.into_iter().flatten().min().unwrap_or(source.len())];
         let file = file.strip_prefix(&crates).unwrap().display().to_string();
         for t in texts(source) {
-            let looked_up = CALLS.contains(&&*t.call) || t.fixed && known(&t.text);
+            let looked_up = passes(&t.call) || t.fixed && known(&t.text);
             if !looked_up && spoken(&t.text) {
                 found.push(format!("crates/{file}:{} {:?}", t.line, t.text));
             }
@@ -354,12 +368,12 @@ fn every_sentence_has_its_german() {
 fn a_text_by_hand_is_seen() {
     let seen = |source: &str| {
         let all = texts(source).into_iter();
-        all.filter(|t| !CALLS.contains(&&*t.call) && spoken(&t.text))
-            .count()
+        all.filter(|t| !passes(&t.call) && spoken(&t.text)).count()
     };
     for source in [
         r#"txt("Written by hand", BODY)"#,
         r#"format!("{n} left. Try again", n = 1)"#,
+        r#"key(icon, "Issue due")"#,
         r#"format!("<h1>Handwritten</h1>")"#,
         "let x = \"In two \\\n    lines\";",
     ] {

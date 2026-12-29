@@ -938,11 +938,15 @@ impl Road {
     }
     /// Whether agents may work here. Those that are here have to go with a no.
     pub async fn agents(&self, allowed: bool) -> Result<()> {
-        self.change(|own| own.agents_allowed = allowed)?;
+        let set = |own: &mut Own| (own.agents_allowed, own.agents_opened) = (allowed, allowed);
+        self.change(set)?;
         self.enforce();
         let _ = self.refresh(Duration::ZERO).await;
-        // A word against them that came just now.
-        self.change(|own| own.agents_allowed = allowed)?;
+        let own = self.own().ok_or_else(not_yet)?;
+        if own.agents_allowed != allowed {
+            // A word against them that came just now.
+            self.change(set)?;
+        }
         self.enforce();
         let _ = self.report().await;
         self.look();

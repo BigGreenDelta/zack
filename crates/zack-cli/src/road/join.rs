@@ -352,7 +352,7 @@ pub async fn ask(
         name: welcome.name.clone(),
         reaches: welcome.signed.reaches && there.reaches,
     };
-    own.agents_allowed = agents;
+    (own.agents_allowed, own.agents_opened) = (agents, agents);
     own.known = welcome.known;
     own.known.insert(me, myself);
     own.removed = welcome.removed;

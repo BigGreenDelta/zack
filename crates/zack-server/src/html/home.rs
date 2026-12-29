@@ -285,7 +285,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         w5 = t!("home.sign_out"),
         w6 = t!("home.signed_in_as_you"),
         w7 = t!("runner.automatic_start"),
-        w8 = t!("screens.computers")
+        w8 = t!("road.computers")
     );
     Ok(phone::shell(200, t!("actions.inbox"), "/", 0, &main))
 }

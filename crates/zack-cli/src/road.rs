@@ -50,19 +50,25 @@ pub fn is_agent() -> bool {
 pub fn in_agent() -> bool {
     AGENTS.iter().any(|name| var(name).is_some())
 }
-/// The same for a process at the other end of the local line, where the system tells.
+/// The same for a process at the other end of the local line. One that is gone counts as an agent.
 pub fn in_agent_at(caller: Option<u32>) -> bool {
-    caller.and_then(os::process).is_some_and(|(_, env)| {
-        let set =
-            |(name, value): &(String, String)| AGENTS.contains(&name.as_str()) && !value.is_empty();
-        env.iter().any(set)
-    })
+    let process = caller.and_then(os::process);
+    process.is_none_or(|(_, env)| started_by_agent(&env))
 }
-/// The same for a process at the other end of the local line. Where the system does not tell, this
-/// process has to believe what the other one says about itself.
+fn started_by_agent(env: &[(String, String)]) -> bool {
+    let set = |(name, value): &(String, String)| AGENTS.contains(&&**name) && !value.is_empty();
+    env.iter().any(set)
+}
+/// The same for a process at the other end of the local line. One that is gone already counts as an
+/// agent, and so does one that cannot be looked at. Windows does not tell who has a terminal, so there
+/// this process has to believe what the other one says about itself.
 pub fn is_agent_at(caller: Option<u32>) -> bool {
     let Some(pid) = caller else { return true };
-    in_agent_at(caller) || os::has_terminal(pid) == Some(false)
+    let Some((_, env)) = os::process(pid) else {
+        return true;
+    };
+    let person = os::has_terminal(pid).unwrap_or(cfg!(windows) && !env.is_empty());
+    !person || started_by_agent(&env)
 }
 /// What this system is called for its person.
 pub fn system() -> &'static str {
@@ -688,4 +694,18 @@ pub fn ssh_to(
 }
 pub fn no_ssh(e: std::io::Error) -> Error {
     Error::invalid(format!("ssh does not start: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_caller_that_is_gone_counts_as_an_agent() {
+        assert!(is_agent_at(None));
+        let mut gone = std::process::Command::new(std::env::current_exe().unwrap());
+        let mut gone = gone.arg("--list").stdout(Stdio::null()).spawn().unwrap();
+        gone.wait().unwrap();
+        assert!(is_agent_at(Some(gone.id())));
+    }
 }

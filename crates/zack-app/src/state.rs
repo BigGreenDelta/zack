@@ -2314,7 +2314,7 @@ impl State {
             let zack = self.live.is_some().then(crate::signin::cli).flatten();
             if !zack.is_some_and(|zack| terminal::open(&zack, &args)) {
                 tx.copy(format!("zack {}", args.join(" ")));
-                self.say("Copied. Paste it into a terminal.", ToastAct::None);
+                self.say(t!("road.copied_terminal"), ToastAct::None);
             }
         }
         if let Act::CopyAddress(u) = &act {

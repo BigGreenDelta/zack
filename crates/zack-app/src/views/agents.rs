@@ -154,15 +154,13 @@ fn agents(s: &State) -> El {
 /// What is true now, and what was only asked for.
 fn state_of(c: &Computer) -> &'static str {
     match (c.stop, c.removed) {
-        (Stop::Asked, false) => "Asked to close, has not looked since",
-        (Stop::Asked, true) => "Removed, has not looked since",
-        _ if c.closed => "Closed",
-        _ if c.online && c.agents_allowed && c.screen.on => {
-            t!("screens.on_for_agents")
-        }
-        _ if c.online && c.agents_allowed => "On, agents may work there",
-        _ if c.online => "On, no agents",
-        _ => "Off",
+        (Stop::Asked, false) => t!("road.asked_to_close_short"),
+        (Stop::Asked, true) => t!("road.removed_short"),
+        _ if c.closed => t!("road.closed"),
+        _ if c.online && c.agents_allowed && c.screen.on => t!("screens.on_for_agents"),
+        _ if c.online && c.agents_allowed => t!("road.on_agents"),
+        _ if c.online => t!("road.on_no_agents"),
+        _ => t!("road.off"),
     }
 }
 /// The computers that reach each other. One is added in a terminal of one of them, and opened there.
@@ -175,30 +173,26 @@ fn computers(s: &State) -> Option<El> {
         .collect();
     shown.sort_by_key(|c| c.removed);
     let note = match shown.is_empty() {
-        true => {
-            "Your computers can reach each other with ssh. Add one, and a terminal shows the line for it."
-        }
-        false => {
-            "They reach each other through your Zack server, which cannot read it. To let agents work on one, run zack computer agents on there."
-        }
+        true => t!("road.none_app").to_owned(),
+        false => t!("road.note_app", command = "zack computer agents on"),
     };
     let add = button(
         t,
         Kind::Secondary,
         Some(&icons::PLUS),
-        "Add a computer",
+        t!("road.add_a_computer"),
         "",
         Act::AddComputer,
     );
-    let title = table_title(t, "Computers")
+    let title = table_title(t, t!("road.computers"))
         .min_h(44.0)
         .py(6.0)
         .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
         .child(add.key("add-computer"));
     let heads = [
-        ("Name", 0.25),
-        ("State", 0.42),
-        ("System", 0.33),
+        (t!("road.name"), 0.25),
+        (t!("road.state"), 0.42),
+        (t!("road.system"), 0.33),
         ("", COMPUTER_W),
     ];
     let rows = shown.iter().map(|c| {
@@ -209,39 +203,49 @@ fn computers(s: &State) -> Option<El> {
             false => el().size(8.0, 8.0).radius(4.0).border(1.5, t.idle),
         };
         let system = match c.root {
-            true => format!("{}, as administrator", c.system),
+            true => t!("road.as_administrator", system = c.system),
             false => c.system.clone(),
         };
         let mut does = vec![];
         let sure = format!("c:{id}");
         if s.sure.as_ref() == Some(&sure) {
             let remove = Act::Take(Take::Remove, id.clone());
-            does.push(ghost(t, "Remove now", t.needs.ink, remove).key("remove-now"));
-            does.push(ghost(t, "Keep", t.ink2, Act::Sure(None)).key("keep"));
+            does.push(ghost(t, t!("road.remove_now"), t.needs.ink, remove).key("remove-now"));
+            does.push(ghost(t, t!("sync.keep"), t.ink2, Act::Sure(None)).key("keep"));
         } else if !c.removed {
             if live {
-                let open = ghost(t, "Open", t.ink2, Act::VisitComputer(c.name.clone()));
-                let label = format!("Open a terminal on {}", c.name);
+                let open = ghost(
+                    t,
+                    t!("road.open"),
+                    t.ink2,
+                    Act::VisitComputer(c.name.clone()),
+                );
+                let label = t!("road.open_on", name = c.name);
                 does.push(open.label(label).key(format!("open-{id}")));
             }
             if !c.closed && c.stop != Stop::Asked {
-                let close = ghost(t, "Close", t.ink2, Act::Take(Take::Close, id.clone()));
+                let close = ghost(
+                    t,
+                    t!("road.close"),
+                    t.ink2,
+                    Act::Take(Take::Close, id.clone()),
+                );
                 does.push(
                     close
-                        .label(format!("Close {}", c.name))
+                        .label(t!("road.close_name", name = c.name))
                         .key(format!("close-{id}")),
                 );
             }
             if c.agents_allowed && c.agents_asked == 0 {
                 let out = Act::Take(Take::Agents, id.clone());
-                let label = format!("Let no agents work on {}", c.name);
-                let out = ghost(t, "No agents", t.ink2, out).label(label);
+                let label = t!("road.no_agents_on", name = c.name);
+                let out = ghost(t, t!("road.no_agents"), t.ink2, out).label(label);
                 does.push(out.key(format!("agents-{id}")));
             }
-            let remove = ghost(t, "Remove", t.ink2, Act::Sure(Some(sure)));
+            let remove = ghost(t, t!("road.remove"), t.ink2, Act::Sure(Some(sure)));
             does.push(
                 remove
-                    .label(format!("Remove {}", c.name))
+                    .label(t!("road.remove_name", name = c.name))
                     .key(format!("remove-{id}")),
             );
         }
