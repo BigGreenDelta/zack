@@ -354,8 +354,11 @@ impl Core {
             None => None,
         };
         let creates = wanted.is_some_and(|w| w.creates());
-        let looks =
-            matches!(&input, Input::TimeSave(v) if v.import.as_ref().is_some_and(|i| i.dry_run));
+        let looks = match &input {
+            Input::TimeSave(v) => v.import.as_ref().is_some_and(|i| i.dry_run),
+            Input::CrmImport(v) => crm::import::quiet(v),
+            _ => false,
+        };
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
         // On the heap: it is as large as the largest operation, and this one is part of others.
@@ -468,12 +471,14 @@ impl Core {
             Input::DealSave(v) => serde_json::to_value(crm::deals::deal_save(tx, call, *v).await?),
             Input::CrmSetup(v) => serde_json::to_value(crm::setup::crm_setup(tx, call, *v).await?),
             Input::CrmSave(v) => serde_json::to_value(crm::setup::crm_save(tx, call, *v).await?),
-            Input::CrmMerge(v) => serde_json::to_value(crm::merge::crm_merge(tx, call, *v).await?),
+            Input::CrmMerge(v) => {
+                serde_json::to_value(Box::pin(crm::merge::crm_merge(tx, call, *v)).await?)
+            }
             Input::CrmReport(v) => {
                 serde_json::to_value(crm::report::crm_report(tx, call, *v).await?)
             }
             Input::CrmImport(v) => {
-                serde_json::to_value(crm::import::crm_import(tx, call, *v).await?)
+                serde_json::to_value(Box::pin(crm::import::crm_import(tx, call, *v)).await?)
             }
             Input::TimeList(v) => serde_json::to_value(time::time_list(tx, call, *v).await?),
             Input::TimeSave(v) => serde_json::to_value(time::time_save(tx, call, *v).await?),

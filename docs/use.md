@@ -112,6 +112,27 @@ What you know is in the wiki, and agents search it too. Every fact says where it
 
 A new page by an agent, or its change to a published page, arrives as a suggestion that you accept or decline. You can also [drop a document or a recording](voice.md) on the wiki.
 
+## Bring your customers over
+
+From HubSpot, with a service key or the token of a private app that may read contacts, companies, deals and owners:
+
+```sh
+zack keys set tools/HUBSPOT --host api.hubapi.com
+zack crm import hubspot --key tools/HUBSPOT
+```
+
+The key stays in Zack, and the server reads the account by itself, also when you close your computer. Attached files stay in HubSpot, and mails come along only with `--mails`.
+
+From tables, in one go, as CSV files or a zip, with heads in English or German:
+
+```sh
+zack crm import companies.csv contacts.csv deals.csv
+```
+
+Own fields and pipelines are made by an admin, so on the command line, which works as your agent, they have to be there already. In the window of Zack an admin gets them with the import.
+
+You see first what would be new, what changes and what stays out, and nothing is written before you say yes. Nothing that a person wrote in Zack is replaced. You can import again at any time, and nothing comes twice. `zack crm import --undo RUN` takes a whole import back, except for what somebody changed since.
+
 ## Settings
 
 **Settings**, or <kbd>G</kbd> <kbd>S</kbd>, holds everything you set once: account, team, language, look, app icon, notifications, morning mail, and which parts of Zack your team uses. The app is in English and German and follows your system.
@@ -128,7 +149,7 @@ An owner or admin turns off a part that nobody needs, such as time or contacts. 
 zack export ./my-zack
 ```
 
-This writes the issues, pages, projects and contacts you may see into a new folder that reads without Zack. Attached files, archived issues and pages, and the values of keys are not in it. For a complete copy, [back up the server](host.md#back-up).
+This writes the issues, pages, projects and customers you may see into a new folder that reads without Zack. Customers are tables for a spreadsheet there, and another Zack can import them. Attached files, archived issues and pages, and the values of keys are not in it. For a complete copy, [back up the server](host.md#back-up).
 
 ## Report a bug
 

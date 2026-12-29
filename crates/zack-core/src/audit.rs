@@ -361,7 +361,7 @@ pub async fn event_undo(
         .map_err(db)?;
     let mut left = vec![];
     if original.op == "crm.merge" {
-        crate::crm::merge::undo(tx, call, &original).await?;
+        Box::pin(crate::crm::merge::undo(tx, call, &original)).await?;
     } else {
         undo_one(tx, call, &viewer, &original, &mut left).await?;
     }

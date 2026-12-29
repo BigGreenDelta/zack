@@ -322,6 +322,9 @@ impl Frame {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.touches.is_empty() && self.signals.is_empty()
+    }
     /// Stage under the sequence number the running transaction is about to take.
     pub async fn stage(self, tx: &mut Tx<'_>, origin: impl Into<Origin>) -> Result<(), ErrorCode> {
         let origin = origin.into();
@@ -334,7 +337,7 @@ impl Frame {
         tx: &mut Tx<'_>,
         origin: impl Into<Origin>,
     ) -> Result<(), ErrorCode> {
-        if self.events.is_empty() && self.touches.is_empty() && self.signals.is_empty() {
+        if self.is_empty() {
             return Ok(());
         }
         self.stage(tx, origin).await
