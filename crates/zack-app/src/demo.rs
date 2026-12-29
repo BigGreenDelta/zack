@@ -263,65 +263,65 @@ pub fn db() -> Db {
                 "Z-43",
                 "claude-macbook",
                 "3h",
-                "Finished: store webhook events before processing",
-                "PR #316 is merged. Events are written first and handled second.",
+                t!("demo.finished_store_webhook_events_before"),
+                t!("demo.pr_316_is_merged_events"),
             ),
             quiet(
                 "q2",
                 "Z-59",
                 "jonas",
                 "3h",
-                "Jonas commented on the price table",
-                "“Yearly prices go in a second column, not behind a switch.”",
+                t!("demo.jonas_commented_on_the_price"),
+                t!("demo.yearly_prices_go_in_a"),
             ),
             quiet(
                 "q3",
                 "Z-53",
                 "opencode-studio",
                 "5h",
-                "Cold start is down to 560 ms",
-                "Down from 910 ms. Schema checks are next.",
+                t!("demo.cold_start_is_down_to"),
+                t!("demo.down_from_910_ms_schema"),
             ),
             quiet(
                 "q4",
                 "Z-50",
                 "mara",
                 "1d",
-                "Mara assigned you backups to object storage",
-                "No date set.",
+                t!("demo.mara_assigned_you_backups_to"),
+                t!("demo.no_date_set"),
             ),
         ]
         .into(),
         vault: vec![
             Collection {
-                name: s("Payments"),
+                name: s(t!("demo.payments")),
                 open_to: vec![s("leo"), s("claude-macbook"), s("codex-hetzner")],
                 last: s("claude-macbook"),
                 keys: vec![
                     (
                         s("STRIPE_RESTRICTED_KEY"),
-                        s("Live · webhooks and charges · read only"),
+                        s(t!("demo.live_webhooks_and_charges_read")),
                     ),
-                    (s("STRIPE_TEST_KEY"), s("Test mode")),
-                    (s("LEDGER_SIGNING_KEY"), s("Signs exports")),
+                    (s("STRIPE_TEST_KEY"), s(t!("demo.test_mode"))),
+                    (s("LEDGER_SIGNING_KEY"), s(t!("demo.signs_exports"))),
                 ],
             },
             Collection {
-                name: s("Deploy"),
+                name: s(t!("demo.deploy")),
                 open_to: vec![s("leo"), s("opencode-studio"), s("hermes-fra")],
                 last: s("opencode-studio"),
                 keys: vec![
-                    (s("CLOUDFLARE_API_TOKEN"), s("Pages, edit")),
-                    (s("NEON_BRANCH_KEY"), s("Branches, create")),
-                    (s("SENTRY_AUTH_TOKEN"), s("Releases, write")),
-                    (s("GITHUB_APP_KEY"), s("Checks, write")),
+                    (s("CLOUDFLARE_API_TOKEN"), s(t!("demo.pages_edit"))),
+                    (s("NEON_BRANCH_KEY"), s(t!("demo.branches_create"))),
+                    (s("SENTRY_AUTH_TOKEN"), s(t!("demo.releases_write"))),
+                    (s("GITHUB_APP_KEY"), s(t!("demo.checks_write"))),
                 ],
             },
             Collection {
-                name: s("Mail"),
+                name: s(t!("demo.mail")),
                 open_to: vec![s("mara")],
                 last: s(""),
-                keys: vec![(s("POSTMARK_SERVER_TOKEN"), s("Send only"))],
+                keys: vec![(s("POSTMARK_SERVER_TOKEN"), s(t!("demo.send_only")))],
             },
         ]
         .into(),
@@ -330,7 +330,7 @@ pub fn db() -> Db {
                 id: s("l1"),
                 key: s("GITHUB_APP_KEY"),
                 who: s("opencode-studio"),
-                machine: s("Mac Studio"),
+                machine: s(t!("demo.mac_studio")),
                 min: 134,
                 from: s("Deploy"),
                 given: Some(480),
@@ -340,7 +340,7 @@ pub fn db() -> Db {
                 id: s("l2"),
                 key: s("STRIPE_TEST_KEY"),
                 who: s("claude-macbook"),
-                machine: s("MacBook Pro"),
+                machine: s(t!("demo.macbook_pro")),
                 min: 47,
                 from: s("Payments"),
                 given: Some(60),
@@ -354,31 +354,31 @@ pub fn db() -> Db {
         views: vec![
             SavedView {
                 board: false,
-                name: s("Agent drafts"),
+                name: s(t!("demo.agent_drafts")),
                 filter: Filter {
                     draft: true,
                     ..Filter::default()
                 },
-                caption: s("Drafts waiting for approval"),
+                caption: s(t!("demo.drafts_waiting_for_approval")),
             },
             SavedView {
                 board: false,
-                name: s("Checkout agents"),
+                name: s(t!("demo.checkout_agents")),
                 filter: Filter {
                     project: Some(s("checkout")),
                     agent: Some(true),
                     ..Filter::default()
                 },
-                caption: s("Checkout, assigned to agents"),
+                caption: s(t!("demo.checkout_assigned_to_agents")),
             },
             SavedView {
                 board: false,
-                name: s("High and urgent"),
+                name: s(t!("demo.high_and_urgent")),
                 filter: Filter {
                     high: true,
                     ..Filter::default()
                 },
-                caption: s("Priority high or urgent"),
+                caption: s(t!("demo.priority_high_or_urgent")),
             },
         ]
         .into(),
@@ -389,14 +389,14 @@ pub fn db() -> Db {
             today: 56,
         },
         cycle: Some(Cycle {
-            name: s("Cycle 27"),
-            dates: s("Dec 21 to Jan 3"),
-            note: s("7 days left"),
+            name: s(t!("demo.cycle_27")),
+            dates: s(t!("demo.dec_21_to_jan_3")),
+            note: s(t!("demo.7_days_left")),
         }),
         earlier: vec![Cycle {
-            name: s("Cycle 26"),
-            dates: s("Dec 7 to Dec 20"),
-            note: s("18 of 20 done"),
+            name: s(t!("demo.cycle_26")),
+            dates: s(t!("demo.dec_7_to_dec_20")),
+            note: s(t!("demo.18_of_20_done")),
         }],
         in_cycle: std::collections::HashSet::new(),
         clock: Clock::default(),
@@ -453,21 +453,21 @@ fn contacts() -> Vec<Contact> {
                     "claude-mara",
                     "Dec 22",
                     true,
-                    &["Lena Vogt", "Mara"],
-                    "Takes cards at the counter only. Wants to start with gift boxes in January. Needs the receipt with VAT per line, see [[Z-45]].",
+                    &[t!("demo.lena_vogt"), t!("demo.mara")],
+                    t!("demo.takes_cards_at_the_counter"),
                 ),
                 note(
                     "mara",
                     "Dec 9",
                     false,
                     &[],
-                    "Found us through the trade fair. Two shops, one online store.",
+                    t!("demo.found_us_through_the_trade"),
                 ),
             ],
             ..one(
                 "lena",
-                "Lena Vogt",
-                "Vogt Flowers",
+                t!("demo.lena_vogt"),
+                t!("demo.vogt_flowers"),
                 Stage::Talking,
                 "mara",
                 "Z-58",
@@ -479,13 +479,13 @@ fn contacts() -> Vec<Contact> {
                 "jonas",
                 "Dec 18",
                 true,
-                &["Tom Keller", "Jonas"],
-                "Asked for yearly prices. The offer goes out once the price table is final.",
+                &[t!("demo.tom_keller"), t!("demo.jonas")],
+                t!("demo.asked_for_yearly_prices_the"),
             )],
             ..one(
                 "tom",
-                "Tom Keller",
-                "Keller Coffee GmbH",
+                t!("demo.tom_keller"),
+                t!("demo.keller_coffee_gmbh"),
                 Stage::Offer,
                 "jonas",
                 "Z-59",
@@ -493,17 +493,30 @@ fn contacts() -> Vec<Contact> {
         },
         one(
             "sofia",
-            "Sofia Marin",
-            "Marin Books",
+            t!("demo.sofia_marin"),
+            t!("demo.marin_books"),
             Stage::Lead,
             "leo",
             "",
         ),
-        one("studio", "Studio Falk", "", Stage::Lead, "", ""),
+        one("studio", t!("demo.studio_falk"), "", Stage::Lead, "", ""),
         Contact {
             up: s("20d"),
-            notes: vec![note("leo", "Dec 7", false, &[], "Signed for the pilot.")],
-            ..one("paul", "Paul Ott", "Ott Bikes", Stage::Won, "leo", "")
+            notes: vec![note(
+                "leo",
+                "Dec 7",
+                false,
+                &[],
+                t!("demo.signed_for_the_pilot"),
+            )],
+            ..one(
+                "paul",
+                t!("demo.paul_ott"),
+                t!("demo.ott_bikes"),
+                Stage::Won,
+                "leo",
+                "",
+            )
         },
         Contact {
             up: s("31d"),
@@ -512,19 +525,26 @@ fn contacts() -> Vec<Contact> {
                 "Nov 26",
                 false,
                 &[],
-                "Stays with the old terminal.",
+                t!("demo.stays_with_the_old_terminal"),
             )],
-            ..one("nina", "Nina Roth", "Roth & Sons", Stage::Lost, "mara", "")
+            ..one(
+                "nina",
+                t!("demo.nina_roth"),
+                t!("demo.roth_sons"),
+                Stage::Lost,
+                "mara",
+                "",
+            )
         },
     ]
 }
 
 fn people() -> Vec<Who> {
     vec![
-        who("leo", "Leo", true, "L"),
-        who("mara", "Mara", true, "M"),
-        who("jonas", "Jonas", true, "J"),
-        who("aylin", "Aylin", true, "A"),
+        who("leo", t!("demo.leo"), true, "L"),
+        who("mara", t!("demo.mara"), true, "M"),
+        who("jonas", t!("demo.jonas"), true, "J"),
+        who("aylin", t!("demo.aylin"), true, "A"),
         who("claude-macbook", "claude-macbook", false, "cl"),
         who("codex-hetzner", "codex-hetzner", false, "cx"),
         who("hermes-fra", "hermes-fra", false, "he"),
@@ -541,68 +561,68 @@ fn projects() -> Vec<Project> {
     vec![
         Project {
             id: s("checkout"),
-            name: s("Checkout"),
+            name: s(t!("demo.checkout")),
             bead: Bead::Tide,
             health: Health::Risk,
             lead: s("jonas"),
             target: s("Jan 30"),
-            goal: s("Take card payments in Germany and Austria without a third-party page."),
+            goal: s(t!("demo.take_card_payments_in_germany")),
             product: true,
             from: 9,
             to: Some(90),
             ms: vec![
-                ms("Webhooks verified", "Dec 30", 59),
-                ms("Pilot with 3 shops", "Jan 14", 74),
-                ms("Launch", "Jan 30", 90),
+                ms(t!("demo.webhooks_verified"), "Dec 30", 59),
+                ms(t!("demo.pilot_with_3_shops"), "Jan 14", 74),
+                ms(t!("demo.launch"), "Jan 30", 90),
             ],
             remote: None,
         },
         Project {
             id: s("importer"),
-            name: s("Importer"),
+            name: s(t!("demo.importer")),
             bead: Bead::Moss,
             health: Health::On,
             lead: s("aylin"),
             target: s("Jan 9"),
-            goal: s("Bring contacts over from any CSV in under a minute."),
+            goal: s(t!("demo.bring_contacts_over_from_any")),
             product: false,
             from: 0,
             to: Some(69),
             ms: vec![
-                ms("50,000 rows", "Dec 18", 47),
-                ms("Undo an import", "Jan 9", 69),
+                ms(t!("demo.50_000_rows"), "Dec 18", 47),
+                ms(t!("demo.undo_an_import"), "Jan 9", 69),
             ],
             remote: None,
         },
         Project {
             id: s("mobile"),
-            name: s("Mobile app"),
+            name: s(t!("demo.mobile_app")),
             bead: Bead::Plum,
             health: Health::On,
             lead: s("mara"),
             target: s("Mar 13"),
-            goal: s("Answer blockers from the phone, online or not."),
+            goal: s(t!("demo.answer_blockers_from_the_phone")),
             product: false,
             from: 44,
             to: Some(132),
             ms: vec![
-                ms("Offline edits", "Jan 23", 83),
-                ms("TestFlight", "Feb 20", 111),
+                ms(t!("demo.offline_edits"), "Jan 23", 83),
+                ms(t!("demo.testflight"), "Feb 20", 111),
             ],
             remote: None,
         },
         Project {
             id: s("infra"),
-            name: s("Infra"),
+            name: s(t!("demo.infra")),
             bead: Bead::Slate,
             health: Health::Off,
             lead: s("leo"),
             target: s("Dec 19"),
-            goal: s("Previews for every pull request, backups that restore."),
+            goal: s(t!("demo.previews_for_every_pull_request")),
             product: false,
             from: 14,
             to: Some(48),
-            ms: vec![ms("Previews", "Dec 19", 48)],
+            ms: vec![ms(t!("demo.previews"), "Dec 19", 48)],
             remote: None,
         },
     ]
@@ -615,48 +635,48 @@ fn agents() -> Vec<Agent> {
             AgentState::Waiting,
             "Z-42",
             "hetzner-01",
-            "Instantly",
-            "issues, payments",
+            t!("demo.instantly"),
+            t!("demo.issues_payments"),
         ),
         agent(
             "codex-mini",
             AgentState::Waiting,
             "Z-38",
-            "Mac mini",
-            "Instantly",
-            "issues, wiki",
+            t!("demo.mac_mini"),
+            t!("demo.instantly"),
+            t!("demo.issues_wiki"),
         ),
         agent(
             "hermes-fra",
             AgentState::Waiting,
             "Z-49",
             "vps-fra-2",
-            "Every 5 minutes",
-            "issues, deploy",
+            t!("demo.every_5_minutes"),
+            t!("demo.issues_deploy"),
         ),
         agent(
             "claude-macbook",
             AgentState::HandingOff,
             "Z-42",
-            "MacBook Pro",
-            "Instantly",
-            "issues, wiki, payments",
+            t!("demo.macbook_pro"),
+            t!("demo.instantly"),
+            t!("demo.issues_wiki_payments"),
         ),
         agent(
             "opencode-studio",
             AgentState::Working,
             "Z-53",
-            "Mac Studio",
-            "Instantly",
-            "issues",
+            t!("demo.mac_studio"),
+            t!("demo.instantly"),
+            t!("demo.issues"),
         ),
         agent(
             "claude-mara",
             AgentState::Working,
             "Z-45",
-            "MacBook Air",
-            "On assignment",
-            "issues, wiki",
+            t!("demo.macbook_air"),
+            t!("demo.on_assignment"),
+            t!("demo.issues_wiki"),
         ),
     ]
 }
@@ -671,39 +691,35 @@ fn issues() -> Vec<Issue> {
             stand: stand(
                 "claude-macbook",
                 "4m",
-                "Signature check written, 12 tests pass on fixtures",
-                "Run it against live events from a public host",
+                t!("demo.signature_check_written_12_tests"),
+                t!("demo.run_it_against_live_events"),
                 "STRIPE_RESTRICTED_KEY",
             ),
             act: vec![
                 did(
                     "claude-macbook",
-                    "asks to hand over to codex-hetzner",
+                    t!("demo.asks_to_hand_over_to"),
                     "4m",
                     None,
                 ),
                 did(
                     "claude-macbook",
-                    "changed priority from High to Urgent",
+                    t!("demo.changed_priority_from_high_to"),
                     "9m",
                     Some(Change::Priority(3)),
                 ),
-                said(
-                    "mara",
-                    "Test with a replayed event too, we got burned by that in November.",
-                    "1h",
-                ),
-                did("claude-macbook", "linked PR #318", "2h", None),
+                said("mara", t!("demo.test_with_a_replayed_event"), "1h"),
+                did("claude-macbook", t!("demo.linked_pr_318"), "2h", None),
             ],
             ..issue(
                 "Z-42",
-                "Verify Stripe webhook signatures",
+                t!("demo.verify_stripe_webhook_signatures"),
                 Stored::InProgress,
                 "checkout",
                 4,
                 "claude-macbook",
                 "4m",
-                "Reject every webhook whose signature does not match. Unsigned events currently reach the ledger, so a forged call could mark an order as paid.",
+                t!("demo.reject_every_webhook_whose_signature"),
             )
         },
         Issue {
@@ -712,27 +728,23 @@ fn issues() -> Vec<Issue> {
             stand: stand(
                 "codex-mini",
                 "22m",
-                "Matching by email, 1,284 hits in the sample file",
-                "Build the chosen rule",
-                "Your decision",
+                t!("demo.matching_by_email_1_284"),
+                t!("demo.build_the_chosen_rule"),
+                t!("demo.your_decision"),
             ),
             act: vec![
-                did("codex-mini", "asks what to do with duplicates", "22m", None),
-                said(
-                    "aylin",
-                    "Most shops export from two tools, expect many matches.",
-                    "3h",
-                ),
+                did("codex-mini", t!("demo.asks_what_to_do_with"), "22m", None),
+                said("aylin", t!("demo.most_shops_export_from_two"), "3h"),
             ],
             ..issue(
                 "Z-38",
-                "Handle duplicate contacts in CSV import",
+                t!("demo.handle_duplicate_contacts_in_csv"),
                 Stored::InProgress,
                 "importer",
                 3,
                 "codex-mini",
                 "22m",
-                "Decide what happens when an imported row has the same email as an existing contact.",
+                t!("demo.decide_what_happens_when_an"),
             )
         },
         Issue {
@@ -740,19 +752,19 @@ fn issues() -> Vec<Issue> {
             stand: stand(
                 "hermes-fra",
                 "41m",
-                "Workflow and teardown script",
-                "First real deploy",
-                "3 deploy keys",
+                t!("demo.workflow_and_teardown_script"),
+                t!("demo.first_real_deploy"),
+                t!("demo.3_deploy_keys"),
             ),
             ..issue(
                 "Z-49",
-                "Deploy a preview for every pull request",
+                t!("demo.deploy_a_preview_for_every"),
                 Stored::InProgress,
                 "infra",
                 3,
                 "hermes-fra",
                 "41m",
-                "Each pull request gets its own URL, torn down on merge.",
+                t!("demo.each_pull_request_gets_its"),
             )
         },
         Issue {
@@ -760,13 +772,13 @@ fn issues() -> Vec<Issue> {
             side: Side::Sales,
             ..issue(
                 "Z-61",
-                "Choose the launch regions",
+                t!("demo.choose_the_launch_regions"),
                 Stored::InProgress,
                 "checkout",
                 2,
                 "mara",
                 "2h",
-                "Tax setup takes about two days per region.",
+                t!("demo.tax_setup_takes_about_two"),
             )
         },
         Issue {
@@ -775,28 +787,28 @@ fn issues() -> Vec<Issue> {
             stand: stand(
                 "claude-mara",
                 "6m",
-                "Layout for 7 and 19 percent",
-                "Mixed-rate receipts",
+                t!("demo.layout_for_7_and_19"),
+                t!("demo.mixed_rate_receipts"),
                 "",
             ),
             act: vec![
-                did("claude-mara", "opened PR #321", "6m", None),
+                did("claude-mara", t!("demo.opened_pr_321"), "6m", None),
                 did(
                     "claude-mara",
-                    "changed status from Todo to Working",
+                    t!("demo.changed_status_from_todo_to"),
                     "1h",
                     Some(Change::Status(Stored::Todo)),
                 ),
             ],
             ..issue(
                 "Z-45",
-                "Show VAT per line on receipts",
+                t!("demo.show_vat_per_line_on"),
                 Stored::InProgress,
                 "checkout",
                 3,
                 "claude-mara",
                 "6m",
-                "Receipts list the rate and amount for every line, plus a total per rate.",
+                t!("demo.receipts_list_the_rate_and"),
             )
         },
         Issue {
@@ -805,42 +817,42 @@ fn issues() -> Vec<Issue> {
             stand: stand(
                 "opencode-studio",
                 "11m",
-                "Fonts load lazily, now 560 ms",
-                "Move schema checks out of startup",
+                t!("demo.fonts_load_lazily_now_560"),
+                t!("demo.move_schema_checks_out_of"),
                 "",
             ),
             ..issue(
                 "Z-53",
-                "Cut cold start below 400 ms",
+                t!("demo.cut_cold_start_below_400"),
                 Stored::InProgress,
                 "infra",
                 3,
                 "opencode-studio",
                 "11m",
-                "Measured 910 ms on hetzner-01. Font loading and schema checks take most of it.",
+                t!("demo.measured_910_ms_on_hetzner"),
             )
         },
         issue(
             "Z-39",
-            "Map unknown columns by hand",
+            t!("demo.map_unknown_columns_by_hand"),
             Stored::InProgress,
             "importer",
             2,
             "aylin",
             "1h",
-            "Columns we cannot match get a dropdown with the five closest fields.",
+            t!("demo.columns_we_cannot_match_get"),
         ),
         Issue {
             labels: list(&["sync"]),
             ..issue(
                 "Z-55",
-                "Queue edits while offline",
+                t!("demo.queue_edits_while_offline"),
                 Stored::InProgress,
                 "mobile",
                 3,
                 "mara",
                 "2h",
-                "Edits apply locally and send in order once the phone is back.",
+                t!("demo.edits_apply_locally_and_send"),
             )
         },
         Issue {
@@ -848,104 +860,104 @@ fn issues() -> Vec<Issue> {
             side: Side::Sales,
             ..issue(
                 "Z-59",
-                "Put all prices in one table",
+                t!("demo.put_all_prices_in_one"),
                 Stored::InProgress,
                 "checkout",
                 2,
                 "jonas",
                 "3h",
-                "One table replaces the three plan cards.",
+                t!("demo.one_table_replaces_the_three"),
             )
         },
         issue(
             "Z-52",
-            "Write release notes for 2.4",
+            t!("demo.write_release_notes_for_2"),
             Stored::InProgress,
             "infra",
             1,
             "leo",
             "5h",
-            "What changed for people, not for the codebase.",
+            t!("demo.what_changed_for_people_not"),
         ),
         Issue {
             labels: list(&["backend"]),
             ..issue(
                 "Z-44",
-                "Retry failed payments for 72 hours",
+                t!("demo.retry_failed_payments_for_72"),
                 Stored::Todo,
                 "checkout",
                 3,
                 "claude-macbook",
                 "1d",
-                "Retry after 1, 24 and 72 hours, then email the shop.",
+                t!("demo.retry_after_1_24_and"),
             )
         },
         issue(
             "Z-40",
-            "Undo a finished import",
+            t!("demo.undo_a_finished_import"),
             Stored::Todo,
             "importer",
             2,
             "codex-mini",
             "1d",
-            "One button puts every imported or merged contact back.",
+            t!("demo.one_button_puts_every_imported"),
         ),
         issue(
             "Z-46",
-            "Email the receipt after payment",
+            t!("demo.email_the_receipt_after_payment"),
             Stored::Todo,
             "checkout",
             2,
             "jonas",
             "1d",
-            "PDF attached, sent within a minute.",
+            t!("demo.pdf_attached_sent_within_a"),
         ),
         Issue {
             labels: list(&["pilot"]),
             side: Side::Sales,
             ..issue(
                 "Z-58",
-                "Ask three pilot shops for feedback",
+                t!("demo.ask_three_pilot_shops_for"),
                 Stored::Todo,
                 "checkout",
                 3,
                 "leo",
                 "1d",
-                "Bakery, bike shop, bookshop. 20 minutes each.",
+                t!("demo.bakery_bike_shop_bookshop_20"),
             )
         },
         issue(
             "Z-56",
-            "Send push notifications for blockers only",
+            t!("demo.send_push_notifications_for_blockers"),
             Stored::Todo,
             "mobile",
             2,
             "leo",
             "2d",
-            "A phone buzzes when somebody waits for its owner. Nothing else.",
+            t!("demo.a_phone_buzzes_when_somebody"),
         ),
         issue(
             "Z-50",
-            "Move backups to object storage",
+            t!("demo.move_backups_to_object_storage"),
             Stored::Todo,
             "infra",
             3,
             "leo",
             "2d",
-            "Nightly, encrypted, restore tested every Monday.",
+            t!("demo.nightly_encrypted_restore_tested_every"),
         ),
         Issue {
             labels: list(&["security"]),
             draft: true,
             ..issue(
                 "draft-1",
-                "Rotate database passwords every 90 days",
+                t!("demo.rotate_database_passwords_every_90"),
                 Stored::Todo,
                 "infra",
                 2,
                 "hermes-fra",
                 "3h",
-                "The current passwords are 214 days old. Rotation needs a 2-second reconnect.",
+                t!("demo.the_current_passwords_are_214"),
             )
         },
         Issue {
@@ -954,93 +966,93 @@ fn issues() -> Vec<Issue> {
             draft: true,
             ..issue(
                 "draft-2",
-                "Answer the buyer security questionnaire on one page",
+                t!("demo.answer_the_buyer_security_questionnaire"),
                 Stored::Todo,
                 "checkout",
                 1,
                 "claude-macbook",
                 "6h",
-                "11 of 14 questions can be answered from the wiki.",
+                t!("demo.11_of_14_questions_can"),
             )
         },
         issue(
             "Z-48",
-            "Alert when a signature check fails twice",
+            t!("demo.alert_when_a_signature_check"),
             Stored::Todo,
             "checkout",
             2,
             "codex-hetzner",
             "1d",
-            "Post to the issue, no email.",
+            t!("demo.post_to_the_issue_no"),
         ),
         issue(
             "Z-57",
-            "Approve keys with Face ID",
+            t!("demo.approve_keys_with_face_id"),
             Stored::Backlog,
             "mobile",
             1,
             "mara",
             "4d",
-            "Face ID replaces the click on the phone.",
+            t!("demo.face_id_replaces_the_click"),
         ),
         Issue {
             labels: list(&["support"]),
             ..issue(
                 "Z-62",
-                "Keep the original file name, upload time and uploader on every import",
+                t!("demo.keep_the_original_file_name"),
                 Stored::Backlog,
                 "importer",
                 1,
                 "aylin",
                 "5d",
-                "Support can then trace a wrong row back to its source. Shown in the contact history.",
+                t!("demo.support_can_then_trace_a"),
             )
         },
         Issue {
             pr: Some((316, PrState::Merged)),
             ..issue(
                 "Z-43",
-                "Store webhook events before processing",
+                t!("demo.store_webhook_events_before_processing"),
                 Stored::Done,
                 "checkout",
                 3,
                 "claude-macbook",
                 "3h",
-                "Events are written first and handled second.",
+                t!("demo.events_are_written_first_and"),
             )
         },
         Issue {
             pr: Some((309, PrState::Merged)),
             ..issue(
                 "Z-35",
-                "Import 50,000 rows without freezing",
+                t!("demo.import_50_000_rows_without"),
                 Stored::Done,
                 "importer",
                 3,
                 "codex-mini",
                 "2d",
-                "Rows are handled in batches of 500.",
+                t!("demo.rows_are_handled_in_batches"),
             )
         },
         issue(
             "Z-36",
-            "Detect the file encoding",
+            t!("demo.detect_the_file_encoding"),
             Stored::Done,
             "importer",
             2,
             "aylin",
             "3d",
-            "UTF-8, Windows-1252 and UTF-16.",
+            t!("demo.utf_8_windows_1252_and"),
         ),
         issue(
             "Z-47",
-            "Remove unused payment columns",
+            t!("demo.remove_unused_payment_columns"),
             Stored::Done,
             "checkout",
             1,
             "jonas",
             "4d",
-            "Four columns, no reads in 90 days.",
+            t!("demo.four_columns_no_reads_in"),
         ),
     ]
 }
@@ -1057,29 +1069,31 @@ fn inbox() -> Vec<Ask> {
             to: s("codex-hetzner"),
             asked: s("leo"),
             at: s("4m"),
-            q: s("Hand Stripe webhooks to codex-hetzner?"),
-            cx: s(
-                "The endpoint needs a public address. codex-hetzner runs on one and continues where claude-macbook stopped.",
-            ),
+            q: s(t!("demo.hand_stripe_webhooks_to_codex")),
+            cx: s(t!("demo.the_endpoint_needs_a_public")),
             key: s("STRIPE_RESTRICTED_KEY"),
-            collection: s("Payments"),
+            collection: s(t!("demo.payments")),
             suggested: None,
             opts: vec![
-                opt("Release with key", "codex-hetzner starts now", false),
                 opt(
-                    "Release without key",
-                    "It stops again at the live test",
+                    t!("demo.release_with_key"),
+                    t!("demo.codex_hetzner_starts_now"),
                     false,
                 ),
                 opt(
-                    "Keep it with claude-macbook",
-                    "Fixtures only, no live events",
+                    t!("demo.release_without_key"),
+                    t!("demo.it_stops_again_at_the"),
+                    false,
+                ),
+                opt(
+                    t!("demo.keep_it_with_claude_macbook"),
+                    t!("demo.fixtures_only_no_live_events"),
                     false,
                 ),
             ],
             keys: vec![KeyAsk {
                 name: s("payments/STRIPE_RESTRICTED_KEY"),
-                right: s("codex-hetzner can call api.stripe.com without seeing the key."),
+                right: s(t!("demo.codex_can_call_stripe")),
                 on: true,
             }],
             remote: None,
@@ -1095,25 +1109,25 @@ fn inbox() -> Vec<Ask> {
             to: s(""),
             asked: s("leo"),
             at: s("22m"),
-            q: s("What should happen to contacts that already exist?"),
-            cx: s("1,284 of 9,610 rows in the sample file match a contact by email."),
+            q: s(t!("demo.what_should_happen_to_contacts")),
+            cx: s(t!("demo.1_284_of_9_610")),
             key: s(""),
             collection: s(""),
             suggested: None,
             opts: vec![
                 opt(
-                    "Merge and keep the newest value",
-                    "1,284 contacts updated",
+                    t!("demo.merge_and_keep_the_newest"),
+                    t!("demo.1_284_contacts_updated"),
                     false,
                 ),
                 opt(
-                    "Skip rows that already exist",
-                    "8,326 contacts added",
+                    t!("demo.skip_rows_that_already_exist"),
+                    t!("demo.8_326_contacts_added"),
                     false,
                 ),
                 opt(
-                    "Import them as separate contacts",
-                    "1,284 duplicates to clean up",
+                    t!("demo.import_them_as_separate_contacts"),
+                    t!("demo.1_284_duplicates_to_clean"),
                     false,
                 ),
             ],
@@ -1131,26 +1145,29 @@ fn inbox() -> Vec<Ask> {
             to: s(""),
             asked: s("leo"),
             at: s("41m"),
-            q: s("Give hermes-fra the preview deploy keys?"),
-            cx: s("It uses them for the first preview deploy."),
+            q: s(t!("demo.give_hermes_fra_the_preview")),
+            cx: s(t!("demo.it_uses_them_for_the")),
             key: s(""),
             collection: s(""),
             suggested: None,
-            opts: vec![opt("Approve", "", false), opt("Decline", "", false)],
+            opts: vec![
+                opt(t!("actions.approve"), "", false),
+                opt(t!("demo.decline"), "", false),
+            ],
             keys: vec![
                 KeyAsk {
                     name: s("deploy/CLOUDFLARE_API_TOKEN"),
-                    right: s("hermes-fra can call api.cloudflare.com without seeing the key."),
+                    right: s(t!("demo.hermes_can_call_cloudflare")),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/NEON_BRANCH_KEY"),
-                    right: s("hermes-fra receives the key."),
+                    right: s(t!("demo.hermes_receives_the_key")),
                     on: true,
                 },
                 KeyAsk {
                     name: s("deploy/SENTRY_AUTH_TOKEN"),
-                    right: s("hermes-fra receives the key."),
+                    right: s(t!("demo.hermes_receives_the_key")),
                     on: true,
                 },
             ],
@@ -1167,18 +1184,16 @@ fn inbox() -> Vec<Ask> {
             to: s(""),
             asked: s("leo"),
             at: s("2h"),
-            q: s("Which regions go live on January 30?"),
-            cx: s(
-                "Germany and Austria share one tax setup. Every other region adds about two days.",
-            ),
+            q: s(t!("demo.which_regions_go_live_on")),
+            cx: s(t!("demo.germany_and_austria_share_one")),
             key: s(""),
             collection: s(""),
             suggested: None,
             opts: vec![
-                opt("Germany", "Ready", true),
-                opt("Austria", "Ready", true),
-                opt("Switzerland", "+2 days", false),
-                opt("Netherlands", "+2 days", false),
+                opt(t!("demo.germany"), t!("demo.ready"), true),
+                opt(t!("demo.austria"), t!("demo.ready"), true),
+                opt(t!("demo.switzerland"), t!("demo.2_days"), false),
+                opt(t!("demo.netherlands"), t!("demo.2_days"), false),
             ],
             keys: vec![],
             remote: None,
@@ -1188,68 +1203,54 @@ fn inbox() -> Vec<Ask> {
 }
 
 /// Source of the flow on the Payments page.
-pub const FLOW: &str = "flowchart LR
-  Checkout --> Stripe
-  Stripe --> Verify[Check signature]
-  Verify -->|valid| Store[Store event]
-  Store --> Ledger
-  Verify -->|invalid| Reject";
-
 fn pages() -> Vec<Page> {
     vec![
         Page {
             id: s("payments"),
-            name: s("Payments"),
+            name: s(t!("demo.payments")),
             parent: None,
-            editor: s("claude-macbook, 3h ago"),
-            md: [r#"Shops take cards directly in our checkout. Stripe moves the money, our ledger is the record. An order counts as paid only after a **signed** webhook, never after a redirect.
-
-```mermaid
-"#, FLOW, r#"
-```
-
-## What is open
-
-{Z-42}
-{Z-44}
-{Z-46}
-
-## Rules
-
-- Verify the signature before reading the body, see [[webhooks]].
-- Store the event first, handle it second.
-- Refunds follow the [[refunds]].
-"#].concat(),
+            editor: s(t!("demo.claude_macbook_3h_ago")),
+            md: [
+                t!("demo.shops_take_cards_directly_in"),
+                t!("demo.flow"),
+                t!("demo.page_payments"),
+            ]
+            .concat(),
             facts: vec![
                 fact(
                     "Dec 27",
-                    "Webhooks are stored before they are handled",
+                    t!("demo.webhooks_are_stored_before_they"),
                     "PR #316",
                     None,
                 ),
                 fact(
                     "Dec 22",
-                    "Failed payments retry after 1, 24 and 72 hours",
-                    "Comment on Z-44, Jonas",
+                    t!("demo.failed_payments_retry_after_1"),
+                    t!("demo.comment_on_z_44_jonas"),
                     None,
                 ),
                 fact(
                     "Dec 15",
-                    "Stripe is the only provider for launch",
-                    "Meeting, Dec 15",
+                    t!("demo.stripe_is_the_only_provider"),
+                    t!("demo.meeting_dec_15"),
                     None,
                 ),
                 fact(
                     "Dec 4",
-                    "Launch on January 16",
-                    "Meeting, Dec 4",
+                    t!("demo.launch_on_january_16"),
+                    t!("demo.meeting_dec_4"),
                     Some("Dec 18"),
                 ),
-                fact("Dec 18", "Launch on January 30", "Meeting, Dec 18", None),
+                fact(
+                    "Dec 18",
+                    t!("demo.launch_on_january_30"),
+                    t!("demo.meeting_dec_18"),
+                    None,
+                ),
                 fact(
                     "Nov 28",
-                    "Support PayPal at launch",
-                    "Issue Z-12",
+                    t!("demo.support_paypal_at_launch"),
+                    t!("demo.issue_z_12"),
                     Some("Dec 15"),
                 ),
             ],
@@ -1258,52 +1259,41 @@ fn pages() -> Vec<Page> {
         },
         Page {
             id: s("webhooks"),
-            name: s("Stripe webhooks"),
+            name: s(t!("demo.stripe_webhooks")),
             parent: Some(s("payments")),
             part_of: Some(s("payments")),
-            editor: s("claude-macbook, 4m ago"),
-            md: s(r#"Stripe calls `POST /hooks/stripe`. We check the `Stripe-Signature` header against the raw body and answer within 2 seconds.
-
-## Replaying an event
-
-- Open the event in the ledger.
-- Press Replay. It runs once, even if you press twice.
-
-The work happens in {Z-42}. Background: [[payments]].
-"#),
+            editor: s(t!("demo.claude_macbook_4m_ago")),
+            md: s(t!("demo.page_webhooks")),
             facts: vec![
                 fact(
                     "Dec 27",
-                    "Signatures older than 5 minutes are rejected",
-                    "claude-macbook, Z-42",
+                    t!("demo.signatures_older_than_5_minutes"),
+                    t!("demo.claude_macbook_z_42"),
                     None,
                 ),
-                fact(
-                    "Dec 20",
-                    "The body must stay raw until it is verified",
-                    "PR #311",
-                    None,
-                ),
+                fact("Dec 20", t!("demo.the_body_must_stay_raw"), "PR #311", None),
             ],
             back: list(&["payments"]),
             ..Page::default()
         },
         Page {
             id: s("refunds"),
-            name: s("Refund policy"),
+            name: s(t!("demo.refund_policy")),
             parent: Some(s("payments")),
             part_of: Some(s("payments")),
-            editor: s("Jonas, 6d ago"),
-            md: s(r#"Full refunds within 14 days, no questions. After that the shop decides.
-
-See [[payments]] for how the money moves.
-"#),
+            editor: s(t!("demo.jonas_6d_ago")),
+            md: s(t!("demo.full_refunds_within_14_days")),
             facts: vec![
-                fact("Dec 21", "14 days, full refund", "Jonas, edited here", None),
+                fact(
+                    "Dec 21",
+                    t!("demo.14_days_full_refund"),
+                    t!("demo.jonas_edited_here"),
+                    None,
+                ),
                 fact(
                     "Dec 1",
-                    "30 days, full refund",
-                    "Meeting, Dec 1",
+                    t!("demo.30_days_full_refund"),
+                    t!("demo.meeting_dec_1"),
                     Some("Dec 21"),
                 ),
             ],
@@ -1312,31 +1302,16 @@ See [[payments]] for how the money moves.
         },
         Page {
             id: s("import"),
-            name: s("Contact import"),
+            name: s(t!("demo.contact_import")),
             parent: None,
-            editor: s("codex-mini, 2d ago"),
-            md: s(r#"Drop a CSV, check the columns, done. Files up to 50,000 rows import without freezing the window.
-
-## Duplicates
-
-A row is a duplicate when its email matches. The rule is being decided in {Z-38}.
-
-## Next
-
-{Z-39}
-{Z-40}
-"#),
+            editor: s(t!("demo.codex_mini_2d_ago")),
+            md: s(t!("demo.page_import")),
             facts: vec![
-                fact(
-                    "Dec 25",
-                    "50,000 rows import in 38 seconds",
-                    "PR #309",
-                    None,
-                ),
+                fact("Dec 25", t!("demo.50_000_rows_import_in"), "PR #309", None),
                 fact(
                     "Dec 3",
-                    "Skip rows that already exist",
-                    "Meeting, Dec 3",
+                    t!("demo.skip_rows_that_already_exist"),
+                    t!("demo.meeting_dec_3"),
                     None,
                 ),
             ],
@@ -1345,17 +1320,14 @@ A row is a duplicate when its email matches. The rule is being decided in {Z-38}
         },
         Page {
             id: s("regions"),
-            name: s("Launch regions"),
+            name: s(t!("demo.launch_regions")),
             parent: None,
-            editor: s("Mara, 2h ago"),
-            md: s(r#"Germany and Austria share one tax setup. Every other region adds about two days.
-
-Decided in {Z-61}.
-"#),
+            editor: s(t!("demo.mara_2h_ago")),
+            md: s(t!("demo.page_regions")),
             facts: vec![fact(
                 "Dec 18",
-                "Tax setup takes two days per region",
-                "Mara, edited here",
+                t!("demo.tax_setup_takes_two_days"),
+                t!("demo.mara_edited_here"),
                 None,
             )],
             back: list(&[]),
@@ -1363,17 +1335,13 @@ Decided in {Z-61}.
         },
         Page {
             id: s("release"),
-            name: s("Release runbook"),
+            name: s(t!("demo.release_runbook")),
             parent: None,
-            editor: s("opencode-studio, 5d ago"),
-            md: s(r#"Merge to main, wait for the preview, tag. The tag deploys.
-
-- Roll back with `zack deploy --to previous`.
-- Write the notes before the tag.
-"#),
+            editor: s(t!("demo.opencode_studio_5d_ago")),
+            md: s(t!("demo.merge_to_main_wait_for")),
             facts: vec![fact(
                 "Dec 22",
-                "Tags deploy, merges do not",
+                t!("demo.tags_deploy_merges_do_not"),
                 "PR #305",
                 None,
             )],

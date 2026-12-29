@@ -1,5 +1,8 @@
 //! One Axum process for HTTP, auth, MCP, live hints and the tiny HTML companion.
 //! Domain writes go through `Core::dispatch` only.
+#[macro_use]
+extern crate zack_i18n;
+
 mod access;
 pub mod api;
 pub mod auth;
@@ -9,6 +12,7 @@ pub mod help;
 pub mod html;
 mod hub;
 pub mod keys;
+mod lang;
 mod mail;
 pub mod mcp;
 pub mod meaning;
@@ -447,9 +451,10 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(sync::routes())
         .merge(
             webhooks::routes()
+                .route_layer(middleware::from_fn(lang::speak))
                 .route_layer(middleware::from_fn_with_state(app.clone(), retry_github)),
         )
-        .fallback(html::unknown)
+        .fallback_service(axum::routing::any(html::unknown).layer(middleware::from_fn(lang::speak)))
         .layer(middleware::from_fn_with_state(app.clone(), transport))
         .layer(middleware::from_fn(access_log))
         .with_state(app)
