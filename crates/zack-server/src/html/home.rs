@@ -330,6 +330,10 @@ async fn computers(
     for row in &rows {
         let (id, me): (Id, bool) = (row.get("id"), row.get("me"));
         let (name, place): (&str, &str) = (row.get("name"), row.get("place"));
+        let logo = match (row.get("web"), me) {
+            (false, false) => mark::one(name),
+            _ => mark::known(place),
+        };
         let title = match (row.get("web"), me) {
             (true, _) => cut(place, 80),
             (_, true) => t!("home.you_on", place = cut(place, 80)),
@@ -359,7 +363,7 @@ async fn computers(
             format!("<small><a href=\"{link}\" rel=\"noreferrer\">T3 · {label}</a></small>")
         });
         let piece = format!(
-            "<li><div><span><b>{title}</b><small>{whose}{used}</small>{t3}</span>{end}</div></li>"
+            "<li><div><span><b>{logo}{title}</b><small>{whose}{used}</small>{t3}</span>{end}</div></li>"
         );
         if !out.push(&piece) {
             break;

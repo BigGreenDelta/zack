@@ -83,7 +83,7 @@ const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
     let [css, now] = [CSS, now::CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
-    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}' 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         .parse()
         .expect("policy characters")
 });
@@ -133,6 +133,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(phone::routes())
         .merge(now::routes())
         .merge(push::routes())
+        .route("/marks.css", routing::get(mark::sheet))
         .route("/marks/{file}", routing::get(mark::file))
         .route("/connect", routing::get(connect_front).post(connect_typed))
         .route("/connect/{code}", routing::get(connect).post(connect_post))
@@ -289,8 +290,9 @@ fn sized(
     head: &str,
     main: &str,
 ) -> Response {
+    let logos = mark::link(main);
     let mut html = format!(
-        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico?v=2\" sizes=\"16x16 32x32 48x48\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png?v=2\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style></head><body{attributes}><header><a href=\"/\" title=\"{w0}\">{WORDMARK}</a></header><main>{main}</main></body></html>",
+        "<!doctype html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content\"><meta name=\"robots\" content=\"noindex\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:light)\" content=\"#FAFAFB\"><meta name=\"theme-color\" media=\"(prefers-color-scheme:dark)\" content=\"#0B0C0F\"><link rel=\"icon\" href=\"/favicon.ico?v=2\" sizes=\"16x16 32x32 48x48\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png?v=2\"><link rel=\"manifest\" href=\"/manifest.webmanifest\">{head}<title>{} · Zack</title><style>{CSS}</style>{logos}</head><body{attributes}><header><a href=\"/\" title=\"{w0}\">{WORDMARK}</a></header><main>{main}</main></body></html>",
         zack_i18n::tag(),
         esc(title),
         w0 = t!("html.home")
@@ -1384,7 +1386,8 @@ impl Decision {
             }
             let _ = write!(
                 row,
-                "<code>{}</code><small>{}</small>",
+                "<code>{}{}</code><small>{}</small>",
+                mark::known(name),
                 esc(name),
                 esc(says)
             );
@@ -2738,7 +2741,8 @@ async fn download(State(app): AppRef, request: Request) -> Response {
     let base = release.as_ref().map(|(base, _)| esc(base));
     let button = |file: &str, label: &str| {
         let base = base.as_deref().unwrap_or_default();
-        format!("<a class=\"p\" href=\"{base}/{file}\">{label}</a>")
+        let logo = mark::known(label);
+        format!("<a class=\"p\" href=\"{base}/{file}\">{logo}{label}</a>")
     };
     // A file knows no server. The lines write down the one they came from.
     let address = format!(
@@ -2849,7 +2853,11 @@ async fn download(State(app): AppRef, request: Request) -> Response {
         ));
         for (other, name, label) in others {
             if other != machine {
-                let _ = write!(body, "<a href=\"/download?for={name}\">{label}</a>");
+                let _ = write!(
+                    body,
+                    "<a href=\"/download?for={name}\">{}{label}</a>",
+                    mark::known(label)
+                );
             }
         }
         body.push_str(&format!(
@@ -2858,8 +2866,9 @@ async fn download(State(app): AppRef, request: Request) -> Response {
         ));
         let list = |body: &mut String, files: &[(&str, &str)]| {
             for (label, file) in files {
+                let logo = mark::known(label);
                 let label = worded(label);
-                let _ = write!(body, "<li><a href=\"{base}/{file}\">{label}</a></li>");
+                let _ = write!(body, "<li><a href=\"{base}/{file}\">{logo}{label}</a></li>");
             }
         };
         list(&mut body, &APPS);

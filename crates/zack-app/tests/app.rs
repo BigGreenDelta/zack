@@ -949,8 +949,13 @@ fn the_facts_scene_shows_superseded_facts() {
 fn what_a_key_may_do_starts_under_its_machine() {
     let ui = scene("vault-dark");
     let x = ui.words("Machine")[0];
-    for words in ["Mac Studio", "Test mode", "Never used"] {
-        assert!((ui.words(words)[0] - x).abs() <= 0.5, "{words}");
+    // The logo of the computer stands before its name.
+    for (words, before) in [
+        ("Mac Studio", 24.0),
+        ("Test mode", 0.0),
+        ("Never used", 0.0),
+    ] {
+        assert!((ui.words(words)[0] - before - x).abs() <= 0.5, "{words}");
     }
 }
 
@@ -2473,7 +2478,7 @@ fn connected_agents_are_ticks_and_names_in_the_middle() {
     assert!(!all.iter().any(says));
     let names = ["Claude Code", "Codex", "Cursor", "OpenCode"].map(|n| ui.words(n));
     // The tick and the logo stand before each name.
-    let left = names[0][0] - 46.0;
+    let left = names[0][0] - 50.0;
     let right = names.iter().map(|r| r[0] + r[2]).fold(0.0, f32::max);
     let title = ui.words("Agents connected");
     let middle = |a: f32, b: f32| (a + b) / 2.0;

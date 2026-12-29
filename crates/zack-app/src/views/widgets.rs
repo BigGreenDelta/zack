@@ -364,11 +364,12 @@ pub fn badge_sized(s: &State, who: &str, size: f32) -> El {
     face.child(if human {
         txt(short, font, t.ink2)
     } else {
-        crate::marks::one(
-            &[client, name, who],
-            if large { 18.0 } else { 16.0 },
-            t.ink2,
-        )
+        let names = [client, name, who];
+        if large {
+            crate::marks::agent_colored(t, &names, size - 8.0)
+        } else {
+            crate::marks::agent(&names, 16.0, t.ink2)
+        }
     })
     .role("image")
     .label(if human {

@@ -59,6 +59,7 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
             )
         })
         .unwrap_or_default();
+    let logo = html::mark::one("Slack");
     let mut body = format!(
         r#"<h1>{logo}Slack</h1><p>{status} {due}</p>{warning}
         <form method="post"><input type="hidden" name="csrf" value="{csrf}">
@@ -71,7 +72,6 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
         &row.get::<&str, _>("slack_start")[..5],
         &row.get::<&str, _>("slack_end")[..5],
         html::esc(row.get("slack_zone")),
-        logo = html::mark::one("Slack"),
         due = t!("settings.oldest_due_message", age = age),
         mute = t!("settings.mute_all_slack_notifications"),
         quiet = t!("settings.quiet_hours"),
@@ -93,7 +93,7 @@ pub(crate) async fn settings(State(app): AppRef, request: Request) -> Result<Res
                 w0 = t!("settings.workspace"), w1 = t!("settings.disconnecting_revokes_the_bot"), w2 = t!("settings.disconnect_slack")));
         } else {
             body.push_str(&format!(
-                "<p><a href=\"/api/slack/install\">{w0}</a></p>",
+                "<p><a href=\"/api/slack/install\">{logo}{w0}</a></p>",
                 w0 = t!("settings.connect_slack")
             ));
         }

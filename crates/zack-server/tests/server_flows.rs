@@ -3231,6 +3231,12 @@ async fn the_agent_carries_the_program_it_was_last_at_work_in() {
     assert!(card.body.contains("<b>build-01</b>"));
     let drawing = lab.get("/marks/codex.svg", "").await.is(200);
     assert_eq!(drawing.header("content-type"), "image/svg+xml");
+    // A page with a logo names the sheet that knows the drawings, any other page does without.
+    let sheet = agents.body.split_once("href=\"/marks.css").unwrap().1;
+    let sheet = format!("/marks.css{}", sheet.split('"').next().unwrap());
+    let sheet = lab.get(&sheet, "").await.is(200);
+    assert!(sheet.header("content-type").starts_with("text/css"));
+    assert!(sheet.body.contains(".mk-codex{--mk:url(/marks/codex.svg)}"));
 }
 
 #[tokio::test]
@@ -4141,7 +4147,7 @@ async fn a_key_is_released_from_the_approval_page() {
     check_page("approve, key card", &page);
     for text in [
         "For <b>Codex</b> (@codex), your agent on Codex.",
-        "<code>STRIPE_RESTRICTED_KEY</code><small>Codex receives the key.</small>",
+        "mk-stripe\" aria-hidden=\"true\"></i>STRIPE_RESTRICTED_KEY</code><small>Codex receives the key.</small>",
         "Z-42",
         "Refund webhook",
         "Handler is written",
@@ -4874,9 +4880,9 @@ async fn the_download_page_offers_the_line_then_the_file() {
     let address = format!("<pre class=\"line\">{ORIGIN}</pre>");
     let encoded = ORIGIN.replace(':', "%3A").replace('/', "%2F");
     let connect = format!("<a class=\"b\" href=\"zack://connect?url={encoded}\">");
-    let dmg = "Zack.dmg\">Download for Mac</a>";
-    let setup = "Zack-windows-x64-setup.exe\">Download for Windows</a>";
-    let image = "Zack-linux-x64.AppImage\">Download for Linux</a>";
+    let dmg = "Zack.dmg\"><i class=\"mk mk-apple\" aria-hidden=\"true\"></i>Download for Mac</a>";
+    let setup = "Zack-windows-x64-setup.exe\"><i class=\"mk mk-windows\" aria-hidden=\"true\"></i>Download for Windows</a>";
+    let image = "Zack-linux-x64.AppImage\"><i class=\"mk mk-linux\" aria-hidden=\"true\"></i>Download for Linux</a>";
     let (mac, windows) = ("(Macintosh; Intel Mac OS X)", "(Windows NT 10.0)");
     let linux = "(X11; Linux x86_64)";
     // Agent, title, lines, files, what is folded under the file.
