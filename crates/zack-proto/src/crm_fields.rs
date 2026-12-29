@@ -157,13 +157,6 @@ const fn computed(field: Builtin) -> Builtin {
     }
 }
 
-/// `none` on the wire means that there is none, so it is no option. An issue is cleared with it.
-const PRIORITY: Builtin = choice(
-    "priority",
-    "crm_rules.priority",
-    &["urgent", "high", "medium", "low"],
-    ALL,
-);
 const SCOPE: Builtin = choice(
     "scope",
     "crm_rules.scope",
@@ -328,61 +321,6 @@ const DEAL: &[Builtin] = &[
     CREATOR,
     SCOPE,
 ];
-/// A task is an issue, so these are the names in `Issue`.
-const TASK: &[Builtin] = &[
-    f("title", "crm_rules.title", Holds::Text, ALL),
-    choice(
-        "status",
-        "crm_rules.status",
-        &[
-            "triage",
-            "backlog",
-            "todo",
-            "in_progress",
-            "in_review",
-            "done",
-            "canceled",
-        ],
-        ALL,
-    ),
-    choice("task", "crm_rules.task", &["todo", "call", "email"], ALL),
-    PRIORITY,
-    f("due_on", "crm_rules.due_on", Holds::Date, ALL),
-    f("due_time", "crm_rules.due_time", Holds::Text, SORT | EDIT),
-    f("planned_on", "crm_rules.planned_on", Holds::Date, ALL),
-    f(
-        "assignee",
-        "crm_rules.owner",
-        Holds::One(Points::Person),
-        ALL,
-    ),
-    f(
-        "about.contacts",
-        "crm_rules.contacts",
-        Holds::Many(Points::Contact),
-        ALL,
-    ),
-    f(
-        "about.companies",
-        "crm_rules.company",
-        Holds::Many(Points::Company),
-        ALL,
-    ),
-    f(
-        "about.deals",
-        "crm_rules.deals",
-        Holds::Many(Points::Deal),
-        ALL,
-    ),
-    PROJECT,
-    LABELS,
-    f("number", "crm_rules.number", Holds::Number, SEEN),
-    f("body", "crm_rules.about", Holds::Long, FILTER | EDIT),
-    f("updated_at", "crm_rules.updated", Holds::Moment, SEEN),
-    CREATOR,
-    SCOPE,
-];
-
 /// A built-in field, or one of the team.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Known<'a> {
@@ -427,7 +365,7 @@ impl<'a> Known<'a> {
     pub fn searched(&self) -> bool {
         use Holds::*;
         let text = matches!(self.holds(), Text | Long | Mail | Phone | Link | Texts);
-        text && !matches!(self, Self::Builtin(b) if matches!(b.name, "source" | "currency" | "due_time"))
+        text && !matches!(self, Self::Builtin(b) if matches!(b.name, "source" | "currency"))
     }
     pub fn filters(&self) -> bool {
         self.can(FILTER)
@@ -446,7 +384,8 @@ pub fn builtin(of: CrmKind) -> &'static [Builtin] {
         CrmKind::Contact => CONTACT,
         CrmKind::Company => COMPANY,
         CrmKind::Deal => DEAL,
-        CrmKind::Task => TASK,
+        // A task is an issue, and those have lists of their own.
+        CrmKind::Task => &[],
     }
 }
 /// Every field to choose from, in the order in which people look for them. Own ones that are switched
@@ -478,8 +417,7 @@ pub fn find<'a>(of: CrmKind, name: &str, fields: &'a [Field]) -> Option<Known<'a
 pub fn order(of: CrmKind) -> &'static str {
     match of {
         CrmKind::Contact | CrmKind::Company => "name",
-        CrmKind::Deal => "close_on",
-        CrmKind::Task => "due_on",
+        CrmKind::Deal | CrmKind::Task => "close_on",
     }
 }
 
@@ -567,9 +505,6 @@ mod tests {
         "deal.id deal.rev deal.archived deal.fields",
         // Only an answer has it.
         "",
-        "task.id task.rev task.archived task.about task.position",
-        // The work inside a project, which has lists of its own.
-        "task.side task.parent task.milestone task.cycle task.stand task.expires_at task.blocked task.ready",
     ];
 
     fn schema(of: CrmKind) -> BTreeSet<String> {
@@ -577,7 +512,7 @@ mod tests {
             CrmKind::Contact => schemars::schema_for!(crate::Contact),
             CrmKind::Company => schemars::schema_for!(crate::Company),
             CrmKind::Deal => schemars::schema_for!(crate::Deal),
-            CrmKind::Task => schemars::schema_for!(crate::Issue),
+            CrmKind::Task => return BTreeSet::new(),
         };
         let all = schema.get("properties").unwrap().as_object().unwrap();
         all.keys().cloned().collect()
@@ -617,25 +552,12 @@ mod tests {
             assert_eq!(find(of, name, &[]).unwrap().options(), all, "{name}")
         };
         is(CrmKind::Deal, "state", wire(crate::StageKind::ALL));
-        is(CrmKind::Task, "task", wire(crate::TaskKind::ALL));
-        use crate::{Priority as P, Scope, Status as S};
-        let urgent = [P::Urgent, P::High, P::Medium, P::Low];
-        is(CrmKind::Task, "priority", wire(&urgent));
+        use crate::Scope;
         is(
             CrmKind::Deal,
             "scope",
             wire(&[Scope::Private, Scope::Workspace]),
         );
-        let all = [
-            S::Triage,
-            S::Backlog,
-            S::Todo,
-            S::InProgress,
-            S::InReview,
-            S::Done,
-            S::Canceled,
-        ];
-        is(CrmKind::Task, "status", wire(&all));
     }
 
     #[test]
@@ -643,7 +565,7 @@ mod tests {
         for &of in CrmKind::ALL {
             let names: BTreeSet<_> = builtin(of).iter().map(|b| b.name).collect();
             assert_eq!(names.len(), builtin(of).len());
-            assert!(find(of, order(of), &[]).unwrap().sorts());
+            assert!(find(of, order(of), &[]).is_none_or(|f| f.sorts()));
             for b in builtin(of) {
                 assert!(!b.computed || b.can & EDIT == 0, "{}", b.name);
                 assert_eq!(b.holds == Holds::Choice, !b.options.is_empty());
