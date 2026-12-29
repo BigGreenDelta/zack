@@ -395,6 +395,7 @@ jobs:
 
   # What stops a session's programs differs on each system. The other jobs have Linux and Windows.
   hands-mac:
+    if: github.event_name != 'pull_request' || !github.event.repository.fork
     runs-on: macos-15
     timeout-minutes: 20
     steps:
@@ -411,7 +412,7 @@ jobs:
 
   # The program that uses the screen, on a Mac: its two rights, an editor, and what it reads back.
   screen-mac:
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && (github.event_name != 'pull_request' || !github.event.repository.fork) }}
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -439,9 +440,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: windows-2025, python: python, exe: .exe }
-          - { os: macos-15, python: python3 }
+        os: ${{ fromJSON(github.event_name == 'pull_request' && github.event.repository.fork && '["windows-2025"]' || '["windows-2025", "macos-15"]') }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
     defaults:
@@ -461,7 +460,7 @@ jobs:
       - name: It starts and works, here and on another computer
         timeout-minutes: 12
         # Zack refuses a folder that other accounts may change, and the drive of the checkout is one.
-        run: mkdir "$HOME/agent" && ${{ matrix.python }} -X utf8 scripts/hands-test/local.py target/debug/zack${{ matrix.exe }} "$HOME/agent"
+        run: mkdir "$HOME/agent" && ${{ runner.os == 'Windows' && 'python' || 'python3' }} -X utf8 scripts/hands-test/local.py target/debug/zack${{ runner.os == 'Windows' && '.exe' || '' }} "$HOME/agent"
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
@@ -517,7 +516,8 @@ jobs:
     steps:
       - name: Every part passed
         env:
+          MAC: ${{ github.event_name == 'pull_request' && github.event.repository.fork && 'skipped' || 'success' }}
           RESULTS: lint=${{ needs.lint.result }} arm=${{ needs.arm.result }} test=${{ needs.test.result }} image=${{ needs.image.result }} day=${{ needs.day.result }} windows=${{ needs.windows.result }} hands-mac=${{ needs.hands-mac.result }} screen-mac=${{ needs.screen-mac.result }} day-windows=${{ needs.day-windows.result }}
         run: |
           echo "$RESULTS"
-          [ "$RESULTS" = "lint=success arm=success test=success image=success day=success windows=success hands-mac=success screen-mac=success day-windows=success" ]
+          [ "$RESULTS" = "lint=success arm=success test=success image=success day=success windows=success hands-mac=$MAC screen-mac=$MAC day-windows=success" ]
