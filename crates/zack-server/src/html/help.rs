@@ -16,7 +16,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route(PATH, routing::get(start).post(make))
         .route("/help/show.js", routing::get(script))
-        .route("/help/{id}", routing::get(ours))
+        .route("/help/{id}", routing::get(ours).post(sign_in_at))
 }
 /// It runs beside the page and has a policy of its own: it speaks with this server and nobody else.
 async fn script(State(app): AppRef) -> Response {
@@ -262,6 +262,17 @@ fn sign_in(parts: &Parts) -> SignIn<'_> {
         front: false,
         kept: String::new(),
     }
+}
+/// The page of a visit has no form of its own but this one.
+async fn sign_in_at(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Response {
+    let run = async {
+        let (parts, form) = submitted(&app, request).await?;
+        if person(&app, &parts).await?.is_none() {
+            return Ok(sign_in(&parts).post(&app, &parts, &form).await);
+        }
+        Ok(redirect(&format!("{PATH}/{id}")))
+    };
+    run.await.unwrap_or_else(failed)
 }
 async fn start(State(app): AppRef, request: Request) -> Response {
     let (parts, _) = request.into_parts();

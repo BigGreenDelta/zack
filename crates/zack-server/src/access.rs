@@ -214,13 +214,14 @@ fn visitors(app: &App, caller: &Caller, me: impl Fn(bool) -> Receiver) -> Vec<Th
             help::Stage::Live => Stands::On,
             help::Stage::Ended(_) => return None,
         };
+        let (since, until) = now.times();
         let way = Way {
             id: visit.id,
             to: me(now.agents),
             level: Level::Look,
             part: None,
-            since: now.since.unwrap_or(now.until - help::INVITED),
-            until: Some(now.until),
+            since: since.unwrap_or(until - help::INVITED),
+            until: Some(until),
             issue: None,
             used: None,
             ends: true,

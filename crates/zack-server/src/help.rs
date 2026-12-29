@@ -23,7 +23,7 @@ use axum::{
     routing,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::{TimeDelta, Utc};
+use chrono::{SubsecRound, Utc};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -168,6 +168,12 @@ impl Now {
         }
         may
     }
+    /// Since when it is shown, and when it ends, on the clock on the wall. Whole seconds, so that the
+    /// same visit says the same at every look.
+    pub fn times(&self) -> (Option<Time>, Time) {
+        let until = Utc::now() + self.left();
+        (self.since.map(|s| s.1), until.trunc_subsecs(0))
+    }
     pub fn left(&self) -> Duration {
         self.until.saturating_duration_since(Instant::now())
     }
@@ -262,6 +268,11 @@ impl Visit {
         drop(looks);
         self.look.notify_one();
         Some(picture)
+    }
+    /// The first open question after this one. Another may come while one is on its way.
+    fn question(&self, after: u32) -> Option<u32> {
+        let looks = crate::lock(&self.looks);
+        looks.open.iter().map(|l| l.0).filter(|n| *n > after).min()
     }
 }
 
@@ -490,7 +501,7 @@ async fn ended(
     app: &App,
     visit: &Visit,
     by: By,
-    since: Time,
+    (start, since): (Instant, Time),
     agents: bool,
 ) -> Result<(), ErrorCode> {
     app.access_changed();
@@ -516,7 +527,7 @@ async fn ended(
         contact: Some(contact),
         kind: None,
         at: Some(since),
-        text: Some(note(by, Utc::now() - since, agents)),
+        text: Some(note(by, start.elapsed(), agents)),
         attendees: None,
         archived: None,
     }));
@@ -528,8 +539,8 @@ async fn ended(
     app.core.dispatch(p, envelope, deadline).await.map(|_| ())
 }
 /// What the contact keeps about it.
-fn note(by: By, took: TimeDelta, agents: bool) -> String {
-    let minutes = (took.num_seconds() + 59) / 60;
+fn note(by: By, took: Duration, agents: bool) -> String {
+    let minutes = took.as_secs().div_ceil(60);
     let end = match by {
         By::Customer => "They ended it.",
         By::Helper => "We ended it.",
@@ -580,7 +591,7 @@ async fn keep(app: Arc<App>, visit: Arc<Visit>, _place: OwnedSemaphorePermit) {
     let Stage::Ended(by) = state.stage else {
         return;
     };
-    let since = state.since.map_or_else(Utc::now, |since| since.1);
+    let since = state.since.unwrap_or_else(|| (Instant::now(), Utc::now()));
     if let Err(code) = ended(&app, &visit, by, since, state.agents_ever).await {
         tracing::warn!(?code, "the end of a visit is not on its contact");
     }
@@ -856,12 +867,11 @@ async fn relay(
             changed = now.changed() => changed.is_ok(),
             () = visit.whole.notified() => say(socket, json!({ "whole": true })).await,
             () = visit.look.notified() => {
-                let open: Vec<u32> = crate::lock(&visit.looks).open.iter().map(|l| l.0).collect();
                 let mut fine = true;
-                for n in open.into_iter().filter(|n| *n > asked) {
-                    fine = fine && say(socket, json!({ "look": n })).await;
+                while fine && let Some(n) = visit.question(asked) {
+                    fine = say(socket, json!({ "look": n })).await;
+                    asked = n;
                 }
-                asked = crate::lock(&visit.looks).open.iter().map(|l| l.0).fold(asked, u32::max);
                 fine
             }
             message = async {
@@ -1279,7 +1289,7 @@ mod tests {
 
     #[test]
     fn a_note_says_how_long_and_who_ended_it() {
-        let said = |by, seconds, agents| note(by, TimeDelta::seconds(seconds), agents);
+        let said = |by, seconds, agents| note(by, Duration::from_secs(seconds), agents);
         assert_eq!(
             said(By::Customer, 1_741, false),
             "Showed us their screen for 30 min. They ended it."
@@ -1309,7 +1319,7 @@ mod tests {
         let start = now.heard;
         // What the clock on the wall says has no part in it, whatever it was set to.
         for jump in [-600, 600] {
-            now.since = Some((start, Utc::now() + TimeDelta::minutes(jump)));
+            now.since = Some((start, Utc::now() + chrono::TimeDelta::minutes(jump)));
             now.heard = start;
             assert_eq!(now.over(start + LOST), None);
             assert_eq!(
@@ -1367,6 +1377,17 @@ mod tests {
         assert_eq!(waiting.len(), ASKING);
         visit.end(By::Customer);
         assert!(crate::lock(&visit.looks).open.is_empty());
+    }
+    #[test]
+    fn a_question_that_comes_while_another_is_sent_is_not_skipped() {
+        let (desk, caller) = desk();
+        let visit = desk.add(&caller, None, None, true).unwrap();
+        let _one = visit.ask().unwrap();
+        assert_eq!(visit.question(0), Some(1));
+        // The first one is still on its way to the page.
+        let _two = visit.ask().unwrap();
+        assert_eq!(visit.question(1), Some(2));
+        assert_eq!(visit.question(2), None);
     }
     #[test]
     fn a_visit_may_send_a_burst_and_then_has_to_wait() {
