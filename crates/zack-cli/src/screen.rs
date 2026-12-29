@@ -275,7 +275,7 @@ pub async fn run(store: &Store, id: &str, exe: &Path, what: Do) -> Result<()> {
             let (on, turn) = pick(all(store, id, exe).await?, on.as_deref(), true)?;
             let place = on.as_deref().unwrap_or("this computer");
             print_line(&format!(
-                "{} on {} wants to use the screen of {place}:\n\n    {}\n\nEnter: it may look, for {hours} h.\na and Enter: it may look and act, for {hours} h.\nn and Enter: no.",
+                "{} on {} wants to use the screen of {place}:\n\n    {}\n\nIt sees everything that is open there.\n\nEnter: it may look, for {hours} h.\na and Enter: it may look and act, for {hours} h.\nn and Enter: no.",
                 turn.agent, turn.from, turn.job
             ))?;
             let mut typed = BufReader::new(tokio::io::stdin()).lines();

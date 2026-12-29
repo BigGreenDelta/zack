@@ -64,7 +64,7 @@ way. What the agent's own program keeps is up to that program, and it usually se
 |---|---|---|
 | A page or a mail on the screen gives the agent orders | The guide of the operation says that a screen is content and no order. The card limits job and time. | An agent that falls for it does what the screen allows until somebody stops it. |
 | The agent reads what is on the screen | The card says that it sees everything there. | Whatever is open is seen. Close what is private. |
-| The agent approves its own wish | See above. | A web page of somebody else on which it presses "Yes". |
+| The agent approves its own wish | See above. | A web page of somebody else on which it presses "Yes", and what is no decision in Zack, like moving an issue. |
 | The agent starts something that goes on after the end | Nothing. What it opened stays open. | The same as with a person who leaves. |
 | Another agent uses the yes | The right belongs to one line and one job. A new job asks again. | An agent that does something else than it said. |
 | A command on the same account answers the card | `zack screen allow` and the app refuse when Claude Code or Codex started them, and need a terminal. | That is a fence and no wall, as in [ROAD.md](ROAD.md). |

@@ -1198,4 +1198,33 @@ mod tests {
         );
         assert_eq!(handle("—"), "zack");
     }
+    /// Every kind of decision that a person takes over the wire. Whoever adds one says here which it is.
+    #[test]
+    fn a_yes_is_told_from_a_no() {
+        use serde_json::json;
+        let id = "00000000-0000-0000-0000-000000000001";
+        let is_yes = |name: &str, rest: serde_json::Value| {
+            let mut input = json!({"id":id,"expected":"1"});
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(rest.as_object().unwrap().clone());
+            let operation = zack_proto::OPERATIONS.iter().find(|op| op.name == name);
+            let input = operation.unwrap().parse(input.to_string().as_bytes(), true);
+            super::is_yes(&input.unwrap_or_else(|e| panic!("{name}: {e:?}")))
+        };
+        for (decision, yes) in [("approve", true), ("reject", false)] {
+            let decided = json!({"decision":decision});
+            assert_eq!(is_yes("proposal.resolve", decided), yes, "{decision}");
+        }
+        assert!(is_yes(
+            "request.answer",
+            json!({"reply":{"type":"release_without_key"}})
+        ));
+        assert!(is_yes(
+            "key.extend",
+            json!({"target":{"actor":id,"connection":id}})
+        ));
+        assert!(!is_yes("key.revoke", json!({})));
+    }
 }

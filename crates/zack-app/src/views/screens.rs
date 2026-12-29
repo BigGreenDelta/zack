@@ -29,7 +29,7 @@ fn title(shown: &Shown<'_>) -> String {
 fn more(shown: &Shown<'_>) -> String {
     let job = &shown.turn.job;
     match (shown.turn.state, shown.on) {
-        (TurnState::Asks, _) => job.clone(),
+        (TurnState::Asks, _) => format!("{job}\nIt sees everything that is open there."),
         (_, None) => format!("{job}\nEscape twice ends it, too."),
         (TurnState::Acts, Some(_)) => {
             format!("{job}\nWhat is said yes to on that computer does not count until it ends.")

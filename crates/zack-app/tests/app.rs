@@ -725,6 +725,31 @@ fn a_computer_is_removed_with_the_second_press_only() {
     assert_eq!(ui.s().sure, None);
 }
 
+/// Above every screen of the app, in the smallest window too, and nothing lies over anything else.
+#[test]
+fn an_agent_that_asks_for_a_screen_gets_an_answer() {
+    for (w, h) in [(960.0, 600.0), (1440.0, 900.0)] {
+        let ui = show("screen-asks", Ui::sized(w, h));
+        ui.words("Claude Code on studio wants to use the screen of web-2");
+        let keys = ["screen-look", "screen-act", "screen-no"].map(|key| {
+            let all = ui.0.elements();
+            let e = all.iter().find(|e| e.key.as_deref() == Some(key));
+            e.unwrap_or_else(|| panic!("no {key} at {w}")).rect
+        });
+        for pair in keys.windows(2) {
+            assert!(pair[0][0] + pair[0][2] <= pair[1][0], "{w}: {keys:?}");
+        }
+        assert!(keys.iter().all(|r| r[0] + r[2] <= w && r[1] + r[3] <= h));
+        assert!(!ui.has("screen-stop"));
+    }
+    let ui = scene("screen-acts");
+    assert!(ui.has("screen-stop") && !ui.has("screen-act"));
+    // One that was asked to stop has no second button.
+    let ui = scene("screen-two");
+    assert!(!ui.has("screen-look"));
+    assert!(!scene("screen-off").has("screen-stop"));
+}
+
 #[test]
 fn the_handoff_says_what_enter_will_do() {
     let mut ui = scene("inbox-dark");
