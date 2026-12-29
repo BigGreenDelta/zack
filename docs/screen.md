@@ -4,7 +4,7 @@ For programs that only have a window. An agent sees the screen of one of your co
 
 ## Start
 
-1. At the computer with the program, turn on **My agents may use this computer** in the app under **Agents & Vault**, or run `zack screen on`. The first time, this downloads [cua-driver](https://github.com/trycua/cua), the program that sees the screen. A Mac then asks for two switches, both for **CuaDriver**.
+1. At the computer with the program, turn on **My agents may use this computer** in the app under **Access**, or run `zack screen on`. The first time, this downloads [cua-driver](https://github.com/trycua/cua), the program that sees the screen. A Mac then asks for two switches, both for **CuaDriver**.
 2. For an agent on another computer, also run `zack computer agents on` there.
 3. Tell the agent what to do. A card shows which agent asks and for which job. Choose **Look only** or **Look and act**, for 1 hour or 8 hours.
 
