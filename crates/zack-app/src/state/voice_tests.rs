@@ -176,7 +176,8 @@ fn late_words_wait_as_a_draft() {
 #[test]
 fn it_ends_when_the_stop_is_out_of_sight() {
     let models = Models::new();
-    let ways: [(&str, fn(&mut Runtime<State>)); 6] = [
+    type Hide = fn(&mut Runtime<State>);
+    let ways: [(&str, Hide); 6] = [
         ("the history", |ui| {
             ui.update(|s, tx| s.run(Act::Wiki(wiki::Do::History), tx));
         }),
