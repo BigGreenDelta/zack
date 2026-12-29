@@ -1174,6 +1174,23 @@ impl Store {
         Ok(out)
     }
 
+    /// The edit of one page goes on as an edit of another one, in one step: it is never on neither.
+    pub(crate) fn hand_over(
+        &mut self,
+        from: &str,
+        to: &str,
+        take: impl FnOnce(&mut Work) -> Option<Held>,
+        put: impl FnOnce(&mut Work, Held),
+    ) -> Result<()> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(held) = work(&tx, from, take)? {
+            work(&tx, to, |w| put(w, held))?;
+        }
+        tx.commit()
+    }
+
     fn inverse(tx: &Connection, receipt: &UndoReceipt, position: Option<i64>) -> Result<()> {
         let key = uuid::Uuid::new_v4().to_string();
         Self::insert(

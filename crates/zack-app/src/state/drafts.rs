@@ -249,7 +249,7 @@ impl State {
             for (kind, of) in [
                 (t!("drafts.comment"), "comments"),
                 (t!("drafts.answer"), "answers"),
-                (t!("house.a_rule"), "house"),
+                (t!("drafts.house_rule"), "house"),
                 ("sub-issue", "begun"),
                 (t!("drafts.change"), "plans"),
             ] {

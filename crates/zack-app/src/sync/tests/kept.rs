@@ -1684,7 +1684,39 @@ fn two_first_saves_leave_one_house_page_and_both_texts() {
     run(&mut ui, Act::House(Do::Save(false)));
     wait(&mut ui, "queued", |s| s.queued == 1);
     saved_there(&fake, slug, "1", "Rule A");
+    // The disk has no room at the moment our words change over to their page, and the app ends.
+    let disk = rusqlite::Connection::open(device.0.join("replica.sqlite3")).unwrap();
+    let full = format!(
+        "CREATE TRIGGER full BEFORE INSERT ON conflicts
+         WHEN json_extract(NEW.local,'$.input.id')='{TEAM_PAGE}'
+         BEGIN SELECT RAISE(ABORT,'full'); END"
+    );
+    disk.execute_batch(&full).unwrap();
     fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    let looked_up = || {
+        let f = fake.lock().unwrap();
+        let wanted = format!("wiki:{slug}");
+        f.seen.iter().any(|s| s.body["ref"] == wanted.as_str())
+    };
+    let end = Instant::now() + Wait::from_secs(10);
+    while !looked_up() {
+        assert!(Instant::now() < end, "their page was never looked up");
+        ui.update(|s, tx| {
+            s.poll(0.0, tx);
+        });
+        std::thread::sleep(Wait::from_millis(5));
+    }
+    std::thread::sleep(Wait::from_millis(300));
+    drop(ui);
+    let held = "SELECT (SELECT count(*) FROM pending WHERE op='page.save')
+        + (SELECT count(*) FROM conflicts WHERE json_extract(local,'$.op')='page.save')";
+    let held: i64 = disk.query_row(held, [], |r| r.get(0)).unwrap();
+    assert_eq!(held, 1, "our words are still queued or held");
+    disk.execute_batch("DROP TRIGGER full").unwrap();
+    let mut ui = desk(&device);
+    ui.poll = Some(State::poll);
+    run(&mut ui, Act::OpenPage(slug.into()));
     round_now(&mut ui);
     wait(&mut ui, "both", |s| {
         let theirs = s.db.page(slug).is_some_and(|p| p.md == "Rule A");

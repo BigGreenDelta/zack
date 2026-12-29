@@ -7,16 +7,18 @@ use crate::sync::{Kept, PageCmd, Text, united};
 use rune::TextEdit;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use zack_i18n::{t, worded};
 use zack_proto::{House, Id, OWN_BYTES, TEAM_BYTES};
 
 /// Offered under the boxes. A press writes it in.
-pub fn examples() -> [&'static str; 3] {
-    [
-        t!("house.example_roll_out"),
-        t!("house.example_look"),
-        t!("house.example_plan"),
-    ]
-}
+pub const EXAMPLES: [&str; 3] = [
+    "Roll out without asking.",
+    "Look for access before you ask me.",
+    "Only plan, let subagents build.",
+];
+
+/// Why an edit waits when somebody else saved the same place.
+const CHANGED: &str = "Somebody else changed it meanwhile";
 
 /// One text and what the server had of it when the box was filled.
 #[derive(Default)]
@@ -99,7 +101,7 @@ fn merged(base: &str, mine: &str, theirs: &str, pick: Option<Pick>) -> Option<St
 pub struct Form {
     pub team: Rules,
     pub own: Rules,
-    /// Which box the examples go into.
+    /// Which box the examples go into when neither has the caret.
     pub own_last: bool,
     /// Whether the server hands the rules to agents. None until it has said.
     pub handed_on: Option<bool>,
@@ -112,7 +114,8 @@ impl Form {
     /// there, and the refused edit they are from.
     pub(super) fn unsaved(&self) -> Value {
         let both = [("team", &self.team), ("own", &self.own)].into_iter();
-        let typed = both.filter(|(_, r)| r.changed() && !r.text.text.trim().is_empty());
+        // A box somebody emptied is an edit like any other.
+        let typed = both.filter(|(_, r)| r.changed());
         let typed = typed.map(|(k, r)| (k.into(), json!([r.filled, r.text.text, r.refused])));
         Value::Object(typed.collect())
     }
@@ -175,8 +178,9 @@ impl State {
         match &kept.why {
             Some(why) => Some(why),
             // Once their version is in the box, or a choice was made, that is told.
-            None => (self.house.behind || self.house_box(own).filled == kept.base.md)
-                .then_some(t!("house.changed_meanwhile")),
+            None => {
+                (self.house.behind || self.house_box(own).filled == kept.base.md).then_some(CHANGED)
+            }
         }
     }
     /// What is saved, and its revision, when it changed the same place as what is written here.
@@ -237,11 +241,16 @@ impl State {
                 self.house_sync();
             }
             Do::Example(n) => {
-                let own = self.house.own_last && self.house_slug(true).is_some();
-                let Some(&words) = examples().get(n) else {
+                let form = &self.house;
+                let last = form.own_last && !form.team.text.focused;
+                let own = (form.own.text.focused || last) && self.house_slug(true).is_some();
+                let Some(words) = EXAMPLES.get(n).map(|words| worded(words)) else {
                     return;
                 };
-                self.house_box_mut(own).add(words);
+                let rules = self.house_box_mut(own);
+                if !rules.text.text.contains(&*words) {
+                    rules.add(&words);
+                }
             }
             Do::Choose(own, pick, rev) => {
                 let Some((theirs, now)) = self.house_theirs(own) else {
@@ -281,8 +290,7 @@ impl State {
         };
         self.house_sync();
         if self.house.behind {
-            let text = t!("house.still_getting");
-            return self.warn(text, ToastAct::None);
+            return self.warn(t!("house.still_getting"), ToastAct::None);
         }
         if self.house_theirs(own).is_some() {
             return self.warn(t!("house.choose_first"), ToastAct::None);
@@ -291,7 +299,7 @@ impl State {
         let md = rules.text.text.trim_end().to_string();
         let over = md.len().saturating_sub(budget(own));
         if over > 0 {
-            let text = t!("house.too_long_cut", over = over);
+            let text = t!("house.too_long_save", n = over);
             return self.warn(text, ToastAct::None);
         }
         if !rules.changed() {
@@ -334,11 +342,49 @@ impl State {
         });
         self.db.pages.push(Arc::new(Page {
             id: slug.into(),
-            name: House::of(slug).map_or(TITLE, House::title).into(),
-            editor: "you, now".into(),
+            name: House::of(slug).unwrap_or(House::Team).title().into(),
+            editor: t!("wiki.you_now").into(),
             remote,
             ..Page::default()
         }));
         self.db.sort_pages();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Act;
+    use crate::theme::{Accent, Theme};
+
+    #[test]
+    fn an_emptied_rule_waits_over_a_restart() {
+        for own in [false, true] {
+            let mut s = State::new(crate::demo::db(), Theme::Dark, Accent::Steel);
+            let slug = s.house_slug(own).unwrap();
+            s.db.pages.push(Arc::new(Page {
+                id: slug.clone(),
+                md: "Friday".into(),
+                ..Page::default()
+            }));
+            s.apply(Act::OpenPage(House::Team.slug()));
+            s.house_sync();
+            assert_eq!(s.house_box(own).text.text, "Friday");
+            s.house_box_mut(own).text = TextEdit::new("");
+
+            let mut next = State::new(s.db.clone(), Theme::Dark, Accent::Steel);
+            next.page = House::Team.slug();
+            next.house.bring_back(&s.house.unsaved());
+            next.house_sync();
+            let rules = next.house_box(own);
+            assert_eq!(
+                (&*rules.text.text, rules.changed()),
+                ("", true),
+                "own {own}"
+            );
+            next.house_do(Do::Revert(own));
+            let rules = next.house_box(own);
+            assert_eq!((&*rules.text.text, rules.changed()), ("Friday", false));
+        }
     }
 }

@@ -101,7 +101,7 @@ fn screen(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         let top = head(t)
             .child(txt(t!("wiki.wiki"), BODY, t.ink3))
             .child(txt("/", BODY, t.ink3))
-            .child(cut(t!("house.title"), BOLD, t.ink).role("heading"));
+            .child(cut(t!("house.how_we_work"), BOLD, t.ink).role("heading"));
         let mut body = row().grow(1.0).min_h(0.0);
         if fit.tree > 0.0 {
             body = body.child(tree(s, fit.tree));
@@ -610,10 +610,17 @@ fn tree(s: &State, width: f32) -> El {
     };
     let how = how
         .child(ic(&icons::USERS, 14.0, if open { t.ink } else { t.ink3 }))
-        .child(cut(t!("house.title"), BODY, if open { t.ink } else { t.ink2 }).grow(1.0))
+        .child(
+            cut(
+                t!("house.how_we_work"),
+                BODY,
+                if open { t.ink } else { t.ink2 },
+            )
+            .grow(1.0),
+        )
         .key("how-we-work")
         .role("treeitem")
-        .label(t!("house.title"))
+        .label(t!("house.how_we_work"))
         .checked(open)
         .on_press(on(Act::OpenPage(zack_proto::HOUSE.into())));
     pane("tree")

@@ -1,9 +1,10 @@
 //! "How we work" on top of the wiki: two texts that every agent gets when it starts.
 use super::super::widgets::*;
 use crate::icons;
-use crate::state::house::{Do, budget, examples as sentences};
+use crate::state::house::{Do, EXAMPLES, budget};
 use crate::state::{Act, State};
 use rune::{El, ScrollSpec, col, row, text_input};
+use zack_i18n::{t, worded};
 use zack_proto::{House, Id};
 
 fn act(a: Do) -> Act {
@@ -19,12 +20,10 @@ pub fn page(s: &State) -> El {
     {
         return theirs(s, id);
     }
-    let mut e = col()
-        .pt(36.0)
-        .pb(80.0)
-        .child(para(t!("house.title"), PAGE, t.ink));
+    let title = t!("house.how_we_work");
+    let mut e = col().pt(36.0).pb(80.0).child(para(title, PAGE, t.ink));
     e = e.child(if s.house.handed_on == Some(false) {
-        para(t!("house.server_is_older"), BODY, t.blocked.ink)
+        para(t!("house.old_server"), BODY, t.blocked.ink)
             .mt(8.0)
             .role("status")
     } else {
@@ -50,11 +49,11 @@ pub fn page(s: &State) -> El {
 fn theirs(s: &State, id: Id) -> El {
     let t = &s.t;
     let who = s.db.person(&id.to_string());
-    let name = who.map_or(t!("house.a_teammate"), |w| &w.name);
-    let say = t!("house.what_theirs_get");
+    let name = who.map_or_else(|| t!("house.a_teammate").to_string(), |w| w.name.clone());
+    let say = t!("house.their_say");
     let saved = s.db.page(&s.page).map_or("", |p| p.md.trim_end());
     let saved = if saved.is_empty() {
-        para(t!("house.nothing_written"), BODY, t.ink3)
+        para(t!("house.nothing_yet"), BODY, t.ink3)
     } else {
         super::flow(saved, BODY, t.ink)
     };
@@ -69,7 +68,7 @@ fn theirs(s: &State, id: Id) -> El {
 fn sheet(e: El) -> El {
     pane("house")
         .role("document")
-        .label(t!("house.title"))
+        .label(t!("house.how_we_work"))
         .scroll(ScrollSpec::default())
         .child(
             row().w_full().justify_center().child(
@@ -89,14 +88,14 @@ fn section(s: &State, own: bool, filled: bool) -> El {
     let rules = s.house_box(own);
     let (name, whom, hint, key) = if own {
         (
-            t!("house.own"),
+            t!("house.own_name"),
             t!("house.own_whom"),
             t!("house.own_hint"),
             "house-own",
         )
     } else {
         (
-            t!("house.team"),
+            t!("house.team_name"),
             t!("house.team_whom"),
             t!("house.team_hint"),
             "house-team",
@@ -107,9 +106,9 @@ fn section(s: &State, own: bool, filled: bool) -> El {
     let most = budget(own);
     let over = used > most;
     let count = if over {
-        Some(t!("house.too_long_by", over = used - most))
+        Some(t!("house.too_long", n = used - most))
     } else {
-        ((most - used) * 10 <= most).then(|| t!("house.left", left = most - used))
+        ((most - used) * 10 <= most).then(|| t!("house.left", n = most - used))
     };
     let color = if over { t.blocked.ink } else { t.ink3 };
     let count = count.map(|c| txt(c, num(META), color));
@@ -158,7 +157,7 @@ fn section(s: &State, own: bool, filled: bool) -> El {
     if let Some((md, rev)) = their {
         let md = md.trim_end();
         let md = if md.is_empty() {
-            para(t!("house.deleted_there"), BODY, t.ink3)
+            para(t!("wiki_block.deleted_there"), BODY, t.ink3)
         } else {
             super::flow(md, BODY, t.ink)
         };
@@ -184,20 +183,14 @@ fn section(s: &State, own: bool, filled: bool) -> El {
     } else {
         "house-team-save"
     });
-    let back = button(
-        t,
-        Kind::Quiet,
-        None,
-        t!("inspector.discard"),
-        "",
-        act(Do::Revert(own)),
-    );
+    let discard = t!("inspector.discard");
+    let back = button(t, Kind::Quiet, None, discard, "", act(Do::Revert(own)));
     let why = s.house_refused(own);
     let state = match why {
-        _ if their.is_some() => t!("house.choose_one").into(),
-        Some(why) => t!("house.not_saved_why", why = why.trim_end_matches('.')),
+        _ if their.is_some() => t!("wiki.two_versions_choose_one").into(),
+        Some(why) => t!("house.not_saved", why = worded(why.trim_end_matches('.'))),
         None if over => t!("house.cut_some").into(),
-        None => t!("house.not_saved_yet").into(),
+        None => t!("house.not_saved_yet").to_string(),
     };
     let color = if over || why.is_some() || their.is_some() {
         t.blocked.ink
@@ -221,7 +214,7 @@ fn examples(s: &State) -> Option<El> {
     let written = |words: &str| {
         [false, true]
             .into_iter()
-            .any(|own| s.house_box(own).text.text.contains(words))
+            .any(|own| s.house_box(own).text.text.contains(&*worded(words)))
     };
     let chips = sentences()
         .into_iter()
@@ -230,7 +223,8 @@ fn examples(s: &State) -> Option<El> {
     let chips: Vec<El> = chips
         .map(|(n, words)| {
             let a = act(Do::Example(n));
-            button(t, Kind::Secondary, Some(&icons::PLUS), words, "", a)
+            let words = worded(words);
+            button(t, Kind::Secondary, Some(&icons::PLUS), &words, "", a)
                 .key(format!("example-{n}"))
                 .preserve_focus_on_press(true)
         })

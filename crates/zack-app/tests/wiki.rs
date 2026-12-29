@@ -1315,7 +1315,7 @@ fn how_we_work_counts_only_near_the_limit() {
     let mut ui = Ui::of("Text");
     ui.click("how-we-work");
     let mut with = |n: usize| {
-        ui.0.state.house.team.text = rune::TextEdit::new(&"x".repeat(n));
+        ui.0.state.house.team.text = rune::TextEdit::new("x".repeat(n));
         ui.frames();
         assert!(!says(&ui, "byte"), "{n}: {:?}", texts(&ui));
         let count = |t: &String| t.ends_with(" left") || t.starts_with("too long by ");
@@ -1351,4 +1351,37 @@ fn an_example_that_is_written_is_not_offered() {
     for n in 0..3 {
         assert!(ui.0.find(&format!("example-{n}")).is_none(), "{n}");
     }
+}
+
+/// An example goes into the box that has the caret, typed in or not, and else where somebody last wrote.
+#[test]
+fn an_example_goes_where_the_caret_is() {
+    let save = Mods {
+        ctrl: !cfg!(target_os = "macos"),
+        cmd: true,
+        ..Mods::default()
+    };
+    let mut ui = Ui::of("Text");
+    ui.click("how-we-work");
+    ui.click("house-own");
+    ui.click("example-2");
+    assert_eq!(
+        ui.0.state.house.own.text.text,
+        "Only plan, let subagents build."
+    );
+    assert_eq!(ui.0.state.house.team.text.text, "");
+    assert!(ui.0.find("house-team-save").is_none());
+    ui.press(Key::Enter, save);
+    let own = ui.0.state.house_slug(true).unwrap();
+    assert_eq!(
+        ui.0.state.db.page(&own).unwrap().md,
+        "Only plan, let subagents build."
+    );
+    // The other way round, after something was typed in one's own box.
+    ui.click("house-own");
+    ui.write(" And test.");
+    ui.click("house-team");
+    ui.click("example-0");
+    assert_eq!(ui.0.state.house.team.text.text, "Roll out without asking.");
+    assert!(!ui.0.state.house.own.text.text.contains("Roll out"));
 }
