@@ -146,7 +146,6 @@ registry! {
 "crm.setup",CrmSetup,CrmSetupInput,CrmSetupOutput,Read,Public,true;
 "crm.save",CrmSave,CrmSaveInput,CrmSaveOutput,Write,Public,true;
 "crm.merge",CrmMerge,CrmMergeInput,CrmMergeOutput,Destructive,Public,true;
-"crm.report",CrmReport,CrmReportInput,CrmReportOutput,Read,Public,true;
 "crm.import",CrmImport,CrmImportInput,CrmImportOutput,Write,Public,false;
 "time.list",TimeList,TimeListInput,TimeListOutput,Read,Public,true;
 "time.save",TimeSave,TimeSaveInput,TimeSaveOutput,Write,Public,true;
@@ -337,19 +336,17 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
         }
         return Some(json!({
             "name": op.name, "kind": op.kind,
-            "parts": ["crm.save.view", "crm.save.field", "crm.save.pipeline", "crm.save.settings"],
-            "next": "Read ops with one of these names. Write crm.save with exactly that field. Only views can be saved without admin rights."
+            "parts": ["crm.save.field", "crm.save.pipeline", "crm.save.settings"],
+            "next": "Read ops with one of these names. Write crm.save with exactly that field. It needs admin rights."
         }));
     };
     if op.name == "crm.import" {
         return import_part(op, part, output);
     }
     let mut field = match (part, output) {
-        ("view", false) => schema::<CrmViewEdit>(),
         ("field", false) => schema::<FieldEdit>(),
         ("pipeline", false) => schema::<PipelineEdit>(),
         ("settings", false) => schema::<CrmSettingsEdit>(),
-        ("view", true) => schema::<CrmView>(),
         ("field", true) => schema::<Field>(),
         ("pipeline", true) => schema::<Pipeline>(),
         ("settings", true) => schema::<CrmSettings>(),
@@ -568,7 +565,11 @@ impl Input {
             DealSave(v) => v.valid(),
             CrmSave(v) => v.valid(),
             CrmMerge(v) => v.keep != v.gone && v.of != CrmKind::Task,
-            CrmReport(v) => !matches!((v.from, v.to), (Some(a), Some(b)) if b < a),
+            ViewSave(v) => v
+                .customers
+                .iter()
+                .flatten()
+                .all(|c| c.valid() && v.filter.is_empty()),
             CrmImport(v) => v.valid(),
             IssueCreate(v) => {
                 crate::dto::task_valid(v.fields.about.as_ref(), v.fields.due_time.as_ref())

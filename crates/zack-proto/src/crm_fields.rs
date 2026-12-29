@@ -1,8 +1,8 @@
-//! What a contact, a company, a deal and a task consist of. One list for the columns of a table, the
-//! filters, sorting, editing in place and several at once, the import and the needs of a stage.
+//! What a contact, a company, a deal and a task consist of. One list for filters, sorting, editing
+//! in place and the import.
 //!
 //! [`all`] and [`find`] put the own fields of a team beside the built-in ones, as `fields.key`. No
-//! other place knows a field by its name. The value of one is read by [`crate::rules::Record`].
+//! other place knows a field by its name.
 use crate::{CrmKind, Field, FieldType, FieldValue, Short};
 use std::borrow::Cow;
 
@@ -109,17 +109,12 @@ impl Holds {
     }
 }
 
-const COLUMN: u8 = 1;
-const FILTER: u8 = 2;
-const SORT: u8 = 4;
-const EDIT: u8 = 8;
-/// The same value for several records at once.
-const BULK: u8 = 16;
+const FILTER: u8 = 1;
+const SORT: u8 = 2;
+const EDIT: u8 = 4;
 /// Read, never written.
-const SEEN: u8 = COLUMN | FILTER | SORT;
-const ALL: u8 = SEEN | EDIT | BULK;
-/// Its own value for each record.
-const OWN: u8 = SEEN | EDIT;
+const SEEN: u8 = FILTER | SORT;
+const ALL: u8 = SEEN | EDIT;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Builtin {
@@ -162,36 +157,6 @@ const fn computed(field: Builtin) -> Builtin {
     }
 }
 
-const LIFECYCLE: Builtin = choice(
-    "lifecycle",
-    "crm_rules.lifecycle",
-    &[
-        "subscriber",
-        "lead",
-        "marketing_lead",
-        "sales_lead",
-        "opportunity",
-        "customer",
-        "evangelist",
-        "other",
-    ],
-    ALL,
-);
-const LEAD: Builtin = choice(
-    "lead",
-    "crm_rules.lead",
-    &[
-        "new",
-        "open",
-        "in_progress",
-        "open_deal",
-        "unqualified",
-        "attempted",
-        "connected",
-        "bad_timing",
-    ],
-    ALL,
-);
 /// `none` on the wire means that there is none, so it is no option. An issue is cleared with it.
 const PRIORITY: Builtin = choice(
     "priority",
@@ -203,7 +168,7 @@ const SCOPE: Builtin = choice(
     "scope",
     "crm_rules.scope",
     &["private", "workspace"],
-    COLUMN | FILTER | EDIT | BULK,
+    FILTER | EDIT,
 );
 const OWNER: Builtin = f("owner", "crm_rules.owner", Holds::One(Points::Person), ALL);
 const CREATOR: Builtin = f(
@@ -222,13 +187,13 @@ const LABELS: Builtin = f(
     "labels",
     "crm_rules.labels",
     Holds::Many(Points::Label),
-    COLUMN | FILTER | EDIT | BULK,
+    FILTER | EDIT,
 );
-const PHONE: Builtin = f("phone", "crm_rules.phone", Holds::Phone, OWN);
-const WEBSITE: Builtin = f("website", "crm_rules.website", Holds::Link, OWN);
-const LINKEDIN: Builtin = f("linkedin", "crm_rules.linkedin", Holds::Link, OWN);
-const ADDRESS: Builtin = f("address", "crm_rules.address", Holds::Text, OWN);
-const ZIP: Builtin = f("zip", "crm_rules.zip", Holds::Text, OWN);
+const PHONE: Builtin = f("phone", "crm_rules.phone", Holds::Phone, ALL);
+const WEBSITE: Builtin = f("website", "crm_rules.website", Holds::Link, ALL);
+const LINKEDIN: Builtin = f("linkedin", "crm_rules.linkedin", Holds::Link, ALL);
+const ADDRESS: Builtin = f("address", "crm_rules.address", Holds::Text, ALL);
+const ZIP: Builtin = f("zip", "crm_rules.zip", Holds::Text, ALL);
 const CITY: Builtin = f("city", "crm_rules.city", Holds::Text, ALL);
 const COUNTRY: Builtin = f("country", "crm_rules.country", Holds::Text, ALL);
 const SOURCE: Builtin = f("source", "crm_rules.source", Holds::Text, SEEN);
@@ -239,7 +204,7 @@ const CREATED: Builtin = f("created", "crm_rules.created", Holds::Moment, SEEN);
 const NEXT_TASK: Builtin = computed(f("next_task", "crm_rules.next_task", Holds::Date, SEEN));
 
 const CONTACT: &[Builtin] = &[
-    f("name", "crm_rules.name", Holds::Text, OWN),
+    f("name", "crm_rules.name", Holds::Text, ALL),
     f("role", "crm_rules.role", Holds::Text, ALL),
     f(
         "companies",
@@ -254,22 +219,15 @@ const CONTACT: &[Builtin] = &[
         Holds::Text,
         FILTER | SORT,
     ),
-    f("email", "crm_rules.email", Holds::Mail, OWN),
-    f(
-        "emails",
-        "crm_rules.emails",
-        Holds::Texts,
-        COLUMN | FILTER | EDIT,
-    ),
+    f("email", "crm_rules.email", Holds::Mail, ALL),
+    f("emails", "crm_rules.emails", Holds::Texts, FILTER | EDIT),
     PHONE,
-    f("mobile", "crm_rules.mobile", Holds::Phone, OWN),
+    f("mobile", "crm_rules.mobile", Holds::Phone, ALL),
     OWNER,
-    LIFECYCLE,
-    LEAD,
     LAST,
     CONTACTED,
     NEXT_TASK,
-    f("next_step", "crm_rules.next_step", Holds::Text, OWN),
+    f("next_step", "crm_rules.next_step", Holds::Text, ALL),
     f("next_on", "crm_rules.next_on", Holds::Date, ALL),
     LABELS,
     PROJECT,
@@ -286,18 +244,11 @@ const CONTACT: &[Builtin] = &[
     SCOPE,
 ];
 const COMPANY: &[Builtin] = &[
-    f("name", "crm_rules.name", Holds::Text, OWN),
-    f("domain", "crm_rules.domain", Holds::Link, OWN),
-    f(
-        "domains",
-        "crm_rules.domains",
-        Holds::Texts,
-        COLUMN | FILTER | EDIT,
-    ),
+    f("name", "crm_rules.name", Holds::Text, ALL),
+    f("domain", "crm_rules.domain", Holds::Link, ALL),
+    f("domains", "crm_rules.domains", Holds::Texts, FILTER | EDIT),
     PHONE,
     OWNER,
-    LIFECYCLE,
-    LEAD,
     f("industry", "crm_rules.industry", Holds::Text, ALL),
     f("size", "crm_rules.size", Holds::Number, ALL),
     LAST,
@@ -331,7 +282,7 @@ const COMPANY: &[Builtin] = &[
     SCOPE,
 ];
 const DEAL: &[Builtin] = &[
-    f("name", "crm_rules.name", Holds::Text, OWN),
+    f("name", "crm_rules.name", Holds::Text, ALL),
     f("stage", "crm_rules.stage", Holds::One(Points::Stage), ALL),
     f("cents", "crm_rules.amount", Holds::Money, ALL),
     f("currency", "crm_rules.currency", Holds::Text, ALL),
@@ -353,27 +304,22 @@ const DEAL: &[Builtin] = &[
         "pipeline",
         "crm_rules.pipeline",
         Holds::One(Points::Pipeline),
-        COLUMN | FILTER | EDIT | BULK,
+        FILTER | EDIT,
     ),
     computed(choice(
         "state",
         "crm_rules.state",
         &["open", "won", "lost"],
-        COLUMN | FILTER,
+        FILTER,
     )),
-    PRIORITY,
-    choice("kind", "crm_rules.kind", &["new", "existing"], ALL),
-    // Its own one, or else the one of its stage.
-    f("probability", "crm_rules.probability", Holds::Percent, ALL),
-    computed(f("weighted", "crm_rules.weighted", Holds::Money, SEEN)),
     f("stage_since", "crm_rules.stage_since", Holds::Moment, SEEN),
     computed(f("stage_days", "crm_rules.stage_days", Holds::Number, SEEN)),
-    computed(f("stale", "crm_rules.stale", Holds::Yesno, COLUMN | FILTER)),
+    computed(f("stale", "crm_rules.stale", Holds::Yesno, FILTER)),
     f("closed", "crm_rules.closed", Holds::Moment, SEEN),
     LAST,
     CONTACTED,
     NEXT_TASK,
-    f("next", "crm_rules.next_step", Holds::Text, OWN),
+    f("next", "crm_rules.next_step", Holds::Text, ALL),
     f("about", "crm_rules.about", Holds::Long, FILTER | EDIT),
     f("reason", "crm_rules.reason", Holds::Text, ALL),
     LABELS,
@@ -382,12 +328,10 @@ const DEAL: &[Builtin] = &[
     CREATED,
     CREATOR,
     SCOPE,
-    // The order on the board, set by hand.
-    f("position", "crm_rules.position", Holds::Number, SORT),
 ];
 /// A task is an issue, so these are the names in `Issue`.
 const TASK: &[Builtin] = &[
-    f("title", "crm_rules.title", Holds::Text, OWN),
+    f("title", "crm_rules.title", Holds::Text, ALL),
     choice(
         "status",
         "crm_rules.status",
@@ -405,12 +349,7 @@ const TASK: &[Builtin] = &[
     choice("task", "crm_rules.task", &["todo", "call", "email"], ALL),
     PRIORITY,
     f("due_on", "crm_rules.due_on", Holds::Date, ALL),
-    f(
-        "due_time",
-        "crm_rules.due_time",
-        Holds::Text,
-        COLUMN | SORT | EDIT,
-    ),
+    f("due_time", "crm_rules.due_time", Holds::Text, SORT | EDIT),
     f("planned_on", "crm_rules.planned_on", Holds::Date, ALL),
     f(
         "assignee",
@@ -452,7 +391,7 @@ pub enum Known<'a> {
     Own(&'a Field),
 }
 impl<'a> Known<'a> {
-    /// As a rule, a view, `needs` and an import name it.
+    /// As a rule and an import name it.
     pub fn name(&self) -> Cow<'static, str> {
         match self {
             Self::Builtin(b) => b.name.into(),
@@ -491,21 +430,15 @@ impl<'a> Known<'a> {
         let text = matches!(self.holds(), Text | Long | Mail | Phone | Link | Texts);
         text && !matches!(self, Self::Builtin(b) if matches!(b.name, "source" | "currency" | "due_time"))
     }
-    pub fn column(&self) -> bool {
-        self.can(COLUMN)
-    }
     pub fn filters(&self) -> bool {
         self.can(FILTER)
     }
     pub fn sorts(&self) -> bool {
         self.can(SORT)
     }
-    /// In place. What an import can fill and what a stage can need as well.
+    /// In place. What an import can fill as well.
     pub fn edits(&self) -> bool {
         self.can(EDIT)
-    }
-    pub fn bulk(&self) -> bool {
-        self.can(BULK)
     }
 }
 
@@ -529,7 +462,7 @@ pub fn all(of: CrmKind, fields: &[Field]) -> Vec<Known<'_>> {
     builtin.chain(own.into_iter().map(Known::Own)).collect()
 }
 /// The field with this name. An own one is found after it was switched off as well: its values are
-/// still there, and so are the views that ask for them.
+/// still there, and so are the views that ask for it.
 pub fn find<'a>(of: CrmKind, name: &str, fields: &'a [Field]) -> Option<Known<'a>> {
     match name.strip_prefix("fields.") {
         Some(key) => fields
@@ -542,42 +475,7 @@ pub fn find<'a>(of: CrmKind, name: &str, fields: &'a [Field]) -> Option<Known<'a
             .map(Known::Builtin),
     }
 }
-/// The columns of a view that names none.
-pub fn columns(of: CrmKind) -> &'static [&'static str] {
-    match of {
-        CrmKind::Contact => &[
-            "name",
-            "companies",
-            "email",
-            "phone",
-            "owner",
-            "lead",
-            "last",
-        ],
-        CrmKind::Company => &[
-            "name", "domain", "owner", "city", "industry", "open", "last",
-        ],
-        CrmKind::Deal => &[
-            "name",
-            "stage",
-            "cents",
-            "close_on",
-            "companies",
-            "owner",
-            "last",
-        ],
-        CrmKind::Task => &[
-            "title",
-            "task",
-            "due_on",
-            "about.contacts",
-            "about.companies",
-            "priority",
-            "assignee",
-        ],
-    }
-}
-/// The order of a view that names none.
+/// The order of a list that names none.
 pub fn order(of: CrmKind) -> &'static str {
     match of {
         CrmKind::Contact | CrmKind::Company => "name",
@@ -664,7 +562,7 @@ mod tests {
     /// What is in a record and in no field, each for a reason.
     const NOT: &[&str] = &[
         "contact.id contact.rev contact.archived contact.fields",
-        // Of the first contacts, for older programs. The new screens have the lifecycle and tasks.
+        // Of the first contacts, for older programs. The new screens have deals and tasks.
         "contact.stage contact.next",
         "company.id company.rev company.archived company.fields",
         "deal.id deal.rev deal.archived deal.fields",
@@ -719,10 +617,7 @@ mod tests {
         let is = |of, name: &str, all: Vec<String>| {
             assert_eq!(find(of, name, &[]).unwrap().options(), all, "{name}")
         };
-        is(CrmKind::Contact, "lifecycle", wire(crate::Lifecycle::ALL));
-        is(CrmKind::Company, "lead", wire(crate::LeadStatus::ALL));
         is(CrmKind::Deal, "state", wire(crate::StageKind::ALL));
-        is(CrmKind::Deal, "kind", wire(crate::DealKind::ALL));
         is(CrmKind::Task, "task", wire(crate::TaskKind::ALL));
         use crate::{Priority as P, Scope, Status as S};
         let urgent = [P::Urgent, P::High, P::Medium, P::Low];
@@ -749,13 +644,9 @@ mod tests {
         for &of in CrmKind::ALL {
             let names: BTreeSet<_> = builtin(of).iter().map(|b| b.name).collect();
             assert_eq!(names.len(), builtin(of).len());
-            for name in columns(of) {
-                assert!(find(of, name, &[]).unwrap().column(), "{name}");
-            }
             assert!(find(of, order(of), &[]).unwrap().sorts());
             for b in builtin(of) {
-                assert!(!b.computed || b.can & (EDIT | BULK) == 0, "{}", b.name);
-                assert!(b.can & BULK == 0 || b.can & EDIT != 0, "{}", b.name);
+                assert!(!b.computed || b.can & EDIT == 0, "{}", b.name);
                 assert_eq!(b.holds == Holds::Choice, !b.options.is_empty());
             }
         }
@@ -789,8 +680,6 @@ mod tests {
             name: "X".into(),
             r#type,
             options: Some(vec![option("a"), option("b")]),
-            group: None,
-            required: None,
             position: 0.0,
             archived: false,
         }

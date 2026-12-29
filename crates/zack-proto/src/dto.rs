@@ -115,10 +115,8 @@ fn never_null(schema: &mut schemars::Schema) {
 #[macro_use]
 mod crm;
 mod crm_import;
-mod crm_report;
 pub use crm::*;
 pub use crm_import::*;
-pub use crm_report::*;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Row {
@@ -568,6 +566,9 @@ pub struct View {
     pub display: Option<Display>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// Then it shows customers and no issues, and `filter` is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub customers: Option<Customers>,
 }
 // What groups or sorts issues. `manual` is the order set by hand.
 #[derive(
@@ -649,14 +650,13 @@ record! {
         pub zip: Option<String>,
         pub city: Option<String>,
         pub country: Option<String>,
-        pub lifecycle: Option<Lifecycle>,
-        pub lead: Option<LeadStatus>,
         /// Asked for no more mail.
         pub no_mail: Option<bool>,
         pub fields: Option<FieldValues>,
         /// Where they came from, like `hubspot`.
         pub source: Option<String>,
-        /// The last thing that happened, and the last call, mail or meeting.
+        /// The last thing that happened, and when they last heard from us: by a call that reached
+        /// them, a meeting or a mail.
         pub last: Option<Time>,
         pub contacted: Option<Time>,
         pub created: Option<Time>,
@@ -893,6 +893,12 @@ record! {
         pub assignees: Option<Vec<Id>>,
         /// Open work past its day, or due within seven days.
         pub due: Option<Soon>,
+    }
+}
+impl Filter {
+    /// It asks for nothing.
+    pub fn is_empty(&self) -> bool {
+        serde_json::to_value(self).is_ok_and(|v| v == serde_json::json!({}))
     }
 }
 #[derive(
@@ -1923,7 +1929,6 @@ replica_kinds! {
     "deal" => Deal,
     "crm_pipeline" => Pipeline,
     "crm_field" => Field,
-    "crm_view" => CrmView,
     "crm_settings" => CrmSettings,
     "time_project" => TimeProject,
     "time_lock" => TimeLock,
@@ -2048,7 +2053,6 @@ pub enum PublicDto {
     Deal(Box<Deal>),
     Pipeline(Box<Pipeline>),
     Field(Box<Field>),
-    CrmView(Box<CrmView>),
     CrmSettings(Box<CrmSettings>),
     WorkspaceParts(Box<WorkspaceParts>),
     TimeProject(Box<TimeProject>),
@@ -2277,6 +2281,13 @@ pub struct ViewSaveInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = never_null)]
     pub archived: Option<bool>,
+    /// Then it shows customers and no issues, and `filter` is empty.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub customers: Option<Option<Customers>>,
 }
 pub type ViewSaveOutput = View;
 record! {
@@ -2288,11 +2299,13 @@ record! {
         pub archived: Option<bool>,
         /// Words in the name, the addresses and the other fields.
         pub text: Option<Short<200>>,
-        pub rules: Option<Rules>,
+        /// Every one has to fit.
+        #[schemars(length(max = 20))]
+        pub rules: Option<Vec<Rule>>,
         pub sort: Option<Vec<Sort>>,
         pub company: Option<Id>,
         pub owner: Option<Id>,
-        /// Nothing happened for so many days.
+        /// Not heard from us for so many days: no call that reached them, no meeting, no mail.
         #[schemars(range(min = 1, max = 3650))]
         pub quiet_days: Option<u32>,
         #[schemars(range(min = 1, max = 100))]
@@ -2379,8 +2392,6 @@ record! {
         pub zip: Option<Option<Short<30>>>,
         pub city: Option<Option<Short<160>>>,
         pub country: Option<Option<Short<160>>>,
-        pub lifecycle: Option<Option<Lifecycle>>,
-        pub lead: Option<Option<LeadStatus>>,
         pub no_mail: Option<bool>,
         pub fields: Option<FieldPatch>,
         /// A person told you to replace what a person wrote by hand.
