@@ -338,7 +338,7 @@ impl Seat {
             None => Proof::Unknown,
         }
     }
-    fn record(&self) -> Option<PathBuf> {
+    pub(crate) fn record(&self) -> Option<PathBuf> {
         let config = self.config_dir()?;
         match self.host {
             Host::Claude => {

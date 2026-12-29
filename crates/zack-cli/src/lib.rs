@@ -11,6 +11,7 @@ pub mod connect;
 pub mod daemon;
 pub mod document;
 pub mod door;
+pub mod ending;
 pub mod error;
 pub mod export_workspace;
 mod git;

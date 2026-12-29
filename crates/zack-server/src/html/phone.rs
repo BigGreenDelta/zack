@@ -6,11 +6,12 @@ use axum::extract::Query;
 use serde_json::json;
 use zack_core::{
     access::{self, Why},
+    account,
     runner,
 };
 use zack_proto::{
     EntityKind, Fields, FoundBy, IssueCommentInput, IssueCreateInput, IssueTransitionInput,
-    IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status,
+    IssueUpdateInput, Mode, Priority, SearchInput, SearchOutput, Status, runner::Halted,
 };
 
 const FIND: &str = "/find";
@@ -189,7 +190,13 @@ async fn choices(
     .map_err(db)?;
     for (_, id, name) in &mut all {
         if let Some(place) = places.iter().find(|place| place.agent == *id) {
-            *name = format!("{name} · {}", place.words());
+            let at = match place.halted {
+                Some(Halted::LimitedUntil(at)) => {
+                    account::clock(tx, viewer.workspace, viewer.actor, at).await?
+                }
+                _ => String::new(),
+            };
+            *name = format!("{name} · {}", place.words(|_| at.clone()));
         }
     }
     Ok(all)

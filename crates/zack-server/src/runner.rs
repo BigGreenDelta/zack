@@ -16,7 +16,7 @@ use std::sync::Arc;
 use zack_core::{access::Viewer, runner};
 use zack_proto::{
     ErrorCode, Id,
-    runner::{Arrived, Left},
+    runner::{Account, Arrived, Left},
 };
 
 pub fn routes() -> Router<Arc<App>> {
@@ -25,6 +25,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/api/v1/runner/stop", routing::post(stop))
         .route("/api/v1/runner/left", routing::post(left))
         .route("/api/v1/runner/arrived", routing::post(arrived))
+        .route("/api/v1/runner/account", routing::post(account))
         .route("/api/v1/runner/places", routing::get(places))
 }
 
@@ -92,6 +93,16 @@ async fn arrived(State(app): AppRef, request: Request) -> Result<Response, Probl
     let input: Arrived = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
     app.core.arrive(who, input).await?;
     Ok(json(200, "{}"))
+}
+
+/// How the account of its agent is. What stopped with it goes on elsewhere only by a person's word.
+async fn account(State(app): AppRef, request: Request) -> Result<Response, Problem> {
+    let (parts, body) = read(request).await?;
+    let who = installation(&app, &parts, &body).await?;
+    let input: Account = serde_json::from_slice(&body).map_err(|_| ErrorCode::InvalidInput)?;
+    let paused = app.core.account(who, input).await?;
+    let body = serde_json::to_vec(&paused).map_err(|_| ErrorCode::Unavailable)?;
+    Ok(json(200, body))
 }
 
 #[derive(Deserialize)]

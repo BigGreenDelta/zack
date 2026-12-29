@@ -103,7 +103,7 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
     }
     let rows = sqlx::query(&format!(
         "SELECT m.*,f.folder,q.id AS project_id,q.name AS project,q.starts_work AS project_on
-         FROM (SELECT c.id,c.starts_work,a.name||' on '||coalesce(c.host,c.device_label) AS title {MINE}) m
+         FROM (SELECT c.id,c.starts_work,c.passes_on,a.name||' on '||coalesce(c.host,c.device_label) AS title {MINE}) m
          JOIN work_folders f ON f.workspace_id=$1 AND f.connection_id=m.id
          JOIN projects q ON q.workspace_id=$1 AND q.id=f.project_id AND q.archived_at IS NULL
          ORDER BY m.title,m.id,q.name,q.id LIMIT 100"
@@ -121,6 +121,21 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
             let (connection, on) = (id.to_string(), row.get("starts_work"));
             let title = format!("<p><b>{}</b></p>", cut(row.get("title"), 160));
             list.push(&switch(&token, &title, ("connection", &connection), on));
+            if on {
+                let passes: bool = row.get("passes_on");
+                let text = match passes {
+                    true => "At a usage limit another ready agent of yours goes on",
+                    false => "At a usage limit it waits and goes on by itself",
+                };
+                let ways = [
+                    "value=\"pass\">Let another go on",
+                    "value=\"wait\">Let it wait",
+                ];
+                let text = format!("<p><small>{text}</small></p>");
+                let fields = [("connection", &*connection)];
+                let form = button(&token, &text, &fields, ways[usize::from(passes)]);
+                list.push(&format!("<li>{form}</li>"));
+            }
         }
         let project = row.get::<Id, _>("project_id").to_string();
         let name = format!(
@@ -172,13 +187,18 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
             return Err(ErrorCode::Forbidden);
         }
+        let passes = matches!(form.action.as_str(), "pass" | "wait");
         let (allow, on) = match form.action.as_str() {
             "allow" => (true, true),
-            "on" => (false, true),
-            "off" => (false, false),
+            "on" | "pass" => (false, true),
+            "off" | "wait" => (false, false),
             _ => return Err(ErrorCode::InvalidInput),
         };
         let project_id: Option<Id> = form.project.parse().ok();
+        // This is about a computer and nothing else.
+        if passes && (form.connection.is_none() || project_id.is_some()) {
+            return Err(ErrorCode::InvalidInput);
+        }
         if allow && (form.connection.is_none() || project_id.is_none() || !readable(&form.folder)) {
             return Err(ErrorCode::InvalidInput);
         }
@@ -192,8 +212,9 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             .map_err(db)?;
         let mut subjects = vec![];
         // Everybody decides about a project, and only the person of its agent about a computer.
+        let column = if passes { "passes_on" } else { "starts_work" };
         let computer = format!(
-            "UPDATE connections SET starts_work=$4 WHERE workspace_id=$1 AND id=(SELECT c.id {MINE} AND c.id=$3)"
+            "UPDATE connections SET {column}=$4 WHERE workspace_id=$1 AND id=(SELECT c.id {MINE} AND c.id=$3)"
         );
         let project = "UPDATE projects SET starts_work=$4 WHERE workspace_id=$1 AND $2::uuid IS NOT NULL AND id=$3 AND archived_at IS NULL";
         for (kind, id, sql) in [
@@ -228,7 +249,12 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             .await
             .map_err(db)?;
         }
-        let op = if on { "runner.on" } else { "runner.off" };
+        let op = match (passes, on) {
+            (true, true) => "runner.passes",
+            (true, false) => "runner.waits",
+            (false, true) => "runner.on",
+            (false, false) => "runner.off",
+        };
         let by = Some(p.connection);
         let hint = oauth::record(&mut tx, p.workspace, p.actor, by, op, &subjects).await?;
         tx.commit().await.map_err(db)?;

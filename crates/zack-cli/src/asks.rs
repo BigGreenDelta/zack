@@ -86,6 +86,12 @@ pub struct Ask {
     /// A person gave the issue to another agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leaves: Option<Leaves>,
+    /// Of a card about a limit: the answer that lets the session go on, and from when on it can.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go: Option<(String, Time)>,
+    /// How often the session got the news and could not read it, because its account was at a limit.
+    #[serde(default)]
+    pub rested: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Leaves {
@@ -109,10 +115,11 @@ pub struct Out {
     pub words: Option<String>,
 }
 impl Ask {
-    /// The session can still get the news.
+    /// The session can still get the news. An answer that is dated later waits for that time.
     pub fn ready(&self) -> bool {
         let here = matches!(self.left, Left::No | Left::Open);
-        self.role.waits() && self.answered.is_some() && self.woken.is_none() && here
+        let now = self.answered.is_some_and(|a| a.at <= crate::now());
+        self.role.waits() && now && self.woken.is_none() && here
     }
 }
 /// Who still brings the answer to the session.
@@ -280,6 +287,8 @@ impl Asks {
             stand: false,
             bare: false,
             leaves: None,
+            go: None,
+            rested: 0,
         })?;
         Ok(true)
     }

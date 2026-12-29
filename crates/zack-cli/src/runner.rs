@@ -9,6 +9,7 @@ use crate::{
     connect::open_browser,
     dir::{Access, Dir},
     door::own,
+    ending::{self, Ending, Why},
     error::{Context, Error, Result},
     git::git,
     handover::{self, Snapshot},
@@ -30,8 +31,10 @@ use std::{
 };
 use tokio::sync::{Notify, watch};
 use zack_proto::{
-    ErrorCode, Id, Presence,
-    runner::{Arrived, Handed, Known, Leaving, Left, Task, Work},
+    ErrorCode, Id, Presence, Time,
+    runner::{
+        Account, Arrived, Halted, Handed, Known, Leaving, Left, Paused, Task, Work,
+    },
 };
 
 const ROUTE: &str = "/api/v1/runner";
@@ -41,6 +44,14 @@ const CONSENT: &str = "consent.json";
 const STOP: &str = "stop";
 /// The one issue at work on this computer.
 const RUN: &str = "run.json";
+/// The issue of this profile that goes on later, while the place is free for others.
+const RESTS: &str = "rests.json";
+/// Until when an account is at its limit, for all profiles.
+const LIMITS: &str = "limits.json";
+/// So often it goes on by itself. After that a person says so.
+const AGAIN: u32 = 2;
+/// How long it waits for a service that failed, the first and the second time.
+const FAILED: [i64; 2] = [2, 10];
 /// What Codex says while it works. Its first line has the name of the session.
 const SAID: &str = "said.jsonl";
 /// How often a client at work is looked at, and the server when no hint came.
@@ -96,6 +107,28 @@ pub(crate) struct Run {
     /// Why it cannot start. A card says so, and nothing tries it again.
     #[serde(default)]
     failed: Option<String>,
+    /// Its account or the service stopped it, and it goes on with the same session.
+    #[serde(default)]
+    rest: Option<Rest>,
+    /// How often that was since a person said something.
+    #[serde(default)]
+    again: u32,
+    /// When it went on for the last time. What its record said before that is over.
+    #[serde(default)]
+    turn: Option<Time>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Rest {
+    /// Of the card, if there is one.
+    id: Id,
+    why: Why,
+    until: Time,
+    /// Nobody has to say that it may go on.
+    alone: bool,
+    /// The server and the issue have it.
+    told: bool,
+    /// The answer on the card with which it goes on.
+    go: Option<String>,
 }
 impl Run {
     pub fn mark(&self) -> &str {
@@ -173,11 +206,22 @@ impl Runner {
     fn mine(&self, run: &Run) -> bool {
         run.profile == self.client.id()
     }
+    /// Whoever rests leaves the place to others.
     fn save(&self, run: &Run) -> Result<()> {
-        save(&self.place, RUN, run)
+        match run.rest {
+            Some(_) => save(&self.dir, RESTS, run),
+            None => save(&self.place, RUN, run),
+        }
     }
     fn over(&self) -> Result<Duration> {
-        own::remove(&self.place, RUN).at(RUN)?;
+        let _ = own::remove(&self.dir, RESTS);
+        self.free()
+    }
+    fn free(&self) -> Result<Duration> {
+        match own::remove(&self.place, RUN) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).at(RUN),
+            _ => {}
+        }
         let _ = own::remove(&self.place, SAID);
         Ok(Duration::ZERO)
     }
@@ -232,6 +276,10 @@ impl Runner {
             end(self.client.store(), run).await?;
             return self.over();
         }
+        // Only with a free place somebody can go on.
+        if run.is_none() {
+            run = load(&self.dir, RESTS)?;
+        }
         let state = run.as_ref().map(|run| self.state(run)).transpose()?;
         if let Some(run) = &mut run {
             self.arrived(run).await?;
@@ -278,6 +326,9 @@ impl Runner {
             return Ok(IDLE);
         };
         let host = consent.client.unwrap_or(Host::Claude);
+        if limited(&self.place, host, consent.config.as_deref())? {
+            return Ok(IDLE);
+        }
         let session = Id::new_v4();
         let session = match host {
             Host::Opencode => format!("ses_{}", session.simple()),
@@ -308,6 +359,9 @@ impl Runner {
             open: false,
             told: false,
             failed: None,
+            rest: None,
+            again: 0,
+            turn: None,
         };
         self.save(&run)?;
         // Of two computers one gets it. If the answer is lost, the next look at it says who.
@@ -333,16 +387,27 @@ impl Runner {
             return self.over();
         };
         let fresh = run.client.is_none();
-        let why = match state {
-            _ if !run.allowed(known) => "It was stopped.",
+        let why: String = match state {
+            _ if !run.allowed(known) => "It was stopped.".into(),
             Presence::Working => return Ok(LOOK),
-            Presence::Idle if fresh && known.changed => "Somebody changed it before it started.",
+            Presence::Idle if fresh && known.changed => {
+                "Somebody changed it before it started.".into()
+            }
             Presence::Idle if fresh => return self.start(run).await,
-            Presence::Idle if !known.asked => "It ended without handing in.",
+            _ if run.rest.is_some() => return self.rest(run).await,
+            Presence::Idle if !known.asked => {
+                let ending = ending::of(&run.seat).await.flatten();
+                let new = |e: &Ending| run.turn.is_none_or(|turn| e.at >= turn);
+                match ending.filter(new) {
+                    None => "It ended without handing in.".into(),
+                    Some(e) if e.why == Why::Refused => format!("It ended: {}", e.said),
+                    Some(e) => return self.pause(run, &e).await,
+                }
+            }
             _ => return Ok(IDLE),
         };
         end(self.client.store(), &run).await?;
-        self.tell(&run, why).await?;
+        self.tell(&run, &why).await?;
         self.over()
     }
     /// The result is on its branch and nothing else is in the folder, or the person hears that it stays.
@@ -453,6 +518,132 @@ impl Runner {
             false => Err(Error::invalid("the client ended at once")),
         }
     }
+    // ---- when its account or the service stops it ----
+
+    /// It goes on later. Until then others can have the place, but not with an account at its limit.
+    async fn pause(&self, mut run: Run, ending: &Ending) -> Result<Duration> {
+        end(self.client.store(), &run).await?;
+        let now = crate::now();
+        let until = match ending.why {
+            Why::Limit => ending.free(),
+            Why::Service => now + chrono::Duration::minutes(FAILED[run.again.min(1) as usize]),
+            _ => now,
+        };
+        if ending.why == Why::Limit {
+            remember(self.client.store(), &run.seat, until)?;
+        }
+        let at = ending.at.timestamp_millis();
+        run.rest = Some(Rest {
+            id: seat::digest(&format!("rest:{}:{at}", run.mark())),
+            why: ending.why,
+            until,
+            alone: ending.why != Why::SignedOut && run.again < AGAIN,
+            told: false,
+            go: None,
+        });
+        run.again += 1;
+        self.save(&run)?;
+        self.free()
+    }
+    /// It waits for the time or for the answer of its person, and then the same session goes on.
+    async fn rest(&self, mut run: Run) -> Result<Duration> {
+        let Some(mut rest) = run.rest.clone() else {
+            return Ok(Duration::ZERO);
+        };
+        let now = crate::now();
+        if !rest.told {
+            let account = Account {
+                halted: match rest.why {
+                    Why::Limit => Some(Halted::LimitedUntil(rest.until)),
+                    Why::SignedOut => Some(Halted::SignedOut),
+                    _ => None,
+                },
+                issue: Some(run.issue),
+                ask: (!rest.alone).then_some(rest.id),
+                client: Some(run.seat.host.name().into()),
+            };
+            let paused = match account_is(&self.client, &account).await {
+                // This server does not know the question, so the card is the one from before.
+                Err(e) if e.api_code().is_some_and(refused) && !rest.alone => {
+                    self.tell(&run, "Its account or its service stopped it.")
+                        .await?;
+                    return self.over();
+                }
+                Err(e) if e.api_code().is_some_and(refused) => Paused::default(),
+                paused => paused?,
+            };
+            if rest.alone && rest.why == Why::Limit && !paused.passed {
+                let until = rest.until.format("%Y-%m-%d %H:%M UTC");
+                let body = format!("Its account is at its limit until {until}. Then it goes on.");
+                let input = json!({"id":rest.id,"issue":run.issue,"body":body});
+                told(self.client.call_op("issue.comment", &input, None).await)?;
+            }
+            (rest.told, rest.go) = (true, paused.go);
+            run.rest = Some(rest);
+            self.save(&run)?;
+            return Ok(Duration::ZERO);
+        }
+        if !rest.alone {
+            let input = json!({"id":rest.id});
+            let reply = self.client.call_op("request.list", &input, None).await?;
+            let found = &reply.data()["items"][0];
+            let state = found["state"].as_str().unwrap_or("expired");
+            if !crate::asks::settled(Role::Asked, state) {
+                return Ok(IDLE);
+            }
+            let said = found["outcome"]["text"].as_str();
+            if said.is_none() || said != rest.go.as_deref() {
+                // It stays, or somebody else has it now. Its files are here for whoever gets it.
+                self.stands(&run)?;
+                return self.over();
+            }
+            rest.alone = true;
+            (run.rest, run.again) = (Some(rest), 0);
+            self.save(&run)?;
+            return Ok(Duration::ZERO);
+        }
+        if let Ok(wait) = (rest.until - now).to_std()
+            && !wait.is_zero()
+        {
+            return Ok(wait.min(IDLE));
+        }
+        if let Err(e) = self.go_on(&mut run).await {
+            self.tell(&run, &format!("It did not go on: {e}")).await?;
+            return self.over();
+        }
+        let _ = own::remove(&self.dir, RESTS);
+        if rest.why == Why::SignedOut {
+            let free = Account::default();
+            told(account_is(&self.client, &free).await)?;
+        }
+        Ok(LOOK)
+    }
+    /// The same session under the same rules, with one line more.
+    async fn go_on(&self, run: &mut Run) -> Result<()> {
+        let allowed = Allowed::of(&run.seat).await.map_err(Error::invalid)?;
+        let text = format!(
+            "Zack: your account or its service had stopped you, and that is over. Go on with issue Z-{} where you were. Look at your files first, the last step can be half done.",
+            run.number
+        );
+        let mark = run.mark().to_owned();
+        let seat = run.seat.clone();
+        let args = wake::again(&seat, &allowed, &text);
+        let ended = self.ended.clone();
+        let ended = move || ended.notify_one();
+        let note = |client: String| {
+            run.seat.server = Some(client.clone());
+            run.client = Some(client);
+            (run.rest, run.turn) = (None, Some(crate::now()));
+            self.save(run)?;
+            Ok(!self.stopped())
+        };
+        let client = wake::launch(Some(&mark), &allowed, &args, Stdio::null(), ended, note);
+        match client.await? {
+            Posted::Done | Posted::Unknown => Ok(()),
+            _ if self.stopped() => Ok(()),
+            _ => Err(Error::invalid("the client ended at once")),
+        }
+    }
     /// Nobody has this computer any more.
     pub async fn close(&self) {
         if let Ok(Some(run)) = self.at_work()
@@ -463,13 +654,16 @@ impl Runner {
     }
     /// One card for the person. What was started stays started: only they can move the issue again.
     async fn tell(&self, run: &Run, why: &str) -> Result<()> {
-        // Its files are here, so this computer still gives them away if a person wants that.
-        let asks = &self.waker.asks;
-        asks.begin(run.issue, Role::Stand, false, run.seat.clone())?;
-        asks.change(run.issue, |ask| (ask.known, ask.bare) = (true, !run.open))?;
+        self.stands(run)?;
         let question = format!("Z-{}: {why} Move it to Todo to start again.", run.number);
         self.card(&format!("ended:{}", run.mark()), run.issue, &question)
             .await
+    }
+    /// Its files are here, so this computer still gives them away if a person wants that.
+    fn stands(&self, run: &Run) -> Result<()> {
+        let asks = &self.waker.asks;
+        asks.begin(run.issue, Role::Stand, false, run.seat.clone())?;
+        asks.change(run.issue, |ask| (ask.known, ask.bare) = (true, !run.open))
     }
     /// The same `name` is the same card if this process dies before it has noted that it is out.
     async fn card(&self, name: &str, issue: Id, question: &str) -> Result<()> {
@@ -679,6 +873,7 @@ async fn end(store: &Store, run: &Run) -> Result<()> {
 pub async fn leave(store: &Store, profile: Option<&str>) -> Result<()> {
     let mut ids = store.list()?;
     ids.retain(|id| profile.is_none_or(|profile| id == profile));
+    let mut dirs = vec![];
     for id in ids {
         // Without its folder no listener of it runs.
         if let Ok(dir) = store
@@ -686,9 +881,19 @@ pub async fn leave(store: &Store, profile: Option<&str>) -> Result<()> {
             .and_then(|dir| dir.private_child("runner"))
         {
             own::write(&dir, STOP, b"")?;
+            dirs.push(dir);
         }
     }
     let _lock = store.lock_runner().await?;
+    for dir in &dirs {
+        let Some(run) = load::<Run>(dir, RESTS)? else {
+            continue;
+        };
+        if let Ok(theirs) = Client::open(store.clone(), &run.profile).and_then(Runner::open) {
+            let _ = theirs.tell(&run, "It was stopped.").await;
+        }
+        own::remove(dir, RESTS).at(RESTS)?;
+    }
     let place = place(store)?;
     let run = at_work(&place)?;
     let Some(run) = run.filter(|run| profile.is_none_or(|id| id == run.profile)) else {
@@ -736,8 +941,36 @@ async fn ask(client: &Client, run: Option<&Run>, held: &[Id]) -> Result<Work> {
 }
 /// The work of this session, if it was started here.
 pub(crate) fn started(client: &Client, seat: &Seat) -> Result<Option<Run>> {
-    let run = at_work(&place(client.store())?)?;
-    Ok(run.filter(|run| run.seat.same(seat)))
+    let same = |run: &Run| run.seat.same(seat);
+    if let Some(run) = at_work(&place(client.store())?)?.filter(same) {
+        return Ok(Some(run));
+    }
+    let dir = client.store().profile_dir(client.id())?;
+    Ok(load(&dir.private_child("runner")?, RESTS)?.filter(same))
+}
+/// Tells the server how the account of this computer is.
+pub(crate) async fn account_is(client: &Client, account: &Account) -> Result<Paused> {
+    let (body, target) = (json!(account).to_string(), format!("{ROUTE}/account"));
+    let said = client.route(Method::POST, &target, body.as_bytes()).await?;
+    serde_json::from_value(said).map_err(|_| Error::invalid("the server's answer"))
+}
+/// One account is one folder of one client. What it is called there stays there.
+fn account(host: Host, config: Option<&Path>) -> String {
+    let config = config.map(Path::to_string_lossy).unwrap_or_default();
+    format!("{} {config}", host.command())
+}
+/// Nothing new starts with this account before that time, whichever profile wants it.
+pub(crate) fn remember(store: &Store, seat: &Seat, until: Time) -> Result<()> {
+    let place = place(store)?;
+    let mut limits: BTreeMap<String, Time> = load(&place, LIMITS)?.unwrap_or_default();
+    limits.retain(|_, until| *until > crate::now());
+    limits.insert(account(seat.host, seat.config.as_deref()), until);
+    save(&place, LIMITS, &limits)
+}
+fn limited(place: &Dir, host: Host, config: Option<&Path>) -> Result<bool> {
+    let limits: BTreeMap<String, Time> = load(place, LIMITS)?.unwrap_or_default();
+    let until = limits.get(&account(host, config));
+    Ok(until.is_some_and(|until| *until > crate::now()))
 }
 /// Whether an answer may wake this session. What was started here goes on only while its issue is
 /// at work on this computer.
@@ -745,6 +978,9 @@ pub(crate) async fn wakes(client: &Client, seat: &Seat) -> Result<bool> {
     let Some(run) = started(client, seat)? else {
         return Ok(true);
     };
+    if run.rest.is_some() {
+        return Ok(false);
+    }
     let known = ask(client, Some(&run), &[]).await?.known;
     Ok(known.is_some_and(|k| k.status == "in_progress" && run.is(&k) && run.allowed(&k)))
 }
@@ -928,6 +1164,15 @@ impl Runner {
             let dir = run.seat.dir.display();
             lines.push(format!("Z-{} is at work in {dir}", run.number));
         }
+        if let Some(run) = load::<Run>(&self.dir, RESTS)?
+            && let Some(rest) = &run.rest
+        {
+            let until = rest.until.format("%Y-%m-%d %H:%M UTC");
+            lines.push(match rest.alone {
+                true => format!("Z-{} goes on at {until}", run.number),
+                false => format!("Z-{} waits for your answer in Zack", run.number),
+            });
+        }
         lines.extend(work.issues.iter().map(|t| format!("Z-{} waits", t.number)));
         Ok(lines.join("\n"))
     }
@@ -988,6 +1233,9 @@ mod tests {
             open: true,
             told: true,
             failed: None,
+            rest: None,
+            again: 0,
+            turn: None,
         }
     }
 

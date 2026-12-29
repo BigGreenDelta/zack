@@ -1,5 +1,6 @@
 //! What the server tells a computer about work that starts by itself. See docs/RUNNER.md.
 use crate::{Id, Time};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// What one computer may start, for the agent that is signed in there.
@@ -100,6 +101,55 @@ pub struct Known {
     /// This agent waits for an answer about it.
     pub asked: bool,
 }
+/// Why the account of an agent on one computer cannot work now. A free one has none of this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Halted {
+    /// It has used up what it may use until then.
+    LimitedUntil(Time),
+    /// Its client needs a person who signs in.
+    SignedOut,
+}
+/// `clock` says a time the way the person reads it.
+impl Halted {
+    pub fn words(self, clock: impl Fn(Time) -> String) -> String {
+        match self {
+            Self::LimitedUntil(at) => format!("limited until {}", clock(at)),
+            Self::SignedOut => "signed out".into(),
+        }
+    }
+    /// The server may have said this a while ago.
+    pub fn holds(self, now: Time) -> bool {
+        !matches!(self, Self::LimitedUntil(at) if at <= now)
+    }
+}
+/// A computer says how its account is, and about whose work that matters.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Account {
+    /// None: it works again.
+    #[serde(default)]
+    pub halted: Option<Halted>,
+    /// The issue that stopped with it.
+    #[serde(default)]
+    pub issue: Option<Id>,
+    /// Ask the person what becomes of this session. The same id is the same card.
+    #[serde(default)]
+    pub ask: Option<Id>,
+    /// The program of that session, for the card.
+    #[serde(default)]
+    pub client: Option<String>,
+}
+/// What the server made of it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Paused {
+    /// The person allowed that before, so the issue goes to another agent of theirs.
+    #[serde(default)]
+    pub passed: bool,
+    /// The answer on the card with which the session goes on.
+    #[serde(default)]
+    pub go: Option<String>,
+}
 /// Where an agent is, before somebody gives it an issue.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
@@ -107,6 +157,9 @@ pub struct Place {
     pub state: Readiness,
     /// All computers for which this is true.
     pub computers: Vec<String>,
+    /// It is there and its account cannot work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halted: Option<Halted>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -123,7 +176,11 @@ pub enum Readiness {
 }
 impl Place {
     /// The words behind the name of the agent.
-    pub fn words(&self) -> String {
+    pub fn words(&self, clock: impl Fn(Time) -> String) -> String {
+        let computers = self.computers.join(", ");
+        if let Some(halted) = self.halted {
+            return format!("{computers} · {}", halted.words(clock));
+        }
         let state = match self.state {
             Readiness::Ready => "ready",
             Readiness::Working => "working",
@@ -131,6 +188,6 @@ impl Place {
             Readiness::ByHand => "starts by hand",
             Readiness::Offline => "offline",
         };
-        format!("{} · {state}", self.computers.join(", "))
+        format!("{computers} · {state}")
     }
 }
