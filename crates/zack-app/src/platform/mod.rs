@@ -18,6 +18,8 @@ pub mod menu;
 pub mod moving;
 pub mod notify;
 mod owned;
+pub(crate) mod shares;
+pub mod terminal;
 mod tidy;
 pub mod tray;
 pub mod update;
@@ -61,6 +63,8 @@ pub struct Shell {
     /// Light or dark, as the system last heard it.
     scheme: Option<rune::ColorScheme>,
     pub glass: glass::Glass,
+    /// What this computer hands out right now.
+    pub(crate) shared: Vec<shares::Shared>,
     zoom: window::Zoom,
     place: window::Place,
 }
@@ -160,6 +164,7 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
     if cfg!(unix) {
         tidy::start(handle.clone(), dir.clone());
     }
+    shares::start(handle.clone());
     notify::on_click(handle.clone());
     alone::listen(&handle);
     leave::on_signal(handle.clone());
@@ -228,7 +233,8 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     tray::poll(s);
     let ended = leave::finish(s, tx) | leave::poll(s);
     let offered = moving::poll(s);
-    dressed | linked | updated | asked | ended | offered
+    let shown = crate::screens::poll(s);
+    shown | dressed | linked | updated | asked | ended | offered
 }
 
 #[cfg(test)]

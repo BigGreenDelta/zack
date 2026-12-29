@@ -359,6 +359,18 @@ pub(super) fn due_text(s: &State, d: &Due, style: TextStyle) -> El {
     txt(worded(&d.label), num(style), ink)
 }
 
+/// The logo a name brings, else the plain icon of what it names. One box for all of them, in every
+/// list, so the words behind them start on one line.
+pub fn logo(t: &Tokens, name: &str, plain: &'static Icon) -> El {
+    let plain = || ic(plain, 14.0, t.ink3);
+    let mark = crate::marks::known(name, 16.0, t.ink2).unwrap_or_else(plain);
+    row()
+        .size(16.0, 16.0)
+        .items_center()
+        .justify_center()
+        .child(mark)
+}
+
 // ── Badges ─────────────────────────────────────────────────────────────────
 /// Person: circle, one letter. Agent: the logo of its tool.
 pub fn badge(s: &State, who: &str) -> El {

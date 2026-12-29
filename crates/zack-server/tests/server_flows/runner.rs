@@ -307,9 +307,10 @@ async fn a_computer_switches_only_itself_off() {
 async fn only_a_signed_agent_says_that_a_run_leaves() {
     let shop = Shop::new().await;
     // A person's own app is no computer that works, and it has to say which run.
-    let path = "/api/v1/runner/left";
-    shop.signed(&shop.app, "POST", path).await.is(403);
-    shop.signed(&shop.agent, "POST", path).await.is(400);
+    for path in ["/api/v1/runner/left", "/api/v1/runner/talk"] {
+        shop.signed(&shop.app, "POST", path).await.is(403);
+        shop.signed(&shop.agent, "POST", path).await.is(400);
+    }
 }
 
 #[tokio::test]

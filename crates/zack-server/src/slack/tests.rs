@@ -288,11 +288,20 @@ impl Lab {
         .unwrap();
         let core = Arc::new(Core::new(pool, Some(VaultRoot::new(1, [2; 32]))));
         let app = Arc::new(App {
+            relay: crate::road::relay::Relay::new(
+                core.pool.clone(),
+                None,
+                "http://127.0.0.1/road/",
+            )
+            .unwrap(),
+            computers: Default::default(),
             calls: crate::calls::Desk::new(None),
             hub: crate::hub::Hub::new(None),
             web: None,
+            folders: crate::folders::computer::Desk::default(),
             keys: crate::keys::KeyRing::new(core.root.as_ref()),
             home: Default::default(),
+            help: Default::default(),
             limiter: Default::default(),
             mcp: Default::default(),
             taps: Default::default(),

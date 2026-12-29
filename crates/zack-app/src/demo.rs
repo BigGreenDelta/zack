@@ -1,6 +1,9 @@
 //! The demo workspace of `design/approved.html`. Every name, number and key reference is invented.
 use crate::model::*;
 use crate::theme::Bead;
+use chrono::{TimeDelta, Utc};
+use zack_proto::access::{Access, Receiver, Stands, Thing, Way, What};
+use zack_proto::{Id, Level};
 
 pub(crate) mod time;
 
@@ -45,6 +48,8 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         session: Some(s(id)),
         heard: None,
         t3: None,
+        moved: None,
+        seen: None,
     }
 }
 fn view(name: &str, icon: &str, filter: Filter) -> SavedView {
@@ -73,6 +78,7 @@ fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stan
 fn opt(label: &str, note: &str, on: bool) -> Opt {
     Opt {
         label: s(label),
+        sends: None,
         note: s(note),
         on,
         does: Does::Answer,
@@ -142,6 +148,191 @@ fn issue(
 /// The highest number given out so far. Approving the first draft makes Z-63.
 pub const LAST_NUMBER: u32 = 62;
 
+/// Who may use what in the sample workspace. Every name is invented.
+pub fn access() -> Access {
+    let now = Utc::now();
+    let id = |n: u128| Id::from_u128(n);
+    let ago = |minutes: i64| now - TimeDelta::minutes(minutes);
+    // Half a minute more, so that the number stays the same for a while.
+    let end = |minutes: i64| Some(now + TimeDelta::seconds(minutes * 60 + 30));
+    let own = |agents| Receiver::Person {
+        id: id(1),
+        name: s("Leo"),
+        agents,
+        me: true,
+    };
+    let me = || own(true);
+    let person = |n, name: &str| Receiver::Person {
+        id: id(n),
+        name: s(name),
+        agents: false,
+        me: false,
+    };
+    let agent = |n, name: &str| Receiver::Agent {
+        id: id(n),
+        name: s(name),
+        of: s("Leo"),
+    };
+    let way = |n, to, level, until| Way {
+        id: id(n),
+        to,
+        level,
+        part: None,
+        since: ago(20),
+        until,
+        issue: None,
+        used: None,
+        ends: true,
+        ending: false,
+    };
+    let thing = |kind, n, name: &str, about: &str, state, ways| Thing {
+        kind,
+        id: id(n),
+        name: s(name),
+        about: s(about),
+        at: None,
+        sealed: vec![],
+        state,
+        page: None,
+        removable: kind == What::Machine,
+        ways,
+    };
+    let own = |n| way(n, own(false), Level::Work, None);
+    let agents = |n| {
+        way(
+            Thing::agents_way(id(n)).as_u128(),
+            Receiver::Agents,
+            Level::Work,
+            None,
+        )
+    };
+    let computer = |n, name: &str, about: &str, state, ways| Thing {
+        at: Some(s(name)),
+        ..thing(What::Machine, n, name, about, state, ways)
+    };
+    use Level::{Look, Work};
+    Access {
+        things: vec![
+            computer(
+                100,
+                "MacBook Pro",
+                "macOS",
+                Stands::On,
+                vec![own(100), way(120, person(3, "Jonas"), Look, end(95))],
+            ),
+            computer(
+                110,
+                t!("demo.mac_studio"),
+                "macOS",
+                Stands::On,
+                vec![own(110), agents(110)],
+            ),
+            computer(
+                102,
+                "hetzner-01",
+                "Linux, as administrator",
+                Stands::Off,
+                vec![own(102)],
+            ),
+            Thing {
+                page: Some(s("/tools/railway")),
+                ..thing(
+                    What::Service,
+                    200,
+                    "Railway",
+                    t!("demo.runs_the_shop"),
+                    Stands::On,
+                    vec![
+                        way(220, Receiver::Admins, Look, None),
+                        Way {
+                            part: Some(s("staging")),
+                            issue: Some(42),
+                            used: Some(ago(3)),
+                            ..way(221, agent(5, "codex-hetzner"), Work, end(47))
+                        },
+                    ],
+                )
+            },
+            Thing {
+                page: Some(s("/tools/github")),
+                ..thing(
+                    What::Service,
+                    201,
+                    "GitHub",
+                    t!("demo.code_and_pull_requests"),
+                    Stands::On,
+                    vec![way(222, Receiver::Everyone, Work, None)],
+                )
+            },
+            thing(
+                What::Shelf,
+                300,
+                t!("demo.contracts"),
+                t!("demo.on_the_mac_studio"),
+                Stands::On,
+                vec![way(320, person(2, "Mara"), Look, end(3 * 24 * 60))],
+            ),
+            Thing {
+                page: Some(s("/help/400")),
+                ..thing(
+                    What::Visit,
+                    400,
+                    t!("demo.bakery_winkler"),
+                    "",
+                    Stands::On,
+                    vec![way(400, me(), Look, end(25))],
+                )
+            },
+        ],
+    }
+}
+/// How a grant is called on the page Access.
+pub fn key_id(lease: &str) -> Id {
+    let made = |all: u128, b: u8| all.wrapping_mul(257).wrapping_add(b.into());
+    let named = || Id::from_u128(lease.bytes().fold(1, made));
+    lease.parse().unwrap_or_else(|_| named())
+}
+/// The keys that are open in the sample. Elsewhere the server says it.
+pub fn keys(db: &Db) -> Vec<Thing> {
+    let now = db.now();
+    let open = db.leases.iter().filter(|l| l.open(now)).map(|l| {
+        let id = key_id(&l.id);
+        let left = TimeDelta::seconds(l.left(now) * 60 + 30);
+        let way = Way {
+            id,
+            to: Receiver::Agent {
+                id: key_id(&l.who),
+                name: l.who.clone(),
+                of: s("Leo"),
+            },
+            level: Level::Work,
+            part: None,
+            since: now,
+            until: l.until.or(Some(now + left)),
+            issue: None,
+            used: None,
+            ends: true,
+            ending: false,
+        };
+        let names = l
+            .key
+            .split(", ")
+            .map(|k| format!("{}/{k}", l.from.to_lowercase()));
+        Thing {
+            kind: What::Key,
+            id,
+            name: names.collect::<Vec<_>>().join(", "),
+            about: String::new(),
+            at: Some(l.machine.clone()),
+            sealed: vec![],
+            state: Stands::On,
+            page: None,
+            removable: false,
+            ways: vec![way],
+        }
+    });
+    open.collect()
+}
 pub fn db() -> Db {
     let mut db = Db {
         archived: vec![].into(),
@@ -194,6 +385,7 @@ pub fn db() -> Db {
         vault: vec![
             Collection {
                 name: s(t!("demo.payments")),
+                open_to: vec![s("leo"), s("claude-macbook"), s("codex-hetzner")],
                 last: s("claude-macbook"),
                 keys: vec![
                     (
@@ -206,6 +398,7 @@ pub fn db() -> Db {
             },
             Collection {
                 name: s(t!("demo.deploy")),
+                open_to: vec![s("leo"), s("opencode-studio"), s("hermes-fra")],
                 last: s("opencode-studio"),
                 keys: vec![
                     (s("CLOUDFLARE_API_TOKEN"), s(t!("demo.pages_edit"))),
@@ -216,6 +409,7 @@ pub fn db() -> Db {
             },
             Collection {
                 name: s(t!("demo.mail")),
+                open_to: vec![s("mara")],
                 last: s(""),
                 keys: vec![(s("POSTMARK_SERVER_TOKEN"), s(t!("demo.send_only")))],
             },
@@ -228,8 +422,9 @@ pub fn db() -> Db {
                 who: s("opencode-studio"),
                 machine: s(t!("demo.mac_studio")),
                 min: 134,
-                all: false,
-                remote: None,
+                from: s(t!("demo.deploy")),
+                given: Some(480),
+                ..Lease::default()
             },
             Lease {
                 id: s("l2"),
@@ -237,11 +432,14 @@ pub fn db() -> Db {
                 who: s("claude-macbook"),
                 machine: s(t!("demo.macbook_pro")),
                 min: 47,
-                all: false,
-                remote: None,
+                from: s(t!("demo.payments")),
+                given: Some(60),
+                ..Lease::default()
             },
         ]
         .into(),
+        handed: vec![],
+        leases_read: true,
         label_ids: Default::default(),
         views: vec![
             view(

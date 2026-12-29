@@ -12,7 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, origin, parts::Part,
+    ApiError, ErrorCode, Id, KeyCallInput, Kind, OpChannel, Seq, Time, WebAccess, origin,
+    parts::Part,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -710,7 +711,11 @@ impl Client {
             body,
             headers: key.iter().map(|k| ("Idempotency-Key", k.clone())).collect(),
             // The server gives a service and a page one minute.
-            timeout: Some(if web || tool { TOOL } else { TIMEOUT }),
+            timeout: Some(if web || tool || name.starts_with("file.") {
+                TOOL
+            } else {
+                TIMEOUT
+            }),
         };
         let mut attempt = 0;
         loop {
@@ -761,17 +766,29 @@ impl Client {
         };
         Ok(self.fetch(&request).await?.1)
     }
-    /// Whether this server searches and reads the web. `None` if it did not say so in time.
+    /// What this server has of the web. `None` if it did not say so in time.
     /// Asked without the sign-in, so a session that only starts renews no token.
-    pub async fn web(&self) -> Option<bool> {
+    pub async fn web(&self) -> Option<WebAccess> {
         let request = self.http.get(format!("{}/api/health", self.origin));
         let response = request.timeout(Duration::from_secs(2)).send().await.ok()?;
         let bytes = read_body(response, &self.origin).await.ok()?;
         let health: Value = serde_json::from_slice(&bytes).ok()?;
         // An older server does not name it.
+        let on = |name: &str| health["meta"][name] == true;
         health["meta"]
             .is_object()
-            .then(|| health["meta"]["web"] == true)
+            .then(|| WebAccess::told(on("web"), on("browser")))
+    }
+    /// One signed POST to a route that is no operation, with bytes that are no JSON.
+    pub async fn post(&self, target: &str, body: &[u8]) -> Result<()> {
+        let request = Request {
+            method: Method::POST,
+            target,
+            body,
+            headers: vec![],
+            timeout: Some(TIMEOUT),
+        };
+        self.fetch(&request).await.map(drop)
     }
     pub async fn get_ops(
         &self,
@@ -888,6 +905,21 @@ impl Client {
                 Err(api_error(status, &bytes))
             }
         }
+    }
+    /// The screen that somebody outside shows, as a picture.
+    pub async fn help_look(&self, input: &Value) -> Result<Value> {
+        let body = input.to_string();
+        let request = Request {
+            method: Method::POST,
+            target: "/api/v1/help/look",
+            body: body.as_bytes(),
+            headers: vec![],
+            timeout: Some(TIMEOUT),
+        };
+        let (_, bytes) = self.fetch(&request).await?;
+        serde_json::from_slice::<Value>(&bytes)
+            .map(|mut answer| answer["data"].take())
+            .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
     }
     pub async fn stream(&self, last: Seq) -> Result<Response> {
         let response = self

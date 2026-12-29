@@ -6,7 +6,7 @@ use crate::icons;
 use crate::model::*;
 use crate::state::clips::{self, Clip};
 use crate::state::voice::Place;
-use crate::state::{ACCESS, Act, FADE, Screen, Sheet, State, access_label};
+use crate::state::{ACCESS, AccessTab, Act, FADE, Screen, Sheet, State, access_label};
 use crate::theme::Tokens;
 use rune::text::{RichLayoutOptions, measure, measure_with};
 use rune::{Color, El, ScrollSpec, TextEdit, TextStyle, Tx, col, el, row, text_input};
@@ -631,7 +631,10 @@ fn receipt(s: &State, q: &Quiet) -> El {
     surface(s)
         .child(body)
         .child(footer(s).child(match q.receipt {
-            Receipt::Key => b(&icons::KEY, t!("inbox.open_vault"), "", Act::OpenVault),
+            Receipt::Key => {
+                let act = Act::AccessTab(AccessTab::List);
+                b(&icons::KEY, t!("access.open_access"), "", act)
+            }
             _ => b(
                 &icons::X,
                 t!("inbox.dismiss"),

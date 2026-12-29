@@ -7,7 +7,9 @@ use crate::{Call, Core, Tx, issue_free, issue_ready, issue_visible, sync};
 use sqlx::Row;
 use zack_proto::{
     ErrorCode, Id, Time,
-    runner::{Arrived, Files, Handed, Known, Leaving, Left, Offer, Place, Readiness, Task, Work},
+    runner::{
+        Arrived, Files, Handed, Known, Leaving, Left, Offer, Place, Readiness, Talk, Task, Work,
+    },
 };
 
 /// More than this waits its turn.
@@ -77,7 +79,8 @@ macro_rules! asks {
         "EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND r.issue_id=i.id AND r.requester_id=$2
            AND r.body->>'notice' IS DISTINCT FROM 'true' AND (r.state IN ('pending','open','pending_release')
              OR r.state='released' AND r.body->'_gives_issue' IS DISTINCT FROM 'true')
-           AND NOT EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1 AND h.key_batch_id=r.id AND h.body->'_gives_issue'='true'))"
+           AND NOT EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1 AND h.key_batch_id=r.id AND h.body->'_gives_issue'='true')
+           AND NOT EXISTS(SELECT FROM talk_shares s WHERE s.workspace_id=$1 AND s.request_id=r.id))"
     };
 }
 
@@ -156,6 +159,8 @@ macro_rules! asked {
             .bind($viewer.owner).bind($viewer.delegated).bind($viewer.connection)
     };
 }
+
+pub(crate) mod talk;
 
 /// What connection $5 of the viewer may start, how the issue in `known` stands, and which of `held`
 /// it has to give away. Without `held` it is a computer that cannot take over what another one had.
@@ -369,6 +374,14 @@ impl Core {
             waits: false,
         };
         crate::issues::hand_over(&mut tx, call, input.issue).await?;
+        sqlx::query("UPDATE talks SET whole=$3 WHERE workspace_id=$1 AND run_id=$2")
+            .bind(who.workspace)
+            .bind(input.run)
+            .bind(input.talk)
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        talk::ask_to_share(&mut tx, call, input.issue).await;
         let key = format!("left:{}", input.run);
         let (_, hint) = sync::publish(&mut tx, who, &key).await?;
         tx.commit().await.map_err(db)?;
@@ -397,7 +410,8 @@ pub(crate) async fn tasks(
         "SELECT i.id,i.number,i.rev,i.project_id,own.folder,i.status='in_progress' AS orphan,
            COALESCE(run.left_at IS NULL AND run.arrived_at IS NOT NULL AND run.actor_id=$2 AND run.connection_id=$5,false) AS mine,
            at_work.name AS from_name,at_work.id=source.id AND source.noted AS noted,
-           source.commit,source.left_at,source.name AS files_name FROM issues i
+           source.commit,source.left_at,source.name AS files_name,
+           talk.steps AS talk_steps,talk.keys AS talk_keys,talk.open AS talk_open,talk.until AS talk_until FROM issues i
          JOIN LATERAL (SELECT ",
         folder!("$5", "i.project_id"),
         " AS folder) own ON own.folder IS NOT NULL JOIN ",
@@ -411,7 +425,9 @@ pub(crate) async fn tasks(
              WHERE r.workspace_id=$1 AND r.id=CASE WHEN run.left_at IS NULL OR run.arrived_at IS NULL THEN run.source_id ELSE run.id END) source ON true
          LEFT JOIN LATERAL (SELECT r.id,a.name FROM runs r JOIN actors a ON a.workspace_id=$1 AND a.id=r.actor_id
              WHERE r.workspace_id=$1 AND r.issue_id=i.id AND r.arrived_at IS NOT NULL
-             ORDER BY r.seq DESC LIMIT 1) at_work ON true
+             ORDER BY r.seq DESC LIMIT 1) at_work ON true LEFT JOIN ",
+        talk::last_talk!(),
+        " talk ON true
          WHERE i.workspace_id=$1 AND i.assignee_id=$2 AND i.archived_at IS NULL AND ",
         issue_visible!(),
         " AND ",
@@ -459,6 +475,12 @@ pub(crate) async fn tasks(
             project: row.get("project_id"),
             folder: row.get("folder"),
             handed,
+            talk: row.get::<Option<i32>, _>("talk_steps").map(|steps| Talk {
+                steps: steps.into(),
+                keys: row.get("talk_keys"),
+                open: row.get("talk_open"),
+                until: row.get("talk_until"),
+            }),
         };
         (task, row.get("orphan"))
     };

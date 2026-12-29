@@ -68,7 +68,7 @@ dt,dd{padding:7px 10px}
 form,fieldset{margin-top:12px}
 legend{line-height:20px;margin-bottom:6px}
 button{margin-top:8px}}
-.wide .card+.card{margin-top:12px}
+.wide .card+.card,.wide main>div>.card,.wide main>div+.card{margin-top:12px}
 .wide .card>:first-child{margin-top:0}
 .wide dl+p{margin-top:14px}
 .bar{display:flex;align-items:center;gap:16px;margin-bottom:8px;font-size:14px;line-height:20px}
@@ -84,12 +84,14 @@ button{margin-top:8px}}
 .rows .chip{flex:none;font-size:12px;line-height:18px}
 .rows b,.rows small,.pick b,.pick small,.keys small,.c small{display:block;overflow-wrap:anywhere}
 .rows b,.pick b{font-weight:500}
+.rows img{display:block;max-width:100%;height:auto;margin-bottom:12px;border:1px solid var(--line);border-radius:6px}
 .rows small,.pick small,.keys small,.c small{font-size:13px;line-height:20px;color:var(--ink3)}
 .say{border-top:1px solid var(--line);margin-top:12px;padding-top:4px}
 h3{font-size:15px;line-height:24px;font-weight:600;margin-top:16px}
 hr{border:0;border-top:1px solid var(--line);margin-top:16px}
 ol{padding-left:24px;margin-top:8px;color:var(--ink2)}
 li,blockquote{overflow-wrap:anywhere}
+pre.line{max-height:240px;overflow-y:auto}
 pre.link{white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}
 blockquote{border-left:2px solid var(--line2);padding-left:12px;margin-top:8px;color:var(--ink2)}
 @media(hover:hover) and (pointer:fine){button:hover{background:var(--sel)}button.p:hover,a.p:hover{background:var(--solid2)}.rows a:hover b{color:var(--link)}.back a:hover,.bar a:hover{color:var(--ink)}}
@@ -130,3 +132,5 @@ details .f{margin-top:12px}
 .ways{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:0 16px;margin-top:4px}
 .ways a{display:flex;align-items:center;min-height:44px;font-size:14px;color:var(--ink);text-decoration:none}
 .card+.bar{margin:8px 0;flex-wrap:wrap}.card+.bar p{flex:1 0 100%}
+.state{display:flex;align-items:center;gap:4px;margin-top:8px}.state form{margin:0}.two{display:grid;grid-template-columns:1fr 1fr;gap:0 8px}
+.say .q{font-size:13px;color:var(--ink3)}

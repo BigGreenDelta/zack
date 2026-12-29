@@ -92,7 +92,7 @@ async fn setup_page(
     Ok(wide(
         200,
         "Google",
-        ("/tools", t!("hub.back_to_tools")),
+        (access::PATH, t!("tools.back_to_access")),
         &main,
     ))
 }

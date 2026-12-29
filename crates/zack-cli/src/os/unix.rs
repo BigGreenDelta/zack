@@ -24,15 +24,20 @@ mod clients;
 mod process;
 pub mod service;
 mod terminal;
+mod visit;
 pub use channel::{
-    Line, Listener, accept, answers, bind, connect, finish, listener_at, same_user, unbind,
+    Line, Listener, accept, answers, bind, bind_in, caller, connect, finish, line_in, listener_at,
+    same_user, unbind, unbind_in,
 };
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
 pub use process::{
     GATE, Paused, Tied, born, end, end_all, group, hold, is_bound, is_left, own_group, parent,
     parent_id, process, started, tie,
 };
-pub use terminal::Terminal;
+pub use terminal::{Terminal, has_terminal, person};
+pub use visit::{
+    Held, end_one, end_session, hold_pid, own_session, session_of, shell, shell_line, usual_umask,
+};
 
 use super::Stop;
 
@@ -77,6 +82,23 @@ pub fn is_mine(meta: &Metadata) -> bool {
 pub fn identity(file: &fs::File) -> io::Result<(u64, u64)> {
     let meta = file.metadata()?;
     Ok((meta.dev(), meta.ino()))
+}
+/// Whether this is a folder, and what changes with every change of it, also with one that nobody wants seen: the file on
+/// the disk, its size and its times. Nobody can choose the last one.
+pub fn stamp(path: &Path) -> io::Result<(bool, String)> {
+    let m = fs::symlink_metadata(path)?;
+    let times = (m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
+    let stamp = format!("{:?}", (m.dev(), m.ino(), m.size(), times));
+    Ok((m.is_dir(), stamp))
+}
+/// Whoever works here does it as the administrator.
+pub fn is_root() -> bool {
+    crate::dir::effective_uid() == 0
+}
+/// Keeps everybody else out of a folder.
+pub fn only_mine(folder: &Path) -> Result<()> {
+    let mine = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(folder, mine).at(folder.display())
 }
 /// Where a path leads behind all links.
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
@@ -156,6 +178,10 @@ pub fn exit_code(status: ExitStatus) -> u8 {
         Some(code) => code as u8,
         None => 128 + status.signal().unwrap_or(0) as u8,
     }
+}
+/// What unpacks an archive.
+pub fn unpacker() -> PathBuf {
+    "tar".into()
 }
 /// The program that a person or a file calls by this name. The system finds it itself.
 pub fn program(name: &str) -> PathBuf {

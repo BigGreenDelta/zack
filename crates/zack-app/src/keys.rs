@@ -4,6 +4,7 @@ use crate::model::*;
 use crate::signin::Step;
 use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
+use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
 use crate::state::*;
 use crate::state::{files, lists, pad, plan, props};
@@ -252,6 +253,18 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
+    // Two keys have a nearer meaning first: Q answers what is open about the issue at hand, and T on
+    // the roadmap goes back to today.
+    let near = s.is_list() || s.open.is_some();
+    if near && matches!(k, K::Char("q" | "Q")) && thing(s, &k, tx) {
+        return true;
+    }
+    if matches!(k, K::Char("t" | "T")) && s.on_roadmap() && s.open.is_none() {
+        s.pointer = false;
+        tx.instant();
+        s.run(Act::Plan(plan::Do::Today), tx);
+        return true;
+    }
     let mut go = |s: &mut State, a: Act| {
         s.pointer = false;
         tx.instant();
@@ -278,6 +291,10 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 Act::Unselect
             } else if s.proj.is_some() {
                 Act::Go(Screen::Projects)
+            } else if s.from_map() {
+                Act::Map(MapAct::Back)
+            } else if s.on_map() && s.map.pin.is_some() {
+                Act::Map(MapAct::Pin(None))
             } else {
                 return false;
             };
@@ -312,7 +329,6 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         let to = match k {
             K::Char("+" | "=") => s.span.zoom(1.5, 0.5),
             K::Char("-") => s.span.zoom(1.0 / 1.5, 0.5),
-            K::Char("t") => return go(s, Act::Plan(plan::Do::Today)),
             K::Left | K::Right => {
                 let by = s.span.days / if matches!(k, K::Left) { -4.0 } else { 4.0 };
                 s.span.pan(by)
@@ -321,6 +337,16 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         };
         s.show_span(to);
         tx.instant();
+        return true;
+    }
+    if s.on_map() && s.open.is_none() {
+        let by = match k {
+            K::Left => [-1, 0],
+            K::Right => [1, 0],
+            _ if step(&k) != 0 => [0, step(&k)],
+            _ => return false,
+        };
+        s.map_arrow(by, tx);
         return true;
     }
     if s.is_list() {

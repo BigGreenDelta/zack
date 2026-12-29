@@ -93,7 +93,7 @@ async fn overview(
     let row = sqlx::query(
         "SELECT g.slug,g.account,g.trouble,g.can_comment,w.name AS by,
             to_char(g.last_event_at AT TIME ZONE me.slack_zone,CASE WHEN (g.last_event_at AT TIME ZONE me.slack_zone)::date
-              =(now() AT TIME ZONE me.slack_zone)::date THEN 'HH24:MI' ELSE 'DD Mon HH24:MI' END)
+              =(now() AT TIME ZONE me.slack_zone)::date THEN 'HH24:MI' ELSE 'Mon FMDD HH24:MI' END)
               ||CASE me.slack_zone WHEN 'UTC' THEN ' UTC' ELSE '' END AS last,
             (SELECT state FROM github_installations i WHERE i.workspace_id=g.workspace_id AND i.state<>'removed'
               ORDER BY i.state LIMIT 1) AS installed
@@ -299,7 +299,7 @@ async fn connected(
         }
     }
     let last = match row.get::<Option<String>, _>("last") {
-        Some(at) => t!("github.last", at = esc(&at)),
+        Some(at) => t!("github.last", at = esc(&zack_i18n::at(&at))),
         None => t!("github.none").into(),
     };
     let _ = write!(

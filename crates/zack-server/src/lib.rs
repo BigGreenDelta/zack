@@ -3,13 +3,16 @@
 #[macro_use]
 extern crate zack_i18n;
 
+mod access;
 pub mod api;
 mod attachments;
 pub mod auth;
 pub mod calls;
+mod folders;
 pub mod github;
 mod google;
 pub mod health;
+pub mod help;
 pub mod html;
 mod hub;
 pub mod keys;
@@ -25,6 +28,7 @@ pub mod outside;
 pub mod people;
 pub mod pool;
 pub mod private;
+pub mod road;
 mod runner;
 mod settings;
 mod slack;
@@ -102,11 +106,20 @@ pub struct ServerConfig {
     pub release_notarized: bool,
     pub commit: Option<String>,
     /// The Sonde that searches and reads the web, and its token. Without them Zack does neither.
+    /// `web_browser` says that this Sonde runs a browser and agents may use it.
     pub web_url: Option<String>,
     pub web_token: Option<String>,
+    pub web_browser: bool,
     /// Turns true when the process shuts down. Open streams then end at once,
     /// so they do not use up the time that running requests need.
     pub stopping: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Every running visit holds this lock. The process takes it before it closes the database, so
+    /// the end of each visit is written down.
+    pub visits: Arc<tokio::sync::RwLock<()>>,
+    /// How many browsers of agents are not closed yet. Whoever stops the process waits for zero.
+    pub browsers_left: tokio::sync::watch::Sender<usize>,
+    /// Tests only: how often a browser asks whether its agent may still act.
+    pub browser_check: Option<std::time::Duration>,
     /// Tests only: the services that `key.call` reaches.
     pub outside: Option<outside::Outside>,
 }
@@ -134,7 +147,11 @@ impl ServerConfig {
             commit: get("ZACK_COMMIT").or_else(|| option_env!("ZACK_COMMIT").map(str::to_owned)),
             web_url: get("ZACK_WEB_URL"),
             web_token: get("ZACK_WEB_TOKEN"),
+            web_browser: get("ZACK_WEB_BROWSER").is_some_and(|on| on.trim() == "1"),
             stopping: None,
+            visits: Arc::default(),
+            browsers_left: Default::default(),
+            browser_check: None,
             outside: None,
         }
     }
@@ -149,9 +166,14 @@ pub struct App {
     pub(crate) mcp: mcp::Hub,
     pub(crate) calls: calls::Desk,
     pub(crate) hub: hub::Hub,
-    pub(crate) web: Option<web::Web>,
+    pub(crate) web: Option<Arc<web::Web>>,
+    pub(crate) help: help::Desk,
+    pub(crate) folders: folders::computer::Desk,
     slack: slack::Api,
     pub(crate) push: webpush::Post,
+    pub(crate) relay: Arc<road::relay::Relay>,
+    /// Counts the changes of the list of computers.
+    pub(crate) computers: tokio::sync::watch::Sender<u64>,
     home: OnceLock<Id>,
 }
 pub(crate) type AppRef = axum::extract::State<Arc<App>>;
@@ -428,14 +450,21 @@ pub(crate) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 }
 
 pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
+    let address = format!("{}/{}", core.public_origin, zack_proto::road::RELAY);
+    let relay = road::relay::Relay::new(core.pool.clone(), config.workspace, &address)
+        .expect("a public origin is an address");
     let app = Arc::new(App {
+        relay: relay.clone(),
+        computers: tokio::sync::watch::Sender::new(0),
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
         taps: auth::Taps::default(),
         mcp: mcp::Hub::default(),
         calls: calls::Desk::new(config.outside.as_ref()),
         hub: hub::Hub::new(config.outside.as_ref()),
-        web: web::Web::new(&config),
+        web: web::Web::new(&config).map(Arc::new),
+        help: help::Desk::default(),
+        folders: folders::computer::Desk::default(),
         slack: slack::Api::new(),
         push: webpush::Post::new(),
         home: OnceLock::new(),
@@ -444,19 +473,36 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     });
     if let Some(stop) = app.config.stopping.clone() {
         tokio::spawn(slack::run(app.clone(), stop.clone()));
+        tokio::spawn(folders::meetings::run(app.clone(), stop.clone()));
         tokio::spawn(html::push::run(app.clone(), stop.clone()));
         tokio::spawn(html::digest::run(app.clone(), stop));
+    }
+    if let Some(web) = app.web.clone().filter(|web| web.browsers.is_some()) {
+        let app = app.clone();
+        tokio::spawn(async move {
+            match app.home().await {
+                Ok(Some(home)) => web.clear(home).await,
+                // Nobody was here yet, so nothing is left.
+                Ok(None) => {}
+                Err(error) => tracing::warn!(?error, "nobody looks for browsers left open"),
+            }
+        });
     }
     Router::new()
         .merge(api::routes())
         .merge(attachments::routes())
         .merge(auth::routes())
         .merge(calls::routes())
+        .merge(folders::computer::routes())
         .merge(oauth::routes())
         .merge(originals::routes())
         .merge(health::routes())
+        .merge(help::routes())
         .merge(html::routes())
         .merge(mcp::routes())
+        .merge(access::routes())
+        .merge(road::routes())
+        .nest_service("/road", road::relay::router(relay))
         .merge(runner::routes())
         .merge(now::routes())
         .merge(settings::routes())

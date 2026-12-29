@@ -12,6 +12,9 @@ KEY='@KEY@'
 SSH_KEY='@SSH_KEY@'
 FROM='@FROM@'
 ORIGIN='@ORIGIN@'
+# From a line that adds this computer to those of a person. The other half is in ZACK_KEY, and this
+# server never gets that one.
+CODE='@CODE@'
 BIN="${ZACK_BIN_DIR:-$HOME/.local/bin}"
 APPS="${ZACK_APPS_DIR:-/Applications}"
 MARK='# added by the Zack installer'
@@ -190,6 +193,11 @@ main() {
     --uninstall) uninstall; exit 0 ;;
     *) fail "unknown option $1. There is only --uninstall" ;;
   esac
+  if [ -n "$CODE" ]; then
+    [ -n "${ZACK_KEY:-}" ] || fail 'this line is not complete. Copy all of it, up to its last letter'
+    export ZACK_COMPUTER_LINE="$CODE $ZACK_KEY"
+    unset ZACK_KEY
+  fi
   [ -n "$BASE" ] && [ -n "$KEY" ] || fail "this server has no signed release yet. See $ORIGIN/setup.md"
   have curl || fail 'curl is required'
   if [ "$os" = apple-darwin ]; then install_mac; else install_linux; fi

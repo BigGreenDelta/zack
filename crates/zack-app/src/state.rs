@@ -1,8 +1,10 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
+use crate::actions::On;
 use crate::look::{Look, file};
 use crate::model::{lasting, *};
 use crate::now::Lives;
+use crate::platform::shares;
 use crate::signin::{self, Step};
 use crate::sound::Sound;
 use crate::store::{Legacy, Pending};
@@ -12,6 +14,8 @@ use crate::{actions, demo, icons, sync};
 use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use zack_proto::TalkReadOutput;
+use zack_proto::access::{Access, End, What};
 use zack_proto::card::Card;
 use zack_proto::nudge::Nudge;
 use zack_proto::parts::Part;
@@ -28,6 +32,7 @@ pub mod history;
 pub mod house;
 pub mod import;
 pub mod lists;
+pub mod map;
 pub mod pad;
 pub mod plan;
 pub mod props;
@@ -42,6 +47,7 @@ use adding::{Add, Adding};
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
 use lists::{By, Group, Lists};
+use map::{Map, MapAct};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
 use time::{Time, TimeAct};
@@ -56,9 +62,22 @@ pub enum Screen {
     Projects,
     Views,
     Wiki,
+    Access,
     Time,
     Agents,
     Settings,
+}
+/// The same thing twice: who may use what.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccessTab {
+    List,
+    Map,
+}
+/// The two pages of Agents & Vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentTab {
+    Agents,
+    Vault,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PTab {
@@ -357,6 +376,10 @@ pub enum Act {
     FoldPast(zack_proto::Id),
     /// Shows what happened before the oldest line.
     EarlierPast,
+    /// Folds and unfolds what was said on the open issue.
+    Talk,
+    /// Reads on from this step.
+    TalkFrom(u32),
     EditComment(String),
     Comment,
     /// Writes the n-th name of [`State::mentions`] into the comment.
@@ -386,14 +409,32 @@ pub enum Act {
     Nudge(String, Nudge),
     /// Writes these words into the house rules of the person, not saved yet.
     Always(String),
-    VaultTab(bool),
+    AgentTab(AgentTab),
+    /// Goes to Access as well.
+    AccessTab(AccessTab),
+    Map(MapAct),
     Collection(String),
     CopyPrompt,
     Sure(Option<String>),
     RevokeAgent(String),
-    Revoke(String),
+    Screen(crate::screens::ScreenAct),
+    /// Takes a way or a whole thing away from whoever has it.
+    End(End),
+    AddComputer,
+    /// A shell on the computer with this name.
+    VisitComputer(String),
     AddKey,
     Services,
+    /// What the server shows about a thing on the page Access, by its path there.
+    Thing(String),
+    /// Help somebody outside who shows us their screen: this contact, or nobody we know.
+    Help(String),
+    /// The page in the browser where folders are shared.
+    Folders,
+    /// Somebody outside: ask about this one, or see everything that is open to them.
+    Outside(On),
+    /// This computer does not hand out the folder any more.
+    StopShare(shares::Shared),
     OpenVault,
     Palette,
     /// Runs the result with this name, see `PalItem::id`.
@@ -462,6 +503,8 @@ pub enum Act {
     Connect,
     /// Start the sign-in in the browser, or start it again.
     SignIn,
+    /// Sends the agents away that this sign-in let onto this computer.
+    StopAgents(String),
     SignInCancel,
     /// Look around in the sample workspace.
     Sample,
@@ -543,6 +586,12 @@ enum Timer {
     Lease,
     /// A word about time on the screen is over, see [`State::ages`].
     Quiet,
+    /// Something on the map says something else by now.
+    Map,
+    /// A light on the map has arrived.
+    Light(u64),
+    /// The next press may end something again.
+    Ended,
     SavePage,
     /// The timer goes on.
     Minute,
@@ -646,6 +695,7 @@ pub fn access_label(min: u16) -> String {
 /// "2 h 14 min", the countdown of a lease.
 pub fn left(min: i64) -> String {
     match (min / 60, min % 60) {
+        (0, 0) => t!("map.under_a_minute").into(),
         (0, m) => t!("model.min", min = m),
         (h, 0) => format!("{h} h"),
         (h, m) => t!("state.h_min", h = h, m = m),
@@ -694,8 +744,24 @@ pub struct State {
     pub adding: Adding,
     pub speech: voice::Speech,
     pub clips: clips::Clips,
-    pub vault_tab: bool,
+    pub agent_tab: AgentTab,
+    pub access_tab: AccessTab,
+    pub map: Map,
     pub vault_unavailable: bool,
+    /// Who may use what, as the server said it the last time. None before the first answer.
+    pub allowed: Option<Access>,
+    /// The computers that reach each other, with what agents want at their screens.
+    pub computers: Option<Vec<zack_proto::road::Computer>>,
+    /// It could not be asked for since, so what is there may be old.
+    pub access_old: bool,
+    /// What somebody ended and the server has not answered. Until it did, it is still open.
+    pub ending: Vec<End>,
+    /// What the server did not end. It stays there and says so.
+    pub still_open: Vec<End>,
+    /// Whether these are over nobody knows, until the next list comes.
+    pub unconfirmed_ends: Vec<End>,
+    /// Something was ended just now, and the line below it may have moved up under the pointer.
+    ended: bool,
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
     pub team: bool,
@@ -761,6 +827,10 @@ pub struct State {
     refused_proof: Option<String>,
     /// What stands behind the open issue, at this version of it.
     pub proof: Option<(Remote, Looked)>,
+    /// What was said and done on the open issue, and whether it is unfolded.
+    pub talk: Option<TalkReadOutput>,
+    pub talk_open: bool,
+    talk_of: Option<Remote>,
     /// Where the agents are, and what about.
     places: Vec<zack_proto::runner::Place>,
     pub heard: Option<Said>,
@@ -809,6 +879,10 @@ pub struct State {
     pub(crate) refused: Option<String>,
     /// What the last sign-in left open about the agents on this computer.
     pub agents_open: Option<String>,
+    /// What agents want and do at the screens of the computers.
+    pub screens: crate::screens::Screens,
+    /// The agents from other computers that work on this one.
+    pub agents_here: Vec<crate::signin::Visitor>,
     pub live: Option<sync::Handle>,
     /// The desktop around the views: window, notifications, updates.
     pub shell: crate::platform::Shell,
@@ -941,8 +1015,17 @@ impl State {
             clips: clips::Clips::default(),
             house: house::Form::default(),
             speech: voice::Speech::default(),
-            vault_tab: false,
+            agent_tab: AgentTab::Agents,
+            access_tab: AccessTab::List,
+            map: Map::default(),
             vault_unavailable: false,
+            allowed: None,
+            computers: None,
+            access_old: false,
+            ending: vec![],
+            still_open: vec![],
+            unconfirmed_ends: vec![],
+            ended: false,
             ov: None,
             team: false,
             wall: false,
@@ -986,6 +1069,9 @@ impl State {
             awaiting_proof: vec![],
             refused_proof: None,
             proof: None,
+            talk: None,
+            talk_open: false,
+            talk_of: None,
             places: vec![],
             placing: None,
             heard: None,
@@ -1013,6 +1099,8 @@ impl State {
             legacy: vec![],
             refused: None,
             agents_open: None,
+            screens: Default::default(),
+            agents_here: vec![],
             live: None,
             shell: Default::default(),
             undo: vec![],
@@ -1047,6 +1135,8 @@ impl State {
     pub fn mock() -> Self {
         let mut s = Self::new(demo::db(), Theme::Dark, Accent::Steel);
         s.page = "payments".into();
+        s.allowed = Some(demo::access());
+        s.sample_keys();
         s.wiki_sync();
         s.pending.push((60.0, Timer::Lease));
         s
@@ -1197,6 +1287,33 @@ impl State {
             .filter(|a| !self.offline && self.in_browser(a))?;
         let request = &ask.remote.as_ref()?.id;
         Some(format!("{}/approve/{request}", self.live.as_ref()?.origin))
+    }
+    /// Where a link for somebody outside is made. Needs a server that can be reached and that knows it.
+    pub fn outside_page(&self, on: &On) -> Option<String> {
+        let live = self.live.as_ref().filter(|_| !self.offline)?;
+        let known = |r: Option<&Remote>| r.filter(|r| !r.id.is_empty()).map(|r| r.id.clone());
+        let about = match on {
+            On::App => String::new(),
+            On::Issues(ids) => {
+                let [id] = &ids[..] else { return None };
+                let issue = self.db.issue(id).filter(|i| !i.draft)?;
+                format!("/issue/{}", known(issue.remote.as_ref())?)
+            }
+            On::Project(id) => {
+                let project = self.db.project(id)?;
+                format!("/project/{}", known(project.remote.as_ref())?)
+            }
+            _ => return None,
+        };
+        Some(format!("{}/outside{about}", live.origin))
+    }
+    /// Where a customer gets a link to show their screen. Needs a server that can be reached.
+    pub fn help_page(&self, contact: &str) -> Option<String> {
+        let live = self.live.as_ref().filter(|_| !self.offline)?;
+        let known = self.db.contact(contact).and_then(|c| c.remote.as_ref());
+        let known = known.filter(|r| !r.id.is_empty());
+        let whom = known.map_or(String::new(), |r| format!("?contact={}", r.id));
+        Some(format!("{}/help{whom}", live.origin))
     }
     pub fn can_undo(&self) -> bool {
         self.kept.is_some() || !self.undo.is_empty()
@@ -1600,15 +1717,10 @@ impl State {
                 return self.send("key.grant", ask.remote.clone(), input);
             }
             (_, AskKind::Multi, _) => {
-                let on: Vec<_> = ask
-                    .opts
-                    .iter()
-                    .filter(|o| o.on)
-                    .map(|o| o.label.as_str())
-                    .collect();
+                let on: Vec<_> = ask.opts.iter().filter(|o| o.on).map(Opt::answer).collect();
                 json!({"type": "answer", "text": on.join(", ")})
             }
-            (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].label}),
+            (_, AskKind::Single, c) => json!({"type": "answer", "text": ask.opts[c].answer()}),
             // `resolve` and `renew` answer these.
             (
                 _,
@@ -1743,7 +1855,7 @@ impl State {
                     .collect(),
             ),
             Prop::Lead | Prop::Due => (
-                t!("model.lead"),
+                t!("linear-edit.lead"),
                 d.who
                     .iter()
                     .filter(|w| !w.gone && w.human)
@@ -1981,8 +2093,27 @@ impl State {
         });
         self.send_seen("issue.update", remote, json!({"patch": patch}), seen);
     }
+    /// Asks for what was said on the open issue, once for each of its versions, if an agent was there.
+    fn ask_talk(&mut self) {
+        let agent = |who: &str| self.db.person(who).is_some_and(|w| !w.human);
+        let open = self.open.as_deref().and_then(|id| self.db.issue(id));
+        let open = open.filter(|i| agent(&i.who) || i.act.iter().any(|a| agent(&a.who)));
+        let about = open.and_then(|i| i.remote.clone());
+        if self.live.is_none() || self.talk_of == about {
+            return;
+        }
+        let id = |of: &Option<Remote>| of.as_ref().map(|r| r.id.clone());
+        if id(&self.talk_of) != id(&about) {
+            (self.talk, self.talk_open) = (None, false);
+        }
+        if let (Some(live), Some(r)) = (&mut self.live, &about) {
+            live.talk(r.id.clone(), None);
+        }
+        self.talk_of = about;
+    }
     /// Asks for what stands behind the open issue, once for each of its versions.
     fn look(&mut self) {
+        self.ask_talk();
         use Stored::{Canceled, Done, InReview};
         let open = self.open.as_deref().and_then(|id| self.db.issue(id));
         let ended = open.filter(|i| matches!(i.stored, InReview | Done | Canceled));
@@ -2192,7 +2323,7 @@ impl State {
         self.item = Some(ask.id.clone());
         let words = p.input["reply"]["text"].as_str().unwrap_or_default();
         // An answer that was picked is picked again.
-        let picked = ask.kind == AskKind::Multi || ask.opts.iter().any(|o| o.label == words);
+        let picked = ask.kind == AskKind::Multi || ask.opts.iter().any(|o| o.answer() == words);
         let card = self.card(&ask);
         if !words.is_empty() && !picked && self.reply.get(&ask.id).is_none_or(|e| e.text.is_empty())
         {
@@ -2458,6 +2589,7 @@ impl State {
         }
         self.follow_page(&db);
         let old = std::mem::replace(&mut self.db, db);
+        self.map.forget();
         self.settle_lives();
         self.follow(&old);
         self.unfold();
@@ -2469,8 +2601,9 @@ impl State {
         self.repair();
         self.wiki_sync();
         self.leave_what_is_off(&old.off);
-        // Something changed in the workspace, and that can be one of these lines.
-        if let Some(h) = &mut self.heard {
+        // Something changed in the workspace, and that can be one of these lines. The same workspace
+        // again is only the answer to a question, and to ask then would never end.
+        if let Some(h) = self.heard.as_mut().filter(|_| old != self.db) {
             h.asked = false;
         }
         self.listen();
@@ -2483,7 +2616,9 @@ impl State {
         (s.offline, s.queued, s.ids) = (self.offline, self.queued, self.ids);
         s.legacy = std::mem::take(&mut self.legacy);
         s.agents_open = self.agents_open.take();
+        s.agents_here = std::mem::take(&mut self.agents_here);
         s.live = self.live.take();
+        s.map.keys_told = self.map.keys_told;
         s.locked = Some(text);
         s.cut_off = self.cut_off.take();
         // Closing the old workspace must not end the sign-in that is about to open one.
@@ -2679,8 +2814,18 @@ impl State {
             }
             Act::Services if !self.offline => {
                 let live = self.live.as_ref();
-                live.map(|l| format!("{}/tools", l.origin))
+                live.map(|l| format!("{}/access", l.origin))
             }
+            Act::Thing(path) if !self.offline => {
+                let live = self.live.as_ref();
+                live.map(|l| format!("{}{path}", l.origin))
+            }
+            Act::Help(contact) => self.help_page(contact),
+            Act::Folders if !self.offline => {
+                let live = self.live.as_ref();
+                live.map(|l| format!("{}/folders", l.origin))
+            }
+            Act::Outside(on) => self.outside_page(on),
             _ => None,
         };
         if let Some(url) = page {
@@ -2688,6 +2833,20 @@ impl State {
         }
         if let Act::OpenUrl(u) = &act {
             self.open_page(u, tx);
+        }
+        let visit = match &act {
+            Act::AddComputer => Some(vec!["computer", "add"]),
+            // The name comes from the server, and nothing else of it may get into a command.
+            Act::VisitComputer(name) if zack_proto::road::is_name(name) => Some(vec!["on", name]),
+            _ => None,
+        };
+        if let Some(args) = visit {
+            use crate::platform::terminal;
+            let zack = self.live.is_some().then(crate::signin::cli).flatten();
+            if !zack.is_some_and(|zack| terminal::open(&zack, &args)) {
+                tx.copy(format!("zack {}", args.join(" ")));
+                self.say(t!("access.paste_into_a_terminal"), ToastAct::None);
+            }
         }
         if let Act::CopyAddress(u) = &act {
             tx.copy(u.clone());
@@ -2709,7 +2868,11 @@ impl State {
             Act::Jump(k) => Some(*k),
             _ => None,
         };
+        let asked = self.asked_from_map();
         self.apply(act);
+        self.sample_keys();
+        self.map.forget();
+        self.back_to_map(asked);
         self.landed();
         let field = self.field();
         if let Some(key) = self.contacts.focus.take().or(self.time.focus.take()) {
@@ -2769,6 +2932,9 @@ impl State {
         {
             tx.scroll_into_view(row);
         }
+        if self.look_at_map() {
+            crate::views::motion::unasked(tx);
+        }
         if rows != self.layout() {
             tx.scroll_into_view("tab-on");
         }
@@ -2818,6 +2984,18 @@ impl State {
         if let Some(live) = &self.live {
             live.lives(self.wants_lives(tx.window_visible()));
         }
+        // One that is set already stays: what it was for can be over by now, and not drawn yet.
+        let set = self.timers.iter().find(|t| matches!(t.1, Timer::Map));
+        let set = set.filter(|_| self.shows_keys());
+        let set = set.map(|t| (t.0 - now).max(0.0));
+        self.timers.retain(|t| !matches!(t.1, Timer::Map));
+        if let Some(turns) = set
+            .into_iter()
+            .chain(self.map_turns())
+            .min_by(f64::total_cmp)
+        {
+            self.after(turns, Timer::Map);
+        }
         let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Minute));
         if !ticks && self.time_ticks() {
             let first = self.first_tick();
@@ -2827,6 +3005,48 @@ impl State {
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
         if let Some(due) = self.timers.iter().map(|t| t.0).min_by(f64::total_cmp) {
             tx.wake_at(due);
+        }
+    }
+    /// Whether the time a key has left is on screen.
+    fn shows_keys(&self) -> bool {
+        self.screen == Screen::Access && !self.unseen()
+    }
+    /// It is over. What the map shows of it goes in the same moment.
+    fn take_away(&mut self, end: &End) {
+        if let Some(all) = &mut self.allowed {
+            all.take(end);
+        }
+        if end.kind == What::Key {
+            self.finally(|db| {
+                db.leases.retain(|l| demo::key_id(&l.id) != end.thing);
+            });
+        }
+        self.map.forget();
+    }
+    /// In the sample workspace nobody else says which keys are open.
+    fn sample_keys(&mut self) {
+        if let Some(all) = self.allowed.as_mut().filter(|_| self.live.is_none()) {
+            all.things.retain(|t| t.kind != What::Key);
+            all.things.extend(demo::keys(&self.db));
+        }
+    }
+    /// Whether the second half of a double click would end the next line as well.
+    fn ended_just_now(&mut self) -> bool {
+        let just = std::mem::replace(&mut self.ended, true);
+        if !just {
+            self.after(0.4, Timer::Ended);
+        }
+        just
+    }
+    /// The worker asks for them only while that is so.
+    fn tell_keys(&mut self) {
+        let shows = self.shows_keys();
+        if shows != self.map.keys_told
+            && let Some(live) = &mut self.live
+        {
+            live.vault(shows);
+            live.access(shows);
+            self.map.keys_told = shows;
         }
     }
     /// Rune calls this on wakes. Returns whether anything visible changed.
@@ -2844,12 +3064,14 @@ impl State {
         self.timers = later;
         if !due.is_empty() {
             let before = self.known();
+            self.map.forget();
             for (_, t) in due {
                 changed |= self.fire(t);
             }
             self.arrived(&before, now);
         }
         changed |= self.window(tx.window_visible());
+        self.tell_keys();
         changed |= self.hear_sign_in(tx);
         changed |= self.hear_files(tx);
         changed |= self.hear_voice(tx);
@@ -2874,6 +3096,10 @@ impl State {
         changed |= self.keep_hint();
         if self.newcomer != newcomer {
             crate::views::motion::unasked(tx);
+        }
+        if self.look_at_map() {
+            crate::views::motion::unasked(tx);
+            changed = true;
         }
         self.arm(tx);
         changed
@@ -2948,20 +3174,49 @@ impl State {
         }
         heard
     }
+    /// What was read on goes between what is there already.
+    fn talk_told(&mut self, from: Option<u32>, mut found: TalkReadOutput) {
+        if let Some(old) = self.talk.take().filter(|_| from.is_some()) {
+            let new: HashSet<u32> = found.steps.iter().map(|step| step.n).collect();
+            let old = old.steps.into_iter().filter(|step| !new.contains(&step.n));
+            found.steps.extend(old);
+            found.steps.sort_by_key(|step| step.n);
+        }
+        self.talk = Some(found);
+    }
     fn take_in(&mut self, news: Vec<sync::News>) -> bool {
         let before = self.before_news();
         let mut closed = false;
         // Every round tells these, and mostly nothing new.
         let quiet = |n: &_| {
-            use sync::News::*;
-            matches!(n, Link { .. } | VaultUnavailable(_) | Now(_) | Lost)
+            use sync::News::{Access, AgentsHere, Computers, Link, Lost, Now, VaultUnavailable};
+            matches!(
+                n,
+                Link { .. }
+                    | VaultUnavailable(_)
+                    | Access(_)
+                    | Computers(_)
+                    | AgentsHere(_)
+                    | Now(_)
+                    | Lost
+            )
         };
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, failed, s.past.failed)
+            let access = (s.allowed.clone(), s.access_old);
+            (
+                link,
+                s.vault_unavailable,
+                s.computers.clone(),
+                s.agents_here.clone(),
+                access,
+                failed,
+                s.past.failed,
+            )
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
+        let asked = self.asked_from_map();
         let mut moved = false;
         for n in news {
             match n {
@@ -2973,6 +3228,38 @@ impl State {
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
+                sync::News::Computers(found) => self.computers = found,
+                sync::News::AgentsHere(found) => self.agents_here = found,
+                sync::News::Access(found) => {
+                    self.access_old = found.is_none();
+                    // The last list stays, and says that it is old. An empty one would say that
+                    // nobody may use anything.
+                    if found.is_some() && self.allowed != found {
+                        self.allowed = found;
+                    }
+                    // A new list knows what became of an end without an answer.
+                    if !self.access_old {
+                        for end in std::mem::take(&mut self.unconfirmed_ends) {
+                            match self.allowed.as_ref().is_some_and(|all| all.holds(&end)) {
+                                true => self.still_open.push(end),
+                                false => self.take_away(&end),
+                            }
+                        }
+                    }
+                    let things = self.allowed.iter().flat_map(|all| &all.things);
+                    let there: Vec<_> = things.map(|t| (t.kind, t.id)).collect();
+                    self.still_open
+                        .retain(|e| there.contains(&(e.kind, e.thing)));
+                    self.map.forget();
+                }
+                sync::News::Ended(end, done) => {
+                    self.ending.retain(|e| *e != end);
+                    match done {
+                        sync::Ended::Done => self.take_away(&end),
+                        sync::Ended::Refused => self.still_open.push(end),
+                        sync::Ended::Unknown => self.unconfirmed_ends.push(end),
+                    }
+                }
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Moved(id, moved) => {
                     if let Some(moved) = self.clip_moved(id, moved) {
@@ -3153,6 +3440,11 @@ impl State {
                     }
                 }
                 sync::News::Changed(issues) => self.files_changed(&issues),
+                sync::News::Talk(id, from, found) => {
+                    if self.talk_of.as_ref().is_some_and(|r| r.id == id) {
+                        self.talk_told(from, *found);
+                    }
+                }
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
@@ -3167,6 +3459,8 @@ impl State {
             }
         }
         self.after_news(before, closed);
+        // Answered in the browser, the question is gone from here too.
+        self.back_to_map(asked);
         changed || moved || was != told(self)
     }
     /// The questions and the agents there are.
@@ -3255,6 +3549,9 @@ impl State {
                 true
             }
             Timer::Quiet => self.ages().is_some(),
+            Timer::Map => self.screen == Screen::Access,
+            Timer::Light(id) => self.light_out(id),
+            Timer::Ended => std::mem::take(&mut self.ended),
             Timer::Minute => self.time_tick(),
             Timer::Lease => {
                 self.finally(|db| {
@@ -3262,7 +3559,8 @@ impl State {
                     db.leases.retain(|l| l.min > 0);
                 });
                 self.after(60.0, Timer::Lease);
-                self.screen == Screen::Agents && self.vault_tab
+                self.sample_keys();
+                self.shows_keys()
             }
         }
     }
@@ -3297,6 +3595,8 @@ impl State {
                     session: None,
                     heard: None,
                     t3: None,
+                    moved: None,
+                    seen: None,
                 };
                 db.agents.push(a);
             }
@@ -3515,6 +3815,8 @@ impl State {
                 | Act::Import
                 | Act::Pad(_)
                 | Act::Plan(plan::Do::Save | plan::Do::NoDay | plan::Do::Own(_))
+                | Act::Help(_)
+                | Act::Outside(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Language(_)
@@ -3542,9 +3844,7 @@ impl State {
             return;
         }
         let place = self.place();
-        if self.sure.is_some()
-            && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
-        {
+        if self.sure.is_some() && !matches!(act, Act::Sure(_) | Act::RevokeAgent(_) | Act::End(_)) {
             self.sure = None;
         }
         // Letters of the open page never wait for longer than the next action.
@@ -3555,7 +3855,6 @@ impl State {
         self.tidy(place);
     }
     fn act(&mut self, act: Act) {
-        let was_vault = self.screen == Screen::Agents && self.vault_tab;
         match act {
             Act::Go(Screen::Wiki) if self.off(Part::Wiki) => {
                 self.ov = None;
@@ -4092,6 +4391,12 @@ impl State {
                 self.repair();
                 self.send("proposal.resolve", remote, json!({"decision": "reject"}));
             }
+            Act::Talk => self.talk_open = !self.talk_open,
+            Act::TalkFrom(n) => {
+                if let (Some(live), Some(r)) = (&mut self.live, &self.talk_of) {
+                    live.talk(r.id.clone(), Some(n));
+                }
+            }
             Act::UndoActivity(id, n) => {
                 let event = self
                     .db
@@ -4251,7 +4556,12 @@ impl State {
                     self.always(&words);
                 }
             }
-            Act::VaultTab(v) => self.vault_tab = v,
+            Act::AgentTab(v) => self.agent_tab = v,
+            Act::AccessTab(v) => {
+                self.apply(Act::Go(Screen::Access));
+                self.access_tab = v;
+            }
+            Act::Map(a) => self.map_do(a),
             Act::Collection(c) => {
                 if !self.cols.remove(&c) {
                     self.cols.insert(c);
@@ -4287,17 +4597,25 @@ impl State {
                 });
                 self.say(t!("state.no_longer_has_access", id = id), ToastAct::None);
             }
-            Act::Revoke(id) => {
-                let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {
+            Act::End(end) => {
+                self.sure = None;
+                if self.ended_just_now() {
                     return;
-                };
-                self.secure(|db| db.leases.retain(|x| x.id != id));
-                self.say(
-                    t!("state.revoked_for", key = l.key, who = l.who),
-                    ToastAct::None,
-                );
-                self.send("key.revoke", l.remote, json!({}));
+                }
+                if let Some(live) = &mut self.live {
+                    if !self.ending.contains(&end) {
+                        self.still_open.retain(|e| *e != end);
+                        self.unconfirmed_ends.retain(|e| *e != end);
+                        self.ending.push(end);
+                        live.end(end);
+                    }
+                } else {
+                    self.take_away(&end);
+                }
             }
+            Act::Screen(act) => self.screen(act),
+            // In a terminal, see `run`.
+            Act::AddComputer | Act::VisitComputer(_) => {}
             Act::AddKey => self.say(
                 if self.offline {
                     t!("state.needs_a_connection_keys_are")
@@ -4306,17 +4624,33 @@ impl State {
                 },
                 ToastAct::None,
             ),
-            Act::Services => self.say(
+            Act::StopShare(one) => match shares::stop(&one) {
+                Ok(()) => {
+                    self.shell.shared.retain(|other| *other != one);
+                    let name = one.folder.rsplit(['/', '\\']).next().unwrap_or_default();
+                    self.say(t!("files.app_stopped", name = name), ToastAct::None);
+                }
+                Err(why) => self.say(why, ToastAct::None),
+            },
+            Act::Folders => self.say(
                 if self.offline {
-                    t!("hub.app_offline")
+                    t!("files.app_offline")
                 } else {
-                    t!("hub.app_browser")
+                    t!("files.app_browser")
+                },
+                ToastAct::None,
+            ),
+            Act::Services | Act::Thing(_) => self.say(
+                if self.offline {
+                    t!("access.needs_a_connection")
+                } else {
+                    t!("access.goes_on_in_the_browser")
                 },
                 ToastAct::None,
             ),
             Act::OpenVault => {
                 self.apply(Act::Go(Screen::Agents));
-                self.vault_tab = true;
+                self.agent_tab = AgentTab::Vault;
             }
             Act::Palette => {
                 self.query.clear();
@@ -4616,6 +4950,11 @@ impl State {
                 self.ov = Some(Overlay::Connect);
             }
             Act::SignIn => self.sign_in(),
+            Act::StopAgents(profile) => {
+                if let Some(live) = &mut self.live {
+                    live.stop_agents(profile);
+                }
+            }
             Act::SignInCancel => {
                 // Behind the sign-in is still the workspace that was open.
                 let behind = self.live.is_some();
@@ -4655,7 +4994,16 @@ impl State {
                 }
                 self.toast = None;
             }
-            Act::OpenUrl(_) | Act::PickFiles | Act::SaveFile(_) | Act::PickImport => {}
+            Act::OpenUrl(_)
+            | Act::Help(_)
+            | Act::PickFiles
+            | Act::SaveFile(_)
+            | Act::PickImport => {}
+            Act::Outside(on) => {
+                if self.outside_page(&on).is_none() {
+                    self.say(t!("rooms.needs_a_connection"), ToastAct::None);
+                }
+            }
             Act::Import => self.bring_in(),
             Act::Pad(a) => self.pad(a),
             Act::AllHeard(all) => {
@@ -4677,12 +5025,7 @@ impl State {
             Act::Clip(clip) => self.clip(clip),
             Act::Time(a) => self.act_time(a),
         }
-        let vault = self.screen == Screen::Agents && self.vault_tab;
-        if was_vault != vault
-            && let Some(live) = &mut self.live
-        {
-            live.vault(vault);
-        }
+        self.tell_keys();
         if !self.awaiting_proof.is_empty() {
             self.ov = Some(Overlay::Evidence);
         }
@@ -5335,14 +5678,26 @@ fn answer(
     let from = db.name(&a.from).to_string();
     let issue = db.called(&a.issue);
     let label = |n: usize| a.opts.get(n).map(|o| o.label.clone()).unwrap_or_default();
+    let vault = db.vault.clone();
+    // Keys of two collections can have one name, so a card names both.
+    let place = |key: &str| {
+        let named = key.split_once('/').map(|k| k.0);
+        let holds = |c: &&Collection| match named {
+            Some(slug) => c.name.eq_ignore_ascii_case(slug),
+            None => c.keys.iter().any(|k| k.0 == key),
+        };
+        let found = vault.iter().find(holds);
+        found.map(|c| c.name.clone()).unwrap_or_default()
+    };
     let lease = |n: usize, key: &str, who: &str, machine: String| Lease {
         id: format!("{tag}-{n}"),
         key: key.into(),
         who: who.into(),
         machine,
         min: i64::from(min),
-        all: false,
-        remote: None,
+        from: place(key),
+        given: Some(i64::from(min)),
+        ..Lease::default()
     };
     let machine = |db: &Db, who: &str| db.agent(who).map(|x| x.machine.clone()).unwrap_or_default();
     let mut stored = Some(Stored::InProgress);

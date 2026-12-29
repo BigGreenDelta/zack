@@ -2935,18 +2935,21 @@ async fn mcp_handshake_and_catalogs_are_frozen_bytes() {
 /// slow or gone gets the list as it always was, and nobody waits long for that.
 #[tokio::test]
 async fn the_web_is_listed_where_the_server_has_it() {
-    let health = |web: Value| json!({"status":"ok","meta":{"version":"1.0.0","web":web}});
+    let health = |web: Value, browser: bool| json!({"status":"ok","meta":{"version":"1.0.0","web":web,"browser":browser}});
     let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
     let ops = tool(2, "zack_read", json!({"op":"ops"}));
     let search = json!({"op":"web.search","input":{"query":"axum release"}});
-    for (web, status, listed) in [
-        (json!(true), 200, true),
-        (json!(false), 200, false),
-        (json!(null), 200, false),
-        (json!(true), 0, false),
+    use zack_proto::WebAccess::{Browses, None as Nothing, Reads};
+    for (web, browser, status, access) in [
+        (json!(true), false, 200, Reads),
+        (json!(true), true, 200, Browses),
+        (json!(false), true, 200, Nothing),
+        (json!(null), false, 200, Nothing),
+        (json!(true), true, 0, Nothing),
     ] {
+        let listed = access != Nothing;
         let bench = Bench::new();
-        let answer = health(web);
+        let answer = health(web, browser);
         let mock = bench
             .mock(move |call| match &*call.target {
                 "/api/health" if status == 0 => Answer::Hangup,
@@ -2971,6 +2974,15 @@ async fn the_web_is_listed_where_the_server_has_it() {
         assert_eq!(mock.op("web.search")[0].json(), search["input"]);
         let names = out(&bench.zack(&["ops"], "").await);
         assert_eq!(names.contains("web.read"), listed, "{names}");
+        assert_eq!(names.contains("web.browse"), access == Browses, "{names}");
+        let open = ["web", "browse", "open", "--url", "https://example.com/"];
+        let run = bench.zack(&open, "").await;
+        assert!(run.status.success(), "{}", err(&run));
+        let sent = &mock.op("web.browse")[0];
+        assert_eq!(
+            sent.json(),
+            json!({"act":"open","url":"https://example.com/"})
+        );
         let about = bench.zack(&["ops", "--name", "web.read"], "").await;
         assert_eq!(about.status.success(), listed, "{}", err(&about));
 
@@ -3882,7 +3894,8 @@ async fn ops_names_all_and_explains_one() {
             "request.stop",
             "key.revoke",
             "key.receive",
-            "key.call"
+            "key.call",
+            "screen.use",
         ]
     );
     let call = out(&run(&["--name", "key.call"]).await);
@@ -5153,6 +5166,10 @@ impl Desk {
                         // All that this server says, and what it does not take at the moment.
                         all if all["down"].as_str().is_some_and(|down| at.contains(down)) => {
                             refused(503, "unavailable")
+                        }
+                        // It takes the call and never says anything.
+                        all if all["hangs"].as_str().is_some_and(|name| at.contains(name)) => {
+                            Answer::Stream(String::new())
                         }
                         all if all["old"] == true && at.contains("held") => {
                             refused(400, "invalid_input")

@@ -10,6 +10,7 @@ use crate::theme::Tokens;
 use rune::{Align, Color, El, Side as Edge, col, el, row, text_input};
 use zack_i18n::worded;
 use zack_proto::nudge::Nudge;
+use zack_proto::{StepKind, TalkReadOutput, TalkStep};
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -140,6 +141,9 @@ pub fn view(s: &State) -> El {
         .children(props::children(s, i))
         .children(props::relations(s, i))
         .children(files::files(s));
+    if let Some(talk) = &s.talk {
+        body = body.child(conversation(s, talk));
+    }
     body = body.child(activity(s, i));
     let input = text_input(&s.comment, BODY)
         .key("comment")
@@ -386,6 +390,104 @@ fn facts(t: &Tokens, label: &str, rows: Vec<(&'static str, String, Color)>) -> E
                     .min_w(0.0),
                 )
         }))
+}
+
+/// What was said and done before, by the person and by each agent that had the issue. Folded, because
+/// it is long and seldom needed.
+fn conversation(s: &State, talk: &TalkReadOutput) -> El {
+    let t = &s.t;
+    let mut note = tn!("talk.steps", talk.total);
+    if talk.keys > 0 {
+        note += &format!(", {}", tn!("talk.keys", talk.keys));
+    }
+    let arrow = if s.talk_open {
+        &icons::DOWN
+    } else {
+        &icons::RIGHT
+    };
+    let head = row()
+        .h(28.0)
+        .mx(-8.0)
+        .px(8.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .hover_fill(t.hover)
+        .child(txt(t!("talk.conversation"), BOLD, t.ink))
+        .child(txt(&note, num(BODY), t.ink3))
+        .child(gap())
+        .child(ic(arrow, 14.0, t.ink3))
+        .key("conversation")
+        .role("button")
+        .label(format!("{}, {note}", t!("talk.conversation")))
+        .expanded(s.talk_open)
+        .on_press(on(Act::Talk));
+    let all = col().mt(20.0).child(focusable(head, t));
+    if !s.talk_open {
+        return all;
+    }
+    let mut rows = vec![];
+    let mut next = 1;
+    let missing = |from: u32, to: u32| {
+        let name = tn!("talk.show_more", to - from);
+        row().child(button(t, Kind::Quiet, None, &name, "", Act::TalkFrom(from)))
+    };
+    let mut last = "";
+    for step in &talk.steps {
+        if step.n > next {
+            rows.push(missing(next, step.n));
+            last = "";
+        }
+        next = step.n + 1;
+        let spoken = matches!(step.kind, StepKind::Person | StepKind::Agent);
+        if spoken && last != step.by {
+            let at = step
+                .at
+                .map(|at| worded(&ago(&at.to_rfc3339())).into_owned())
+                .unwrap_or_default();
+            let who = row()
+                .pt(8.0)
+                .items_center()
+                .child(txt(&step.by, MEDIUM, t.ink));
+            rows.push(who.child(gap()).child(txt(at, num(META), t.ink3)));
+            last = &step.by;
+        }
+        rows.push(said(t, step));
+    }
+    if next <= talk.total {
+        rows.push(missing(next, talk.total + 1));
+    }
+    all.child(col().mt(4.0).gap(6.0).children(rows))
+}
+fn said(t: &Tokens, step: &TalkStep) -> El {
+    let (first, more) = step.text.split_once('\n').unwrap_or((&step.text, ""));
+    match step.kind {
+        StepKind::Person | StepKind::Agent => para(&step.text, BODY, t.ink).selectable(true),
+        StepKind::Files => row()
+            .gap(8.0)
+            .items_start()
+            .child(txt(t!("talk.changed"), META.lh(18.0), t.ink3))
+            .child(para(&step.text, MONO, t.ink2).grow(1.0).w(0.0).min_w(0.0)),
+        StepKind::Command => {
+            let mut head = row().gap(8.0).child(cut(first, MONO, t.ink2)).child(gap());
+            if step.failed == Some(true) {
+                head = head.child(txt(t!("talk.failed"), META.lh(18.0), t.needs.ink));
+            }
+            // How it ended is at the end.
+            let more: Vec<&str> = more.trim_end().lines().collect();
+            let end = more[more.len().saturating_sub(3)..].join("\n");
+            let e = col()
+                .px(10.0)
+                .py(6.0)
+                .radius(6.0)
+                .border(1.0, t.line)
+                .child(head);
+            match end.is_empty() {
+                true => e,
+                false => e.child(para(end, MONO, t.ink3).selectable(true)),
+            }
+        }
+    }
 }
 
 /// What was said and what happened, newest first.

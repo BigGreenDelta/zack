@@ -114,7 +114,12 @@ async fn a_mention_reaches_the_person_it_names() {
         // The page has the same button for it, and none for a question.
         let path = format!("/approve/{id}");
         let page = lab.get(&path, &mara_cookie).await.is(200);
-        assert_eq!(page.body.contains("value=\"seen\""), notice, "{}", page.body);
+        assert_eq!(
+            page.body.contains("value=\"seen\""),
+            notice,
+            "{}",
+            page.body
+        );
         if notice {
             let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
             let fields = [("csrf", &*csrf), ("rev", &*rev), ("action", "seen")];
