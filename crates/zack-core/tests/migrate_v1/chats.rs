@@ -243,3 +243,20 @@ async fn filed_chat_wins_over_an_earlier_failed_upload() {
         }
     }).await;
 }
+
+#[tokio::test]
+async fn removed_owner_chats_are_counted_separately() {
+    between_databases(|source,target| async move {
+        let (v1,v2) = seeded(&source,&target).await;
+        sqlx::raw_sql(r#"CREATE TABLE source(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),created_at timestamptz DEFAULT '2025-02-01Z',
+                created_by uuid, kind text, title text, text text, meta jsonb);
+            INSERT INTO source(created_by,kind,title,text,meta)
+            SELECT id,'transcript','Chat','Text','{"origin":"fast-save"}' FROM actor WHERE handle IN ('gone','ada')"#).execute(&v1).await.unwrap();
+        for dry in [true,false,false] {
+            let result=migrate_v1(&source,Some(&v2),dry,Some(KEK),None).await.unwrap();
+            assert!(result.blockers.is_empty(),"{:?}",result.blockers);
+            assert_eq!(json!(result.saved_chats)["removed_owner"],1);
+        }
+        assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats").await,2);
+    }).await;
+}

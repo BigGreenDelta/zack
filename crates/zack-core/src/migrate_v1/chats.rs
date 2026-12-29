@@ -9,6 +9,7 @@ pub struct Report {
     pub by_state: BTreeMap<String, u64>,
     pub archive_only: BTreeMap<&'static str, u64>,
     pub deleted_in_v2: u64,
+    pub removed_owner: u64,
     pub duplicate_addresses: u64,
 }
 
@@ -200,6 +201,11 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
         .filter(|a| a["kind"] == "human")
         .filter_map(|a| uuid(a, "id"))
         .collect();
+    let removed: HashSet<_> = actors
+        .iter()
+        .filter(|a| a["kind"] == "human" && time(a, "removed_at").is_some())
+        .filter_map(|a| uuid(a, "id"))
+        .collect();
     let people = actors
         .iter()
         .filter_map(|a| {
@@ -227,6 +233,9 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
     for row in source.rows("source") {
         match chat(row, &people, &jobs, &pages) {
             Ok(saved) => {
+                if uuid(&saved, "owner_id").is_some_and(|owner| removed.contains(&owner)) {
+                    report.removed_owner += 1;
+                }
                 let id = uuid(row, "id").unwrap();
                 // Never print a free-form transcript line or path as a report key.
                 let app = saved["app"]
