@@ -226,6 +226,34 @@ pub(crate) async fn mine(app: &App, caller: &Caller, purpose: Purpose) -> Result
         signed_in: google::signed_in(&mut tx, p.workspace, p.actor, purpose).await?,
     })
 }
+/// Everybody here, `first` first.
+pub(crate) async fn team(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    first: Id,
+) -> Result<Vec<Somebody>, ErrorCode> {
+    let rows = sqlx::query(
+        "SELECT a.id,a.name,a.kind='human' AS human,o.name AS of,
+           a.owner_id IS NOT DISTINCT FROM $2 AS mine FROM actors a
+         LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
+         WHERE a.workspace_id=$1 AND a.enabled AND a.archived_at IS NULL
+           AND (o.id IS NULL OR (o.enabled AND o.archived_at IS NULL))
+         ORDER BY a.id<>$2,a.owner_id IS DISTINCT FROM $2,a.kind<>'human',lower(a.name),a.id LIMIT 200",
+    )
+    .bind(workspace)
+    .bind(first)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let somebody = |row: &sqlx::postgres::PgRow| Somebody {
+        id: row.get("id"),
+        name: row.get("name"),
+        human: row.get("human"),
+        of: row.get("of"),
+        mine: row.get("mine"),
+    };
+    Ok(rows.iter().map(somebody).collect())
+}
 pub(crate) async fn show(
     app: &App,
     caller: &Caller,
@@ -236,16 +264,11 @@ pub(crate) async fn show(
     shown(&mut tx, p.workspace, p.actor, slug).await
 }
 /// How far a person may go with a service, or one of their agents.
-pub(crate) struct Reach {
+struct Reach {
     pub server: Id,
     pub level: Level,
-    pub agent: bool,
 }
-pub(crate) async fn reach(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    person: Id,
-) -> Result<Vec<Reach>, ErrorCode> {
+async fn reach(tx: &mut Tx<'_>, workspace: Id, person: Id) -> Result<Vec<Reach>, ErrorCode> {
     let agents: Vec<Id> = sqlx::query_scalar(
         "SELECT id FROM actors WHERE workspace_id=$1 AND owner_id=$2 AND kind='agent' AND enabled
            AND archived_at IS NULL",
@@ -261,7 +284,6 @@ pub(crate) async fn reach(
         all.extend(open.into_iter().map(|pass| Reach {
             server: pass.object,
             level: pass.level,
-            agent: actor != person,
         }));
     }
     Ok(all)
@@ -294,19 +316,7 @@ async fn shown(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    let team = sqlx::query(
-        "SELECT a.id,a.name,a.kind='human' AS human,o.name AS of,
-           a.owner_id IS NOT DISTINCT FROM $2 AS mine FROM actors a
-         LEFT JOIN actors o ON o.workspace_id=a.workspace_id AND o.id=a.owner_id
-         WHERE a.workspace_id=$1 AND a.enabled AND a.archived_at IS NULL
-           AND (o.id IS NULL OR (o.enabled AND o.archived_at IS NULL))
-         ORDER BY a.id<>$2,a.owner_id IS DISTINCT FROM $2,a.kind<>'human',lower(a.name),a.id LIMIT 200",
-    )
-    .bind(workspace)
-    .bind(person)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
+    let team = team(tx, workspace, person).await?;
     let given = rights::given(tx, workspace, PassKind::Service, &[server.id]).await?;
     let ends: Vec<Id> = given.iter().filter_map(|pass| pass.issue).collect();
     let issues: Vec<(Id, i64)> =
@@ -335,15 +345,6 @@ async fn shown(
         given,
         issues: issues.into_iter().collect(),
         level,
-        team: team
-            .iter()
-            .map(|row| Somebody {
-                id: row.get("id"),
-                name: row.get("name"),
-                human: row.get("human"),
-                of: row.get("of"),
-                mine: row.get("mine"),
-            })
-            .collect(),
+        team,
     }))
 }

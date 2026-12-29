@@ -461,7 +461,11 @@ pub async fn session_beat(
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
-    let issue = Box::pin(crate::now::at_work(tx, &viewer, input.issue)).await?;
+    // Whoever waits is not at work, and hears when what it waits for can go on.
+    let issue = match input.state {
+        Presence::WaitingForHuman => input.issue,
+        _ => Box::pin(crate::now::at_work(tx, &viewer, input.issue)).await?,
+    };
     // An unchanged beat that is still fresh only moves last_seen. Coming back from stale is news.
     let same: Option<Id> = sqlx::query_scalar(
         "UPDATE agent_sessions SET last_seen=clock_timestamp() WHERE workspace_id=$1 AND connection_id=$2 AND session_id=$3
@@ -586,10 +590,10 @@ macro_rules! canonical {
 fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
         MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave TimeList TimeSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
-        IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
+        IssueRelate IssueComment TalkRead ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
-        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave ToolFind ToolCall)
+        KeyGrant KeyExtend KeyRevoke KeyRedeem KeySsh KeyReceive ConnectorList ConnectorSave ToolFind ToolCall FileFind FileRead)
     .map(Zeroizing::new)
     .map_err(|_| InvalidInput)
 }
@@ -867,6 +871,7 @@ async fn replayed(
         | Input::TimeList(_)
         | Input::IssueList(_)
         | Input::IssueGet(_)
+        | Input::TalkRead(_)
         | Input::ProposalList(_)
         | Input::PageGet(_)
         | Input::PageHistory(_)
@@ -878,6 +883,8 @@ async fn replayed(
         | Input::ConnectorList(_)
         | Input::ToolFind(_)
         // The server makes these calls itself.
-        | Input::ToolCall(_) => Err(Unavailable),
+        | Input::ToolCall(_)
+        | Input::FileFind(_)
+        | Input::FileRead(_) => Err(Unavailable),
     }
 }

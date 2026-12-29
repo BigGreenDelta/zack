@@ -4471,6 +4471,33 @@ async fn sweeps(url: String) {
         "nothing is due"
     );
 
+    // What was said about an issue stays for a month after it is closed.
+    let talks = "SELECT count(*) FROM talks WHERE workspace_id=$1";
+    w.sql(
+        "INSERT INTO runs(workspace_id,issue_id,actor_id,connection_id,seq)
+           SELECT i.workspace_id,i.id,c.actor_id,c.id,1 FROM issues i JOIN LATERAL
+             (SELECT * FROM connections c WHERE c.workspace_id=i.workspace_id LIMIT 1) c ON true
+           WHERE i.workspace_id=$1 AND i.title IN ('Source','Later')",
+    )
+    .await;
+    w.sql("INSERT INTO talks(workspace_id,run_id,steps,keys) SELECT workspace_id,id,'[]',0 FROM runs WHERE workspace_id=$1").await;
+    // From the last change of its status, whatever else was changed after that.
+    let closed = async |days: i32| {
+        w.sql(&format!("UPDATE audit_events SET created_at=now()-interval '{days} days' WHERE workspace_id=$1
+            AND subjects[1]=(SELECT 'issue:'||id FROM issues WHERE workspace_id=$1 AND title='Source')")).await;
+        sweep::run_sweep_once(&core).await.unwrap();
+        w.count(talks).await
+    };
+    assert_eq!(closed(31).await, 2);
+    w.sql("UPDATE issues SET status='done' WHERE workspace_id=$1 AND title='Source'")
+        .await;
+    assert_eq!(closed(29).await, 2);
+    assert_eq!(closed(31).await, 1);
+    w.sql(
+        "UPDATE issues SET status='todo',updated_at=now() WHERE workspace_id=$1 AND title='Source'",
+    )
+    .await;
+
     let since = w.head().await;
     for sql in [
         "UPDATE proposals SET expires_at=now()-interval '1 second' WHERE workspace_id=$1",

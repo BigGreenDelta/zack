@@ -482,6 +482,18 @@ impl Dir {
         Ok(child)
     }
 
+    /// A regular file to read, whoever it belongs to and whoever else can open it.
+    pub fn file(&self, name: impl AsRef<OsStr>) -> Result<File> {
+        let name = name.as_ref();
+        let path = self.path.join(name);
+        // Without O_NONBLOCK a pipe would block before its type can be checked.
+        let flags = Access::Read.flags() | sys::O_NOFOLLOW | sys::O_NONBLOCK;
+        let file = self
+            .open_at(name, flags, 0)
+            .map_err(|e| self.explain(name, e, false))?;
+        check_type(&path, &file.metadata().at(path.display())?, false)?;
+        Ok(file)
+    }
     /// A regular 0600 file of the effective user.
     pub fn private_file(&self, name: impl AsRef<OsStr>, access: Access) -> Result<File> {
         let name = name.as_ref();

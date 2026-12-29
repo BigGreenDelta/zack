@@ -1002,7 +1002,7 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "slug" => t!("overlays.slug"),
         "tier" => t!("state.kind"),
         "side" => t!("overlays.side"),
-        "lead_id" => t!("model.lead"),
+        "lead_id" => t!("linear-edit.lead"),
         "start_date" => t!("overlays.start_date"),
         "target_date" => t!("state.target_date"),
         "archived" => t!("overlays.archived"),
@@ -1061,9 +1061,9 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
                     |d| worded(&d.format("%b %-d %Y").to_string()).into(),
                 )
             }
-            serde_json::Value::Number(n) if field == "rate_cents" => {
-                format!("{:.2}", n.as_f64().unwrap_or_default() / 100.0)
-            }
+            serde_json::Value::Number(n) if field == "rate_cents" => crate::state::files::decimal(
+                format!("{:.2}", n.as_f64().unwrap_or_default() / 100.0),
+            ),
             serde_json::Value::Number(n) if field == "budget_minutes" => {
                 zack_proto::phrase::hours(n.as_i64().unwrap_or_default())
             }
@@ -1877,7 +1877,7 @@ pub fn team(s: &State) -> El {
             .child(txt(t!("agents.connect_an_agent"), MEDIUM, t.ink))
             .on_press(|s: &mut State, tx: &mut rune::Tx| {
                 // The other half of that screen shows keys.
-                on(Act::VaultTab(false))(s, tx);
+                on(Act::AgentTab(AgentTab::Agents))(s, tx);
                 on(Act::Go(Screen::Agents))(s, tx);
             });
         held = held
@@ -1944,9 +1944,9 @@ fn message(s: &State, x: &Toast, words: El) -> El {
         ToastAct::Vault => {
             let open = micro(
                 t,
-                t!("inbox.open_vault"),
-                t!("inbox.open_vault").into(),
-                Act::OpenVault,
+                t!("access.open_access"),
+                t!("access.open_access").into(),
+                Act::AccessTab(AccessTab::List),
             );
             e.pr(11.0).gap(12.0).child(open)
         }

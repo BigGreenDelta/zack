@@ -124,12 +124,13 @@ mod tests {
     #[test]
     fn a_hidden_part_is_not_named_to_agents() {
         let names: OpsInput = serde_json::from_str("{}").unwrap();
-        let told = crate::ops_for_agents(&names, false, &[Part::Contacts]).unwrap();
+        let told =
+            crate::ops_for_agents(&names, crate::WebAccess::None, &[Part::Contacts]).unwrap();
         let has = |op: &str| told["names"].as_array().unwrap().iter().any(|n| n == op);
         assert!(!has("contact.save") && !has("note.save") && has("issue.create"));
         let one: OpsInput = serde_json::from_str(r#"{"name":"contact.save"}"#).unwrap();
-        assert!(crate::ops_for_agents(&one, false, &[Part::Contacts]).is_none());
-        assert!(crate::ops_for_agents(&one, false, &[Part::Wiki]).is_some());
+        assert!(crate::ops_for_agents(&one, crate::WebAccess::None, &[Part::Contacts]).is_none());
+        assert!(crate::ops_for_agents(&one, crate::WebAccess::None, &[Part::Wiki]).is_some());
     }
 
     #[test]

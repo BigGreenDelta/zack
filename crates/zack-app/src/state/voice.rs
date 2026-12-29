@@ -361,7 +361,7 @@ impl State {
     }
     /// The button that stops it is on screen as well.
     fn stop_in_sight(&self, f: &Field) -> bool {
-        let shut = self.welcome.is_some() || self.locked.is_some() || self.window_hidden();
+        let shut = self.welcome.is_some() || self.locked.is_some() || self.unseen();
         // An older version of the page or a question about it stands where the button was.
         let covered = f.place() == Place::Page
             && (self.wiki.history.is_some() || self.changed_page().is_some());

@@ -636,6 +636,7 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
             .await
             .map_err(db)?;
     }
+    zack_core::shelves::leave(tx, workspace, &all).await?;
     zack_core::rights::leave(tx, workspace, &all).await?;
     crate::hub::account::leave(tx, workspace, &all).await?;
     crate::google::leave(tx, workspace, &all).await?;

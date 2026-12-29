@@ -31,6 +31,7 @@ impl Desk {
             rx,
             sent: 0,
             frame: Frame::default(),
+            stops: chan::unbounded_channel().0,
             hurry: Arc::new(Notify::new()),
             reported_stop: false,
         });

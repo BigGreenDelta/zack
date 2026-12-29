@@ -1177,6 +1177,15 @@ class Relay:
         if len(self.notes()) != count or words not in self.notes()[-1]:
             raise Wrong(f"the issue says {self.notes()}, and not {words!r} as number {count}")
 
+    def talks(self, clients):
+        """What each client did so far can be read by whoever goes on, whatever wrote it down."""
+        if "The conversation goes along: " not in self.notes()[-1]:
+            raise Wrong(f"the issue does not say that the conversation went along: {self.notes()[-1]}")
+        said = self.day.owner("talk.read", {"issue": self.id})
+        words = [step["text"] for step in said["steps"] if step["kind"] == "agent"]
+        if len(words) < len(clients) or any("Zack: " in text for text in words):
+            raise Wrong(f"{clients} said {said}")
+
     def came(self, side):
         """The new folder stands exactly on a commit that went through the remote."""
         head = subprocess.run(["git", "-C", str(side.folder(self.number)), "rev-parse", "HEAD"],
@@ -1222,6 +1231,7 @@ def relays(day, clients):
         if not now or not now["open"].startswith("Mind the cents") or stand and now["open"] == stand["open"]:
             raise Wrong(f"hop {n}: {clients[n - 1]} wrote no Stand")
         relay.says("with the files of the handover at", n)
+        relay.talks(clients[:n])
         relay.once(there)
         here, there = there, here
     relay.close()

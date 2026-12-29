@@ -1,6 +1,7 @@
 //! Frame: sidebar, main panel, and the layers above it.
+pub mod access;
 pub mod adding;
-mod agents;
+pub mod agents;
 pub mod contacts;
 pub mod files;
 pub mod heard;
@@ -8,6 +9,7 @@ pub mod inbox;
 pub mod inspector;
 pub mod issues;
 pub mod lists;
+pub mod map;
 pub mod motion;
 pub mod now;
 pub mod overlays;
@@ -15,6 +17,7 @@ pub mod pad;
 pub mod plan;
 pub mod projects;
 pub mod props;
+pub mod screens;
 pub mod settings;
 pub mod time;
 pub mod timeline;
@@ -27,6 +30,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::model::*;
 use crate::platform::frame::Frame;
+use crate::signin::Visitor;
 use crate::state::lists::{Aim, Group};
 use crate::state::{Act, Screen, State};
 use crate::store::Legacy;
@@ -200,6 +204,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Projects => projects::view(s, cx, room),
         Screen::Views => lists::page(s),
         Screen::Wiki => wiki::view(s, cx, room.width),
+        Screen::Access => access::view(s, cx, room),
         Screen::Time => time::view(s, room),
         Screen::Agents => agents::view(s, room.list()),
         Screen::Settings => settings::view(s),
@@ -223,6 +228,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .min_h(0.0)
             .mr(8.0)
             .mb(8.0)
+            .children(screens::notices(s, room.width + 2.0))
+            .children(s.agents_here.iter().map(|agent| agent_here(t, agent)))
             .children(s.agents_open.as_deref().map(|text| agents_open(t, text)))
             .children(s.time.doubt.as_ref().map(|d| {
                 let [text, what, _] = time::doubt_words(s, d);
@@ -292,6 +299,15 @@ fn notices_height(s: &State, width: f32) -> f32 {
         let button = rune::text::measure(&worded(AGAIN), &[], MEDIUM, None).0 + 20.0;
         notice_height(&worded(text), &worded(ONCE_MORE), button, width)
     });
+    let here = s.agents_here.iter().map(|agent| {
+        let button = rune::text::measure(t!("hands.stop"), &[], MEDIUM, None).0 + 20.0;
+        notice_height(
+            &works_here(agent),
+            t!("hands.stop_ends_it_now"),
+            button,
+            width,
+        )
+    });
     let lestack = s.asks_lestack().then(|| {
         let word = |w| rune::text::measure(w, &[], MEDIUM, None).0 + 20.0;
         let buttons = word(t!("company.lestack_yes")) + 6.0 + word(t!("company.lestack_no"));
@@ -309,7 +325,8 @@ fn notices_height(s: &State, width: f32) -> f32 {
         };
         notice_height(&text, &what, keep + wide(&stop), width)
     });
-    old.chain(agents).chain(lestack).chain(doubt).sum()
+    let notes = old.chain(agents).chain(here).chain(lestack).chain(doubt);
+    notes.sum::<f32>() + screens::height(s, width)
 }
 /// A line above the panel that stays until the person did something about it.
 fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
@@ -363,6 +380,22 @@ fn legacy(t: &Tokens, n: usize, l: &Legacy) -> El {
         Act::HideLegacy(n),
     );
     notice(t, format!("legacy-{n}"), &l.notice(), how_to_read(l), hide)
+}
+fn works_here(agent: &Visitor) -> String {
+    t!("hands.an_agent_works_here", name = agent.name)
+}
+/// An agent from another computer works on this one. It stays in sight on every screen until that ends.
+fn agent_here(t: &Tokens, agent: &Visitor) -> El {
+    let act = Act::StopAgents(agent.profile.clone());
+    let stop = button(t, Kind::Secondary, None, t!("hands.stop"), "", act);
+    let key = format!("agent-here-{}", agent.name);
+    notice(
+        t,
+        key,
+        &works_here(agent),
+        t!("hands.stop_ends_it_now").into(),
+        stop,
+    )
 }
 const AGAIN: &str = "Try again";
 const ONCE_MORE: &str = "You approve once more in your browser.";
@@ -668,6 +701,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         places = places.child(go(&icons::CLOCK, t!("time.time"), "G T", Screen::Time));
     }
     // Dock. In a low window only what cannot wait stays there, the rest follows the places.
+    let access = go(&icons::SHIELD, t!("access.access"), "G E", Screen::Access);
     let agents = go(
         &icons::KEY,
         t!("actions.agents_vault"),
@@ -680,7 +714,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         "G S",
         Screen::Settings,
     );
-    let more = [agents, set, presence(s, mini)];
+    let more = [access, agents, set, presence(s, mini)];
     let timer = time::timer(s, mini);
     let low = height < if timer.is_some() { 620.0 } else { 520.0 };
     let mut dock = vec![];

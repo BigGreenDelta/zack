@@ -1,10 +1,14 @@
 # Third-party notices
 
+What Zack took from others: logos, code and test files. The libraries and the fonts are in [docs/third-party.md](docs/third-party.md), with the programs that Zack fetches.
+
+## Logos and icons
+
 Zack names other tools, services and systems with their logos, in `crates/zack-app/assets/agents/`.
 The logos and names are trademarks of their owners. Zack uses them only to say which tool, service or
 system is meant: unbent, and without implying that an owner endorses Zack. A one-colour mark takes the
 colour of the text beside it. A file ending in `-color` is the owner's version in its own colours.
-The licenses below cover the drawings, not the trademarks.
+The [licenses](#licenses) below cover the drawings, not the trademarks.
 
 Changes to the files: titles, comments, editor data, inline styles and the root element's size were
 removed, and in one-colour marks every colour became the colour of the text. `context7`,
@@ -29,12 +33,50 @@ Paths are as published.
 
 The other icons of the app (`crates/zack-app/src/icons.rs`) are Lucide too, under the same license.
 
-## lobe-icons
+## Code and test files
+
+| In Zack | From | License |
+| --- | --- | --- |
+| `crates/zack-hands` | Ported from `packages/env/daemon` (`pi-env`) of [earendil-works/pi](https://github.com/earendil-works/pi), commit `d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb`. `crates/zack-hands/docs/protocol.md` lists what is different | MIT |
+| `crates/zack-cli/src/course/doing.rs`: what a tool call means, and which file it is about | Ported from `src/transcript/shared.rs`, `src/hooks/family.rs` and `src/integration_spec.rs` of [aannoo/hcom](https://github.com/aannoo/hcom), commit `6e5292718a35926dc0b5778fc65d3667d863c544` | MIT |
+| `crates/zack-cli/src/screen/escape.rs` | Ported from `windows-linux/src/user_stop.rs` of [munimtechnologies/munim-computer-use](https://github.com/munimtechnologies/munim-computer-use), commit `d379025dceefb6ac576cbe3a02aeed088266a340`, and changed. The file says what is different | Apache-2.0 |
+| `crates/zack-cli/src/window.rs`: how the `PermissionRequest` hook of Claude Code is answered | Follows [hiteshbandhu/hallmonitor](https://github.com/hiteshbandhu/hallmonitor) | MIT |
+| `crates/zack-cli/src/talk.rs`: how the records of the clients are read | Follows [inmzhang/transession](https://github.com/inmzhang/transession) and [xhluca/session-migrate](https://github.com/xhluca/session-migrate) | MIT |
+| `crates/zack-core/src/runner/talk.rs`: what is read first of a conversation | The rule of `handoffBudget.ts` of [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | MIT |
+| `crates/zack-app/tests/now.rs`: a question that leaves and comes back | The cases of `apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts` of [pingdotgg/t3code](https://github.com/pingdotgg/t3code) | MIT |
+| `crates/zack-server/src/road/relay.rs` | Follows `iroh-relay/tests/relay_axum.rs` of [n0-computer/iroh](https://github.com/n0-computer/iroh) 1.7.0, changed as the file says | MIT or Apache-2.0, used under MIT |
+| `crates/zack-server/src/folders/drive.rs` | Follows `connectors/google` of [getomnico/omni](https://github.com/getomnico/omni), changed: no index, no permissions, no shortcuts, and sign-ins in the store of Zack | Apache-2.0 |
+| `crates/zack-server/src/folders/link.rs`: how the page of a shared Drive folder is read | The way of [wkentaro/gdown](https://github.com/wkentaro/gdown). No code is copied | MIT |
+| `crates/zack-server/src/mail.html` | The tables, the hidden preview line and the button of [resend/react-email](https://github.com/resend/react-email) | MIT |
+| `crates/zack-speech/src/audio.rs`: the settings that bring sound to 16 kHz, how the app takes speech, and the key that is held | Follow [cjpais/Handy](https://github.com/cjpais/Handy) | MIT |
+| `crates/zack-app/tests/papers/` | Test files of [firecrawl/anydoc](https://github.com/firecrawl/anydoc), commit `6feb6c2aedd69b97fa8af112ffeb187dcf79986e`, under other names | MIT |
+| `deploy/seccomp-chromium.json` | From [duozokker/sonde](https://github.com/duozokker/sonde) (MIT): the default seccomp profile of Docker from [moby/moby](https://github.com/moby/moby), with `chroot`, `clone` and `unshare` allowed at its end | Apache-2.0 |
+
+## Licenses
+
+The [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) of Simple Icons and gilbarbara/logos asks for no notice.
+
+### MIT
 
 ```
-MIT License
-
-Copyright (c) 2023 LobeHub
+lobe-icons:       Copyright (c) 2023 LobeHub
+devicon:          Copyright (c) 2015 konpa
+Feather:          Copyright (c) 2013-present Cole Bemis
+Context7:         Copyright (c) 2021 Upstash, Inc.
+Oh My Pi:         Copyright (c) 2025 Mario Zechner
+                  Copyright (c) 2025-2026 Can Bölük
+                  Copyright (c) 2026 Stencil Labs, Inc.
+T3 Code:          Copyright (c) 2026 T3 Tools Inc.
+Pi:               Copyright (c) 2026 Earendil Inc.
+hcom:             Copyright (c) 2025 aannoo
+Hall Monitor:     Copyright (c) 2026 hiteshbandhu
+transession:      Copyright (c) 2026 Yiming Zhang
+session-migrate:  Copyright (c) 2026 xhluca
+iroh:             Copyright 2025 N0, INC.
+gdown:            Copyright (c) 2015 Kentaro Wada
+React Email:      Copyright 2024 Plus Five Five, Inc
+Handy:            Copyright (c) 2025 CJ Pais
+anydoc:           Copyright (c) 2026 Sideguide Technologies Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -55,32 +97,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## devicon
+### ISC
 
-```
-The MIT License (MIT)
-
-Copyright (c) 2015 konpa
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
-
-## Lucide and Feather
+For Lucide.
 
 ```
 ISC License
@@ -98,108 +117,16 @@ ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
-
----
-
-The following icon is derived from the Feather project: terminal
-
-The MIT License (MIT)
-
-Copyright (c) 2013-present Cole Bemis
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 ```
 
-## hcom
-
-What a tool call of an agent client means, and which file it is about
-(`crates/zack-cli/src/course/doing.rs`), is ported from
-<https://github.com/aannoo/hcom> at commit
-6e5292718a35926dc0b5778fc65d3667d863c544: `src/transcript/shared.rs`,
-`src/hooks/family.rs` and `src/integration_spec.rs`.
-
-```
-MIT License
-
-Copyright (c) 2025 aannoo
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## Context7, Oh My Pi and T3 Code
-
-Their logos are in the table above. The cases for a question that leaves and comes back
-(`crates/zack-app/tests/now.rs`) are those of
-`apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts` in
-<https://github.com/pingdotgg/t3code>.
-
-```
-The MIT License (MIT)
-
-Context7: Copyright (c) 2021 Upstash, Inc.
-Oh My Pi: Copyright (c) 2025 Mario Zechner, Copyright (c) 2025-2026 Can Bölük,
-          Copyright (c) 2026 Stencil Labs, Inc.
-T3 Code:  Copyright (c) 2026 T3 Tools Inc.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## Aider, Continue and the Agent Client Protocol registry
-
-Changed as described above. All three are under the Apache License 2.0 below. Their copyright notices:
+### Apache License 2.0
 
 - Continue: Copyright 2023 Continue Dev, Inc.
-- Aider and the registry name no copyright owner in their license files and have no `NOTICE` file.
-  Copyright the authors of [Aider](https://github.com/Aider-AI/aider) and of the
-  [registry](https://github.com/agentclientprotocol/registry).
+- Docker (Moby): Copyright 2013-2018 Docker, Inc.
+- munim-computer-use: Copyright 2026 Munim, Inc. (Munim Technologies)
+- [Aider](https://github.com/Aider-AI/aider), the [Agent Client Protocol registry](https://github.com/agentclientprotocol/registry) and [omni](https://github.com/getomnico/omni): Copyright their authors, who name no owner in their license files.
+
+What was changed in the logos stands above the table of logos, and in the code in each file.
 
 ```
                                  Apache License
@@ -379,119 +306,3 @@ Changed as described above. All three are under the Apache License 2.0 below. Th
 
    END OF TERMS AND CONDITIONS
 ```
-
-## React Email
-
-The mails of the server (`crates/zack-server/src/mail.html`) are built the way
-[resend/react-email](https://github.com/resend/react-email) (MIT) builds its own: the tables, the
-hidden preview line and the button.
-
-```
-Copyright 2024 Plus Five Five, Inc
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
-
-## Hall Monitor
-
-How `crates/zack-cli/src/window.rs` answers Claude Code's `PermissionRequest` hook, writes a tool call
-down for a person and sees that somebody answered in the window follows
-[hallmonitor](https://github.com/hiteshbandhu/hallmonitor).
-
-```
-MIT License
-
-Copyright (c) 2026 hiteshbandhu
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## anydoc
-
-The documents in `crates/zack-app/tests/papers/` are test files of
-[firecrawl/anydoc](https://github.com/firecrawl/anydoc) at `6feb6c2aedd69b97fa8af112ffeb187dcf79986e`,
-under other names. The library itself is a dependency and listed with the others.
-
-```
-MIT License
-
-Copyright (c) 2026 Sideguide Technologies Inc.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## Handy
-
-How the app takes speech, the settings that bring sound to 16 kHz in `crates/zack-speech/src/audio.rs`
-and the key that is held follow [cjpais/Handy](https://github.com/cjpais/Handy). Its engine,
-`transcribe-cpp`, is a dependency and listed with the others.
-
-```
-MIT License
-
-Copyright (c) 2025 CJ Pais
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## Speech models
-
-Zack contains no speech model. The app downloads these two when a person asks for it, from
-[handy-computer](https://huggingface.co/handy-computer) on Hugging Face, and checks their digests.
-
-| What it does | Model | License |
-| --- | --- | --- |
-| Writes down words | Cohere Transcribe 2.0 nano | [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0) |
-| Tells voices apart | NVIDIA Nemotron 3 Diarization | OpenMDW-1.1 |

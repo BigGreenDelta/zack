@@ -7,6 +7,7 @@ use zack_app::state::{Act, Overlay, Prop, Screen, State, ToastAct};
 use zack_app::store::Pending;
 use zack_app::theme::{Accent, Theme};
 use zack_app::{keys, scenes, views};
+use zack_proto::access::{End, What};
 
 struct Ui(Runtime<State>);
 impl Ui {
@@ -640,29 +641,34 @@ fn a_new_issue_is_typed_and_created() {
 }
 
 #[test]
-fn revoking_asks_once_and_a_key_is_added_elsewhere() {
-    let mut ui = Ui::new();
-    ui.keys("gk");
-    ui.0.update(|s, tx| s.run(Act::VaultTab(true), tx));
-    ui.0.frame(0.0);
+fn one_press_ends_a_key_and_one_is_added_elsewhere() {
+    // The keys are the last of the list.
+    let mut ui = Ui::sized(1440.0, 1800.0);
+    ui.keys("ge");
     let (id, n) = (ui.s().db.leases[0].id.clone(), ui.s().db.leases.len());
-    ui.click(&format!("revoke-l:{id}"));
-    assert_eq!(ui.s().db.leases.len(), n, "the first click only asks");
-    ui.click("revoke-now");
-    assert_eq!(ui.s().db.leases.len(), n - 1);
+    let keys = |ui: &Ui| {
+        let all = ui.s().things().iter();
+        all.filter(|t| t.kind == What::Key).count()
+    };
+    assert_eq!(keys(&ui), n);
+    ui.click(&format!("end-{}", zack_app::demo::key_id(&id)));
+    assert_eq!((ui.s().db.leases.len(), keys(&ui)), (n - 1, n - 1));
+
+    ui.click("services");
+    assert!(ui.s().ov.is_none());
+    assert_eq!(
+        ui.s().toast.as_ref().unwrap().text,
+        "Goes on in your browser"
+    );
 
     // The app takes no key value. It says where the page is.
+    ui.0.update(|s, tx| s.run(Act::OpenVault, tx));
+    ui.0.frame(0.0);
     ui.click("add-key");
     assert!(ui.s().ov.is_none());
     assert_eq!(
         ui.s().toast.as_ref().unwrap().text,
         "Add it in your browser"
-    );
-    ui.click("services");
-    assert!(ui.s().ov.is_none());
-    assert_eq!(
-        ui.s().toast.as_ref().unwrap().text,
-        "Connect them in your browser"
     );
 }
 
@@ -717,6 +723,158 @@ impl Ui {
             .unwrap_or_else(|| panic!("no “{text}”"))
             .rect
     }
+}
+
+#[test]
+fn a_computer_is_removed_with_the_second_press_only() {
+    let mut ui = scene("access-states");
+    ui.words("Asked to close. It has not looked since");
+    ui.words("Removed. It has not looked since");
+    // When that will be, nobody knows.
+    let web = ui.s().things().iter().find(|t| t.name == "web-2").unwrap();
+    let row = format!("access-{}", web.id);
+    let no_end = |e: &rune::ElementInfo| e.text.as_deref() == Some("No end");
+    let all = ui.0.elements();
+    assert!(!all.iter().any(|e| e.path.contains(&row) && no_end(e)));
+    let id = ui.s().things()[1].id;
+    ui.click(&format!("remove-{id}"));
+    assert_eq!(ui.s().sure, Some(format!("c:{id}")));
+    ui.click("keep");
+    assert_eq!(ui.s().sure, None);
+}
+
+/// Above every screen of the app, in the smallest window too, and nothing lies over anything else.
+#[test]
+fn an_agent_that_asks_for_a_screen_gets_an_answer() {
+    for (w, h) in [(960.0, 600.0), (1440.0, 900.0)] {
+        let ui = show("screen-asks", Ui::sized(w, h));
+        ui.words("Claude Code on studio wants to use the screen of web-2");
+        let keys = ["screen-look", "screen-act", "screen-no"].map(|key| {
+            let all = ui.0.elements();
+            let e = all.iter().find(|e| e.key.as_deref() == Some(key));
+            e.unwrap_or_else(|| panic!("no {key} at {w}")).rect
+        });
+        for pair in keys.windows(2) {
+            assert!(pair[0][0] + pair[0][2] <= pair[1][0], "{w}: {keys:?}");
+        }
+        assert!(keys.iter().all(|r| r[0] + r[2] <= w && r[1] + r[3] <= h));
+        assert!(!ui.has("screen-stop"));
+    }
+    let ui = scene("screen-acts");
+    assert!(ui.has("screen-stop") && !ui.has("screen-act"));
+    // One that was asked to stop has no second button.
+    let ui = scene("screen-two");
+    assert!(!ui.has("screen-look"));
+    assert!(!scene("screen-off").has("screen-stop"));
+}
+
+/// The yes keeps its id from the question to the end, and Stop has to be there all the time.
+#[test]
+fn after_the_yes_the_way_to_stop_it_is_there() {
+    for state in ["looks", "acts"] {
+        let mut ui = scene("screen-asks");
+        let id = ui.s().turns()[0].turn.id;
+        ui.0.update(|s, _| s.screens.answered.push(id));
+        ui.0.frame(0.0);
+        assert!(!ui.has("screen-look"), "the question is answered");
+        ui.0.update(|s, _| {
+            for c in s.computers.iter_mut().flatten() {
+                if let Some(turn) = c.screen.turn.as_mut().filter(|turn| turn.id == id) {
+                    turn.state = serde_json::from_value(serde_json::json!(state)).unwrap();
+                }
+            }
+        });
+        ui.0.frame(0.0);
+        assert!(ui.has("screen-stop"), "{state}");
+        assert_eq!(ui.s().turns()[0].turn.id, id);
+    }
+}
+
+#[test]
+fn one_press_ends_a_way_and_not_the_one_below_it() {
+    let mut ui = Ui::new();
+    ui.0.poll = Some(State::poll);
+    ui.keys("ge");
+    let ways = |ui: &Ui| ui.s().things().iter().map(|t| t.ways.len()).sum::<usize>();
+    let service = ui.s().things().iter();
+    let service = service.filter(|t| t.name == "Railway" || t.name == "GitHub");
+    let ends: Vec<String> = service
+        .flat_map(|t| t.ways.iter().map(|w| format!("end-{}", w.id)))
+        .collect();
+    let n = ways(&ui);
+    ui.click(&ends[0]);
+    assert_eq!(ways(&ui), n - 1);
+    // The second half of a double click hits what moved up.
+    ui.click(&ends[1]);
+    assert_eq!(ways(&ui), n - 1);
+    ui.0.frame(0.5);
+    ui.0.frame(0.0);
+    ui.click(&ends[1]);
+    assert_eq!(ways(&ui), n - 2);
+}
+
+#[test]
+fn a_row_says_that_its_end_is_on_the_way_or_did_not_work() {
+    let mut ui = Ui::new();
+    ui.keys("ge");
+    let all = ui.s().things().iter();
+    let ends = all.map(|t| End {
+        kind: t.kind,
+        thing: t.id,
+        way: t.ways.first().map(|w| w.id),
+    });
+    for end in ends.collect::<Vec<_>>() {
+        let button = format!("end-{}", end.way.unwrap());
+        assert!(ui.has(&button));
+        ui.0.state.ending = vec![end];
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        ui.words("Ending…");
+        // What goes fades out first.
+        for _ in 0..60 {
+            ui.0.frame(1.0 / 60.0);
+        }
+        assert!(!ui.has(&button), "one press is enough: {end:?}");
+        ui.0.state.ending.clear();
+        ui.0.state.still_open = vec![end];
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        ui.words("That did not work. Still open");
+        assert!(ui.has(&button), "it can be tried again");
+        ui.0.state.still_open.clear();
+        ui.0.state.unconfirmed_ends = vec![end];
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        ui.words("Not confirmed yet");
+        assert!(ui.has(&button), "it can be tried again");
+        ui.0.state.unconfirmed_ends.clear();
+    }
+}
+
+#[test]
+fn a_key_row_names_the_computer_and_says_whether_the_key_is_seen() {
+    let mut ui = Ui::new();
+    ui.keys("ge");
+    let set = |ui: &mut Ui, sealed: &[&str]| {
+        let all = &mut ui.0.state.allowed.as_mut().unwrap().things;
+        let key = all.iter_mut().find(|t| t.kind == What::Key).unwrap();
+        key.name = "deploy/TOKEN, store/TOKEN".into();
+        key.at = Some("studio-2".into());
+        key.sealed = sealed.iter().map(|k| k.to_string()).collect();
+        key.ways[0].ends = false;
+        let button = format!("end-{}", key.ways[0].id);
+        ui.0.update(|_, _| ());
+        ui.0.frame(0.0);
+        // Whoever only sees the collections cannot end it.
+        assert!(!ui.has(&button));
+    };
+    set(&mut ui, &[]);
+    ui.words("deploy/TOKEN, store/TOKEN");
+    ui.words("May read it on studio-2");
+    set(&mut ui, &["store/TOKEN"]);
+    ui.words("May read them on studio-2, and use store/TOKEN without seeing it");
+    set(&mut ui, &["deploy/TOKEN", "store/TOKEN"]);
+    ui.words("May use it on studio-2 without seeing it");
 }
 
 #[test]
@@ -1000,17 +1158,10 @@ fn a_key_that_an_agent_asks_for_starts_with_the_logo_of_its_service() {
 }
 
 #[test]
-fn what_a_key_may_do_starts_under_its_machine() {
+fn what_a_key_may_do_starts_under_the_last_use() {
     let ui = scene("vault-dark");
-    let x = ui.words("Machine")[0];
-    // The logo of the computer stands before its name.
-    for (words, before) in [
-        ("Mac Studio", 24.0),
-        ("Test mode", 0.0),
-        ("Never used", 0.0),
-    ] {
-        assert!((ui.words(words)[0] - before - x).abs() <= 0.5, "{words}");
-    }
+    let x = ui.words("Never used")[0];
+    assert!((ui.words("Test mode")[0] - x).abs() <= 0.5);
 }
 
 #[test]
@@ -1505,6 +1656,26 @@ fn what_is_open_about_the_agents_stays_in_sight() {
         assert_eq!(ui.label("agents-open"), text);
     }
     assert!(!Ui::new().has("agents-open"));
+}
+/// Whoever sits here sees on every screen that an agent works on this computer, with a button that ends it.
+#[test]
+fn an_agent_from_another_computer_stays_in_sight() {
+    let mut s = State::mock();
+    s.agents_here = vec![zack_app::signin::Visitor {
+        name: "web-1".into(),
+        profile: "one".into(),
+    }];
+    let mut ui = Ui::of(s, 960.0, 600.0);
+    for screen in [Screen::Issues, Screen::Agents, Screen::Inbox] {
+        ui.0.update(|s, tx| s.run(Act::Go(screen), tx));
+        ui.0.frame(0.0);
+        let text = "An agent from web-1 works on this computer";
+        assert_eq!(ui.label("agent-here-web-1"), text);
+        ui.words("Stop");
+    }
+    ui.0.update(|s, _| s.agents_here.clear());
+    ui.0.frame(0.0);
+    assert!(!ui.has("agent-here-web-1"));
 }
 #[test]
 fn an_older_cache_with_unsent_edits_stays_in_sight_until_hidden() {
@@ -2558,12 +2729,16 @@ fn connected_agents_are_ticks_and_names_in_the_middle() {
 /// Taking access away is a button like "Approve", with an edge and in the grey of a quiet word.
 #[test]
 fn revoke_is_a_quiet_button_with_an_edge() {
-    for name in ["vault-dark", "agents-connect"] {
+    let all = [
+        ("access-dark", "end-", "End"),
+        ("agents-connect", "revoke-", "Revoke"),
+    ];
+    for (name, keys, says) in all {
         let ui = scene(name);
         let (all, t) = (ui.0.elements(), &ui.s().t);
         let buttons = all.iter().filter(|e| {
             let key = e.key.as_deref().unwrap_or_default();
-            key.starts_with("revoke-")
+            key.starts_with(keys)
         });
         let buttons: Vec<_> = buttons.collect();
         assert!(!buttons.is_empty(), "{name}");
@@ -2575,7 +2750,7 @@ fn revoke_is_a_quiet_button_with_an_edge() {
             );
             let word = all
                 .iter()
-                .find(|e| e.path.starts_with(&b.path) && e.text.as_deref() == Some("Revoke"));
+                .find(|e| e.path.starts_with(&b.path) && e.text.as_deref() == Some(says));
             assert_eq!(word.unwrap().text_color, Some(t.ink2), "{name}");
         }
     }

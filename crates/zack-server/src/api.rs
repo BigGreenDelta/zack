@@ -17,7 +17,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use zack_core::{
     Deadline, Envelope, Output,
     access::{Viewer, Why, why, wrong_field},
-    audit,
+    audit, machines,
     rights::{self, Outline},
     sync,
 };
@@ -119,6 +119,13 @@ pub(crate) async fn run(
         Input::Search(v) => !parts::narrow(v, &off),
         _ => false,
     };
+    // The pages in the browser asked already, and they know the browser.
+    if caller.human && caller.via != auth::Via::Cookie && auth::is_yes(&input) {
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let here = machines::Place::Connection(p.connection);
+        machines::refuse_driven(&mut tx, p.workspace, p.actor, here).await?;
+    }
     let read = op.kind == Kind::Read;
     // Taken before a read, so the data is at least as new as its sequence.
     let before = if read {
@@ -129,9 +136,15 @@ pub(crate) async fn run(
     if let Input::Ops(input) = &input {
         named(app, caller, input).await?;
         let told = if mcp {
-            ops_for_agents(input, app.web.is_some(), &off).ok_or(ErrorCode::NotFound)?
+            ops_for_agents(input, web::Web::access(app.web.as_ref()), &off)
+                .ok_or(ErrorCode::NotFound)?
         } else {
-            let page = sync::ops(caller.principal, input, app.web.is_some(), &off)?;
+            let page = sync::ops(
+                caller.principal,
+                input,
+                web::Web::access(app.web.as_ref()),
+                &off,
+            )?;
             serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?
         };
         return Ok(Reply {
@@ -213,7 +226,12 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
         None => code.into(),
     })?;
     let off = hidden(&app, &caller).await?;
-    let page = sync::ops(caller.principal, &input, app.web.is_some(), &off)?;
+    let page = sync::ops(
+        caller.principal,
+        &input,
+        web::Web::access(app.web.as_ref()),
+        &off,
+    )?;
     let reply = ApiReply::Success {
         data: page,
         seq: head(&app, &caller).await?,
@@ -223,6 +241,8 @@ async fn ops(State(app): AppRef, request: Request) -> Result<Response, Problem> 
     Ok(json(200, body))
 }
 
+pub(crate) const DRIVEN: &str = "An agent uses this computer now, so no yes counts from here.";
+pub(crate) const DRIVEN_NEXT: &str = "Say yes on your phone or on another computer, or stop the agent: press Escape twice, or Stop under Computers.";
 /// Names the offending field without repeating any submitted value.
 pub(crate) fn explain(op: &Operation, body: &[u8]) -> ApiError {
     let value: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -363,6 +383,10 @@ pub(crate) async fn failure(
             ),
         };
         (error.message, error.next_step) = (message.into(), next);
+    }
+    if why() == Some(Why::Driven) {
+        (error.message, error.next_step) = (DRIVEN.into(), DRIVEN_NEXT.into());
+        return error;
     }
     if let (true, false, Some(message)) = (
         code == ErrorCode::Forbidden
@@ -569,21 +593,28 @@ async fn repeated(app: &App, caller: &Caller, wanted: Option<&Outline>, error: &
         error.next_step = format!("Wait for the decision on proposal {first}.");
     }
 }
+/// Closed to an agent whose person wants to approve what it does.
+pub(crate) fn switched(app: &App) -> ApiError {
+    let message =
+        "Your person turned on “Require my approval” for you, and this cannot wait for one.";
+    let mut error = problem(ErrorCode::Forbidden, Some(message.into()));
+    error.next_step = format!(
+        "Ask them to do it, or to change the switch at {}/agents.",
+        app.core.public_origin
+    );
+    error
+}
 /// What an agent has to do instead, where the bare code would leave it guessing.
 fn refused(app: &App, op: &Operation, code: ErrorCode, error: &mut ApiError) {
     if code == ErrorCode::Forbidden && why() == Some(Why::Switch) {
-        error.message =
-            "Your person turned on “Require my approval” for you, and this cannot wait for one."
-                .into();
-        error.next_step = format!(
-            "Ask them to do it, or to change the switch at {}/agents.",
-            app.core.public_origin
-        );
+        *error = switched(app);
         return;
     }
     if why() == Some(Why::Giver) {
-        error.message = "The person in to cannot decide this. An owner or admin can.".into();
-        error.next_step = "Ask one of them instead.".into();
+        error.message = "The person in to cannot decide this. An owner or admin decides about a service, and a folder belongs to one person.".into();
+        error.next_step =
+            "Ask one of them instead. file.find says whose a folder is, and directory has the ids."
+                .into();
         return;
     }
     if why() == Some(Why::Link) {
@@ -656,9 +687,15 @@ async fn op(
     let caller = auth::authenticate(&app, &parts, &body).await?;
     if let Some(op) = web_operation(&name) {
         let reply = ApiReply::Success {
-            data: web::answer(&app, &caller, op, &body)
-                .await
-                .map_err(Problem)?,
+            data: web::answer(
+                &app,
+                &caller,
+                op,
+                &body,
+                text(&parts.headers, "idempotency-key"),
+            )
+            .await
+            .map_err(Problem)?,
             seq: head(&app, &caller).await?,
             event_id: None,
         };
@@ -719,6 +756,31 @@ async fn op(
         let answer = crate::hub::call(&app, &caller, *input, &key).await;
         let reply = ApiReply::Success {
             data: answer.map_err(Problem)?,
+            seq: head(&app, &caller).await?,
+            event_id: None,
+        };
+        let body = serde_json::to_vec(&reply).map_err(|_| ErrorCode::Unavailable)?;
+        return Ok(json(200, body));
+    }
+    // Nothing of a file is written here, and nothing else changes by looking.
+    let looked = match &input {
+        Input::FileFind(input) => Some(
+            crate::folders::find(&app, &caller, *input.clone())
+                .await
+                .map(serde_json::to_value),
+        ),
+        Input::FileRead(input) => Some(
+            crate::folders::read(&app, &caller, *input.clone())
+                .await
+                .map(serde_json::to_value),
+        ),
+        _ => None,
+    };
+    if let Some(answer) = looked {
+        let reply = ApiReply::Success {
+            data: answer
+                .map_err(Problem)?
+                .map_err(|_| ErrorCode::Unavailable)?,
             seq: head(&app, &caller).await?,
             event_id: None,
         };

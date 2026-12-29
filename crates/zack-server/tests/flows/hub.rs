@@ -196,9 +196,9 @@ impl Service {
         at
     }
 }
-struct Tls {
-    tcp: TcpListener,
-    tls: TlsAcceptor,
+pub(super) struct Tls {
+    pub tcp: TcpListener,
+    pub tls: TlsAcceptor,
 }
 impl axum::serve::Listener for Tls {
     type Io = TlsStream<tokio::net::TcpStream>;
@@ -652,7 +652,7 @@ async fn what_is_not_open_does_not_exist() {
         .is(200);
     assert!(page.body.contains("not open to you"), "{}", page.body);
     assert!(!page.body.contains("get-logs"));
-    let list = hub.lab.get("/tools", &hub.other_cookie).await.is(200);
+    let list = hub.lab.get("/access", &hub.other_cookie).await.is(200);
     assert!(!list.body.contains("Railway"), "{}", list.body);
 
     // Somebody who may ask learns that it is there, and nothing more.
@@ -1049,8 +1049,8 @@ async fn a_removed_person_takes_the_sign_in_along() {
 #[tokio::test]
 async fn a_service_without_an_account_is_one_press() {
     let hub = Hub::new().await;
-    let page = hub.lab.get("/tools", &hub.cookie).await.is(200);
-    check_page("tools, nothing connected", &page);
+    let page = hub.lab.get("/access", &hub.cookie).await.is(200);
+    check_page("access, nothing connected", &page);
     hub.press("context7", &[("action", "connect")])
         .await
         .is(303);
@@ -1141,7 +1141,7 @@ async fn one_yes_opens_all_that_was_asked_for() {
         .unwrap();
     let refused = sends(&ask(ben, both.clone())).await.is(403);
     let error = refused.json()["error"].clone();
-    let says = "The person in to cannot decide this. An owner or admin can.";
+    let says = "The person in to cannot decide this. An owner or admin decides about a service, and a folder belongs to one person.";
     assert_eq!(error["message"], says);
 
     // Nobody answers it for the person: no agent, and not the sign-in of the app.
@@ -1192,8 +1192,9 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let line = format!("May look. Ends when Z-{number} is closed");
     assert!(page.body.contains(&line), "{}", page.body);
     assert!(page.body.contains("value=\"end\"") && page.body.contains("get-logs"));
-    let list = lab.get("/tools", &hub.other_cookie).await.is(200);
-    assert!(list.body.contains("Open to your agent"), "{}", list.body);
+    let list = lab.get("/access", &hub.other_cookie).await.is(200);
+    let line = format!("May look · Until Z-{number} is closed");
+    assert!(list.body.contains(&line), "{}", list.body);
     let read = json!({ "id": asked["id"] });
     let read = data(
         other
@@ -1231,6 +1232,108 @@ async fn one_yes_opens_all_that_was_asked_for() {
     assert_eq!(lab.count(given).await, 0);
 }
 
+/// A signed call of the app or of an agent, like `Device::op` for what is no operation.
+async fn signed(lab: &Lab, who: &Device, method: &str, path: &str, body: String) -> Res {
+    let (bearer, token) = (who.bearer(), who.text("access_token"));
+    let extra = [("authorization", bearer.as_str())];
+    let kind = "application/json";
+    lab.proven(&who.key, method, path, kind, body, token, &extra)
+        .await
+}
+
+/// The page Access and the app show each way to whoever has a part in it, and one press ends it.
+#[tokio::test]
+async fn access_says_who_may_use_what_and_one_press_ends_it() {
+    let hub = Hub::ready().await;
+    let lab = &hub.lab;
+    let agent = format!("agent:{}", hub.other.text("actor_id"));
+    hub.press("railway", &[("action", "give"), ("role", &agent)])
+        .await
+        .is(303);
+    let ask = [("action", "ask"), ("role", "everyone")];
+    hub.press("railway", &ask).await.is(303);
+    let (answer, failed) = hub.call(&hub.agent, "railway/get-logs").await;
+    assert!(!failed, "{answer}");
+
+    let page = async |cookie: &str| {
+        let page = lab.get("/access", cookie).await.is(200);
+        check_page("access", &page);
+        page
+    };
+    let all = page(&hub.cookie).await.body;
+    for words in [
+        "href=\"/tools/railway\"",
+        "You and your agents<small>May look · Until somebody ends it · Last used just now",
+        "Codex, agent of ben<small>May look · Until",
+        "Everyone here<small>May ask · Until",
+        // What can still be connected stands under it.
+        "href=\"/tools/context7\"",
+    ] {
+        assert!(all.contains(words), "{words}: {all}");
+    }
+    assert_eq!(all.matches(">End</button>").count(), 3);
+    // Somebody else learns of what is theirs, and ends that and nothing more.
+    let theirs = page(&hub.other_cookie).await;
+    assert!(theirs.body.contains("Codex, agent of ben") && theirs.body.contains("Everyone here"));
+    assert!(!theirs.body.contains("You and your agents") && !theirs.body.contains("Connect<"));
+    assert_eq!(theirs.body.matches(">End</button>").count(), 1);
+    let buttons = |body: &str| -> Vec<String> {
+        let all = body.split("value=\"end:").skip(1);
+        all.map(|rest| format!("end:{}", rest.split('"').next().unwrap()))
+            .collect()
+    };
+    let press = async |cookie: &str, csrf: String, action: &str| {
+        let form = [("csrf", csrf.as_str()), ("action", action)];
+        lab.submit("/access", cookie, &form).await
+    };
+    let own = buttons(&theirs.body).remove(0);
+    let left = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND ended_at IS NULL";
+    for other in buttons(&all).iter().filter(|one| **one != own) {
+        let csrf = theirs.hidden("csrf");
+        press(&hub.other_cookie, csrf, other).await.is(303);
+    }
+    assert_eq!(lab.count(left).await, 3, "not theirs to end");
+    press(&hub.other_cookie, "made-up".into(), &own)
+        .await
+        .is(403);
+    let csrf = theirs.hidden("csrf");
+    press(&hub.other_cookie, csrf, &own).await.is(303);
+    assert_eq!(lab.count(left).await, 2);
+    let (refused, _) = hub.call(&hub.other, "railway/get-logs").await;
+    assert_eq!(refused["error"]["code"], "forbidden", "they may still ask");
+    lab.get("/access", "").await.is(200); // the sign-in
+
+    // The app reads the same. An agent, or a token without its key, reads nothing.
+    let app = lab.connect(&hub.cookie, "Zack for Mac", "zack-app").await;
+    let list = signed(lab, &app, "GET", "/api/v1/access", String::new()).await;
+    let list = list.is(200).json();
+    let things = list["things"].as_array().unwrap();
+    assert_eq!(things.len(), 1, "{list}");
+    assert_eq!(things[0]["name"], "Railway");
+    let ways = things[0]["ways"].as_array().unwrap();
+    assert_eq!(ways.len(), 2);
+    assert_eq!(ways[0]["to"]["person"]["me"], true);
+    let refused = signed(lab, &hub.agent, "GET", "/api/v1/access", String::new()).await;
+    refused.is(403);
+    assert!(app.read(lab, "/api/v1/access").await.status != 200);
+    let end = json!({ "kind": "service", "thing": things[0]["id"], "way": ways[0]["id"] });
+    let press = async |who: &Device, end: &Value| {
+        signed(lab, who, "POST", "/api/v1/access/end", end.to_string()).await
+    };
+    press(&hub.agent, &end).await.is(403);
+    press(&app, &end).await.is(200);
+    press(&app, &end).await.is(404);
+    let (refused, _) = hub.call(&hub.agent, "railway/get-logs").await;
+    assert_eq!(
+        refused["error"]["code"], "forbidden",
+        "from one call to the next"
+    );
+    // A service as a whole goes on its own page only.
+    let all = json!({ "kind": "service", "thing": things[0]["id"], "way": null });
+    press(&app, &all).await.is(400);
+    let noted = "SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op='access.end'";
+    assert_eq!(lab.count(noted).await, 2);
+}
 /// Access that others get says when it ends, and does.
 #[tokio::test]
 async fn access_has_an_end() {
@@ -1780,7 +1883,12 @@ async fn an_owner_adds_a_service_by_its_address() {
     let hub = Hub::new().await;
     let lab = &hub.lab;
     let add = async |cookie: &str, name: &str, address: &str, key: &str| {
-        let csrf = lab.get("/tools", cookie).await.is(200).hidden("csrf");
+        // Whoever may not add one gets no form either.
+        let page = lab.get("/tools/another", cookie).await;
+        let csrf = match page.status.as_u16() {
+            200 => page.hidden("csrf"),
+            _ => "made-up".into(),
+        };
         let form = [
             ("csrf", csrf.as_str()),
             ("action", "add"),
@@ -1788,7 +1896,7 @@ async fn an_owner_adds_a_service_by_its_address() {
             ("endpoint", address),
             ("value", key),
         ];
-        lab.submit("/tools", cookie, &form).await
+        lab.submit("/tools/another", cookie, &form).await
     };
     let own = "https://other.test";
     add(&hub.other_cookie, "Books", own, "").await.is(403);
@@ -1832,6 +1940,40 @@ async fn an_owner_adds_a_service_by_its_address() {
         hub.call(&hub.other, "our-books/echo").await.0["error"]["code"],
         "not_found"
     );
+    // On the page Access whoever may only ask learns the name, whatever the others may do. An agent
+    // that may use it changes nothing of that, and its owner can end it.
+    let buttons = |body: &str| -> Vec<String> {
+        let all = body.split("value=\"end:").skip(1);
+        all.map(|rest| format!("end:{}", rest.split('"').next().unwrap()))
+            .collect()
+    };
+    let theirs = async || lab.get("/access", &hub.other_cookie).await.is(200);
+    let codex = format!("agent:{}", hub.other.text("actor_id"));
+    let agent_only = [("action", "give"), ("role", &*codex)];
+    hub.press("our-books", &agent_only).await.is(303);
+    let list = theirs().await;
+    assert!(list.body.contains("Our Books") && list.body.contains("Codex, agent of ben"));
+    assert!(!list.body.contains("/tools/our-books") && !list.body.contains("other.test"));
+    assert_eq!(buttons(&list.body).len(), 1);
+    let ask = [("action", "ask"), ("role", "everyone")];
+    hub.press("our-books", &ask).await.is(303);
+    let list = theirs().await;
+    check_page("access, only asking", &list);
+    assert!(list.body.contains("Everyone here<small>May ask"));
+    assert!(!list.body.contains("other.test"), "{}", list.body);
+    lab.get("/tools/our-books", &hub.other_cookie).await.is(200);
+    let bens = lab
+        .connect(&hub.other_cookie, "Zack for Mac", "zack-app")
+        .await;
+    let told = signed(lab, &bens, "GET", "/api/v1/access", String::new()).await;
+    let told = told.is(200).json();
+    let told = &told["things"][0];
+    assert_eq!(
+        (&told["name"], &told["about"], &told["state"]),
+        (&json!("Our Books"), &json!(""), &json!("named"))
+    );
+    let all = lab.get("/access", &hub.cookie).await.is(200);
+    assert!(all.body.contains("other.test"), "{}", all.body);
     // Nobody puts another address under a name that people already gave access to.
     let page = add(&hub.cookie, "our books", "https://mcp.context7.com/mcp", "")
         .await
@@ -1848,7 +1990,29 @@ async fn an_owner_adds_a_service_by_its_address() {
     hub.service.world().token = "another".into();
     assert!(hub.call(&hub.agent, "our-books/get-logs").await.1);
     let page = lab.get("/tools/our-books", &hub.cookie).await.is(200);
-    assert!(page.body.contains("Sign in again"));
+    assert!(page.body.contains("Sign in again") && page.body.contains("ended the sign-in"));
+    // Without the grant of the agent this person may only ask, so its page has the name alone.
+    let list = theirs().await;
+    let (csrf, end) = (list.hidden("csrf"), buttons(&list.body).remove(0));
+    let press = [("csrf", csrf.as_str()), ("action", end.as_str())];
+    lab.submit("/access", &hub.other_cookie, &press)
+        .await
+        .is(303);
+    let page = lab.get("/tools/our-books", &hub.other_cookie).await;
+    let page = page.is(200).body;
+    assert!(
+        page.contains("Our Books") && page.contains("May ask"),
+        "{page}"
+    );
+    for hidden in [
+        "other.test",
+        "ended the sign-in",
+        "Sign in again",
+        "get-logs",
+        "echo",
+    ] {
+        assert!(!page.contains(hidden), "{hidden}: {page}");
+    }
     hub.press("our-books", &[("action", "disconnect")])
         .await
         .is(303);
@@ -1856,7 +2020,7 @@ async fn an_owner_adds_a_service_by_its_address() {
         +(SELECT count(*) FROM passes WHERE workspace_id=$1 AND ended_at IS NULL)";
     assert_eq!(lab.count(left).await, 0);
     assert!(
-        !lab.get("/tools", &hub.cookie)
+        !lab.get("/access", &hub.cookie)
             .await
             .body
             .contains("Our Books")

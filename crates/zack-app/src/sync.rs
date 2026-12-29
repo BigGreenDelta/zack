@@ -2,6 +2,7 @@
 //! `GET /api/v1/stream` hints, and sends local writes in order with an idempotency key. The UI thread only
 //! exchanges messages with it and never waits.
 use crate::model::*;
+use crate::signin::{self, Visitor};
 use crate::state::Snooze;
 use crate::store::{self, Delta, Identity, Legacy, Pending, Row, Store};
 use crate::theme::Bead;
@@ -13,9 +14,13 @@ use ed25519_dalek::{Signer, SigningKey};
 use reqwest::Url;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
 pub mod files;
@@ -24,15 +29,17 @@ mod pages;
 pub use originals::Moved;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
-use zack_i18n::worded;
+use zack_i18n::{own, own_answer, worded};
 pub use zack_proto::origin::canonical as canonical_origin;
 use zack_proto::{
-    ErrorCode, Id, LockState, Seq,
+    ErrorCode, Id, LockState, Seq, TalkReadOutput,
+    access::{Access, End},
     now::{Live, Now},
     nudge::Nudge,
     origin::is_loopback,
     pick::Pick,
     proof,
+    road::{Computer, Computers},
     runner::Place,
 };
 
@@ -50,11 +57,27 @@ pub struct Hit {
     pub related: bool,
 }
 
+/// What became of an end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    Done,
+    Refused,
+    /// No answer came. It can have worked all the same, and only the next list says so.
+    Unknown,
+}
 /// Worker to UI.
 pub enum News {
     Unreadable(Legacy),
     Db(Box<Db>),
     VaultUnavailable(bool),
+    /// The computers that reach each other. None if they could not be asked for.
+    Computers(Option<Vec<Computer>>),
+    /// Who may use what. None if it could not be asked for.
+    Access(Option<Access>),
+    /// What the server said to a press there.
+    Ended(End, Ended),
+    /// The agents from other computers that work on this one.
+    AgentsHere(Vec<Visitor>),
     Link {
         offline: bool,
         queued: usize,
@@ -122,6 +145,8 @@ pub enum News {
     Imported(String, Result<[u32; 5], String>),
     /// The server had news about these issues, by their ids there.
     Changed(Vec<String>),
+    /// What was said and done on the issue with this id, from this step on or what counts most.
+    Talk(String, Option<u32>, Box<TalkReadOutput>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -136,13 +161,22 @@ pub enum Asked {
     Project(String),
 }
 enum Cmd {
+    /// Whether the time a key has left is on screen.
     Vault(bool),
+    /// Which sessions still give signs. The replica hears of a sign only when it brings news.
+    Signs,
+    /// Whether somebody looks at who may use what, and at the computers.
+    Access(bool),
+    /// No agents on this computer any more.
+    End(End),
     Write(Pending, Option<String>, Seen),
     Retry(String, String, Option<Value>),
     Keep(String, bool),
     Undo(Vec<String>),
     /// The proof of an issue is not part of the replica.
     Look(String),
+    /// What was said on it is not part of the replica either.
+    Talk(String, Option<u32>),
     /// Where the agents are, again and again until somebody says that it is enough.
     Places(Option<Asked>),
     /// What happened to an issue, this many pages of it.
@@ -187,6 +221,15 @@ impl Frame {
     fn row(&self, kind: &str, id: &str) -> Option<&Arc<Row>> {
         self.rows.iter().find(|r| r.is(kind, id))
     }
+}
+/// Our last saves of one thing that nobody else changed in between.
+#[derive(Default)]
+struct Own {
+    /// What a window can still show.
+    from: Vec<String>,
+    to: String,
+    /// All that the last one said, of a save that replaces the whole.
+    said: Option<Value>,
 }
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Seen {
@@ -250,6 +293,8 @@ pub struct Handle {
     files: chan::UnboundedSender<files::Ask>,
     /// So do the files that pages were made from.
     originals: chan::UnboundedSender<originals::Ask>,
+    /// The sign-ins on this computer whose agents have to go.
+    stops: chan::UnboundedSender<String>,
     lives: watch::Sender<Option<Pace>>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
@@ -273,6 +318,7 @@ impl Handle {
             query: watch::channel(String::new()).0,
             files: chan::unbounded_channel().0,
             originals: chan::unbounded_channel().0,
+            stops: chan::unbounded_channel().0,
             lives: watch::channel(None).0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
@@ -449,9 +495,27 @@ impl Handle {
     pub fn vault(&mut self, open: bool) {
         self.submit(Cmd::Vault(open));
     }
+    pub fn signs(&mut self) {
+        self.submit(Cmd::Signs);
+    }
+    /// No agents on this computer any more.
+    pub fn stop_agents(&mut self, profile: String) {
+        let _ = self.stops.send(profile);
+    }
+    pub fn access(&mut self, open: bool) {
+        self.submit(Cmd::Access(open));
+    }
+    /// Answered by [`News::Ended`].
+    pub fn end(&mut self, what: End) {
+        self.submit(Cmd::End(what));
+    }
     /// Answered by [`News::Proof`].
     pub fn look(&mut self, issue: String) {
         self.submit(Cmd::Look(issue));
+    }
+    /// Answered by [`News::Talk`] if there is something that this person may read.
+    pub fn talk(&mut self, issue: String, from: Option<u32>) {
+        self.submit(Cmd::Talk(issue, from));
     }
     /// Answered by [`News::Places`], also when it changes, until this is called with None.
     pub fn places(&mut self, about: Option<Asked>) {
@@ -749,6 +813,37 @@ impl Login {
         let r = r.timeout(std::time::Duration::from_secs(30));
         response(r, None, &mut None).await
     }
+    /// These are routes of the server and no operations. `id` for the one that something happens to.
+    async fn computers(&self, http: &reqwest::Client, route: &str, id: Option<Id>) -> Res<Value> {
+        let target = format!("/api/v1/computers{route}");
+        let url = self.url(&target).map_err(Fail::Later)?;
+        let body = id.map(|id| json!({ "id": id }).to_string().into_bytes());
+        let (method, r) = match body {
+            Some(_) => ("POST", http.post(url)),
+            None => ("GET", http.get(url)),
+        };
+        let body = body.unwrap_or_default();
+        let r = self.sign(r, method, &target, &body);
+        let r = r.header("Content-Type", "application/json");
+        reply(r.timeout(std::time::Duration::from_secs(30)).body(body)).await
+    }
+    /// Who may use what, or the end of one of them. These are routes of the server and no operations.
+    async fn access(&self, http: &reqwest::Client, end: Option<End>) -> Res<Value> {
+        let target = match end {
+            Some(_) => "/api/v1/access/end",
+            None => "/api/v1/access",
+        };
+        let url = self.url(target).map_err(Fail::Later)?;
+        let (method, r) = match end {
+            Some(_) => ("POST", http.post(url)),
+            None => ("GET", http.get(url)),
+        };
+        let body = end.map(|end| json!(end).to_string().into_bytes());
+        let body = body.unwrap_or_default();
+        let r = self.sign(r, method, target, &body);
+        let r = r.header("Content-Type", "application/json");
+        reply(r.timeout(std::time::Duration::from_secs(30)).body(body)).await
+    }
     /// The only way to an address for a request, so none leaves for an origin we may not use.
     fn url(&self, target: &str) -> Result<String, String> {
         Ok(format!("{}{target}", canonical_origin(&self.origin)?))
@@ -813,7 +908,9 @@ pub fn start(
     }
     let legacy = file.parent().map(|dir| store::legacy(dir, &file));
     let profile = login.profile.as_ref();
-    let agents = profile.and_then(|p| crate::signin::still_open(&p.path));
+    let agents = profile.and_then(|p| signin::still_open(&p.path));
+    let root = profile.and_then(|p| p.path.parent()?.parent().map(Into::into));
+    let (stops, stopped) = chan::unbounded_channel();
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
@@ -855,6 +952,9 @@ pub fn start(
                 tokio::spawn(now);
                 tokio::spawn(serve);
                 tokio::spawn(originals);
+                if let Some(root) = root {
+                    tokio::spawn(agents_here(root, stopped, tell));
+                }
                 w.run().await;
             });
             w.store.close();
@@ -869,12 +969,43 @@ pub fn start(
         lives,
         files,
         originals,
+        stops,
         hurry,
         rx,
         sent: 0,
         frame: Frame::default(),
         reported_stop: false,
     })
+}
+
+/// How often it looks who works on this computer.
+const HERE: std::time::Duration = std::time::Duration::from_secs(2);
+/// Tells which agents work on this computer, and sends them away when the person says so.
+async fn agents_here(
+    root: std::path::PathBuf,
+    mut stops: chan::UnboundedReceiver<String>,
+    tell: impl Fn(News),
+) {
+    let mut last = vec![];
+    loop {
+        let at = root.clone();
+        let now = tokio::task::spawn_blocking(move || signin::agents_at_work(&at)).await;
+        let now = now.unwrap_or_default();
+        if now != last {
+            last.clone_from(&now);
+            tell(News::AgentsHere(now));
+        }
+        let profile = tokio::select! {
+            () = tokio::time::sleep(HERE) => continue,
+            stop = stops.recv() => stop,
+        };
+        let Some(profile) = profile else { return };
+        let at = root.clone();
+        let done = tokio::task::spawn_blocking(move || signin::stop_agents(&at, &profile)).await;
+        if !done.unwrap_or(false) {
+            tell(News::Warn(t!("hands.not_stopped").into()));
+        }
+    }
 }
 
 struct Worker {
@@ -889,12 +1020,18 @@ struct Worker {
     hurry: Arc<Notify>,
     /// Issues whose proof the window waits for. A round asks for them at its end.
     looks: Vec<String>,
+    talks: Vec<(String, Option<u32>)>,
     /// What an open menu waits for. Silence is no news, so every round asks for it.
     places: Option<Asked>,
     traces: Vec<(String, usize)>,
     /// Questions about the settings and changes of them, in their order.
     settings: Vec<Option<Value>>,
     listens: Vec<(String, usize)>,
+    /// The server said that something about them changed. An agent may ask for a screen.
+    computers_changed: Arc<AtomicBool>,
+
+    access_open: bool,
+    ends: Vec<End>,
     /// The import that waits for its preview. The last one counts.
     tries: Option<(String, Vec<Value>)>,
     rejected: Vec<News>,
@@ -924,7 +1061,7 @@ struct Worker {
     /// See [`Db::clock`].
     clock: Option<(DateTime<Utc>, Instant)>,
     // A second command can arrive while the first is already in flight.
-    own_revs: HashMap<(String, String), (Vec<String>, String)>,
+    own_revs: HashMap<(String, String), Own>,
     // Live metadata from key.list. Never persisted in the replica.
     leases: HashMap<String, Value>,
     /// The inbox as the server puts it together: who has to accept finished work and what holds up
@@ -933,6 +1070,11 @@ struct Worker {
     cards_dirty: bool,
     vault_open: bool,
     leases_dirty: bool,
+    /// `leases` came with the last answer, and somebody has looked at them since.
+    leases_read: bool,
+    /// Sessions as the directory listed them last, by id, and whether to ask again.
+    signs: HashMap<String, Value>,
+    signs_dirty: bool,
     offline: bool,
     unconfirmed: bool,
     /// The server confirmed that `login` is the identity the store is bound to.
@@ -1019,10 +1161,14 @@ impl Worker {
             seen: 0,
             cmds,
             looks: Vec::new(),
+            talks: Vec::new(),
             places: None,
             traces: Vec::new(),
             settings: Vec::new(),
             listens: Vec::new(),
+            computers_changed: Default::default(),
+            access_open: false,
+            ends: Vec::new(),
             tries: None,
             rejected: Vec::new(),
             unsent: HashSet::new(),
@@ -1042,6 +1188,9 @@ impl Worker {
             cards_dirty: true,
             vault_open: false,
             leases_dirty: true,
+            leases_read: false,
+            signs: HashMap::new(),
+            signs_dirty: false,
             offline: false,
             unconfirmed: false,
             proven: false,
@@ -1319,6 +1468,15 @@ impl Worker {
                 Arc::make_mut(r).data["leases"] = leases.clone();
             }
         }
+        // The same revision with a later sign, or without one for too long.
+        for r in rows.iter_mut().filter(|r| r.kind == "agent_session") {
+            if let Some(sign) = self.signs.get(&r.id).filter(|s| s["rev"] == r.rev.as_str()) {
+                let data = &mut Arc::make_mut(r).data;
+                for name in ["state", "last_seen", "listener"] {
+                    data[name] = sign[name].clone();
+                }
+            }
+        }
         rows.extend(self.cards.iter().filter_map(|c| {
             Some(Arc::new(Row {
                 kind: CARD.into(),
@@ -1329,8 +1487,9 @@ impl Worker {
         }));
         let mut rows = overlay(rows, &pending);
         let today = Local::now().date_naive();
-        let mut db = project_rows(&rows, today, self.actor, &mut self.built);
-        db.clock = Clock(self.clock);
+        let clock = Clock(self.clock);
+        let mut db = project_rows(&rows, today, self.actor, &mut self.built, clock.now());
+        (db.clock, db.leases_read) = (clock, self.leases_read);
         // Never report a queued, optimistic answer as the server's decision.
         let waiting: HashSet<_> = pending.iter().map(Pending::subject).collect();
         rows.retain(|r| {
@@ -1421,7 +1580,13 @@ impl Worker {
         self.restore_conflicts();
         let (hint, mut hints) = chan::channel::<()>(1);
         // Subscribe before the first pull, so nothing falls in between.
-        tokio::spawn(stream(self.logins.subscribe(), self.http.clone(), hint));
+        let changed = self.computers_changed.clone();
+        tokio::spawn(stream(
+            self.logins.subscribe(),
+            self.http.clone(),
+            hint,
+            changed,
+        ));
         let mut wait = 1;
         loop {
             self.unconfirmed = false;
@@ -1457,14 +1622,7 @@ impl Worker {
                 // What nobody can say now is not shown any more.
                 self.tell(News::Places(about, found.unwrap_or_default()));
             }
-            for (issue, pages) in std::mem::take(&mut self.traces) {
-                let found = if ok {
-                    self.past(&issue, pages).await
-                } else {
-                    None
-                };
-                self.tell(News::Past(issue, found));
-            }
+            self.tell_past(ok).await;
             for change in std::mem::take(&mut self.settings) {
                 let said = if ok {
                     self.settled(change).await
@@ -1487,6 +1645,7 @@ impl Worker {
                 };
                 self.tell(News::Imported(id, done));
             }
+            self.access(ok).await;
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1515,14 +1674,29 @@ impl Worker {
                         let Some(c) = c else { return };
                         let late = !self.unstored.is_empty();
                         let mut news = !c.stays_here();
+                        let mut only_past = matches!(c, Cmd::Trace(..) | Cmd::Talk(..));
                         self.take(c).await;
                         while let Ok(c) = self.cmds.try_recv() {
                             news |= !c.stays_here();
+                            only_past &= matches!(c, Cmd::Trace(..) | Cmd::Talk(..));
                             self.take(c).await;
+                        }
+                        // To open an issue is no reason to send or pull anything.
+                        if only_past && ok && !late && self.shown {
+                            self.link();
+                            self.publish();
+                            let seen = self.seen;
+                            self.tell_past(true).await;
+                            // Something else can have come in meanwhile.
+                            if self.seen == seen {
+                                continue;
+                            }
                         }
                         // What only concerns this disk is no reason to ask the server, and must not
                         // make the pause after a failed round any longer.
                         if news || (late && self.unstored.is_empty()) {
+                            // First that something waits, then how it looks.
+                            self.link();
                             self.publish();
                             break;
                         }
@@ -1581,9 +1755,17 @@ impl Worker {
                 // Access to this optional read says nothing about workspace access.
                 let result = self.live_leases().await;
                 self.tell(News::VaultUnavailable(result.is_err()));
+                let read = result.is_ok();
                 let leases = result.unwrap_or_default();
-                self.stale |= self.leases != leases;
-                self.leases = leases;
+                self.stale |= self.leases != leases || self.leases_read != read;
+                (self.leases, self.leases_read) = (leases, read);
+            }
+            // Without an answer nobody is known to be there, and the window asks again.
+            if std::mem::take(&mut self.signs_dirty)
+                && let Ok(signs) = self.live_signs().await
+            {
+                self.stale |= self.signs != signs;
+                self.signs = signs;
             }
             self.cards_dirty |= changed;
             // Without an answer the last known cards stay, and the next round asks again.
@@ -1655,24 +1837,44 @@ impl Worker {
         let given = p.input.clone();
         let whole = !store::full_fields(&p.op).is_empty();
         let mut old = seen.row.clone();
-        if old.is_none() && whole {
+        if whole {
             let (Ok(rows), Ok(queue)) = (self.store.rows(), self.store.pending()) else {
                 return false;
             };
-            old = rows.into_iter().find(|r| r.is(p.kind(), p.subject()));
-            // Made a moment ago, so only the queue knows what else it says.
-            let mine = |q: &&Pending| q.op == p.op && q.subject() == p.subject();
-            let made = queue.iter().rfind(mine).filter(|_| !pages::is_save(p));
-            old = old.or_else(|| {
-                made.map(|q| {
-                    Arc::new(Row {
-                        kind: q.kind().into(),
-                        id: q.subject().into(),
-                        rev: q.base_rev.clone(),
-                        data: q.input.clone(),
-                    })
+            old = old.or_else(|| rows.into_iter().find(|r| r.is(p.kind(), p.subject())));
+            // Changed a moment ago, so only the queue knows what else it says. The window can still
+            // have shown the row before that, and this save would put it back.
+            let mine = |q: &Pending| q.op == p.op && q.subject() == p.subject();
+            let last = queue.iter().rposition(mine);
+            let last = last.filter(|_| !pages::is_save(p));
+            let count = |rev: &str| rev.parse::<u64>().unwrap_or(0);
+            let made = last.filter(|&n| {
+                old.as_ref().is_none_or(|r| {
+                    !seen.waited
+                        && replaces.is_none()
+                        && count(&queue[n].base_rev) >= count(&r.rev)
+                        && queue[n..].iter().all(|q| q.op != "event.undo")
                 })
             });
+            // The answer can be here before the window shows it. What is being undone says nothing.
+            let own = self.own_revs.get(&(p.kind().into(), p.subject().into()));
+            let own = own.filter(|own| {
+                let shown = old.as_ref().map_or(&p.base_rev, |r| &r.rev);
+                let undone = queue.iter().any(|q| q.op == "event.undo");
+                !seen.waited && replaces.is_none() && !undone && own.from.contains(shown)
+            });
+            let said = match made.map(|n| &queue[n]) {
+                Some(q) => Some((&q.base_rev, &q.input)),
+                None => own.and_then(|own| Some((&own.to, own.said.as_ref()?))),
+            };
+            if let Some((rev, data)) = said {
+                old = Some(Arc::new(Row {
+                    kind: p.kind().into(),
+                    id: p.subject().into(),
+                    rev: rev.clone(),
+                    data: data.clone(),
+                }));
+            }
         }
         let old = old.as_deref().filter(|r| r.is(p.kind(), p.subject()));
         complete(p, old);
@@ -1687,11 +1889,11 @@ impl Worker {
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
             && let Some(id) = p.input["id"].as_str()
-            && let Some((from, to)) = self.own_revs.get(&(p.kind().into(), id.into()))
-            && from.iter().any(|rev| p.input["expected"] == *rev)
+            && let Some(own) = self.own_revs.get(&(p.kind().into(), id.into()))
+            && own.from.iter().any(|rev| p.input["expected"] == *rev)
         {
-            p.input["expected"] = json!(to);
-            p.base_rev = to.clone();
+            p.input["expected"] = json!(own.to);
+            p.base_rev = own.to.clone();
         }
         let (restores, row) = (seen.restores.as_deref(), seen.row.as_deref());
         let push = self.store.push_seen(p, replaces.as_deref(), restores, row);
@@ -1769,6 +1971,7 @@ impl Worker {
             }
             // That asks the server, and the end of the round does.
             Cmd::Look(issue) => self.looks.push(issue),
+            Cmd::Talk(issue, from) => self.talks.push((issue, from)),
             Cmd::Places(about) => self.places = about,
             Cmd::Trace(issue, pages) => {
                 self.traces.retain(|t| t.0 != issue);
@@ -1791,7 +1994,11 @@ impl Worker {
                 });
                 return false;
             }
-            Cmd::Vault(open) => self.vault_open = open,
+            // What was read before may be over by now.
+            Cmd::Vault(open) => (self.vault_open, self.leases_read) = (open, false),
+            Cmd::Signs => self.signs_dirty = true,
+            Cmd::Access(open) => self.access_open = open,
+            Cmd::End(what) => self.ends.push(what),
             Cmd::Write(p, replaces, seen) => self.write_down(p, replaces, seen),
             Cmd::Page(ask) => self.asked(ask),
             Cmd::Undo(keys) => self.undo(keys),
@@ -1966,11 +2173,13 @@ impl Worker {
                         // writes. A gap means somebody else's change intervened.
                         let own = (p.kind().into(), id.into());
                         let own = self.own_revs.entry(own).or_default();
-                        if own.1 != p.base_rev {
-                            own.0.clear();
+                        if own.to != p.base_rev {
+                            own.from.clear();
                         }
-                        own.0.push(p.base_rev.clone());
-                        own.1 = to;
+                        own.from.push(p.base_rev.clone());
+                        own.to = to;
+                        let whole = !store::full_fields(&p.op).is_empty();
+                        own.said = whole.then(|| p.input.clone());
                     }
                     if inverse && event.is_none() {
                         self.tell(News::Warn(t!("sync.no_undo_available_check_the").into()));
@@ -1981,6 +2190,7 @@ impl Worker {
                         self.tell(News::Say(t!("sync.saved").into()));
                     }
                     if p.op == "event.undo" {
+                        self.own_revs.values_mut().for_each(|own| own.said = None);
                         self.tell(News::Say(t!("state.undone").into()));
                     }
                 }
@@ -2125,6 +2335,19 @@ impl Worker {
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
     }
 
+    async fn find_talk(&mut self, issue: &str, from: Option<u32>) -> Option<TalkReadOutput> {
+        let mut body = json!({ "issue": issue });
+        if let Some(from) = from {
+            body["from"] = from.into();
+        }
+        let body = body.to_string().into_bytes();
+        let (login, http) = (self.login.clone(), self.http.clone());
+        // Mostly there is none, or it is not for this person. An older server does not know it.
+        let reply = self.receiving(login.post(&http, "talk.read", None, None, body));
+        let mut reply = reply.await.ok().filter(|_| self.shown)?;
+        serde_json::from_value(reply["data"].take()).ok()
+    }
+
     async fn find_places(&mut self, about: &Asked) -> Option<Vec<Place>> {
         let (name, id) = match about {
             Asked::Issue(id) => ("issue", id),
@@ -2139,6 +2362,23 @@ impl Worker {
         // An older server does not know. Then the menu has only the names.
         let found = found.await.ok()?;
         serde_json::from_value(found).ok().filter(|_| self.shown)
+    }
+
+    /// Answers whoever asked for the history of an issue, or for what was said on it.
+    async fn tell_past(&mut self, ok: bool) {
+        for (issue, from) in std::mem::take(&mut self.talks) {
+            if ok && let Some(found) = self.find_talk(&issue, from).await {
+                self.tell(News::Talk(issue, from, Box::new(found)));
+            }
+        }
+        for (issue, pages) in std::mem::take(&mut self.traces) {
+            let found = if ok {
+                self.past(&issue, pages).await
+            } else {
+                None
+            };
+            self.tell(News::Past(issue, found));
+        }
     }
 
     async fn past(&mut self, issue: &str, pages: usize) -> Option<(Vec<zack_proto::Event>, bool)> {
@@ -2202,8 +2442,12 @@ impl Worker {
             if !self.shown {
                 return None;
             }
-            let said = reply["data"]["items"][0]["sources"].take();
-            // An older server knows nothing of this, and then there is nothing to show.
+            // An older server knows nothing of this, and a project can be gone. Then there is nothing
+            // to show.
+            let said = reply["data"]["items"]
+                .get_mut(0)
+                .map(|p| p["sources"].take());
+            let said = said.unwrap_or_default();
             if said.is_null() {
                 break;
             }
@@ -2253,6 +2497,42 @@ impl Worker {
         Ok(sum)
     }
 
+    /// Ends what the person pressed, and shows what is true then.
+    async fn access(&mut self, ok: bool) {
+        let (http, login) = (self.http.clone(), self.login.clone());
+        for end in std::mem::take(&mut self.ends) {
+            let done = self.receiving(login.access(&http, Some(end))).await;
+            let done = match done {
+                Ok(_) => Ended::Done,
+                Err(Fail::No(_) | Fail::Lost(_)) => Ended::Refused,
+                Err(Fail::Uncertain | Fail::Later(_) | Fail::Reset) => Ended::Unknown,
+            };
+            self.tell(News::Ended(end, done));
+        }
+        // What agents want at a screen is asked for wherever somebody is in the app.
+        let changed = ok && self.computers_changed.swap(false, Ordering::Relaxed);
+        if self.access_open || changed {
+            let found = match ok {
+                true => self.receiving(login.computers(&http, "", None)).await.ok(),
+                false => None,
+            };
+            let found = found.and_then(|list| serde_json::from_value::<Computers>(list).ok());
+            if self.shown {
+                self.tell(News::Computers(found.map(|list| list.computers)));
+            }
+        }
+        if !self.access_open {
+            return;
+        }
+        let found = match ok {
+            true => self.receiving(login.access(&http, None)).await.ok(),
+            false => None,
+        };
+        let found = found.and_then(|all| serde_json::from_value(all).ok());
+        if self.shown {
+            self.tell(News::Access(found));
+        }
+    }
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
         let mut leases = HashMap::new();
         if !self.store.has_collections().map_err(sql)? {
@@ -2281,6 +2561,36 @@ impl Worker {
             cursor = data["cursor"].as_str().map(String::from);
             if cursor.is_none() {
                 return Ok(leases);
+            }
+        }
+    }
+
+    /// Every session there is. The server says of each when it gave the last sign, and calls it idle
+    /// after too long.
+    async fn live_signs(&mut self) -> Res<HashMap<String, Value>> {
+        let mut signs = HashMap::new();
+        let mut cursor = None;
+        loop {
+            let input = zack_proto::DirectoryInput {
+                actor: None,
+                limit: Some(100),
+                cursor,
+            };
+            let body =
+                serde_json::to_vec(&input).map_err(|_| Fail::Later("invalid directory".into()))?;
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self
+                .receiving(login.post(&http, "directory", None, None, body))
+                .await?;
+            let data = &reply["data"];
+            for actor in data["items"].as_array().into_iter().flatten() {
+                for s in actor["sessions"].as_array().into_iter().flatten() {
+                    signs.insert(s["id"].as_str().unwrap_or_default().to_owned(), s.clone());
+                }
+            }
+            cursor = data["cursor"].as_str().map(String::from);
+            if cursor.is_none() {
+                return Ok(signs);
             }
         }
     }
@@ -2851,6 +3161,7 @@ async fn stream(
     mut logins: watch::Receiver<Option<Login>>,
     http: reqwest::Client,
     hint: chan::Sender<()>,
+    computers: Arc<AtomicBool>,
 ) {
     use std::time::Duration;
     let mut wait = 1;
@@ -2872,7 +3183,11 @@ async fn stream(
             while let Ok(Ok(Some(chunk))) =
                 tokio::time::timeout(Duration::from_secs(60), res.chunk()).await
             {
-                if buf.feed(&chunk)
+                let hit = buf.feed(&chunk);
+                if std::mem::take(&mut buf.computers) {
+                    computers.store(true, Ordering::Relaxed);
+                }
+                if hit
                     && matches!(
                         hint.try_send(()),
                         Err(chan::error::TrySendError::Closed(()))
@@ -2896,6 +3211,8 @@ async fn stream(
 struct Sse {
     line: Vec<u8>,
     change: bool,
+    /// One of them was about the computers.
+    computers: bool,
 }
 impl Sse {
     fn feed(&mut self, chunk: &[u8]) -> bool {
@@ -2912,7 +3229,8 @@ impl Sse {
             if line.is_empty() {
                 hit |= std::mem::take(&mut self.change);
             } else if let Some(e) = line.strip_prefix("event:") {
-                self.change = e.trim() == "change";
+                self.change = matches!(e.trim(), "change" | "computers");
+                self.computers |= e.trim() == "computers";
             }
         }
         hit
@@ -3416,14 +3734,14 @@ pub fn ago(at: &str) -> String {
 
 /// The sessions worth a line: everything that is going on, and the last sign of each machine.
 /// A program starts a new session every time, so there are many old ones.
-fn present<'a>(rows: impl Iterator<Item = &'a Row>) -> Vec<&'a Row> {
+fn present<'a>(rows: impl Iterator<Item = &'a Row>, now: DateTime<Utc>) -> Vec<&'a Row> {
     let seen = |r: &Row| DateTime::parse_from_rfc3339(r.data["last_seen"].as_str()?).ok();
     let mut rows: Vec<&Row> = rows.collect();
     rows.sort_by_key(|r| std::cmp::Reverse(seen(r)));
     let mut machines = HashSet::new();
     rows.retain(|r| {
         let latest = machines.insert(r.data["connection"].to_string());
-        let fresh = seen(r).is_some_and(|t| Utc::now() - t.to_utc() < Duration::seconds(90));
+        let fresh = seen(r).is_some_and(|t| now - t.to_utc() < SIGN);
         latest || fresh && r.data["state"] != "idle"
     });
     rows
@@ -3434,6 +3752,9 @@ fn no_sign(seen: &str) -> String {
         "" | "now" => t!("sync.at_its_next_start").into(),
         seen => t!("sync.no_sign_for", seen = worded(seen)),
     }
+}
+fn read_at(v: &Value) -> Option<DateTime<Utc>> {
+    Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc())
 }
 /// An open request that somebody addressed: who waits, for whom, and its id.
 fn waiting_agent(r: &Row) -> Option<(&Value, &Value, &str)> {
@@ -3474,6 +3795,8 @@ fn handled<'a>(
             let (from, machine, issue) = names(data, &session.data);
             let first =
                 |a: &Value, b: &Value| Some(word(a)).filter(|a| !a.is_empty()).unwrap_or(word(b));
+            let question = first(&data["body"]["question"], &data["card"]["summary"]);
+            let text = first(&data["outcome"]["text"], &data["state"]);
             // Whoever dismisses the card about the fallback has not seen the one about the answer.
             let kind = if data["state"] == "fallback" {
                 "f"
@@ -3484,8 +3807,8 @@ fn handled<'a>(
                 id: format!("{kind}-{request}"),
                 from,
                 at: ago(&at),
-                q: first(&data["body"]["question"], &data["card"]["summary"]),
-                text: first(&data["outcome"]["text"], &data["state"]),
+                q: own(&question).into_owned(),
+                text: own_answer(&question, &text).into_owned(),
                 went: match late {
                     true => too_late(receipt, &machine, &word(&data["body"]["fallback"])),
                     false => went(receipt, &machine, &issue),
@@ -3659,7 +3982,7 @@ fn refused_import(error: &Value) -> String {
 /// Build the workspace the views read from replica rows.
 pub fn project(rows: Vec<impl Into<Arc<Row>>>, today: NaiveDate, actor: Option<Id>) -> Db {
     let rows: Vec<_> = rows.into_iter().map(Into::into).collect();
-    project_rows(&rows, today, actor, &mut Built::default())
+    project_rows(&rows, today, actor, &mut Built::default(), Utc::now())
 }
 /// The finished issues, each under a hash of everything it is made of. A row counts by its address,
 /// and the rows stay here, so that no address is given out twice.
@@ -3668,8 +3991,15 @@ struct Built {
     rows: Vec<Arc<Row>>,
     issues: HashMap<u64, Arc<Issue>>,
 }
-/// Takes from `built` what is still made of the same, and leaves there what came out this time.
-fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &mut Built) -> Db {
+/// Takes from `built` what is still made of the same, and leaves there what came out this time. `now`
+/// is the time of the server.
+fn project_rows(
+    rows: &[Arc<Row>],
+    today: NaiveDate,
+    actor: Option<Id>,
+    built: &mut Built,
+    now: DateTime<Utc>,
+) -> Db {
     let mut db = Db::empty();
     let mut by: BTreeMap<&str, Vec<&Row>> = BTreeMap::new();
     for r in rows {
@@ -3977,7 +4307,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         said.sort_by_key(|c| c.data["at"].as_str());
         let said = said.into_iter().rev().map(|c| Activity {
             who: person(&c.data["author"]),
-            text: s(&c.data["body"]),
+            text: own(&s(&c.data["body"])).into_owned(),
             at: s(&c.data["at"]),
             say: true,
             ..Activity::default()
@@ -4109,7 +4439,17 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         });
     }
 
-    for r in present(all("agent_session")) {
+    // When each agent wrote last, and when it did on each issue.
+    let mut wrote: HashMap<(&str, Option<&str>), DateTime<Utc>> = HashMap::new();
+    for c in all("comment") {
+        if let (Some(author), Some(at)) = (c.data["author"].as_str(), read_at(&c.data["at"])) {
+            for on in [None, c.data["issue"].as_str()] {
+                let last = wrote.entry((author, on)).or_insert(at);
+                *last = at.max(*last);
+            }
+        }
+    }
+    for r in present(all("agent_session"), now) {
         let id = person(&r.data["actor"]);
         let state = match r.data["state"].as_str() {
             Some("working") => AgentState::Working,
@@ -4126,9 +4466,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             .flatten()
             .map(&s)
             .collect();
-        let when = |v: &Value| Some(DateTime::parse_from_rfc3339(v.as_str()?).ok()?.to_utc());
-        let words = all("comment").filter(|c| c.data["author"] == r.data["actor"]);
-        let words = words.filter_map(|c| when(&c.data["at"]));
+        let since = read_at(&r.data["since"]);
+        let newest = |on: Option<&str>| {
+            let author = r.data["actor"].as_str().unwrap_or_default();
+            since.map(|t| wrote.get(&(author, on)).map_or(t, |at| t.max(*at)))
+        };
         let target = actor
             .and_then(|a| a.data["targets"].as_array())
             .and_then(|t| t.iter().find(|t| t["connection"] == r.data["connection"]));
@@ -4150,7 +4492,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             access: caps.join(", "),
             target: Some(json!({"actor": r.data["actor"], "connection": r.data["connection"]})),
             session: Some(r.id.clone()),
-            heard: when(&r.data["since"]).map(|t| words.fold(t, Ord::max)),
+            heard: newest(None),
+            moved: r.data["issue"].as_str().and_then(|i| newest(Some(i))),
+            seen: read_at(&r.data["last_seen"]),
             t3: serde_json::from_value(r.data["t3"].clone()).ok(),
         });
     }
@@ -4187,6 +4531,8 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             session: None,
             heard: None,
             t3: None,
+            moved: None,
+            seen: None,
         });
     }
 
@@ -4312,21 +4658,23 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             _ => AskKind::Single,
         };
         let from = person(&d["from"]);
-        let to = [&card["target"]["actor"], &b["target"], &d["to"]]
+        let changes = || card["changes"].as_array().into_iter().flatten();
+        // Work for whoever can do it names nobody before somebody took it.
+        let taken = changes().find(|c| c["field"] == "claimant");
+        let taken = taken.map_or(&Value::Null, |c| &c["after"]);
+        let to = [&card["target"]["actor"], &b["target"], &d["to"], taken]
             .into_iter()
             .map(&person)
             .find(|x| !x.is_empty())
             .unwrap_or_default();
         let opt = |label: String, note: &str| Opt {
             label,
+            sends: None,
             note: note.into(),
             on: false,
             does: Does::Answer,
         };
-        let access = card["changes"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        let access = changes()
             .find(|c| c["field"] == "access")
             .map_or(&Value::Null, |c| &c["after"]);
         let refs = || {
@@ -4427,6 +4775,12 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                     let x = o.remove(n);
                     o.insert(0, x);
                 }
+                let question = s(&b["question"]);
+                for x in &mut o {
+                    let says = own_answer(&question, &x.label).into_owned();
+                    let sends = std::mem::replace(&mut x.label, says);
+                    x.sends = (sends != x.label).then_some(sends);
+                }
                 // Only a person in the browser opens something for an agent.
                 if b["call"].is_object()
                     || b["open"].as_array().is_some_and(|open| !open.is_empty())
@@ -4447,9 +4801,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                         },
                     )
                     .unwrap_or_default();
-                let about = [s(&b["detail"]), note];
+                let about = [own(&s(&b["detail"])).into_owned(), note];
                 let about: Vec<String> = about.into_iter().filter(|t| !t.is_empty()).collect();
-                (s(&b["question"]), about.join("\n\n"), o, vec![])
+                (own(&question).into_owned(), about.join("\n\n"), o, vec![])
             }
         };
         let snoozed = ahead(&d["snoozed_until"]).is_some();
@@ -4578,7 +4932,49 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     })
     .into();
 
+    // Only the session that read the answer has the work. That somebody is on the issue proves nothing.
+    let mut took: HashMap<&str, (DateTime<Utc>, &Row)> = HashMap::new();
+    for session in all("agent_session") {
+        for x in session.data["receipts"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(at)) = (x["request"].as_str(), read_at(&x["working_at"])) {
+                let last = took.entry(id).or_insert((at, session));
+                if at > last.0 {
+                    *last = (at, session);
+                }
+            }
+        }
+    }
+    db.handed = all("request")
+        .filter(|r| {
+            r.data["kind"] == "handoff"
+                && matches!(r.data["state"].as_str(), Some("released" | "approved"))
+        })
+        .filter_map(|r| {
+            let (at, session) = took.get(r.id.as_str())?;
+            // Done or given on, it is no longer on its way.
+            let there = r.data["issue"].is_string() && session.data["issue"] == r.data["issue"];
+            let ended = matches!(
+                session.data["state"].as_str(),
+                None | Some("idle" | "ended")
+            );
+            (there && !ended).then(|| Handed {
+                id: r.id.clone(),
+                issue: number(&r.data["issue"]),
+                from: person(&r.data["from"]),
+                to: person(&session.data["actor"]),
+                at: Some(*at),
+                seen: read_at(&session.data["last_seen"]),
+            })
+        })
+        .filter(|h| h.from != h.to && ![&h.issue, &h.from, &h.to].iter().any(|x| x.is_empty()))
+        .collect();
     for r in all("key_collection") {
+        let name = s(&r.data["slug"]);
+        let mut letters = name.chars();
+        let name = letters
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>() + letters.as_str())
+            .unwrap_or_default();
         let keys: Vec<String> = r.data["keys"]
             .as_array()
             .into_iter()
@@ -4602,18 +4998,29 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             let end = l["expires_at"]
                 .as_str()
                 .and_then(|t| DateTime::parse_from_rfc3339(t).ok());
-            let min = end.map_or(0, |t| (t.to_utc() - Utc::now()).num_minutes().max(0));
+            let min = end.map_or(0, |t| (t.to_utc() - now).num_minutes().max(0));
             let who = person(&l["target"]["actor"]);
-            let machine = db
-                .agent(&who)
-                .map(|a| a.machine.clone())
-                .unwrap_or_default();
+            // An agent can be on several computers. A grant is for one of them.
+            let actor = all("actor").find(|a| l["target"]["actor"] == a.id.as_str());
+            let targets = actor.and_then(|a| a.data["targets"].as_array());
+            let mut targets = targets.into_iter().flatten();
+            let target = targets.find(|t| t["connection"] == l["target"]["connection"]);
+            let machine = target.map_or_else(String::new, |t| s(&t["device_label"]));
             let refs: Vec<&str> = l["refs"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|k| k["ref"].as_str())
                 .collect();
+            // The request that asked for it, or the handover it came with.
+            let asked: Vec<&Row> = all("request")
+                .filter(|r| {
+                    let batch = &l["batch_id"];
+                    batch == r.id.as_str() || !batch.is_null() && *batch == r.data["key_batch_id"]
+                })
+                .collect();
+            let issues: BTreeSet<String> = asked.iter().map(|r| number(&r.data["issue"])).collect();
+            let mut issues = issues.into_iter().filter(|i| !i.is_empty());
             db.leases.push(Lease {
                 id: s(&l["id"]),
                 key: refs
@@ -4624,23 +5031,41 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 who,
                 machine,
                 min,
-                all: l["root_id"] != l["id"],
+                from: name.clone(),
+                until: end.map(|t| t.to_utc()),
+                used: read_at(&l["used_at"]).max(read_at(&l["calls"]["last_at"])),
+                given: asked
+                    .iter()
+                    .find_map(|r| r.data["outcome"]["batch"]["minutes"].as_i64()),
+                // One, or none that can be named.
+                issue: issues
+                    .next()
+                    .filter(|_| issues.next().is_none())
+                    .unwrap_or_default(),
+                refs: refs.iter().map(|k| k.to_string()).collect(),
                 remote: Some(Remote {
                     id: s(&l["id"]),
                     rev: s(&l["rev"]),
                 }),
             });
         }
-        let name = s(&r.data["slug"]);
-        let mut letters = name.chars();
-        let name = letters
-            .next()
-            .map(|c| c.to_uppercase().collect::<String>() + letters.as_str())
-            .unwrap_or_default();
         db.vault.push(Collection {
             name,
             keys: keys.into_iter().map(|k| (k, String::new())).collect(),
             last: String::new(),
+            open_to: {
+                let lists = ["visible_to", "writers", "approvers"];
+                let named = lists.iter().flat_map(|l| r.data[*l].as_array());
+                let mut all: Vec<String> = named
+                    .flatten()
+                    .chain([&r.data["owner"]])
+                    .map(&person)
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                all.sort();
+                all.dedup();
+                all
+            },
         });
     }
 
@@ -4840,6 +5265,7 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
         collection: String::new(),
         opts: vec![Opt {
             label: t!("sync.accept").into(),
+            sends: None,
             note: t!("sync.closes", issue = i.id),
             on: false,
             does: Does::Answer,

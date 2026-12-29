@@ -31,6 +31,8 @@ use zack_proto::{
 use zack_server::{ServerConfig, build_router_with, html::PAGE_LIMIT, keys, mcp::INLINE_LIMIT};
 use zack_vault::VaultRoot;
 
+#[path = "flows/files.rs"]
+mod files;
 #[path = "flows/hub.rs"]
 mod hub;
 mod key_calls;
@@ -38,6 +40,8 @@ mod key_calls;
 mod key_doors;
 #[path = "flows/phone.rs"]
 mod phone;
+#[path = "flows/rooms.rs"]
+mod rooms;
 #[path = "flows/trust.rs"]
 mod trust;
 #[path = "flows/visibility.rs"]
@@ -51,6 +55,8 @@ const VERIFIER: &str = "a-pkce-verifier-of-sufficient-length-0123456789";
 mod agent_rights;
 #[path = "server_flows/company.rs"]
 mod company;
+#[path = "server_flows/help.rs"]
+mod help;
 #[path = "server_flows/house.rs"]
 mod house;
 #[path = "server_flows/mentions.rs"]
@@ -540,29 +546,40 @@ fn check_page(name: &str, page: &Res) {
     println!("BYTES {name}: {}", page.body.len());
     assert!(page.body.len() < PAGE_LIMIT, "{name}: {}", page.body.len());
     assert!(!page.body.contains("page is too large"), "{name}");
-    // The pages for keys and for the download have one script of ours, and their policy lets no other one run.
+    // The pages that need one have a single script of ours, and their policy lets no other one run.
     // Its words come in the language of the page, as `data-` attributes and nothing else.
-    let ours = page.body.split_once("<script data-").map(|(_, rest)| {
+    let ours = page.body.split_once("<script").map(|(_, rest)| {
         let rest = rest.split("</script>").next().unwrap();
-        let (words, script) = rest.split_once("\">").unwrap();
-        let mut more = words.split("\" ").skip(1);
+        let (words, script) = rest.split_once('>').unwrap();
+        let mut more = words.strip_suffix('"').unwrap_or(words).split("\" ");
         assert!(
-            more.all(|word| word.starts_with("data-")),
+            words.is_empty() || more.all(|word| word.trim_start().starts_with("data-")),
             "{name}: {words}"
         );
         let hash = STANDARD.encode(keys::sha256(script.as_bytes()));
         let policy = page.header("content-security-policy");
         assert!(policy.ends_with(&format!("; script-src 'sha256-{hash}'")));
-        format!("<script data-{rest}</script>")
+        format!("<script{rest}</script>")
     });
     assert_eq!(
         ours.is_some(),
-        page.body.contains("<h1>Add key</h1>") || page.body.contains("<h1>Get Zack"),
+        [
+            "<h1>Add key</h1>",
+            "<h1>Get Zack",
+            "<section data-view=",
+            "<script data-room=\"\">",
+            "id=\"road\"",
+            "id=\"access\"",
+        ]
+        .iter()
+        .any(|mark| page.body.contains(mark)),
         "{name}"
     );
     let low = page
         .body
         .replacen(&ours.unwrap_or_default(), "", 1)
+        // The one picture of ours: what the browser of an agent showed. It comes from Zack itself.
+        .replace("<img src=\"/agents/browser/", "")
         .to_lowercase();
     for bad in [
         "<script",
@@ -598,7 +615,7 @@ async fn health_tells_the_truth() {
     assert_eq!(up.header("content-type"), "application/json");
     let body = up.json();
     let pgvector = lab.core.pgvector_enabled;
-    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null, "web": false,
+    let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": pgvector, "search_model": null, "web": false, "browser": false,
         "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(body, json!({ "status": "ok", "meta": meta }));
 
@@ -648,7 +665,7 @@ async fn health_tells_the_truth() {
     let bare = lab.restarted(Core::new(empty, None), ServerConfig::default());
     let down = bare.get("/api/health", "").await.is(503).json();
     let meta = json!({ "version": env!("CARGO_PKG_VERSION"), "commit": "unknown", "pgvector": false,
-        "search_model": null, "web": false, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
+        "search_model": null, "web": false, "browser": false, "slack":{"running":false,"oldest_due_seconds":null,"invalid_audience":false,"audience_mismatch":false} });
     assert_eq!(down, json!({ "status": "unavailable", "meta": meta }));
 }
 
@@ -766,6 +783,8 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "issue.transition",
     "issue.relate",
     "issue.comment",
+    // The computer takes keys out before it sends what was said, and the vault is not asked.
+    "talk.read",
     "proposal.list",
     "page.get",
     "page.save",
@@ -781,6 +800,9 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     // The sign-in that a call uses is given out in the browser, and no answer has it.
     "tool.find",
     "tool.call",
+    // The same for folders. What is in a file is read by whoever its owner opened it to.
+    "file.find",
+    "file.read",
 ];
 
 /// The app keeps the person's sign-in with its proof key in a file. Every agent of the same user

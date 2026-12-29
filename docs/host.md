@@ -183,7 +183,8 @@ Some pages build their text only in a browser, or want a click. This is off unti
 
 - The browser runs on your server. Nobody is signed in there, and it reaches only the public web.
 - An agent can click and type in it. An agent for which you chose **Require my approval** gets none, because it could send a form without you.
-- You see each open one at the top of `/agents`, with whose it is and what it showed last. **Stop** ends it. By itself it ends after 15 minutes without use, and after an hour at the latest.
+- You see each open one at the top of `/agents`, with whose it is and what it showed last. **Stop** ends it. By itself it ends after 15 minutes without use, and after an hour at the latest. An agent has two at most, the server four.
+- A page can lead to an unusual port of a public address. Your own network stays closed to it.
 
 ### If a site turns your server away
 

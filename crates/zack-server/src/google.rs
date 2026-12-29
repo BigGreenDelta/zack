@@ -62,7 +62,7 @@ impl Purpose {
     pub fn page(self) -> &'static str {
         match self {
             Self::Mail => "/tools/gmail",
-            Self::Files => "/files",
+            Self::Files => "/folders",
         }
     }
     /// The one thing it may do at Google.

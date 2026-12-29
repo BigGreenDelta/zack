@@ -8,7 +8,7 @@ Zack includes these files:
 | Geist Mono | `crates/zack-app/assets/fonts/GeistMono.ttf` | [SIL Open Font License 1.1](../crates/zack-app/assets/fonts/OFL-GeistMono.txt) |
 | Logos of agents in the README, from [lobe-icons](https://github.com/lobehub/lobe-icons) | `scripts/media/marks`, `docs/media/agents-*.svg` | [MIT](https://github.com/lobehub/lobe-icons/blob/master/LICENSE), Copyright (c) 2023 LobeHub |
 
-The logos and icons inside the app are listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). The logos and names belong to the companies behind the agents. Zack uses them only to say which agent is meant. None of these companies is behind Zack.
+The logos and icons inside the app, and code that Zack took from others, are listed in [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md). The logos and names belong to the companies behind the agents. Zack uses them only to say which agent is meant. None of these companies is behind Zack.
 
 ## Programs that Zack fetches or starts
 
@@ -28,4 +28,4 @@ The server image contains the search model hs-embed-1 (MIT). Its origin is in [`
 
 ## Libraries
 
-The Rust libraries are listed in `Cargo.lock`. Every release has their full license texts in `THIRD_PARTY_LICENSES.txt`.
+The Rust libraries are listed in `Cargo.lock`. Every release has their full license texts and the notices above in `THIRD_PARTY_LICENSES.txt`.

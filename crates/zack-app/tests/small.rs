@@ -340,7 +340,10 @@ fn a_key_and_its_time_stand_in_one_box() {
                 }
                 go([Act::Go(Screen::Inbox), Act::Item("i1".into())])(s);
             });
-            let (key, time) = (words(&rt, "Key"), words(&rt, "Access"));
+            // The sidebar has a page of that name.
+            let time = rt.elements().into_iter().filter(|e| e.rect[0] > 220.0);
+            let mut time = time.filter(|e| e.text.as_deref() == Some("Access"));
+            let (key, time) = (words(&rt, "Key"), time.next_back().expect("Access").rect);
             let holds = |e: &rune::ElementInfo, r: [f32; 4]| {
                 let [x, y, w, h] = e.rect;
                 x <= r[0] && end(r) <= x + w && y <= r[1] && r[1] + r[3] <= y + h
@@ -631,10 +634,18 @@ fn the_header_of_contacts_ends_at_an_open_issue() {
     }
 }
 
+/// In the smallest window the plan of a project fills the page. This goes down to its issues.
+fn down(rt: &mut Runtime<State>) {
+    let [x, y, w, h] = by_key(rt, "project-checkout");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -160.0);
+    frames(rt, "project-checkout", 0.0);
+}
+
 /// The header of a project gets higher beside the panel. The row somebody pressed stays in sight.
 #[test]
 fn the_pressed_row_stays_in_sight() {
     let mut rt = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
+    down(&mut rt);
     let bottom = |rt: &Runtime<State>| {
         let list = by_key(rt, "project-checkout");
         list[1] + list[3]
@@ -717,7 +728,8 @@ fn growing() -> Vec<(&'static str, Box<Runtime<State>>)> {
             ..Filter::default()
         }));
     });
-    let project = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
+    let mut project = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
+    down(&mut project);
     vec![
         ("project-checkout", Box::new(project)),
         ("issues", Box::new(filtered)),
@@ -736,6 +748,7 @@ fn a_pressed_row_never_bounces() {
         assert!(still, "{list}: {ys:?}");
     }
     let mut rt = ui(SIZES[0], go([Act::OpenProject("checkout".into())]));
+    down(&mut rt);
     let [x, y, _, h] = by_key(&rt, "row-Z-42");
     press(&mut rt, x + 120.0, y + h / 2.0);
     // The panel stands there at once, and what it holds slides in.

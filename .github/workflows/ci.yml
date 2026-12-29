@@ -64,7 +64,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The two tests of `zack export` need Postgres and a server. The job `test` has both.
       - run: >-
-          cargo test --locked -p zack-cli --no-fail-fast -- --test-threads=4
+          cargo test --locked -p zack-cli -p zack-hands --no-fail-fast -- --test-threads=4
           --skip a_half_export_never_takes_the_final_name --skip the_folder_reads_without_zack_and_is_complete
 
   test:
@@ -127,6 +127,28 @@ jobs:
             }
           done
           cat "$RUNNER_TEMP/verify.txt"
+      # The browser is the one of the runner. No profile of anybody, no network but this computer.
+      - name: A customer shows a screen, in two real browsers
+        timeout-minutes: 4
+        env:
+          DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
+          HELP_TEST_CHANNEL: chrome
+        run: |
+          python3 -m venv "$RUNNER_TEMP/browsers"
+          "$RUNNER_TEMP/browsers/bin/pip" install --quiet playwright==1.66.1
+          "$RUNNER_TEMP/browsers/bin/python" scripts/help-test/run.py
+      # The agent runs in one container and works in another. Nothing of the first may be found in the second.
+      - name: An agent works on another computer
+        timeout-minutes: 15
+        run: python3 -I scripts/hands-test/run.py
+      # Here on a display of its own. The jobs `windows` and `screen-mac` have the other two systems.
+      - name: An agent uses a program on the screen of another computer
+        timeout-minutes: 15
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb openbox dbus at-spi2-core mousepad xdotool libglib2.0-bin
+          scripts/screen-test.sh
+        env:
+          DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
       - run: cargo test --locked -p zack-cli --features migration
         env:
           DATABASE_URL: postgres://zack:zack@127.0.0.1:${{ job.services.db.ports['5432'] }}/zack_v2
@@ -336,10 +358,16 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # `migrate_v1` needs Postgres and belongs to the server, which does not run on Windows.
-      - run: cargo test --locked -p zack-cli --no-fail-fast
+      - run: cargo test --locked -p zack-cli -p zack-hands --no-fail-fast
       # The other lint job never sees the files for Windows.
-      - run: cargo clippy --locked -p zack-cli --all-targets -- -D warnings
+      - run: cargo clippy --locked -p zack-cli -p zack-hands --all-targets -- -D warnings
         if: ${{ !cancelled() }}
+      - name: The program that uses the screen types into an editor
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: cargo test --locked -p zack-cli --lib -- --ignored --nocapture the_real_one_types
+        env:
+          HTTPS_PROXY: "" # .cargo/config.toml lets no test reach the network. This one gets cua-driver.
       - name: What a person sees
         if: ${{ !cancelled() }}
         timeout-minutes: 10
@@ -363,6 +391,82 @@ jobs:
           path: |
             C:\probe\out
             C:\probe\look
+          if-no-files-found: ignore
+
+  # What stops a session's programs differs on each system. The other jobs have Linux and Windows.
+  hands-mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked -p zack-hands --no-fail-fast
+      - run: cargo clippy --locked -p zack-hands --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+
+  # The program that uses the screen, on a Mac: its two rights, an editor, and what it reads back.
+  screen-mac:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: "cargo test --locked -p zack-cli --lib -- screen::"
+      - run: scripts/screen-test-mac.sh
+      - run: cargo clippy --locked -p zack-cli --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
+
+  # The agent itself on the two systems that the containers of the other proof cannot be. It gets Pi from github.com, so it
+  # does not decide about a pull request.
+  agent:
+    name: the agent on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, python: python, exe: .exe }
+          - { os: macos-15, python: python3 }
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --locked -p zack-cli
+      - run: python -m pip install --quiet pywinpty==3.1.2
+        if: runner.os == 'Windows'
+      - name: It starts and works, here and on another computer
+        timeout-minutes: 12
+        # Zack refuses a folder that other accounts may change, and the drive of the checkout is one.
+        run: mkdir "$HOME/agent" && ${{ matrix.python }} -X utf8 scripts/hands-test/local.py target/debug/zack${{ matrix.exe }} "$HOME/agent"
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: agent-${{ matrix.os }}
+          path: ~/agent/model.jsonl
           if-no-files-found: ignore
 
   # The image builds from a filtered context (.dockerignore), so a file the
@@ -395,7 +499,7 @@ jobs:
   # cancelled, because GitHub counts a skipped required check as passed. A draft
   # leaves jobs out, so this fails on a draft until a full run has passed.
   check:
-    needs: [lint, arm, test, windows, image, day, day-windows]
+    needs: [lint, arm, test, windows, hands-mac, screen-mac, image, day, day-windows]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -403,7 +507,7 @@ jobs:
     steps:
       - name: Every part passed
         env:
-          RESULTS: lint=${{ needs.lint.result }} arm=${{ needs.arm.result }} test=${{ needs.test.result }} image=${{ needs.image.result }} day=${{ needs.day.result }} windows=${{ needs.windows.result }} day-windows=${{ needs.day-windows.result }}
+          RESULTS: lint=${{ needs.lint.result }} arm=${{ needs.arm.result }} test=${{ needs.test.result }} image=${{ needs.image.result }} day=${{ needs.day.result }} windows=${{ needs.windows.result }} hands-mac=${{ needs.hands-mac.result }} screen-mac=${{ needs.screen-mac.result }} day-windows=${{ needs.day-windows.result }}
         run: |
           echo "$RESULTS"
-          [ "$RESULTS" = "lint=success arm=success test=success image=success day=success windows=success day-windows=success" ]
+          [ "$RESULTS" = "lint=success arm=success test=success image=success day=success windows=success hands-mac=success screen-mac=success day-windows=success" ]

@@ -13,7 +13,7 @@ const COMMENTS: i64 = 30;
 // Markdown
 
 /// One line of a stored text can be as long as the text.
-const LINE: usize = 4_000;
+pub(super) const LINE: usize = 4_000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Block {
@@ -55,7 +55,7 @@ impl Writer<'_> {
     }
 }
 /// The common part of Markdown. All text is escaped, so stored HTML stays text.
-fn markdown(text: &str, out: &mut Bounded) {
+pub(super) fn markdown(text: &str, out: &mut Bounded) {
     let mut w = Writer { out, open: None };
     let mut fence = None;
     for line in text.lines() {
@@ -276,13 +276,15 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let needs = needs_you(&mut tx, &viewer).await?;
+    let road = on_the_road(&mut tx, &viewer).await?;
     let computers = computers(app, &mut tx, caller, 5_000).await?;
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
-<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a>{}<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
+<section class=\"card\" id=\"road\"><h2>{act}</h2><p class=\"fine\">{as_of}</p>{road}</section>
+<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/access\">{access}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/outside\">{w12}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a>{}<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
-{GET_ZACK}",
+{GET_ZACK}<script>{FRESH}</script>",
         cut(&caller.name, 80),
         mark::one("slack"),
         if viewer.admin {
@@ -300,9 +302,36 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         w6 = t!("home.signed_in_as_you"),
         w7 = t!("runner.automatic_start"),
         w8 = t!("trust.keys_in_use"),
-        w9 = t!("trust.ssh_key")
+        w9 = t!("trust.ssh_key"),
+        w12 = t!("rooms.outside_page"),
+        act = t!("map.current_activity"),
+        as_of = t!("map.as_of", time = clock(Utc::now())),
+        access = t!("access.access")
     );
-    Ok(phone::shell(200, t!("actions.inbox"), "/", 0, &main))
+    let mut page = phone::shell(200, t!("actions.inbox"), "/", 0, &main);
+    page.headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, WITH_FRESH.clone());
+    Ok(page)
+}
+/// What this page says is true for a moment. Whoever comes back to it gets it anew, and every time
+/// stands there as the phone's own clock shows it.
+pub(super) const FRESH: &str = r#"for(const t of document.querySelectorAll("time")){const d=new Date(t.dateTime),o={hour:"2-digit",minute:"2-digit"};if(d.toDateString()!=new Date().toDateString())o.month="short",o.day="numeric";t.textContent=d.toLocaleString([],o)}addEventListener("pageshow",e=>{if(e.persisted)location.reload()});document.addEventListener("visibilitychange",()=>{if(!document.hidden)location.reload()})"#;
+pub(super) static WITH_FRESH: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(FRESH));
+/// A day and a time where the page has no way to know the clock of whoever reads it.
+pub(super) fn dated(at: Time) -> String {
+    let day = at.format("%b %-d").to_string();
+    format!("{}, {}", worded(&day), at.format("%H:%M UTC"))
+}
+/// A time that stays true while the page lies open. Escaped.
+pub(super) fn clock(at: Time) -> String {
+    let mut words = at.format("%H:%M UTC").to_string();
+    if at.date_naive() != Utc::now().date_naive() {
+        words = dated(at);
+    }
+    format!(
+        "<time datetime=\"{}\">{words}</time>",
+        at.format("%Y-%m-%dT%H:%M:%SZ")
+    )
 }
 /// The query that shows every computer.
 const ALL: &str = "computers=all";
@@ -352,7 +381,7 @@ async fn computers(
             _ => mark::known(place),
         };
         let title = match (row.get("web"), me) {
-            (true, _) => cut(place, 80),
+            (true, _) => cut(&worded(place), 80),
             (_, true) => t!("home.you_on", place = cut(place, 80)),
             (_, false) => t!("sync.on", client = cut(name, 80), machine = cut(place, 80)),
         };
@@ -384,7 +413,7 @@ async fn computers(
             _ if row.get("signed_out") => format!(" · {}", t!("resume.its_client_is_signed_out")),
             Some(at) => {
                 let at = account::clock(tx, p.workspace, p.actor, at).await?;
-                format!(" · {}", t!("resume.limited_until", at = at))
+                format!(" · {}", t!("resume.limited_until", at = zack_i18n::at(&at)))
             }
             None => String::new(),
         };
@@ -436,6 +465,7 @@ pub(super) fn ahead(at: Time) -> String {
     }
 }
 /// A list of links within `limit` bytes. `more` says what follows it, with `#` for the number of
+/// A list of rows, links where they lead somewhere, within `limit` bytes. `more` says what follows it, with `#` for the number of
 /// rows that are left.
 pub(super) fn list<T>(
     rows: &[T],
@@ -457,14 +487,20 @@ pub(super) fn list<T>(
             detail,
             from_agent,
             chip,
+            until,
         } = item(row);
+        // What no page has more of is here in full.
+        let (open, close, room) = match &href {
+            Some(href) => (format!("<a href=\"{}\">", esc(href)), "</a>", 180),
+            None => ("<div>".into(), "</div>", 1_000),
+        };
         let piece = format!(
-            "<li><a href=\"{}\"><span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}</span></a></li>",
-            esc(&href),
-            cut(&title, 180),
+            "<li>{open}<span><b>{}</b><small>{}{}</small></span><span class=\"chip\">{}{}</span>{close}</li>",
+            cut(&title, room),
             logo(from_agent.as_deref()),
             cut(&detail, 160),
-            esc(&chip)
+            esc(&chip),
+            until.map(clock).unwrap_or_default()
         );
         if !out.push(&piece) {
             break;
@@ -490,12 +526,14 @@ fn paged(rows: &[PgRow], show: &str, from: i64, item: impl Fn(&PgRow) -> Item) -
     list(rows, total, 30_000, t!("home.nothing_here"), &more, item)
 }
 pub(super) struct Item {
-    pub href: String,
+    pub href: Option<String>,
     pub title: String,
     pub detail: String,
     /// For an agent the detail names first: the word its logo, which leads the line, goes by.
     pub from_agent: Option<String>,
     pub chip: String,
+    /// A time that follows the chip's words.
+    pub until: Option<Time>,
 }
 fn joined(parts: &[Option<String>]) -> String {
     let parts: Vec<&str> = parts.iter().flatten().map(String::as_str).collect();
@@ -611,7 +649,8 @@ pub(super) fn question(row: &PgRow) -> String {
     match row.get("kind") {
         "key" => key_question(&receiver, keys),
         "handoff" => release_question(&receiver),
-        "ask" | "review" | "mention" => title,
+        "ask" => zack_i18n::own(&title).into_owned(),
+        "review" | "mention" => title,
         "approval" => t!("html.approve_this_change").into(),
         op => proposal_question(op, &title, Some(&title), row.get("replaces")),
     }
@@ -627,7 +666,7 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
         let title = question(row);
         let number = row.get::<Option<i64>, _>("number");
         Item {
-            href: place(row),
+            href: Some(place(row)),
             title,
             detail: joined(&[
                 text("requester").map(|name| t!("home.from", name = name)),
@@ -636,8 +675,101 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
             ]),
             from_agent: row.get("tool"),
             chip: chip(kind).into(),
+            until: None,
         }
     }))
+}
+/// The middle of the app's map as a list: who works on what, and which keys are open. Work on an issue
+/// this person may not see is left out, and so is a key they neither asked for nor gave. A computer is
+/// called what everybody calls it: how it calls itself only its owner may know.
+async fn on_the_road(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
+    let rows = sqlx::query(&format!(
+        "SELECT *,count(*) OVER () AS total FROM (
+           SELECT * FROM (SELECT DISTINCT ON (c.id,i.id) i.id,a.name AS who,coalesce(a.policy->>'client',a.name) AS tool,i.number,i.title,
+                  c.device_label AS place,s.state,NULL::timestamptz AS ends,s.last_seen AS at,NULL::jsonb AS refs,false AS decides
+           FROM agent_sessions s
+           JOIN connections c ON c.workspace_id=s.workspace_id AND c.id=s.connection_id AND c.revoked_at IS NULL
+           JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.actor_id AND a.kind='agent' AND a.enabled
+           JOIN issues i ON i.workspace_id=s.workspace_id AND i.id=s.issue_id AND i.archived_at IS NULL AND {open}
+           WHERE s.workspace_id=$1 AND s.archived_at IS NULL AND s.state<>'idle'
+             AND s.last_seen>now()-interval '90 seconds'
+           ORDER BY c.id,i.id,s.state='waiting_for_human' DESC,s.last_seen DESC,s.id
+         ) work
+           UNION ALL
+           SELECT r.id,a.name,coalesce(a.policy->>'client',a.name),NULL,NULL,NULL,'key',l.expires_at,l.created_at,l.refs,{DECIDES}
+           FROM key_leases l
+           JOIN requests r ON r.workspace_id=l.workspace_id AND r.id=l.batch_id
+           LEFT JOIN key_batches b ON b.workspace_id=r.workspace_id AND b.id=r.id
+           JOIN actors a ON a.workspace_id=l.workspace_id AND a.id=l.target_actor_id
+           WHERE l.workspace_id=$1 AND l.state='active' AND l.revoked_at IS NULL AND l.expires_at>now()
+             AND l.root_id=l.id AND $2 IN (l.target_actor_id,r.requester_id,r.target_id)
+         ) road ORDER BY ends IS NULL DESC,at DESC,id LIMIT $5",
+        open = open_sql("'issue'", "i.id"),
+    ))
+    .bind(viewer.workspace)
+    .bind(viewer.actor)
+    .bind(viewer.owner)
+    .bind(viewer.delegated)
+    .bind(ROWS)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let total = rows.first().map_or(0, |row| row.get("total"));
+    let empty = t!("map.nothing_page");
+    Ok(list(
+        &rows,
+        total,
+        6_000,
+        empty,
+        t!("home.and_more_in_the_zack"),
+        |row| {
+            let who: String = row.get("who");
+            let ends = row.get::<Option<Time>, _>("ends");
+            let id: Id = row.get("id");
+            Item {
+                href: match ends {
+                    // The decision that opened it says everything about it.
+                    Some(_) => row
+                        .get::<bool, _>("decides")
+                        .then(|| format!("/approve/{id}")),
+                    None => Some(format!("/issues/{id}")),
+                },
+                detail: joined(&[
+                    Some(match row.get::<Option<String>, _>("place") {
+                        Some(place) => t!("map.who_on", who = who, place = place),
+                        None => who,
+                    }),
+                    row.get::<Option<i64>, _>("number")
+                        .map(|n| format!("Z-{n}")),
+                ]),
+                title: match row.get::<Option<Value>, _>("refs") {
+                    Some(refs) => named_keys(&refs),
+                    None => row.get::<Option<String>, _>("title").unwrap_or_default(),
+                },
+                from_agent: row.get("tool"),
+                chip: match (ends, row.get("state")) {
+                    (Some(_), _) => t!("map.until").into(),
+                    (_, "waiting_for_human") => t!("model.waiting").into(),
+                    (_, "handing_off") => t!("model.handing_off").into(),
+                    _ => t!("model.working").into(),
+                },
+                until: ends,
+            }
+        },
+    ))
+}
+/// Every key of one grant. With several the number goes first, so it is there where the names are cut.
+fn named_keys(refs: &Value) -> String {
+    let names = refs.as_array().into_iter().flatten();
+    let names: Vec<&str> = names.filter_map(|r| r["ref"].as_str()).collect();
+    match names[..] {
+        [one] => one.into(),
+        _ => t!(
+            "map.keys_named",
+            count = names.len(),
+            names = names.join(", ")
+        ),
+    }
 }
 pub(super) async fn issues(
     tx: &mut Tx<'_>,
@@ -669,7 +801,7 @@ pub(super) async fn issues(
     .await
     .map_err(db)?;
     Ok(paged(&rows, show, from, |row| Item {
-        href: format!("/issues/{}", row.get::<Id, _>("id")),
+        href: Some(format!("/issues/{}", row.get::<Id, _>("id"))),
         title: row.get("title"),
         detail: joined(&[
             Some(format!("Z-{}", row.get::<i64, _>("number"))),
@@ -677,6 +809,7 @@ pub(super) async fn issues(
         ]),
         from_agent: None,
         chip: words(row.get("status")),
+        until: None,
     }))
 }
 pub(super) async fn pages(
@@ -703,7 +836,7 @@ pub(super) async fn pages(
     .await
     .map_err(db)?;
     Ok(paged(&rows, "wiki", from, |row| Item {
-        href: format!("/wiki/{}", row.get::<&str, _>("name")),
+        href: Some(format!("/wiki/{}", row.get::<&str, _>("name"))),
         title: row.get("title"),
         detail: row.get("slug"),
         from_agent: None,
@@ -711,6 +844,7 @@ pub(super) async fn pages(
             "private" => t!("widgets.private").into(),
             _ => t!("home.shared").into(),
         },
+        until: None,
     }))
 }
 
@@ -879,6 +1013,8 @@ pub(super) async fn issue_page(
     let targets = crate::github::exchange_data::targets(&mut tx, p.workspace, id).await?;
     let within = (&mut tx, &viewer);
     let [moves, write] = phone::forms(app, caller, within, id, &issue, typed).await?;
+    let closed = matches!(issue.get("status"), "done" | "canceled");
+    let asked = rooms::on_issue(&mut tx, &viewer, id, closed).await?;
     drop(tx);
 
     let number: i64 = issue.get("number");
@@ -959,7 +1095,7 @@ pub(super) async fn issue_page(
         ""
     };
     let mut main = format!(
-        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}</article><section class=\"card\" id=\"comments\"><h2>{w0}</h2>{write}",
+        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}{asked}</article><section class=\"card\" id=\"comments\"><h2>{w0}</h2>{write}",
         note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),
@@ -979,7 +1115,7 @@ pub(super) async fn issue_page(
         for comment in &comments {
             let at: Time = comment.get("created_at");
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
-            markdown(comment.get("body"), &mut piece);
+            markdown(&zack_i18n::own(comment.get("body")), &mut piece);
             if comment.get::<Id, _>("author_id") == p.actor
                 && comment.get::<Option<String>, _>("github_origin").is_none()
             {
@@ -1137,7 +1273,7 @@ mod tests {
     }
     #[test]
     fn links_of_version_1_lead_to_their_page() {
-        let html = |text: &str| render(text, 3_000).html;
+        let html = |text: &str| render(text, 3_000).html.replace('\n', "");
         assert_eq!(
             html("[Fees & more](/wiki/ops/fees)"),
             "<p><a href=\"/wiki/ops/fees\">Fees &amp; more</a></p>"

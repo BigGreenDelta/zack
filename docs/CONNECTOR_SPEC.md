@@ -17,6 +17,8 @@ All adapters share [the operation registry](API_CONTRACT.md) and [the same state
 | GET, POST `/connect/:id`, `/approve/:id` | Server-rendered sign-in and device consent or typed decision. GET only displays, and says nothing about the request before the sign-in. POST checks origin, CSRF, actor, nonce, revision and expiry. |
 | PUT, GET, DELETE `/attachments/:id` | A file of an issue or a question, with the rights of what it hangs on. PUT names it: `?subject=issue&id=…&name=page.png`, or `subject=request`. At most 25 MB. |
 | GET, POST `/keys`, `/keys/collections` | A person stores a key, and makes or changes a collection. |
+| GET, POST `/help`, GET `/help/:id` | A person makes a link for a customer, and looks at the screen that the customer shows. |
+| GET `/:code` | The page of the customer, without a sign-in, in German or English. GET only displays. See [HELP.md](HELP.md). |
 | GET, POST `/` | The start page. It also lists where this person and their agents are signed in, and signs one out. |
 | GET, POST `/find`, `/issues/new`, `/issues/:id`, GET `/wiki/:name` | The phone companion: plain pages and forms without script. POST checks origin, CSRF and revision and runs the same operations as every other client. |
 | GET, POST `/notifications`, GET `/sw.js` | Web Push for one browser, off by default. A message says who is waiting and never what about. |

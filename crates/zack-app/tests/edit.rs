@@ -185,6 +185,34 @@ fn a_file_dropped_on_the_panel_is_under_the_issue_and_a_picture_opens_large() {
 }
 
 #[test]
+fn a_link_in_a_comment_leads_where_it_says() {
+    let mut ui = Ui::open();
+    let page = ui.s().db.pages[0].id.clone();
+    let words = format!("[[{page}]] https://a.example\n\nand [[Z-42]]");
+    ui.0.update(|s, _| s.comment = rune::TextEdit::new(&*words));
+    ui.run(Act::Comment);
+    let links = |ui: &Ui| -> Vec<[f32; 4]> {
+        let all = ui.0.elements();
+        let inside = all
+            .iter()
+            .filter(|e| e.path.contains("inspector-") && e.role == "link");
+        inside.map(|e| e.rect).collect()
+    };
+    let press = |ui: &mut Ui, n: usize| {
+        let [x, y, w, h] = links(ui)[n];
+        ui.0.pointer_down(x + w / 2.0, y + h / 2.0);
+        ui.0.pointer_up(x + w / 2.0, y + h / 2.0);
+        ui.draw();
+    };
+    let last = links(&ui).len() - 1;
+    press(&mut ui, last);
+    assert_eq!(ui.s().open.as_deref(), Some("Z-42"));
+    ui.run(Act::Open(ONE.into()));
+    press(&mut ui, 0);
+    assert_eq!((ui.s().screen, &*ui.s().page), (Screen::Wiki, &*page));
+}
+
+#[test]
 fn a_file_dropped_on_the_comment_goes_with_it_and_its_words_stay_clean() {
     let dir = Dir::new();
     let mut ui = Ui::open();

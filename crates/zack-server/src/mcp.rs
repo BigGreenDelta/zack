@@ -3,7 +3,7 @@ use crate::{
     App, AppRef, Problem,
     api::{self, DEADLINE, Reply},
     auth::{self, Caller, allowed_origin},
-    calls, hub, is_json, json, not_json,
+    calls, folders, help, hub, is_json, json, not_json,
     private::Store,
     problem, read,
     stream::{Feed, sse},
@@ -30,8 +30,9 @@ use zack_core::{
     rights,
 };
 use zack_proto::{
-    ApiError, ErrorCode, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref, WEB_READ,
-    WEB_SEARCH, instructed, keep_rules, offered, parts::Part, web_operation,
+    ApiError, ErrorCode, HELP_LOOK, Id, Input, KEY_CALL, Kind, MCP_TOOLS_LIST_JSON, Operation, Ref,
+    SCREEN_LIST, SCREEN_USE, WEB_BROWSE, WEB_READ, WEB_SEARCH, WebAccess, instructed, keep_rules,
+    offered, parts::Part, tool_content, web_operation,
 };
 
 /// Whole tool results above this many UTF-8 bytes are offloaded.
@@ -514,8 +515,9 @@ impl Named {
     fn from(answer: &Answer) -> Self {
         let mut named = Self::default();
         let row = match answer.op {
-            // The words of another service or page name no records of this one.
-            KEY_CALL | "tool.find" | "tool.call" | WEB_SEARCH | WEB_READ => return named,
+            // The words of another service, a page or a file name no records of this one.
+            KEY_CALL | "tool.find" | "tool.call" | "file.find" | "file.read" | WEB_SEARCH
+            | WEB_READ | WEB_BROWSE => return named,
             "issue.list" | "issue.get" | "issue.create" | "issue.update" | "issue.transition" => {
                 Some("issue")
             }
@@ -712,15 +714,21 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
 /// The tool result object. Size is judged on these bytes, before framing.
 async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> String {
     let result = |value: &Value, error: bool| {
-        json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": error })
-            .to_string()
+        json!({ "content": tool_content(value).0, "isError": error }).to_string()
     };
-    let answer = match outcome {
+    let mut answer = match outcome {
         Err(error) => return result(&json!({ "error": error }), true),
         Ok(answer) => answer,
     };
-    let inline = result(&answer.value, false);
-    if inline.len() <= INLINE_LIMIT {
+    // A file is read as often as it is asked for. Nothing of it stays here, where nobody could end it.
+    let fits = |value: &Value| result(value, false).len() <= INLINE_LIMIT;
+    if zack_proto::shared::cut(answer.op, &mut answer.value, fits) {
+        return result(&answer.value, false);
+    }
+    let (content, pictured) = tool_content(&answer.value);
+    let inline = json!({ "content": content, "isError": false }).to_string();
+    // A picture goes to the agent and is stored nowhere, however large.
+    if pictured || inline.len() <= INLINE_LIMIT {
         return inline;
     }
     match store(app, peer, &answer).await {
@@ -892,7 +900,7 @@ fn typed(
     name: &str,
     input: &str,
     tool: &str,
-    web: bool,
+    web: WebAccess,
 ) -> Result<(&'static Operation, Input), ApiError> {
     let op = offered(web)
         .find(|op| op.name == name)
@@ -970,14 +978,29 @@ async fn run(
             op: KEY_CALL,
         });
     }
-    if let ("zack_read", Some(op)) = (tool, web_operation(&args.op)) {
-        let data = web::answer(app, caller, op, raw.as_bytes()).await?;
+    if (tool, args.op.as_str()) == ("zack_read", HELP_LOOK) {
+        let input =
+            serde_json::from_str(raw).map_err(|_| invalid("help.look takes visit, or nothing."))?;
+        let data = help::seen(app, caller, input).await.map_err(|p| p.0)?;
+        return Ok(Answer {
+            value: json!({ "data": data }),
+            op: HELP_LOOK,
+        });
+    }
+    if let Some(op) = web_operation(&args.op).filter(|op| op.tool() == Some(tool)) {
+        let key = args.idempotency_key.as_deref();
+        let data = web::answer(app, caller, op, raw.as_bytes(), key).await?;
         return Ok(Answer {
             value: json!({ "data": data }),
             op: op.name,
         });
     }
-    let (op, input) = typed(&args.op, raw, tool, app.web.is_some())?;
+    if [SCREEN_LIST, SCREEN_USE].contains(&&*args.op) {
+        return Err(invalid(
+            "Screens belong to the computers of a person. Only an agent on one of them reaches them, through Zack there: zack connect.",
+        ));
+    }
+    let (op, input) = typed(&args.op, raw, tool, web::Web::access(app.web.as_ref()))?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
     }
@@ -986,6 +1009,17 @@ async fn run(
         let answer = hub::call(app, caller, *input, &key).await?;
         return Ok(Answer {
             value: json!({ "data": answer }),
+            op: op.name,
+        });
+    }
+    let looked = match &input {
+        Input::FileFind(input) => json!(folders::find(app, caller, *input.clone()).await?),
+        Input::FileRead(input) => json!(folders::read(app, caller, *input.clone()).await?),
+        _ => Value::Null,
+    };
+    if !looked.is_null() {
+        return Ok(Answer {
+            value: json!({ "data": looked }),
             op: op.name,
         });
     }
