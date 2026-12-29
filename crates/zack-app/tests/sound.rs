@@ -10,7 +10,6 @@ use zack_app::state::{Act, Screen, State};
 use zack_app::store::Pending;
 use zack_app::sync::{self, News};
 use zack_app::{demo, keys, views};
-use zack_proto::CrmLayout;
 
 const DT: f64 = 1.0 / 60.0;
 
@@ -126,26 +125,20 @@ fn a_card_is_heard_only_when_it_changes_its_column() {
 }
 
 #[test]
-fn a_contact_is_heard_only_when_it_changes_its_column() {
+fn a_customer_is_heard_only_when_the_stage_changes() {
     let mut ui = Ui::new();
-    let c = ui.0.state.db.contacts[0].clone();
-    let life = |s: &State| {
-        let of = s.db.contact(&c.id).unwrap().lifecycle;
-        serde_json::json!(of).as_str().unwrap_or_default().to_owned()
-    };
     ui.0.update(|s, tx| {
         tx.instant();
-        s.run(Act::Go(Screen::Contacts), tx);
-        s.run(Act::Crm(CrmAct::Lists(List::Layout(CrmLayout::Board))), tx);
+        s.run(Act::Go(Screen::Customers), tx);
+        s.run(Act::Crm(CrmAct::Lists(List::Board(true))), tx);
     });
     ui.wait(0.2);
-    let now = life(&ui.0.state);
-    let columns: Vec<_> = ui.0.state.crm_list().columns.iter().map(|c| c.key.clone()).collect();
-    let away = columns.into_iter().find(|k| *k != now && !k.is_empty()).unwrap();
+    let all = ui.0.state.crm_list();
+    let (id, now, away) = (all[0].rows[0].id.clone(), &all[0].key, &all[1].key);
     for (to, sound) in [(now, vec![]), (away, vec![Sound::Drop])] {
-        ui.drag(&format!("crm-{}", c.id), &format!("crm-column-{to}"));
+        ui.drag(&format!("crm-{id}"), &format!("crm-column-{to}"));
         assert_eq!(heard(), sound, "{to:?}");
-        assert_eq!(life(&ui.0.state), to);
+        assert_eq!(ui.0.state.db.deal(&id).unwrap().stage.to_string(), *to);
     }
 }
 

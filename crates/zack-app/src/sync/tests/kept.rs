@@ -1369,7 +1369,8 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
     run(&mut ui, Act::OpenProject("checkout".into()));
     open_person(&mut ui, C1);
     on_page(&mut ui, Rec::Edit("name".into()));
-    types_and_pauses(&mut ui, "record-field", " TypedName");
+    // All of it is marked, so typing replaces it.
+    types_and_pauses(&mut ui, "record-field", "TypedName");
     lands(&device, "the contact", |d| d.contains("TypedName"));
     assert!(sent::<Value>(&fake, "contact.save").is_empty(), "too early");
     let mut ui = died(&device, ui);
@@ -1379,7 +1380,7 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
     lands(&device, "nothing twice", str::is_empty);
     let all: Vec<Value> = sent(&fake, "contact.save");
     assert_eq!(all.len(), 1, "{all:?}");
-    assert_eq!(all[0]["name"], "Lena Vogt TypedName");
+    assert_eq!(all[0]["name"], "TypedName");
     assert!(
         all[0].get("company").is_none(),
         "only what was typed: {all:?}"

@@ -5,7 +5,6 @@ use super::*;
 use crate::model::{Filter, Note, Remote, Side};
 use crate::state::{Overlay, Prop, Screen};
 use rune::{Key, Mods, PhysicalInput, PhysicalKeyCode, TextEdit};
-use zack_proto::CrmLayout;
 
 const LOST: &str = "no longer here";
 const OTHER: &str = "just changed";
@@ -26,11 +25,14 @@ impl Desk {
                 i.project = "checkout".into();
                 db.issues.push(i.into());
             }
+            // Without a company or a deal every person is a row of their own.
+            (db.companies, db.deals) = (vec![].into(), vec![].into());
+            db.pipelines = vec![].into();
             let first = (*db.contacts[0]).clone();
             for n in 0..80 {
                 let mut c = first.clone();
                 (c.id, c.name) = (format!("c{n}"), format!("Person {n:02}"));
-                (c.lifecycle, c.project) = (Some(Lifecycle::Lead), "checkout".into());
+                c.project = "checkout".into();
                 db.contacts.push(c.into());
             }
             let known = |id: &str| {
@@ -66,15 +68,14 @@ impl Desk {
     fn people(&mut self, project: &str, board: bool) {
         self.act(Act::OpenProject(project.into()));
         self.act(Act::Contact(ContactAct::Tab(true)));
-        let to = if board { CrmLayout::Board } else { CrmLayout::List };
-        self.act(Act::Crm(CrmAct::Lists(crm_lists::Do::Layout(to))));
+        self.act(Act::Crm(CrmAct::Lists(crm_lists::Do::Board(board))));
     }
     /// The panel of a contact, beside the list.
     fn peek(&mut self, id: &str) {
-        self.act(Act::Crm(CrmAct::Peek(RecordId::new(CrmKind::Contact, id))));
+        self.act(Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Contact, id))));
     }
     fn peeked(&self) -> Option<&str> {
-        self.ui.state.peeked().map(|r| &*r.id)
+        self.ui.state.record().map(|r| &*r.id)
     }
     /// The cursor goes there, as with the arrow keys.
     fn at(&mut self, id: &str) {
@@ -307,8 +308,8 @@ fn contacts_follow_the_same_rule() {
         };
         // News push it far down while its menu is open. Both stay in sight.
         let mut d = open();
-        d.keys("s");
-        assert_eq!(d.title(), "Lifecycle stage, Person 03");
+        d.keys("a");
+        assert_eq!(d.title(), "Owner, Person 03");
         d.sync(|db| {
             let first = db.contact("c3").unwrap().clone();
             for n in 0..60 {
@@ -322,40 +323,24 @@ fn contacts_follow_the_same_rule() {
         d.keys("3");
         d.wrote("contact.save", &["c3"]);
 
-        for (menu, news) in [
-            (
-                "s",
-                (|c: &mut Contact| c.lifecycle = Some(Lifecycle::Customer)) as fn(&mut Contact),
-            ),
-            ("a", |c| c.owner = "nobody".into()),
-            ("s", |c| c.lifecycle = None),
-        ] {
-            let mut d = open();
-            d.keys(menu);
-            assert!(!d.title().is_empty());
-            d.down(Key::Text("2".into()));
-            d.sync(|db| news(db.contact_mut("c3").unwrap()));
-            d.next(1.0 / 60.0);
-            assert_eq!(d.writes(), []);
-            assert_eq!(d.title(), "");
-        }
+        let mut d = open();
+        d.keys("a");
+        assert!(!d.title().is_empty());
+        d.down(Key::Text("2".into()));
+        d.sync(|db| db.contact_mut("c3").unwrap().owner = "nobody".into());
+        d.next(1.0 / 60.0);
+        assert_eq!(d.writes(), []);
+        assert_eq!(d.title(), "");
 
         // Enter on a contact nobody can see only shows it. On the board this scroll stopped debug
         // builds of Rune fe9b5cf with "clean span own mismatch", see `widgets::several_lists`.
         let mut d = open();
-        d.pane(
-            if board {
-                "crm-cards-lead"
-            } else {
-                "crm-table"
-            },
-            5000.0,
-        );
-        d.keys(" ");
+        d.pane(if board { "crm-cards-" } else { "crm-list" }, 5000.0);
+        d.enter();
         assert_eq!(d.peeked(), None);
         assert!(d.toast().contains(UNSEEN));
         d.wait(0.0);
-        d.keys(" ");
+        d.enter();
         assert_eq!(d.peeked(), Some("c3"));
     }
 }
@@ -547,11 +532,11 @@ fn a_contact_the_pointer_passed_is_shown_before_it_changes() {
         d.ui.pointer_move(60.0, 700.0);
         d.key(Key::End);
         d.wait(0.5);
-        d.keys("s");
+        d.keys("a");
         d.wait(0.0);
         let cur = d.ui.state.crm_cur().to_owned();
         let name = d.ui.state.db.contact(&cur).unwrap().name.clone();
-        assert_eq!(d.title(), format!("Lifecycle stage, {name}"), "board {board}");
+        assert_eq!(d.title(), format!("Owner, {name}"), "board {board}");
         let at = d.ui.find(&format!("crm-{cur}")).expect("it is built");
         assert!(at.1 > 52.0 && at.1 < 900.0, "board {board}: {at:?}");
         d.keys("3");
@@ -773,8 +758,8 @@ fn saved_texts() -> [Field; 8] {
         ),
         (
             "record-field",
-            |d| field(d, "email"),
-            |db| db.contact_mut("c3").unwrap().email = "new@example.com".into(),
+            |d| field(d, "phone"),
+            |db| db.contact_mut("c3").unwrap().phone = "+49 30 5550 100".into(),
             |s| &s.crm.record.text.text,
         ),
         (
@@ -1133,14 +1118,11 @@ fn a_key_is_for_what_is_open_and_not_for_what_the_pointer_passes() {
         d.peek("c3");
         d.wait(0.5);
         d.sent();
-        for (keys, title) in [("s", "Lifecycle stage, Person 03"), ("a", "Owner, Person 03")] {
-            passes_over(&mut d, "crm-c5");
-            assert_eq!(d.ui.state.crm_cur(), "c5");
-            d.keys(keys);
-            assert_eq!(d.title(), title, "board {board}");
-            d.key(Key::Escape);
-        }
-        d.keys("s3");
+        passes_over(&mut d, "crm-c5");
+        assert_eq!(d.ui.state.crm_cur(), "c5");
+        d.keys("a");
+        assert_eq!(d.title(), "Owner, Person 03", "board {board}");
+        d.keys("3");
         d.wrote("contact.save", &["c3"]);
         d.peek("c6");
         passes_over(&mut d, "crm-c9");
@@ -1410,6 +1392,8 @@ fn a_press_beside_the_box_of_a_card_picks_and_never_opens() {
 /// Contacts, issues, questions, projects, pages and notes, `n` of each. Contacts stand by name, so
 /// the numbers have leading zeros.
 fn fill(db: &mut Db, n: usize) {
+    (db.companies, db.deals) = (vec![].into(), vec![].into());
+    db.pipelines = vec![].into();
     fn copies<T: Clone>(all: &mut Vec<T>, n: usize, name: impl Fn(&mut T, String)) {
         let first = all[0].clone();
         *all = (0..n)
@@ -1423,7 +1407,7 @@ fn fill(db: &mut Db, n: usize) {
     copies(&mut db.contacts, n, |c, id| {
         let c = Arc::make_mut(c);
         (c.name, c.id) = (id.clone(), id);
-        (c.lifecycle, c.project) = (Some(Lifecycle::Lead), "n00".into());
+        c.project = "n00".into();
     });
     if let Some(on) = db.contacts.first().map(|c| c.id.clone()) {
         let mut note = Note::blank("", db.now());
@@ -1492,8 +1476,8 @@ fn changes_while_open(pane: &str, row: &str, steps: &[usize], open: fn(&mut Desk
 #[test]
 fn contacts_that_arrive_can_all_be_reached() {
     let steps = [13, 72, 5, 72];
-    changes_while_open("crm-table", "crm", &steps, |d| d.people("n00", false));
-    changes_while_open("crm-cards-lead", "crm", &steps, |d| d.people("n00", true));
+    changes_while_open("crm-list", "crm", &steps, |d| d.people("n00", false));
+    changes_while_open("crm-cards-", "crm", &steps, |d| d.people("n00", true));
 }
 #[test]
 fn every_other_list_ends_at_its_last_row() {

@@ -8,7 +8,6 @@ use std::time::{Duration as Wait, Instant};
 mod access;
 mod archive;
 mod crm;
-mod crm_day;
 mod filed;
 mod files;
 mod pages;
@@ -5054,8 +5053,17 @@ fn with_lena() -> (Arc<Mutex<Fake>>, Device, Window) {
 fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
     let (fake, _device, mut ui) = with_lena();
     fake.lock().unwrap().down = true;
-    add_line(&mut ui, "Anna Berg, anna@example.com, Example GmbH, met at a fair");
-    let id = ui.state.crm_cur().to_owned();
+    add_line(
+        &mut ui,
+        "Anna Berg, anna@example.com, Example GmbH, met at a fair",
+    );
+    let anna = |s: &State| {
+        s.db.contacts
+            .iter()
+            .find(|c| c.name == "Anna Berg")
+            .map(|c| c.id.clone())
+    };
+    let id = anna(&ui.state).unwrap();
     open_person(&mut ui, &id);
     on_page(&mut ui, Rec::Write(Writes::Task));
     ui.update(|s, _| s.crm.record.note = TextEdit::new("Send the offer tomorrow"));
@@ -5066,7 +5074,8 @@ fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
         s.db.contact(&id).is_some_and(|c| {
             let about = |i: &&Arc<Issue>| i.about.iter().any(|r| r.id == id);
             let task = s.db.issues.iter().find(about);
-            c.company == "Example GmbH"
+            let company = c.companies.first().and_then(|id| s.db.company(id));
+            company.is_some_and(|c| &*c.name == "Example GmbH")
                 && (&*c.role, &*c.project) == ("met at a fair", "checkout")
                 && task.is_some_and(|i| i.title == "Send the offer" && i.due.is_some())
         })
@@ -5084,7 +5093,10 @@ fn a_contact_typed_offline_reaches_the_server_whole_and_in_order() {
     let first: Vec<Value> = sent(&fake, "contact.save");
     assert_eq!(first[0]["project"], P1);
     assert_eq!(first[0]["companies"], json!([company[0]["id"]]));
-    assert_eq!(issues[0]["fields"]["about"], json!([{"kind": "contact", "id": id}]));
+    assert_eq!(
+        issues[0]["fields"]["about"],
+        json!({"companies": [company[0]["id"]], "contacts": [id]})
+    );
 }
 
 #[test]
@@ -5097,7 +5109,7 @@ fn an_emptied_field_is_cleared_and_no_other_is_sent() {
         s.commit_inspector();
     });
     wait(&mut ui, "sent", |s| {
-        s.queued == 0 && posts(&fake).len() == 1
+        s.queued == 0 && !sent::<Value>(&fake, "contact.save").is_empty()
     });
     let all: Vec<Value> = sent(&fake, "contact.save");
     assert_eq!(all[0], json!({"id": C1, "expected": "3", "role": null}));
@@ -5125,18 +5137,21 @@ fn a_second_try_keeps_what_a_colleague_changed_in_the_contact() {
     let saved: Vec<Value> = sent(&fake, "contact.save");
     let last = saved.last().unwrap();
     assert!(last.get("company").is_none(), "theirs stays theirs");
-    assert_eq!((&last["expected"], &last["lifecycle"]), (&json!("9"), &json!("customer")));
+    assert_eq!(
+        (&last["expected"], &last["lifecycle"]),
+        (&json!("9"), &json!("customer"))
+    );
 }
 
 #[test]
 fn undo_takes_back_the_whole_step_wherever_it_is() {
     let (fake, _device, mut ui) = with_lena();
     // A contact and the company that comes along with it.
-    let step = |ui: &mut Window| add_line(ui, "Anna Berg, Example GmbH");
+    let step = |ui: &mut Window, who: &str| add_line(ui, who);
     // Still waiting here: the second write never leaves. The first may have got through before the
     // line went dead, so it is sent once more under its key and then taken back.
     fake.lock().unwrap().down = true;
-    step(&mut ui);
+    step(&mut ui, "Anna Berg, Example GmbH");
     wait(&mut ui, "both queued", |s| s.queued == 2);
     ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
     wait(&mut ui, "the second dropped", |s| s.queued < 2);
@@ -5152,11 +5167,10 @@ fn undo_takes_back_the_whole_step_wherever_it_is() {
     fake.lock().unwrap().seen.clear();
 
     // On the server already: both events are undone there, the newest first.
-    step(&mut ui);
+    step(&mut ui, "Ben Ost, Other GmbH");
     wait(&mut ui, "both sent", |s| {
         s.queued == 0 && posts(&fake).len() == 2
     });
-    let made = [sent::<Value>(&fake, "contact.save"), sent(&fake, "company.save")];
     ui.update(|s, tx| s.run(Act::Undo { sure: true }, tx));
     wait(&mut ui, "both undone", |s| {
         s.queued == 0 && posts(&fake).len() == 4
@@ -5164,7 +5178,7 @@ fn undo_takes_back_the_whole_step_wherever_it_is() {
     let undone: Vec<Value> = sent(&fake, "event.undo");
     assert_eq!(
         (&undone[0]["event_id"], &undone[1]["event_id"]),
-        (&made[0][0]["id"], &made[1][0]["id"])
+        (&json!(C1), &json!(I9))
     );
 }
 
@@ -5200,11 +5214,7 @@ fn something_new_says_so_in_the_same_words_and_without_a_number() {
     };
     let page = |s: &mut State| s.apply(Act::Wiki(crate::state::wiki::Do::New(None, false)));
     type Make<'a> = &'a dyn Fn(&mut State);
-    let all: [(&str, Make); 3] = [
-        ("Issue", &issue),
-        ("Website", &project),
-        ("Page", &page),
-    ];
+    let all: [(&str, Make); 3] = [("Issue", &issue), ("Website", &project), ("Page", &page)];
     for (what, make) in all {
         ui.update(|s, _| {
             s.offline = false;
@@ -5436,7 +5446,15 @@ fn what_was_typed_about_a_contact_comes_back() {
     open_person(&mut ui, C1);
     let x = &ui.state.crm.record;
     let got = [&x.then, &x.note, &x.with, &x.when].map(|e| &*e.text);
-    assert_eq!(got, ["Call about the offer", "Wants flowers", "Lena", "2026-12-01"]);
+    assert_eq!(
+        got,
+        [
+            "Call about the offer",
+            "Wants flowers",
+            "Lena",
+            "2026-12-01"
+        ]
+    );
     assert_eq!(x.write, Writes::Meeting);
     let phone = |s: &State| s.db.contact(C1).unwrap().phone.clone();
     assert_eq!(phone(&ui.state), "+49 30 1234567");

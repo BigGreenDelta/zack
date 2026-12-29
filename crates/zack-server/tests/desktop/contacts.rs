@@ -1,7 +1,14 @@
 //! What the window writes about contacts, against the real server and its database.
 use super::*;
 use zack_app::{
-    state::{Act, State, ToastAct, contacts::ContactAct},
+    model::{CrmKind, RecordId},
+    state::{
+        Act, State, ToastAct,
+        contacts::ContactAct,
+        crm::CrmAct,
+        crm_lists,
+        crm_record::{Do as Rec, Write},
+    },
     sync, views,
 };
 
@@ -64,7 +71,7 @@ async fn contacts_reach_a_project_that_is_no_product() {
         ($a:expr, $sql:expr, $n:expr) => {{
             let act = $a;
             let what = format!("{act:?}");
-            ui.state.apply(Act::Contact(act));
+            ui.state.apply(Act::Crm(act));
             until(&mut ui, &what, async |_| stack.count($sql).await == $n).await;
         }};
     }
@@ -72,13 +79,15 @@ async fn contacts_reach_a_project_that_is_no_product() {
         let all = stack.op("contact.list", json!({"id": id})).await;
         all["items"][0].clone()
     };
+    let on = |act| Act::Crm(CrmAct::Record(act));
 
     ui.state.apply(Act::OpenProject("fair".into()));
-    ui.state.contacts.add.text = "Anna Berg, anna@example.com, met at a fair\nBen Ray".into();
+    ui.state.apply(Act::Contact(ContactAct::Tab(true)));
+    ui.state.crm.lists.add.text = "Anna Berg, anna@example.com, met at a fair\nBen Ray".into();
     act!(
-        ContactAct::Add,
-        "SELECT count(*) FROM contacts c LEFT JOIN contact_notes n ON n.contact_id=c.id \
-         WHERE c.workspace_id=$1 AND (c.name='Ben Ray' OR n.text='met at a fair')",
+        CrmAct::Lists(crm_lists::Do::Add),
+        "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND project_id IS NOT NULL \
+         AND (name='Ben Ray' OR role='met at a fair')",
         2
     );
     until(&mut ui, "both here", async |s| {
@@ -87,11 +96,11 @@ async fn contacts_reach_a_project_that_is_no_product() {
     .await;
     let anna = ui.state.db.contacts.iter().find(|c| c.name == "Anna Berg");
     let anna = anna.unwrap().id.clone();
-    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
+    let open = || Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Contact, &*anna)));
+    ui.state.apply(open());
 
     // Help for this contact, in its menu and once in Cmd K, on the page for exactly this one. Offline there is none.
-    ui.state
-        .apply(Act::Contact(ContactAct::MoreMenu(anna.clone())));
+    ui.state.apply(on(Rec::Menu));
     let Some(zack_app::state::Overlay::Menu(menu)) = &ui.state.ov else {
         panic!("no menu");
     };
@@ -122,49 +131,52 @@ async fn contacts_reach_a_project_that_is_no_product() {
     assert_eq!(ui.state.help_page(&anna), None);
     ui.state.offline = false;
     ui.state.apply(Act::Close);
-    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
+    ui.state.apply(open());
 
-    // The next step becomes an issue, here without a side.
-    ui.state.contacts.step.text = "Send the offer tomorrow".into();
+    // The next step is an issue about them.
+    ui.state.apply(on(Rec::Write(Write::Task)));
+    ui.state.crm.record.note.text = "Send the offer tomorrow".into();
     act!(
-        ContactAct::SaveStep,
-        "SELECT count(*) FROM contacts c JOIN issues i ON i.id=c.next_id AND i.project_id=c.project_id \
-         WHERE c.workspace_id=$1 AND i.title='Anna Berg: Send the offer' AND i.side IS NULL",
+        CrmAct::Record(Rec::Save),
+        "SELECT count(*) FROM issues WHERE workspace_id=$1 AND title='Send the offer' AND due_on IS NOT NULL",
         1
     );
 
-    // A colleague names the company while the number is typed here. Both stay.
-    ui.state.contacts.phone.text = "+49 30 123456".into();
+    // A colleague writes down the role while the number is typed here. Both stay.
+    ui.state.apply(on(Rec::Edit("phone".into())));
+    ui.state.crm.record.text = rune::TextEdit::new("+49 30 123456");
     let mut theirs = shown(&anna).await["contact"].clone();
-    theirs["company"] = json!("Example GmbH");
+    theirs["role"] = json!("Buyer");
     theirs["expected"] = theirs["rev"].take();
     let fields = theirs.as_object_mut().unwrap();
     // What only the server writes.
     let read_only = ["rev", "creator", "source", "last", "contacted", "created"];
     fields.retain(|k, _| !read_only.contains(&k.as_str()));
     stack.op("contact.save", theirs).await;
-    until(&mut ui, "their company", async |s| {
-        s.db.contact(&anna)
-            .is_some_and(|c| c.company == "Example GmbH")
+    until(&mut ui, "their role", async |s| {
+        s.db.contact(&anna).is_some_and(|c| c.role == "Buyer")
     })
     .await;
-    assert_eq!(ui.state.contacts.company.text, "Example GmbH");
-    assert_eq!(ui.state.contacts.phone.text, "+49 30 123456");
+    assert_eq!(ui.state.crm.record.text.text, "+49 30 123456");
     act!(
-        ContactAct::Close,
-        "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND company='Example GmbH' \
-         AND phone='+49 30 123456' AND email='anna@example.com' AND next_id IS NOT NULL",
+        CrmAct::Close,
+        "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND role='Buyer' \
+         AND phone='+49 30 123456' AND email='anna@example.com'",
         1
     );
 
-    // A note is corrected, removed and brought back.
-    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
+    // A note is written, corrected, removed and brought back.
+    const LIVE: &str =
+        "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND archived_at IS NULL";
+    ui.state.apply(open());
+    ui.state.apply(on(Rec::Write(Write::Note)));
+    ui.state.crm.record.note.text = "Met at the fair".into();
+    act!(CrmAct::Record(Rec::Save), LIVE, 1);
     let note = ui.state.db.notes_of(&anna)[0].id.clone();
-    ui.state
-        .apply(Act::Contact(ContactAct::FixNote(note.clone())));
-    ui.state.contacts.words.text = "Met at the fair in Berlin".into();
+    ui.state.apply(on(Rec::Fix(note.clone())));
+    ui.state.crm.record.words.text = "Met at the fair in Berlin".into();
     act!(
-        ContactAct::Close,
+        CrmAct::Close,
         "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND text='Met at the fair in Berlin'",
         1
     );
@@ -172,10 +184,8 @@ async fn contacts_reach_a_project_that_is_no_product() {
         s.db.notes_of(&anna)[0].rev == "2"
     })
     .await;
-    ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
-    const LIVE: &str =
-        "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND archived_at IS NULL";
-    act!(ContactAct::RemoveNote(note), LIVE, 0);
+    ui.state.apply(open());
+    act!(CrmAct::Record(Rec::Forget(note)), LIVE, 0);
     ui.state.apply(Act::Undo { sure: true });
     until(&mut ui, "the note again", async |s| {
         stack.count(LIVE).await == 1 && s.db.notes_of(&anna).len() == 1

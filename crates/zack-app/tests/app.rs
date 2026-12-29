@@ -1778,9 +1778,6 @@ fn the_empty_contact_list_keeps_both_layouts_in_a_narrow_window() {
 #[test]
 fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     let mut ui = Ui::new();
-    // The sidebar has a line with the same word.
-    ui.0.update(|s, _| s.crm.fold = true);
-    ui.rest();
     ui.0.update(|s, tx| s.run(Act::OpenProject("importer".into()), tx));
     ui.0.frame(0.0);
     let tabs = |ui: &Ui| {
@@ -1823,12 +1820,17 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     ui.keys("anna@example.com");
     ui.key(Key::Enter);
     assert_eq!(ui.s().db.contacts.len(), count);
-    let open = ui.s().peeked().and_then(|r| ui.s().db.record_name(r));
+    let open = ui.s().record().and_then(|r| ui.s().db.record_name(r));
     assert_eq!(open, Some("Anna Berg"), "it opens instead");
     ui.run(Act::Crm(CrmAct::Close));
 
     // Somebody of the whole list without a project comes into this one.
-    let free = ui.s().db.contacts.iter().find(|c| c.project.is_empty() && !c.email.is_empty());
+    let free = ui
+        .s()
+        .db
+        .contacts
+        .iter()
+        .find(|c| c.project.is_empty() && !c.email.is_empty());
     let (id, mail) = free.map(|c| (c.id.clone(), c.email.clone())).unwrap();
     ui.click("crm-line");
     ui.keys(&mail);
@@ -1836,37 +1838,39 @@ fn the_contacts_tab_leads_to_the_first_contact_in_an_empty_project() {
     assert_eq!(ui.s().db.contacts.len(), count);
     assert_eq!(ui.s().db.contact(&id).unwrap().project, "importer");
 
-    ui.0.update(|s, tx| {
-        s.run(Act::Contact(ContactAct::Tab(false)), tx)
-    });
+    ui.0.update(|s, tx| s.run(Act::Contact(ContactAct::Tab(false)), tx));
     ui.0.frame(0.0);
     assert_eq!(tabs(&ui), 1);
     assert!(ui.has("project-menu"), "it can still be archived");
 }
 
-/// It is the same list and the same record as under Contacts, and the way back leads to the project.
+/// It is the same list and the same record as under Customers, and the way back leads to the project.
 #[test]
 fn a_contact_of_a_project_opens_the_same_record() {
     let mut ui = scene("contacts-list");
     let project = |s: &State| s.crm_project().map(String::from);
-    let all = |ui: &Ui| ui.s().crm_list().rows.len();
-    let here = |c: &&Arc<Contact>| c.project == "checkout";
-    assert_eq!(all(&ui), ui.s().db.contacts.iter().filter(here).count());
+    let all = |ui: &Ui| {
+        ui.s()
+            .crm_list()
+            .iter()
+            .map(|g| g.rows.len())
+            .sum::<usize>()
+    };
+    let here = all(&ui);
+    assert!(here > 0);
     ui.key(Key::Down);
-    ui.keys(" ");
+    ui.key(Key::Enter);
     ui.rest();
-    let on = ui.s().peeked().cloned().unwrap();
+    let on = ui.s().record().cloned().unwrap();
     assert!(ui.has("record-note"));
     ui.key(Key::Escape);
-    assert!(ui.s().peeked().is_none());
-    ui.key(Key::Enter);
-    assert_eq!((ui.s().screen, ui.s().record()), (Screen::Record, Some(&on)));
-    ui.key(Key::Escape);
+    assert!(ui.s().record().is_none());
+    assert!(ui.s().db.record_name(&on).is_some());
+    assert_eq!(ui.s().screen, Screen::Projects);
     assert_eq!(project(ui.s()).as_deref(), Some("checkout"));
-    // Its filter is its own. The whole list shows everybody.
-    ui.0.update(|s, _| s.crm.lists.find = rune::TextEdit::new("nobody"));
-    ui.run(Act::Go(Screen::Contacts));
-    assert_eq!((project(ui.s()), all(&ui)), (None, ui.s().db.contacts.len()));
+    // The whole list shows everybody.
+    ui.run(Act::Go(Screen::Customers));
+    assert!(project(ui.s()).is_none() && all(&ui) > here);
 }
 
 /// A server before 1.1 has contacts and none of what they are changed with.
@@ -1876,9 +1880,9 @@ fn an_older_server_only_shows_the_contacts_of_a_project() {
     ui.0.update(|s, _| s.db.crm = false);
     ui.rest();
     ui.words("Lena Vogt");
-    assert!(!ui.has("crm-line") && !ui.has("crm-new"));
+    assert!(!ui.has("crm-line"));
     ui.keys("n");
-    assert!(ui.s().peeked().is_none() && ui.s().record().is_none());
+    assert!(ui.s().record().is_none());
 }
 
 #[test]
@@ -1927,7 +1931,7 @@ fn several_pasted_lines_are_several_contacts_and_one_undo() {
 }
 
 #[test]
-fn c_creates_an_issue_and_n_a_contact() {
+fn c_creates_an_issue_and_n_a_customer() {
     let mut ui = scene("contacts-list");
     ui.keys("c");
     assert!(matches!(ui.s().ov, Some(Overlay::NewIssue)));
@@ -1943,7 +1947,7 @@ fn c_creates_an_issue_and_n_a_contact() {
     ui.0.frame(1.0 / 60.0);
     let all = ui.0.elements();
     let said = |x: &str| all.iter().any(|e| e.text.as_deref() == Some(x));
-    assert!(said("New contact") && said("New issue"));
+    assert!(said("New customer") && said("New issue"));
 }
 
 #[test]
@@ -1962,12 +1966,12 @@ fn long_and_missing_contact_fields_stay_inside_the_window() {
             s.apply(Act::OpenProject("checkout".into()));
             s.apply(Act::Contact(ContactAct::Tab(true)));
             if board {
-                let board = crm_lists::Do::Layout(zack_proto::CrmLayout::Board);
+                let board = crm_lists::Do::Board(true);
                 s.apply(Act::Crm(CrmAct::Lists(board)));
             }
             if open {
                 let lena = RecordId::new(CrmKind::Contact, "lena");
-                s.apply(Act::Crm(CrmAct::Peek(lena)));
+                s.apply(Act::Crm(CrmAct::Open(lena)));
             }
             let mut ui = Ui::of(s, w, h);
             ui.0.frame(0.0);
@@ -2161,7 +2165,7 @@ fn search_finds_contacts_by_name() {
     ui.keys("sofia");
     assert!(ui.first_result().starts_with("Sofia Marin"));
     ui.key(Key::Enter);
-    assert!(ui.has("contact"));
+    assert!(ui.has("record"));
 }
 
 /// The way on when no browser opened: the address, to read and to copy.

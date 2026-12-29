@@ -210,7 +210,7 @@ fn a_key_leads_through_the_preview_to_the_import_and_back() {
         "done",
         json!({"counts": [count("contact", 120, 120, 117)]}),
     ));
-    assert!(ui.says("Show contacts"));
+    assert!(ui.says("See the customers"));
     ui.click("bring-undo");
     assert!(ui.says("Take everything back?"));
     ui.click("bring-undo-yes");
@@ -423,7 +423,7 @@ fn two_of_one_are_found_shown_merged_and_taken_back() {
 
 #[test]
 fn any_two_can_be_chosen_from_one_of_them() {
-    let mut ui = Ui::new(doubled(), Screen::Contacts);
+    let mut ui = Ui::new(doubled(), Screen::Customers);
     let one = RecordId::new(CrmKind::Contact, "00000000-0000-0000-0000-0000000000a1");
     ui.run(Act::Crm(CrmAct::Merge(Merge::With(one.clone()))));
     assert_eq!(ui.s().screen, Screen::CrmMerge);

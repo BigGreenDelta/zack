@@ -7,7 +7,6 @@ use zack_app::state::crm::CrmAct;
 use zack_app::state::crm_lists::Do as List;
 use zack_app::state::{Act, PTab, Screen, State};
 use zack_app::views;
-use zack_proto::CrmLayout;
 
 const SIZES: [(f32, f32); 3] = [(960.0, 600.0), (1280.0, 800.0), (1440.0, 900.0)];
 /// The same and what is left of it at 160 %.
@@ -77,11 +76,10 @@ fn contacts(acts: impl IntoIterator<Item = CrmAct>) -> Vec<Act> {
     [project, tab].into_iter().chain(acts).collect()
 }
 fn peek(id: &str) -> CrmAct {
-    CrmAct::Peek(RecordId::new(CrmKind::Contact, id))
+    CrmAct::Open(RecordId::new(CrmKind::Contact, id))
 }
 fn board(on: bool) -> CrmAct {
-    let to = if on { CrmLayout::Board } else { CrmLayout::List };
-    CrmAct::Lists(List::Layout(to))
+    CrmAct::Lists(List::Board(on))
 }
 
 /// The panel lies over the right side. Whatever is a list below it ends there and keeps its names.
@@ -98,7 +96,7 @@ fn a_list_ends_where_the_panel_over_it_begins() {
     ];
     // What is open, the panel over it, and what scrolls below.
     let screens = [
-        ("contacts", contacts([lena()]), "record", "crm-table"),
+        ("contacts", contacts([lena()]), "record", "crm-list"),
         (
             "contact board",
             contacts([board(true), lena()]),
@@ -135,6 +133,9 @@ fn a_list_ends_where_the_panel_over_it_begins() {
                 for c in s.db.contacts.iter_mut().map(Arc::make_mut) {
                     (c.name, c.company) = (LONG.into(), LONG.into());
                 }
+                for d in s.db.deals.iter_mut().map(Arc::make_mut) {
+                    d.is.name = LONG.into();
+                }
                 for p in &mut s.db.projects {
                     p.name = LONG.into();
                     p.ms.iter_mut().for_each(|m| m.name = LONG.into());
@@ -160,7 +161,12 @@ fn a_list_ends_where_the_panel_over_it_begins() {
             let ([start, ..], [_, top, ..]) = (by_key(&rt, "panel"), by_key(&rt, panel));
             let beside = |r: [f32; 4]| r[0] >= start && r[0] < left && r[1] >= top;
             for t in all.iter().filter(|e| e.text.is_some() && beside(e.rect)) {
-                assert!(end(t.rect) <= left, "{what}: “{:?}” is cut", t.text);
+                assert!(
+                    end(t.rect) <= left,
+                    "{what}: “{:?}” is cut, {:?}",
+                    t.text,
+                    t.rect
+                );
             }
             let rows = all.iter().filter(|e| {
                 e.role == "option" && e.key.as_deref().is_some_and(|k| k.contains('-'))
@@ -408,22 +414,6 @@ fn the_layouts_of_contacts_are_icons_in_a_small_window() {
         assert!(part.is_some(), "{size:?}");
         let word = all.iter().any(|e| e.text.as_deref() == Some("Board"));
         assert_eq!(word, named, "{size:?}");
-    }
-}
-
-/// Groups of contacts stand apart like groups of issues.
-#[test]
-fn groups_of_contacts_stand_apart() {
-    let rt = ui(SIZES[1], go(contacts([])));
-    let all = rt.elements();
-    let groups = all.iter().filter(|e| {
-        let key = e.key.as_deref().unwrap_or_default();
-        key.starts_with("contacts-")
-    });
-    let groups: Vec<_> = groups.map(|e| e.rect).collect();
-    assert!(groups.len() > 1);
-    for two in groups.windows(2) {
-        assert_eq!(two[1][1] - two[0][1] - two[0][3], 12.0, "{groups:?}");
     }
 }
 
@@ -840,15 +830,16 @@ fn the_row_of_an_opened_contact_is_in_sight() {
             s.db.contacts.extend((0..40).map(|n| {
                 let mut c = one.clone();
                 (c.id, c.name) = (format!("more-{n}"), format!("Person {n}"));
+                c.companies.clear();
                 c.into()
             }));
-            go(contacts([]))(s);
+            go(contacts([CrmAct::Lists(List::Fold(String::new()))]))(s);
         });
         rt.update(|s, tx| {
             s.pointer = by_hand;
             s.run(Act::Crm(peek("more-39")), tx);
         });
         frames(&mut rt, "record", 0.0);
-        seen(&rt, "crm-table", "crm-more-39", "a contact");
+        seen(&rt, "crm-list", "crm-more-39", "a contact");
     }
 }

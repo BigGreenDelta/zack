@@ -2,13 +2,12 @@
 //! `views/motion.rs` wraps comes in over a few frames, and only when the pointer asked for it.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::collections::HashMap;
-use zack_app::model::{St, Stage};
+use zack_app::model::St;
 use zack_app::state::contacts::ContactAct;
 use zack_app::state::crm::CrmAct;
 use zack_app::state::crm_lists::Do as List;
 use zack_app::state::{Act, Screen, State};
 use zack_app::{keys, views};
-use zack_proto::CrmLayout;
 
 const DT: f64 = 1.0 / 60.0;
 
@@ -58,8 +57,7 @@ impl Ui {
             let project = s.db.contacts[0].project.clone();
             (s.screen, s.proj) = (Screen::Projects, Some(project));
             s.run(Act::Contact(ContactAct::Tab(true)), tx);
-            let to = if board { CrmLayout::Board } else { CrmLayout::List };
-            s.run(Act::Crm(CrmAct::Lists(List::Layout(to))), tx);
+            s.run(Act::Crm(CrmAct::Lists(List::Board(board))), tx);
         });
         self.0.frame(DT);
         self.settle();
@@ -239,10 +237,10 @@ fn only_what_the_pointer_opened_comes_in() {
             "a contact",
             |ui| ui.contacts(false),
             |ui| {
-                let id = ui.0.state.db.contacts[0].id.clone();
-                ui.click(&format!("contact-{id}"));
+                let id = ui.0.state.crm_list()[0].rows[0].id.clone();
+                ui.click(&format!("crm-{id}"));
             },
-            &["contact"],
+            &["record"],
         ),
         (
             "a menu",
@@ -349,11 +347,12 @@ fn a_dragged_card_leaves_a_hollow_and_keeps_the_cursor() {
         let mut ui = Ui::new();
         let (own, other) = if contacts {
             ui.contacts(true);
-            let all = &ui.0.state.db.contacts;
-            let own = &all[0];
-            let mut rest = all.iter().filter(|c| c.project == own.project);
-            let other = rest.find(|c| c.stage != own.stage && c.stage != Stage::Lost);
-            (own.id.clone(), other.unwrap().id.clone())
+            let all = ui.0.state.crm_list();
+            let mut some = all
+                .iter()
+                .filter(|g| !g.key.is_empty() && !g.rows.is_empty());
+            let mut first = || some.next().unwrap().rows[0].id.clone();
+            (first(), first())
         } else {
             ui.keys("gav");
             let all = ui.0.state.ordered();
