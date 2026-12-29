@@ -121,8 +121,11 @@ fn task(db: &Db, i: &Issue) -> zack_proto::Issue {
     let labels = i.labels.iter().filter_map(|l| db.label_ids.get(l));
     let labels: Vec<Id> = labels.map(|id| wire_id(id)).collect();
     let status = serde_json::from_value(json!(i.stored.wire())).unwrap_or(Status::Todo);
-    // Zack says when an issue changed as "2h" and not as a time.
-    let ago = TimeDelta::minutes(i.quiet().0.into());
+    // The server says when an issue changed. The sample says "2h", and what was just done here "now".
+    let changed = i.up.parse().unwrap_or_else(|_| {
+        let ago = TimeDelta::minutes(i.quiet().0.into());
+        db.now() - ago
+    });
     zack_proto::Issue {
         id: wire_id(i.lasting()),
         rev: zack_proto::Rev::ZERO,
@@ -149,7 +152,7 @@ fn task(db: &Db, i: &Issue) -> zack_proto::Issue {
         expires_at: None,
         blocked: None,
         ready: None,
-        updated_at: db.now() - ago,
+        updated_at: changed,
         archived: None,
         position: None,
         about: Some(about(&i.about)),
@@ -217,11 +220,11 @@ impl Db {
         let plan = Plan::new(of, rules, None, &seen)?;
         Ok(self.fit(of, &plan, &around, &seen).len())
     }
-    fn seen<'a>(&self, around: &'a Around, now: DateTime<Utc>) -> Seen<'a> {
+    fn seen<'a>(&'a self, around: &'a Around, now: DateTime<Utc>) -> Seen<'a> {
         Seen {
             me: wire_id(&self.lasting_person(&self.me)),
             now,
-            zone: &chrono::Local,
+            zone: &self.days,
             fields: &around.fields,
             pipelines: &around.pipelines,
             others: around,

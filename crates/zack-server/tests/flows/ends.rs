@@ -20,6 +20,9 @@ async fn signed(lab: &Lab, who: &Device, method: &str, path: &str, body: &str) -
 const TABLES: &[(&str, &str)] = &[
     ("agent_sessions", "listener OR state<>'idle'"),
     ("audit_events", ""),
+    // An import goes on over another sign-in of the same one. Without one it stops between two steps, and
+    // the person behind it goes on with it, see `a_run_stops_with_the_sign_in_of_an_agent`.
+    ("crm_imports", ""),
     // Who chose the project of a repository. It is the choice of the workspace and goes with GitHub.
     ("github_repositories", ""),
     ("hub_calls", ""),

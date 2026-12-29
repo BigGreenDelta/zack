@@ -574,7 +574,11 @@ impl State {
         let all = all.into_iter().map(|(r, patch)| (r, patch, None));
         self.save_all(msg, all.collect());
     }
-    fn save_all(&mut self, msg: impl Into<String>, all: Vec<(RecordId, Value, Option<Seen>)>) {
+    pub(super) fn save_all(
+        &mut self,
+        msg: impl Into<String>,
+        all: Vec<(RecordId, Value, Option<Seen>)>,
+    ) {
         let mut all = all;
         all.retain(|(r, patch, _)| {
             let some = patch.as_object().is_some_and(|p| !p.is_empty());
@@ -584,13 +588,15 @@ impl State {
             return;
         }
         let now = self.now();
+        // What the server knows of them is asked first: one that is archived is gone after the change.
+        let known: Vec<Remote> = all.iter().map(|(r, ..)| self.record_known(r)).collect();
         self.change(msg, |db| {
             for (r, patch, _) in &all {
                 patch_record(db, r, patch, now);
             }
         });
-        for (r, patch, seen) in all {
-            let known = Some(self.record_known(&r)).filter(|k| !k.id.is_empty());
+        for ((r, patch, seen), known) in all.into_iter().zip(known) {
+            let known = Some(known).filter(|k| !k.id.is_empty());
             let patch = match r.kind {
                 CrmKind::Task => json!({ "patch": patch }),
                 _ => patch,
@@ -813,7 +819,7 @@ fn patch_record(db: &mut Db, r: &RecordId, patch: &Value, now: At) {
             if !same {
                 let ends = db.deal_stage(&new).map(|s| json!(s.kind));
                 let ends = ends.as_ref().and_then(Value::as_str);
-                crate::model::moved(&mut data, ends, patch, now);
+                crate::model::moved(&mut data, ends, patch, now, db.days);
             }
             let Some(new) = new.patched(&data) else {
                 return;

@@ -1004,9 +1004,6 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
 fn recorded() -> BTreeSet<String> {
     // Database settings and other services' methods, file names, and signals that are no events.
     const ELSEWHERE: [&str; 20] = [
-        // Customer field paths, including user-defined keys like fields.region.
-        "about",
-        "fields",
         "drive",
         "example",
         "files",
@@ -1025,12 +1022,21 @@ fn recorded() -> BTreeSet<String> {
         "host",
         "fcm",
         "updates",
+        // Fields of customers, as the rules of a list name them.
+        "about",
+        "fields",
     ];
     const FILES: [&str; 13] = [
         "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html", "txt", "png", "mp4",
     ];
     // Columns as the report of the import names them.
-    const COLUMNS: [&str; 5] = [
+    const COLUMNS: [&str; 10] = [
+        // The host of HubSpot and its names of rights.
+        "api.hubapi.com",
+        "crm.objects.companies.read",
+        "crm.objects.contacts.read",
+        "crm.objects.deals.read",
+        "crm.objects.owners.read",
         "event.after",
         "event.before",
         "removed_login.email",

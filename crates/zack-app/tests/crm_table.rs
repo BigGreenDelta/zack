@@ -1,5 +1,6 @@
 //! The lists of contacts, companies and deals, and the board of deals, with a pointer and a keyboard.
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use serde_json::json;
 use std::sync::Arc;
 use zack_app::model::*;
 use zack_app::state::crm::CrmAct;
@@ -399,6 +400,34 @@ fn f2_and_a_few_letters_pick_a_value() {
     ui.key(Key::Enter);
     assert!(ui.s().crm.lists.cell.is_none());
     assert_eq!(ui.s().db.contact(&id).unwrap().owner, *to);
+}
+
+/// The server refuses a shared deal that points at a private company, so its cell offers none.
+#[test]
+fn a_cell_offers_only_what_the_server_takes() {
+    let mut ui = Ui::table(Screen::Deals);
+    let deal = RecordId::new(CrmKind::Deal, &*ui.ids()[0]);
+    let there = ui.deal(&deal.id).companies.clone();
+    let all = ui.s().db.companies.iter();
+    let firm = all.map(|c| (RecordId::new(CrmKind::Company, &*c.id), c.name.clone()));
+    let mut firm = firm.filter(|(r, _)| !json!(there).to_string().contains(&r.id));
+    let (firm, name) = firm.next().unwrap();
+    let hide = |ui: &mut Ui, r: &RecordId| {
+        let hide = json!({"scope": "private"});
+        ui.rt.update(|s, _| s.save_record("Hidden", r, hide, None));
+    };
+    let offers = |ui: &mut Ui| {
+        ui.lists(Do::Edit(deal.id.clone(), "companies".into()));
+        ui.keys(&name);
+        let found = ui.s().crm_offers().iter().any(|c| c.text == name);
+        ui.key(Key::Escape);
+        found
+    };
+    assert!(offers(&mut ui));
+    hide(&mut ui, &firm);
+    assert!(!offers(&mut ui));
+    hide(&mut ui, &deal);
+    assert!(offers(&mut ui), "the same people see both");
 }
 
 #[test]

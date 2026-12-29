@@ -322,6 +322,9 @@ impl Frame {
         }
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.events.is_empty() && self.touches.is_empty() && self.signals.is_empty()
+    }
     /// Stage under the sequence number the running transaction is about to take.
     pub async fn stage(self, tx: &mut Tx<'_>, origin: impl Into<Origin>) -> Result<(), ErrorCode> {
         let origin = origin.into();
@@ -334,7 +337,7 @@ impl Frame {
         tx: &mut Tx<'_>,
         origin: impl Into<Origin>,
     ) -> Result<(), ErrorCode> {
-        if self.events.is_empty() && self.touches.is_empty() && self.signals.is_empty() {
+        if self.is_empty() {
             return Ok(());
         }
         self.stage(tx, origin).await
@@ -1401,6 +1404,7 @@ pub(crate) fn customer_links(kind: &str, value: &serde_json::Value) -> Vec<(Stri
             ids.push((kind.to_owned(), id));
         }
     };
+    let about;
     let about = match kind {
         "contact_note" => {
             add("contact", &value["contact"]);
@@ -1412,6 +1416,15 @@ pub(crate) fn customer_links(kind: &str, value: &serde_json::Value) -> Vec<(Stri
             return ids;
         }
         "contact" | "deal" => value,
+        // Whose private view it is wrote the rules, and keeps it like any record of their own.
+        "crm_view" if value["visibility"] != "private" => {
+            let rules = unjson::<Option<Rules>>(value["rules"].clone());
+            about = json(&rules.ok().flatten().map(|r| crate::crm::links::ruled(&r)));
+            match &about {
+                Ok(about) => about,
+                Err(_) => return ids,
+            }
+        }
         _ => return ids,
     };
     for (field, kind) in [

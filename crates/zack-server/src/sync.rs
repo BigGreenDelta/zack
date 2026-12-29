@@ -9,7 +9,7 @@ use axum::{
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
 use zack_core::Tx;
-use zack_proto::{ErrorCode, Hint, Id, KNOWS, Seq, leave_out_of_page};
+use zack_proto::{ErrorCode, Hint, Id, KNOWS, Seq, ZONE, leave_out_of_page};
 
 pub fn routes() -> Router<Arc<App>> {
     Router::new().route("/api/v1/sync", routing::get(page))
@@ -64,7 +64,15 @@ async fn page(State(app): AppRef, request: Request) -> Result<Response, Problem>
             serde_json::to_vec(&page)
         })
     };
-    Ok(json(200, body.map_err(|_| ErrorCode::Unavailable)?))
+    let mut reply = json(200, body.map_err(|_| ErrorCode::Unavailable)?);
+    if crm {
+        // The window finds the records of a view itself, and "today" is the same day there as here.
+        let zone = zack_core::crm::query::zone(&app.core.pool, &caller.principal).await?;
+        if let Ok(zone) = zone.parse() {
+            reply.headers_mut().insert(ZONE, zone);
+        }
+    }
+    Ok(reply)
 }
 
 /// Takes the next sequence number for a change that is not an operation, such

@@ -249,7 +249,7 @@ struct Own {
     /// All that the last one said, of a save that replaces the whole.
     said: Option<Value>,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 /// What a window showed of a row when somebody began to change it.
 pub struct Seen {
     row: Option<Arc<Row>>,
@@ -1103,10 +1103,12 @@ struct Worker {
     uncertain: HashSet<String>,
     /// See [`Db::clock`].
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// Whether the server is older than this version. Nobody knows before its first answer.
+    /// Whether the server is older than this version. Nobody knows before its very first answer.
     older: Option<bool>,
-    /// The server knows companies and deals.
-    crm: bool,
+    /// What the server knows, as it last said itself. It may have been before this start.
+    knows: Option<String>,
+    /// The time zone in the profile of this person, as the server last said.
+    zone: Option<String>,
     /// The window heard that something waits for a newer server.
     older_told: bool,
     // A second command can arrive while the first is already in flight.
@@ -1194,6 +1196,8 @@ impl Worker {
         hurry: Arc<Notify>,
     ) -> Self {
         let actor = login.profile.as_ref().map(|p| p.actor_id);
+        // Without a connection the last word of the server still holds.
+        let (knows, zone) = store.heard().unwrap_or_default();
         Self {
             login,
             http,
@@ -1232,8 +1236,9 @@ impl Worker {
             done: HashMap::new(),
             uncertain: HashSet::new(),
             clock: None,
-            older: None,
-            crm: false,
+            older: knows.as_deref().map(is_older),
+            knows,
+            zone,
             older_told: false,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
@@ -1498,6 +1503,19 @@ impl Worker {
         let now = self.store.others().unwrap_or(self.others);
         std::mem::replace(&mut self.others, now) != now
     }
+    /// What an answer said about the server. The replica keeps it for a start without a connection.
+    fn hear(&mut self, said: Stamp) -> rusqlite::Result<()> {
+        let new = (Some(said.knows.clone()), said.zone.clone());
+        if self.store.heard()? == new && (&self.knows, &self.zone) == (&new.0, &new.1) {
+            return Ok(());
+        }
+        self.store.hear(&said.knows, said.zone.as_deref())?;
+        let older = is_older(&said.knows);
+        self.older_told &= older || !zack_proto::names(&said.knows, zack_proto::NEWEST);
+        (self.older, self.stale) = (Some(older), true);
+        (self.knows, self.zone) = (Some(said.knows), said.zone);
+        Ok(())
+    }
     fn publish(&mut self) {
         if !self.shown || !self.owned() {
             return;
@@ -1538,12 +1556,15 @@ impl Worker {
                 data: c.clone(),
             }))
         }));
-        let mut rows = overlay(rows, &pending);
+        let zone = self.zone.as_deref().and_then(|zone| zone.parse().ok());
+        let mut rows = overlay(rows, &pending, DaysOf(zone));
         let today = Local::now().date_naive();
         let clock = Clock(self.clock);
         let mut db = project_rows(&rows, today, self.actor, &mut self.built, clock.now());
         (db.clock, db.leases_read) = (clock, self.leases_read);
-        db.crm = self.crm;
+        let knows = self.knows.as_deref();
+        db.crm = knows.is_some_and(|knows| zack_proto::names(knows, "crm"));
+        db.days = DaysOf(zone);
         if self.older == Some(true) {
             db.older = true;
             // It answers nothing about these, so they are not offered.
@@ -2811,11 +2832,6 @@ impl Worker {
                 .timeout(std::time::Duration::from_secs(60));
             let mut heard = Stamp::default();
             let v = self.receiving(response(r, None, &mut heard)).await;
-            if v.is_ok() && (self.older, self.crm) != (Some(heard.older), heard.crm) {
-                (self.older, self.crm) = (Some(heard.older), heard.crm);
-                self.stale = true;
-                self.older_told &= heard.older || !heard.newest;
-            }
             // The header has whole seconds, so only more than that is news.
             let news = heard.clock.filter(|(at, now)| {
                 let old = self.clock.map(|(at, then)| at + (*now - then));
@@ -2836,6 +2852,7 @@ impl Worker {
             if !self.owned() {
                 return Err(self.taken_over());
             }
+            self.hear(heard).map_err(sql)?;
             let page = SyncPage::parse(&v, since).ok_or_else(invalid)?;
             if page_restores.get_or_insert_with(|| page.restores.clone()) != &page.restores {
                 return Err(invalid());
@@ -3018,15 +3035,17 @@ async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
 #[derive(Default)]
 struct Stamp {
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// It lacks what every screen needs.
-    older: bool,
-    /// It knows companies and deals. Without them the rest works as ever.
-    crm: bool,
-    /// It names everything that this version knows.
-    newest: bool,
+    /// The names of what it knows.
+    knows: String,
+    /// The time zone in the profile of whoever asked. Only a page of the replica says it.
+    zone: Option<String>,
 }
 /// The last addition to the protocol that more than one screen needs.
 const NEEDED: &str = "2026-12";
+/// A server that knows this much lacks what every screen needs.
+fn is_older(knows: &str) -> bool {
+    !zack_proto::names(knows, NEEDED)
+}
 /// Whether an older server stopped at something that it does not know yet. This app checks each
 /// write against its own contract first, so the write itself is right. Those servers only have words
 /// for it.
@@ -3076,11 +3095,9 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     let date = res.headers().get("date").and_then(|d| d.to_str().ok());
     let date = date.and_then(|d| DateTime::parse_from_rfc2822(d).ok());
     heard.clock = date.map(|d| (d.to_utc(), Instant::now()));
-    let knows = res.headers().get(zack_proto::KNOWS);
-    let knows = knows.and_then(|k| k.to_str().ok()).unwrap_or_default();
-    heard.older = !zack_proto::names(knows, NEEDED);
-    heard.crm = zack_proto::names(knows, "crm");
-    heard.newest = zack_proto::names(knows, zack_proto::NEWEST);
+    let said = |name: &str| Some(res.headers().get(name)?.to_str().ok()?.to_owned());
+    heard.knows = said(zack_proto::KNOWS).unwrap_or_default();
+    heard.zone = said(zack_proto::ZONE);
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -3153,7 +3170,7 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
         };
     }
     let mut why = refused(status, body.ok());
-    if !heard.newest && op.is_some() {
+    if !zack_proto::names(&heard.knows, zack_proto::NEWEST) && op.is_some() {
         why["older"] = json!(true);
     }
     Err(Fail::No(why))
@@ -3713,7 +3730,7 @@ fn stage_kind(rows: &[Arc<Row>], stage: &Value) -> Option<String> {
 }
 
 /// Replica rows with the writes that are still on their way, so a restart or a pull never loses an edit.
-pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
+pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending], days: DaysOf) -> Vec<Arc<Row>> {
     for p in pending {
         // Until acknowledged, this could be a suggestion awaiting review.
         if p.input.get("evidence").is_some() {
@@ -3790,7 +3807,8 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                     crate::model::merge(data, &p.input);
                     data["unsent"] = json!(true);
                     if moved {
-                        crate::model::moved(data, ends.as_deref(), &p.input, Utc::now());
+                        let now = Utc::now();
+                        crate::model::moved(data, ends.as_deref(), &p.input, now, days);
                     }
                 }
             }

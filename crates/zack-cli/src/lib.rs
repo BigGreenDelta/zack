@@ -10,6 +10,7 @@ pub mod client;
 pub mod commands;
 pub mod connect;
 pub mod course;
+pub mod crm;
 pub mod daemon;
 pub mod document;
 pub mod door;
@@ -311,6 +312,9 @@ pub enum Command {
     /// start, stop, add, clockify, list, save.
     #[command(override_help = format!("{}{}", time::HELP, commands::namespace_help("time")))]
     Time(OpArgs),
+    /// import, setup, save, merge, report.
+    #[command(override_help = format!("{}{}", crm::HELP, commands::namespace_help("crm")))]
+    Crm(OpArgs),
     /// Stored keys. Values never appear in arguments or results.
     Keys {
         #[command(subcommand)]
@@ -1025,6 +1029,20 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 commands::print_line(&format!("{}{all}", time::HELP))?;
             }
             _ => commands::words(operation, &word_args("time", op)).await?,
+        },
+        Command::Crm(op) => match op.action.as_deref() {
+            Some(verb) if crm::knows(verb, &op.args) || op.help && verb == "import" => {
+                let mut args = op.args;
+                if op.help {
+                    args.push("--help".into());
+                }
+                crm::run(&open()?, &args).await?;
+            }
+            None => {
+                let all = commands::namespace_help("crm");
+                commands::print_line(&format!("{}{all}", crm::HELP))?;
+            }
+            _ => commands::words(operation, &word_args("crm", op)).await?,
         },
         Command::Other(words) => {
             let mut words = words.into_iter();

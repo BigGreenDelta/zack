@@ -28,7 +28,7 @@ CREATE TABLE crm_imports (
     -- What it does again when it goes on after a stop.
     was_state text CHECK (was_state IN ('reading','writing','undoing')),
     -- What a person has to do before it goes on.
-    waits text CHECK (length(waits) <= 1000),
+    waits jsonb CHECK (jsonb_typeof(waits)='object'),
     -- Where the reader stands.
     place jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(place)='object'),
     counts jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(counts)='object'),
@@ -54,11 +54,17 @@ CREATE TABLE import_rows (
     data jsonb NOT NULL CHECK (jsonb_typeof(data)='object'),
     -- What it is here, and what writing it does: new, changed, same or left_out.
     is_id uuid,
+    -- The addresses, domains and names that say who it is.
+    keys text[] NOT NULL DEFAULT '{}',
     does text CHECK (does IN ('new','changed','same','left_out')),
+    -- What the record looks like after it, as far as the look before the run needs to know.
+    plan jsonb CHECK (jsonb_typeof(plan)='object'),
     written boolean NOT NULL DEFAULT false,
     FOREIGN KEY (workspace_id,run_id) REFERENCES crm_imports(workspace_id,id)
 );
 CREATE INDEX import_rows_in_order ON import_rows(workspace_id,run_id,of,place);
+CREATE INDEX import_rows_by_key ON import_rows USING gin(keys) WHERE keys<>'{}';
+CREATE INDEX import_rows_by_is ON import_rows(workspace_id,run_id,is_id) WHERE is_id IS NOT NULL;
 CREATE INDEX import_rows_left ON import_rows(workspace_id,run_id,of,place) WHERE NOT written;
 
 -- Which record here is which one there. It outlives the run, so the same record never comes twice.
@@ -79,6 +85,22 @@ CREATE TABLE import_links (
 CREATE INDEX import_links_by_id ON import_links(workspace_id,id);
 CREATE INDEX import_links_by_outside ON import_links(workspace_id,kind,outside_id);
 CREATE INDEX import_links_by_run ON import_links(workspace_id,run_id);
+
+-- What a run changed in the links that were there already. Taking the run back puts it there again.
+CREATE TABLE import_seen (
+    workspace_id uuid NOT NULL,
+    run_id uuid NOT NULL,
+    source text NOT NULL,
+    account text NOT NULL,
+    kind text NOT NULL,
+    outside_id text NOT NULL,
+    PRIMARY KEY (workspace_id,run_id,source,account,kind,outside_id),
+    id uuid NOT NULL,
+    was_run uuid NOT NULL,
+    was jsonb NOT NULL,
+    FOREIGN KEY (workspace_id,run_id) REFERENCES crm_imports(workspace_id,id)
+);
+CREATE INDEX import_seen_by_id ON import_seen(workspace_id,run_id,id);
 
 -- What a run did to a record. `was` holds the columns it changed as they were, and null means that the
 -- run made the record. `wrote` holds the same columns as it left them.
@@ -103,7 +125,7 @@ DECLARE
     t text;
     provision boolean := EXISTS (SELECT FROM pg_roles WHERE rolname='zack_runtime');
 BEGIN
-    FOREACH t IN ARRAY ARRAY['crm_imports','import_rows','import_links','import_before'] LOOP
+    FOREACH t IN ARRAY ARRAY['crm_imports','import_rows','import_links','import_seen','import_before'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
         EXECUTE format('CREATE POLICY tenant ON %I USING (workspace_id=zack_current_workspace()) WITH CHECK (workspace_id=zack_current_workspace())',t);

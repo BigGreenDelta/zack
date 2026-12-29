@@ -2656,7 +2656,12 @@ impl State {
         // What somebody types in goes away. The words are sent while Zack still knows where they
         // belong, and come back as a refused edit if the server has no place for them either.
         let open = self.open.as_ref().map(|id| self.db.lasting_issue(id));
-        if open.is_some_and(|id| db.issue(&id).is_none()) {
+        let gone = |r: &RecordId| self.db.record_name(r).is_some() && db.record_name(r).is_none();
+        let cell = self.crm.lists.cell.as_ref().map(|c| &c.on);
+        if open.is_some_and(|id| db.issue(&id).is_none())
+            || self.record().is_some_and(gone)
+            || cell.is_some_and(gone)
+        {
             self.commit_inspector();
         }
         self.follow_page(&db);
@@ -2666,6 +2671,9 @@ impl State {
         db.deals.follow(&self.db.deals);
         db.notes.follow(&self.db.notes);
         let old = std::mem::replace(&mut self.db, db);
+        if old.days != self.db.days {
+            crm_rules::days_moved(self);
+        }
         self.map.forget();
         self.settle_lives();
         self.follow(&old);

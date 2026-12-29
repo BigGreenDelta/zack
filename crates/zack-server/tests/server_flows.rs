@@ -1773,6 +1773,9 @@ async fn what_an_agent_reads_stays_small() {
         "crm.save.field",
         "crm.save.pipeline",
         "crm.save.settings",
+        "crm.import.start",
+        "crm.import.rows",
+        "crm.import.run",
     ] {
         for output in [false, true] {
             largest = largest.max((

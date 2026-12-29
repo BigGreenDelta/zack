@@ -361,6 +361,10 @@ pub fn release_says(who: &str, host: Option<&Host>) -> String {
 
 /// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
+/// The header with which a server says beside a page of the replica in which time zone it counts the
+/// days of whoever asks: the one in their profile, like `Europe/Berlin`. A window reads "today" in a
+/// view the same way.
+pub const ZONE: &str = "x-zack-zone";
 /// The newest addition. A server that does not name it is older than this version.
 pub const NEWEST: &str = "crm";
 /// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind

@@ -3,7 +3,11 @@ use super::*;
 use crate::table::Row as _;
 
 fn queued(queue: &[Pending]) -> Vec<Arc<Row>> {
-    overlay(rows().into_iter().map(Arc::new).collect(), queue)
+    overlay(
+        rows().into_iter().map(Arc::new).collect(),
+        queue,
+        DaysOf::default(),
+    )
 }
 fn state() -> State {
     let db = project(rows(), today(), Some(U1.parse().unwrap()));

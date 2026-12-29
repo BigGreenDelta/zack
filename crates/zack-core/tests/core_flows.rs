@@ -1646,10 +1646,11 @@ async fn only_whose_it_is_changes_who_may_see_it() {
         ("view.save", "saved_views", "visibility"),
     ];
     // What was said about a contact, on an issue or on a page is as open as that, and no write names
-    // the scope of a fact or an edge. The versions of a page keep what they had.
+    // the scope of a fact or an edge. The versions of a page keep what they had, and a run of an import
+    // the scope it began with.
     let known: Vec<(String, String)> = sqlx::query_as(
         "SELECT table_name::text,column_name::text FROM information_schema.columns
-         WHERE table_schema='public' AND column_name IN ('scope','visibility') AND table_name<>ALL('{page_aliases,page_versions,memory_facts,memory_edges}') ORDER BY 1",
+         WHERE table_schema='public' AND column_name IN ('scope','visibility') AND table_name<>ALL('{page_aliases,page_versions,memory_facts,memory_edges,crm_imports}') ORDER BY 1",
     )
     .fetch_all(&w.admin)
     .await
