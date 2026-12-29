@@ -105,4 +105,43 @@ mod tests {
         s.item = Some("handled long ago".into());
         assert_eq!(s.leaf(1).as_ref(), ids.first());
     }
+
+    #[test]
+    fn what_somebody_waits_for_stands_first_and_people_before_agents_if_wanted() {
+        use crate::model::AskKind::{Backlog, Multi, Notice, Proposal, Single};
+        let mut s = State::mock();
+        let human = |s: &State, yes| {
+            let mut all = s.db.who.iter();
+            all.find(|w| w.human == yes).unwrap().id.clone()
+        };
+        let (person, agent) = (human(&s, true), human(&s, false));
+        let mut db = s.db.clone();
+        let one = db.inbox[0].clone();
+        let asks = [
+            ("a", Proposal, &person),
+            ("b", Single, &agent),
+            ("c", Notice, &agent),
+            ("d", Multi, &person),
+            ("e", Single, &agent),
+            ("f", Backlog, &agent),
+        ];
+        db.inbox = asks
+            .map(|(id, kind, from)| {
+                let mut a = one.clone();
+                (a.id, a.kind, a.from) = (id.into(), kind, from.clone());
+                a
+            })
+            .into();
+        let order = |s: &State| -> String { s.db.inbox.iter().map(|a| &*a.id).collect() };
+        s.replace_db(db.clone());
+        assert_eq!(order(&s), "bdeacf");
+        s.apply(Act::PeopleFirst);
+        assert_eq!(order(&s), "dbeacf");
+        // News keep the order that was chosen.
+        s.replace_db(db.clone());
+        assert_eq!(order(&s), "dbeacf");
+        s.apply(Act::PeopleFirst);
+        s.replace_db(db);
+        assert_eq!(order(&s), "bdeacf");
+    }
 }
