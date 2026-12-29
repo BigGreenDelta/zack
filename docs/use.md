@@ -133,6 +133,16 @@ Your agents use the same way with `zack on web-2 -- <command>`. Nothing has to b
 
 The new computer does not reach your others, unless you press `b` instead of Enter or run `zack computer allow <name>` on the one that it should reach. `zack computer list` shows all of them and who is on this one now. `zack computer close` lets nobody in any more, and only somebody at that computer can open it again. If one is lost, remove it with `zack computer remove <name>` or on the page `/computers` of your server.
 
+## An agent uses a screen
+
+Some things are only in a program with a window. At the computer where that program is, open the app and turn on **My agents may use this computer** under **Agents & Vault**, or run `zack screen on`. The first time this downloads the program that sees the screen. A Mac then asks for two switches.
+
+From then on an agent of yours can ask for that screen, also from another computer. A card shows which agent asks and what it wants to do there. You choose **Look only** or **Look and act**, for 1 hour or 8 hours. The agent sees everything that is open on that screen.
+
+Press Escape twice at that computer to end it at once, or press **Stop** in the app or on the page `/computers` of your server. While an agent acts on a computer, Zack takes no approval from there. Use your phone or another computer for that.
+
+[SCREENS.md](SCREENS.md) says what can go wrong and what is missing on which system.
+
 ## The wiki
 
 What you know is in the wiki, and agents search it too. Every fact says where it came from. When a newer fact replaces it, the old one stays in the timeline.

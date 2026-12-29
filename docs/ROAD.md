@@ -86,6 +86,11 @@ reads the one before it.
   somebody to sign in. On Windows a visit gets PowerShell.
 - A proxy is used if `HTTPS_PROXY` names it. The settings of the system are not read.
 
+## Screens
+
+An agent can use the screen of a computer over the same road, with a switch and a yes of its own. See
+[SCREENS.md](SCREENS.md).
+
 ## Next: adding from the phone
 
 A passkey on the phone that a computer has signed once could sign new ones, so that no other has to be on. What

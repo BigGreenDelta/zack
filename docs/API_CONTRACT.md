@@ -13,7 +13,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - Kinds are `read`, `write`, `destructive`. The latter requires explicit human confirmation on the exact revision or a reviewed card. Operational acknowledgments and ephemeral dispatch metadata do not authorize any other action.
 
 - `GET /api/v1/runner?issue=Id` and `POST /api/v1/runner/stop` are for the listener of an agent, signed by its installation, and no operations. The first says what may start there and why the rest waits. The second switches the calling computer off. Nothing on this API switches it on. See [RUNNER.md](RUNNER.md).
-- `GET /api/v1/computers` and `POST /api/v1/computers/{first,line,join,sign,close,remove,said}` are for the listeners of a person's computers and for the app, signed by their installation, and no operations. `POST /oauth/token` with the grant `urn:zack:oauth:grant-type:computer` signs a new computer in, without any right until one that is known signed for it. `GET /<code>` gives out the installer that knows this code. `/road/relay` is the relay. The stream says `event: computers` when the list changed. None of these opens a computer. See [ROAD.md](ROAD.md).
+- `GET /api/v1/computers` and `POST /api/v1/computers/{first,line,join,sign,close,remove,said,screen,screen/stop}` are for the listeners of a person's computers and for the app, signed by their installation, and no operations. `POST /oauth/token` with the grant `urn:zack:oauth:grant-type:computer` signs a new computer in, without any right until one that is known signed for it. `GET /<code>` gives out the installer that knows this code. `/road/relay` is the relay. The stream says `event: computers` when the list changed. None of these opens a computer. See [ROAD.md](ROAD.md).
 
 ## Registry
 
@@ -218,6 +218,10 @@ A key version can carry the one host it is for and its place in a request. Both 
 - The answer has status 200, the status of the service in `X-Zack-Status`, its headers in `X-Zack-Headers` as Base64url of a JSON list of pairs, at most 4 KiB, and its body as a stream. The words after the status and the trailers do not go on. The key is taken out of header names, header values and the body: in capital and small letters, raw, in percent, JSON, HTML and Base64 form, and for a Basic login the encoded pair in all of these forms too. A compressed answer is dropped, unless it has no body. A stream that breaks off was cut.
 - Limits: 4 MiB in, 32 MiB out, 5 minutes and never past the release, also when nobody reads the answer. At once 4 calls of a person or agent, 16 of a workspace and 64 in total. A key with a host has 8 to 4,096 characters. Over MCP 1 MiB out and 60 seconds.
 - `key_calls` records actor, connection, key, host, method, status and times. Never a path, query, header or body.
+
+## Screens of computers
+
+`screen.list` and `screen.use` are no operations of the server. `zack mcp` answers them over the road, `ops` tells about them like about an operation, and over HTTP MCP they answer with what is needed instead. `POST /api/v1/computers/screen` is how a computer says who has its screen. Whether somebody wants it to stop is in its list of computers. `POST /api/v1/computers/screen/stop` takes `{id,turn}` and only ever ends. While an agent acts on a computer, every decision of a person from there answers `forbidden`. See [SCREENS.md](SCREENS.md).
 
 ## Newer fields
 
