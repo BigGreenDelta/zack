@@ -275,7 +275,7 @@ fn people(db: &mut Db) {
             LAST[(n * 7 + 3) % LAST.len()]
         );
         // Every ninth stands alone. The others go around, so each company has two or three.
-        let at = (n % 9 != 8).then(|| n % 40);
+        let at = (n % 9 != 8).then_some(n % 40);
         let firm = at.and_then(|at| db.companies.get(at));
         let (company, domain) = firm.map_or_else(Default::default, |c| {
             (c.name.clone(), c.domain.clone().unwrap_or_default())
