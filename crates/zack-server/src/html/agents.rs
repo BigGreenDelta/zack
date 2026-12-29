@@ -36,7 +36,7 @@ async fn list(
     .map_err(db)?;
     drop(tx);
     let token = csrf(app, &holder(caller), PATH);
-    let mut rows = String::new();
+    let mut rows = Bounded::new(CARD - 1_000);
     for agent in agents.iter().take(100) {
         let policy = agent.get("policy");
         let (creates, finishes) = (
@@ -61,28 +61,33 @@ async fn list(
         if !(creates && finishes) {
             ways += &button("alone", "Allow creating and finishing");
         }
-        // One short form for each, so a hundred of them stay below the page limit.
-        let _ = write!(
-            rows,
+        if policy["pages"] == true {
+            ways += &button("suggest", "Require review for wiki pages");
+        } else {
+            ways += &button("pages", "Allow changing wiki pages");
+        }
+        if !rows.push(&format!(
             "<li><form class=\"bar\" method=\"post\"><p><b>{}{}</b><small>{now}</small></p><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"agent\" value=\"{}\">{ways}</form></li>",
             super::mark::one(policy["client"].as_str().unwrap_or(agent.get("name"))),
             cut(agent.get("name"), 80),
             agent.get::<Id, _>("id")
-        );
+        )) {
+            break;
+        }
     }
-    let rows = if rows.is_empty() {
-        "<p>No agent is connected for you yet.</p>".into()
-    } else {
-        format!("<ul class=\"rows\">{rows}</ul>")
-    };
-    let more = if agents.len() > 100 {
-        "<p class=\"fine\">Only the first 100 are shown.</p>"
+    let more = if rows.full || agents.len() > 100 {
+        "<p class=\"fine\">Only the first agents are shown.</p>"
     } else {
         ""
     };
+    let rows = if rows.html.is_empty() {
+        "<p>No agent is connected for you yet.</p>".into()
+    } else {
+        format!("<ul class=\"rows\">{}</ul>", rows.html)
+    };
     let main = format!(
         "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div>
-<section class=\"card\">{}<h1>Your agents</h1><p>An allowed agent creates issues, changes what is yours or its own, and finishes what is assigned to it, with proof. You can undo that, or reopen the issue once Slack has told somebody about it.</p><p>If you require your approval, it only comments, asks, starts its own issues and hands them in for review. It suggests every other change to you, or leaves it to you.</p>{rows}{more}</section>",
+<section class=\"card\">{}<h1>Your agents</h1><p>An allowed agent creates issues, changes what is yours or its own, and finishes what is assigned to it, with proof. You can undo that, or reopen the issue once Slack has told somebody about it.</p><p>If you require your approval, it only comments, asks, starts its own issues and hands them in for review. It suggests every other change to you, or leaves it to you.</p><p>Allow an agent to save new pages and edit yours without review. A private page or fact also needs private access. Requiring your approval pauses this permission.</p>{rows}{more}</section>",
         note(message)
     );
     Ok(layout(status, "Your agents", " class=\"wide\"", &main))
@@ -100,9 +105,13 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
         }
         let agent = form.agent.ok_or(ErrorCode::InvalidInput)?;
         // Working alone is the default, so allowing it clears what restricted it.
-        let (op, policy) = match form.action.as_str() {
-            "ask" => ("agent.restrict", serde_json::json!({ "commit": false })),
-            "alone" => ("agent.allow", serde_json::json!({})),
+        let issues = &["commit", "complete"][..];
+        let pages = &["pages"][..];
+        let (op, clear, policy) = match form.action.as_str() {
+            "ask" => ("agent.restrict", issues, serde_json::json!({ "commit": false })),
+            "alone" => ("agent.allow", issues, serde_json::json!({})),
+            "pages" => ("agent.allow", pages, serde_json::json!({ "pages": true })),
+            "suggest" => ("agent.restrict", pages, serde_json::json!({})),
             _ => return Err(ErrorCode::InvalidInput),
         };
         let p = caller.principal;
@@ -114,13 +123,14 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             .await
             .map_err(db)?;
         let changed = sqlx::query(
-            "UPDATE actors SET policy=policy-'commit'-'complete'||$4,rev=rev+1,updated_at=clock_timestamp()
+            "UPDATE actors SET policy=(policy-$5::text[])||$4,rev=rev+1,updated_at=clock_timestamp()
              WHERE workspace_id=$1 AND id=$2 AND owner_id=$3 AND kind='agent' AND enabled AND archived_at IS NULL",
         )
         .bind(p.workspace)
         .bind(agent)
         .bind(p.actor)
         .bind(policy)
+        .bind(clear)
         .execute(&mut *tx)
         .await
         .map_err(db)?
