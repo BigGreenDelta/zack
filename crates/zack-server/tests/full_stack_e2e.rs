@@ -12,7 +12,6 @@ use sqlx::PgPool;
 use std::{
     collections::HashSet,
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Output, Stdio},
     sync::{Arc, Mutex},
@@ -61,12 +60,27 @@ async fn zack_binary() -> &'static Path {
         .await
 }
 
+/// Windows has no modes. What stands for them there has tests in `zack-cli`.
+fn chmod(path: impl AsRef<Path>, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(windows)]
+    let _ = (path, mode);
+}
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!("zack-e2e-{}", Id::new_v4().simple()));
         fs::create_dir(&path).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        chmod(&path, 0o700);
         Self(path)
     }
 }
@@ -217,10 +231,14 @@ impl Stack {
     }
     /// Ends the server and starts it again at the same address.
     async fn restart(&mut self) {
-        let pid = self.server.id().unwrap().to_string();
-        let sent = Command::new("kill").args(["-TERM", &pid]).status().await;
-        assert!(sent.unwrap().success());
-        self.server.wait().await.unwrap();
+        if cfg!(windows) {
+            self.server.kill().await.unwrap();
+        } else {
+            let pid = self.server.id().unwrap().to_string();
+            let sent = Command::new("kill").args(["-TERM", &pid]).status().await;
+            assert!(sent.unwrap().success());
+            self.server.wait().await.unwrap();
+        }
         let address = self.origin.strip_prefix("http://").unwrap().to_owned();
         self.env.retain(|(name, _)| *name != "ZACK_BIND_ADDR");
         self.env.push(("ZACK_BIND_ADDR", address));
@@ -321,7 +339,11 @@ impl Stack {
     /// `zack connect` in a home of its own, approved in the browser.
     async fn cli(&self, label: &str) -> Cli {
         let (cli, typed) = self.cli_at(label, &[]).await;
-        assert!(typed, "there is no browser to come back from");
+        // Only here nobody sits at a screen.
+        assert!(
+            typed || !cfg!(target_os = "linux"),
+            "there is no browser to come back from"
+        );
         cli
     }
     /// `env` says at which kind of screen. Also returns whether the page asked for the code.
@@ -343,7 +365,7 @@ impl Stack {
         // A desktop has a program that opens pages. This one opens nothing.
         let opener = cli.home.0.join("xdg-open");
         fs::write(&opener, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&opener, fs::Permissions::from_mode(0o700)).unwrap();
+        chmod(&opener, 0o700);
         let path = std::env::var("PATH").unwrap_or_default();
         let path = format!("{}:{path}", cli.home.0.display());
         let mut command = cli.command(&args).await;
@@ -460,6 +482,24 @@ impl Cli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // Without these no program starts on Windows.
+        if cfg!(windows) {
+            for name in [
+                "SystemRoot",
+                "SystemDrive",
+                "ComSpec",
+                "PATHEXT",
+                "TEMP",
+                "TMP",
+                "ProgramData",
+                "ProgramFiles",
+            ] {
+                command.env(name, std::env::var_os(name).unwrap_or_default());
+            }
+            command.env("USERPROFILE", &self.home.0);
+            command.env("LOCALAPPDATA", self.home.0.join("local"));
+            command.env("APPDATA", self.home.0.join("roaming"));
+        }
         command
     }
     async fn run(&self, args: &[&str], stdin: &str) -> Output {
@@ -572,9 +612,11 @@ async fn cli_connects_and_gets_its_briefing() {
     let cli = stack.cli("Codex").await;
 
     let path = cli.profile_path();
-    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&path), 0o600);
-    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    #[cfg(unix)]
+    {
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+    }
     // It was written whole: nothing half-done is left next to it.
     let left: Vec<_> = fs::read_dir(path.parent().unwrap())
         .unwrap()
@@ -1301,7 +1343,7 @@ async fn problems_of_the_command_stay_in_the_app_until_they_are_solved() {
     let home = Temp::new();
     let root = home.0.join("zack");
     fs::create_dir_all(&root).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    chmod(&root, 0o700);
     // Where the old file should go is something else.
     let (place, old) = (
         root.join("v1-backup"),
@@ -1347,8 +1389,10 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
         ]
     );
     let file = signin::file(&root);
-    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+    #[cfg(unix)]
+    {
+        assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+    }
     let agent = Cli {
         home,
         profile: Value::Null,
@@ -1396,8 +1440,9 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
     // An earlier version left the lock readable for everybody.
     let lock = file.with_file_name("profile.lock");
     fs::write(&lock, "").unwrap();
-    fs::set_permissions(&lock, fs::Permissions::from_mode(0o644)).unwrap();
+    chmod(&lock, 0o644);
     signin::renew(&http, &file, Some(&login.token)).await;
+    #[cfg(unix)]
     assert_eq!(mode(&lock), 0o600);
     fs::remove_file(&lock).unwrap();
     let renewed = read();
@@ -1419,6 +1464,7 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
     stack.send(request).await.is(200);
     signin::renew(&http, &file, Some(text(&renewed["access_token"]))).await;
     assert_eq!(read()["refresh_token"], "");
+    #[cfg(unix)]
     assert_eq!(mode(&lock), 0o600, "a new one too");
 }
 

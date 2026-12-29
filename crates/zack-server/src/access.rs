@@ -142,12 +142,16 @@ async fn computers(
 async fn services(tx: &mut Tx<'_>, caller: &Caller) -> Result<Vec<Thing>, ErrorCode> {
     let p = caller.principal;
     let servers = hub::servers(tx, p.workspace).await?;
-    let signed_out: Vec<Id> = sqlx::query_scalar(
-        "SELECT id FROM hub_servers s WHERE workspace_id=$1 AND account<>'none' AND CASE account
-           WHEN 'each' THEN NOT EXISTS(SELECT FROM google_accounts a
-             WHERE a.workspace_id=s.workspace_id AND a.person_id=$2 AND NOT a.refused)
-           ELSE NOT EXISTS(SELECT FROM hub_accounts a
-             WHERE a.workspace_id=s.workspace_id AND a.server_id=s.id AND NOT a.refused) END",
+    let accounts: Vec<Id> = sqlx::query_scalar(
+        "SELECT server_id FROM hub_accounts WHERE workspace_id=$1 AND NOT refused",
+    )
+    .bind(p.workspace)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    // Everybody signs in there for themselves.
+    let own: Vec<String> = sqlx::query_scalar(
+        "SELECT purpose FROM google_accounts WHERE workspace_id=$1 AND actor_id=$2 AND NOT refused",
     )
     .bind(p.workspace)
     .bind(p.actor)
@@ -158,16 +162,21 @@ async fn services(tx: &mut Tx<'_>, caller: &Caller) -> Result<Vec<Thing>, ErrorC
     let connected = servers.into_iter().filter(|s| s.listed_at.is_some());
     let all = connected.filter_map(|server| {
         let ways = given.remove(&server.id).unwrap_or_default();
-        let about = server.known().about.into_owned();
+        let known = server.known();
+        let signed_in = match known.signs_in {
+            hub::SignsIn::Nobody => true,
+            hub::SignsIn::Each(purpose) => own.iter().any(|one| one == purpose.slug()),
+            _ => accounts.contains(&server.id),
+        };
         (caller.admin || !ways.is_empty()).then(|| Thing {
             kind: PassKind::Service,
             id: server.id,
             name: server.name,
-            about,
+            about: known.about.into_owned(),
             at: None,
-            state: match signed_out.contains(&server.id) {
-                true => Stands::SignIn,
-                false => Stands::On,
+            state: match signed_in {
+                true => Stands::On,
+                false => Stands::SignIn,
             },
             page: Some(format!("/tools/{}", server.slug)),
             removable: false,

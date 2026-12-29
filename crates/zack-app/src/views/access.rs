@@ -16,7 +16,7 @@ const WHAT_W: f32 = 0.31;
 const WHO_W: f32 = 0.31;
 const MAY_W: f32 = 0.24;
 const ENDS_W: f32 = 0.14;
-const ACTS_W: f32 = 180.0;
+const ACTS_W: f32 = 200.0;
 const HEADS: [(&str, f32); 5] = [
     ("What", WHAT_W),
     ("Who", WHO_W),
@@ -36,9 +36,9 @@ const SECTIONS: [Section; 5] = [
     Section {
         kind: PassKind::Machine,
         title: "Computers",
-        about: "Your computers that reach each other. To add one, paste this command into a terminal on it.",
-        add: Some((&icons::COPY, "Copy command", "copy-computer-add", || {
-            Act::CopyComputerAdd
+        about: "Your computers that reach each other. Adding one opens a terminal that shows how.",
+        add: Some((&icons::PLUS, "Add a computer", "add-computer", || {
+            Act::AddComputer
         })),
     },
     Section {
@@ -147,6 +147,12 @@ fn rows(s: &State, thing: &Thing, now: DateTime<Utc>) -> Vec<El> {
                 .child(edged(t, "Remove now", t.needs.ink, Act::End(end)).key("remove-now"))
                 .child(edged(t, "Keep", t.ink2, Act::Sure(None)).key("keep"));
         } else {
+            let here = thing.kind == PassKind::Machine && thing.state == Stands::On;
+            acts = acts.children((n == 0 && here).then(|| {
+                ghost(t, "Open", t.ink2, Act::VisitComputer(thing.name.clone()))
+                    .label(format!("Open a terminal on {}", thing.name))
+                    .key(format!("open-{}", thing.id))
+            }));
             acts = acts.children(whole.then(|| {
                 ghost(t, "Remove", t.ink3, Act::Sure(Some(sure)))
                     .label(format!("Remove {}", thing.title()))

@@ -7172,6 +7172,7 @@ dependencies = [
  "hex",
  "iroh-base",
  "iroh-relay",
+ "portable-pty",
  "qrcode",
  "reqwest",
  "ring",

@@ -350,7 +350,9 @@ pub enum Act {
     RevokeAgent(String),
     /// Takes a way or a whole thing away from whoever has it.
     End(End),
-    CopyComputerAdd,
+    AddComputer,
+    /// A shell on the computer with this name.
+    VisitComputer(String),
     Revoke(String),
     AddKey,
     Services,
@@ -2359,8 +2361,19 @@ impl State {
         if let Act::OpenUrl(u) = &act {
             self.open_page(u, tx);
         }
-        if let Act::CopyComputerAdd = &act {
-            tx.copy("zack computer add".to_owned());
+        let visit = match &act {
+            Act::AddComputer => Some(vec!["computer", "add"]),
+            // The name comes from the server, and nothing else of it may get into a command.
+            Act::VisitComputer(name) if zack_proto::road::is_name(name) => Some(vec!["on", name]),
+            _ => None,
+        };
+        if let Some(args) = visit {
+            use crate::platform::terminal;
+            let zack = self.live.is_some().then(crate::signin::cli).flatten();
+            if !zack.is_some_and(|zack| terminal::open(&zack, &args)) {
+                tx.copy(format!("zack {}", args.join(" ")));
+                self.say("Copied. Paste it into a terminal.", ToastAct::None);
+            }
         }
         if let Act::CopyAddress(u) = &act {
             tx.copy(u.clone());
@@ -3952,7 +3965,8 @@ impl State {
                     live.end(end);
                 }
             }
-            Act::CopyComputerAdd => self.say("Copied. Paste it into a terminal.", ToastAct::None),
+            // In a terminal, see `run`.
+            Act::AddComputer | Act::VisitComputer(_) => {}
             Act::Revoke(id) => {
                 if self.ended_just_now() {
                     return;

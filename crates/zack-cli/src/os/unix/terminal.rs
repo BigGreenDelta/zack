@@ -2,6 +2,19 @@
 use crate::error::{Context, Error, Result};
 use std::io::Read;
 
+/// The terminal of whoever started this, also where the input is a script. What was typed before this
+/// moment answers no question that comes after it.
+pub fn person() -> Option<std::fs::File> {
+    use std::{ffi::c_int, os::fd::AsRawFd};
+    unsafe extern "C" {
+        fn tcflush(fd: c_int, queue: c_int) -> c_int;
+    }
+    let typed = if cfg!(target_os = "macos") { 1 } else { 0 };
+    let tty = std::fs::File::open("/dev/tty").ok()?;
+    // SAFETY: the descriptor is open for as long as this runs.
+    (unsafe { tcflush(tty.as_raw_fd(), typed) } == 0).then_some(tty)
+}
+
 /// Shows it again when it is dropped.
 pub struct Terminal {
     tty: std::fs::File,

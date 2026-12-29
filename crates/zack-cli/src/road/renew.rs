@@ -22,6 +22,10 @@ use std::{
 /// How long a new listener has to get to the server.
 pub const PATIENCE: u64 = 60;
 
+/// A pipe would only say how `sh` ended, and an empty script ends well.
+const INSTALL: &str =
+    "script=$(curl -fsSL \"$1\") && [ -n \"$script\" ] && printf '%s\\n' \"$script\" | sh";
+
 fn alone(exe: &Path) -> Result<()> {
     if cfg!(windows)
         || fs::canonicalize(exe)
@@ -56,7 +60,7 @@ pub async fn run(store: &Store, id: &str, exe: &Path, homes: &Homes, seconds: u6
     let bin = exe.parent().unwrap_or(Path::new("/"));
     let mut install = Command::new("sh");
     install
-        .args(["-c", "curl -fsSL \"$1\" | sh", "sh"])
+        .args(["-c", INSTALL, "sh"])
         .arg(format!("{origin}/install.sh"))
         .env("ZACK_BIN_DIR", bin)
         // The listener is started below, by one that can take it back.
