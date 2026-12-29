@@ -3487,6 +3487,7 @@ fn a_closed_worker_never_reports_a_write_as_saved() {
         frame: Frame::default(),
         hurry: Arc::new(Notify::new()),
         reported_stop: false,
+        stops: chan::unbounded_channel().0,
     };
     drop(cmds);
     handle.send("issue.create", "0".into(), json!({}));
@@ -4406,6 +4407,7 @@ fn an_edit_uses_the_counter_shown_to_its_window() {
         frame: Frame::default(),
         hurry: Arc::new(Notify::new()),
         reported_stop: false,
+        stops: chan::unbounded_channel().0,
     };
     let frame = || News::Db(Box::new(project(Vec::<Row>::new(), today(), None)));
     out.send((
