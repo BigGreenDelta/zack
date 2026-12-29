@@ -24,6 +24,7 @@ use zack_proto::runner::Halted;
 pub mod adding;
 pub(crate) mod caret;
 pub mod clips;
+mod comments;
 pub mod contacts;
 mod drafts;
 pub mod files;
@@ -382,6 +383,9 @@ pub enum Act {
     /// Reads on from this step.
     TalkFrom(u32),
     EditComment(String),
+    Revise(String),
+    SaveComment(String),
+    CancelComment(String),
     Comment,
     /// Writes the n-th name of [`State::mentions`] into the comment.
     Mention(usize),
@@ -815,6 +819,7 @@ pub struct State {
     /// The suggestion that is shown in full, and what it said then.
     full: Option<(String, Card)>,
     pub comment: TextEdit,
+    pub(crate) revisions: HashMap<String, comments::Revision>,
     /// The marked name under the "@" of a comment.
     pub mention: Option<usize>,
     /// The issue `comment` is about, and unsent comments on others. See [`State::thread`].
@@ -1064,6 +1069,7 @@ impl State {
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
+            revisions: HashMap::new(),
             mention: Some(0),
             comment_on: String::new(),
             comments: HashMap::new(),
@@ -1490,7 +1496,7 @@ impl State {
         let last = ["request.", "key.", "proposal.", "time.lock"];
         // An undo of one line is no part of what was done before it.
         if !page
-            && op != "event.undo"
+            && !matches!(op, "event.undo" | "comment.edit")
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
@@ -4508,6 +4514,11 @@ impl State {
             Act::UndoEvent(id) => self.undo_event(id),
             Act::FoldPast(id) => self.fold_past(id),
             Act::EarlierPast => self.earlier_past(),
+            Act::Revise(id) => self.revise(id),
+            Act::SaveComment(id) => self.save_comment(&id),
+            Act::CancelComment(id) => {
+                self.revisions.remove(&id);
+            }
             Act::EditComment(id) => {
                 self.apply(Act::Open(id));
                 self.toast = None;
