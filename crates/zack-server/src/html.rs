@@ -912,7 +912,7 @@ fn unknown_code() -> Response {
 /// One question for all places of that computer. Without an answer yet the lines are ticked, but
 /// not those that the person left out before.
 fn offers(offers: &Offers, ticked: Option<&oauth::Ticked>) -> String {
-    let mut out = format!("<fieldset><legend>{}</legend>", t!("html.set_up_zack_in"));
+    let mut out = format!("<fieldset><legend>{}</legend>", t!("t3.set_up_in"));
     let mut line = |n: usize, usual: bool, text: &str| {
         let on = ticked.map_or(usual, |t| t.offers.contains(&n));
         let _ = write!(
@@ -922,16 +922,16 @@ fn offers(offers: &Offers, ticked: Option<&oauth::Ticked>) -> String {
         );
     };
     if let Some(usual) = offers.t3 {
-        let text = format!("T3 Code<small>{}</small>", t!("html.every_thread_can"));
+        let text = format!("T3 Code<small>{}</small>", t!("t3.every_thread"));
         line(0, usual, &text);
     }
     for (n, name) in offers.accounts.iter().enumerate() {
         let usual = !offers.left_out.contains(&n);
         line(n + 1, usual, &cut(name, 120));
     }
-    let _ = write!(out, "<p class=\"fine\">{}", t!("html.where_you_clear"));
+    let _ = write!(out, "<p class=\"fine\">{}", t!("t3.cleared_box"));
     if !offers.accounts.is_empty() {
-        let _ = write!(out, " {}", t!("html.boxes_for_accounts"));
+        let _ = write!(out, " {}", t!("t3.accounts_outside"));
     }
     out.push_str("</p>");
     out.push_str("</fieldset>");

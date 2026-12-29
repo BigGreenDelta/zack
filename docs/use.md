@@ -99,6 +99,8 @@ Zack adds itself to Claude Code, Codex, OpenCode, Cursor, Gemini CLI, Antigravit
 
 If you use T3 Code, the page where you approve asks whether every thread there gets Zack, whichever agent runs in it. If T3 Code knows several accounts, it asks which of them get Zack too. Where you clear a box, Zack stays out until you tick it again. `zack connect --switch` asks again. `zack connect --t3` puts Zack into T3 Code without the page, `--no-t3` takes it out.
 
+What you worked out in an older thread can go into the wiki. In the folder of the project run `zack keep --project <name>`, choose one thread and then each message by its number. You see the whole page before anything leaves the computer. After your yes it waits in Zack as a suggestion of a private page, word for word and with a link to the thread. What looks like a secret stays out. Only you and your agents see it until you share it.
+
 On Windows, Zack works with Claude Code, Codex and OpenCode installed for Windows itself. For a session inside WSL, run the line for Linux inside WSL.
 
 On a phone, open your server in the browser. There you can read and decide.

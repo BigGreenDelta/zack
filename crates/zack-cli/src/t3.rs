@@ -13,7 +13,7 @@ use crate::{
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -139,39 +139,53 @@ impl Thread {
         };
         own.then(home).flatten().map(|home| Self { id, home })
     }
-    /// T3 Code's own command, in the folders where the client was found.
     fn command(&self, seat: &Seat) -> Option<tokio::process::Command> {
-        let own = seat.path.clone().map(OsString::from);
-        let mut paths = [own, std::env::var_os("PATH")].into_iter().flatten();
-        let below = os::home().map(|home| Path::new(&home).join(".local/bin"));
-        let program = paths
-            .find_map(|path| os::program_in(&path, "t3"))
-            .or_else(|| os::program_in(below?.as_os_str(), "t3"))?;
-        let mut command = std::process::Command::new(program);
-        terms::clean(&mut command);
-        command.env(HOME, &self.home).current_dir(&self.home);
-        let mut command = tokio::process::Command::from(command);
-        command.stderr(Stdio::null()).kill_on_drop(true);
-        Some(command)
+        command(&self.home, seat.path.clone().map(OsString::from))
     }
     /// Whether there is a command to reach it with.
     pub fn reachable(&self, seat: &Seat) -> bool {
         self.command(seat).is_some()
     }
-    async fn show(&self, seat: &Seat, messages: u32) -> Option<Value> {
-        // Without a running T3 Code the command would only make a folder.
-        running(&self.home)?;
-        let mut command = self.command(seat)?;
+    async fn show(&self, path: Option<OsString>, messages: u32) -> Option<Value> {
         let messages = messages.to_string();
-        command.args(["thread", "show", "--json", "--messages", &messages]);
-        command.args(["--", &self.id]).stdin(Stdio::null());
-        let shown = tokio::time::timeout(COMMAND, command.output()).await;
-        let shown = shown.ok()?.ok().filter(|out| out.status.success())?;
-        serde_json::from_slice(&shown.stdout).ok()
+        let args = [
+            "thread",
+            "show",
+            "--json",
+            "--messages",
+            &messages,
+            "--",
+            &self.id,
+        ];
+        read(&self.home, path, &args.map(OsStr::new)).await
+    }
+    /// What was said in it, without what T3 Code itself put there.
+    pub async fn messages(&self, programs: Option<&Path>) -> Option<Vec<Message>> {
+        let shown = self.show(programs.map(Into::into), 1000).await?;
+        let one = |m: &Value| {
+            let from = match (m["role"].as_str()?, m["createdBy"].as_str()) {
+                ("user", Some("agent")) => From::Other,
+                ("user", _) => From::Person,
+                ("assistant", _) => From::Agent,
+                _ => return None,
+            };
+            let text = m["text"].as_str().filter(|text| !text.trim().is_empty())?;
+            Some(Message {
+                from,
+                text: text.into(),
+            })
+        };
+        Some(
+            shown["messages"]
+                .as_array()?
+                .iter()
+                .filter_map(one)
+                .collect(),
+        )
     }
     /// `None` while T3 Code does not answer.
     pub async fn stand(&self, seat: &Seat) -> Option<Stand> {
-        let shown = self.show(seat, 0).await?;
+        let shown = self.show(seat.path.clone().map(OsString::from), 0).await?;
         let thread = &shown["thread"];
         let asks = thread["pendingRequestCount"].as_u64()? > 0;
         Some(match thread["archived"].as_bool()? {
@@ -182,7 +196,7 @@ impl Thread {
     }
     /// Whether the thread has this text. `None` while T3 Code does not answer.
     pub async fn has(&self, seat: &Seat, text: &str) -> Option<bool> {
-        let shown = self.show(seat, 50).await?;
+        let shown = self.show(seat.path.clone().map(OsString::from), 50).await?;
         let mut all = shown["messages"].as_array()?.iter();
         Some(all.any(|m| m["role"] == "user" && m["text"].as_str().is_some_and(|t| t == text)))
     }
@@ -220,6 +234,66 @@ impl Thread {
             label,
         })
     }
+}
+/// T3 Code's own command, in these folders first.
+fn command(home: &Path, path: Option<OsString>) -> Option<tokio::process::Command> {
+    let mut paths = [path, std::env::var_os("PATH")].into_iter().flatten();
+    let below = os::home().map(|home| Path::new(&home).join(".local/bin"));
+    let program = paths
+        .find_map(|path| os::program_in(&path, "t3"))
+        .or_else(|| os::program_in(below?.as_os_str(), "t3"))?;
+    let mut command = std::process::Command::new(program);
+    terms::clean(&mut command);
+    command.env(HOME, home).current_dir(home);
+    let mut command = tokio::process::Command::from(command);
+    command.stderr(Stdio::null()).kill_on_drop(true);
+    Some(command)
+}
+async fn read(home: &Path, path: Option<OsString>, args: &[&OsStr]) -> Option<Value> {
+    // Without a running T3 Code the command would only make a folder.
+    running(home)?;
+    let mut command = command(home, path)?;
+    command.args(args).stdin(Stdio::null());
+    let shown = tokio::time::timeout(COMMAND, command.output()).await;
+    let shown = shown.ok()?.ok().filter(|out| out.status.success())?;
+    serde_json::from_slice(&shown.stdout).ok()
+}
+/// Who wrote a message of a thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum From {
+    Person,
+    Agent,
+    /// An agent in another thread sent it.
+    Other,
+}
+pub struct Message {
+    pub from: From,
+    pub text: String,
+}
+pub struct Listed {
+    pub id: String,
+    pub title: String,
+    /// When something last happened in it.
+    pub day: String,
+}
+/// The threads of the project that this folder belongs to, newest first. `None` if T3 Code does not
+/// run or has no such project.
+pub async fn threads(home: &Path, programs: Option<&Path>, folder: &Path) -> Option<Vec<Listed>> {
+    let args = ["thread", "list", "--json", "--project"].map(OsStr::new);
+    let shown = read(
+        home,
+        programs.map(Into::into),
+        &[&args[..], &[folder.as_os_str()]].concat(),
+    )
+    .await?;
+    let one = |t: &Value| {
+        Some(Listed {
+            id: t["threadId"].as_str().filter(|id| is_id(id))?.into(),
+            title: t["title"].as_str()?.into(),
+            day: t["updatedAt"].as_str()?.get(..10)?.into(),
+        })
+    };
+    Some(shown.as_array()?.iter().filter_map(one).collect())
 }
 /// Where the T3 Code of this folder listens, if it says that it runs. Only this computer counts.
 fn running(home: &Path) -> Option<reqwest::Url> {

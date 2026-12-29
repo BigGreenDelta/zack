@@ -181,6 +181,23 @@ pub struct Runner {
     /// The client ended.
     ended: Arc<Notify>,
 }
+/// The project that a person names on the command line.
+pub(crate) async fn project(client: &Client, name: &str) -> Result<Id> {
+    let mut input = json!({"limit":100});
+    loop {
+        let page = client.call_op("project.list", &input, None).await?;
+        let page = page.data();
+        let mut items = page["items"].as_array().into_iter().flatten();
+        let found = items.find(|p| ["slug", "name", "id"].iter().any(|k| p[k] == name));
+        if let Some(id) = found.and_then(|p| p["id"].as_str()?.parse().ok()) {
+            return Ok(id);
+        }
+        if page["cursor"].is_null() {
+            return Err(Error::invalid("No such project. Run zack project list."));
+        }
+        input["cursor"] = page["cursor"].clone();
+    }
+}
 impl Runner {
     pub fn new(client: Arc<Client>, waker: Arc<Waker>) -> Result<Self> {
         let profile = client.store().profile_dir(client.id())?;
@@ -1073,7 +1090,7 @@ impl Runner {
         let top = git(Path::new("."), &["rev-parse", "--show-toplevel"]).await?;
         let folder = std::fs::canonicalize(&top).at(top)?;
         self.only_here(&folder)?;
-        let id = self.project(project).await?;
+        let id = crate::runner::project(&self.client, project).await?;
         if self.stopped() {
             self.off().await?;
         }
@@ -1130,22 +1147,6 @@ impl Runner {
             }
         }
         Ok(())
-    }
-    async fn project(&self, name: &str) -> Result<Id> {
-        let mut input = json!({"limit":100});
-        loop {
-            let page = self.client.call_op("project.list", &input, None).await?;
-            let page = page.data();
-            let mut items = page["items"].as_array().into_iter().flatten();
-            let found = items.find(|p| ["slug", "name", "id"].iter().any(|k| p[k] == name));
-            if let Some(id) = found.and_then(|p| p["id"].as_str()?.parse().ok()) {
-                return Ok(id);
-            }
-            if page["cursor"].is_null() {
-                return Err(Error::invalid("No such project. Run zack project list."));
-            }
-            input["cursor"] = page["cursor"].clone();
-        }
     }
     /// Stops the whole computer, whichever profile it is called from, also without a network. Only
     /// the page can switch it on again.

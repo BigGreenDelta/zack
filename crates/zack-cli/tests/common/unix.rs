@@ -136,7 +136,7 @@ pub fn claude(home: &Path, record: &str) {
     );
 }
 /// A `t3` that notes in the folder of T3 Code how it was called and what it was to send. It shows
-/// the file `thread`, or fails like one that finds no T3 Code. With `torn` it takes a message and
+/// the files `thread` and `threads`, or fails like one that finds no T3 Code. With `torn` it takes a message and
 /// fails all the same, with `slow` it needs a moment and notes in `order` when, and with `hangs` it
 /// does not come back.
 pub fn t3(home: &Path) {
@@ -149,6 +149,7 @@ echo "$*" >> calls
 [ -e thread ] || exit 1
 case "$2" in
 show) cat thread;;
+list) cat threads;;
 send)
     [ ! -e slow ] || { echo begin >> order; sleep 1; echo end >> order; }
     cat >> sent; echo >> sent; [ ! -e torn ];;

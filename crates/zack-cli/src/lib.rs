@@ -18,6 +18,7 @@ pub mod export_workspace;
 mod git;
 pub mod handover;
 pub mod jsonc;
+pub mod keep;
 pub mod keys;
 pub mod legacy;
 pub mod lestack;
@@ -156,6 +157,12 @@ pub enum Command {
     Hook,
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
+    /// Take messages out of your own T3 Code threads into the wiki, as a suggestion only you see.
+    Keep {
+        /// Where the page belongs: a project's name, short name or id.
+        #[arg(long)]
+        project: String,
+    },
     /// Compact briefing.
     Prime {
         /// "last" or a sequence number.
@@ -661,6 +668,9 @@ pub async fn run(cli: Cli) -> Result<u8> {
             window::hook(store, &profile).await;
         }
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
+        Command::Keep { project } => {
+            commands::print_line(&keep::run(&open()?, &project).await?)?;
+        }
         Command::Prime { since, project } => {
             let since =
                 match since.as_deref() {
