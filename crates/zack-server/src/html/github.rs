@@ -132,13 +132,11 @@ async fn overview(
     );
     let hash = STANDARD.encode(sha256(STYLE.as_bytes()));
     // The one form that leaves this server goes to GitHub.
+    const FORM_ACTION: &str = "form-action 'self'";
     let policy = text(reply.headers(), "content-security-policy")
         .unwrap_or_default()
         .replace("style-src ", &format!("style-src 'sha256-{hash}' "))
-        .replace(
-            "form-action 'self'",
-            &["form-action 'self'", github::web(app)].join(" "),
-        )
+        .replace(FORM_ACTION, &format!("{FORM_ACTION} {}", github::web(app)))
         .parse()
         .map_err(|_| ErrorCode::Unavailable)?;
     reply
@@ -420,7 +418,11 @@ async fn list(
             t!("github.sharing")
         )
     } else {
-        format!("<hr><h2>{}</h2>", t!("github.import_issues"))
+        format!(
+            r#"<hr><h2>{}</h2><p class="fine">{}</p>"#,
+            t!("github.import_issues"),
+            t!("github.reconnect")
+        )
     };
     Ok(format!(
         "<form method=\"post\" action=\"/github?from={from}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><p>{project}</p><ul class=\"rows repos\">{rows}</ul><button class=\"p\" name=\"action\" value=\"save\">{}</button></form>{more}{explanation}{actions}",
@@ -716,7 +718,19 @@ pub(crate) async fn share(State(app): AppRef, request: Request) -> Response {
             return Err(ErrorCode::Forbidden);
         }
         match exchange_data::share(&app, &caller, comment, repo, number, rev).await {
-            Ok(issue) => Ok(redirect(&format!("/issues/{issue}#comments"))),
+            Ok(exchange_data::Post::Sent(issue)) => {
+                Ok(redirect(&format!("/issues/{issue}#comments")))
+            }
+            Ok(exchange_data::Post::Refused(issue)) => Ok(page(
+                409,
+                "GitHub",
+                &format!(
+                    r#"<h1>{}</h1><p>{}</p><p><a href="/issues/{issue}#comments">{}</a></p>"#,
+                    t!("github.refused"),
+                    t!("github.refused_body"),
+                    t!("github.back_comments")
+                ),
+            )),
             Err(ErrorCode::Unavailable) => {
                 Ok(notice(503, t!("github.check"), t!("github.check_body")))
             }

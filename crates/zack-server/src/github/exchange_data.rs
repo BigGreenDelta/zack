@@ -12,7 +12,12 @@ async fn token(
     b: &Bound,
     access: &str,
 ) -> Result<Secret, ErrorCode> {
-    let wish = json!({"repository_ids":[b.repo],"permissions":{"issues":access}});
+    let permissions = if access == "write" {
+        json!({"issues":"write","pull_requests":"write"})
+    } else {
+        json!({"issues":"read"})
+    };
+    let wish = json!({"repository_ids":[b.repo],"permissions":permissions});
     grant(app, &app_token(connected)?, b.installation, wish).await
 }
 
@@ -46,6 +51,18 @@ pub(crate) async fn consent(
     tx.commit().await.map_err(db)?;
     tracing::info!(target:"security",workspace=%p.workspace,actor=%p.actor,repo,enable,"GitHub comment sharing changed");
     Ok(())
+}
+
+/// Leave room for the source notice in the same 4,000 character limit as a Zack comment.
+fn from_github(mut body: String) -> String {
+    const END: &str = "\n\n[Cut here. The rest is on GitHub.]";
+    if let Some((end, _)) = body.char_indices().nth(4000 - END.len())
+        && body[end..].chars().nth(END.len()).is_some()
+    {
+        body.truncate(end);
+        body.push_str(END);
+    }
+    body
 }
 
 /// Page through open issues in creation order. Each page commits atomically.
@@ -114,7 +131,7 @@ pub(crate) async fn import(
             row["body"].as_str().unwrap_or_default()
         );
         let input:IssueCreateInput=serde_json::from_value(json!({"id":id,"mode":"commit","fields":{
-            "title":title.chars().take(180).collect::<String>(),"body":body.chars().take(4000).collect::<String>(),"project":b.project
+            "title":title.chars().take(180).collect::<String>(),"body":from_github(body),"project":b.project
         }})).map_err(|_|InvalidInput)?;
         let envelope = zack_core::Envelope {
             input: Input::IssueCreate(Box::new(input)),
@@ -180,10 +197,7 @@ pub(super) async fn incoming(
     let mut hints = vec![];
     for issue in issues {
         let id = Id::new_v4();
-        let body = format!("GitHub · {login} on {}#{n}\n\n{text}", b.name)
-            .chars()
-            .take(4000)
-            .collect();
+        let body = from_github(format!("GitHub · {login} on {}#{n}\n\n{text}", b.name));
         let input = Input::IssueComment(Box::new(IssueCommentInput {
             id,
             issue,
@@ -224,6 +238,10 @@ pub(crate) async fn targets(tx: &mut Tx<'_>, ws: Id, issue: Id) -> Result<Vec<Ta
         .bind(ws).bind(issue).fetch_all(&mut **tx).await.map_err(db)
 }
 
+pub(crate) enum Post {
+    Sent(Id),
+    Refused(Id),
+}
 pub(crate) async fn share(
     app: &App,
     caller: &Caller,
@@ -231,7 +249,7 @@ pub(crate) async fn share(
     repo: i64,
     number: i64,
     rev: i64,
-) -> Result<Id, ErrorCode> {
+) -> Result<Post, ErrorCode> {
     let p = caller.principal;
     let connected = connected(app, p.workspace).await?.ok_or(NotFound)?;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
@@ -284,8 +302,30 @@ pub(crate) async fn share(
         Some(body),
     )
     .await?;
-    if status != 201 {
-        return Err(Unavailable);
+    match status {
+        201 => Ok(Post::Sent(issue)),
+        400..=499 => {
+            // A definitive refusal is safe to retry. A timeout or server error is ambiguous.
+            let mut tx = app.scoped(p.workspace, p.actor).await?;
+            sqlx::query("UPDATE comments SET github_origin=NULL WHERE workspace_id=$1 AND id=$2 AND author_id=$3 AND github_origin=$4")
+                .bind(p.workspace).bind(comment).bind(p.actor).bind(format!("out:{repo}:{number}"))
+                .execute(&mut *tx).await.map_err(db)?;
+            tx.commit().await.map_err(db)?;
+            Ok(Post::Refused(issue))
+        }
+        _ => Err(Unavailable),
     }
-    Ok(issue)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn github_imports_mark_the_cut_without_splitting_a_character() {
+        let exact = "ü".repeat(4000);
+        assert_eq!(from_github(exact.clone()), exact);
+        let clipped = from_github(exact + "!");
+        assert_eq!(clipped.chars().count(), 4000);
+        assert!(clipped.ends_with("[Cut here. The rest is on GitHub.]"));
+    }
 }

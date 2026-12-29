@@ -58,6 +58,9 @@ struct World {
     deleted: bool,
     calls: Vec<String>,
     posted: Vec<Value>,
+    refusal: Option<u16>,
+    checks: Vec<Value>,
+    scanned: Vec<String>,
 }
 type Github = State<Arc<Mutex<World>>>;
 type Answer = (StatusCode, Json<Value>);
@@ -105,7 +108,7 @@ async fn convert(State(world): Github, Path(code): Path<String>) -> Answer {
         201,
         json!({ "id": APP, "slug": "zack-for-acme", "name": "Zack for acme", "node_id": "x",
             "owner": { "login": "acme", "id": 1 }, "client_id": "Iv1.x", "client_secret": CLIENT_SECRET,
-            "permissions":{"issues":"write"},"webhook_secret": WEBHOOK, "pem": pem(), "html_url": "https://github.com/apps/zack-for-acme" }),
+            "permissions":{"issues":"write","pull_requests":"write"},"webhook_secret": WEBHOOK, "pem": pem(), "html_url": "https://github.com/apps/zack-for-acme" }),
     )
 }
 async fn installations(State(world): Github, headers: HeaderMap) -> Answer {
@@ -133,14 +136,18 @@ async fn access(State(world): Github, headers: HeaderMap, Json(wish): Json<Value
         return answer(403, json!({}));
     }
     // It asks for less than the app has.
-    if let Some(access) = wish["permissions"]["issues"].as_str() {
-        assert!(matches!(access, "read" | "write"));
-        assert_eq!(
-            wish,
-            json!({"repository_ids":[world.repositories.as_ref().unwrap()[0].0],"permissions":{"issues":access}})
-        );
+    if let Some(repos) = wish.get("repository_ids") {
+        assert_eq!(*repos, json!([world.repositories.as_ref().unwrap()[0].0]));
+        let expected = if wish["permissions"]["checks"] == "read" {
+            json!({"checks":"read"})
+        } else if wish["permissions"]["issues"] == "write" {
+            json!({"issues":"write","pull_requests":"write"})
+        } else {
+            json!({"issues":"read"})
+        };
+        assert_eq!(wish["permissions"], expected);
     } else {
-        assert_eq!(wish, json!({ "permissions": { "metadata": "read" } }));
+        assert_eq!(wish, json!({"permissions":{"metadata":"read"}}));
     }
     answer(201, json!({ "token": "ghs_CANARY_INSTALLATION" }))
 }
@@ -187,14 +194,36 @@ async fn open_issues(headers: HeaderMap) -> Answer {
 }
 async fn publish(State(world): Github, headers: HeaderMap, Json(body): Json<Value>) -> Answer {
     assert_eq!(bearer(&headers), "ghs_CANARY_INSTALLATION");
-    world.lock().unwrap().posted.push(body);
+    let mut world = world.lock().unwrap();
+    if let Some(status) = world.refusal {
+        return answer(status, json!({}));
+    }
+    world.posted.push(body);
     answer(201, json!({"id":999}))
+}
+async fn checks(
+    State(world): Github,
+    Path((_, _, sha)): Path<(String, String, String)>,
+    headers: HeaderMap,
+) -> Answer {
+    assert_eq!(bearer(&headers), "ghs_CANARY_INSTALLATION");
+    let mut world = world.lock().unwrap();
+    world.scanned.push(sha);
+    answer(
+        200,
+        json!({"total_count":world.checks.len(),"check_runs":world.checks}),
+    )
 }
 async fn github() -> (Arc<Mutex<World>>, String) {
     let world = Arc::new(Mutex::new(World::default()));
     let router = Router::new()
         .route("/app-manifests/{code}/conversions", post(convert))
         .route("/repos/acme/site/issues", get(open_issues))
+        .route(
+            "/repos/{owner}/{name}/commits/{sha}/check-runs",
+            get(checks),
+        )
+        .route("/repos/acme/site/issues/45/comments", post(publish))
         .route("/repos/acme/site/issues/87/comments", post(publish))
         .route("/app/installations", get(installations))
         .route("/app/installations/{id}/access_tokens", post(access))
@@ -718,6 +747,11 @@ async fn one_button_connects_and_one_menu_binds() {
     let sharing = lab.get("/github?comments=1", &mira.cookie).await.is(200);
     let sharing: Value = serde_json::from_str(&sharing.field("manifest")).unwrap();
     assert_eq!(sharing["default_permissions"]["issues"], "write");
+    assert_eq!(sharing["default_permissions"]["pull_requests"], "write");
+    assert!(
+        page.body
+            .contains("Sharing comments later requires a new connection")
+    );
     assert!(manifest["name"].as_str().unwrap().chars().count() <= 34);
     assert_eq!(
         manifest["hook_attributes"]["url"],
@@ -1882,21 +1916,25 @@ async fn secrets_and_strangers_leave_no_trace() {
 }
 
 #[tokio::test]
-async fn standalone_branch_requires_a_collaborator_in_the_bound_repository() {
+async fn a_signed_branch_in_the_bound_repository_needs_no_lookup() {
     let site = site().await;
     let lab = &site.lab;
     let issue = site.issue().await;
     let mut event = json!({"ref":format!("fix/z-{}-printer",issue.number),"ref_type":"branch",
         "installation":{"id":INSTALLATION},"repository":{"id":site.repo},"sender":{"login":"dev"}});
-    lab.hook("create", "outsider", &event).await.is(200);
+    lab.world().tight_lipped = true;
+    let before = lab.world().calls.clone();
+    event["repository"]["id"] = json!(site.repo + 1);
+    lab.hook("create", "different", &event).await.is(200);
     assert_ne!(lab.status(&issue).await, "in_progress");
-    lab.world().collaborators.insert("dev".into());
+    event["repository"]["id"] = json!(site.repo);
     event["ref_type"] = json!("tag");
     lab.hook("create", "tag", &event).await.is(200);
     assert_ne!(lab.status(&issue).await, "in_progress");
     event["ref_type"] = json!("branch");
     lab.hook("create", "branch", &event).await.is(200);
     assert_eq!(lab.status(&issue).await, "in_progress");
+    assert_eq!(lab.world().calls, before);
     lab.set(&site.mira, &issue, "todo").await;
     lab.hook("create", "branch", &event).await.is(200);
     assert_eq!(lab.status(&issue).await, "todo");
@@ -1959,7 +1997,9 @@ async fn the_card_describes_only_the_current_head_and_latest_review() {
     lab.deliver("next", &pull.then("synchronize", "open")).await;
     lab.hook("check_run", "old", &event).await.is(200);
     let page = lab.get(&path, &site.mira.cookie).await.is(200);
-    assert!(page.body.contains("No checks · No review"));
+    assert!(page.body.contains("#23 · Open</a>"));
+    assert!(!page.body.contains("No checks") && !page.body.contains("No review"));
+    assert_eq!(lab.world().scanned, ["sha0", "sha1"]);
 }
 
 impl Site {
@@ -2028,6 +2068,15 @@ async fn import_once_and_share_only_by_choice() {
     let fields = ["csrf", "comment", "repo", "number", "rev"].map(|k| (k, share.field(k)));
     let fields = fields.each_ref().map(|(key, value)| (*key, value.as_str()));
     assert!(lab.world().posted.is_empty());
+    lab.world().refusal = Some(403);
+    let refused = lab
+        .submit("/github/share", &who.cookie, &fields)
+        .await
+        .is(409);
+    assert!(refused.body.contains("GitHub refused the comment"));
+    let retry = lab.get(&path, &who.cookie).await.is(200);
+    assert!(retry.body.contains("Post to acme/site#87"));
+    lab.world().refusal = None;
     lab.submit("/github/share", &who.cookie, &fields)
         .await
         .is(303);
@@ -2048,4 +2097,147 @@ async fn import_once_and_share_only_by_choice() {
         .is(200);
     let page = lab.get(&path, &who.cookie).await.is(200);
     assert_eq!(page.body.matches("Ready for a test").count(), 1);
+}
+
+impl Site {
+    async fn card(&self, issue: &Issue) -> String {
+        let page = self
+            .lab
+            .get(&format!("/issues/{}", issue.id), &self.mira.cookie)
+            .await
+            .is(200);
+        page.between("<dt>GitHub</dt><dd>", "</dd>")
+    }
+    fn check(&self, id: i64, suite: i64, name: &str, conclusion: &str) -> Value {
+        json!({"action":"completed","installation":{"id":INSTALLATION},"repository":{"id":self.repo},
+            "check_run":{"id":id,"head_sha":"sha0","status":"completed","conclusion":conclusion,"name":name,
+              "app":{"id":15368},"check_suite":{"id":suite}}})
+    }
+}
+#[tokio::test]
+async fn checks_that_finished_before_the_link_are_loaded_once() {
+    let site = site().await;
+    let issue = site.issue().await;
+    site.lab
+        .hook("check_run", "lint", &site.check(1, 1, "lint", "failure"))
+        .await
+        .is(200);
+    site.lab
+        .world()
+        .checks
+        .push(site.check(1, 1, "lint", "failure")["check_run"].clone());
+    let pull = site.pull(31, "x", &format!("Z-{}", issue.number));
+    site.lab.deliver("open", &pull).await;
+    site.lab.deliver("same-head", &pull).await;
+    assert_eq!(site.lab.world().scanned, ["sha0"]);
+    assert!(site.card(&issue).await.contains("Checks failed"));
+    site.lab
+        .hook("check_run", "test", &site.check(2, 1, "test", "success"))
+        .await
+        .is(200);
+    assert!(site.card(&issue).await.contains("Checks failed"));
+}
+#[tokio::test]
+async fn identically_named_jobs_in_different_suites_both_count() {
+    let site = site().await;
+    let issue = site.issue().await;
+    site.lab
+        .deliver("open", &site.pull(32, "x", &format!("Z-{}", issue.number)))
+        .await;
+    site.lab
+        .hook("check_run", "a", &site.check(1, 1, "build", "failure"))
+        .await
+        .is(200);
+    site.lab
+        .hook("check_run", "b", &site.check(2, 2, "build", "success"))
+        .await
+        .is(200);
+    assert!(site.card(&issue).await.contains("Checks failed"));
+    site.lab
+        .hook("check_run", "again", &site.check(3, 1, "build", "success"))
+        .await
+        .is(200);
+    assert!(site.card(&issue).await.contains("Checks passed"));
+}
+#[tokio::test]
+async fn a_reviewed_link_receives_check_events_without_naming_an_issue() {
+    let site = site().await;
+    let lab = &site.lab;
+    let issue = site.issue().await;
+    let connector = lab
+        .text("SELECT id::text FROM connectors WHERE workspace_id=$1")
+        .await
+        .remove(0);
+    lab.op(
+        &site.mira,
+        "issue.comment",
+        json!({"id":Id::new_v4(),"issue":issue.id,"body":"PR",
+        "link_pr":{"connector":connector,"repo_id":site.repo.to_string(),"number":33}}),
+    )
+    .await;
+    lab.deliver("open", &site.pull(33, "x", "no number")).await;
+    let card = site.card(&issue).await;
+    assert!(
+        card.contains("#33 · Open") && !card.contains("No checks") && !card.contains("No review")
+    );
+    lab.hook("check_run", "a", &site.check(1, 1, "build", "failure"))
+        .await
+        .is(200);
+    assert!(site.card(&issue).await.contains("Checks failed"));
+}
+#[tokio::test]
+async fn bots_can_open_branches_and_pull_requests_inside_the_bound_repository() {
+    let site = site().await;
+    let lab = &site.lab;
+    let issue = site.issue().await;
+    let event = json!({"ref":format!("z-{}-printer",issue.number),"ref_type":"branch",
+        "installation":{"id":INSTALLATION},"repository":{"id":site.repo},"sender":{"login":"builder[bot]","type":"Bot"}});
+    lab.hook("create", "bot", &event).await.is(200);
+    assert_eq!(lab.status(&issue).await, "in_progress");
+    let issue = site.issue().await;
+    let mut pull = site.pull(34, &format!("z-{}-printer", issue.number), "Printer");
+    pull.author = "NONE";
+    pull.login = "builder[bot]";
+    let mut event = pull.event();
+    event["pull_request"]["user"]["type"] = json!("Bot");
+    let mut fork = event.clone();
+    fork["pull_request"]["head"]["repo"]["id"] = json!(site.repo + 1);
+    lab.hook("pull_request", "fork", &fork).await.is(200);
+    assert!(lab.links(&issue).await.is_empty());
+    lab.hook("pull_request", "open", &event).await.is(200);
+    assert_eq!(lab.status(&issue).await, "in_progress");
+    assert_eq!(lab.links(&issue).await, ["34:open"]);
+}
+
+#[tokio::test]
+async fn a_server_error_does_not_publish_a_pull_request_comment_twice() {
+    let site = site().await;
+    let (lab, who) = (&site.lab, &site.mira);
+    let issue = site.issue().await;
+    lab.deliver("open", &site.pull(45, "x", &format!("Z-{}", issue.number)))
+        .await;
+    site.action("allow").await.is(303);
+    lab.op(
+        who,
+        "issue.comment",
+        json!({"id":Id::new_v4(),"issue":issue.id,"body":"Ready"}),
+    )
+    .await;
+    let path = format!("/issues/{}", issue.id);
+    let page = lab.get(&path, &who.cookie).await.is(200);
+    let body = page.between("action=\"/github/share\"", "</form>");
+    let share = Res { body, ..page };
+    let fields = ["csrf", "comment", "repo", "number", "rev"].map(|k| (k, share.field(k)));
+    let fields = fields.each_ref().map(|(key, value)| (*key, value.as_str()));
+    lab.world().refusal = Some(503);
+    lab.submit("/github/share", &who.cookie, &fields)
+        .await
+        .is(503);
+    lab.world().refusal = None;
+    lab.submit("/github/share", &who.cookie, &fields)
+        .await
+        .is(403);
+    assert!(lab.world().posted.is_empty());
+    let after = lab.get(&path, &who.cookie).await.is(200);
+    assert!(!after.body.contains("/github/share"));
 }

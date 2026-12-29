@@ -383,7 +383,7 @@ pub(crate) async fn exchange(
     .bind(p.actor)
     .bind(sealed.epoch)
     .bind(parts(sealed))
-    .bind(new.permissions["issues"] == "write")
+    .bind(new.permissions["issues"] == "write" && new.permissions["pull_requests"] == "write")
     .execute(&mut *tx)
     .await
     .map_err(db)?
@@ -1108,7 +1108,7 @@ async fn pull_request(
     } else {
         webhooks::Names::Distrusted
     };
-    webhooks::receive(
+    let receipt = webhooks::receive(
         app,
         "pull_request",
         delivery,
@@ -1118,6 +1118,23 @@ async fn pull_request(
         names,
     )
     .await?;
+    if receipt.new_head {
+        // The delivery is committed. A failed scan must not replay the transition.
+        let scan = activity::load_checks(
+            app,
+            workspace,
+            connected,
+            repository.id,
+            installation.id,
+            &pull.head.sha,
+        );
+        if !matches!(
+            tokio::time::timeout(Duration::from_secs(4), scan).await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!(workspace=%workspace, repo=repository.id, "GitHub checks unavailable");
+        }
+    }
     Ok(())
 }
 fn event_name(event: &GithubEvent) -> Option<&str> {
@@ -1134,10 +1151,13 @@ async fn belongs(
     repository: &str,
     pull: &PullRequest,
 ) -> Result<bool, ErrorCode> {
-    if matches!(
-        pull.author_association.as_str(),
-        "OWNER" | "MEMBER" | "COLLABORATOR"
-    ) {
+    // Only called after checking that the head repository is the bound repository.
+    if pull.user.as_ref().is_some_and(|user| user.kind == "Bot")
+        || matches!(
+            pull.author_association.as_str(),
+            "OWNER" | "MEMBER" | "COLLABORATOR"
+        )
+    {
         return Ok(true);
     }
     let login = pull.user.as_ref().map_or("", |u| u.login.as_str());
@@ -1480,7 +1500,7 @@ pub(crate) fn manifest(app: &App, workspace: Id, slug: &str, comments: bool) -> 
         "redirect_url": format!("{origin}{CALLBACK}"),
         "setup_url": format!("{origin}{SETUP}"),
         "setup_on_update": true,
-        "default_permissions": { "metadata": "read", "pull_requests": "read", "contents":"read", "checks":"read", "issues": if comments {"write"} else {"read"} },
+        "default_permissions": { "metadata": "read", "pull_requests": if comments {"write"} else {"read"}, "contents":"read", "checks":"read", "issues": if comments {"write"} else {"read"} },
         "default_events": ["pull_request", "repository", "create", "check_run", "pull_request_review", "issue_comment"],
     })
 }

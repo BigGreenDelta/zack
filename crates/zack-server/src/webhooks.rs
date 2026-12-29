@@ -188,6 +188,8 @@ pub(crate) struct Base {
 #[derive(Deserialize)]
 pub(crate) struct Login {
     pub login: String,
+    #[serde(default, rename = "type")]
+    pub kind: String,
 }
 pub(crate) fn github_event(body: &[u8]) -> Result<GithubEvent, Problem> {
     serde_json::from_slice(body).map_err(|_| {
@@ -243,7 +245,7 @@ async fn github_webhook(State(app): AppRef, request: Request) -> Result<Response
     if connectors.is_empty() {
         return Ok(status("ignored"));
     }
-    let fresh = receive(
+    let receipt = receive(
         &app,
         kind,
         delivery,
@@ -253,10 +255,18 @@ async fn github_webhook(State(app): AppRef, request: Request) -> Result<Response
         Names::Ignored,
     )
     .await?;
-    Ok(status(if fresh { "accepted" } else { "duplicate" }))
+    Ok(status(if receipt.fresh {
+        "accepted"
+    } else {
+        "duplicate"
+    }))
 }
-/// Stores a verified delivery for each connector and does what it asks for. Returns whether any
-/// of them saw it for the first time.
+#[derive(Default)]
+pub(crate) struct Receipt {
+    fresh: bool,
+    pub new_head: bool,
+}
+/// Stores a verified delivery and records whether a link learned a new commit.
 pub(crate) async fn receive(
     app: &App,
     kind: &str,
@@ -265,9 +275,9 @@ pub(crate) async fn receive(
     event: &GithubEvent,
     connectors: Vec<(Id, Id, Value)>,
     names: Names,
-) -> Result<bool, Problem> {
+) -> Result<Receipt, Problem> {
     let Some(repository) = &event.repository else {
-        return Ok(false);
+        return Ok(Receipt::default());
     };
     let pull = event
         .pull_request
@@ -280,7 +290,7 @@ pub(crate) async fn receive(
             "head_sha": p.head.sha, "updated_at": p.updated_at,
         })),
     });
-    let mut fresh = false;
+    let mut receipt = Receipt::default();
     let mut waiting = Vec::new();
     for (workspace, connector, config) in connectors {
         let mut tx = app.scoped(workspace, Id::nil()).await?;
@@ -288,7 +298,7 @@ pub(crate) async fn receive(
         else {
             continue;
         };
-        fresh = true;
+        receipt.fresh = true;
         let mut hint = None;
         let outcome = match pull {
             None => "ignored",
@@ -302,6 +312,7 @@ pub(crate) async fn receive(
                 };
                 let changed =
                     update_links(&mut tx, workspace, connector, repository.id, pull, names).await?;
+                receipt.new_head |= changed.iter().any(|link| link.new_head);
                 // No person acted, so the delivery row is the record, not an audit event.
                 let links: Vec<_> = changed.iter().map(|l| (l.id, l.rev)).collect();
                 hint = github::announce(&mut tx, workspace, &links, &taken.off).await?;
@@ -354,7 +365,7 @@ pub(crate) async fn receive(
             tracing::warn!(?error, delivery = %id, "transition postponed");
         }
     }
-    Ok(fresh)
+    Ok(receipt)
 }
 
 /// A configured status change, stored in the delivery with what became of it.
@@ -401,6 +412,7 @@ struct Linked {
     issue: Id,
     /// The pull request entered this state just now.
     moved: bool,
+    new_head: bool,
     by_name: bool,
 }
 
@@ -992,11 +1004,11 @@ async fn update_links(
             checks=CASE WHEN p.head_sha=$7 THEN p.checks ELSE '{}' END,
             reviews=CASE WHEN p.head_sha=$7 THEN p.reviews ELSE '{}' END,
             updated_at=clock_timestamp()
-         FROM (SELECT id,state,provider_updated_at FROM pr_links WHERE workspace_id=$1) old
+         FROM (SELECT id,state,provider_updated_at,head_sha FROM pr_links WHERE workspace_id=$1) old
          WHERE p.workspace_id=$1 AND old.id=p.id AND p.connector_id=$2 AND p.repo_id=$3 AND p.pr_number=$4
            AND p.archived_at IS NULL AND (NOT p.by_name OR $10) AND p.provider_updated_at<=$8 AND NOT (p.state='merged' AND $5<>'merged')
            AND (p.state,p.url,p.head_sha,p.draft) IS DISTINCT FROM ($5,$6,$7,$9)
-         RETURNING p.id,p.rev,p.issue_id,p.by_name,
+         RETURNING p.id,p.rev,p.issue_id,p.by_name,old.head_sha IS DISTINCT FROM $7 AS new_head,
            old.state<>$5 OR old.provider_updated_at=to_timestamp(0) AS moved",
     )
     .bind(workspace)
@@ -1033,6 +1045,7 @@ async fn update_links(
         rev: r.get("rev"),
         issue: r.get("issue_id"),
         moved: r.get("moved"),
+        new_head: r.get("new_head"),
         by_name: r.get("by_name"),
     };
     Ok(rows.iter().map(linked).collect())
