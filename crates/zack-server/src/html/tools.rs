@@ -147,8 +147,7 @@ async fn list_post(State(app): AppRef, request: Request) -> Response {
     };
     run.await.unwrap_or_else(failed)
 }
-/// A service that Zack does not know, from its name and address. Nothing is kept until it answered or a
-/// person goes on to its sign-in.
+/// A service that Zack does not know, from its name and address.
 fn own(name: &str, address: &str) -> Result<Known, &'static str> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     let plain = |c: char| c.is_alphanumeric() || " .-_".contains(c);
