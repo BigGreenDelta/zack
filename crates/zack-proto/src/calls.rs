@@ -359,10 +359,14 @@ pub fn release_says(who: &str, host: Option<&Host>) -> String {
     }
 }
 
+/// The desktop uses this to recognize servers from before 1.0.0.
+pub const DEC_2026: &str = "2026-12";
 /// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
-/// The newest addition. A server that does not name it is older than this version.
-pub const NEWEST: &str = "2026-12";
+/// Page checks and fact citations.
+pub const PAGE_REVIEW: &str = "page-review";
+/// The newest addition, for the CLI's update hint.
+pub const NEWEST: &str = PAGE_REVIEW;
 /// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
 /// of record. A field is its name, or `parent.name` where the name alone means something else too. The
 /// parent of what a suggestion holds in `input` is its operation, as in `project.save.color`.
@@ -399,7 +403,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
         ],
     ),
     (
-        NEWEST,
+        DEC_2026,
         &[
             (
                 &["directory", "session.", "row.actor", "row.agent_session"],
@@ -456,6 +460,16 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                     "body.at_most",
                 ],
             ),
+        ],
+    ),
+    (
+        PAGE_REVIEW,
+        &[
+            (
+                &["page.get", "page.history", "page.save", "row.page"],
+                &["review"],
+            ),
+            (&["fact.", "row.fact"], &["source", "quote"]),
         ],
     ),
 ];
@@ -546,6 +560,27 @@ mod tests {
             host: "api.stripe.com".parse().unwrap(),
             place: place.parse().unwrap(),
         }
+    }
+
+    #[test]
+    fn an_older_wiki_keeps_proof_quotes_and_gets_no_review_fields() {
+        let older = "key-call,2026-12";
+        let mut answer = json!({"items":[{"review":{"fixed":true},"evidence":{"quote":"Here"}}]});
+        leave_out("page.history", older, &mut answer);
+        assert_eq!(answer, json!({"items":[{"evidence":{"quote":"Here"}}]}));
+        let mut snapshot = json!({"objects":[
+            {"kind":"page","data":{"review":{"due":true}}},
+            {"kind":"fact","data":{"source":"Guide","quote":"Here","source_ref":"wiki:guide"}}
+        ]});
+        let mut current = snapshot.clone();
+        leave_out_of_page(&knows(), &mut current);
+        assert_eq!(current, snapshot);
+        leave_out_of_page(older, &mut snapshot);
+        assert_eq!(snapshot["objects"][0]["data"], json!({}));
+        assert_eq!(
+            snapshot["objects"][1]["data"],
+            json!({"source_ref":"wiki:guide"})
+        );
     }
 
     #[test]

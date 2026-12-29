@@ -104,6 +104,7 @@ fn fact(date: &str, text: &str, source: &str, superseded: Option<&str>) -> Fact 
         text: s(text),
         source: s(source),
         superseded: superseded.map(s),
+        ..Fact::default()
     }
 }
 fn did(who: &str, text: &str, at: &str, undo: Option<Change>) -> Activity {
@@ -338,6 +339,7 @@ pub fn db() -> Db {
         archived: vec![].into(),
         off: vec![],
         older: false,
+        additions: zack_proto::knows(),
         work: vec![].into(),
         worth: vec![].into(),
         closed: vec![].into(),

@@ -902,7 +902,7 @@ impl Store {
         self.db
             .query_row(
                 "SELECT seq,epoch FROM checkpoint WHERE workspace=?1 AND kinds=?2",
-                [ws, REPLICA_KINDS],
+                params![ws, replica_format()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -1493,7 +1493,7 @@ impl Store {
             tx.execute(
                 "UPDATE pending SET base_rev=?3,input=json_set(input,'$.expected',?3)
                 WHERE order_no > (SELECT order_no FROM pending WHERE key=?4)
-                AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
+                AND op<>'page.review' AND sent_on='' AND json_extract(input,'$.id')=?1 AND json_extract(input,'$.expected')=?2",
                 params![id, from, to, key],
             )?;
         }
@@ -1823,6 +1823,10 @@ fn json(s: String) -> Value {
 pub(crate) fn known_kind(kind: &str) -> bool {
     REPLICA_KINDS.split_ascii_whitespace().any(|k| k == kind)
 }
+/// A new kind or a field left out for an older app needs a fresh snapshot.
+fn replica_format() -> String {
+    format!("{REPLICA_KINDS}:{}", zack_proto::knows())
+}
 fn put(tx: &Connection, r: &Row) -> Result<()> {
     if !known_kind(&r.kind) {
         return Ok(());
@@ -1851,7 +1855,7 @@ fn checkpoint(
     tx.execute(
         "INSERT INTO checkpoint(workspace,seq,epoch,kinds,restores) VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(workspace) DO UPDATE SET seq=excluded.seq,epoch=excluded.epoch,kinds=excluded.kinds,restores=excluded.restores",
-        params![ws, seq, epoch, REPLICA_KINDS,restores],
+        params![ws, seq, epoch, replica_format(), restores],
     )?;
     Ok(())
 }
@@ -2033,7 +2037,7 @@ mod tests {
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
-        let other_writes = "session.beat event.undo issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save tool.call";
+        let other_writes = "session.beat event.undo issue.create issue.relate issue.comment proposal.resolve page.review fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save tool.call";
         let other_rows = "actor agent_session issue_relation comment pr_link proposal request fact memory_edge key_collection connector time_lock workspace_parts";
         // What a project is worth goes to the server as the same operation as an entry.
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
@@ -2125,6 +2129,25 @@ mod tests {
                 Some("0")
             );
         }
+    }
+
+    #[test]
+    fn a_review_never_follows_a_receipt_to_an_unseen_revision() {
+        let mut store = Store::open(None).unwrap();
+        for action in ["fix", "check"] {
+            store
+                .push(&Pending {
+                    op: "page.review".into(),
+                    key: action.into(),
+                    base_rev: "1".into(),
+                    input: json!({"id":A,"expected":"1","action":action}),
+                })
+                .unwrap();
+        }
+        store.settle("fix", None, Some((A, "1", "2"))).unwrap();
+        let pending = store.pending().unwrap();
+        assert_eq!(pending[0].base_rev, "1");
+        assert_eq!(pending[0].input["expected"], "1");
     }
 
     #[test]
@@ -2375,6 +2398,10 @@ mod tests {
         s.apply(MAIN, &[Delta::Upsert(future)], "2", "1").unwrap();
         assert_eq!(s.rows().unwrap(), [Arc::new(row(B, "1"))]);
         assert_eq!(s.checkpoint(MAIN).unwrap(), Some(("2".into(), "1".into())));
+        // The same kinds, before clients recorded which fields they could read.
+        s.db.execute("UPDATE checkpoint SET kinds=?1", [REPLICA_KINDS])
+            .unwrap();
+        assert_eq!(s.checkpoint(MAIN).unwrap(), None);
         s.db.execute("UPDATE checkpoint SET kinds='older app'", [])
             .unwrap();
         assert_eq!(s.checkpoint(MAIN).unwrap(), None);

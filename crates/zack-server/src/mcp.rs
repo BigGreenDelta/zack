@@ -609,7 +609,7 @@ impl Named {
             "note.save" => Some("contact_note"),
             "time.list" | "time.save" => Some("time_entry"),
             "proposal.list" | "proposal.resolve" => Some("proposal"),
-            "page.get" | "page.save" => Some("page"),
+            "page.get" | "page.save" | "page.review" | "page.due" | "page.list" => Some("page"),
             "fact.list" | "fact.record" => Some("fact"),
             "key.list" | "key.collection" => Some("key_collection"),
             name if name.starts_with("request.") => Some("request"),
@@ -626,6 +626,7 @@ impl Named {
                     match (field, row) {
                         ("id", Some(kind)) => self.rows.insert(access::object(kind, id)),
                         // Facts and page versions quote their page.
+                        ("parent", Some("page")) => self.rows.insert(access::object("page", id)),
                         ("page", _) => self.rows.insert(access::object("page", id)),
                         // A note quotes what was said to its contact.
                         ("contact", _) => self.rows.insert(access::object("contact", id)),
@@ -665,6 +666,7 @@ impl Named {
                 let proposal = map.get("type").is_some_and(|t| t == "proposal");
                 for (name, value) in map {
                     let row = match name.as_str() {
+                        "parent" if row == Some("page") => row,
                         "items" | "id" | "current" | "outcome" => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
@@ -818,6 +820,7 @@ async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> Stri
         Err(error) => return result(&json!({ "error": error }), true),
         Ok(answer) => answer,
     };
+    zack_proto::card::page_outcome(answer.op, &mut answer.value);
     // A file is read as often as it is asked for. Nothing of it stays here, where nobody could end it.
     let fits = |value: &Value| result(value, false).len() <= INLINE_LIMIT;
     if zack_proto::shared::cut(answer.op, &mut answer.value, fits) {
@@ -834,13 +837,14 @@ async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> Stri
             let rows = rows(&answer.value);
             let mut shown: Vec<Value> = rows.iter().take(20).map(|row| preview(row, 2)).collect();
             loop {
-                let compact = result(
-                    &json!({
-                        "file": format!("{RESULTS}{id}"), "count": rows.len(),
-                        "fields": columns(&rows), "preview_rows": shown,
-                    }),
-                    false,
-                );
+                let mut summary = json!({
+                    "file": format!("{RESULTS}{id}"), "count": rows.len(),
+                    "fields": columns(&rows), "preview_rows": shown,
+                });
+                if let Some(outcome) = answer.value.get("page_save") {
+                    summary["page_save"] = outcome.clone();
+                }
+                let compact = result(&summary, false);
                 if compact.len() <= INLINE_LIMIT || shown.pop().is_none() {
                     return compact;
                 }
@@ -1231,6 +1235,8 @@ mod tests {
             json!({ "items": [{ "source": { "ref": format!("page:{}", id(4)), "rev": "1" } }] }),
         );
         assert_eq!(rows, [named("page", 4)]);
+        let [rows, _] = list("page.list", json!({"items":[{"id":id(2),"parent":id(4)}]}));
+        assert_eq!(rows, [named("page", 2), named("page", 4)]);
         // A staged page has no page yet, only its proposal.
         let [rows, _] = list(
             "page.save",

@@ -1147,6 +1147,8 @@ struct Fake {
     checked: bool,
     /// A server from before this app: it says nothing of what it knows, and refuses the rest.
     older: bool,
+    /// The additions named by 1.0.1.
+    released: bool,
     seen: Vec<Seen>,
 }
 impl Fake {
@@ -1597,6 +1599,9 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             409,
             json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
+    } else if f.released && line.ends_with("/op/page.review") {
+        let error = json!({"code":"invalid_input","message":"page.review is not an operation.","next_step":"Read ops."});
+        (400, json!({"error":error}))
     } else if let Some(why) = f.older.then(|| too_new_for(&line, &body)).flatten() {
         let error = json!({"code": "invalid_input", "message": why, "next_step": "Read ops."});
         (400, json!({ "error": error }))
@@ -1631,6 +1636,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     let ahead = f.ahead;
     let knows = match f.older {
         true => String::new(),
+        false if f.released => format!("{}: key-call,2026-12\r\n", zack_proto::KNOWS),
         false => format!("{}: {}\r\n", zack_proto::KNOWS, zack_proto::knows()),
     };
     drop(f);
@@ -3949,6 +3955,25 @@ fn with_two_edits() -> (Arc<Mutex<Fake>>, Device, Window, [String; 2]) {
         kept(&device) == (1, 1) && s.offline
     });
     (fake, device, ui, [queued, refused])
+}
+
+fn released_window() -> (Arc<Mutex<Fake>>, Device, Window) {
+    let (origin, fake) = serve();
+    fake.lock().unwrap().released = true;
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    (fake, device, ui)
+}
+
+#[test]
+fn a_released_server_keeps_the_parts_it_knows() {
+    use zack_proto::parts::Part;
+    let (_fake, _device, ui) = released_window();
+    assert!(!ui.state.db.older);
+    for part in [Part::Time, Part::Services, Part::Contacts] {
+        assert!(!ui.state.off(part));
+    }
 }
 
 /// What an older server does not know waits for a newer one, and is no refusal.
@@ -6294,4 +6319,37 @@ fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
     assert!(all("pending_release", true).handed.is_empty());
     // Delivered is done, even while the receiver goes on with something else there.
     assert!(all("delivered", true).handed.is_empty());
+}
+
+#[test]
+fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
+    let row = |kind: &str, id: &str, data| Row {
+        kind: kind.into(),
+        id: id.into(),
+        rev: "1".into(),
+        data,
+    };
+    let rows = vec![
+        row("page", "one", json!({"slug":"notes","title":"Notes"})),
+        row("page", "two", json!({"slug":"plan","title":"Plan"})),
+        row("fact", "old", json!({"page":"one","source_ref":"page:two"})),
+        row(
+            "fact",
+            "three",
+            json!({"page":"one","source_ref":"page:two","source":"The plan",
+            "kind":"decision","quote":"Open in April","valid_from":"2026-03-01T00:00:00Z",
+                "valid_until":"2099-03-01T00:00:00Z"}),
+        ),
+    ];
+    let db = project(rows, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(), None);
+    let fact = &db.page("notes").unwrap().facts[0];
+    let old = &db.page("notes").unwrap().facts[1];
+    assert_eq!(old.source, "Plan");
+    assert_eq!(old.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.superseded, None);
+    assert_eq!(fact.source, "The plan");
+    assert_eq!(fact.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.quote.as_deref(), Some("Open in April"));
+    assert!(fact.byline.contains("Decision"));
+    assert!(fact.byline.contains("2026-03-01"));
 }
