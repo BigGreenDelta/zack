@@ -2,7 +2,7 @@
 use crate::model::*;
 use crate::theme::Bead;
 
-mod time;
+pub(crate) mod time;
 
 fn s(x: &str) -> String {
     x.into()

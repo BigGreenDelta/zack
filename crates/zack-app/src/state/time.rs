@@ -108,7 +108,8 @@ impl Line {
     }
     fn add(&mut self, s: &State, w: &Work, day: usize, now: DateTime<Utc>) {
         let minutes = w.minutes(now);
-        if w.late {
+        // What an agent does is in no sum of a person anyway.
+        if w.late && !w.agent {
             self.late += minutes;
             return;
         }
@@ -129,6 +130,8 @@ pub struct Doubt {
     pub end: DateTime<Utc>,
     /// The computer slept since. Otherwise it only runs for very long.
     pub slept: bool,
+    /// It began in the future of a clock that is right by now, so only a person knows when.
+    pub ahead: bool,
 }
 /// Nobody works longer than this without a break.
 const LONG: i64 = 10 * 60;
@@ -508,6 +511,7 @@ impl State {
         let all = self.db.work.iter().filter(|w| of(w));
         all.fold((0, 0), |(people, agents), w| match w.agent {
             true => (people, agents + w.minutes(now)),
+            false if w.late => (people, agents),
             false => (people + w.minutes(now), agents),
         })
     }
@@ -516,6 +520,13 @@ impl State {
     }
     pub fn spent_on_project(&self, id: &str) -> (i64, i64) {
         self.spent(|w| w.project == id)
+    }
+
+    /// What came after its days were closed. It counts for no budget before somebody opens them.
+    pub fn late_on_project(&self, id: &str) -> i64 {
+        let all = self.db.work.iter();
+        let all = all.filter(|w| w.late && !w.agent && w.project == id);
+        all.map(|w| w.minutes(self.now())).sum()
     }
 
     // ── Asking about a timer that was forgotten ────────────────────────────
@@ -541,6 +552,19 @@ impl State {
             self.time.doubt = None;
             return false;
         };
+        if self.began_ahead(&w) {
+            self.time.seen = Some(now);
+            self.time.doubt = Some(Doubt {
+                id: w.id.clone(),
+                end: w.start,
+                slept: false,
+                ahead: true,
+            });
+            return true;
+        }
+        if self.time.doubt.as_ref().is_some_and(|d| d.ahead) {
+            self.time.doubt = None;
+        }
         let minutes = |from: DateTime<Utc>| (now - from).num_minutes();
         let slept = self
             .time
@@ -570,6 +594,7 @@ impl State {
                 id: w.id.clone(),
                 end,
                 slept: true,
+                ahead: false,
             });
         } else if self.time.doubt.is_none() && minutes(w.start) >= LONG && self.time.asked != w.id {
             let there = self.time.touched.filter(|t| *t > w.start && *t <= now);
@@ -578,9 +603,27 @@ impl State {
                 id: w.id.clone(),
                 end: there.unwrap_or(day),
                 slept: false,
+                ahead: false,
             });
         }
         self.time_note(&w.id);
+        true
+    }
+    /// This timer waits here and starts in the future: the clock was ahead and is right now. How long
+    /// it runs already is in no clock, so nothing sends it before somebody said when it began.
+    fn began_ahead(&self, w: &Work) -> bool {
+        w.unsent && w.runs() && (w.start - self.now()).num_seconds() > 60
+    }
+    /// Ends or changes no timer of which nobody knows when it began. True if that is so.
+    fn asks_when(&mut self) -> bool {
+        let Some(w) = self.running().filter(|w| self.began_ahead(w)).cloned() else {
+            return false;
+        };
+        self.apply(Act::Time(TimeAct::Fix(w.id)));
+        self.warn(
+            "The clock was ahead. Say when this timer started.",
+            ToastAct::None,
+        );
         true
     }
     /// The next window has to know when somebody was here last, and that it was asked.
@@ -939,6 +982,11 @@ impl State {
         if day > self.today() {
             return self.warn(Unclear::Ahead.text(), ToastAct::None);
         }
+        let whole = phrase::minutes_of(&Local, day);
+        if typed > whole {
+            let text = format!("This day has only {} hours.", whole / 60);
+            return self.warn(text, ToastAct::None);
+        }
         let long = |m: i64| chrono::Duration::minutes(m);
         let last = of.last().filter(|w| !w.locked).cloned();
         if typed > was {
@@ -1206,6 +1254,7 @@ impl State {
             act: Act::Time(act),
         };
         match act {
+            Toggle(_) | Stop(_) if self.asks_when() => {}
             Toggle(issue) => {
                 let now = self.now();
                 let issue = issue.unwrap_or_default();
@@ -1278,6 +1327,11 @@ impl State {
                 let Some(w) = self.work(&id).filter(mine) else {
                     return;
                 };
+                // Also from the notice above every other screen.
+                if !self.on_time() || !self.time_week().contains(&w.day) {
+                    self.act(Act::Go(Screen::Time));
+                    self.time.day = Some(w.day).filter(|d| *d != self.today());
+                }
                 self.time.cell = None;
                 self.time.words = TextEdit::new(self.time_words(&w));
                 self.time.fix = Some(id);
@@ -1339,7 +1393,7 @@ impl State {
                 let before = first - chrono::Months::new(1);
                 let end = |d: NaiveDate| d - Days::new(1);
                 let icon = Glyph::Icon(&icons::CALENDAR);
-                let month = |d: NaiveDate| d.format("%B %Y").to_string();
+                let month = |d: NaiveDate| d.format("%B").to_string();
                 let mut items = vec![
                     item(
                         icon.clone(),

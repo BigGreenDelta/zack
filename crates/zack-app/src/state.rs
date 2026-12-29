@@ -587,7 +587,8 @@ pub struct State {
     pub landing: Option<(String, Group)>,
     pub drop_on: Option<Group>,
     pub contacts: Contacts,
-    pub time: Time,
+    /// On the heap, because a window and a test hold a whole state on the stack.
+    pub time: Box<Time>,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -788,7 +789,7 @@ impl State {
             landing: None,
             drop_on: None,
             contacts: Contacts::default(),
-            time: Time::default(),
+            time: Box::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),

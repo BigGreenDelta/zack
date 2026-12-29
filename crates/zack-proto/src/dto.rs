@@ -1964,9 +1964,11 @@ record! {
     /// Exactly one of these.
     pub struct TimeSaveInput {
         pub entry: Option<TimeEdit>,
+        /// Only a person sends these three, so what an agent reads leaves them out.
+        #[schemars(skip)]
         pub project: Option<TimeProjectEdit>,
+        #[schemars(skip)]
         pub lock: Option<TimeLockEdit>,
-        /// Only `zack time import` and the app send this, so what an agent reads leaves it out.
         #[schemars(skip)]
         pub import: Option<TimeImport>,
     }
@@ -2058,6 +2060,8 @@ record! {
         pub note: Option<String>,
         pub start: Time,
         pub end: Time,
+        /// How long the other program says it was. That tells the hour apart that a clock shows twice.
+        pub seconds: Option<u32>,
         pub billable: bool,
         /// A rate always says of which currency it is.
         pub rate_cents: Option<u32>,
@@ -2078,6 +2082,8 @@ record! {
         pub unchanged: u32,
         /// They lie in settled days and were left alone.
         pub locked: u32,
+        /// The clock showed these times twice, and nothing says which. They were left alone.
+        pub unclear: u32,
     }
 }
 record! {

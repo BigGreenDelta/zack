@@ -265,7 +265,8 @@ fn notices_height(s: &State, width: f32) -> f32 {
         let [text, what, stop] = time::doubt_words(s, d);
         let wide = |x: &str| rune::text::measure(x, &[], MEDIUM, None).0 + 20.0;
         // The second button has an edge.
-        notice_height(&text, &what, wide(time::KEEP) + 6.0 + wide(&stop), width)
+        let keep = if d.ahead { 0.0 } else { wide(time::KEEP) + 6.0 };
+        notice_height(&text, &what, keep + wide(&stop), width)
     });
     old.chain(agents).chain(doubt).sum()
 }
@@ -780,6 +781,7 @@ mod tests {
                                 id: w.id.clone(),
                                 end: w.start,
                                 slept: true,
+                                ahead: false,
                             });
                             assert!(s.time.doubt.is_some());
                         }

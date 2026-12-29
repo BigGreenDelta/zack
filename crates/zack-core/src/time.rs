@@ -368,12 +368,13 @@ pub async fn time_list(
         })
         .collect::<Result<_, ErrorCode>>()?;
     let locks = sqlx::query(
-        "SELECT * FROM time_locks WHERE workspace_id=$1 AND archived_at IS NULL AND ($3 OR person_id IS NULL OR person_id=$2)
+        "SELECT * FROM time_locks WHERE workspace_id=$1 AND archived_at IS NULL AND ($3 OR person_id IS NULL OR person_id=$2 AND $4)
          ORDER BY until_day,id",
     )
     .bind(viewer.workspace)
     .bind(viewer.owner)
     .bind(viewer.admin)
+    .bind(viewer.reads_private_of(viewer.owner))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -488,13 +489,20 @@ async fn told(
     frame: &mut Frame,
     before: Option<&TimeEntry>,
     after: &TimeEntry,
+    undoable: bool,
 ) -> Result<(), ErrorCode> {
     let subject = object("time_entry", after.id);
     let old = before.map(json).transpose()?;
     let mut changes = diff(&subject, old.as_ref(), Some(&json(after)?));
     changes.retain(|c| SAID.contains(&c.field.as_str()));
     let audience = audience(tx, workspace, after).await?;
-    frame.event("time.save", vec![subject], changes, true, audience.clone());
+    frame.event(
+        "time.save",
+        vec![subject],
+        changes,
+        undoable,
+        audience.clone(),
+    );
     touch(frame, before, after, audience);
     Ok(())
 }
@@ -532,7 +540,7 @@ async fn next_start(
 ) -> Result<Option<Time>, ErrorCode> {
     sqlx::query_scalar(
         "SELECT started_at FROM time_entries WHERE workspace_id=$1 AND person_id=$2 AND timer AND NOT agent
-           AND archived_at IS NULL AND (started_at,id)>($3,$4) ORDER BY started_at,id LIMIT 1",
+           AND archived_at IS NULL AND (started_at,id)>($3,$4) AND id<>$4 ORDER BY started_at,id LIMIT 1",
     )
     .bind(workspace)
     .bind(person)
@@ -625,6 +633,12 @@ async fn save(
         }
     }
     let issue = edit.issue.unwrap_or(old.and_then(|o| o.issue));
+    // Its note may say what the issue is called, so it stays with an issue that this person cannot see.
+    if let Some(left) = old.and_then(|o| o.issue).filter(|i| issue != Some(*i))
+        && withheld(tx, viewer, "issue", left).await?
+    {
+        return Err(wrong("issue"));
+    }
     let mut project = edit.project.unwrap_or(old.and_then(|o| o.project));
     if let Some(issue) = issue
         && (old.and_then(|o| o.issue) != Some(issue) || edit.project.is_some())
@@ -755,7 +769,7 @@ async fn save(
     if bound {
         let open: Vec<Id> = sqlx::query_scalar(
             "SELECT id FROM time_entries WHERE workspace_id=$1 AND person_id=$2 AND timer AND NOT agent AND archived_at IS NULL
-               AND (started_at,id)<($3,$4) AND (ended_at IS NULL OR ended_at>$3) ORDER BY started_at,id",
+               AND (started_at,id)<($3,$4) AND id<>$4 AND (ended_at IS NULL OR ended_at>$3) ORDER BY started_at,id",
         )
         .bind(workspace)
         .bind(person)
@@ -813,9 +827,10 @@ async fn save(
     let saved = stored(tx, workspace, &[edit.id]).await?.pop();
     let saved = saved.ok_or(Unavailable)?;
     let mut frame = Frame::default();
-    told(tx, workspace, &mut frame, old, &saved).await?;
+    told(tx, workspace, &mut frame, old, &saved, back.is_none()).await?;
+    // What gave way to it goes back with it, and never alone.
     for (was, is) in &others {
-        told(tx, workspace, &mut frame, Some(was), is).await?;
+        told(tx, workspace, &mut frame, Some(was), is, false).await?;
     }
     frame.stage(tx, call.auth).await?;
     Ok(saved)
@@ -1072,6 +1087,39 @@ fn names(external_ref: &str) -> (&'static str, &'static str, bool) {
         false => ("external_ref", "print", false),
     }
 }
+/// When it was that a clock there showed these times. An hour that comes twice is the one that takes as
+/// long as the other program says, the first if both do. None, if nothing says which.
+async fn shown(
+    tx: &mut Tx<'_>,
+    row: &TimeRow,
+    zone: &str,
+) -> Result<Option<(Time, Time)>, ErrorCode> {
+    let mut both = vec![];
+    for at in [row.start, row.end] {
+        // One hour before and after shows the same where the clocks go back.
+        let all: Vec<Time> = sqlx::query_scalar(
+            "SELECT t.at FROM (SELECT ($1 AT TIME ZONE 'UTC') AT TIME ZONE $2 AS at) one,
+               LATERAL (VALUES(one.at-interval '1 hour'),(one.at),(one.at+interval '1 hour')) t(at)
+             WHERE t.at=one.at OR t.at AT TIME ZONE $2=$1 AT TIME ZONE 'UTC' ORDER BY 1",
+        )
+        .bind(at)
+        .bind(zone)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
+        both.push(all);
+    }
+    let [starts, ends] = &both[..] else {
+        return Err(Unavailable);
+    };
+    if let ([start], [end]) = (&starts[..], &ends[..]) {
+        return Ok((start <= end).then_some((*start, *end)));
+    }
+    let pairs = starts.iter().flat_map(|a| ends.iter().map(|b| (*a, *b)));
+    Ok(pairs
+        .filter(|(a, b)| Some((*b - *a).num_seconds()) == row.seconds.map(i64::from))
+        .min())
+}
 async fn write_rows(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
@@ -1085,6 +1133,7 @@ async fn write_rows(
         updated: 0,
         unchanged: 0,
         locked: 0,
+        unclear: 0,
     };
     let time = now(tx).await?;
     // Two equal lines are two entries, so one entry answers to one line.
@@ -1096,20 +1145,14 @@ async fn write_rows(
         }
         let zone = row.zone.as_ref().unwrap_or(&import.zone);
         day_in(tx, time, zone).await?;
-        let (start, end) = match import.clock {
-            Some(true) => sqlx::query_as(
-                "SELECT ($1 AT TIME ZONE 'UTC') AT TIME ZONE $3,($2 AT TIME ZONE 'UTC') AT TIME ZONE $3",
-            )
-            .bind(row.start)
-            .bind(row.end)
-            .bind(zone)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(db)?,
-            _ => (row.start, row.end),
+        let span = match import.clock {
+            Some(true) => shown(tx, row, zone).await?,
+            _ => Some((row.start, row.end)),
         };
-        // The clocks go back in between, and what they showed says nothing about which hour it was.
-        let end = end.max(start);
+        let Some((start, end)) = span else {
+            done.unclear += 1;
+            continue;
+        };
         let print =
             Sha256::digest(serde_json::to_vec(&(row, start, end)).map_err(|_| Unavailable)?);
         let print: String = print.iter().map(|b| format!("{b:02x}")).collect();
@@ -1248,7 +1291,8 @@ async fn write_rows(
     }
     Ok(done)
 }
-/// Tells the copies, also the one of whoever had it before and has it no longer.
+/// Tells the copies. When it goes to another person every copy loads again, also one that is half
+/// way through, because it may still hold the row of whoever had it.
 async fn pass(
     tx: &mut Tx<'_>,
     workspace: Id,
@@ -1256,9 +1300,8 @@ async fn pass(
     before: Option<&TimeEntry>,
     after: &TimeEntry,
 ) -> Result<(), ErrorCode> {
-    if let Some(before) = before.filter(|b| b.person != after.person) {
-        let left = audience(tx, workspace, before).await?;
-        frame.remove("time_entry", after.id, after.rev, left);
+    if before.is_some_and(|b| b.person != after.person) {
+        bump_epoch(tx, workspace).await?;
     }
     let audience = audience(tx, workspace, after).await?;
     touch(frame, before, after, audience);
@@ -1273,8 +1316,11 @@ async fn undo_import(
     event: Id,
 ) -> Result<(), ErrorCode> {
     let workspace = viewer.workspace;
-    let rows: Vec<(Id, i64, bool)> = sqlx::query_as(
-        "SELECT entry_id,rev,was IS NULL FROM time_imports WHERE workspace_id=$1 AND event_id=$2 ORDER BY id",
+    if !viewer.human {
+        return Err(Forbidden);
+    }
+    let rows: Vec<(Id, i64, Option<Id>, bool)> = sqlx::query_as(
+        "SELECT entry_id,rev,(was->>'person_id')::uuid,was IS NULL FROM time_imports WHERE workspace_id=$1 AND event_id=$2 ORDER BY id",
     )
     .bind(workspace)
     .bind(event)
@@ -1287,9 +1333,14 @@ async fn undo_import(
     let mut frame = Frame::default();
     let only = Audience::actors([viewer.actor]);
     frame.event("time.save", vec![], vec![], false, only);
-    for (id, rev, new) in rows {
+    for (id, rev, was, new) in rows {
         let now = stored(tx, workspace, &[id]).await?.pop();
         let now = now.filter(|n| n.rev.get() == rev).ok_or(StaleRevision)?;
+        // Whoever brought it may have been an admin then. What counts is today.
+        let own = |person: Id| person == viewer.owner;
+        if !viewer.admin && !(own(now.person) && was.is_none_or(own)) {
+            return Err(Forbidden);
+        }
         if is_closed(tx, workspace, now.person, now.day).await? {
             return Err(InvalidTransition);
         }
@@ -1412,9 +1463,7 @@ pub(crate) async fn beat(
         None => {
             let zone = last_zone(tx, workspace, viewer.owner).await?;
             let day = day_in(tx, time, &zone).await?;
-            if is_closed(tx, workspace, viewer.owner, day).await? {
-                return Ok(());
-            }
+            // On a closed day it is late as soon as it ends, and stands beside every sum.
             sqlx::query_scalar(
                 "INSERT INTO time_entries(workspace_id,id,person_id,author_id,agent,session_id,project_id,issue_id,started_at,zone,day)
                  SELECT $1,$2,$3,$4,true,$5,project_id,id,$7,$8,$9 FROM issues WHERE workspace_id=$1 AND id=$6 RETURNING id",
@@ -1502,10 +1551,10 @@ pub(crate) async fn undo(
         return undo_import(tx, call, viewer, event.id).await;
     };
     let mut steps = vec![(*id, event.changes.clone())];
-    // One save is one commit, so what it cut stands beside it.
+    // One save is one commit, so whatever gave way to it stands beside it.
     let cuts: Vec<sqlx::types::Json<Vec<Change>>> = sqlx::query_scalar(
         "SELECT safe_changes FROM audit_events WHERE workspace_id=$1 AND sync_seq=$2 AND id<>$3 AND op='time.save'
-           AND safe_changes @> '[{\"field\":\"cut\",\"after\":true}]' ORDER BY id",
+           AND NOT undoable AND jsonb_array_length(safe_changes)>0 ORDER BY id",
     )
     .bind(viewer.workspace)
     .bind(event.seq.get())
@@ -1525,16 +1574,18 @@ pub(crate) async fn undo(
     for (id, changes) in steps {
         let now = stored(tx, viewer.workspace, &[id]).await?.pop();
         let now = now.ok_or(StaleRevision)?;
-        let mut was: TimeEntry =
-            crate::access::unjson(crate::audit::reverted(json(&now)?, &changes)?)?;
+        let before = crate::audit::reverted(json(&now)?, &changes)?;
         let mut patch = serde_json::json!({"id":id,"expected":now.rev});
+        let was: TimeEntry;
         if changes
             .iter()
             .any(|c| c.field == "start" && c.before.is_none())
         {
+            // There was none before, so it goes as it is.
             patch["archived"] = true.into();
             was = now;
         } else {
+            was = crate::access::unjson(before)?;
             for change in &changes {
                 if !matches!(change.field.as_str(), "cut" | "rate_cents" | "currency") {
                     patch[&change.field] = change.before.clone().unwrap_or_default();

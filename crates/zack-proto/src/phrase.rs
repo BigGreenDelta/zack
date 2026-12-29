@@ -435,6 +435,11 @@ pub fn local<Z: TimeZone>(zone: &Z, day: Date, time: NaiveTime) -> Time {
     let found = found.or_else(later).map(|t| t.with_timezone(&Utc));
     found.unwrap_or_else(|| there.and_utc())
 }
+/// How many minutes this day has there. It is 23 or 25 hours long when the clocks change.
+pub fn minutes_of<Z: TimeZone>(zone: &Z, day: Date) -> i64 {
+    let begins = |day| local(zone, day, NaiveTime::MIN);
+    (begins(day + Days::new(1)) - begins(day)).num_minutes()
+}
 /// The next time after `start` at which a clock there shows this: "22-1" ends on the next day, and an
 /// hour that comes twice counts the second time, if it began in the first.
 pub fn until<Z: TimeZone>(zone: &Z, start: Time, end: NaiveTime) -> Time {
@@ -698,6 +703,40 @@ mod tests {
             write(&zone, (utc(25, 8, 0), None), None, Some("checkout"), ""),
             "since 09:00 #checkout"
         );
+    }
+
+    /// A place that goes from one hour ahead to two on March 29, 2026, at two o'clock.
+    #[derive(Clone, Debug)]
+    struct Spring;
+    impl TimeZone for Spring {
+        type Offset = FixedOffset;
+        fn from_offset(_: &FixedOffset) -> Self {
+            Self
+        }
+        fn offset_from_local_date(&self, d: &Date) -> chrono::MappedLocalTime<FixedOffset> {
+            self.offset_from_local_datetime(&d.and_time(NaiveTime::MIN))
+        }
+        fn offset_from_local_datetime(
+            &self,
+            t: &chrono::NaiveDateTime,
+        ) -> chrono::MappedLocalTime<FixedOffset> {
+            let change = on(3, 29).unwrap().and_hms_opt(2, 0, 0).unwrap();
+            let hours = if *t < change { 1 } else { 2 };
+            chrono::MappedLocalTime::Single(FixedOffset::east_opt(hours * 3600).unwrap())
+        }
+        fn offset_from_utc_date(&self, d: &Date) -> FixedOffset {
+            self.offset_from_utc_datetime(&d.and_time(NaiveTime::MIN))
+        }
+        fn offset_from_utc_datetime(&self, t: &chrono::NaiveDateTime) -> FixedOffset {
+            let change = on(3, 29).unwrap().and_hms_opt(1, 0, 0).unwrap();
+            let hours = if *t < change { 1 } else { 2 };
+            FixedOffset::east_opt(hours * 3600).unwrap()
+        }
+    }
+    #[test]
+    fn a_day_has_the_minutes_that_its_clocks_give_it() {
+        let days = [28, 29, 30].map(|d| minutes_of(&Spring, on(3, d).unwrap()));
+        assert_eq!(days, [24 * 60, 23 * 60, 24 * 60]);
     }
 
     /// A note keeps its words when somebody changes the rest, whatever they would say in a phrase.

@@ -374,7 +374,8 @@ impl TimeSaveInput {
                     && (1..=250).contains(&i.rows.len())
                     && i.rows.iter().all(|r| {
                         (1..=200).contains(&r.external_ref.chars().count())
-                            && r.end >= r.start
+                            // Where the clocks go back, a clock can show an earlier time at the end.
+                            && (r.end >= r.start || i.clock == Some(true) && r.seconds.is_some())
                             && r.rate_cents.is_none_or(|c| c <= MOST)
                             && r.rate_cents.is_some() == r.currency.is_some()
                             && r.currency.as_deref().is_none_or(money)

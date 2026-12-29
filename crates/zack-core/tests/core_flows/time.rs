@@ -865,9 +865,12 @@ async fn nothing_comes_into_a_settled_day() {
         );
     }
     w.ok(w.ada_agent, "session.beat", beat("working")).await;
+    // What the agent does now is a new entry, and it is late as soon as it ends.
+    w.ok(w.ada_agent, "session.beat", beat("idle")).await;
     let work = list(&w, w.ada, json!({"agent":true})).await;
-    assert_eq!(work["total_count"], 1);
-    assert!(work["items"][0]["end"].is_string(), "it stays closed");
+    let late: Vec<_> = work["items"].as_array().unwrap().iter().collect();
+    let late: Vec<_> = late.iter().map(|e| e["late"] == true).collect();
+    assert_eq!(late, [true, false], "the one before stays as it was");
 
     let stopped = save(
         &w,
@@ -922,6 +925,124 @@ async fn an_edited_timer_still_ends_where_the_next_one_begins() {
         .await;
     w.undo(w.bob, &events["items"][0]).await.unwrap();
     assert_eq!(ends().await, [(m(0), m(60)), (m(60), m(120))]);
+    // A timer that runs goes on when it began earlier, and still ends the one before.
+    let runs = save(&w, w.bob, new(json!({"start":ago(20)}))).await;
+    let earlier = save(&w, w.bob, again(&runs, json!({"start":ago(30)}))).await;
+    assert_eq!((earlier.get("end"), &earlier["cut"]), (None, &json!(false)));
+}
+
+/// An admin brings the hours of somebody else, and is no admin any more.
+#[tokio::test]
+async fn a_former_admin_neither_reads_nor_takes_back_the_hours_of_others() {
+    let w = World::new().await;
+    let role = async |who: Principal, role: &str| {
+        let sql = format!(
+            "UPDATE actors SET role='{role}' WHERE workspace_id=$1 AND id='{}'",
+            who.actor
+        );
+        w.sql(&sql).await;
+    };
+    role(w.bob, "admin").await;
+    let row = |n: u32, who: Principal| {
+        json!({"external_ref":format!("clockify:{n}"),"person":who.actor,"note":"Hers alone","billable":false,
+            "start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z"})
+    };
+    let bring = |rows: Value| json!({"import":{"dry_run":false,"zone":"UTC","rows":rows}});
+    w.ok(
+        w.bob,
+        "time.save",
+        bring(json!([row(1, w.bob), row(2, w.ada)])),
+    )
+    .await;
+    let event = w.last_event(w.bob, "time.save").await;
+    role(w.bob, "member").await;
+    let seen = snapshot(&w, w.bob, 100).await;
+    let hers = list(&w, w.ada, json!({})).await["items"][0].clone();
+    save(&w, w.ada, again(&hers, json!({"note":"Hers alone, still"}))).await;
+    let then = delta(&w, w.bob, &seen).await.unwrap();
+    for copy in [&seen, &then, &snapshot(&w, w.bob, 1).await] {
+        let all = format!("{:?}", copy.rows);
+        assert!(
+            all.matches("Hers alone").count() == 1,
+            "only his own: {all}"
+        );
+        assert!(!all.contains(s(&hers["id"])));
+    }
+    let count = "SELECT count(*) FROM time_entries WHERE workspace_id=$1 AND archived_at IS NULL";
+    // Nothing of it was touched since, and still not all of it is his.
+    w.sql("UPDATE time_entries e SET rev=i.rev FROM time_imports i WHERE e.workspace_id=$1 AND i.entry_id=e.id")
+        .await;
+    assert_eq!(w.undo(w.bob, &event).await, Err(Forbidden));
+    assert_eq!(w.count(count).await, 2);
+}
+
+/// What somebody could not read stays with the issue it was written for.
+#[tokio::test]
+async fn a_hidden_note_does_not_leave_its_issue() {
+    let w = World::new().await;
+    let fields = json!({"title":"Secret plan","scope":"private"});
+    let hidden = w.issue_with(w.ada, fields).await;
+    let open = w.issue(w.ada, "Open").await;
+    let row = json!({"external_ref":"clockify:1","person":w.bob.actor,"issue":hidden["id"],"note":"Secret plan",
+        "start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z","billable":false});
+    let bring = json!({"import":{"dry_run":false,"zone":"UTC","rows":[row]}});
+    w.ok(w.ada, "time.save", bring).await;
+    let his = list(&w, w.bob, json!({})).await["items"][0].clone();
+    assert_eq!((his.get("issue"), his.get("note")), (None, None));
+    for to in [json!({"issue":open["id"]}), json!({"issue":null})] {
+        assert_eq!(
+            w.err(w.bob, "time.save", again(&his, to)).await,
+            InvalidInput
+        );
+    }
+    // With words of his own the rest of it is his to change.
+    let said = save(&w, w.bob, again(&his, json!({"billable":true}))).await;
+    assert_eq!((said.get("issue"), said.get("note")), (None, None));
+    let all = format!("{:?}", snapshot(&w, w.bob, 100).await.rows);
+    assert!(!all.contains("Secret plan"));
+}
+
+/// Half a copy may still hold a row that belongs to somebody else since.
+#[tokio::test]
+async fn a_copy_in_pages_ends_when_hours_change_their_person() {
+    let w = World::new().await;
+    let row = |who: Principal| {
+        json!({"external_ref":"clockify:1","person":who.actor,"billable":false,
+            "start":"2026-11-10T09:00:00Z","end":"2026-11-10T10:00:00Z"})
+    };
+    let bring = |who: Principal| json!({"import":{"dry_run":false,"zone":"UTC","rows":[row(who)]}});
+    w.ok(w.ada, "time.save", bring(w.bob)).await;
+    let first = async |cursor: Option<String>| {
+        let (zero, one) = (Seq::ZERO, Some(1));
+        sync::sync_page(&w.core.pool, w.bob, zero, None, one, cursor.as_deref()).await
+    };
+    let page = first(None).await.unwrap();
+    w.ok(w.ada, "time.save", bring(w.ada)).await;
+    assert_eq!(first(page.cursor).await.err(), Some(CursorExpired));
+    assert_eq!(list(&w, w.bob, json!({})).await["total_count"], 0);
+    let page = first(None).await.unwrap();
+    let event = w.last_event(w.ada, "time.save").await;
+    w.undo(w.ada, &event).await.unwrap();
+    assert_eq!(first(page.cursor).await.err(), Some(CursorExpired));
+    assert_eq!(list(&w, w.bob, json!({})).await["total_count"], 1);
+}
+
+/// Why a week came back is between the person and an admin.
+#[tokio::test]
+async fn an_agent_without_the_grant_reads_no_reason() {
+    let w = World::new().await;
+    let week = |state: &str| json!({"lock":{"id":w.ws,"person":w.bob.actor,"from":"2026-11-09","until":"2026-11-15","state":state}});
+    w.ok(w.bob, "time.save", week("handed_in")).await;
+    let mut back = week("returned");
+    back["lock"]["note"] = json!("Your doctor");
+    w.ok(w.ada, "time.save", back).await;
+    for grant in [false, true] {
+        w.trust(w.bob_agent, grant).await;
+        let told = list(&w, w.bob_agent, json!({})).await.to_string();
+        let copy = format!("{:?}", snapshot(&w, w.bob_agent, 100).await.rows);
+        assert_eq!(told.contains("Your doctor"), grant);
+        assert_eq!(copy.contains("Your doctor"), grant);
+    }
 }
 
 /// What an hour cost when it was saved, in the currency of then. No rate is an answer as well.
@@ -1093,6 +1214,43 @@ async fn an_import_is_counted_first_and_taken_back_whole() {
     assert_eq!(followed.rows, snapshot(&w, w.ada, 100).await.rows);
     let once_more = w.ok(w.ada, "time.save", bring(false, rows)).await;
     assert_eq!(done(once_more), [1, 1, 0, 1]);
+}
+
+/// At the end of summer time a clock shows two to three twice. The length says which one it was, and
+/// without one nobody guesses.
+#[tokio::test]
+async fn the_hour_that_comes_twice_is_told_by_its_length() {
+    let w = World::new().await;
+    let row = |name: &str, from: &str, to: &str, seconds: Option<u32>| {
+        let mut row = json!({"external_ref":format!("clockify-csv:{name}"),"billable":false,
+            "start":format!("2026-10-25T{from}:00Z"),"end":format!("2026-10-25T{to}:00Z")});
+        if let Some(seconds) = seconds {
+            row["seconds"] = json!(seconds);
+        }
+        row
+    };
+    let bring = |clock: bool, rows: Value| json!({"import":{"dry_run":false,"zone":"Europe/Berlin","clock":clock,"rows":rows}});
+    let rows = json!([
+        row("hour", "02:30", "02:30", Some(3600)),
+        row("half", "02:45", "02:15", Some(1800)),
+        row("none", "02:10", "02:20", None),
+        row("day", "01:00", "04:00", Some(4 * 3600)),
+    ]);
+    let done = w.ok(w.ada, "time.save", bring(true, rows)).await["import"].clone();
+    assert_eq!((&done["created"], &done["unclear"]), (&json!(3), &json!(1)));
+    let all = list(&w, w.ada, json!({})).await;
+    assert_eq!(minutes(&all), 60 + 30 + 240);
+    // The same hours with a key are the same entries.
+    let exact = |name: &str, from: &str, to: &str| {
+        json!({"external_ref":format!("clockify:{name}"),"billable":false,
+            "start":format!("2026-10-25T{from}:00Z"),"end":format!("2026-10-25T{to}:00Z")})
+    };
+    let rows = json!([
+        exact("hour", "00:30", "01:30"),
+        exact("half", "00:45", "01:15")
+    ]);
+    let done = w.ok(w.ada, "time.save", bring(false, rows)).await["import"].clone();
+    assert_eq!((&done["created"], &done["updated"]), (&json!(0), &json!(2)));
 }
 
 /// A person says that a week is done, an admin settles it or gives it back with a reason.

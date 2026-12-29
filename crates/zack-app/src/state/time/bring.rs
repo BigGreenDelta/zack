@@ -30,6 +30,8 @@ pub struct Brought {
 /// One name of the file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Name {
+    /// By what the file tells people apart: the address, or the name where it has none.
+    key: String,
     pub name: String,
     pub entries: usize,
     pub whose: Whose,
@@ -42,13 +44,13 @@ pub enum Whose {
     Out,
     Is(String),
 }
-/// What the server says would come of it: new, changed, there already, in closed days.
+/// What the server says would come of it: new, changed, there already, in closed days, unclear.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Tried {
     #[default]
     Not,
     Asked(String),
-    Is([u32; 4]),
+    Is([u32; 5]),
     Failed(String),
 }
 impl Brought {
@@ -62,20 +64,22 @@ impl Brought {
 pub struct Under {
     keys: Vec<String>,
     all: Vec<String>,
-    sum: [u32; 4],
+    sum: [u32; 5],
 }
 
 /// One line as the file has it.
 #[derive(Clone, Debug, PartialEq)]
 struct Raw {
     id: String,
-    name: String,
+    /// The key of its [`Name`].
+    who: String,
     project: String,
     words: String,
     billable: bool,
     rate: Option<(u32, String)>,
     zone: String,
     at: At,
+    seconds: Option<u32>,
 }
 #[derive(Clone, Debug, PartialEq)]
 enum At {
@@ -126,6 +130,19 @@ fn hour(text: &str) -> Option<NaiveTime> {
     let all = ["%H:%M:%S", "%H:%M", "%I:%M:%S %p", "%I:%M %p"];
     all.iter()
         .find_map(|f| NaiveTime::parse_from_str(text, f).ok())
+}
+/// "01:30:00", or the hours as a number.
+fn length(text: &str) -> Option<u32> {
+    let text = text.trim();
+    if !text.contains(':') {
+        let hours: f64 = text.replace(',', ".").parse().ok()?;
+        let fits = (0.0..100_000.0).contains(&hours);
+        return fits.then_some((hours * 3600.0).round() as u32);
+    }
+    let mut all = text.split(':').map(|n| n.parse::<u32>().ok());
+    let (h, m, s) = (all.next()??, all.next()??, all.next().unwrap_or(Some(0))?);
+    (all.next().is_none() && m < 60 && s < 60)
+        .then(|| h.checked_mul(3600)?.checked_add(m * 60 + s))?
 }
 /// "a, b and 3 more".
 fn few(names: &std::collections::BTreeSet<String>) -> String {
@@ -184,8 +201,10 @@ fn read(text: &str, me: &str) -> Result<Brought, String> {
     let named = rated.and_then(|n| head[n].split_once('(')?.1.strip_suffix(')'));
     let named = named.unwrap_or_default().trim().to_uppercase();
     let rate_at = at("hourly rate").or(rated);
+    let lasts = at("duration (h)").or(at("duration (decimal)"));
     let mut found = Brought::default();
-    let mut names: BTreeMap<String, usize> = BTreeMap::new();
+    // Two people can have one name, so the address tells them apart where the file has it.
+    let mut names: BTreeMap<String, (String, String, usize)> = BTreeMap::new();
     for r in table {
         let cell = |at: Option<usize>| -> String {
             let text = at.and_then(|n| r.get(n)).map(|c| c.trim());
@@ -216,15 +235,18 @@ fn read(text: &str, me: &str) -> Result<Brought, String> {
             found.broken += 1;
             continue;
         };
-        let name = cell(at("user"));
-        *names.entry(name.clone()).or_default() += 1;
+        let (name, mail) = (cell(at("user")), cell(at("email")));
+        let who = if mail.is_empty() { &name } else { &mail };
+        let who = who.to_lowercase();
+        let known = names.entry(who.clone()).or_insert((name, mail, 0));
+        known.2 += 1;
         let currency = Some(cell(at("currency")).to_uppercase()).filter(|c| !c.is_empty());
         let currency = currency.unwrap_or_else(|| named.clone());
         let good = currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase());
         let rate = cents(&cell(rate_at)).flatten();
         found.lines.push(Raw {
             id: cell(at("id")),
-            name,
+            who,
             project: cell(at("project")),
             words: cell(at("description")),
             billable: matches!(&*cell(at("billable")).to_lowercase(), "yes" | "true" | "ja"),
@@ -233,20 +255,28 @@ fn read(text: &str, me: &str) -> Result<Brought, String> {
                 .filter(|z| zone_like(z))
                 .unwrap_or_default(),
             at: time,
+            seconds: length(&cell(lasts)),
         });
     }
     if found.lines.is_empty() {
         return Err("There is no finished entry in this file.".into());
     }
+    let all: Vec<String> = names.values().map(|n| n.0.to_lowercase()).collect();
     found.names = names
         .into_iter()
-        .map(|(name, entries)| Name {
-            // Lines without a name are of whoever has the file.
-            whose: match name.is_empty() {
+        .map(|(key, (name, mail, entries))| Name {
+            // Lines that name nobody are of whoever has the file.
+            whose: match key.is_empty() {
                 true => Whose::Is(me.into()),
                 false => Whose::Open,
             },
-            name,
+            name: match all.iter().filter(|n| **n == name.to_lowercase()).count() {
+                _ if name.is_empty() => mail,
+                1 => name,
+                _ if mail.is_empty() => name,
+                _ => format!("{name} ({mail})"),
+            },
+            key,
             entries,
         })
         .collect();
@@ -295,7 +325,7 @@ impl State {
                 None => {
                     let rows = found.parts.iter().filter_map(|p| p["rows"].as_array());
                     let all = rows.map(Vec::len).sum::<usize>();
-                    found.tried = Tried::Is([all.try_into().unwrap_or(u32::MAX), 0, 0, 0]);
+                    found.tried = Tried::Is([all.try_into().unwrap_or(u32::MAX), 0, 0, 0, 0]);
                 }
             }
         }
@@ -316,7 +346,11 @@ impl State {
                 (At::Wall(days, times), Some(first)) => {
                     clock = true;
                     let one = |n: usize| Some(date(&days[n], first)?.and_time(times[n]));
-                    one(0).zip(one(1)).filter(|(a, b)| a <= b)
+                    // Where the clocks go back it may end before it began, and the length says so.
+                    let fits = |a, b| {
+                        a <= b || line.seconds.is_some() && a - b < chrono::Duration::hours(1)
+                    };
+                    one(0).zip(one(1)).filter(|(a, b)| fits(*a, *b))
                 }
                 _ => continue,
             };
@@ -349,7 +383,7 @@ impl State {
             let days = (start.date(), end.date());
             let (a, b) = span.unwrap_or((days.0, days.0));
             span = Some((a.min(days.0), b.max(days.0)));
-            let name = found.names.iter().find(|n| n.name == line.name);
+            let name = found.names.iter().find(|n| n.key == line.who);
             let who = match name.map(|n| &n.whose) {
                 Some(Whose::Is(who)) => who,
                 Some(Whose::Out) => {
@@ -387,6 +421,9 @@ impl State {
             if let Some((cents, currency)) = line.rate.as_ref().filter(|_| admin && line.billable) {
                 (row["rate_cents"], row["currency"]) = (json!(cents), json!(currency));
             }
+            if let Some(seconds) = line.seconds.filter(|_| clock) {
+                row["seconds"] = json!(seconds);
+            }
             if !line.zone.is_empty() {
                 row["zone"] = json!(line.zone);
             }
@@ -394,7 +431,7 @@ impl State {
             row["external_ref"] = json!(if line.id.is_empty() {
                 // Clockify leaves its name out here. The same line is the same entry, on whatever
                 // computer somebody reads it.
-                let same = format!("{start} {end} {}", line.name.to_lowercase());
+                let same = format!("{start} {end} {}", line.who);
                 let n = seen.entry(same.clone()).or_default();
                 *n += 1;
                 format!("clockify-csv:{}", crate::store::hex(format!("{same} {n}")))
@@ -500,12 +537,12 @@ impl State {
         self.time.under = Under {
             all: keys.clone(),
             keys,
-            sum: [0; 4],
+            sum: [0; 5],
         };
         self.say(format!("Importing {}", found.text), ToastAct::None);
     }
     /// The server says what an import did, or what one would do.
-    pub(crate) fn imported(&mut self, of: &str, done: Result<[u32; 4], String>) {
+    pub(crate) fn imported(&mut self, of: &str, done: Result<[u32; 5], String>) {
         if let Some(found) = &mut self.time.brought
             && found.tried == Tried::Asked(of.into())
         {
@@ -534,7 +571,7 @@ impl State {
     }
 }
 /// "12 new, 1 changed, 3 there already, 2 in closed days".
-pub fn outcome([new, changed, there, closed]: [u32; 4], ahead: bool) -> String {
+pub fn outcome([new, changed, there, closed, unclear]: [u32; 5], ahead: bool) -> String {
     let mut words = vec![];
     if new > 0 {
         words.push(format!("{new} new"));
@@ -547,6 +584,11 @@ pub fn outcome([new, changed, there, closed]: [u32; 4], ahead: bool) -> String {
     }
     if closed > 0 {
         words.push(format!("{closed} in closed days and left alone"));
+    }
+    if unclear > 0 {
+        words.push(format!(
+            "{unclear} in the hour that came twice, without a length that says which, and left out"
+        ));
     }
     let words = if words.is_empty() {
         "nothing".into()
@@ -687,6 +729,58 @@ mod tests {
             rows(&s)
         };
         assert_eq!(of("Europe/Berlin"), of("UTC"));
+    }
+    /// Two people of one name, and one who has only an address.
+    #[test]
+    fn an_address_tells_two_of_one_name_apart() {
+        let mut s = State::mock();
+        let text = "User,Email,Description,Start Date,Start Time,End Date,End Time,Duration (h)
+Sam West,sam@one.test,A,14/12/2026,09:00,14/12/2026,10:00,01:00:00
+Sam West,sam@two.test,B,14/12/2026,09:00,14/12/2026,10:00,01:00:00
+,kim@one.test,C,14/12/2026,09:00,14/12/2026,10:00,01:00:00
+";
+        s.read_table(text).unwrap();
+        let names: Vec<_> = found(&s)
+            .names
+            .iter()
+            .map(|n| (&*n.name, &n.whose))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("kim@one.test", &Whose::Open),
+                ("Sam West (sam@one.test)", &Whose::Open),
+                ("Sam West (sam@two.test)", &Whose::Open)
+            ]
+        );
+        s.assign(0, Whose::Out);
+        s.assign(1, Whose::Is("mara".into()));
+        assert!(rows(&s).is_empty());
+        s.assign(2, Whose::Is("leo".into()));
+        let mine = s.person_id("leo");
+        let all = rows(&s);
+        let notes: Vec<_> = all.iter().filter(|r| r["person"] == json!(mine)).collect();
+        assert_eq!((all.len(), notes.len()), (2, 1));
+        assert_eq!(
+            (&notes[0]["note"], &notes[0]["seconds"]),
+            (&json!("B"), &json!(3600))
+        );
+    }
+    #[test]
+    fn a_length_is_a_clock_or_a_number() {
+        let all = ["01:30:00", "1:30", "1,5", "0.25", "", "1:75", "x"].map(length);
+        assert_eq!(
+            all,
+            [
+                Some(5400),
+                Some(5400),
+                Some(5400),
+                Some(900),
+                None,
+                None,
+                None
+            ]
+        );
     }
     #[test]
     fn equal_lines_go_together() {

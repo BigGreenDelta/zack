@@ -425,7 +425,19 @@ pub static SCENES: &[Scene] = &[
             id: w.id.clone(),
             end: w.start + chrono::Duration::hours(8),
             slept: false,
+            ahead: false,
         });
+    }),
+    ("time-ahead", |s| {
+        at(s, [Act::Time(TimeAct::Toggle(Some("Z-42".into())))]);
+        s.time.doubt = s.running().map(|w| Doubt {
+            id: w.id.clone(),
+            end: w.start,
+            slept: false,
+            ahead: true,
+        });
+        time(s, []);
+        s.toast = None;
     }),
     ("time-slept", |s| {
         theme(s, Theme::Light);
@@ -435,6 +447,7 @@ pub static SCENES: &[Scene] = &[
             id: w.id.clone(),
             end: w.start + chrono::Duration::hours(1),
             slept: true,
+            ahead: false,
         });
     }),
     ("time-import", |s| {
@@ -452,7 +465,7 @@ pub static SCENES: &[Scene] = &[
         let _ = s.read_table(REPORT);
         time(s, assigned());
         if let Some(b) = &mut s.time.brought {
-            b.tried = Tried::Is([2, 1, 14, 3]);
+            b.tried = Tried::Is([2, 1, 14, 3, 1]);
         }
     }),
     ("time-import-light", |s| {
@@ -461,7 +474,6 @@ pub static SCENES: &[Scene] = &[
         let _ = s.read_table(REPORT);
         time(s, assigned());
     }),
-    ("time-hand-in", |s| time(s, [TimeAct::Turn(-1)])),
     ("time-handed-in", |s| {
         time(s, [TimeAct::HandIn]);
         s.toast = None;

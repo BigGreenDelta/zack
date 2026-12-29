@@ -119,9 +119,115 @@ fn a_cell_takes_hours_and_gives_them_back() {
     assert_eq!(hours(&s, "Z-45", 1), 0);
     s.apply(Act::Undo { sure: true });
     assert_eq!(hours(&s, "Z-45", 1), 120);
-    // What is no number changes nothing.
-    put(&mut s, "Z-42", 1, "soon");
-    assert_eq!(hours(&s, "Z-42", 1), 60);
+    // What is no number changes nothing, and no day has more hours than it has.
+    for text in ["soon", "30:00"] {
+        put(&mut s, "Z-42", 1, text);
+        assert_eq!(hours(&s, "Z-42", 1), 60, "{text}");
+        put(&mut s, "Z-49", 1, text);
+        assert_eq!(
+            (hours(&s, "Z-49", 1), hours(&s, "Z-49", 0)),
+            (0, 0),
+            "{text}"
+        );
+    }
+}
+
+/// Hours that came after their day was closed are in no budget. They stand beside it.
+#[test]
+fn late_hours_are_in_no_budget() {
+    let mut s = State::mock();
+    let id =
+        s.db.work
+            .iter()
+            .find(|w| w.project == "checkout" && !w.agent && w.end.is_some())
+            .unwrap()
+            .id
+            .clone();
+    let (before, spent) = (
+        s.spent_on_project("checkout").0,
+        s.db.work_mut(&id).unwrap().minutes(chrono::Utc::now()),
+    );
+    s.db.work_mut(&id).unwrap().late = true;
+    assert_eq!(s.spent_on_project("checkout").0, before - spent);
+    assert_eq!(s.late_on_project("checkout"), spent);
+}
+
+/// The clock is right again and the timer starts in the future. Nothing ends it before somebody said
+/// when it began.
+#[test]
+fn a_timer_from_a_wrong_clock_asks_when_it_began() {
+    let mut s = State::mock();
+    s.apply(Act::Time(TimeAct::Toggle(Some("Z-42".into()))));
+    let id = s.running().unwrap().id.clone();
+    let ahead = chrono::Duration::minutes(45);
+    s.db.work_mut(&id).unwrap().start += ahead;
+    s.time_tick();
+    assert!(s.time.doubt.as_ref().is_some_and(|d| d.ahead));
+    s.apply(Act::Time(TimeAct::Toggle(None)));
+    assert!(s.running().is_some());
+    assert!(s.on_time() && s.time.fix.as_deref() == Some(&*id));
+    let began = s.now() - ahead;
+    let words = format!(
+        "since {}",
+        began.with_timezone(&chrono::Local).format("%H:%M")
+    );
+    s.time.words = rune::TextEdit::new(words);
+    s.apply(Act::Time(TimeAct::SaveFix));
+    assert!(s.running().unwrap().start <= s.now());
+    s.time_tick();
+    assert!(s.time.doubt.is_none());
+}
+
+/// An hour that waits here is billable as its project says, also after the window opened again.
+#[test]
+fn what_waits_is_billable_like_its_project() {
+    let row = |kind: &str, id: &str, data: Value| {
+        Arc::new(Row {
+            kind: kind.into(),
+            id: id.into(),
+            rev: "1".into(),
+            data,
+        })
+    };
+    let (me, place) = (
+        "018f0000-0000-7000-8000-000000000001",
+        "018f0000-0000-7000-8000-000000000002",
+    );
+    let rows = vec![
+        row(
+            "actor",
+            me,
+            json!({"kind":"human","name":"Leo","handle":"leo","admin":true,"enabled":true}),
+        ),
+        row(
+            "project",
+            place,
+            json!({"name":"Fair","slug":"fair","tier":"firma","health":"unknown","archived":false}),
+        ),
+        row(
+            "time_project",
+            place,
+            json!({"billable":true,"rate_cents":9000,"currency":"EUR"}),
+        ),
+    ];
+    for said in [None, Some(false)] {
+        let mut input = json!({"id":"018f0000-0000-7000-8000-000000000003","expected":"0","project":place,
+            "start":"2026-12-21T08:00:00Z","end":"2026-12-21T09:00:00Z"});
+        if let Some(said) = said {
+            input["billable"] = json!(said);
+        }
+        let waits = Pending {
+            op: "time.save".into(),
+            key: "k".into(),
+            input,
+            base_rev: "0".into(),
+        };
+        let today = "2026-12-21".parse().unwrap();
+        let rows = overlay(rows.clone(), &[waits]);
+        let db = project(rows, today, Some(me.parse().unwrap()));
+        assert_eq!(db.work[0].billable, said.is_none());
+        assert_eq!(db.work[0].rate, Some((9000, "EUR".into())));
+    }
 }
 
 #[test]
@@ -383,7 +489,11 @@ fn hours_of_a_stranger_are_never_mine() {
 #[test]
 fn a_week_goes_to_an_admin_and_back() {
     let mut d = Desk::new("i1");
-    d.ui.update(|s, tx| s.run(Act::Go(crate::state::Screen::Time), tx));
+    d.ui.update(|s, tx| {
+        let monday = zack_proto::phrase::monday(s.today());
+        crate::demo::time::fill(&mut s.db, monday);
+        s.run(Act::Go(crate::state::Screen::Time), tx);
+    });
     time(&mut d, TimeAct::HandIn);
     let sent = d.sent();
     let [(op, week)] = &sent[..] else {
@@ -432,6 +542,55 @@ fn a_week_goes_to_an_admin_and_back() {
     assert!(settled.unwrap().settled);
 }
 
+/// What somebody said about a week holds here before the server repeats it, in both directions.
+#[test]
+fn a_week_closes_and_opens_without_a_network() {
+    let (me, week) = (
+        "018f0000-0000-7000-8000-000000000001",
+        "018f0000-0000-7000-8000-000000000002",
+    );
+    let row = |kind: &str, id: &str, data: Value| {
+        Arc::new(Row {
+            kind: kind.into(),
+            id: id.into(),
+            rev: "1".into(),
+            data,
+        })
+    };
+    let lock = |state: &str, gone: bool| json!({"id":week,"person":me,"from":"2026-12-14","until":"2026-12-20","state":state,"archived":gone});
+    let entry = |id: &str, day: &str, locked: bool| {
+        let (start, end) = (format!("{day}T08:00:00Z"), format!("{day}T09:00:00Z"));
+        let data = json!({"person":me,"start":start,"end":end,"day":day,"locked":locked});
+        row("time_entry", id, data)
+    };
+    let actor = json!({"kind":"human","name":"Leo","handle":"leo","admin":true,"enabled":true});
+    let shown = |known: bool, input: Value| {
+        let mut rows = vec![
+            row("actor", me, actor.clone()),
+            entry("in", "2026-12-16", known),
+            entry("out", "2026-12-21", false),
+        ];
+        if known {
+            rows.push(row("time_lock", week, lock("handed_in", false)));
+        }
+        let said = Pending {
+            op: "time.lock".into(),
+            key: "k".into(),
+            input,
+            base_rev: "0".into(),
+        };
+        let today = "2026-12-21".parse().unwrap();
+        let db = project(overlay(rows, &[said]), today, Some(me.parse().unwrap()));
+        let of = |id: &str| db.work.iter().find(|w| w.id == id).unwrap();
+        assert!(!of("out").locked);
+        (of("in").locked, of("in").settled)
+    };
+    assert_eq!(shown(false, lock("handed_in", false)), (true, false));
+    assert_eq!(shown(true, lock("settled", false)), (true, true));
+    assert_eq!(shown(true, lock("returned", false)), (false, false));
+    assert_eq!(shown(true, lock("handed_in", true)), (false, false));
+}
+
 /// An import is one step: its parts go out together and come back together.
 #[test]
 fn an_import_is_one_step() {
@@ -456,7 +615,7 @@ fn an_import_is_one_step() {
     assert!(d.sent().iter().all(|(op, _)| op != "time.import"));
     d.ui.update(|s, _| {
         if let Some(b) = &mut s.time.brought {
-            b.tried = crate::state::time::bring::Tried::Is([300, 0, 0, 0]);
+            b.tried = crate::state::time::bring::Tried::Is([300, 0, 0, 0, 0]);
         }
     });
     time(&mut d, TimeAct::Bring);

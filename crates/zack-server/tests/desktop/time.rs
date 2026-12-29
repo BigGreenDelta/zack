@@ -153,7 +153,7 @@ async fn what_a_person_types_about_time_arrives() {
     assert!(found.text.starts_with("2 entries") && found.more.contains("Elsewhere"));
     // The server says what would come of it, and nothing is there yet.
     until(&mut ui, "the preview", async |s| {
-        preview(s) == Some(Tried::Is([2, 0, 0, 0]))
+        preview(s) == Some(Tried::Is([2, 0, 0, 0, 0]))
     })
     .await;
     assert_eq!(stack.count(BROUGHT).await, 0);
@@ -169,7 +169,7 @@ async fn what_a_person_types_about_time_arrives() {
     // The same file again has nothing to bring.
     ui.state.take_table(&report);
     until(&mut ui, "the second preview", async |s| {
-        preview(s) == Some(Tried::Is([0, 0, 2, 0]))
+        preview(s) == Some(Tried::Is([0, 0, 2, 0, 0]))
     })
     .await;
     act(&mut ui, TimeAct::BringNot);

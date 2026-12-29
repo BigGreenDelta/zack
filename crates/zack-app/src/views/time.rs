@@ -1119,6 +1119,7 @@ pub fn doubt_words(s: &State, d: &Doubt) -> [String; 3] {
     let w = s.running();
     let spent = hours(w.map_or(0, |w| w.minutes(now)));
     let text = match d.slept {
+        _ if d.ahead => "The clock of this computer was ahead when your timer started.".into(),
         true => format!("The computer slept while your timer ran. It says {spent}."),
         false => format!("Your timer has been running for {spent}."),
     };
@@ -1135,12 +1136,20 @@ pub fn doubt_words(s: &State, d: &Doubt) -> [String; 3] {
         true => there.format("%H:%M"),
         false => there.format("%a %H:%M"),
     };
-    [text, what.unwrap_or_default(), format!("Stop at {at}")]
+    let does = match d.ahead {
+        true => "Say when it started".into(),
+        false => format!("Stop at {at}"),
+    };
+    [text, what.unwrap_or_default(), does]
 }
 pub const KEEP: &str = "Keep running";
 pub fn doubt(s: &State, d: &Doubt) -> El {
     let t = &s.t;
     let [.., stop] = doubt_words(s, d);
+    if d.ahead {
+        let say = act(TimeAct::Fix(d.id.clone()));
+        return button(t, Kind::Secondary, None, &stop, "", say);
+    }
     row()
         .gap(6.0)
         .items_center()
@@ -1189,8 +1198,9 @@ pub fn chip(s: &State, i: &Issue) -> El {
 pub fn facts(s: &State, p: &Project) -> Option<El> {
     let t = &s.t;
     let (people, agents) = s.spent_on_project(&p.id);
+    let after = s.late_on_project(&p.id);
     let budget = s.db.worth(&p.id).budget.map(i64::from).filter(|b| *b > 0);
-    if people == 0 && agents == 0 && budget.is_none() {
+    if people == 0 && agents == 0 && after == 0 && budget.is_none() {
         return None;
     }
     let near = budget.is_some_and(|b| people * 100 >= b * 80);
@@ -1215,6 +1225,11 @@ pub fn facts(s: &State, p: &Project) -> Option<El> {
             if near { t.needs.glyph } else { t.ink2 },
         ))
         .child(txt(text, num(BODY), ink));
+    let line = Line {
+        late: after,
+        ..Line::default()
+    };
+    e = e.children(late(t, &line));
     if agents > 0 {
         e = e.child(txt(format!("Agents {}", hours(agents)), num(BODY), t.ink3));
     }

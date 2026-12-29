@@ -1858,14 +1858,14 @@ async fn a_new_role_loads_the_hours_again() {
     // A whole copy, page by page, the way to its second page and where it stands afterwards.
     let load = async |cookie: &str| {
         let (mut text, mut ways) = (String::new(), vec![]);
-        let mut path = "/api/v1/sync?since=0&limit=2".to_string();
+        let mut path = "/api/v1/sync?since=0&limit=1".to_string();
         loop {
             let res = lab.get(&path, cookie).await.is(200);
             let page = res.json();
             text += &res.body;
             let word = |name: &str| page[name].as_str().map(String::from);
             match word("cursor") {
-                Some(next) => path = format!("/api/v1/sync?since=0&limit=2&cursor={next}"),
+                Some(next) => path = format!("/api/v1/sync?since=0&limit=1&cursor={next}"),
                 None => {
                     let (at, epoch) = (word("high_water").unwrap(), word("epoch").unwrap());
                     ways.push(format!("/api/v1/sync?since={at}&epoch={epoch}"));

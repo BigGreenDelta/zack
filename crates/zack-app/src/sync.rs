@@ -83,7 +83,7 @@ pub enum News {
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
     /// What an import would do or did, by its number or the key of its write.
-    Imported(String, Result<[u32; 4], String>),
+    Imported(String, Result<[u32; 5], String>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -1625,12 +1625,14 @@ impl Worker {
 
     async fn flush(&mut self) -> Res<()> {
         let mut saved: HashMap<String, Value> = HashMap::new();
-        if self.store.set_clocks_back(Utc::now()).map_err(sql)? {
+        let (moved, unknown) = self.store.set_clocks_back(Utc::now()).map_err(sql)?;
+        if moved {
             self.publish();
         }
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
-        let mut blocked = HashSet::new();
+        // Timers wait as long as nobody said when they began. That holds nothing else back.
+        let mut blocked = unknown.clone();
         // A command taken during a request can lock the window. Then nothing more is sent.
         while self.proven
             && let Some(store::Delivery {
@@ -1854,7 +1856,7 @@ impl Worker {
                 }
             }
         }
-        if blocked.is_empty() {
+        if blocked == unknown {
             Ok(())
         } else {
             Err(Fail::Uncertain)
@@ -1876,8 +1878,8 @@ impl Worker {
     }
 
     /// Every part of it as a preview. The server does the work and takes it back.
-    async fn try_import(&mut self, parts: &[Value]) -> Result<[u32; 4], String> {
-        let mut sum = [0; 4];
+    async fn try_import(&mut self, parts: &[Value]) -> Result<[u32; 5], String> {
+        let mut sum = [0; 5];
         for part in parts {
             let mut input = part.clone();
             input["dry_run"] = json!(true);
@@ -2633,6 +2635,18 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 data,
             }));
         };
+        // Days that open here are open, whatever the server said about their entries before.
+        if p.op == "time.lock" && (p.input["archived"] == true || p.input["state"] == "returned") {
+            let day = |v: &Value| v.as_str().and_then(date);
+            let (from, until) = (day(&p.input["from"]), day(&p.input["until"]));
+            for row in rows.iter_mut().filter(|r| r.kind == "time_entry") {
+                let on = day(&row.data["day"]);
+                if row.data["person"] == p.input["person"] && on >= from && on <= until {
+                    let data = &mut Arc::make_mut(row).data;
+                    (data["locked"], data["settled"]) = (json!(false), json!(false));
+                }
+            }
+        }
         match p.op.as_str() {
             "issue.update" => {
                 for (k, v) in p.input["patch"].as_object().into_iter().flatten() {
@@ -2951,9 +2965,9 @@ pub(crate) fn cut_timers(work: &mut [Work]) {
 }
 
 /// New, changed, as before, and left alone because the days are closed.
-fn counts(reply: &Value) -> [u32; 4] {
+fn counts(reply: &Value) -> [u32; 5] {
     let done = &reply["data"]["import"];
-    ["created", "updated", "unchanged", "locked"].map(|k| {
+    ["created", "updated", "unchanged", "locked", "unclear"].map(|k| {
         let n = done[k].as_u64().and_then(|n| n.try_into().ok());
         n.unwrap_or_default()
     })
@@ -3477,17 +3491,19 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             let end = at(&d["end"]);
             let whose = mine(&d["person"]);
             let day = d["day"].as_str().and_then(date).unwrap_or(here);
-            let closed = |c: &Closed| c.holds() && c.about(&whose, day);
+            // What was said here about these days holds before the server repeats it.
+            let mut about = db.closed.iter().filter(|c| c.about(&whose, day));
+            let holds = end.is_some() && about.clone().any(Closed::holds);
+            let settles = end.is_some() && about.any(|c| c.state == LockState::Settled);
             Some(Work {
                 id: r.id.clone(),
                 rev: r.rev.clone(),
-                locked: d["locked"] == true || end.is_some() && db.closed.iter().any(closed),
-                settled: d["settled"] == true,
+                locked: d["locked"] == true || holds,
+                settled: d["settled"] == true || settles,
                 late: d["late"] == true,
                 unsent: d["unsent"] == true,
                 author: mine(&d["author"]),
                 agent: d["agent"] == true,
-                project,
                 issue,
                 note: s(&d["note"]),
                 start,
@@ -3498,7 +3514,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 end_offset: offset(&d["end_offset"]),
                 timer: d["timer"] == true,
                 cut: d["cut"] == true,
-                billable: d["billable"] == true,
+                // What waits here without a word about it is as the server will decide.
+                billable: d["billable"]
+                    .as_bool()
+                    .unwrap_or_else(|| d["unpriced"] == true && db.worth(&project).billable),
+                project,
                 rate,
             })
         })

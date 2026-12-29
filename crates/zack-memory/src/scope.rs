@@ -181,8 +181,8 @@ const OWN: &str = concat!(
     WHEN 'time_entry' THEN (SELECT ",
     level!(
         concat!(
-            "_t.person_id IS DISTINCT FROM {reader} AND NOT (_t.author_id={actor} AND _t.person_id=(SELECT owner_id FROM actors
-                WHERE workspace_id=$1 AND id={actor})) AND NOT ",
+            "_t.person_id IS DISTINCT FROM {reader} AND NOT EXISTS(SELECT FROM actors _a WHERE _a.workspace_id=$1 AND _a.id={actor}
+                AND _a.id=_t.author_id AND _a.kind='agent' AND _a.owner_id=_t.person_id) AND NOT ",
             runs_it!()
         ),
         "_t.archived_at IS NOT NULL"

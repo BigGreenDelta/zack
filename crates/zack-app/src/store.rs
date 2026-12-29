@@ -1201,15 +1201,20 @@ impl Store {
 
     /// Timers that wait here may come from a clock that was ahead. Nobody sends anything before that
     /// clock is right again, so what lies in the future now shows how far it was off. All of them move
-    /// by the same amount: how long something took is what somebody knows best.
-    pub(crate) fn set_clocks_back(&mut self, now: chrono::DateTime<chrono::Utc>) -> Result<bool> {
+    /// by the same amount: how long something took is what somebody knows best. If one still runs, no
+    /// clock knows how long already. Then they all wait, by their IDs, until a person says when it
+    /// began, and that says for all of them how far the clock was off.
+    pub(crate) fn set_clocks_back(
+        &mut self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(bool, std::collections::HashSet<String>)> {
         type At = chrono::DateTime<chrono::Utc>;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut waiting: Vec<(String, Value, &str, At)> = vec![];
         let rows = tx
-            .prepare_cached("SELECT key,input FROM pending WHERE op='time.save' AND sent_on=''")?
+            .prepare_cached("SELECT key,input FROM pending WHERE op='time.save' AND sent_on='' ORDER BY order_no")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, json(r.get(1)?))))?
             .collect::<Result<Vec<_>>>()?;
         for (key, input) in rows {
@@ -1221,10 +1226,35 @@ impl Store {
                 waiting.push((key, input, field, at));
             }
         }
-        let ahead = waiting.iter().map(|w| w.3 - now).max();
-        let Some(ahead) = ahead.filter(|d| *d > chrono::Duration::zero()) else {
-            return Ok(false);
+        let id = |w: &(String, Value, &str, At)| w.1["id"].as_str().unwrap_or_default().to_owned();
+        let of = |a: &str| {
+            waiting
+                .iter()
+                .filter(move |w| id(w) == a)
+                .collect::<Vec<_>>()
         };
+        // The first word about a timer that has no last one yet.
+        let runs = waiting.iter().filter(|w| {
+            let all = of(&id(w));
+            all[0].0 == w.0 && w.2 == "start" && all.iter().all(|w| w.2 == "start")
+        });
+        let runs = runs
+            .max_by_key(|w| w.3)
+            .filter(|w| (w.3 - now).num_seconds() > 60);
+        let (ahead, said) = match runs {
+            Some(w) => {
+                let all = of(&id(w));
+                let Some(said) = all[1..].last().filter(|said| said.3 <= now) else {
+                    return Ok((false, waiting.iter().map(id).collect()));
+                };
+                (Some(w.3 - said.3), Some(said.0.clone()))
+            }
+            None => (waiting.iter().map(|w| w.3 - now).max(), None),
+        };
+        let Some(ahead) = ahead.filter(|d| *d > chrono::Duration::zero()) else {
+            return Ok((false, Default::default()));
+        };
+        waiting.retain(|w| Some(&w.0) != said.as_ref());
         for (key, mut input, field, at) in waiting {
             input[field] = serde_json::json!(at - ahead);
             tx.execute(
@@ -1233,7 +1263,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        Ok(true)
+        Ok((true, Default::default()))
     }
 
     /// The work on one page, read, changed by `f` and written back in one step. Nothing else touches it.
@@ -1785,14 +1815,68 @@ mod tests {
         let by_hand = json!({"id":B,"expected":"0","start":"2026-12-21T11:00:00Z","end":"2026-12-21T12:00:00Z"});
         push(&mut s, "by hand", by_hand.clone());
         let now = "2026-12-21T10:30:00Z".parse().unwrap();
-        assert!(s.set_clocks_back(now).unwrap());
+        assert!(s.set_clocks_back(now).unwrap().0);
         let all = s.pending().unwrap();
         assert_eq!(all[0].input["start"], "2026-12-21T10:00:00Z");
         assert_eq!(all[0].input["note"], "Call");
         assert_eq!(all[1].input["end"], "2026-12-21T10:30:00Z");
         assert_eq!(all[2].input, by_hand);
         // It is right now, so nothing moves twice.
-        assert!(!s.set_clocks_back(now).unwrap());
+        assert_eq!(s.set_clocks_back(now).unwrap(), Default::default());
+    }
+    /// One of them still runs. Nobody but the person knows when it began, and then all are right.
+    #[test]
+    fn a_timer_of_a_wrong_clock_waits_for_its_person() {
+        let mut s = Store::open(None).unwrap();
+        let push = |s: &mut Store, key: &str, input: Value| {
+            let write = Pending {
+                op: "time.save".into(),
+                key: key.into(),
+                input,
+                base_rev: "0".into(),
+            };
+            s.push(&write).unwrap();
+        };
+        // An hour ahead: the first one ran from ten to half past nine, as the sun has it.
+        push(
+            &mut s,
+            "first",
+            json!({"id":B,"expected":"0","start":"2026-12-21T10:30:00Z"}),
+        );
+        push(
+            &mut s,
+            "second",
+            json!({"id":A,"expected":"0","start":"2026-12-21T11:00:00Z","note":"Call"}),
+        );
+        let now = "2026-12-21T10:30:00Z".parse().unwrap();
+        let (moved, waits) = s.set_clocks_back(now).unwrap();
+        assert!(!moved && waits.contains(A) && waits.contains(B));
+        assert_eq!(
+            s.pending().unwrap()[1].input["start"],
+            "2026-12-21T11:00:00Z"
+        );
+        push(
+            &mut s,
+            "said",
+            json!({"id":A,"expected":"0","start":"2026-12-21T10:00:00Z"}),
+        );
+        let (moved, waits) = s.set_clocks_back(now).unwrap();
+        assert!(moved && waits.is_empty());
+        let starts: Vec<_> = s
+            .pending()
+            .unwrap()
+            .iter()
+            .map(|p| p.input["start"].clone())
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                "2026-12-21T09:30:00Z",
+                "2026-12-21T10:00:00Z",
+                "2026-12-21T10:00:00Z"
+            ]
+        );
+        assert_eq!(s.set_clocks_back(now).unwrap(), Default::default());
     }
 
     #[test]
