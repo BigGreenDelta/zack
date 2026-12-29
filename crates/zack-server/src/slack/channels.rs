@@ -72,12 +72,13 @@ pub(super) async fn spoken(app: &App, ws: Id, bot: &Secret, message: &Value) -> 
         let id = found.split(['>', '|']).next().unwrap_or_default();
         let plain =
             !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric());
-        if plain
-            && names.len() < NAMES
-            && !names.contains_key(id)
-            && let Some(name) = name(app, ws, bot, id).await
-        {
-            names.insert(id.to_owned(), name);
+        if plain && names.len() < NAMES && !names.contains_key(id) {
+            match name(app, ws, bot, id).await {
+                Some(name) => drop(names.insert(id.to_owned(), name)),
+                // Slack is not asked while sending is off.
+                None if !app.slack.sends() => drop(names.insert(id.to_owned(), String::new())),
+                None => {}
+            }
         }
     }
     Spoken {
@@ -90,22 +91,94 @@ pub(super) async fn spoken(app: &App, ws: Id, bot: &Secret, message: &Value) -> 
 pub(super) async fn tie(
     app: &App,
     person: &Person,
-    channel: &str,
-    called: &str,
+    sent: Sent<'_>,
     place: Option<String>,
     wanted: &str,
-    press: &str,
 ) -> Result<String, String> {
     let late = |e| busy(e).to_owned();
+    let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
+    // Two owners at the same moment: the second one tries again and then reads whose it is.
+    if !hold(&mut tx, person.connector, sent.channel, false)
+        .await
+        .map_err(late)?
+    {
+        return Err(words::busy().into());
+    }
+    let fresh = pressed(&mut tx, person, sent.press).await.map_err(late)?;
+    let (told, hint) = match tying(app, &mut tx, person, &sent, place, wanted, fresh).await {
+        Ok(hint) => (Ok(words::heard().into()), Some(hint)),
+        Err(No::Said(text)) => (Err(text), None),
+        // Nothing is remembered, so the same press can be tried again.
+        Err(No::Busy) => return Err(words::busy().into()),
+    };
+    // A refusal is an answer too: the same press later may not do what it did not do now.
+    tx.commit().await.map_err(|e| late(db(e)))?;
+    if let Some(hint) = hint {
+        app.core.publish_hint(hint);
+    }
+    told
+}
+/// What came with a command, besides its words.
+pub(super) struct Sent<'a> {
+    pub channel: &'a str,
+    pub called: &'a str,
+    pub press: &'a str,
+}
+/// Why a channel was not tied.
+enum No {
+    Said(String),
+    Busy,
+}
+impl From<&str> for No {
+    fn from(text: &str) -> Self {
+        Self::Said(text.into())
+    }
+}
+impl From<ErrorCode> for No {
+    fn from(_: ErrorCode) -> Self {
+        Self::Busy
+    }
+}
+async fn tying(
+    app: &App,
+    tx: &mut Tx<'_>,
+    person: &Person,
+    sent: &Sent<'_>,
+    place: Option<String>,
+    wanted: &str,
+    fresh: bool,
+) -> Result<zack_proto::Hint, No> {
+    let (channel, called) = (sent.channel, sent.called);
+    work::listed(app, person)?;
     if person.role != "owner" {
         return Err(words::owners_tie().into());
     }
     let direct =
         channel.starts_with('D') || called == "directmessage" || called.starts_with("mpdm-");
     let place = place.filter(|_| !direct).ok_or(words::only_channels())?;
-    let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
-    let (project, shown) = project(&mut tx, person.ws, wanted).await?;
-    drop(tx);
+    // If the database failed in there, the commit afterwards keeps nothing.
+    let (project, shown) = project(tx, person.ws, wanted).await.map_err(No::Said)?;
+    let tied: Option<(Id, String)> = sqlx::query_as(
+        "SELECT p.id,p.name FROM slack_channels s JOIN projects p ON p.workspace_id=s.workspace_id AND p.id=s.project_id
+         WHERE s.workspace_id=$1 AND s.connector_id=$2 AND s.channel=$3",
+    )
+    .bind(person.ws)
+    .bind(person.connector)
+    .bind(channel)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    // What stands in a project goes only when somebody says stop.
+    if let Some((id, name)) = tied {
+        let name = work::literal(&name);
+        return Err(No::Said(match id == project {
+            true => words::tied_already(&name),
+            false => words::tied_elsewhere(&name),
+        }));
+    }
+    if !fresh {
+        return Err(words::not_tied().into());
+    }
     // Zack hears nothing in a channel it is not in.
     let args = json!({"channel":channel,"limit":1});
     match app
@@ -117,50 +190,14 @@ pub(super) async fn tie(
         Err(Failure::Permanent("not_in_channel" | "missing_scope")) => {
             return Err(words::invite().into());
         }
-        Err(_) => return Err(words::busy().into()),
+        Err(_) => return Err(No::Busy),
     }
-    let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
-    // Two owners at the same moment: the second one tries again and then reads whose it is.
-    let first: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended('slack-tie/'||$1::text||'/'||$2,0))",
-    )
-    .bind(person.connector)
-    .bind(channel)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| late(db(e)))?;
-    if !first {
-        return Err(words::busy().into());
-    }
-    let tied: Option<(Id, String)> = sqlx::query_as(
-        "SELECT p.id,p.name FROM slack_channels s JOIN projects p ON p.workspace_id=s.workspace_id AND p.id=s.project_id
-         WHERE s.workspace_id=$1 AND s.connector_id=$2 AND s.channel=$3",
-    )
-    .bind(person.ws)
-    .bind(person.connector)
-    .bind(channel)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| late(db(e)))?;
-    // What stands in a project goes only when somebody says stop.
-    if let Some((id, name)) = tied {
-        let name = work::literal(&name);
-        return match id == project {
-            true => Ok(words::tied_already(&name)),
-            false => Err(words::tied_elsewhere(&name)),
-        };
-    }
-    if !pressed(&mut tx, person, press).await.map_err(late)? {
-        return Err(words::not_tied().into());
-    }
-    say(app, person, channel, &words::tied(&work::literal(&shown)))
-        .await
-        .map_err(late)?;
+    say(app, person, channel, &words::tied(&work::literal(&shown))).await?;
     let name = match called {
         "" | "privategroup" => UNNAMED,
         name => name,
     };
-    lock(&mut tx, person.ws).await.map_err(late)?;
+    lock(tx, person.ws).await?;
     // It counts from here, not from before the notice.
     sqlx::query(
         "INSERT INTO slack_channels(workspace_id,connector_id,project_id,creator_id,channel,name,place,created_at)
@@ -173,16 +210,34 @@ pub(super) async fn tie(
     .bind(channel)
     .bind(sources::short(name, 160))
     .bind(place)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
-    .map_err(|e| late(db(e)))?;
+    .map_err(db)?;
     let on = [("project", project)];
-    let hint = crate::oauth::record(&mut tx, person.ws, person.actor, None, "slack.tie", &on)
+    Ok(crate::oauth::record(tx, person.ws, person.actor, None, "slack.tie", &on).await?)
+}
+/// Tying and ending the same channel happen one after the other. False if somebody else is at it and
+/// this one does not wait.
+async fn hold(
+    tx: &mut Tx<'_>,
+    connector: Id,
+    channel: &str,
+    wait: bool,
+) -> Result<bool, ErrorCode> {
+    let key = format!("slack-tie/{connector}/{channel}");
+    if wait {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(&mut **tx)
+            .await
+            .map_err(db)?;
+        return Ok(true);
+    }
+    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(key)
+        .fetch_one(&mut **tx)
         .await
-        .map_err(late)?;
-    tx.commit().await.map_err(|e| late(db(e)))?;
-    app.core.publish_hint(hint);
-    Ok(words::heard().into())
+        .map_err(db)
 }
 /// False if this press of the command was obeyed before.
 async fn pressed(tx: &mut Tx<'_>, person: &Person, press: &str) -> Result<bool, ErrorCode> {
@@ -214,53 +269,43 @@ async fn say(app: &App, person: &Person, channel: &str, text: &str) -> Result<()
         .await;
     sent.map(drop).map_err(|_| Unavailable)
 }
-pub(super) async fn stop(
-    app: &App,
-    person: &Person,
-    channel: &str,
-    press: &str,
-) -> Result<String, String> {
+pub(super) async fn stop(app: &App, person: &Person, sent: Sent<'_>) -> Result<String, String> {
     let late = |e| busy(e).to_owned();
     if !matches!(person.role.as_str(), "owner" | "admin") {
+        let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
+        pressed(&mut tx, person, sent.press).await.map_err(late)?;
+        tx.commit().await.map_err(|e| late(db(e)))?;
         return Err(words::admins_stop().into());
     }
     let mut tx = app.scoped(person.ws, person.actor).await.map_err(late)?;
-    if !pressed(&mut tx, person, press).await.map_err(late)? {
-        return Err(words::not_tied().into());
-    }
-    tx.commit().await.map_err(|e| late(db(e)))?;
-    let project = end(
-        app,
-        person.ws,
-        person.actor,
-        None,
-        person.connector,
-        channel,
-    )
-    .await
-    .map_err(late)?;
+    hold(&mut tx, person.connector, sent.channel, true)
+        .await
+        .map_err(late)?;
+    let project = match pressed(&mut tx, person, sent.press).await.map_err(late)? {
+        true => {
+            let who = (person.ws, person.actor, None);
+            let done = end(app, tx, who, person.connector, sent.channel).await;
+            done.map_err(late)?
+        }
+        false => None,
+    };
     let project = project.ok_or(words::not_tied())?;
-    let _ = say(
-        app,
-        person,
-        channel,
-        &words::untied(&work::literal(&project)),
-    )
-    .await;
+    let text = words::untied(&work::literal(&project));
+    let _ = say(app, person, sent.channel, &text).await;
     Ok(words::ended().into())
 }
-/// Deletes first. That the channel hears of it can fail, the deleting may not wait for that.
-pub(super) async fn end(
+/// Deletes first. That the channel hears of it can fail, the deleting may not wait for that. The press
+/// that asked for it is remembered in the same transaction, so what failed can be asked again.
+async fn end(
     app: &App,
-    ws: Id,
-    actor: Id,
-    connection: Option<Id>,
+    mut tx: Tx<'_>,
+    (ws, actor, connection): (Id, Id, Option<Id>),
     connector: Id,
     channel: &str,
 ) -> Result<Option<String>, ErrorCode> {
-    let mut tx = app.scoped(ws, actor).await?;
     lock(&mut tx, ws).await?;
     let Some(project) = untie(&mut tx, ws, connector, channel).await? else {
+        tx.commit().await.map_err(db)?;
         return Ok(None);
     };
     let name = sqlx::query_scalar("SELECT name FROM projects WHERE workspace_id=$1 AND id=$2")
@@ -287,18 +332,11 @@ pub(super) async fn end_here(app: &App, p: Principal, tie: Id) -> Result<(), Err
     .fetch_optional(&mut *tx)
     .await
     .map_err(db)?;
-    drop(tx);
     let Some(row) = row else { return Ok(()) };
     let (connector, channel): (Id, String) = (row.get("connector_id"), row.get("channel"));
-    let done = end(
-        app,
-        p.workspace,
-        p.actor,
-        Some(p.connection),
-        connector,
-        &channel,
-    )
-    .await?;
+    hold(&mut tx, connector, &channel, true).await?;
+    let who = (p.workspace, p.actor, Some(p.connection));
+    let done = end(app, tx, who, connector, &channel).await?;
     if let (Some(project), Some(root)) = (done, app.core.root.as_ref())
         && let Ok(bot) = token(root, &row)
     {

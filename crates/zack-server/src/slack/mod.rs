@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 pub(crate) use settings::{save, settings};
 use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
-pub(crate) use work::{Command, MAKE, command, pressed, submitted};
+pub(crate) use work::{Command, MAKE, command, off, pressed, submitted};
 use zack_core::{Principal, Tx};
 use zack_proto::{
     ErrorCode::{self, *},
@@ -75,13 +75,13 @@ impl Api {
             panic_after_claim: Default::default(),
         }
     }
-    /// What says and shows nothing in Slack: to connect, to disconnect and to see who somebody is.
-    const SILENT: [&'static str; 4] = ["auth.test", "auth.revoke", "users.info", "users.list"];
+    /// What an admin does on the page about Slack, to connect and to disconnect. It says nothing there.
+    const SILENT: [&'static str; 3] = ["auth.test", "auth.revoke", "users.list"];
     /// Only [`delivery`] opens and closes this, by `ZACK_SLACK_DELIVERY`.
     fn open(&self, yes: bool) {
         self.sends.store(yes, std::sync::atomic::Ordering::Release);
     }
-    fn sends(&self) -> bool {
+    pub(crate) fn sends(&self) -> bool {
         self.sends.load(std::sync::atomic::Ordering::Acquire)
     }
     /// The one check in front of every way out: [`Self::call`] and [`Self::out`] both ask here.

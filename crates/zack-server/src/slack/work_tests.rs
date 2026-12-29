@@ -440,6 +440,26 @@ async fn disconnecting_slack_takes_the_lines_away() {
     assert!(l.lines(site).await.is_empty());
 }
 
+/// A button from before answers could be given in Slack.
+fn old_button() -> Value {
+    json!({"type":"block_actions","team":{"id":"T1"},"user":{"id":"UA"},"trigger_id":"1.2",
+        "actions":[{"action_id":"approve","action_ts":"1.5","value":Id::from_u128(7)}]})
+}
+fn empty_answer() -> Value {
+    json!({"type":"view_submission","team":{"id":"T1"},"user":{"id":"UA"},"view":{"id":"V9",
+        "callback_id":"zack.write","private_metadata":"x","state":{"values":{"answer":{"text":{"value":" "}}}}}})
+}
+/// With sending on, the same two get their answer in Slack.
+#[tokio::test]
+async fn a_press_is_answered_once_sending_is_on() {
+    let l = lab().await;
+    let told = l.action(old_button()).await;
+    let link = format!("/approve/{}", Id::from_u128(7));
+    assert!(told["text"].as_str().unwrap().ends_with(&link), "{told}");
+    let told = l.action(empty_answer()).await;
+    assert_eq!(told["response_action"], "errors", "{told}");
+}
+
 /// Everything that was said or shown in Slack so far.
 fn out(f: &Fake) -> [usize; 6] {
     let sent = [&f.views, &f.edits, &f.whispers].map(Vec::len);
@@ -471,9 +491,16 @@ async fn nothing_leaves_for_slack_while_sending_is_off() {
             let (status, told) = l.sent("UA", &format!("off{n}"), line).await;
             assert_eq!((status.as_u16(), told), (503, Value::Null), "{line}");
         }
-        for payload in [l.pressing("UA"), l.pressing("UX"), submit.clone()] {
+        for payload in [
+            l.pressing("UA"),
+            l.pressing("UX"),
+            submit.clone(),
+            old_button(),
+            empty_answer(),
+        ] {
             let sent = json!({"payload":payload.to_string()});
-            assert_eq!(l.signed("/api/slack/actions", sent).await.0, 503);
+            let (status, told) = l.signed("/api/slack/actions", sent).await;
+            assert_eq!((status.as_u16(), told), (503, Value::Null), "{payload}");
         }
         assert_eq!(l.issues().await.len(), issues);
         // The check itself, for every way there is: posts, answers in a thread, reactions, windows, files.
@@ -535,8 +562,24 @@ async fn nothing_leaves_for_slack_while_sending_is_off() {
     // A channel can still be ended on the page, and its lines go without a word to the channel.
     let ts = format!("{}.000100", Utc::now().timestamp() + 1);
     let said = json!({"type":"message","channel":"C1","user":"UA","ts":ts,"text":"Hello"});
+    let calls = l.fake.lock().unwrap().calls;
     assert_eq!(l.said("e1", said).await, "accepted");
-    assert_eq!(l.lines(site).await.len(), 1);
+    // Who Zack does not know stays without a name. Slack is not asked who it is.
+    let ts = format!("{}.000200", Utc::now().timestamp() + 1);
+    let said =
+        json!({"type":"message","channel":"C1","user":"UX","ts":ts,"text":"Ask <@UY> or <@UB>"});
+    assert_eq!(l.said("e2", said).await, "accepted");
+    let lines = l.lines(site).await;
+    assert_eq!(lines.len(), 2);
+    let unknown = lines.iter().find(|x| x["title"] != "Hello").unwrap();
+    let title = unknown["title"].as_str().unwrap();
+    assert!(title.contains("@B") && !title.contains("UY"), "{title}");
+    assert!(unknown["author"].is_null(), "{unknown}");
+    assert_eq!(
+        l.fake.lock().unwrap().calls,
+        calls,
+        "Slack was asked something"
+    );
     let tie = l.ties().await[0].0;
     crate::slack::channels::end_here(&l.app, l.a, tie)
         .await
@@ -653,12 +696,62 @@ async fn tying_a_channel_again_keeps_what_it_said() {
     assert_eq!(l.fake.lock().unwrap().posts.len(), 1, "one notice");
     assert_eq!(l.typed("UA", "t4", "stop").await, words::ended());
     assert!(l.lines(site).await.is_empty());
-    // An old press does not bring it back.
+    // No press from before brings it back, whatever it was told then.
+    for (press, name) in [("t1", "website"), ("t2", "website"), ("t3", "shop")] {
+        let told = l.typed("UA", press, &format!("belongs to {name}")).await;
+        assert_eq!(told, words::not_tied(), "{press}");
+        assert!(l.ties().await.is_empty(), "{press}");
+    }
     assert_eq!(
-        l.typed("UA", "t1", "belongs to website").await,
-        words::not_tied()
+        l.fake.lock().unwrap().posts.len(),
+        2,
+        "one notice and one end"
     );
+}
+
+#[tokio::test]
+async fn a_refused_command_does_nothing_when_it_comes_again() {
+    let l = lab().await;
+    l.project("Website", "website").await;
+    l.fake.lock().unwrap().outside = true;
+    let line = "belongs to website";
+    assert_eq!(l.typed("UA", "r1", line).await, words::invite());
+    assert_eq!(l.typed("UA", "r2", "stop").await, words::not_tied());
+    l.fake.lock().unwrap().outside = false;
+    assert_eq!(l.typed("UA", "r1", line).await, words::not_tied());
     assert!(l.ties().await.is_empty());
+    // The stop from before does not end what somebody tied afterwards.
+    assert_eq!(l.typed("UA", "r3", line).await, words::heard());
+    l.typed("UA", "r2", "stop").await;
+    assert_eq!(l.ties().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_stop_that_failed_can_be_asked_again() {
+    let l = lab().await;
+    let site = l.project("Website", "website").await;
+    l.typed("UA", "t1", "belongs to website").await;
+    let ts = format!("{}.000100", Utc::now().timestamp() + 1);
+    let said = json!({"type":"message","channel":"C1","user":"UA","ts":ts,"text":"Hello"});
+    assert_eq!(l.said("e1", said).await, "accepted");
+    // The database refuses to delete, only in this workspace.
+    let name = format!("refuse_{}", l.ws.simple());
+    let run = async |sql: String| sqlx::raw_sql(&sql).execute(&l.db).await.unwrap();
+    run(format!(
+        "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE TRIGGER {name} BEFORE DELETE ON slack_channels FOR EACH ROW WHEN (OLD.workspace_id='{}') EXECUTE FUNCTION {name}()",
+        l.ws
+    ))
+    .await;
+    let told = l.typed("UA", "t2", "stop").await;
+    let kept = (l.ties().await.len(), l.lines(site).await.len());
+    run(format!(
+        "DROP TRIGGER {name} ON slack_channels; DROP FUNCTION {name}()"
+    ))
+    .await;
+    assert_eq!((told.as_str(), kept), (words::busy(), (1, 1)));
+    assert_eq!(l.typed("UA", "t2", "stop").await, words::ended());
+    assert!(l.ties().await.is_empty() && l.lines(site).await.is_empty());
 }
 
 #[tokio::test]

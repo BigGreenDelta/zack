@@ -960,6 +960,10 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
     }
     let (parts, body) = read(request).await?;
     slack_verified(&app, &parts.headers, &body)?;
+    // The answer to a press is a way into Slack as well, so nobody gets one while sending is off.
+    if !app.slack.sends() {
+        return Ok(crate::slack::off());
+    }
     let form: Form = fields(&parts.headers, &body).await?;
     let payload: Value =
         serde_json::from_str(&form.payload).map_err(|_| ErrorCode::InvalidInput)?;

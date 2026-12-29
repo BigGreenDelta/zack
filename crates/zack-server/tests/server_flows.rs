@@ -5687,7 +5687,7 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
             .await
             .unwrap();
     assert!(!kept.to_string().contains("approve everything"));
-    // A button leads to the signed-in card and decides nothing itself.
+    // Nobody has switched sending on, so a press gets no answer in Slack, not even a link.
     let subject = Id::new_v4();
     let action = json!({ "type": "block_actions", "team": { "id": team }, "trigger_id": "1.2",
         "actions": [{ "action_id": "approve", "action_ts": "1.5", "value": subject }] })
@@ -5696,8 +5696,8 @@ async fn slack_requests_are_signed_fresh_and_counted_once() {
     let reply = lab
         .slack("/api/slack/actions", FORM, press, 0)
         .await
-        .is(200);
-    assert!(reply.body.contains(&format!("{ORIGIN}/approve/{subject}")));
+        .is(503);
+    assert_eq!(reply.body, "");
 
     // The install state belongs to one browser and works once.
     let (_, cookie) = lab.owner().await;
