@@ -445,7 +445,7 @@ mod tests {
             );
             let advice = t!("credentials.linger", user = "alex");
             assert!(advice.contains("loginctl enable-linger alex"));
-            assert!(advice.contains("zack connect --switch --store file"));
+            assert!(advice.contains("zack disconnect") && advice.contains("zack computer add"));
             assert!(t!("credentials.restart").contains(["restart", "Neustart"][lang]));
             assert!(t!("credentials.setup").contains("ZACK_CREDENTIAL_STORE=file"));
         }

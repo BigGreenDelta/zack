@@ -368,7 +368,7 @@ mod tests {
     fn enabling_linger_also_needs_a_sign_in_on_file() {
         let advice = linger_advice("enable-linger", "alex");
         assert!(advice.contains("loginctl enable-linger alex"));
-        assert!(advice.contains("zack connect --switch --store file"));
+        assert!(advice.contains("zack disconnect") && advice.contains("zack computer add"));
         assert!(!linger_advice("disable-linger", "alex").contains("--store"));
     }
 
