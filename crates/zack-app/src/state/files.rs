@@ -83,7 +83,7 @@ pub fn pasted(c: &rune::ClipboardContent) -> Vec<(String, Source)> {
 pub fn in_text(text: &str) -> (String, Vec<Id>) {
     let mut ids = vec![];
     let words = text.lines().filter(|l| {
-        let id = l.trim().strip_prefix("![").and_then(|l| {
+        let id: Option<Id> = l.trim().strip_prefix("![").and_then(|l| {
             let (_, place) = l.strip_suffix(')')?.rsplit_once("](")?;
             place.strip_prefix(PLACE)?.parse().ok()
         });
@@ -174,7 +174,7 @@ impl State {
     }
     /// The issue with this id on the server, by its lasting id.
     fn filed_under(&self, remote: &str) -> Option<String> {
-        let is = |i: &&Issue| i.remote.as_ref().is_some_and(|r| r.id == remote);
+        let is = |i: &&Arc<Issue>| i.remote.as_ref().is_some_and(|r| r.id == remote);
         Some(self.db.issues.iter().find(is)?.lasting().to_string())
     }
     fn want_pictures(&mut self, of: &str) {

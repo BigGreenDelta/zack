@@ -21,6 +21,7 @@ impl Desk {
             agents: None,
             legacy: vec![],
             tx,
+            files: chan::unbounded_channel().0,
             query: watch::channel(String::new()).0,
             rx,
             sent: 0,
