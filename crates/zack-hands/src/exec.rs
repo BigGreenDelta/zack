@@ -61,13 +61,24 @@ impl Registered {
         }
     }
 
-    /// The command is over. What it left in the background (`server &`) runs on, as in any shell, but only until the
-    /// session ends.
-    pub fn settle(&self, groups: &Groups) {
+    /// Reaps the command, which has exited. What it left in the background (`server &`) runs on, as in any shell, but
+    /// only until the session ends. All under the registry's lock: once the command is reaped its pid may name another
+    /// process, and nobody who looks in `groups` sees it as the command's any more.
+    fn settle(&self, groups: &Groups, child: &mut Child) -> std::io::Result<ExitStatus> {
         let mut started = groups.lock().unwrap();
+        let status = child.wait();
         if let Some(group) = started.groups.get_mut(&self.token)
             && !group.settle()
         {
+            started.groups.remove(&self.token);
+        }
+        status
+    }
+
+    /// Forgets the command if by now nothing of it is left.
+    fn tidy(&self, groups: &Groups) {
+        let mut started = groups.lock().unwrap();
+        if started.groups.get(&self.token).is_some_and(|g| g.is_over()) {
             started.groups.remove(&self.token);
         }
     }
@@ -92,10 +103,9 @@ pub fn end_all(groups: &Groups) {
     }
 }
 
-/// How many processes the commands of this session still have.
-pub fn left(groups: &Groups) -> usize {
-    let started = groups.lock().unwrap();
-    started.groups.values().map(sys::Group::left).sum()
+/// How many processes the commands of this session still have, with those that only carry its `mark`.
+pub fn left(groups: &Groups, mark: &str) -> usize {
+    sys::left(groups.lock().unwrap().groups.values(), mark)
 }
 
 pub enum Message {
@@ -153,25 +163,27 @@ impl ExecRequest {
                 .as_str()
                 .ok_or_else(|| Failure::new("EINVAL", "exec needs cwd"))?
                 .to_string(),
-            env: json["env"].as_object().cloned().unwrap_or_default(),
+            env: environment(json)?,
             inherit_env: json["inheritEnv"].as_bool().unwrap_or(true),
             timeout: json["timeoutMs"].as_u64().map(Duration::from_millis),
         })
     }
 }
 
-/// The registration of a `process` or `pty` program, whose group is ended once the program exits, before it is reaped.
+/// The registration of a program, and what becomes of its group once it exits.
 pub struct Ending {
     pub groups: Groups,
     pub registered: Registered,
+    /// What it left in the background goes on until the session ends (`exec`), or is ended with it.
+    pub keeps: bool,
 }
 
-/// Reap `child` on a thread of its own, which sends its exit to `sender`. With `ending`, what the child started in its
-/// group is killed once it exits, before the exit is sent. A thread that cannot start hands the child back with the
-/// error, so the caller kills and reaps it.
+/// Reap `child` on a thread of its own, which sends its exit to `sender`. What the child started is settled as `ending`
+/// says before the child is reaped, and before the exit is sent. A thread that cannot start hands the child back with
+/// the error, so the caller kills and reaps it.
 pub fn start_waiter(
     child: Child,
-    ending: Option<Ending>,
+    ending: Ending,
     sender: Sender<Message>,
 ) -> Result<(), (Child, std::io::Error)> {
     // The waiter receives the child once it runs, so a waiter that cannot start leaves the child here to reap.
@@ -180,10 +192,9 @@ pub fn start_waiter(
         let Ok(mut child) = take.recv() else {
             return;
         };
-        let status = match &ending {
-            None => child.wait(),
-            Some(ending) => {
-                let exited = sys::wait_for_exit(&mut child);
+        let status = match sys::wait_for_exit(&mut child) {
+            Ok(()) if ending.keeps => ending.registered.settle(&ending.groups, &mut child),
+            exited => {
                 // After a failed wait, ending the group kills the program, so the reap below still returns.
                 ending.registered.end(&ending.groups);
                 exited.and(child.wait())
@@ -200,6 +211,15 @@ pub fn start_waiter(
             Ok(())
         }
         Err(error) => Err((child, error)),
+    }
+}
+
+/// The `env` of a request: absent, or an object.
+pub fn environment(json: &Value) -> Result<Map<String, Value>, Failure> {
+    match &json["env"] {
+        Value::Null => Ok(Map::new()),
+        Value::Object(env) => Ok(env.clone()),
+        _ => Err(Failure::new("EINVAL", "env must be an object")),
     }
 }
 
@@ -252,7 +272,7 @@ pub fn spawn_reader(
         sys::read_pipe(pipe, &stop, |bytes| {
             let deliver = || sender.send(Message::Data(stream, bytes.to_vec())).is_ok();
             match &gate {
-                Some(gate) => gate.pass(&stop, deliver),
+                Some(gate) => gate.pass(bytes.len(), &stop, deliver),
                 None => deliver(),
             }
         });
@@ -324,7 +344,12 @@ pub fn run(
     if let Err(error) = spawn_reader(1, stderr, sender.clone(), stop.clone(), Some(gate.clone())) {
         return Err(abandon(child, error));
     }
-    if let Err((child, error)) = start_waiter(child, None, sender.clone()) {
+    let ending = Ending {
+        groups: groups.clone(),
+        registered,
+        keeps: true,
+    };
+    if let Err((child, error)) = start_waiter(child, ending, sender.clone()) {
         return Err(abandon(child, error));
     }
     drop(sender);
@@ -382,6 +407,7 @@ pub fn run(
         match receiver.recv_timeout(wait) {
             Ok(Message::Data(stream, bytes)) => {
                 emit(stream, decoders[stream].decode(&bytes, false));
+                gate.queued(bytes.len());
                 if status.is_some() {
                     idle_until = Some(Instant::now() + EXIT_STDIO_GRACE);
                 }
@@ -410,7 +436,7 @@ pub fn run(
     // Like Node destroying its streams: readers stop within 100 ms, so the pipes close even if a descendant still holds
     // them.
     stop.store(true, Ordering::SeqCst);
-    registered.settle(groups);
+    registered.tidy(groups);
     emit(0, decoders[0].decode(&[], true));
     emit(1, decoders[1].decode(&[], true));
     // A timeout or abort carries, when the process had exited before it, its exit code and run time.
@@ -580,6 +606,38 @@ mod tests {
             long_running(&groups).is_err(),
             "nothing starts after the end"
         );
+    }
+
+    // Once the program is reaped its pid may name another process, so nobody may still take it for the command's: when
+    // the exit is told, the command is already forgotten, or what it left goes by its session.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_is_settled_before_anybody_hears_of_its_exit() {
+        for (script, kept) in [("true", 0), ("sleep 60 >/dev/null 2>&1 &", 1)] {
+            let groups = Groups::default();
+            let tmpdir = sys::tmpdir();
+            let start = Launch {
+                cwd: &tmpdir,
+                env: &Map::new(),
+                inherit_env: true,
+            };
+            let args = ["-c".into(), script.into()];
+            let spawn = || Ok(sys::spawn("sh", &args, &start, Input::Null).unwrap());
+            let (child, registered) = launch(&groups, spawn).unwrap();
+            let (sender, receiver) = mpsc::channel();
+            let ending = Ending {
+                groups: groups.clone(),
+                registered,
+                keeps: true,
+            };
+            assert!(start_waiter(child, ending, sender).is_ok());
+            assert!(matches!(receiver.recv(), Ok(Message::Exit(_))));
+            let started = groups.lock().unwrap();
+            assert_eq!(started.groups.len(), kept, "{script}");
+            assert!(started.groups.values().all(sys::Group::settled), "{script}");
+            drop(started);
+            end_all(&groups);
+        }
     }
 
     // Zack: a session on somebody's computer leaves nothing behind, also not what a finished command started.

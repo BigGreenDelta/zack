@@ -24,12 +24,14 @@ pub enum Input {
     Pipe,
 }
 
-/// How Node opens files: `writeFile` (`w`), `appendFile` (`a`), and `r+` for truncate and fsync.
+/// How Node opens files: `writeFile` (`w`), `appendFile` (`a`), and `r+` for truncate and fsync. `Change` is Zack's: an
+/// existing file is opened for writing and stays as it is.
 #[derive(Clone, Copy)]
 pub enum OpenMode {
     Write,
     Append,
     ReadWrite,
+    Change,
 }
 
 /// An error code libuv reports where the system call itself reported another one, such as `ENOTDIR` from a recursive

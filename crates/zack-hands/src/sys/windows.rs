@@ -29,12 +29,14 @@ use windows_sys::Win32::Security::{
     TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_ALWAYS, CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
+    BY_HANDLE_FILE_INFORMATION, CREATE_ALWAYS, CreateFileW, FILE_APPEND_DATA,
+    FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_FIRST_PIPE_INSTANCE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TYPE_DISK,
+    FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, GetFileInformationByHandle, GetFileType,
     MOVEFILE_REPLACE_EXISTING, MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, PIPE_ACCESS_INBOUND,
-    PIPE_ACCESS_OUTBOUND, ReadFile, WriteFile,
+    PIPE_ACCESS_OUTBOUND, ReadFile, ReplaceFileW, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    WriteFile,
 };
 use windows_sys::Win32::System::Console::HPCON;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -186,20 +188,95 @@ pub fn mkdtemp(prefix: &str) -> io::Result<String> {
     Err(io::Error::from_raw_os_error(80))
 }
 
-/// Windows cannot open a directory as a file and has no `O_NOFOLLOW`: check the path first, as `NodeExecutionEnv` does
-/// there (not race-free).
-pub fn open_reader(path: &str, no_follow: bool) -> Result<File, Failure> {
-    if no_follow
-        && std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink())
+/// Names that are a device in every folder.
+const DEVICES: [&str; 8] = [
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$", "COM0",
+];
+
+/// Refuses every path that is not on a drive of this machine: the share of another one, to which Windows would sign in
+/// by itself, a named pipe, behind which a program listens, and a device.
+pub fn check_path(path: &str) -> Result<(), Failure> {
+    let plain = path.replace('/', "\\");
+    let name = plain.rsplit('\\').next().unwrap_or_default();
+    // `C:CON` is a name behind a drive, `CON:x` and `CON.txt` are the device, too.
+    let name = match name.as_bytes() {
+        [drive, b':', ..] if drive.is_ascii_alphabetic() => &name[2..],
+        _ => name,
+    };
+    let name = name.split(['.', ':']).next().unwrap_or_default();
+    let name = name.trim_end().to_uppercase();
+    let numbered = ["COM", "LPT"].iter().any(|kind| {
+        name.strip_prefix(kind).is_some_and(|number| {
+            matches!(number.chars().next(), Some('0'..='9' | '¹' | '²' | '³'))
+                && number.chars().count() == 1
+        })
+    });
+    if plain.starts_with(r"\\")
+        || plain.starts_with(r"\??\")
+        || numbered
+        || DEVICES.contains(&&*name)
     {
+        return Err(Failure::new(
+            "NOT_REGULAR",
+            format!("Only files on this computer's own drives can be used, not {path}"),
+        )
+        .path(path));
+    }
+    Ok(())
+}
+
+/// Open a file for positional reads and look at what was opened, not at what the path named before: with `no_follow` a
+/// final link itself is opened and refused.
+pub fn open_reader(path: &str, no_follow: bool) -> Result<File, Failure> {
+    let failed = |error: io::Error| Failure::io(&error, "open", path);
+    let flags = match no_follow {
+        true => FILE_FLAG_OPEN_REPARSE_POINT,
+        false => 0,
+    };
+    let file = create_file(path, FILE_GENERIC_READ, OPEN_EXISTING, flags).map_err(failed)?;
+    // SAFETY: an open handle.
+    if unsafe { GetFileType(file.as_raw_handle() as HANDLE) } != FILE_TYPE_DISK {
+        return Err(Failure::new("NOT_REGULAR", "Not a regular file").path(path));
+    }
+    if file.metadata().map_err(failed)?.file_type().is_symlink() {
         return Err(Failure::new("SYMLINK", "Refusing to follow a symbolic link").path(path));
     }
-    if std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
-        return Err(
-            Failure::new("EISDIR", "EISDIR: illegal operation on a directory, read").path(path),
-        );
+    Ok(file)
+}
+
+/// Whether another file can take the place of this one without losing another name of it.
+pub fn is_replaceable(file: &File) -> bool {
+    // SAFETY: an all-zero struct is valid.
+    let mut of: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: an open handle and a struct for the call to fill.
+    let known =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut of) } != FALSE;
+    known && of.nNumberOfLinks == 1
+}
+
+/// `put_in_place` keeps the rights itself.
+pub fn copy_rights(_from: &File, _to: &File) -> io::Result<()> {
+    Ok(())
+}
+
+/// Puts the file `draft` in the place of the existing `target`, which keeps its rights and attributes.
+pub fn put_in_place(draft: &str, target: &str) -> io::Result<()> {
+    let (draft, target) = (wide(draft)?, wide(target)?);
+    // SAFETY: NUL-terminated wide strings that outlive the call.
+    let replaced = unsafe {
+        ReplaceFileW(
+            target.as_ptr(),
+            draft.as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    match replaced {
+        FALSE => Err(io::Error::last_os_error()),
+        _ => Ok(()),
     }
-    File::open(path).map_err(|error| Failure::io(&error, "open", path))
 }
 
 /// A directory opened to flush its names: Windows flushes a handle only with write access, and opens a file that way
@@ -227,7 +304,19 @@ pub fn open(path: &str, mode: OpenMode) -> io::Result<File> {
             OPEN_ALWAYS,
         ),
         OpenMode::ReadWrite => (FILE_GENERIC_READ | FILE_GENERIC_WRITE, OPEN_EXISTING),
+        OpenMode::Change => (FILE_GENERIC_WRITE, OPEN_EXISTING),
     };
+    create_file(path, access, disposition, 0).map_err(|error| {
+        // ERROR_FILE_EXISTS while creating means the path is a directory.
+        if error.raw_os_error() == Some(80) && matches!(mode, OpenMode::Write | OpenMode::Append) {
+            return synthetic("EISDIR");
+        }
+        error
+    })
+}
+
+/// `CreateFileW` that shares everything and opens a directory, too. A server behind it does not get this user's rights.
+fn create_file(path: &str, access: u32, disposition: u32, flags: u32) -> io::Result<File> {
     let name = wide(path)?;
     // SAFETY: a NUL-terminated wide path; the returned handle is owned by the File on success.
     let handle = unsafe {
@@ -237,17 +326,16 @@ pub fn open(path: &str, mode: OpenMode) -> io::Result<File> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
             disposition,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_ATTRIBUTE_NORMAL
+                | FILE_FLAG_BACKUP_SEMANTICS
+                | SECURITY_SQOS_PRESENT
+                | SECURITY_IDENTIFICATION
+                | flags,
             std::ptr::null_mut(),
         )
     };
     if handle == INVALID_HANDLE_VALUE {
-        let error = io::Error::last_os_error();
-        // ERROR_FILE_EXISTS while creating means the path is a directory.
-        if error.raw_os_error() == Some(80) && matches!(mode, OpenMode::Write | OpenMode::Append) {
-            return Err(synthetic("EISDIR"));
-        }
-        return Err(error);
+        return Err(io::Error::last_os_error());
     }
     // SAFETY: `handle` is a valid, owned file handle.
     Ok(unsafe { File::from_raw_handle(handle as _) })
@@ -280,11 +368,13 @@ pub fn rename(from: &str, to: &str) -> io::Result<()> {
 /// `fs__unlink`), and a read-only file is retried after making it writable.
 pub fn remove_file(path: &str) -> io::Result<()> {
     use std::os::windows::fs::FileTypeExt;
-    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink_dir()) {
+    let kind = std::fs::symlink_metadata(path)?.file_type();
+    if kind.is_symlink_dir() {
         return std::fs::remove_dir(path);
     }
     match std::fs::remove_file(path) {
-        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+        // Not for a link: that would change the file behind it.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied && !kind.is_symlink() => {
             let mut permissions = std::fs::metadata(path)?.permissions();
             #[allow(clippy::permissions_set_readonly_false)]
             permissions.set_readonly(false);
@@ -1191,18 +1281,16 @@ fn set_limits(job: HANDLE, flags: u32) -> bool {
 pub struct Group {
     /// The program, held so that its pid, which its children name as their parent, names no other process meanwhile.
     program: OwnedHandle,
-    /// `None` where no job could be set up (a parent job that forbids it, say): the program then runs without one,
-    /// ending the group reaches only what the walk from the program finds, and this process's end does not reach it.
-    job: Option<OwnedHandle>,
+    job: OwnedHandle,
 }
 
-/// The group of a program just started, in a job of its own where one can be set up; `spawn` makes it before the
-/// program runs.
+/// The group of a program just started, in a job of its own; `spawn` makes it before the program runs. Without a job
+/// nobody could say later whether everything of it stopped, so then the program never runs.
 pub fn group(program: &impl AsHandle) -> io::Result<Group> {
     // Before the job: a job dropped on a later failure would kill the program.
     let held = program.as_handle().try_clone_to_owned()?;
     Ok(Group {
-        job: own_job(&held).ok(),
+        job: own_job(&held)?,
         program: held,
     })
 }
@@ -1247,10 +1335,8 @@ impl Group {
         unsafe { TerminateProcess(self.program.as_raw_handle() as HANDLE, 1) };
         // Before the job ends: the walk opens each process on its way, which fails for one the job killed.
         kill_descendants(&self.program);
-        if let Some(job) = &self.job {
-            // SAFETY: a valid job handle while `self` lives.
-            unsafe { TerminateJobObject(job.as_raw_handle() as _, 1) };
-        }
+        // SAFETY: a valid job handle while `self` lives.
+        unsafe { TerminateJobObject(self.job.as_raw_handle() as _, 1) };
     }
 
     /// The program has exited. Whether it left anything running in its job.
@@ -1258,17 +1344,19 @@ impl Group {
         self.left() > 0
     }
 
+    /// Whether nothing in its job runs any more.
+    pub fn is_over(&self) -> bool {
+        self.left() == 0
+    }
+
     /// How many processes are left in the job.
-    pub fn left(&self) -> usize {
-        let Some(job) = &self.job else {
-            return 0;
-        };
+    fn left(&self) -> usize {
         // SAFETY: an all-zero information struct is valid.
         let mut left: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: a valid job handle and a correctly sized information struct for the call to fill.
         let asked = unsafe {
             QueryInformationJobObject(
-                job.as_raw_handle() as HANDLE,
+                self.job.as_raw_handle() as HANDLE,
                 JobObjectBasicAccountingInformation,
                 (&mut left as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
                 std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
@@ -1282,10 +1370,10 @@ impl Group {
     }
 }
 
-/// The job already holds what a command left behind, except the children of packaged apps, which leave every job. Windows
-/// does not show the environment of a process, so those are not found here.
-pub fn marked(_mark: &str) -> Vec<i32> {
-    Vec::new()
+/// How many processes are left in the groups. The job holds what a command left behind, except the children of packaged
+/// apps, which leave every job. Windows does not show the environment of a process, so those are not found.
+pub fn left<'a>(groups: impl Iterator<Item = &'a Group>, _mark: &str) -> usize {
+    groups.map(Group::left).sum()
 }
 
 pub fn kill_marked(_mark: &str) {}
@@ -1411,6 +1499,77 @@ pub fn read_dir(path: &str) -> io::Result<std::fs::ReadDir> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_files_on_the_own_drives_pass() {
+        for path in [
+            r"\\.\pipe\x",
+            r"//./pipe/x",
+            r"\\server\share\x",
+            r"//server/share",
+            r"\\?\UNC\server\share",
+            r"\??\pipe\x",
+            r"C:\a\CON",
+            r"C:\a\nul.txt",
+            "C:con",
+            "com1",
+            r"C:\a\LPT9 ",
+        ] {
+            assert_eq!(check_path(path).unwrap_err().code, "NOT_REGULAR", "{path}");
+        }
+        for path in [
+            r"C:\a\console.txt",
+            "C:/a/com",
+            r"C:\a\com10",
+            r"C:\a\b.con",
+            r"C:\",
+        ] {
+            check_path(path).unwrap();
+        }
+    }
+
+    // Found out on the file that was opened: a link on a drive may lead anywhere.
+    #[test]
+    fn reads_no_pipe_and_follows_no_link_where_it_must_not() {
+        let refused = open_reader(r"\\.\pipe\InitShutdown", false).unwrap_err();
+        assert_eq!(refused.code, "NOT_REGULAR");
+        let folder = mkdtemp(
+            &std::env::temp_dir()
+                .join("zack-hands-link-")
+                .to_string_lossy(),
+        );
+        let folder = folder.unwrap();
+        let (file, link) = (format!("{folder}\\file"), format!("{folder}\\link"));
+        std::fs::write(&file, "x").unwrap();
+        // Not every account may make one.
+        if std::os::windows::fs::symlink_file(&file, &link).is_ok() {
+            assert_eq!(open_reader(&link, true).unwrap_err().code, "SYMLINK");
+            open_reader(&link, false).unwrap();
+        }
+        open_reader(&file, true).unwrap();
+        let refused = crate::fs::open_reader(&folder, true).unwrap_err();
+        assert_eq!(refused.code, "EISDIR");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_running_program_is_never_counted_as_nothing() {
+        let launch = crate::sys::Launch {
+            cwd: &tmpdir(),
+            env: &Default::default(),
+            inherit_env: true,
+        };
+        let args = ["/c".into(), "ping -n 60 127.0.0.1 >nul".into()];
+        let (mut child, group) = spawn("cmd.exe", &args, &launch, Input::Null).unwrap();
+        assert!(!group.is_over() && left([&group].into_iter(), "") > 0);
+        group.end();
+        child.wait().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !group.is_over() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(left([&group].into_iter(), ""), 0);
+    }
 
     #[test]
     fn a_child_pipe_admits_only_this_user() {
@@ -1545,7 +1704,7 @@ mod tests {
         // SAFETY: the command's job handle and a correctly sized information struct for the call to fill.
         let queried = unsafe {
             QueryInformationJobObject(
-                group.job.as_ref().unwrap().as_raw_handle() as HANDLE,
+                group.job.as_raw_handle() as HANDLE,
                 JobObjectExtendedLimitInformation,
                 (&mut information as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,

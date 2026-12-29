@@ -2,6 +2,7 @@
 //! server). Unlike `exec`, the program reads input (`processWrite`, `processCloseStdin`, addressed by the `process`
 //! request's id) and output is raw bytes per stream; unlike `pty`, nothing is echoed, translated or merged.
 
+use crate::budget::Share;
 use crate::errors::Failure;
 use crate::exec::{
     Control, Ending, Groups, Message, launch as start, running, spawn_reader, start_waiter,
@@ -24,7 +25,8 @@ const EXIT_STDIO_GRACE: Duration = Duration::from_millis(100);
 
 /// Input for a program's stdin, in arrival order.
 enum Input {
-    Data(Vec<u8>),
+    /// The bytes and their part of what may wait here.
+    Data(Vec<u8>, Share),
     Close,
 }
 
@@ -52,17 +54,22 @@ impl ProcessRequest {
                 .as_str()
                 .ok_or_else(|| Failure::new("EINVAL", "process needs cwd"))?
                 .to_string(),
-            env: json["env"].as_object().cloned().unwrap_or_default(),
+            env: crate::exec::environment(json)?,
             inherit_env: json["inheritEnv"].as_bool().unwrap_or(true),
         })
     }
 }
 
 /// Queue input for the program's stdin; it is written in the order it arrives, without holding up other requests.
-pub fn write(processes: &Processes, json: &Value, payload: Vec<u8>) -> Result<Value, Failure> {
+pub fn write(
+    processes: &Processes,
+    json: &Value,
+    payload: Vec<u8>,
+    share: Share,
+) -> Result<Value, Failure> {
     running(processes, json, "process")?
         .input
-        .send(Input::Data(payload))
+        .send(Input::Data(payload, share))
         .map_err(|_| Failure::new("EBADF", "the program's stdin is closed"))?;
     Ok(json!({}))
 }
@@ -138,7 +145,7 @@ pub fn run(
         thread::Builder::new().spawn(move || {
             for input in inputs {
                 match input {
-                    Input::Data(bytes) => {
+                    Input::Data(bytes, _share) => {
                         if !stdin.write_all(&bytes, &stop) {
                             return;
                         }
@@ -154,10 +161,11 @@ pub fn run(
     }
     if let Err((child, error)) = start_waiter(
         child,
-        Some(Ending {
+        Ending {
             groups: groups.clone(),
             registered,
-        }),
+            keeps: false,
+        },
         sender.clone(),
     ) {
         return Err(abandon(child, error));
@@ -212,12 +220,14 @@ pub fn run(
         };
         match receiver.recv_timeout(wait) {
             Ok(Message::Data(stream, bytes)) => {
+                let read = bytes.len();
                 output.bulk(Frame::with_payload(
                     EVENT,
                     id,
                     json!({ "kind": "output", "stream": names[stream] }),
                     bytes,
                 ));
+                gate.queued(read);
                 if status.is_some() {
                     idle_until = Some(Instant::now() + EXIT_STDIO_GRACE);
                 }

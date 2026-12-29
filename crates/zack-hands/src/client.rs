@@ -14,10 +14,14 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
-/// Bytes of one request nobody took yet, beyond which it is cancelled: the output of the far side has no end.
+/// Bytes of one request nobody took yet, beyond which it is stopped: the output of the far side has no end.
 const UNREAD_LIMIT: usize = 64 * 1024 * 1024;
 /// Bytes read or written per request.
 const CHUNK: usize = 1024 * 1024;
+/// Bytes of the first read of a file: often its beginning is enough.
+const FIRST_CHUNK: u64 = 64 * 1024;
+/// The largest file `read` hands over as a whole.
+const MAX_CONTENT: usize = 64 * 1024 * 1024;
 
 /// The other machine's session. Clones are the same connection.
 #[derive(Clone)]
@@ -111,15 +115,15 @@ impl Client {
         }
         calls.waiting.insert(id, (sender, unread.clone()));
         drop(calls);
-        self.0
-            .output
-            .control(Frame::with_payload(REQUEST, id, json, payload));
-        Ok(Call {
+        let call = Call {
             client: self.clone(),
             id,
             frames,
             unread,
-        })
+        };
+        let request = Frame::with_payload(REQUEST, id, json, payload);
+        self.0.output.request(request)?;
+        Ok(call)
     }
 
     /// Asks and waits for the answer.
@@ -132,21 +136,55 @@ impl Client {
         }
     }
 
-    /// The content of a file.
+    /// The content of a file of at most 64 MiB; `read_to` takes any.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        let mut content = Vec::new();
+        self.read_to(path, |part| {
+            content.extend_from_slice(part);
+            content.len() <= MAX_CONTENT
+        })?;
+        if content.len() > MAX_CONTENT {
+            return Err(Failure::new(
+                "EFBIG",
+                format!("{path} is larger than 64 MiB: read a part of it"),
+            ));
+        }
+        Ok(content)
+    }
+
+    /// Hands over a file piece by piece, as long as `take` wants more. What is added to the file meanwhile is left out,
+    /// so a log that grows has an end, too.
+    pub fn read_to(&self, path: &str, mut take: impl FnMut(&[u8]) -> bool) -> Result<(), Failure> {
         let open = self.ask(json!({ "op": "open", "path": path }), Vec::new())?;
         let handle = &open.json["handle"];
-        let mut content = Vec::new();
+        // The files of `/proc` say 0 and have content.
+        let size = open.json["info"]["size"].as_u64().filter(|&size| size > 0);
+        let (mut offset, mut length) = (0, FIRST_CHUNK);
         let read = loop {
-            let json = json!({ "op": "pread", "handle": handle, "offset": content.len(), "length": CHUNK });
+            let wanted = size.map_or(length, |size| length.min(size - offset));
+            if wanted == 0 {
+                break Ok(());
+            }
+            let json =
+                json!({ "op": "pread", "handle": handle, "offset": offset, "length": wanted });
             match self.ask(json, Vec::new()) {
-                Ok(part) if part.payload.is_empty() => break Ok(content),
-                Ok(part) => content.extend_from_slice(&part.payload),
+                Ok(part) => {
+                    if part.payload.is_empty() || !take(&part.payload) {
+                        break Ok(());
+                    }
+                    offset += part.payload.len() as u64;
+                    length = (length * 2).min(CHUNK as u64);
+                }
                 Err(failure) => break Err(failure),
             }
         };
-        self.ask(json!({ "op": "close", "handle": handle }), Vec::new())?;
+        self.close(handle);
         read
+    }
+
+    /// Lets go of a file over there. It does with the session at the latest, so a failure means nothing.
+    fn close(&self, handle: &Value) {
+        let _ = self.ask(json!({ "op": "close", "handle": handle }), Vec::new());
     }
 
     /// What is in a folder, as `readdir` describes it.
@@ -168,30 +206,47 @@ impl Client {
                 Err(failure) => break Err(failure),
             }
         };
-        self.ask(json!({ "op": "close", "handle": handle }), Vec::new())?;
+        self.close(handle);
         read
     }
 
-    /// Writes a file and the folders it needs. A large one changes only once all of it has arrived.
+    /// Writes a file and the folders it needs. It changes only once all of the content has arrived.
     pub fn write(&self, path: &str, content: &[u8]) -> Result<(), Failure> {
+        self.write_while(path, content, || true)
+    }
+
+    /// Like `write`, unless it is no longer `wanted` before all of it is there: then the file stays as it is.
+    pub fn write_while(
+        &self,
+        path: &str,
+        content: &[u8],
+        wanted: impl Fn() -> bool,
+    ) -> Result<(), Failure> {
+        let send = |json: Value, payload: &[u8]| match wanted() {
+            true => self.ask(json, payload.to_vec()),
+            false => Err(Failure::new("aborted", "aborted")),
+        };
         let (first, rest) = content.split_at(content.len().min(CHUNK));
         let mut json = json!({ "op": "write", "path": path });
         if rest.is_empty() {
-            return self.ask(json, first.to_vec()).map(|_| ());
+            return send(json, first).map(drop);
         }
         json["stage"] = json!(true);
         json["size"] = json!(content.len());
-        let staged = self.ask(json, first.to_vec())?;
+        let staged = send(json, first)?;
         let handle = &staged.json["handle"];
-        for (index, chunk) in rest.chunks(CHUNK).enumerate() {
-            let offset = (index + 1) * CHUNK;
-            self.ask(
-                json!({ "op": "stageChunk", "handle": handle, "offset": offset }),
-                chunk.to_vec(),
-            )?;
+        let written = (|| {
+            for (index, chunk) in rest.chunks(CHUNK).enumerate() {
+                let offset = (index + 1) * CHUNK;
+                let json = json!({ "op": "stageChunk", "handle": handle, "offset": offset });
+                send(json, chunk)?;
+            }
+            send(json!({ "op": "commit", "handle": handle }), &[]).map(drop)
+        })();
+        if written.is_err() {
+            self.close(handle);
         }
-        self.ask(json!({ "op": "commit", "handle": handle }), Vec::new())?;
-        Ok(())
+        written
     }
 
     /// Ends the session over there and waits for its word that everything stopped. An error means that nobody knows:
@@ -238,7 +293,8 @@ impl Client {
                 _ => Why::Asked,
             };
             // Without a number nobody knows what is left, which is not the same as nothing.
-            let left = frame.json["left"].as_u64().unwrap_or(1) as usize;
+            let left = frame.json["left"].as_u64().unwrap_or(1);
+            let left = usize::try_from(left).unwrap_or(usize::MAX);
             return self.over(Ok(Stopped { why, left }));
         }
         let mut calls = self.0.calls.lock().unwrap();
@@ -247,8 +303,17 @@ impl Client {
             return;
         };
         let answered = matches!(frame.kind, RESULT | ERROR);
-        let waiting = unread.fetch_add(frame.payload.len(), Ordering::SeqCst);
-        let given_up = sender.send(frame).is_err() || waiting > UNREAD_LIMIT;
+        let waiting = unread.fetch_add(frame.size, Ordering::SeqCst);
+        let mut given_up = sender.send(frame).is_err();
+        if waiting > UNREAD_LIMIT && !answered {
+            // Not as if the session were over: whoever reads on learns why there is no more.
+            let failure = Failure::new(
+                "output_limit",
+                "More than 64 MiB of output waited to be read. Only this command was stopped, everything else goes on.",
+            );
+            let _ = sender.send(Frame::new(ERROR, id, failure.to_json()));
+            given_up = true;
+        }
         if answered || given_up {
             calls.waiting.remove(&id);
         }
@@ -283,7 +348,7 @@ impl Call {
     }
 
     fn taken(&self, frame: Frame) -> Result<Event, Failure> {
-        self.unread.fetch_sub(frame.payload.len(), Ordering::SeqCst);
+        self.unread.fetch_sub(frame.size, Ordering::SeqCst);
         match frame.kind {
             RESULT => Ok(Event::Done(frame)),
             ERROR => Err(Failure::from_json(&frame.json)),
