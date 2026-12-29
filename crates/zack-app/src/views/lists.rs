@@ -73,7 +73,7 @@ pub fn form(s: &State, size: (f32, f32)) -> El {
     let pictures = icons::VIEW.iter().map(|i| {
         let active = i.name == now;
         let e = row()
-            .size(28.0, 28.0)
+            .size(26.0, 28.0)
             .items_center()
             .justify_center()
             .radius(6.0)
@@ -114,7 +114,7 @@ pub fn form(s: &State, size: (f32, f32)) -> El {
                 .role("radiogroup")
                 .label(t!("linear-lists.picture"))
                 .flex_wrap()
-                .gap(2.0)
+                .gap(0.0)
                 .ml(-6.0)
                 .children(pictures),
         )
