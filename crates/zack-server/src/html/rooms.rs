@@ -903,7 +903,7 @@ async fn keep(app: &App, caller: &Caller, form: &Form, id: Id) -> Result<Respons
     let one = said.iter().find(|one| one.n == n && one.outside());
     let one = one.ok_or(ErrorCode::NotFound)?;
     // As a program outside would read it: every line marked, and nothing in it hidden.
-    let (who, marked) = (plain::named(&one.who), plain::quoted(&one.text));
+    let (who, marked) = (plain::named(&one.who), crate::quoted(&one.text));
     let place = format!("{}{PATH}/{id}#m{n}", app.core.public_origin);
     let head = if one.program {
         t!("rooms.wrote_with_ai", name = who)

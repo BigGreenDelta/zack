@@ -38,12 +38,21 @@ pub enum Do {
     Save,
     /// The cycles that are over.
     Earlier,
+    /// What stands folded below the head of a project page. Again closes it.
+    Below(String, Below),
     /// The issues and milestones of a project on the timeline.
     Unfold(String),
     Scale(Scale),
     Today,
     /// What was dragged stays where it was put.
     Put(Drag),
+}
+/// What a project has besides its issues. One of them is open at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Below {
+    Pages,
+    Said,
+    Worth,
 }
 impl From<Do> for Act {
     fn from(act: Do) -> Self {
@@ -67,6 +76,7 @@ impl Do {
             Do::NewMilestone(i) => Do::NewMilestone(p(i)),
             Do::NewCycle(i) => Do::NewCycle(p(i)),
             Do::Unfold(i) => Do::Unfold(p(i)),
+            Do::Below(i, v) => Do::Below(p(i), v),
             Do::Put(d) => Do::Put(d.named(db)),
             x => x,
         }
@@ -259,6 +269,7 @@ pub struct Local {
     stood: String,
     /// The cycles that are over are unfolded.
     pub earlier: bool,
+    pub below: Option<(String, Below)>,
     /// Projects whose issues stand on the timeline.
     pub open: HashSet<String>,
     /// What stood there when the field or the form opened. News that comes while a person types is
@@ -385,7 +396,16 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
         On::Project(id) if s.db.project(id).is_some() => {
             let id = || s.db.lasting_project(id);
             let day = "date datum tag";
-            vec![
+            let worth = (s.db.is_admin() && !s.off(zack_proto::parts::Part::Time)).then(|| {
+                row(
+                    &icons::CLOCK,
+                    t!("calm.rate_and_budget"),
+                    t!("time.billable"),
+                    1,
+                    Do::Below(id(), Below::Worth),
+                )
+            });
+            let mut all = vec![
                 row(
                     &icons::PROJECT,
                     t!("actions.rename"),
@@ -449,7 +469,9 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
                     2,
                     Do::NewCycle(id()),
                 ),
-            ]
+            ];
+            all.extend(worth);
+            all
         }
         On::Milestone(id) if s.milestone(id).is_some() => {
             let edit = |part| Do::EditMilestone(id.clone(), part);
@@ -1375,6 +1397,12 @@ impl State {
                 }
             }
             Do::Earlier => self.plan.earlier = !self.plan.earlier,
+            Do::Below(id, what) => {
+                self.visit(&id);
+                let id = self.db.lasting_project(&id);
+                let new = Some((id, what));
+                self.plan.below = if self.plan.below == new { None } else { new };
+            }
             Do::Unfold(id) => {
                 let id = self.db.lasting_project(&id);
                 if !self.plan.open.remove(&id) {

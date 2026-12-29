@@ -6,7 +6,6 @@ use crate::actions::{self, On};
 use crate::document;
 use crate::icons;
 use crate::model::*;
-use crate::state::adding::Add;
 use crate::state::voice::Place;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
@@ -179,7 +178,9 @@ fn screen(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     if let Some((label, a)) = more {
         top = top.child(button(t, Kind::Quiet, None, label, "", act(a)));
     }
-    if s.wiki.history.is_none() && s.changed_page().is_none() {
+    // It writes where the caret is.
+    let writes = s.wiki.ed.focus.is_some() || s.speech.at() == Some(Place::Page);
+    if writes && s.wiki.history.is_none() && s.changed_page().is_none() {
         top = top.children(mic(s, Place::Page));
     }
     let e = button(
@@ -537,21 +538,26 @@ fn tree(s: &State, width: f32) -> El {
             });
         focusable(e, t)
     });
-    let new = |icon, text, press| {
-        let e = row()
-            .h(30.0)
-            .px(8.0)
-            .gap(9.0)
-            .items_center()
-            .radius(6.0)
-            .hover_fill(t.hover)
-            .child(ic(icon, 14.0, t.ink3))
-            .child(cut(text, BODY, t.ink3))
-            .role("button")
-            .label(text)
-            .on_press(on(press));
-        focusable(e.key(text), t)
-    };
+    let new = row()
+        .h(30.0)
+        .px(8.0)
+        .gap(9.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .radius(6.0)
+        .hover_fill(t.hover)
+        .child(ic(&icons::PLUS, 14.0, t.ink3))
+        .child(cut(t!("wiki.new_page_2"), BODY, t.ink3))
+        .key("page-new")
+        .role("button")
+        .label(t!("wiki.new_page_2"))
+        .on_press(on(act(Do::New(None, false))));
+    let other = icon_button(t, &icons::MORE, t!("calm.other_ways"), act(Do::NewMenu));
+    let new = row()
+        .items_center()
+        .child(focusable(new, t))
+        .child(other.key("page-new-more"));
     // What is dropped below the list goes to the top level.
     let top = s.wiki.nest.as_deref() == Some("");
     let mut rest = col().grow(1.0).min_h(40.0).key("tree-top");
@@ -650,21 +656,7 @@ fn tree(s: &State, width: f32) -> El {
         .role("tree")
         .label(t!("state.pages"))
         .children(list)
-        .child(new(
-            &icons::PLUS,
-            t!("wiki.new_page_2"),
-            act(Do::New(None, false)),
-        ))
-        .child(new(
-            &icons::LOCK,
-            t!("wiki.new_private_page"),
-            act(Do::New(None, true)),
-        ))
-        .child(new(
-            &icons::FOLDER,
-            t!("voice.add_documents"),
-            Act::Adding(Add::Open(None)),
-        ))
+        .child(new)
         .child(rest)
 }
 

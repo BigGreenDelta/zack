@@ -125,16 +125,6 @@ pub fn needs(input: &Input) -> Needs {
         _ => Needs::Rights,
     }
 }
-/// Whether this lets somebody have or do something that they could not before. A no is none.
-pub fn is_yes(input: &Input) -> bool {
-    match input {
-        Input::ProposalResolve(v) => v.decision == Review::Approve,
-        Input::KeyRevoke(_) => false,
-        Input::KeyGrant(v) => v.decision == Review::Approve,
-        Input::KeyExtend(_) | Input::KeyCollection(_) | Input::KeySet(_) => true,
-        input => needs(input) != Needs::Rights,
-    }
-}
 /// A verified identity. `principal.private` is set by a bound proof, and by the page that takes
 /// a key value from a browser session.
 #[derive(Clone)]
@@ -152,6 +142,8 @@ pub struct Caller {
     /// End of this credential. API tokens end by revocation only.
     pub expires_at: Option<Time>,
     scopes: Vec<String>,
+    /// The system of a browser, if it says the same now as when its person signed in.
+    pub(crate) system: Option<&'static str>,
 }
 impl Caller {
     #[cfg(test)]
@@ -173,6 +165,7 @@ impl Caller {
             family: None,
             expires_at: None,
             scopes: Vec::new(),
+            system: None,
         }
     }
     pub fn owner(&self) -> Owner {
@@ -244,6 +237,7 @@ impl Caller {
 
 struct Session {
     caller: Caller,
+    label: String,
     proof_key: Vec<u8>,
     digest: Option<Vec<u8>>,
 }
@@ -258,7 +252,7 @@ async fn session(
 ) -> Result<Session, ErrorCode> {
     let mut tx = app.scoped(workspace, Id::nil()).await?;
     let row = sqlx::query(&format!(
-        "SELECT a.id,a.kind,a.role,a.name,c.scopes,c.proof_public_key,w.access_epoch,w.sync_seq,
+        "SELECT a.id,a.kind,a.role,a.name,c.scopes,c.device_label,c.proof_public_key,w.access_epoch,w.sync_seq,
                 f.expires_at,f.current_digest,
                 (SELECT o.name FROM actors o WHERE o.workspace_id=a.workspace_id AND o.id=a.owner_id) AS of,
                 coalesce(c.last_used_at<now()-interval '10 minutes',true) AS stale
@@ -309,7 +303,9 @@ async fn session(
             family,
             expires_at: family.and(row.get("expires_at")),
             scopes: row.get("scopes"),
+            system: None,
         },
+        label: row.get("device_label"),
         proof_key: row.get("proof_public_key"),
         digest: row.get("current_digest"),
     })
@@ -325,6 +321,7 @@ pub(crate) async fn recheck(app: &App, caller: &Caller) -> Result<Caller, ErrorC
         .await?
         .caller;
     fresh.expires_at = caller.expires_at;
+    fresh.system = caller.system;
     if fresh.principal.actor != p.actor {
         return Err(ErrorCode::Unauthenticated);
     }
@@ -397,8 +394,14 @@ pub(crate) fn open_refresh(app: &App, token: &str) -> Option<Refresh> {
     })
 }
 
-/// Identity of a request. `body` is covered by the installation proof.
+/// Identity of a request. `body` is covered by the installation proof. What a person may not send from a computer that an
+/// agent uses ends here.
 pub async fn authenticate(app: &App, parts: &Parts, body: &[u8]) -> Result<Caller, ErrorCode> {
+    let caller = identity(app, parts, body).await?;
+    crate::gate::enter(app, parts, &caller).await?;
+    Ok(caller)
+}
+async fn identity(app: &App, parts: &Parts, body: &[u8]) -> Result<Caller, ErrorCode> {
     let Some(value) = parts.headers.get(header::AUTHORIZATION) else {
         return browser(app, parts).await;
     };
@@ -458,7 +461,9 @@ async fn browser(app: &App, parts: &Parts) -> Result<Caller, ErrorCode> {
     {
         return Err(ErrorCode::Unauthenticated);
     }
-    Ok(found.caller)
+    let mut caller = found.caller;
+    caller.system = crate::html::system(parts, &found.label);
+    Ok(caller)
 }
 
 /// A v1 `zk_` token. It gets one durable connection so receipts and audit work.
@@ -1249,7 +1254,8 @@ mod tests {
                 .extend(rest.as_object().unwrap().clone());
             let operation = zack_proto::OPERATIONS.iter().find(|op| op.name == name);
             let input = operation.unwrap().parse(input.to_string().as_bytes(), true);
-            super::is_yes(&input.unwrap_or_else(|e| panic!("{name}: {e:?}")))
+            let input = input.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            crate::gate::weigh(&input) == crate::gate::Word::Yes
         };
         for (decision, yes) in [("approve", true), ("reject", false)] {
             let decided = json!({"decision":decision});

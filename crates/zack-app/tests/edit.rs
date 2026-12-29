@@ -247,7 +247,7 @@ fn what_cannot_be_added_says_why() {
 fn a_drawing_becomes_a_picture_under_the_issue() {
     use zack_app::state::pad;
     let mut ui = Ui::open();
-    ui.click("draw");
+    ui.run(pad::Do::Open.into());
     ui.click("pad-add");
     assert!(ui.s().ov.is_some(), "nothing drawn, nothing to add");
     let (x, y) = ui.at("pad");
@@ -266,7 +266,7 @@ fn a_drawing_becomes_a_picture_under_the_issue() {
     assert!(one > 300, "{one}");
     // Closing keeps it.
     ui.run(Act::CloseOverlay);
-    ui.click("draw");
+    ui.run(pad::Do::Open.into());
     assert_eq!(dark(&ui), one);
     ui.click("pad-add");
     assert!(ui.s().ov.is_none());
@@ -275,7 +275,7 @@ fn a_drawing_becomes_a_picture_under_the_issue() {
     let size = [pad::WIDE as usize, pad::HIGH as usize];
     let seen = ui.s().picture(file.id).unwrap().size;
     assert_eq!(seen.map(|n| n as usize), size);
-    ui.click("draw");
+    ui.run(pad::Do::Open.into());
     assert!(ui.s().pad.is_empty(), "the next one starts on white paper");
 }
 
@@ -422,4 +422,13 @@ fn history_folds_a_burst_and_each_line_of_it_can_be_taken_back() {
     let lines = ui.s().past_lines(&[]);
     assert_eq!(lines.len(), 4);
     assert!(lines[1..].iter().all(|l| l.inner && l.undo.is_some()));
+
+    // The same lines for a German reader, with their day.
+    thread_local!(static SPOKEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+    zack_i18n::ASKED.get_or_init(|| || SPOKEN.get());
+    SPOKEN.set(Some(1));
+    let lines = ui.s().past_lines(&[]);
+    assert_eq!(lines[0].text, "Jemand: 3 Ereignisse");
+    let due = "Jemand hat das Fälligkeitsdatum für ein Issue auf Fr., 8. Jan. gesetzt";
+    assert_eq!(lines[3].text, due);
 }

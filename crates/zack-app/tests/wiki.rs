@@ -184,7 +184,7 @@ fn undo_goes_back_to_the_first_byte_and_redo_returns() {
 fn the_first_save_of_a_new_page_leaves_caret_and_menu_alone() {
     for mark in ["/", "[["] {
         let mut ui = Ui::of("");
-        ui.click("New page");
+        ui.click("page-new");
         ui.write("Zahlungen\nHello\n");
         ui.write(mark);
         for n in 0..90 {
@@ -274,7 +274,7 @@ fn two_versions_of_a_line_wait_for_a_person() {
 #[test]
 fn pages_are_made_moved_and_archived_with_undo() {
     let mut ui = Ui::of("x\n");
-    ui.click("New page");
+    ui.click("page-new");
     ui.write("Über Größe\nText");
     ui.md();
     assert_eq!(ui.0.state.page, "ueber-groesse");
@@ -515,7 +515,7 @@ fn cut_and_paste_of_a_whole_page_changes_nothing() {
     // The same into a new page, from a copy.
     ui.pick_all();
     ui.cmd('c');
-    ui.click("New page");
+    ui.click("page-new");
     ui.write("Copy\n");
     ui.cmd('v');
     assert_eq!(ui.md().trim_end(), ALL);

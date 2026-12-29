@@ -24,7 +24,7 @@ fn walk(root: &Value, schema: &Value, at: &[String], open: &mut Vec<String>, out
         }
     }
     for (name, field) in schema["properties"].as_object().into_iter().flatten() {
-        let at = [at, &[name.clone()]].concat();
+        let at = [at, std::slice::from_ref(name)].concat();
         out.insert(at.clone());
         walk(root, field, &at, open, out);
     }

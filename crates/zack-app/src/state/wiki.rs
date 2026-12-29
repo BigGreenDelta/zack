@@ -21,6 +21,8 @@ const PROVE: &str = "An agent has to say what supports it";
 pub enum Do {
     /// A page below another one, or at the top. Private or not, that it stays.
     New(Option<String>, bool),
+    /// The less common ways to a page: a private one, and out of documents.
+    NewMenu,
     Menu(String),
     Rename(String),
     Move(String, Option<String>),
@@ -1163,6 +1165,21 @@ impl State {
                 self.wiki_sync();
                 self.wiki.title = TextEdit::new(String::new());
                 self.wiki.want = Some(TITLE.into());
+            }
+            Do::NewMenu => {
+                let item = |icon, text: &str, act| MenuItem {
+                    glyph: Glyph::Icon(icon),
+                    text: text.into(),
+                    on: false,
+                    act,
+                };
+                let private = Act::Wiki(Do::New(None, true));
+                let papers = Act::Adding(super::adding::Add::Open(None));
+                let items = vec![
+                    item(&icons::LOCK, t!("wiki.new_private_page"), private),
+                    item(&icons::FOLDER, t!("voice.add_documents"), papers),
+                ];
+                self.menu(About::Nothing, "", "page-new-more", items);
             }
             Do::Menu(page) => {
                 let Some(p) = self.db.page(&page) else { return };

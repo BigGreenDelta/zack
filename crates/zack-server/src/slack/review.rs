@@ -228,9 +228,11 @@ async fn private_redacts_existing_and_queued() {
     l.drain().await;
     let f = l.fake.lock().unwrap();
     assert!(!f.posts[2].1.to_string().contains("Hidden"));
+    assert!(!f.posts[2].1.to_string().contains("worker"));
     for original in &f.posts[..2] {
         assert!(f.edits.iter().any(|e| e["ts"] == original.1["ts"]
             && !e.to_string().contains("Hidden")
+            && !e.to_string().contains("worker")
             && !e.to_string().contains("zack.answer")));
     }
 }
@@ -763,6 +765,29 @@ async fn transient_failures_retry_for_a_day_and_while_questions_are_open() {
 }
 
 #[tokio::test]
+async fn draining_waits_for_a_busy_workspace_rollback() {
+    use sqlx::Connection;
+
+    let l = setup().await;
+    l.issue(l.b.actor).await;
+    // Keep this connection out of the pool. A rollback left for the pool to
+    // flush would still hold the lock when another connection claims the job.
+    let mut connection = l.db.acquire().await.unwrap();
+    let tx = connection.begin().await.unwrap();
+    let result: Result<(), Failure> = prepare(tx, l.ws, async |tx| {
+        sqlx::query("UPDATE notification_outbox SET status='skipped' WHERE workspace_id=$1")
+            .bind(l.ws)
+            .execute(&mut **tx)
+            .await?;
+        Err(Skip("no_message"))
+    })
+    .await;
+    assert!(matches!(result, Err(Skip("no_message"))));
+    assert!(tick(&l.app, l.ws).await.unwrap());
+    assert_eq!(l.fake.lock().unwrap().posts.len(), 1);
+}
+
+#[tokio::test]
 async fn quiet_hours_collapse_repeated_completions() {
     let l = setup().await;
     let id = l.issue(l.b.actor).await;
@@ -1020,7 +1045,10 @@ async fn hidden_characters() {
         assert_eq!(text.contains("zack.answer"), answers, "{question}");
         assert_eq!(text.contains("zack.write"), answers, "{question}");
         let seen = zack_proto::card::spelled(question);
-        assert_eq!(msg["blocks"][0]["text"]["text"], seen.as_ref());
+        assert_eq!(
+            msg["blocks"][0]["text"]["text"],
+            format!("worker asks\n{seen}")
+        );
         if answers {
             let label = &msg["blocks"][1]["elements"][0]["text"]["text"];
             assert_eq!(label, "Go ➡\\u{fe0e}");

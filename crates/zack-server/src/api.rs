@@ -17,7 +17,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 use zack_core::{
     Deadline, Envelope, Output,
     access::{Viewer, Why, why, wrong_field},
-    audit, machines,
+    audit,
     rights::{self, Outline},
     sync,
 };
@@ -120,13 +120,7 @@ pub(crate) async fn run(
         Input::Search(v) => !parts::narrow(v, &off),
         _ => false,
     };
-    // The pages in the browser asked already, and they know the browser.
-    if caller.human && caller.via != auth::Via::Cookie && auth::is_yes(&input) {
-        let p = caller.principal;
-        let mut tx = app.scoped(p.workspace, p.actor).await?;
-        let here = machines::Place::Connection(p.connection);
-        machines::refuse_driven(&mut tx, p.workspace, p.actor, here).await?;
-    }
+    crate::gate::word(app, caller, &input).await?;
     let read = op.kind == Kind::Read;
     // Taken before a read, so the data is at least as new as its sequence.
     let before = if read {

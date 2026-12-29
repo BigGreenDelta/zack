@@ -9,6 +9,7 @@ mod attachments;
 pub mod auth;
 pub mod calls;
 mod folders;
+mod gate;
 pub mod github;
 mod google;
 pub mod health;
@@ -270,6 +271,21 @@ pub(crate) fn nearest<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str>
     line.rsplit(',').next().map(str::trim)
 }
 pub(crate) use zack_proto::card::{deceives, deceiving, hides, spelled};
+
+/// Every line marked as somebody else's, so none of them can pass for a line of this page.
+pub(crate) fn quoted(text: &str) -> String {
+    let text = crate::spelled(text);
+    let line = |line: &str| {
+        let shown: String = line.chars().filter(|c| !c.is_control()).collect();
+        format!("> {shown}\n")
+    };
+    // What some programs show as the end of a line is one here.
+    let ends = [
+        '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}',
+    ];
+    text.replace("\r\n", "\n").split(ends).map(line).collect()
+}
+
 pub(crate) fn peer_ip(extensions: &Extensions) -> Option<IpAddr> {
     let info = extensions.get::<ConnectInfo<SocketAddr>>()?;
     Some(info.0.ip().to_canonical())
@@ -354,6 +370,12 @@ pub(crate) fn problem(code: ErrorCode, message: Option<String>) -> ApiError {
         ErrorCode::Unavailable => "The operation could not finish.",
     };
     let mut error = ApiError::from(code);
+    if (code, &message) == (ErrorCode::Forbidden, &None)
+        && zack_core::access::why() == Some(zack_core::access::Why::Driven)
+    {
+        (error.message, error.next_step) = (api::DRIVEN.into(), api::DRIVEN_NEXT.into());
+        return error;
+    }
     error.message = message.unwrap_or_else(|| default.into());
     error.retry_after_ms = match code {
         ErrorCode::RateLimited => Some(5_000),
@@ -458,7 +480,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     let relay = road::relay::Relay::new(core.pool.clone(), config.workspace, &address)
         .expect("a public origin is an address");
     let app = Arc::new(App {
-        relay: relay.clone(),
+        relay,
         computers: tokio::sync::watch::Sender::new(0),
         keys: keys::KeyRing::new(core.root.as_ref()),
         limiter: private::Limiter::default(),
@@ -492,6 +514,11 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
             }
         });
     }
+    serve(app)
+}
+/// Every way in.
+fn serve(app: Arc<App>) -> Router {
+    let relay = app.relay.clone();
     Router::new()
         .merge(api::routes())
         .merge(attachments::routes())

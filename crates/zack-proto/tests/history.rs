@@ -1,6 +1,6 @@
 //! Every sentence, as a person reads it.
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tear_pbt::prelude::*;
 use zack_proto::history::{Names, Part, folded, sentence};
@@ -1351,4 +1351,103 @@ fn a_translation_can_reorder_the_slots() {
         plain(&sentence(&e, &German)),
         "Mira hat Z-12 nach Done verschoben"
     );
+}
+
+/// The German of the catalog, for a reader who sees what `reader` sees.
+struct German<'a> {
+    reader: &'a Reader,
+    words: &'a BTreeMap<String, String>,
+}
+impl Names for German<'_> {
+    fn person(&self, who: Id) -> Option<String> {
+        self.reader.person(who)
+    }
+    fn issue(&self, issue: Id) -> Option<u32> {
+        self.reader.issue(issue)
+    }
+    fn private(&self, issue: Id) -> bool {
+        self.reader.private(issue)
+    }
+    fn name(&self, kind: &str, thing: Id) -> Option<String> {
+        self.reader.name(kind, thing)
+    }
+    fn open(&self) -> Option<Id> {
+        self.reader.open()
+    }
+    fn say(&self, english: &'static str) -> &'static str {
+        let german = self.words.get(english);
+        let german = german.unwrap_or_else(|| panic!("no key `history.*` says “{english}”"));
+        assert_ne!(german, english);
+        german.clone().leak()
+    }
+}
+fn german() -> BTreeMap<String, String> {
+    let read = |language: &str| -> BTreeMap<String, String> {
+        let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("../zack-i18n/locales/all");
+        let all = std::fs::read_to_string(all.join(language)).unwrap();
+        serde_json::from_str(&all).unwrap()
+    };
+    let (english, german) = (read("en.json"), read("de.json"));
+    let told = english
+        .into_iter()
+        .filter(|(key, _)| key.starts_with("history."));
+    told.map(|(key, english)| (english, german[&key].clone()))
+        .collect()
+}
+
+/// Every known event, alone and folded, in the feed and on the issue itself. A person, an issue
+/// or a thing that this reader does not see has its German word too.
+#[test]
+fn every_event_has_its_german() {
+    let words = german();
+    for (event, english) in examples() {
+        for reader in [FEED, ON_Z12] {
+            let unseen = Event {
+                actor: id(PRIVATE),
+                ..event.clone()
+            };
+            let reader = German {
+                reader: &reader,
+                words: &words,
+            };
+            for all in [
+                sentence(&event, &reader),
+                sentence(&unseen, &reader),
+                folded(&[event.clone(), event.clone()], &reader),
+                folded(&[event.clone(), unseen.clone()], &reader),
+            ] {
+                let said = plain(&all);
+                assert!(!said.contains('{') && said != english, "{said}");
+            }
+        }
+    }
+}
+
+/// The German has no slot that the English does not fill, and nothing in the source is left out.
+#[test]
+fn the_german_of_the_history_fits_its_source() {
+    let words = german();
+    let slots = |text: &str| -> BTreeSet<String> {
+        let all = text.split('{').skip(1);
+        all.map(|slot| slot.split('}').next().unwrap().to_owned())
+            .collect()
+    };
+    let source = include_str!("../src/history.rs");
+    for (english, german) in &words {
+        assert!(
+            source.contains(&format!("{english:?}")),
+            "nobody says “{english}”"
+        );
+        // These come from the event itself and are always there.
+        let mut known = slots(english);
+        known.extend(["actor", "it", "of", "on", "to", "from"].map(String::from));
+        assert!(slots(german).is_subset(&known), "{german}");
+    }
+    let code = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"));
+    let texts = code.flat_map(|line| line.split('"').skip(1).step_by(2));
+    for text in texts.filter(|text| text.contains("{actor}") || text.contains("{n}")) {
+        assert!(words.contains_key(text), "no key `history.*` says “{text}”");
+    }
 }

@@ -363,8 +363,8 @@ pub(super) fn kept(p: &Pending, remote: &Value) -> Option<Kept> {
         _ => Some(
             remote["message"]
                 .as_str()
-                .unwrap_or(t!("pages.the_server_refused_it"))
-                .into(),
+                .map_or(t!("pages.the_server_refused_it").into(), zack_i18n::worded)
+                .into_owned(),
         ),
     };
     let (base, mine) = (Text::of(base), Text::of(input));
@@ -1033,8 +1033,8 @@ impl Worker {
                 Ok(mut v) => Ok(v["data"].take()),
                 Err(Fail::No(e)) => Err(e["message"]
                     .as_str()
-                    .unwrap_or(t!("pages.no_answer"))
-                    .to_string()),
+                    .map_or(t!("pages.no_answer").into(), zack_i18n::worded)
+                    .into_owned()),
                 Err(_) => Err(t!("pages.history_needs_a_connection").to_string()),
             };
             self.asks.remove(0);

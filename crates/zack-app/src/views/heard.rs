@@ -86,17 +86,15 @@ fn line(s: &State, x: &Heard) -> El {
 pub fn section(s: &State, p: &Project) -> Option<El> {
     let t = &s.t;
     let said = s.heard.as_ref().filter(|h| h.of(p))?;
-    let head = txt(t!("slack.elsewhere"), BOLD, t.ink).mb(4.0);
     let e = col()
-        .mt(24.0)
+        .mt(4.0)
         .key("heard")
         .role("group")
         .label(t!("slack.elsewhere"));
     let Some((lines, total)) = &said.lines else {
-        return said.failed.then(|| {
-            e.child(head)
-                .child(para(t!("slack.cannot_be_loaded"), BODY, t.ink2))
-        });
+        return said
+            .failed
+            .then(|| e.child(para(t!("slack.cannot_be_loaded"), BODY, t.ink2)));
     };
     if lines.is_empty() {
         return None;
@@ -127,5 +125,5 @@ pub fn section(s: &State, p: &Project) -> Option<El> {
         }
     };
     let lines = lines.iter().take(shown).map(|x| line(s, x));
-    Some(e.child(head).children(lines).children(rest))
+    Some(e.children(lines).children(rest))
 }

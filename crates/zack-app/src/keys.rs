@@ -253,12 +253,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
     }
-    // Two keys have a nearer meaning first: Q answers what is open about the issue at hand, and T on
-    // the roadmap goes back to today.
-    let near = s.is_list() || s.open.is_some();
-    if near && matches!(k, K::Char("q" | "Q")) && thing(s, &k, tx) {
-        return true;
-    }
+    // T on the roadmap goes back to today first.
     if matches!(k, K::Char("t" | "T")) && s.on_roadmap() && s.open.is_none() {
         s.pointer = false;
         tx.instant();

@@ -53,6 +53,18 @@ pub(crate) async fn consent(
     Ok(())
 }
 
+fn author(user: &Value) -> Option<&str> {
+    user["login"].as_str().and_then(zack_i18n::github::login)
+}
+
+fn attributed(header: String, text: &str) -> String {
+    if text.trim().is_empty() {
+        return header;
+    }
+    let quote = crate::quoted(text);
+    from_github(format!("{header}\n\n{}", quote.trim_end()))
+}
+
 /// Leave room for the source notice in the same 4,000 character limit as a Zack comment.
 fn from_github(mut body: String) -> String {
     const END: &str = "\n\n[Cut here. The rest is on GitHub.]";
@@ -125,14 +137,18 @@ pub(crate) async fn import(
             continue;
         }
         let id = Id::new_v4();
-        let body = format!(
-            "https://github.com/{}/issues/{n}\n\n{}",
-            b.name,
-            row["body"].as_str().unwrap_or_default()
+        let repo_name = &b.name;
+        // GitHub may omit a deleted account. Never credit the importer instead.
+        let login = author(&row["user"]).unwrap_or("[unknown]");
+        let header = format!(
+            "GitHub · {login} opened {repo_name}#{n}\nhttps://github.com/{repo_name}/issues/{n}"
         );
-        let input:IssueCreateInput=serde_json::from_value(json!({"id":id,"mode":"commit","fields":{
-            "title":title.chars().take(180).collect::<String>(),"body":from_github(body),"project":b.project
-        }})).map_err(|_|InvalidInput)?;
+        let body = attributed(header, row["body"].as_str().unwrap_or_default());
+        let input: IssueCreateInput =
+            serde_json::from_value(json!({"id":id,"mode":"commit","fields":{
+                "title":zack_core::sources::short(title,180),"body":body,"project":b.project
+            }}))
+            .map_err(|_| InvalidInput)?;
         let envelope = zack_core::Envelope {
             input: Input::IssueCreate(Box::new(input)),
             idempotency_key: Some(format!("github:import:{id}")),
@@ -179,12 +195,13 @@ pub(super) async fn incoming(
     let (Some(n), Some(external), Some(login), Some(text)) = (
         v["issue"]["number"].as_i64(),
         c["id"].as_i64(),
-        c["user"]["login"].as_str(),
+        author(&c["user"]),
         c["body"].as_str().map(str::trim).filter(|s| !s.is_empty()),
     ) else {
         return Ok(vec![]);
     };
     let p = b.principal;
+    let body = attributed(format!("GitHub · {login} on {}#{n}", b.name), text);
     let origin = format!("in:{}:{external}", b.repo);
     let issues:Vec<Id>=sqlx::query_scalar(
         "SELECT i.id FROM issues i WHERE i.workspace_id=$1 AND i.scope='workspace' AND i.project_id=$2 AND i.archived_at IS NULL
@@ -197,11 +214,10 @@ pub(super) async fn incoming(
     let mut hints = vec![];
     for issue in issues {
         let id = Id::new_v4();
-        let body = from_github(format!("GitHub · {login} on {}#{n}\n\n{text}", b.name));
         let input = Input::IssueComment(Box::new(IssueCommentInput {
             id,
             issue,
-            body,
+            body: body.clone(),
             evidence: None,
             link_pr: None,
         }));
@@ -320,6 +336,19 @@ pub(crate) async fn share(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn github_authors_always_stay_on_the_source_line() {
+        assert_eq!(author(&json!({"login":"worker[bot]"})), Some("worker[bot]"));
+        for user in [
+            Value::Null,
+            json!({"login":"someone\nMira"}),
+            json!({"login":""}),
+        ] {
+            assert_eq!(author(&user), None);
+        }
+        assert_eq!(attributed("source".into(), ""), "source");
+    }
+
     #[test]
     fn github_imports_mark_the_cut_without_splitting_a_character() {
         let exact = "ü".repeat(4000);
