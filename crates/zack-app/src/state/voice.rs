@@ -23,12 +23,17 @@ pub const KEYS: &str = if cfg!(target_os = "macos") {
     "Ctrl Space"
 };
 
-/// The key that finds drafts.
-const SEARCH: &str = if cfg!(target_os = "macos") {
+/// The key that finds drafts and takes the models away again.
+pub const SEARCH: &str = if cfg!(target_os = "macos") {
     "Cmd K"
 } else {
     "Ctrl K"
 };
+
+/// The way the keyboard of this language names them.
+pub fn named(keys: &str) -> String {
+    keys.replace("Ctrl", t!("widgets.ctrl"))
+}
 
 /// A field that takes spoken words.
 #[derive(Clone, Debug, PartialEq)]
@@ -350,7 +355,7 @@ impl State {
             }
             Field::Page(page, spot) => {
                 let here = self.screen == Screen::Wiki && self.wiki.page == *page;
-                clear && here && self.wiki.ed.fields.contains_key(spot)
+                clear && here && self.stands_in_page(*spot)
             }
         }
     }
@@ -687,7 +692,7 @@ impl State {
             let d = drafts::laid(self.dialog_of("issue", &d));
             self.laid.push(d);
             self.refresh_drafts();
-            let said = t!("voice.field_gone", keys = SEARCH);
+            let said = t!("voice.field_gone", keys = named(SEARCH));
             return self.warn(said, ToastAct::Copy(words.to_owned()));
         };
         let before = edit.text.clone();

@@ -4,7 +4,7 @@ use super::widgets::*;
 use crate::icons;
 use crate::papers;
 use crate::state::adding::{Add, Item, Stage};
-use crate::state::voice::{Speech, Voice, mb};
+use crate::state::voice::{SEARCH, Speech, Voice, mb, named};
 use crate::state::{Act, State};
 use crate::theme::Tokens;
 use rune::{El, col, el, row};
@@ -138,7 +138,7 @@ fn models(s: &State) -> El {
         }
         None => {
             let size = Speech::size(&s.speech.missing(true));
-            let words = t!("voice.recordings_need_models", keys = cmd_k());
+            let words = t!("voice.recordings_need_models", keys = named(SEARCH));
             let label = t!("voice.download", size = size);
             let fetch = act(Voice::Fetch(true));
             let e = button(
@@ -169,13 +169,6 @@ fn models(s: &State) -> El {
                 .role("status"),
         )
         .child(key)
-}
-fn cmd_k() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "Cmd K"
-    } else {
-        "Ctrl K"
-    }
 }
 
 /// The dialog itself takes more files as well.

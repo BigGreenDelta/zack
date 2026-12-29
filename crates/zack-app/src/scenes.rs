@@ -1075,7 +1075,7 @@ pub static SCENES: &[Scene] = &[
         if let Stage::Ready(p) = &mut scan {
             p.pictures = (vec![1, 2, 3], 3);
         }
-        let wrong = Stage::Failed("It is locked with a password".into(), None);
+        let wrong = Stage::Failed(t!("voice.why_locked").into(), None);
         let items = vec![
             ("Prices 2027.docx", table),
             ("Contract.pdf", scan),

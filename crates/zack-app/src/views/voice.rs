@@ -1,7 +1,7 @@
 //! The microphone beside a field: a button, and while it listens how loud it is and for how long.
 use super::widgets::*;
 use crate::icons;
-use crate::state::voice::{KEYS, Now, Place, Voice};
+use crate::state::voice::{KEYS, Now, Place, Voice, named};
 use crate::state::{Act, State};
 use rune::{El, el, row};
 
@@ -28,7 +28,7 @@ pub fn mic(s: &State, place: Place) -> Option<El> {
                 .child(row().gap(2.0).h(14.0).items_center().children(bars))
                 .child(txt(time, num(META), t.accent.ink))
                 .child(ic(&icons::STOP, 12.0, t.accent.ink));
-            (e, t!("voice.stop_and_write", keys = KEYS))
+            (e, t!("voice.stop_and_write", keys = named(KEYS)))
         }
         Now::Writing(_) if here => {
             let e = row().child(txt(t!("voice.writing"), META, t.ink2));
@@ -45,7 +45,12 @@ pub fn mic(s: &State, place: Place) -> Option<El> {
                 (e, t!("voice.model_is_coming", far = far))
             }
             None => {
-                let e = icon_button(t, &icons::MIC, &t!("voice.speak", keys = KEYS), press);
+                let e = icon_button(
+                    t,
+                    &icons::MIC,
+                    &t!("voice.speak", keys = named(KEYS)),
+                    press,
+                );
                 return Some(seen(e, place));
             }
         },
