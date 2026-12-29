@@ -218,7 +218,7 @@ async fn choices(
                     t!("resume.is_limited_until", at = at)
                 }
                 Some(Halted::SignedOut) => t!("resume.is_signed_out").into(),
-                None => zack_i18n::worded(place.state.name()).into_owned(),
+                None => worded(place.state.name()).into_owned(),
             };
             *name = format!("{name} · {} · {state}", place.computers.join(", "));
         }
