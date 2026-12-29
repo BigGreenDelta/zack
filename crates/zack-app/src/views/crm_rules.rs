@@ -91,7 +91,7 @@ pub fn bar(s: &State, room: Room) -> Option<El> {
         .child(gap());
     // They go to the next line together.
     let all = quiet(t, t!("crm_rules.all_filters"), Do::Panel).key("rules-all");
-    let acts = row().flex_wrap().justify_end().child(all);
+    let acts = row().flex_wrap().max_w_full().child(all);
     Some(bar.child(acts.children(keep(s, of)).key("rules-acts")))
 }
 /// What to do with a list that shows something else than its view.
