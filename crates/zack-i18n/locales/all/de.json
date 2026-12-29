@@ -484,6 +484,7 @@
   "credentials.keyring": "Schlüsselbund des Systems",
   "credentials.label": "Zack-Anmeldung",
   "credentials.legacy": "Datei (älteres Format)",
+  "credentials.linger": "Ein Administrator kann loginctl enable-linger {{user}} ausführen. Wenn deine Anmeldung im Schlüsselbund liegt, melde dich mit zack connect --switch --store file erneut an, um sie im Klartext zu speichern.",
   "credentials.missing": "Diese Anmeldung fehlt im Schlüsselbund des Systems. Melde dich mit zack connect erneut an.",
   "credentials.restart": "Nach einem Neustart ist dieser Computer erreichbar, sobald sich hier jemand angemeldet hat.",
   "credentials.setup": "Der Schlüsselbund des Systems ist gesperrt oder nicht verfügbar. Entsperre ihn oder erlaube mit zack connect --store file oder ZACK_CREDENTIAL_STORE=file ausdrücklich ein Profil im Klartext.",
