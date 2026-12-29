@@ -228,7 +228,7 @@ fn picture() -> TrayIcon {
     // A tile is five points wide and the gap after it one.
     const STEP: usize = 6;
     let mut points = vec![255; SIDE * SIDE * 4];
-    for (n, point) in points.chunks_exact_mut(4).enumerate() {
+    for (n, point) in points.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let inside = |at: usize| {
             let at = at.checked_sub(1)?;
             (at % STEP < STEP - 1 && at / STEP < 7).then_some(at / STEP)
