@@ -1,6 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod agents;
+mod google;
 mod home;
 mod keys;
 pub(crate) mod mark;
@@ -42,8 +43,9 @@ use zack_core::access::{Viewer, open_sql, redact, standing_sql};
 use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_i18n::worded;
 use zack_proto::{
-    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens, PageGetInput,
-    Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
+    Calls, ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens,
+    PageGetInput, Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target,
+    Time,
     card::{self, Base, Card, Named, Offer},
     operation,
 };
@@ -115,6 +117,7 @@ pub fn routes() -> Router<Arc<App>> {
         .merge(people::routes())
         .merge(tools::routes())
         .merge(rooms::routes())
+        .merge(google::routes())
         .route(
             "/wiki/{*slug}",
             routing::get(home::wiki).post(home::wiki_post),
@@ -1155,6 +1158,10 @@ struct Decision {
     several: bool,
     /// What a yes opens, one sentence each.
     opens: Vec<String>,
+    /// A yes allows the call that the card shows.
+    calls: bool,
+    /// That call may delete something.
+    deletes: bool,
     /// Where the record itself is shown on the web, and what it is called there.
     record: Option<(String, &'static str)>,
     /// What changes, and whether this card may approve it.
@@ -1549,6 +1556,8 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         notice: body["notice"] == true,
         several: body["several"] == true,
         opens: vec![],
+        calls: false,
+        deletes: false,
         record: None,
         card: Card::new(Base::Same),
         said: row.get("said"),
@@ -1680,6 +1689,28 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     }
     if let Some(issue) = row.get("issue_id") {
         found.issue = visible_issue(&mut tx, &viewer, issue).await?;
+    }
+    if body["call"].is_object() {
+        let call: Calls =
+            serde_json::from_value(body["call"].clone()).map_err(|_| ErrorCode::Unavailable)?;
+        let whole = serde_json::to_string_pretty(&call.arguments);
+        let whole = whole.map_err(|_| ErrorCode::Unavailable)?;
+        found.calls = true;
+        // Nobody knows about a tool that is gone, so it counts as one that may.
+        found.deletes = sqlx::query_scalar(
+            "SELECT t.destructive FROM hub_tools t JOIN hub_servers s ON s.workspace_id=t.workspace_id
+               AND s.id=t.server_id WHERE t.workspace_id=$1 AND s.slug||'/'||t.name=$2 AND NOT t.gone",
+        )
+        .bind(workspace)
+        .bind(&call.name)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .unwrap_or(true);
+        let says = t!("hub.card_says", name = call.service);
+        found.card.note(t!("hub.card_calls"), &call.name);
+        found.card.note(t!("hub.card_with"), &whole);
+        found.card.note(&says, &call.about);
     }
     if body["open"].is_array() {
         let open: Vec<Opens> =
@@ -1947,6 +1978,8 @@ async fn proposal(
         notice: false,
         several: false,
         opens: vec![],
+        calls: false,
+        deletes: false,
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
             "page.save" if exists => Some((format!("/wiki/{target_id}"), "page")),
@@ -2064,7 +2097,12 @@ fn card(
         let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, part(PART)).0);
     }
     for text in &d.opens {
-        let _ = write!(rows, "<dt>Access</dt><dd>{}</dd>", fit(text, part(PART)).0);
+        let _ = write!(
+            rows,
+            "<dt>{}</dt><dd>{}</dd>",
+            t!("hub.access"),
+            fit(text, part(PART)).0
+        );
     }
     // Without its buttons a question still says what they would have been.
     if d.kind == Kind::Ask && d.open() && !d.options.is_empty() && d.hides() {
@@ -2211,9 +2249,21 @@ fn card(
                     t!("model.readers", issue = format!("Z-{}", issue.number))
                 );
             }
-            if !d.opens.is_empty() {
-                out.push_str(&button("p", "allow", "Give access"));
-                out.push_str(&button("", "no", "No"));
+            if d.calls {
+                let says = match d.deletes {
+                    true => t!("hub.card_deletes"),
+                    false => t!("hub.card_changes"),
+                };
+                let _ = write!(out, "<p>{says}</p>");
+            }
+            if d.calls || !d.opens.is_empty() {
+                let yes = if d.calls {
+                    t!("hub.card_allow")
+                } else {
+                    t!("hub.card_give")
+                };
+                out.push_str(&button("p", "allow", yes));
+                out.push_str(&button("", "no", t!("hub.card_no")));
             }
             for (n, option) in d.options.iter().enumerate() {
                 if d.several {
@@ -2331,10 +2381,10 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             }
             Some(answer(Reply::Answer { text: text.into() }))
         }
-        (Kind::Ask, "allow") if !d.opens.is_empty() => Some(answer(Reply::Allow {})),
-        (Kind::Ask, "no") if !d.opens.is_empty() => {
-            Some(answer(Reply::Answer { text: "No".into() }))
-        }
+        (Kind::Ask, "allow") if d.calls || !d.opens.is_empty() => Some(answer(Reply::Allow {})),
+        (Kind::Ask, "no") if d.calls || !d.opens.is_empty() => Some(answer(Reply::Answer {
+            text: t!("hub.card_no").into(),
+        })),
         (Kind::Ask, "several") if d.several => {
             let on = |(n, _): &(usize, &String)| form.ticks.contains_key(&format!("on{n}"));
             let picked = d.options.iter().enumerate().filter(on);
@@ -2483,8 +2533,10 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                     ErrorCode::TargetMismatch => {
                         t!("html.the_device_that_asked_is")
                     }
-                    ErrorCode::Forbidden | ErrorCode::NotFound if !latest.opens.is_empty() => {
-                        "This is not there any more, or only an owner or admin can open it. Nothing was changed."
+                    ErrorCode::Forbidden | ErrorCode::NotFound
+                        if latest.calls || !latest.opens.is_empty() =>
+                    {
+                        t!("hub.card_gone")
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
                         t!("html.you_may_not_decide_this")
@@ -2909,6 +2961,8 @@ mod tests {
             notice: false,
             several: false,
             opens: vec![],
+            calls: false,
+            deletes: false,
             record: None,
             card: Card::new(Base::Same),
             said: None,

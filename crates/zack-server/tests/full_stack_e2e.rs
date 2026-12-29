@@ -629,7 +629,7 @@ async fn a_handoff_releases_its_key_into_one_child_process() {
         .await;
     let said = show(&refused.stderr);
     assert!(!refused.status.success(), "{said}");
-    let page = format!("Release keys in the browser: {}/approve/{id}", stack.origin);
+    let page = format!("Decide it in the browser: {}/approve/{id}", stack.origin);
     assert!(said.contains(&page), "{said}");
 
     // The recipient sleeps in request.wait while the owner opens the card on a phone.

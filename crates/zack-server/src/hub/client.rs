@@ -1,6 +1,6 @@
 //! One conversation with a service. Whatever comes out of here is searched for the token first.
-use super::{Server, Trouble, account, catalog::Found};
-use crate::App;
+use super::{Server, SignsIn, Trouble, account, catalog::Found};
+use crate::{App, google};
 use rmcp::{
     model::{
         CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, Implementation,
@@ -33,16 +33,24 @@ pub struct Link {
     token: Option<Zeroizing<String>>,
 }
 
-/// `rejected` is a token that the service refused a moment ago.
+/// `person` is whose sign-in counts where everybody has their own. Without one it goes there without
+/// a sign-in, which is enough for a list of tools. `rejected` is a token that the service refused a
+/// moment ago.
 pub async fn connect(
     app: &Arc<App>,
     workspace: Id,
     server: &Server,
+    person: Option<Id>,
     rejected: Option<&Zeroizing<String>>,
 ) -> Result<Link, Trouble> {
-    let token = match server.account {
-        true => Some(account::token(app, workspace, server, rejected).await?),
-        false => None,
+    let token = match (server.signs_in, person) {
+        (SignsIn::Shared(_) | SignsIn::Key, _) => {
+            Some(account::token(app, workspace, server, rejected).await?)
+        }
+        (SignsIn::Each(purpose), Some(person)) => {
+            Some(google::token(app, workspace, person, purpose, rejected).await?)
+        }
+        (SignsIn::Nobody | SignsIn::Each(_), _) => None,
     };
     let mut config = StreamableHttpClientTransportConfig::with_uri(server.url.as_str())
         // A second try on its own could do the same thing twice.
@@ -73,14 +81,28 @@ fn turned_away(token: Option<Zeroizing<String>>) -> Trouble {
     token.map_or(Trouble::SignIn, Trouble::Rejected)
 }
 fn unreachable(error: &ClientInitializeError) -> Trouble {
+    match closed(error) {
+        true => Trouble::Barred,
+        false => Trouble::Away,
+    }
+}
+/// Whether the address is not public. The client leaves its own cause out of `source`, so it is taken out
+/// by hand.
+fn closed(error: &ClientInitializeError) -> bool {
     match error {
-        ClientInitializeError::TransportError { error, .. }
-            if super::account::barred(error.error.as_ref()) =>
-        {
-            Trouble::Barred
+        ClientInitializeError::TransportError { error, .. } => {
+            let whole: &(dyn std::error::Error + 'static) = error.error.as_ref();
+            std::iter::successors(Some(whole), |error| error.source()).any(|error| {
+                match error.downcast_ref::<StreamableHttpError<reqwest::Error>>() {
+                    Some(StreamableHttpError::Client(cause)) => account::barred(cause),
+                    _ => account::barred(error),
+                }
+            })
         }
-        ClientInitializeError::LegacyFallbackFailed { fallback, .. } => unreachable(fallback),
-        _ => Trouble::Away,
+        ClientInitializeError::LegacyFallbackFailed { discover, fallback } => {
+            closed(discover) || closed(fallback)
+        }
+        _ => false,
     }
 }
 

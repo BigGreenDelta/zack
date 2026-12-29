@@ -3844,9 +3844,9 @@ impl State {
             ),
             Act::Services => self.say(
                 if self.offline {
-                    "Needs a connection. Services are connected in your browser."
+                    t!("hub.app_offline")
                 } else {
-                    "Connect them in your browser"
+                    t!("hub.app_browser")
                 },
                 ToastAct::None,
             ),

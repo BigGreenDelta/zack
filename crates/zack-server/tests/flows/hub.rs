@@ -28,11 +28,15 @@ use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use zack_server::outside::Outside;
 
 const SECRET: &str = "client-secret/CANARY+771";
-const HOSTS: [&str; 3] = [
+const HOSTS: [&str; 6] = [
     "mcp.railway.com",
     "backboard.railway.com",
     "mcp.context7.com",
+    "oauth2.googleapis.com",
+    "gmailmcp.googleapis.com",
+    "other.test",
 ];
+const GOOGLE: &str = "123-abc.apps.googleusercontent.com";
 
 /// What the service knows and what happened to it.
 struct World {
@@ -56,6 +60,20 @@ struct World {
     calls: Vec<(String, Value)>,
     /// Every request for MCP, with what stood in `authorization`.
     asked: Vec<String>,
+    google: Google,
+}
+/// What Google knows. A code there is the address of the account.
+#[derive(Default)]
+struct Google {
+    /// By refresh token: whose it is, and the access token that works.
+    people: HashMap<String, (String, String)>,
+    /// What people left unticked.
+    withheld: bool,
+    lasts: u64,
+    renewals: usize,
+    revoked: Vec<String>,
+    /// What stood in `authorization`, for each call of a tool.
+    used: Vec<String>,
 }
 #[derive(Clone)]
 struct Service {
@@ -109,6 +127,10 @@ impl Service {
             registered: vec![],
             calls: vec![],
             asked: vec![],
+            google: Google {
+                lasts: 3600,
+                ..Google::default()
+            },
         };
         Self {
             world: Arc::new(Mutex::new(world)),
@@ -137,8 +159,8 @@ impl Service {
         let router = Router::new()
             .route(
                 "/.well-known/oauth-protected-resource",
-                routing::get(async |State(s): State<Self>| {
-                    Json(json!({ "resource": "https://mcp.railway.com",
+                routing::get(async |State(s): State<Self>, headers: HeaderMap| {
+                    Json(json!({ "resource": format!("https://{}", host(&headers)),
                         "authorization_servers": [s.world().signs_in_at] }))
                 }),
             )
@@ -156,7 +178,13 @@ impl Service {
             )
             .route("/register", routing::post(register))
             .route("/token", routing::post(token))
+            .route("/revoke", routing::post(revoke))
             .route_service("/mcp", mcp(self.clone()))
+            .merge(
+                Router::new()
+                    .route_service("/mcp/v1", mcp(self.clone()))
+                    .route_layer(middleware::from_fn_with_state(self.clone(), mail)),
+            )
             .merge(guarded)
             .with_state(self.clone());
         let listener = Tls {
@@ -187,9 +215,85 @@ impl axum::serve::Listener for Tls {
         self.tcp.local_addr()
     }
 }
+fn host(headers: &HeaderMap) -> String {
+    headers[header::HOST].to_str().unwrap().to_owned()
+}
+/// Google shows its tools to everybody, and calls them for whoever has a token.
+async fn mail(State(service): State<Service>, request: Request<Body>, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = to_bytes(body, 1 << 20).await.unwrap();
+    let sent = parts.headers.get(header::AUTHORIZATION);
+    let sent = sent.map_or("", |v| v.to_str().unwrap()).to_owned();
+    if String::from_utf8_lossy(&body).contains("\"tools/call\"") {
+        let mut world = service.world();
+        let fits = |(_, token): &(String, String)| sent == format!("Bearer {token}");
+        let fine = world.google.people.values().any(fits);
+        world.google.used.push(sent);
+        if !fine {
+            // As the real one says it.
+            let why = "Bearer realm=\"https://accounts.google.com/\", error=\"invalid_token\"";
+            return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, why)]).into_response();
+        }
+    }
+    next.run(Request::from_parts(parts, Body::from(body))).await
+}
+async fn revoke(
+    State(service): State<Service>,
+    Form(sent): Form<HashMap<String, String>>,
+) -> StatusCode {
+    service.world().google.revoked.push(sent["token"].clone());
+    StatusCode::OK
+}
+fn google(world: &mut World, sent: &HashMap<String, String>) -> Response {
+    let refused = |why: &str| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": why, "error_description": format!("no {sent:?}") })),
+        )
+            .into_response()
+    };
+    if sent["client_secret"] != SECRET {
+        return refused("invalid_client");
+    }
+    let fresh = |what: &str| format!("{what}/CANARY+{}", keys::b64(&keys::random::<24>()));
+    let (refresh, email, first) = if sent["grant_type"] == "refresh_token" {
+        world.google.renewals += 1;
+        let refresh = sent["refresh_token"].clone();
+        let Some((email, _)) = world.google.people.get(&refresh).cloned() else {
+            return refused("invalid_grant");
+        };
+        (refresh, email, false)
+    } else {
+        let digest = keys::b64(&keys::sha256(sent["code_verifier"].as_bytes()));
+        if digest != std::mem::take(&mut world.challenge)
+            || sent["redirect_uri"] != format!("{ORIGIN}/google/callback")
+        {
+            return refused("invalid_grant");
+        }
+        (fresh("refresh"), sent["code"].clone(), true)
+    };
+    let access = fresh("access");
+    let mut answer =
+        json!({ "access_token": access, "token_type": "Bearer", "expires_in": world.google.lasts });
+    if first {
+        let mail = if world.google.withheld {
+            ""
+        } else {
+            " https://www.googleapis.com/auth/gmail.readonly"
+        };
+        answer["scope"] =
+            format!("openid https://www.googleapis.com/auth/userinfo.email{mail}").into();
+        answer["refresh_token"] = refresh.clone().into();
+        let who = json!({ "iss": "https://accounts.google.com", "email": email });
+        answer["id_token"] = format!("h.{}.s", keys::b64(who.to_string().as_bytes())).into();
+    }
+    world.google.people.insert(refresh, (email, access));
+    Json(answer).into_response()
+}
 async fn guard(State(service): State<Service>, request: Request<Body>, next: Next) -> Response {
     let sent = request.headers().get(header::AUTHORIZATION);
     let sent = sent.map_or("", |v| v.to_str().unwrap()).to_owned();
+    let at = host(request.headers());
     let fine = {
         let mut world = service.world();
         let live = world.since.elapsed() < Duration::from_secs(world.lasts);
@@ -200,7 +304,9 @@ async fn guard(State(service): State<Service>, request: Request<Body>, next: Nex
     if fine {
         return next.run(request).await;
     }
-    let ask = "Bearer error=\"invalid_token\", resource_metadata=\"https://mcp.railway.com/.well-known/oauth-protected-resource\"";
+    let ask = format!(
+        "Bearer error=\"invalid_token\", resource_metadata=\"https://{at}/.well-known/oauth-protected-resource\""
+    );
     (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, ask)]).into_response()
 }
 async fn register(State(service): State<Service>, Json(asked): Json<Value>) -> Response {
@@ -213,6 +319,9 @@ async fn token(
     Form(sent): Form<HashMap<String, String>>,
 ) -> Response {
     let mut world = service.world();
+    if sent.get("client_id").is_some_and(|id| id == GOOGLE) {
+        return google(&mut world, &sent);
+    }
     let refused = || {
         let why = json!({ "error": "invalid_grant", "error_description": format!("no {sent:?}") });
         (StatusCode::BAD_REQUEST, Json(why)).into_response()
@@ -356,10 +465,10 @@ impl Hub {
         let path = format!("/tools/{slug}");
         // Whoever may not press anything finds no form, and makes one up.
         let page = self.lab.get(&path, cookie).await;
-        let csrf = match page.body.contains("name=\"csrf\"") {
-            true => page.hidden("csrf"),
-            false => "made-up".into(),
-        };
+        // The last form is the one of the service. Gmail has another one before it.
+        let forms = page.body.rsplit_once("name=\"csrf\" value=\"");
+        let csrf = forms.map_or("made-up", |(_, rest)| rest.split('"').next().unwrap());
+        let csrf = csrf.to_owned();
         let mut all = vec![("csrf", csrf.as_str())];
         all.extend(fields);
         self.lab.submit(&path, cookie, &all).await
@@ -484,6 +593,7 @@ async fn what_is_not_open_does_not_exist() {
     let found = hub.find(&hub.agent, json!({ "query": "read logs" })).await;
     let line = "railway/get-logs  Reads the logs of a deployment.  look";
     assert_eq!(found["tools"][0], line);
+    assert_eq!(found["untrusted"], true);
     let one = hub
         .find(&hub.agent, json!({ "name": "railway/get-logs" }))
         .await;
@@ -556,6 +666,11 @@ async fn what_is_not_open_does_not_exist() {
     );
     let (refused, _) = hub.call(other, "railway/get-logs").await;
     assert_eq!(refused["error"]["code"], "forbidden");
+    // That the owner may look says nothing to them.
+    let page = hub.lab.get("/tools/railway", &hub.other_cookie).await;
+    let page = page.is(200).body;
+    assert!(page.contains("May ask"), "{page}");
+    assert!(!page.contains("get-logs") && !page.contains("list-variables"));
 
     // For everybody, and then for nobody again, from one call to the next.
     hub.press("railway", &[("action", "give"), ("role", "everyone")])
@@ -858,13 +973,17 @@ async fn a_sign_in_at_a_private_address_is_refused() {
     hub.service.world().lasts = 1;
     hub.sign_in().await.is(303);
     hub.press("railway", &[("action", "me")]).await.is(303);
-    hub.service.world().signs_in_at = "https://inside.test".into();
+    let before = {
+        let mut world = hub.service.world();
+        world.signs_in_at = "https://inside.test".into();
+        world.renewals
+    };
     tokio::time::sleep(Duration::from_millis(1100)).await;
     let (refused, failed) = hub.call(&hub.agent, "railway/get-logs").await;
     assert!(failed);
     let message = refused["error"]["message"].as_str().unwrap();
     assert!(message.contains("not public"), "{refused}");
-    assert_eq!((hub.calls(), hub.service.world().renewals), (0, 0));
+    assert_eq!((hub.calls(), hub.service.world().renewals), (0, before));
 }
 
 /// A sign-in belongs to one person in one browser, once.
@@ -945,7 +1064,7 @@ async fn a_service_without_an_account_is_one_press() {
     // No token was sent to anybody.
     assert!(hub.service.world().asked.is_empty());
     let given = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND given_by=(SELECT id FROM actors
-        WHERE workspace_id=$1 AND name='mara') AND decision='Everyone here may look at everything in Context7, and change nothing.'";
+        WHERE workspace_id=$1 AND name='mara') AND decision='Everyone here may look at everything in Context7, and change nothing. It stays until a person ends it.'";
     assert_eq!(hub.lab.count(given).await, 1);
     assert_ne!(hub.owner, Id::nil());
     let off = [("action", "disconnect")];
@@ -1005,11 +1124,11 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let told = hub.find(other, json!({ "query": "logs" })).await;
     let step = told["next_step"].as_str().unwrap();
     assert!(step.contains("request.ask"), "{step}");
-    // Only what is there, and only to look.
+    // Only what is there, and nothing that they have already.
     let mut odd = ask(hub.owner, both.clone());
     odd["options"] = json!(["Yes", "No"]);
     sends(&odd).await.is(400);
-    for (field, value) in [("level", "work"), ("level", "ask"), ("kind", "machine")] {
+    for (field, value) in [("level", "ask"), ("kind", "machine")] {
         let mut one = want("railway");
         one[field] = json!(value);
         sends(&ask(hub.owner, json!([one]))).await.is(400);
@@ -1067,6 +1186,14 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let kept = "SELECT count(*) FROM passes WHERE workspace_id=$1 AND decision LIKE '%. It ends when Z-% is closed.'
         AND issue_id IS NOT NULL AND to_kind='agent'";
     assert_eq!(lab.count(kept).await, 2);
+    // The person of the agent sees it and may end it, without being an admin.
+    let page = lab.get("/tools/railway", &hub.other_cookie).await.is(200);
+    check_page("tools, open to an agent", &page);
+    let line = format!("May look. Ends when Z-{number} is closed");
+    assert!(page.body.contains(&line), "{}", page.body);
+    assert!(page.body.contains("value=\"end\"") && page.body.contains("get-logs"));
+    let list = lab.get("/tools", &hub.other_cookie).await.is(200);
+    assert!(list.body.contains("Open to your agent"), "{}", list.body);
     let read = json!({ "id": asked["id"] });
     let read = data(
         other
@@ -1102,4 +1229,652 @@ async fn one_yes_opens_all_that_was_asked_for() {
     let (refused, _) = hub.call(other, "railway/get-logs").await;
     assert_eq!(refused["error"]["code"], "forbidden");
     assert_eq!(lab.count(given).await, 0);
+}
+
+/// Access that others get says when it ends, and does.
+#[tokio::test]
+async fn access_has_an_end() {
+    let hub = Hub::ready().await;
+    let lab = &hub.lab;
+    let ends = async |level: &str, to: &str| -> Option<TimeDelta> {
+        let until: Option<zack_proto::Time> = sqlx::query_scalar(
+            "SELECT until FROM passes WHERE workspace_id=$1 AND level=$2 AND to_kind=$3 AND ended_at IS NULL",
+        )
+        .bind(lab.ws)
+        .bind(level)
+        .bind(to)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+        until.map(|at| at - Utc::now())
+    };
+    let near = |found: Option<TimeDelta>, hours: i64| {
+        let found = found.expect("an end").num_minutes();
+        assert!((hours * 60 - 5..=hours * 60).contains(&found), "{found}");
+    };
+    let members = |action, more: Option<(&'static str, &'static str)>| {
+        let mut all = vec![("action", action), ("role", "members")];
+        all.extend(more);
+        all
+    };
+    hub.press("railway", &members("work", Some(("work", "8h"))))
+        .await
+        .is(303);
+    near(ends("work", "role").await, 8);
+    // The same again takes the place of the first, and changing things ends by itself.
+    hub.press("railway", &members("work", None)).await.is(303);
+    near(ends("work", "role").await, 7 * 24);
+    hub.press("railway", &members("work", Some(("work", "9y"))))
+        .await
+        .is(400);
+    hub.press("railway", &members("give", Some(("give", "stop"))))
+        .await
+        .is(303);
+    assert_eq!(ends("look", "role").await, None);
+    // The page says it to the owner, and to a member who has it by their role.
+    for cookie in [&hub.cookie, &hub.other_cookie] {
+        let page = lab.get("/tools/railway", cookie).await.is(200).body;
+        assert!(page.contains("May change things. Ends "), "{page}");
+        assert!(page.contains("May look. Until a person ends it"), "{page}");
+    }
+    // One that belongs to another service is not there.
+    let id: Id = sqlx::query_scalar(
+        "SELECT id FROM passes WHERE workspace_id=$1 AND level='work' AND ended_at IS NULL",
+    )
+    .bind(lab.ws)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    let end = [("action", "end"), ("value", &*id.to_string())];
+    hub.press("context7", &end).await.is(404);
+
+    // Over at once when the time is.
+    assert!(!hub.call(&hub.other, "railway/redeploy").await.1);
+    sqlx::query("UPDATE passes SET until=clock_timestamp() WHERE id=$1")
+        .bind(id)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    assert!(hub.call(&hub.other, "railway/redeploy").await.1);
+
+    // What an agent asks for without an issue ends after a week.
+    let ask = json!({ "id": Id::new_v4(), "to": hub.owner, "question": "May I read the logs?",
+        "open": [{ "kind": "service", "name": "railway", "level": "look" }],
+        "deadline": Utc::now() + TimeDelta::hours(1) });
+    let sent = hub
+        .other
+        .op(lab, "request.ask", ask, "asks-week-0000001")
+        .await;
+    let sent = data(sent);
+    let card = lab
+        .get(
+            &format!("/approve/{}", sent["id"].as_str().unwrap()),
+            &hub.cookie,
+        )
+        .await
+        .is(200);
+    assert!(card.body.contains("It ends after 7 days."), "{}", card.body);
+    let yes = json!({ "id": sent["id"], "expected": sent["rev"], "reply": { "type": "allow" } });
+    data(lab.browser_op(&hub.cookie, "request.answer", &yes).await);
+    near(ends("look", "agent").await, 7 * 24);
+}
+
+/// An agent whose person wants to approve what it does changes nothing at a service without a yes.
+#[tokio::test]
+async fn the_switch_for_approval_counts_for_services() {
+    let hub = Hub::ready().await;
+    let lab = &hub.lab;
+    hub.press("railway", &[("action", "work"), ("role", "members")])
+        .await
+        .is(303);
+    sqlx::query("UPDATE actors SET policy='{\"commit\":false}' WHERE workspace_id=$1 AND kind='agent' AND owner_id=$2")
+        .bind(lab.ws)
+        .bind(hub.owner)
+        .execute(&lab.pool)
+        .await
+        .unwrap();
+    let (refused, failed) = hub.call(&hub.agent, "railway/redeploy").await;
+    assert!(failed);
+    assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+    assert_eq!(hub.calls(), 0);
+    let found = hub.find(&hub.agent, json!({ "query": "deploys" })).await;
+    let line = "railway/redeploy  Deploys a service again.  asks first";
+    assert!(found["tools"].to_string().contains(line), "{found}");
+    // Looking stays free, and so does the agent of somebody who did not switch it on.
+    assert!(!hub.call(&hub.agent, "railway/get-logs").await.1);
+    assert!(!hub.call(&hub.other, "railway/redeploy").await.1);
+    assert_eq!(hub.calls(), 2);
+
+    // One yes in the browser is one call.
+    let arguments = json!({ "service": "web" });
+    let ask = json!({ "id": Id::new_v4(), "to": hub.owner, "question": "May I deploy?",
+        "call": { "name": "railway/redeploy", "arguments": arguments },
+        "deadline": Utc::now() + TimeDelta::hours(1) });
+    let sent = data(
+        hub.agent
+            .op(lab, "request.ask", ask, "asks-switch-00001")
+            .await,
+    );
+    let path = format!("/approve/{}", sent["id"].as_str().unwrap());
+    let card = lab.get(&path, &hub.cookie).await.is(200).body;
+    assert!(card.contains("This changes something there."), "{card}");
+    assert!(!card.contains("delete something for good"));
+    let yes = json!({ "id": sent["id"], "expected": sent["rev"], "reply": { "type": "allow" } });
+    data(lab.browser_op(&hub.cookie, "request.answer", &yes).await);
+    for (key, failed) in [("deploys-00000001", false), ("deploys-00000002", true)] {
+        let input =
+            json!({ "name": "railway/redeploy", "arguments": arguments, "approved": sent["id"] });
+        let sent = json!({ "op": "tool.call", "input": input, "idempotency_key": key });
+        let answer = hub.agent.tool(lab, "/mcp", "zack_write", sent).await;
+        assert_eq!(answer.1, failed, "{}", answer.0);
+    }
+    assert_eq!(hub.calls(), 3);
+}
+
+/// Whoever may change things still asks for every call that could delete something, and one yes in the
+/// browser is one call with exactly what stood on the card.
+#[tokio::test]
+async fn a_call_that_could_delete_something_waits_for_a_yes() {
+    let hub = Hub::ready().await;
+    let lab = &hub.lab;
+    let (agent, other) = (&hub.agent, &hub.other);
+    // Nobody may do more with the look they have.
+    let (refused, _) = hub.call(agent, "railway/redeploy").await;
+    let step = refused["error"]["next_step"].as_str().unwrap();
+    assert!(step.contains("\"level\":\"work\""), "{step}");
+    hub.press("railway", &[("action", "work"), ("role", "members")])
+        .await
+        .is(303);
+    let page = hub.page().await;
+    assert!(page.contains("May change things"), "{page}");
+    assert!(page.contains("Asks first."), "{page}");
+
+    let found = hub.find(agent, json!({ "query": "deploys changes" })).await;
+    let found = found["tools"].to_string();
+    for line in [
+        "railway/redeploy  Deploys a service again.  changes",
+        "railway/status  Says nothing about what it changes.  asks first",
+    ] {
+        assert!(found.contains(line), "{found}");
+    }
+    let (answer, failed) = hub.call(agent, "railway/redeploy").await;
+    assert!(!failed, "{answer}");
+    // Changing something is no way around the switch for secrets.
+    assert!(hub.call(agent, "railway/list-variables").await.1);
+    assert_eq!(hub.calls(), 1);
+
+    let with = json!({ "service": "web", "note": "<b>all of it</b>" });
+    let makes = async |who: &Device, arguments: &Value, approved: Option<&Value>| {
+        let mut input = json!({ "name": "railway/status", "arguments": arguments });
+        if let Some(id) = approved {
+            input["approved"] = id.clone();
+        }
+        let key = format!("makes-{}", Id::new_v4());
+        let sent = json!({ "op": "tool.call", "input": input, "idempotency_key": key });
+        let (answer, failed) = who.tool(lab, "/mcp", "zack_write", sent).await;
+        (
+            answer["error"]["code"].as_str().map(str::to_owned),
+            answer,
+            failed,
+        )
+    };
+    let (code, answer, _) = makes(agent, &with, None).await;
+    assert_eq!(code.as_deref(), Some("forbidden"));
+    let step = answer["error"]["next_step"].as_str().unwrap();
+    assert!(
+        step.contains("request.ask to your person with call"),
+        "{step}"
+    );
+
+    let ask = |to: Id, name: &str| {
+        json!({ "id": Id::new_v4(), "to": to, "question": "May I clean up?",
+            "call": { "name": name, "arguments": with }, "deadline": Utc::now() + TimeDelta::hours(1) })
+    };
+    let sends = async |who: &Device, input: &Value| {
+        let key = format!("asks-{}", Id::new_v4());
+        who.op(lab, "request.ask", input.clone(), &key).await
+    };
+    // What needs no question gets no card, and nobody decides for the agent of somebody else.
+    sends(agent, &ask(hub.owner, "railway/redeploy"))
+        .await
+        .is(400);
+    sends(agent, &ask(hub.owner, "railway/nothing"))
+        .await
+        .is(404);
+    let ben: Id = sqlx::query_scalar("SELECT id FROM actors WHERE workspace_id=$1 AND name='ben'")
+        .bind(lab.ws)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap();
+    sends(agent, &ask(ben, "railway/status")).await.is(403);
+
+    let press = async |cookie: &str, id: &Value, action: &str| {
+        let path = format!("/approve/{}", id.as_str().unwrap());
+        let card = lab.get(&path, cookie).await.is(200);
+        let (csrf, rev) = (card.hidden("csrf"), card.hidden("rev"));
+        let form = [
+            ("csrf", &*csrf),
+            ("rev", &*rev),
+            ("action", action),
+            ("answer", "Yes, do it"),
+        ];
+        lab.submit(&path, cookie, &form).await.is(303);
+        card
+    };
+    let asked = ask(ben, "railway/status");
+    let sent = data(sends(other, &asked).await);
+    let id = &asked["id"];
+    // Before the yes, and for whoever tries to say it in the place of the person.
+    assert_eq!(
+        makes(other, &with, Some(id)).await.0.as_deref(),
+        Some("forbidden")
+    );
+    let yes = json!({ "id": id, "expected": sent["rev"], "reply": { "type": "allow" } });
+    let app = lab.connect(&hub.other_cookie, "Zack", "zack-app").await;
+    for (who, key) in [(other, "allows-itself-001"), (&app, "allows-in-app-001")] {
+        who.op(lab, "request.answer", yes.clone(), key)
+            .await
+            .is(403);
+    }
+    let card = press(&hub.other_cookie, id, "allow").await;
+    check_page("a card for one call", &card);
+    for part in [
+        "railway/status",
+        "&lt;b&gt;all of it&lt;/b&gt;",
+        "Railway says",
+        "Allow this call",
+        "delete something for good",
+    ] {
+        assert!(card.body.contains(part), "{part} {}", card.body);
+    }
+    assert_eq!(hub.calls(), 1);
+
+    // Only this agent, only exactly this, and only once.
+    let more = json!({ "service": "database" });
+    assert_eq!(
+        makes(other, &more, Some(id)).await.0.as_deref(),
+        Some("forbidden")
+    );
+    assert_eq!(
+        makes(agent, &with, Some(id)).await.0.as_deref(),
+        Some("forbidden")
+    );
+    let both = tokio::join!(makes(other, &with, Some(id)), makes(other, &with, Some(id)));
+    assert!(both.0.2 != both.1.2, "{both:?}");
+    assert_eq!(
+        makes(other, &with, Some(id)).await.0.as_deref(),
+        Some("consumed")
+    );
+    assert_eq!(hub.calls(), 2);
+    assert_eq!(
+        hub.service.world().calls[1],
+        ("status".into(), with.clone())
+    );
+
+    // Words are no yes, a yes ends after an hour, and it goes with the access.
+    let decided = async |action: &str| {
+        let asked = ask(ben, "railway/status");
+        data(sends(other, &asked).await);
+        press(&hub.other_cookie, &asked["id"], action).await;
+        asked["id"].clone()
+    };
+    for action in ["answer", "no"] {
+        let id = decided(action).await;
+        assert_eq!(
+            makes(other, &with, Some(&id)).await.0.as_deref(),
+            Some("forbidden")
+        );
+    }
+    let id = decided("allow").await;
+    let old = "UPDATE requests SET body=jsonb_set(body,'{_allowed}',to_jsonb(clock_timestamp()-interval '61 minutes'))
+        WHERE workspace_id=$1 AND body ? '_allowed'";
+    lab.exec(old).await;
+    assert_eq!(
+        makes(other, &with, Some(&id)).await.0.as_deref(),
+        Some("forbidden")
+    );
+    let id = decided("allow").await;
+    lab.exec("UPDATE passes SET ended_at=clock_timestamp() WHERE workspace_id=$1 AND level='work'")
+        .await;
+    assert_eq!(
+        makes(other, &with, Some(&id)).await.0.as_deref(),
+        Some("not_found")
+    );
+    assert_eq!(hub.calls(), 2);
+}
+
+impl Hub {
+    /// Presses Sign in with Google and allows it there as `email`. Returns where the browser comes back to.
+    async fn allow_google(&self, cookie: &str, email: &str) -> String {
+        let path = "/google/mail";
+        let csrf = self.lab.get(path, cookie).await.is(200).hidden("csrf");
+        let press = [("csrf", csrf.as_str()), ("action", "connect")];
+        let page = self.lab.submit(path, cookie, &press).await.is(200);
+        check_page("google, on to it", &page);
+        let at = page.body.find("href=\"https://").expect("a way on") + 6;
+        let address = page.body[at..].split('"').next().unwrap();
+        let address = reqwest::Url::parse(&address.replace("&amp;", "&")).unwrap();
+        assert_eq!(address.host_str(), Some("accounts.google.com"));
+        let asked: HashMap<String, String> = address.query_pairs().into_owned().collect();
+        for (name, value) in [
+            ("client_id", GOOGLE),
+            (
+                "scope",
+                "openid email https://www.googleapis.com/auth/gmail.readonly",
+            ),
+            ("access_type", "offline"),
+            ("prompt", "consent"),
+            ("code_challenge_method", "S256"),
+        ] {
+            assert_eq!(asked[name], value);
+        }
+        self.service.world().challenge = asked["code_challenge"].clone();
+        let (state, iss) = (&asked["state"], "https%3A%2F%2Faccounts.google.com");
+        format!("/google/callback?code={email}&state={state}&iss={iss}")
+    }
+    async fn google(&self, cookie: &str, email: &str) -> Res {
+        let back = self.allow_google(cookie, email).await;
+        self.lab.get(&back, cookie).await
+    }
+    async fn set_up_google(&self, id: &str, secret: &str) -> Res {
+        let csrf = self.lab.get("/google", &self.cookie).await.hidden("csrf");
+        let form = [
+            ("csrf", csrf.as_str()),
+            ("action", "set"),
+            ("name", id),
+            ("value", secret),
+        ];
+        self.lab.submit("/google", &self.cookie, &form).await
+    }
+    /// The access token that Google gave this account last.
+    fn token_of(&self, email: &str) -> String {
+        let world = self.service.world();
+        let mut all = world.google.people.values();
+        let (_, token) = all.find(|(who, _)| who == email).unwrap();
+        format!("Bearer {token}")
+    }
+    fn used(&self) -> String {
+        let world = self.service.world();
+        world.google.used.last().cloned().unwrap_or_default()
+    }
+    /// With Gmail connected and open to everybody, and nobody signed in.
+    async fn with_gmail() -> Self {
+        let hub = Self::new().await;
+        hub.set_up_google(GOOGLE, SECRET).await.is(303);
+        hub.press("gmail", &[("action", "connect")]).await.is(303);
+        hub.press("gmail", &[("action", "everyone")]).await.is(303);
+        hub
+    }
+}
+const ACCOUNTS: &str = "SELECT count(*) FROM google_accounts WHERE workspace_id=$1";
+
+/// Everybody has their own mail, and an agent only ever gets that of its person.
+#[tokio::test]
+async fn an_agent_reads_the_mail_of_its_own_person_only() {
+    let hub = Hub::new().await;
+    let (lab, tool) = (&hub.lab, "gmail/get-logs");
+    // First an owner or admin enters what Google knows Zack as.
+    let page = lab.get("/tools/gmail", &hub.cookie).await.is(200);
+    assert!(page.body.contains("Set up Google"), "{}", page.body);
+    let page = lab.get("/google", &hub.other_cookie).await.is(200);
+    assert!(!page.body.contains("name=\"csrf\""));
+    let page = hub.set_up_google("somebody", SECRET).await.is(200);
+    assert!(page.body.contains("not a client ID"));
+    hub.set_up_google(GOOGLE, SECRET).await.is(303);
+    check_page("google", &lab.get("/google", &hub.cookie).await.is(200));
+    hub.press("gmail", &[("action", "connect")]).await.is(303);
+    hub.press("gmail", &[("action", "everyone")]).await.is(303);
+    let page = lab.get("/tools/gmail", &hub.cookie).await.is(200);
+    check_page("tools, Gmail", &page);
+    // It only looks, so what could change something is not even there.
+    assert!(!page.body.contains("May change things") && !page.body.contains("redeploy"));
+    assert!(page.body.contains("Sign in with Google"));
+    let work = [("action", "work"), ("role", "everyone")];
+    hub.press("gmail", &work).await.is(400);
+    let (none, _) = hub.call(&hub.agent, "gmail/redeploy").await;
+    assert_eq!(none["error"]["code"], "not_found", "{none}");
+
+    // Nobody signed in, so nothing is asked for at Google.
+    for who in [&hub.agent, &hub.other] {
+        let (refused, _) = hub.call(who, tool).await;
+        assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+        let step = refused["error"]["next_step"].as_str().unwrap();
+        assert!(
+            step.contains("your person") && step.contains("/tools/gmail"),
+            "{step}"
+        );
+    }
+    assert!(hub.service.world().google.used.is_empty());
+    hub.google(&hub.cookie, "mara@mail.test").await.is(303);
+    assert!(!hub.call(&hub.agent, tool).await.1);
+    assert_eq!(hub.used(), hub.token_of("mara@mail.test"));
+    // The agent of somebody else gets nothing of it, whoever gave them Gmail.
+    assert!(hub.call(&hub.other, tool).await.1);
+    assert_eq!(hub.service.world().google.used.len(), 1);
+    let page = lab.get("/tools/gmail", &hub.other_cookie).await.is(200);
+    assert!(!page.body.contains("mara@mail.test"));
+    hub.google(&hub.other_cookie, "ben@mail.test").await.is(303);
+    for (who, email) in [
+        (&hub.other, "ben@mail.test"),
+        (&hub.agent, "mara@mail.test"),
+    ] {
+        let (answer, failed) = hub.call(who, tool).await;
+        assert!(!failed, "{answer}");
+        assert_eq!(hub.used(), hub.token_of(email));
+    }
+
+    // No page and no row has a token or the secret in it.
+    let page = lab.get("/tools/gmail", &hub.cookie).await.is(200);
+    assert!(page.body.contains("mara@mail.test"));
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT to_jsonb(t)::text FROM google_accounts t WHERE workspace_id=$1
+         UNION ALL SELECT to_jsonb(t)::text FROM google_clients t WHERE workspace_id=$1
+         UNION ALL SELECT to_jsonb(t)::text FROM audit_events t WHERE workspace_id=$1",
+    )
+    .bind(lab.ws)
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    for text in [&page.body, &rows.concat()] {
+        assert!(!text.to_lowercase().contains("canary"), "{text}");
+    }
+    // A new root key keeps all of it.
+    let mut both = VaultRoot::new(2, [43; 32]);
+    both.previous_keys.push((1, [42; 32]));
+    let count = zack_server::vault::rewrap(&lab.pool, &both, Some(lab.ws)).await;
+    assert_eq!(count, Ok(3));
+
+    // Whoever leaves takes theirs along, and another client ends all of them.
+    let (ida, email) = lab.human("ida", "member").await;
+    let cookie = lab.sign_in(&email).await;
+    hub.google(&cookie, "ida@mail.test").await;
+    let path = format!("/people/{ida}");
+    let csrf = lab.get(&path, &hub.cookie).await.is(200).hidden("csrf");
+    let remove = [("csrf", csrf.as_str()), ("action", "remove")];
+    lab.submit(&path, &hub.cookie, &remove).await.is(303);
+    assert_eq!(lab.count(ACCOUNTS).await, 2);
+    hub.set_up_google("456-def.apps.googleusercontent.com", SECRET)
+        .await
+        .is(303);
+    assert_eq!(lab.count(ACCOUNTS).await, 0);
+}
+
+/// One renewal for many calls, and every way in which a sign-in at Google ends.
+#[tokio::test]
+async fn a_sign_in_at_google_is_renewed_and_ends() {
+    let hub = Hub::with_gmail().await;
+    let (lab, tool) = (&hub.lab, "gmail/get-logs");
+    let email = "mara@mail.test";
+    // Not with a box left empty, not in the place of somebody else, and only once.
+    hub.service.world().google.withheld = true;
+    let page = hub.google(&hub.cookie, email).await.is(200);
+    assert!(
+        page.body.contains("a box there was left empty"),
+        "{}",
+        page.body
+    );
+    hub.service.world().google.withheld = false;
+    let back = hub.allow_google(&hub.cookie, email).await;
+    lab.get(&back, &hub.other_cookie).await.is(410);
+    let wrong = back.replace("accounts.google", "evil");
+    let page = lab.get(&wrong, &hub.cookie).await.is(200);
+    assert!(page.body.contains("Google did not allow it"));
+    lab.get(&back, &hub.cookie).await.is(410);
+    // The way back of a service takes no sign-in of Google.
+    let back = hub.allow_google(&hub.cookie, email).await;
+    let other = back.replace("/google/", "/tools/");
+    lab.get(&other, &hub.cookie).await.is(410);
+    assert_eq!(lab.count(ACCOUNTS).await, 0);
+
+    hub.service.world().google.lasts = 1;
+    hub.google(&hub.cookie, email).await.is(303);
+    hub.service.world().google.lasts = 3600;
+    let calls = (0..20).map(|_| hub.call(&hub.agent, tool));
+    for (answer, failed) in futures_util::future::join_all(calls).await {
+        assert!(!failed, "{answer}");
+    }
+    assert_eq!(hub.service.world().google.renewals, 1);
+    // Google took the token back before its time. Zack asks for another one.
+    for (_, token) in hub.service.world().google.people.values_mut() {
+        *token = "gone".into();
+    }
+    assert!(!hub.call(&hub.agent, tool).await.1);
+    assert_eq!(hub.service.world().google.renewals, 2);
+    // It ends there, so the person is asked again.
+    hub.service.world().google.people.clear();
+    let (refused, _) = hub.call(&hub.agent, tool).await;
+    assert_eq!(refused["error"]["code"], "forbidden", "{refused}");
+    let page = lab.get("/tools/gmail", &hub.cookie).await.is(200);
+    assert!(page.body.contains("Google ended your sign-in"));
+
+    hub.google(&hub.cookie, email).await.is(303);
+    assert!(!hub.call(&hub.agent, tool).await.1);
+    let page = lab.get("/google/mail", &hub.cookie).await.is(200);
+    let csrf = page.hidden("csrf");
+    let press = [("csrf", csrf.as_str()), ("action", "disconnect")];
+    lab.submit("/google/mail", &hub.cookie, &press)
+        .await
+        .is(303);
+    assert!(hub.call(&hub.agent, tool).await.1);
+    assert_eq!(lab.count(ACCOUNTS).await, 0);
+    let mut heard = false;
+    for _ in 0..50 {
+        heard = hub.service.world().google.revoked.len() == 1;
+        if heard {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(heard, "Google was told");
+    // Disconnecting the service ends it for everybody.
+    hub.google(&hub.other_cookie, "ben@mail.test").await.is(303);
+    hub.press("gmail", &[("action", "disconnect")])
+        .await
+        .is(303);
+    assert_eq!(lab.count(ACCOUNTS).await, 0);
+}
+
+/// An owner enters an address that Zack does not know, with a key or with the sign-in it asks for.
+#[tokio::test]
+async fn an_owner_adds_a_service_by_its_address() {
+    let hub = Hub::new().await;
+    let lab = &hub.lab;
+    let add = async |cookie: &str, name: &str, address: &str, key: &str| {
+        let csrf = lab.get("/tools", cookie).await.is(200).hidden("csrf");
+        let form = [
+            ("csrf", csrf.as_str()),
+            ("action", "add"),
+            ("name", name),
+            ("endpoint", address),
+            ("value", key),
+        ];
+        lab.submit("/tools", cookie, &form).await
+    };
+    let own = "https://other.test";
+    add(&hub.other_cookie, "Books", own, "").await.is(403);
+    for (name, address, says) in [
+        ("Railway", own, "already a service"),
+        ("callback", own, "The name starts"),
+        ("<b>x", own, "The name starts"),
+        ("Books", "http://other.test", "The address starts"),
+        ("Books", "https://other.test:8443", "The address starts"),
+        ("Books", "https://10.0.0.7", "The address starts"),
+        ("Books", "https://other.test?key=1", "The address starts"),
+        ("Books", "https://inside.test", "not public"),
+    ] {
+        let page = add(&hub.cookie, name, address, "").await.is(200);
+        assert!(page.body.contains(says), "{name} {address}: {}", page.body);
+    }
+    // With a key. A wrong one is said at once.
+    hub.service.world().token = "own-key/CANARY+1".into();
+    hub.service.world().lasts = 86_400;
+    let page = add(&hub.cookie, "Our Books", own, "wrong-key")
+        .await
+        .is(200);
+    assert!(page.body.contains("did not allow it"), "{}", page.body);
+    add(&hub.cookie, "Our Books", own, "own-key/CANARY+1")
+        .await
+        .is(303);
+    let page = lab.get("/tools/our-books", &hub.cookie).await.is(200);
+    check_page("tools, an own service", &page);
+    assert!(page.body.contains("other.test") && page.body.contains("Who may use Our Books?"));
+    // It is closed until somebody says who may use it, and not even its name is told before.
+    lab.get("/tools/our-books", &hub.other_cookie).await.is(404);
+    assert!(hub.call(&hub.agent, "our-books/get-logs").await.1);
+    hub.press("our-books", &[("action", "me")]).await.is(303);
+    let (echo, failed) = hub.call(&hub.agent, "our-books/echo").await;
+    assert!(!failed, "{echo}");
+    assert!(
+        !echo.to_string().to_lowercase().contains("canary"),
+        "{echo}"
+    );
+    assert_eq!(
+        hub.call(&hub.other, "our-books/echo").await.0["error"]["code"],
+        "not_found"
+    );
+    // Nobody puts another address under a name that people already gave access to.
+    let page = add(&hub.cookie, "our books", "https://mcp.context7.com/mcp", "")
+        .await
+        .is(200);
+    assert!(page.body.contains("already a service"));
+    // What appears later waits for a person.
+    let new = tool("list-invoices", "New.", looks());
+    hub.service.world().tools.push(new);
+    hub.an_hour_later().await;
+    assert!(!hub.call(&hub.agent, "our-books/get-logs").await.1);
+    let (waits, _) = hub.call(&hub.agent, "our-books/list-invoices").await;
+    assert_eq!(waits["error"]["code"], "forbidden", "{waits}");
+    // The key does not work any more.
+    hub.service.world().token = "another".into();
+    assert!(hub.call(&hub.agent, "our-books/get-logs").await.1);
+    let page = lab.get("/tools/our-books", &hub.cookie).await.is(200);
+    assert!(page.body.contains("Sign in again"));
+    hub.press("our-books", &[("action", "disconnect")])
+        .await
+        .is(303);
+    let left = "SELECT (SELECT count(*) FROM hub_accounts WHERE workspace_id=$1)
+        +(SELECT count(*) FROM passes WHERE workspace_id=$1 AND ended_at IS NULL)";
+    assert_eq!(lab.count(left).await, 0);
+    assert!(
+        !lab.get("/tools", &hub.cookie)
+            .await
+            .body
+            .contains("Our Books")
+    );
+
+    // Without a key it says itself where people sign in.
+    let page = add(&hub.cookie, "Our Books", own, "").await.is(200);
+    assert!(page.body.contains("Continue to Our Books"), "{}", page.body);
+    let at = page.body.find("href=\"https://").expect("a way on") + 6;
+    let address = page.body[at..].split('"').next().unwrap();
+    let address = reqwest::Url::parse(&address.replace("&amp;", "&")).unwrap();
+    let asked: HashMap<String, String> = address.query_pairs().into_owned().collect();
+    hub.service.world().challenge = asked["code_challenge"].clone();
+    let state = &asked["state"];
+    let back =
+        format!("/tools/callback?code=c-1&state={state}&iss=https%3A%2F%2Fbackboard.railway.com");
+    lab.get(&back, &hub.cookie).await.is(303);
+    hub.press("our-books", &[("action", "me")]).await.is(303);
+    let (answer, failed) = hub.call(&hub.agent, "our-books/get-logs").await;
+    assert!(!failed, "{answer}");
 }

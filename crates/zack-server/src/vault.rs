@@ -29,7 +29,15 @@ const LIVE: &str = "
     UNION ALL
     SELECT created_at,server_id,id,'hub account',1::bigint,epoch,envelope[1],envelope[2],envelope[3],
            envelope[4],envelope[5],NULL,NULL
-    FROM hub_accounts WHERE workspace_id=$1";
+    FROM hub_accounts WHERE workspace_id=$1
+    UNION ALL
+    SELECT set_at,workspace_id,workspace_id,'google client',1::bigint,epoch,envelope[1],envelope[2],
+           envelope[3],envelope[4],envelope[5],NULL,NULL
+    FROM google_clients WHERE workspace_id=$1
+    UNION ALL
+    SELECT created_at,actor_id,id,'google account',1::bigint,epoch,envelope[1],envelope[2],envelope[3],
+           envelope[4],envelope[5],NULL,NULL
+    FROM google_accounts WHERE workspace_id=$1";
 
 fn lost(error: sqlx::Error) -> String {
     tracing::error!(%error, "database");
@@ -55,7 +63,8 @@ async fn workspaces(pool: &PgPool, named: Option<Id>) -> Result<Vec<Id>, String>
     if found.is_empty() {
         let stored: bool = sqlx::query_scalar(
             "SELECT pg_relation_size('secret_versions')+pg_relation_size('one_use_secrets')
-             +pg_relation_size('hub_accounts')>0",
+             +pg_relation_size('hub_accounts')+pg_relation_size('google_clients')
+             +pg_relation_size('google_accounts')>0",
         )
         .fetch_one(&mut *tx)
         .await
@@ -179,6 +188,9 @@ pub async fn rewrap(pool: &PgPool, root: &VaultRoot, workspace: Option<Id>) -> R
             .await
             .map_err(failed)?
         + crate::hub::account::rewrap(&mut tx, id, &old, &new)
+            .await
+            .map_err(failed)?
+        + crate::google::rewrap(&mut tx, id, &old, &new)
             .await
             .map_err(failed)?;
     covered(&mut tx, &new, id).await?;
