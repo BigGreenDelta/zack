@@ -127,6 +127,9 @@ pub enum Left {
     Closed,
     /// It was opened since, so the answer may go into its window. It is still not started for it.
     Open,
+    /// Its thread may have the answer already, and nobody can say. It is never sent again, also not
+    /// once a person opens the thread.
+    Unsure,
 }
 
 /// For the card of the person who answered.

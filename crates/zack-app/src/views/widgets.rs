@@ -586,10 +586,19 @@ pub fn tip(e: El, name: &str) -> El {
 }
 /// A text action in tables and headers.
 pub fn link(t: &Tokens, label: &str, c: Color, act: Act) -> El {
+    link_of(t, label, txt(label, MEDIUM, c), act)
+}
+/// The same where the label may have less room than it needs.
+pub fn link_cut(t: &Tokens, label: &str, c: Color, act: Act) -> El {
+    link_of(t, label, cut(label, MEDIUM, c), act)
+        .min_w(0.0)
+        .shrink()
+}
+fn link_of(t: &Tokens, label: &str, words: El, act: Act) -> El {
     let e = row()
         .radius(4.0)
         .hover_group()
-        .child(txt(label, MEDIUM, c).group_color(t.ink));
+        .child(words.group_color(t.ink));
     focusable(e.role("button").label(label).on_press(on(act)), t)
 }
 /// 28 high segmented control: one edge around all parts, a fill behind the active one, never accent.

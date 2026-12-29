@@ -1582,6 +1582,79 @@ fn a_server_that_the_person_has_in_t3_code_stays_theirs() {
         json!({"eagerMcpServers":["zack"],"theme":"dark"})
     );
 }
+/// Version 1 never wrote into T3 Code. What looks like it there is the person's, every byte of it.
+#[tokio::test]
+async fn an_own_node_server_in_t3_code_is_not_from_version_1() {
+    let mock = signs_in(Arc::default()).await;
+    let connect = ["connect", "--url", &mock.origin, "--no-daemon", "--t3"];
+    let entries = [
+        "{\"transport\": {\"type\": \"stdio\", \"command\": \"node\", \"args\": [\"/h/.local/bin/zack\", \"mcp\"], \"env\": [{\"name\": \"COLOR\", \"value\": \"blue\"}]}}",
+        "{\"command\": \"/usr/bin/node\", \"args\": [\"/h/.local/bin/zack\", \"mcp\", \"--code\"], \"env\": {\"COLOR\": \"blue\"}}",
+    ];
+    for entry in entries {
+        for uninstall in [false, true] {
+            let bench = Bench::new();
+            let text = format!(
+                "{{\n  \"theme\": \"light\",\n  \"mcpServers\": {{\n    \"zack\": {entry} // mine\n  }}\n}}\n"
+            );
+            let path = bench.home.write(".t3/userdata/settings.json", &text);
+            let said = out(&bench.zack(&connect, "").await);
+            assert!(said.contains("has its own mcpServers.zack"), "{said}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+            let text = text.replace("light", "dark");
+            fs::write(&path, &text).unwrap();
+            bench.zack(&connect, "").await;
+            let data = bench.home.0.join("data");
+            let args: &[&str] = match uninstall {
+                true => &["setup", "uninstall", "--data", data.to_str().unwrap()],
+                false => &["disconnect"],
+            };
+            let output = bench.zack(args, "").await;
+            assert!(output.status.success(), "{}{}", out(&output), err(&output));
+            assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+}
+/// Zack takes its name off the list that T3 Code starts with every session. The list goes only where
+/// Zack made it, and only with nothing else in it.
+#[test]
+fn the_list_of_t3_code_stays_with_what_the_person_wrote_in_it() {
+    let around = |path: &str, text: &str, edit: &dyn Fn(String) -> String| {
+        let bench = Bench::new();
+        let path = bench.home.write(path, text);
+        for _ in 0..2 {
+            let reports = install_clients(&threads(&bench), &bench.store, &launch(PROFILE, false));
+            assert!(reports[0].ok(), "{reports:?}");
+        }
+        let now = fs::read_to_string(&path).unwrap();
+        assert!(now.matches("zack").count() > 1, "{now}");
+        fs::write(&path, edit(now)).unwrap();
+        remove_clients(&bench.store);
+        fs::read_to_string(&path).unwrap()
+    };
+    let name = ".t3/userdata/settings.json";
+    // The list is from Zack, and the person wrote something into it.
+    let note = "// \"other\" is off for now";
+    let after = around(name, "{}\n", &|now| {
+        now.replace("\"zack\"\n", &format!("\"zack\"\n    {note}\n"))
+    });
+    assert!(after.contains(note) && !after.contains("zack"), "{after}");
+    assert_eq!(
+        zack_cli::jsonc::read(&after).unwrap(),
+        json!({"eagerMcpServers":[]})
+    );
+    // It was there before, empty, and something else in the file changed since.
+    for list in ["[\n    // none yet\n  ]", "[ /* none */ ]", "[]"] {
+        let text = format!("{{\n  \"theme\": \"light\",\n  \"eagerMcpServers\": {list}\n}}\n");
+        let after = around(name, &text, &|now| now.replace("light", "dark"));
+        let same = |text: &str| text.split_whitespace().collect::<String>();
+        assert_eq!(same(&after), same(&text.replace("light", "dark")));
+    }
+    // One that Zack made and nobody touched goes.
+    let text = "{\n  \"theme\": \"light\"\n}\n";
+    let after = around(name, text, &|now| now.replace("light", "dark"));
+    assert_eq!(after, text.replace("light", "dark"));
+}
 
 /// The settings of a T3 Code with two more accounts of Claude Code and one of Codex.
 const ACCOUNTS: &str = r#"{"providerInstances":{
@@ -1712,7 +1785,7 @@ async fn an_account_that_was_left_out_stays_out() {
     // The folder has two names, and T3 Code knows the other one.
     let private = home.write("real-home/.claude.json", old);
     system::symlink(home.0.join("real-home"), home.0.join(".claude-home")).unwrap();
-    let hook = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/bin/node /h/.local/bin/zack hook stop\"}]}]}}";
+    let hook = "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"/usr/bin/node /h/.local/bin/zack hook stop claude\"}]}]}}";
     let hooks = home.write("real-home/settings.json", hook);
     home.write(".codex-two/config.toml", "");
     let has = |path: &Path| fs::read_to_string(path).unwrap().contains(BIN);
@@ -1747,6 +1820,138 @@ async fn an_account_that_was_left_out_stays_out() {
     run(&[&url[..], &["--switch"]].concat()).await;
     assert!(has(&work) && has(&private));
     assert!(home.0.join("real-home/skills/zack/SKILL.md").exists());
+}
+/// The person left two accounts out. Later they are the ones that a shell works with, and nothing
+/// happens in them until the person says yes.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_account_that_was_left_out_stays_out_as_the_current_one() {
+    let bench = Bench::new();
+    let home = &bench.home;
+    home.write(".t3/userdata/settings.json", ACCOUNTS);
+    let hook = |of: &str| {
+        format!(
+            "{{\"hooks\":{{\"Stop\":[{{\"hooks\":[{{\"type\":\"command\",\"command\":\"/usr/bin/node /h/.local/bin/zack hook stop {of}\"}}]}}]}}}}"
+        )
+    };
+    // The folder has two names. T3 Code knows one, and the shell the other.
+    let files = [
+        ("real-home/.claude.json", "{}".to_owned()),
+        ("real-home/settings.json", hook("claude")),
+        (".codex-two/config.toml", String::new()),
+        (".codex-two/hooks.json", hook("codex")),
+    ];
+    for (name, text) in &files {
+        home.write(name, text);
+    }
+    system::symlink(home.0.join("real-home"), home.0.join(".claude-home")).unwrap();
+    let work = home.write(".claude-work/.claude.json", "{}");
+    let skills = ["real-home", ".codex-two"].map(|dir| home.0.join(dir).join("skills"));
+    let read = |name: &str| fs::read_to_string(home.0.join(name)).unwrap();
+    let untouched = |said: &str| {
+        for (name, text) in &files {
+            assert_eq!(read(name), *text, "{name}: {said}");
+        }
+        assert!(skills.iter().all(|dir| !dir.exists()), "{said}");
+    };
+    let chosen = Arc::new(Mutex::new(json!({"t3":true,"accounts":[0]})));
+    let mock = signs_in(chosen.clone()).await;
+    let run = async |current: bool, more: &[&str]| {
+        let args = [&["connect", "--url", &mock.origin, "--no-daemon"], more].concat();
+        let mut command = bench.command(&args);
+        if current {
+            // Only a real home listens to these two. No service manager of this computer hears of it.
+            command
+                .env_remove("ZACK_TEST_HOME")
+                .env_remove("T3CODE_HOME")
+                .env_remove("XDG_RUNTIME_DIR")
+                .env_remove("DBUS_SESSION_BUS_ADDRESS")
+                .env("CLAUDE_CONFIG_DIR", home.0.join("real-home"))
+                .env("CODEX_HOME", home.0.join(".codex-two"));
+        }
+        let output = command.output().await.unwrap();
+        assert!(output.status.success(), "{}{}", out(&output), err(&output));
+        out(&output)
+    };
+    untouched(&run(false, &[]).await);
+    assert!(read(".claude-work/.claude.json").contains(BIN));
+    untouched(&run(true, &[]).await);
+    // The page still asks about them, and no answer is a no.
+    *chosen.lock().unwrap() = Value::Null;
+    untouched(&run(true, &["--switch"]).await);
+    let asked = mock.to("/oauth/device/code").last().unwrap().form()["offers"].clone();
+    let asked: Value = serde_json::from_str(&asked).unwrap();
+    let accounts = json!(["Claude Code: Home", "Codex: Two", "Claude Code: Work"]);
+    assert_eq!(
+        asked,
+        json!({"t3":true,"accounts":accounts,"left_out":[0, 1]})
+    );
+    *chosen.lock().unwrap() = json!({"t3":true,"accounts":[0, 1, 2]});
+    run(true, &["--switch"]).await;
+    // From here on they are like any other, under each name.
+    for current in [true, false] {
+        run(current, &[]).await;
+        assert!(fs::read_to_string(&work).unwrap().contains(BIN));
+        assert!(read(files[0].0).contains(BIN) && read(files[2].0).contains(BIN));
+        assert!(skills.iter().all(|dir| dir.join("zack/SKILL.md").exists()));
+        assert!(!read(files[1].0).contains("node") && !read(files[3].0).contains("node"));
+    }
+}
+/// An older `connect` still asks the server while a later one says something about T3 Code. The later
+/// word holds, on the disk and in T3 Code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_connect_does_not_undo_a_later_word() {
+    type Gate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+    for on in [true, false] {
+        let bench = Bench::new();
+        let path = bench.home.write(".t3/userdata/settings.json", "{}\n");
+        let gate: Arc<Mutex<Option<Gate>>> = Default::default();
+        let first = gate.clone();
+        let mock = bench
+            .mock(move |call| match &*call.target {
+                "/api/v1/op/prime" => {
+                    let held = first.lock().unwrap().take();
+                    if let Some((here, go)) = held {
+                        here.send(()).unwrap();
+                        // The other connections go on meanwhile.
+                        tokio::task::block_in_place(|| {
+                            let _ = go.recv_timeout(Duration::from_secs(120));
+                        });
+                    }
+                    ok(brief(41))
+                }
+                "/api/v1/op/directory" => ok(json!({"items":[{"name":"test laptop"}]})),
+                _ => refused(404, "not_found"),
+            })
+            .await;
+        bench.sign_in(&mock.origin, 900);
+        let args = ["connect", "--url", &mock.origin, "--no-daemon"];
+        let say = async |on: bool| {
+            let flag = if on { "--t3" } else { "--no-t3" };
+            let output = bench.zack(&[&args[..], &[flag]].concat(), "").await;
+            assert!(output.status.success(), "{}", err(&output));
+        };
+        let holds = |on: bool| {
+            let said = fs::read(bench.store.root().join("t3.json")).unwrap();
+            let said: Value = serde_json::from_slice(&said).unwrap();
+            let now = fs::read_to_string(&path).unwrap();
+            assert_eq!((&said["t3"], now.contains("zack")), (&json!(on), on));
+        };
+        say(on).await;
+        holds(on);
+        let ((here, arrived), (go, release)) =
+            (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+        *gate.lock().unwrap() = Some((here, release));
+        let older = bench.command(&args).spawn().unwrap();
+        let waits = move || arrived.recv_timeout(Duration::from_secs(30));
+        tokio::task::spawn_blocking(waits).await.unwrap().unwrap();
+        say(!on).await;
+        holds(!on);
+        go.send(()).unwrap();
+        let output = older.wait_with_output().await.unwrap();
+        assert!(output.status.success(), "{}", err(&output));
+        holds(!on);
+    }
 }
 /// Nobody said anything about T3 Code: a server from before that question, and a sign-in from
 /// before it. No answer is a no, and a yes is remembered like a no.
@@ -4965,7 +5170,10 @@ struct Window {
 }
 impl Window {
     async fn open(desk: &Desk, socket: &Path, session: u128) -> Self {
-        let (pid, id) = (std::process::id(), Id::from_u128(session));
+        Self::open_as(desk, socket, &desk.seat(session)).await
+    }
+    async fn open_as(desk: &Desk, socket: &Path, seat: &seat::Seat) -> Self {
+        let (pid, id) = (std::process::id(), seat.session.parse().unwrap());
         let entry = json!({"pid":pid,"sessionId":id,"cwd":"/","status":"idle"});
         let list = format!("claude/sessions/{pid}.json");
         let list = desk.bench.home.write(&list, &entry.to_string());
@@ -4976,13 +5184,20 @@ impl Window {
             write,
             read: BufReader::new(read).lines(),
         };
-        let open = json!({"seat":desk.seat(session),"state":"idle","new":true});
+        let open = json!({"seat":seat,"state":"idle","new":true});
         window.say(&json!({"type":"attach","open":[open]})).await;
         window
     }
     async fn say(&mut self, line: &Value) {
         let line = format!("{line}\n");
         self.write.write_all(line.as_bytes()).await.unwrap();
+    }
+    /// The word that the listener knows the window.
+    #[cfg(unix)]
+    async fn welcomed(&mut self) {
+        let line = tokio::time::timeout(Duration::from_secs(25), self.read.next_line()).await;
+        let line = line.expect("a word for the window").unwrap().unwrap();
+        assert!(line.contains("\"welcomed\""), "{line}");
     }
     /// The next text for the session, after the word that the listener knows the window.
     async fn post(&mut self) -> Value {
@@ -6885,9 +7100,13 @@ async fn a_message_that_may_have_arrived_is_not_sent_again() {
             assert!(beats.into_iter().any(why));
         }
         child.kill().await.unwrap();
-        // Also not after one more start.
-        let (mut child, _) = listener(&desk.bench).await;
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        // Also not after one more start, and not when the person opens the thread, which shows it
+        // by now.
+        let (mut child, socket) = listener(&desk.bench).await;
+        thread(&home, 0, false, &["later", text]);
+        let mut window = Window::open_as(&desk, &socket, &seat).await;
+        window.welcomed().await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
         child.kill().await.unwrap();
         assert!(sent(&home).is_empty() && desk.starts().is_empty());
     }

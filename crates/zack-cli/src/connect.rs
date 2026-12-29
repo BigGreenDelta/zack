@@ -94,17 +94,8 @@ pub async fn run(store: &Store, options: Options) -> Result<()> {
     result
 }
 async fn set_up(store: &Store, mut options: Options) -> Result<()> {
-    let mut said = match Said::of(store) {
-        Ok(said) => Ok(said),
-        // It has to be kept, and there is no place for it.
-        Err(e) if options.t3.is_some() => return Err(e),
-        Err(e) => Err(e.to_string()),
-    };
-    match &mut said {
-        Ok(said) => said.recall(&mut options),
-        // Nobody knows which of them the person left out.
-        Err(_) => options.homes.accounts.clear(),
-    }
+    let found = options.homes.clone();
+    recall(store, &mut options)?.ok();
     let origin = normalize_origin(&match &options.url {
         Some(url) => url.clone(),
         None => match store.select(None) {
@@ -165,9 +156,7 @@ async fn set_up(store: &Store, mut options: Options) -> Result<()> {
             .await
             .map_err(unreachable)?,
     };
-    if let Some(answer) = chosen {
-        answer.apply(&mut options.homes);
-    }
+    let ticks = chosen.map(|answer| answer.ticks(&options.homes));
     store.set_default(&id)?;
     let client = Client::open(store.clone(), &id)?;
     let name = match offline {
@@ -192,10 +181,17 @@ async fn set_up(store: &Store, mut options: Options) -> Result<()> {
     }
 
     let launch = Launch::new(&options.exe, &id)?;
-    let (lines, runner, started, left_out, theirs) = {
+    let (lines, runner, started, left_out, theirs, said) = {
         let _lock = store.lock_clients().await?;
         let receipt = Receipt::of(store)?;
         let theirs = receipt.clear()?;
+        // Another one can have come and gone while this one asked. What the person said there holds,
+        // except for what they said here.
+        options.homes = found;
+        let mut said = recall(store, &mut options)?;
+        if let Some(ticks) = &ticks {
+            ticks.apply(&mut options.homes);
+        }
         if let Ok(said) = &mut said {
             said.keep(&options.homes);
             said.save(store)?;
@@ -207,7 +203,7 @@ async fn set_up(store: &Store, mut options: Options) -> Result<()> {
         let runner = legacy::retire(&options.homes, store.home());
         let started = adapters::started(&options.homes, &receipt, &launch);
         let lines = summary(&reports, &cleaned, &skills);
-        (lines, runner, started, left_out, theirs)
+        (lines, runner, started, left_out, theirs, said)
     };
     let width = lines.iter().map(|l| l.name.len()).max().unwrap_or(0);
     for line in &lines {
@@ -310,7 +306,7 @@ impl Said {
             ))
         })
     }
-    fn recall(&self, options: &mut Options) {
+    fn lay_over(&self, options: &mut Options) {
         options.homes.t3_wish = match options.t3.or(self.t3) {
             None => Wish::Repair,
             Some(true) => Wish::SetUp,
@@ -335,6 +331,22 @@ impl Said {
         match *self == Self::of(store)? {
             true => Ok(()),
             false => own::write(store.home(), T3_FILE, &self.bytes()?),
+        }
+    }
+}
+/// Reads what the person said and lays it over the homes of this run. The inner error is for them.
+fn recall(store: &Store, options: &mut Options) -> Result<std::result::Result<Said, String>> {
+    match Said::of(store) {
+        Ok(said) => {
+            said.lay_over(options);
+            Ok(Ok(said))
+        }
+        // It has to be kept, and there is no place for it.
+        Err(e) if options.t3.is_some() => Err(e),
+        Err(e) => {
+            // Nobody knows which of them the person left out.
+            options.homes.accounts.clear();
+            Ok(Err(e.to_string()))
         }
     }
 }
@@ -366,17 +378,40 @@ struct Answer {
     chosen: Chosen,
 }
 impl Answer {
-    fn apply(&self, homes: &mut Homes) {
-        let wish = |ticked: bool| match ticked {
-            true => Wish::SetUp,
-            false => Wish::LeaveOut,
+    /// `homes`: the ones that the offers were made of.
+    fn ticks(&self, homes: &Homes) -> Ticks {
+        let asked = homes.accounts.iter().take(self.offers.accounts.len());
+        let asked = asked.enumerate();
+        let (yes, no) = asked.partition::<Vec<_>, _>(|(n, _)| self.chosen.accounts.contains(n));
+        let files = |all: Vec<(usize, &adapters::Place)>| {
+            let all = all.into_iter();
+            all.map(|(_, place)| place.real()).collect()
         };
-        if self.offers.t3.is_some() {
-            homes.t3_wish = wish(self.chosen.t3);
+        Ticks {
+            t3: self.offers.t3.map(|_| self.chosen.t3),
+            yes: files(yes),
+            no: files(no),
         }
-        let asked = homes.accounts.iter_mut().take(self.offers.accounts.len());
-        for (n, place) in asked.enumerate() {
-            place.wish = wish(self.chosen.accounts.contains(&n));
+    }
+}
+/// The same by the files of the accounts, behind all links.
+struct Ticks {
+    t3: Option<bool>,
+    yes: BTreeSet<PathBuf>,
+    no: BTreeSet<PathBuf>,
+}
+impl Ticks {
+    fn apply(&self, homes: &mut Homes) {
+        match self.t3 {
+            None => {}
+            Some(true) => homes.t3_wish = Wish::SetUp,
+            Some(false) => homes.t3_wish = Wish::LeaveOut,
+        }
+        homes.leave_out(&self.no);
+        for place in &mut homes.accounts {
+            if self.yes.contains(&place.real()) {
+                place.wish = Wish::SetUp;
+            }
         }
     }
 }

@@ -117,7 +117,7 @@ fn agents(s: &State) -> El {
             Some(t3) => {
                 let label: String = t3.label.chars().take(24).collect();
                 let label = format!("T3 · {label}");
-                link(t, &label, t.ink2, Act::OpenUrl(t3.link()))
+                link_cut(t, &label, t.ink2, Act::OpenUrl(t3.link()))
             }
             None => cut(&a.machine, BODY, t.ink2),
         };

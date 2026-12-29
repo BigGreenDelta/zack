@@ -31,6 +31,15 @@ fn palette(s: &mut State, q: &str) {
     s.query = TextEdit::new(q);
     s.palette_typed();
 }
+/// An agent that works in a thread of T3 Code.
+fn threads(s: &mut State) {
+    s.db.agents[0].t3 = Some(zack_proto::T3 {
+        environment: zack_proto::Id::nil(),
+        thread: "thread:one".into(),
+        label: s.db.agents[0].machine.clone(),
+    });
+    at(s, [Act::Go(Screen::Agents)]);
+}
 /// The open handoff, with nothing over it. The launch film cuts between these.
 fn theme(s: &mut State, t: Theme) {
     at(s, [Act::Go(Screen::Inbox), Act::Theme(t)]);
@@ -347,13 +356,10 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Go(Screen::Agents), Act::CopyPrompt]);
         s.connect_studio();
     }),
-    ("agents-t3", |s| {
-        s.db.agents[0].t3 = Some(zack_proto::T3 {
-            environment: zack_proto::Id::nil(),
-            thread: "thread:one".into(),
-            label: s.db.agents[0].machine.clone(),
-        });
-        at(s, [Act::Go(Screen::Agents)]);
+    ("agents-t3", threads),
+    ("agents-t3-light", |s| {
+        theme(s, Theme::Light);
+        threads(s);
     }),
     ("projects-overview", |s| projects(s, PTab::Overview)),
     ("projects-roadmap", |s| projects(s, PTab::Roadmap)),

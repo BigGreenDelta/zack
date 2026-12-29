@@ -19,6 +19,7 @@ use std::{
 };
 
 /// Where each client keeps its user configuration.
+#[derive(Clone)]
 pub struct Homes {
     pub home: PathBuf,
     pub claude_json: PathBuf,
@@ -57,9 +58,11 @@ impl Place {
     }
     /// The file behind all links. The folder can have several names.
     pub fn real(&self) -> PathBuf {
-        let file = self.file();
-        Spot::of(&file).map_or(file, |spot| spot.place().to_owned())
+        real(&self.file())
     }
+}
+fn real(file: &Path) -> PathBuf {
+    Spot::of(file).map_or(file.into(), |spot| spot.place().to_owned())
 }
 impl Homes {
     pub fn at(home: impl Into<PathBuf>) -> Self {
@@ -104,11 +107,27 @@ impl Homes {
         homes.find_accounts();
         Ok(homes)
     }
+    /// The files of the clients that T3 Code can use with several accounts.
+    fn usual_files(&self) -> [(&'static str, PathBuf); 2] {
+        [
+            ("Claude Code", self.claude_json.clone()),
+            ("Codex", self.codex.join("config.toml")),
+        ]
+    }
+    /// Whether this usual file stands among the accounts, see `leave_out`.
+    fn is_account(&self, file: &Path) -> bool {
+        let file = real(file);
+        self.accounts.iter().any(|place| place.real() == file)
+    }
+    /// Whether the usual folder of this client is one of the accounts.
+    pub(crate) fn asks_about(&self, client: &str) -> bool {
+        let mut usual = self.usual_files().into_iter();
+        usual.any(|(name, file)| name == client && self.is_account(&file))
+    }
     fn find_accounts(&mut self) {
         // One of the names can be the usual one.
-        let real = |file: PathBuf| Spot::of(&file).map_or(file, |spot| spot.place().to_owned());
-        let usual = [self.claude_json.clone(), self.codex.join("config.toml")];
-        let mut seen: Vec<PathBuf> = usual.into_iter().map(real).collect();
+        let usual = self.usual_files().map(|(_, file)| real(&file));
+        let mut seen = Vec::from(usual);
         for account in t3::accounts(&self.t3, &self.home) {
             let wish = Wish::Repair;
             let place = Place { account, wish };
@@ -187,8 +206,12 @@ impl Launch {
     }
 }
 fn ours(current: Option<&Launch>, launch: &Launch, known: Option<&Installed>) -> bool {
-    current
-        .is_some_and(|c| c == launch || known.is_some_and(|k| k.wrote(c)) || legacy::is_server(c))
+    written(current, launch, known) || current.is_some_and(legacy::is_server)
+}
+/// The same for a client that version 1 did not know. What looks like version 1 there is the
+/// person's.
+fn written(current: Option<&Launch>, launch: &Launch, known: Option<&Installed>) -> bool {
+    current.is_some_and(|c| c == launch || known.is_some_and(|k| k.wrote(c)))
 }
 
 fn json_edit(
@@ -272,7 +295,7 @@ fn t3_edit(
         let flat = flat(entry);
         // One that is the person's was made for the launch in it, and for no other.
         let known = known.filter(|k| !k.theirs.entry);
-        if !ours(client.launch(&flat).as_ref(), launch, known) {
+        if !written(client.launch(&flat).as_ref(), launch, known) {
             return Ok(Edit::Collision("mcpServers.zack".into()));
         }
         let mut text = text.to_owned();
@@ -380,7 +403,7 @@ impl Client {
                     false => jsonc::remove(text, self.section, "zack", made)?,
                 };
                 match self.shape == Shape::T3 && !theirs.name {
-                    true => Ok(jsonc::prune(&text, &is_eager)?.0),
+                    true => jsonc::remove_item(&text, EAGER, "zack", !theirs.list),
                     false => Ok(text),
                 }
             }
@@ -447,9 +470,6 @@ impl Client {
         }
     }
 }
-fn is_eager(at: &[&str], value: &Value) -> bool {
-    at == [EAGER, "[]"] && value == "zack"
-}
 struct Target {
     name: &'static str,
     path: PathBuf,
@@ -502,7 +522,7 @@ fn places(homes: &Homes) -> Vec<Target> {
         (t3::NAME, t3::settings(&homes.t3), &homes.t3.join(t3::STATE)),
     ]
     .into_iter()
-    .filter(|(_, path, marker)| is_there(path) || marker.is_dir())
+    .filter(|(name, path, marker)| !homes.asks_about(name) && (is_there(path) || marker.is_dir()))
     .map(|(name, path, _)| Target {
         name,
         path,
@@ -544,6 +564,9 @@ struct Theirs {
     entry: bool,
     /// Its name among the servers that T3 Code starts with every session.
     name: bool,
+    /// The list of these names, with or without one in it.
+    #[serde(default)]
+    list: bool,
 }
 impl Theirs {
     fn nothing(&self) -> bool {
@@ -632,6 +655,29 @@ fn listed(receipt: &Receipt, place: &Path) -> Option<(PathBuf, Installed)> {
 impl Homes {
     /// Keeps out of the folders that the person left out, whatever a later run finds in them.
     pub fn leave_out(&mut self, files: &BTreeSet<PathBuf>) {
+        // Such a folder can be the usual one of this run. It stays an account, so nothing happens
+        // in it, and the page still asks about it.
+        for (client, file) in self.usual_files().into_iter().rev() {
+            let place = real(&file);
+            let (true, false, Some(dir)) = (
+                files.contains(&place),
+                self.is_account(&file),
+                file.parent(),
+            ) else {
+                continue;
+            };
+            let wish = Wish::LeaveOut;
+            let named = t3::accounts(&self.t3, &self.home).into_iter();
+            let mut named = named.map(|account| Place { account, wish });
+            let found = named.find(|p| p.account.client == client && p.real() == place);
+            let nameless = || Account {
+                client,
+                name: dir.file_name().unwrap_or_default().to_string_lossy().into(),
+                dir: dir.into(),
+            };
+            let account = found.map_or_else(nameless, |place| place.account);
+            self.accounts.insert(0, Place { account, wish });
+        }
         for place in &mut self.accounts {
             if files.contains(&place.real()) {
                 place.wish = Wish::LeaveOut;
@@ -851,6 +897,9 @@ fn install_client(
         let parts = Theirs {
             entry: !wrote && client.starts(entry, launch),
             name: known.map_or(name && client.shape == Shape::T3, |k| k.theirs.name && name),
+            list: client.shape == Shape::T3
+                && data.get(EAGER).is_some()
+                && known.is_none_or(|k| k.theirs.list),
         };
         // Everything is there, and nothing of it is from Zack.
         let listed = client.shape == Shape::T3 && known.is_some();
@@ -907,17 +956,20 @@ pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
         };
         (name, &place.account.dir, place.account.dir.join("skills"))
     });
+    let claude = (
+        "Claude Code skill",
+        &homes.claude,
+        homes.claude.join("skills"),
+    );
+    let codex = ("Codex skill", &homes.codex, homes.codex.join("skills"));
+    let usual = [("Claude Code", claude), ("Codex", codex)];
+    let usual = usual.into_iter().filter(|(c, _)| !homes.asks_about(c));
     let all = [
-        (
-            "Claude Code skill",
-            &homes.claude,
-            homes.claude.join("skills"),
-        ),
-        ("Codex skill", &homes.codex, homes.codex.join("skills")),
         ("Antigravity skill", &gemini, gemini.join("config/skills")),
         ("OpenCode skill", &opencode, opencode.join("skills")),
     ];
-    for (name, marker, root) in all.into_iter().chain(accounts) {
+    let all = usual.map(|(_, usual)| usual).chain(all);
+    for (name, marker, root) in all.chain(accounts) {
         if !marker.is_dir() {
             continue;
         }
