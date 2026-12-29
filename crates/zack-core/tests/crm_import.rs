@@ -2150,32 +2150,28 @@ async fn a_large_account_in_small_steps() {
         .await;
     println!("sent and looked through after {:?}", start.elapsed());
     let run: Id = look["id"].as_str().unwrap().parse().unwrap();
-    w.step(w.ada, &run.to_string(), "write").await;
-    let (start, mut longest, mut steps) = (std::time::Instant::now(), Duration::ZERO, 0);
-    loop {
-        let one = std::time::Instant::now();
-        let next = import::advance(&w.core, w.ada.workspace, run)
-            .await
-            .unwrap();
-        longest = longest.max(one.elapsed());
-        steps += 1;
-        if next == Next::Rest {
-            break;
+    for (step, notes) in [("write", 20_000), ("undo", 0)] {
+        w.step(w.ada, &run.to_string(), step).await;
+        let (start, mut longest, mut steps) = (std::time::Instant::now(), Duration::ZERO, 0);
+        loop {
+            let one = std::time::Instant::now();
+            let next = import::advance(&w.core, w.ada.workspace, run)
+                .await
+                .unwrap();
+            longest = longest.max(one.elapsed());
+            steps += 1;
+            if next == Next::Rest {
+                break;
+            }
         }
+        println!(
+            "{step}: {:?} in {steps} steps, the longest took {longest:?}",
+            start.elapsed()
+        );
+        let there =
+            "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND archived_at IS NULL";
+        assert_eq!(w.count(there).await, notes);
+        // Nobody else can write while a step runs.
+        assert!(longest < Duration::from_secs(5), "{longest:?}");
     }
-    println!(
-        "written after {:?} in {steps} steps, the longest took {longest:?}",
-        start.elapsed()
-    );
-    assert_eq!(
-        w.count("SELECT count(*) FROM contact_notes WHERE workspace_id=$1")
-            .await,
-        20_000
-    );
-    // Nobody else can write while a step runs.
-    assert!(longest < Duration::from_secs(10), "{longest:?}");
-    let start = std::time::Instant::now();
-    w.step(w.ada, &run.to_string(), "undo").await;
-    w.drive(&run.to_string()).await;
-    println!("taken back after {:?}", start.elapsed());
 }

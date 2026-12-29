@@ -737,6 +737,12 @@ pub enum Next {
 /// Does the next step of a run in one transaction.
 pub async fn advance(core: &Core, workspace: Id, id: Id) -> Result<Next, ErrorCode> {
     let mut tx = core.pool.begin().await.map_err(db)?;
+    // A connection keeps the plan it once made. One from when the tables were empty reads them whole for
+    // every record, and a first import fills them faster than Postgres counts anew.
+    sqlx::raw_sql("DISCARD PLANS")
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
     crate::access::scope_tx(&mut tx, workspace, None).await?;
     let writes: Option<bool> = sqlx::query_scalar(
         "SELECT state IN ('writing','undoing') FROM crm_imports WHERE workspace_id=$1 AND id=$2",
