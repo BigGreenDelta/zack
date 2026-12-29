@@ -420,8 +420,15 @@ impl Handle {
     /// The row `op` would write.
     pub(crate) fn seen(&self, op: &str, id: &str) -> Seen {
         let row = store::replacement(op).and_then(|kind| self.frame.row(kind, id));
+        let mut row = row.cloned();
+        // Only the body is editable. Do not copy a quoted source into a draft.
+        if op == "comment.edit"
+            && let Some(comment) = &mut row
+        {
+            Arc::make_mut(comment).data = json!({"body":comment.data["body"]});
+        }
         Seen {
-            row: row.cloned(),
+            row,
             restores: self.frame.restores.clone(),
             waited: false,
         }
@@ -1089,8 +1096,9 @@ struct Worker {
     uncertain: HashSet<String>,
     /// See [`Db::clock`].
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// Whether the server is older than this version. Nobody knows before its first answer.
+    /// Whether the server predates 1.0.0. Nobody knows before its first answer.
     older: Option<bool>,
+    additions: String,
     /// The window heard that something waits for a newer server.
     older_told: bool,
     // A second command can arrive while the first is already in flight.
@@ -1217,6 +1225,7 @@ impl Worker {
             uncertain: HashSet::new(),
             clock: None,
             older: None,
+            additions: String::new(),
             older_told: false,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
@@ -1526,6 +1535,7 @@ impl Worker {
         let clock = Clock(self.clock);
         let mut db = project_rows(&rows, today, self.actor, &mut self.built, clock.now());
         (db.clock, db.leases_read) = (clock, self.leases_read);
+        db.additions.clone_from(&self.additions);
         if self.older == Some(true) {
             db.older = true;
             // It answers nothing about these, so they are not offered.
@@ -1935,6 +1945,7 @@ impl Worker {
         }
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
+            && p.op != "comment.edit"
             && let Some(id) = p.input["id"].as_str()
             && let Some(own) = self.own_revs.get(&(p.kind().into(), id.into()))
             && own.from.iter().any(|rev| p.input["expected"] == *rev)
@@ -2196,7 +2207,8 @@ impl Worker {
                     let rev = own_revision(&p, &v).filter(|_| !page);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
                     self.leases_dirty |= p.op.starts_with("key.");
-                    let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
+                    let undoable = !p.op.starts_with("key.")
+                        && !matches!(p.op.as_str(), "event.undo" | "comment.edit");
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(
                             p.key.clone(),
@@ -2797,6 +2809,10 @@ impl Worker {
                 (self.older, self.stale) = (Some(heard.older), true);
                 self.older_told &= heard.older;
             }
+            if v.is_ok() && self.additions != heard.additions {
+                self.additions = heard.additions;
+                self.stale = true;
+            }
             // The header has whole seconds, so only more than that is news.
             let news = heard.clock.filter(|(at, now)| {
                 let old = self.clock.map(|(at, then)| at + (*now - then));
@@ -2999,8 +3015,9 @@ async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
 #[derive(Default)]
 struct Stamp {
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// It does not name what came with this version.
+    /// It does not name what came with 1.0.0.
     older: bool,
+    additions: String,
 }
 /// Whether an older server stopped at something that it does not know yet. This app checks each
 /// write against its own contract first, so the write itself is right. Those servers only have words
@@ -3053,7 +3070,8 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     heard.clock = date.map(|d| (d.to_utc(), Instant::now()));
     let knows = res.headers().get(zack_proto::KNOWS);
     let knows = knows.and_then(|k| k.to_str().ok()).unwrap_or_default();
-    heard.older = !zack_proto::names(knows, zack_proto::NEWEST);
+    heard.older = !zack_proto::names(knows, zack_proto::DEC_2026);
+    heard.additions = knows.into();
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -3714,6 +3732,7 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
+            "comment.edit" => set(&mut rows, "body", p.input["body"].clone()),
             "page.save" | "contact.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
@@ -4409,6 +4428,7 @@ fn project_rows(
         for p in related.remove(r.id.as_str()).unwrap_or_default() {
             relates.push(number(&p.data["from"]));
         }
+        actor.hash(&mut of);
         zack_i18n::now().hash(&mut of);
         (std::ptr::from_ref(r), &subs, &blocks).hash(&mut of);
         (&parent, &duplicate, &relates).hash(&mut of);
@@ -4439,7 +4459,13 @@ fn project_rows(
         said.sort_by_key(|c| c.data["at"].as_str());
         let said = said.into_iter().rev().map(|c| Activity {
             who: person(&c.data["author"]),
-            text: own(&s(&c.data["body"])).into_owned(),
+            text: s(&c.data["body"]),
+            comment: remote(c).filter(|r| {
+                r.rev != "0"
+                    && c.data["external"] != true
+                    && actor.is_some_and(|id| c.data["author"] == id.to_string())
+            }),
+            edited: clock(&c.data["edited_at"]),
             at: s(&c.data["at"]),
             say: true,
             ..Activity::default()

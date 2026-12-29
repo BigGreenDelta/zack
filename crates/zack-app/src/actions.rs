@@ -544,6 +544,7 @@ fn app(s: &State) -> Vec<Row> {
             )
         },
         go(&icons::INBOX, t!("actions.inbox"), "G I", Inbox),
+        go(&icons::CAL2, t!("time.today"), "G D", Today),
         go(&icons::USER, t!("actions.my_issues"), "G M", My),
         go(&icons::ISSUES, t!("actions.all_issues"), "G A", Issues),
         go(&icons::PROJECT, t!("actions.projects"), "G P", Projects),
@@ -653,7 +654,7 @@ fn app(s: &State) -> Vec<Row> {
         };
         v.push(c(icon, name, "V", act));
     }
-    if s.is_list() {
+    if s.is_list() && s.screen != Today {
         type To = fn(By) -> Act;
         let lanes = if s.is_board() {
             t!("linear-lists.rows_by")

@@ -359,10 +359,14 @@ pub fn release_says(who: &str, host: Option<&Host>) -> String {
     }
 }
 
+/// The desktop uses this to recognize servers from before 1.0.0.
+pub const DEC_2026: &str = "2026-12";
 /// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
-/// The newest addition. A server that does not name it is older than this version.
-pub const NEWEST: &str = "2026-12";
+/// Comment corrections and the origin of outside comments.
+pub const COMMENT_EDIT: &str = "comment-edit";
+/// The newest addition, for the CLI's update hint.
+pub const NEWEST: &str = COMMENT_EDIT;
 /// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
 /// of record. A field is its name, or `parent.name` where the name alone means something else too. The
 /// parent of what a suggestion holds in `input` is its operation, as in `project.save.color`.
@@ -399,7 +403,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
         ],
     ),
     (
-        NEWEST,
+        DEC_2026,
         &[
             (
                 &["directory", "session.", "row.actor", "row.agent_session"],
@@ -457,6 +461,13 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                 ],
             ),
         ],
+    ),
+    (
+        COMMENT_EDIT,
+        &[(
+            &["issue.get", "issue.comment", "comment.edit", "row.comment"],
+            &["edited_at", "external"],
+        )],
     ),
 ];
 /// What this version knows, for that header.

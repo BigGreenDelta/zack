@@ -1014,7 +1014,7 @@ pub(super) async fn issue_page(
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
     let issue = sqlx::query(&format!(
-        "SELECT i.rev,i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,i.project_id,i.assignee_id,p.name AS project,a.name AS assignee
+        "SELECT i.rev,i.number,i.title,i.body,i.status,i.priority,i.scope,i.stand,i.planned_on,i.due_on,i.project_id,i.assignee_id,p.name AS project,a.name AS assignee
          FROM issues i
          LEFT JOIN projects p ON p.workspace_id=i.workspace_id AND p.id=i.project_id
          LEFT JOIN actors a ON a.workspace_id=i.workspace_id AND a.id=i.assignee_id
@@ -1032,7 +1032,7 @@ pub(super) async fn issue_page(
     .ok_or(ErrorCode::NotFound)?;
     // The issue was just found visible, and its comments share its audience.
     let comments = sqlx::query(
-        "SELECT c.id,c.body,c.created_at,c.author_id,c.github_origin,a.name,count(*) OVER () AS total FROM comments c
+        "SELECT c.id,c.rev,c.updated_at,c.body,c.created_at,c.author_id,c.github_origin,a.name,count(*) OVER () AS total FROM comments c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id
          WHERE c.workspace_id=$1 AND c.issue_id=$2 AND c.archived_at IS NULL
          ORDER BY c.created_at DESC,c.id DESC LIMIT $3",
@@ -1079,6 +1079,14 @@ pub(super) async fn issue_page(
     fact(t!("actions.priority"), &priority(issue.get("priority")));
     fact(t!("actions.project"), &or("project", t!("home.none")));
     fact(t!("state.assignee_2"), &or("assignee", t!("lists.nobody")));
+    for (field, label) in [
+        ("planned_on", t!("overlays.start_date")),
+        ("due_on", t!("actions.due_date")),
+    ] {
+        if let Some(day) = issue.get::<Option<zack_proto::Date>, _>(field) {
+            fact(label, &day.to_string());
+        }
+    }
     let stand: Option<Value> = issue.get("stand");
     for (label, name) in [
         (t!("inspector.goal"), "goal"),
@@ -1152,7 +1160,7 @@ pub(super) async fn issue_page(
         ""
     };
     let mut main = format!(
-        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><dl>{}</dl>{}{}{moves}{asked}</article><section class=\"card\" id=\"comments\"><h2>{w0}</h2>{write}",
+        "<article class=\"card\">{}<div class=\"top\"><b>Z-{number}</b><span class=\"chip\">{}</span>{private}</div><h1>{}</h1><p><a href=\"/issues/{id}/details\">{details}</a> · <a href=\"/issues/{id}/edit\">{task}</a></p><dl>{}</dl>{}{}{moves}{asked}</article><section class=\"card\" id=\"comments\"><h2>{w0}</h2>{write}",
         note(message),
         words(issue.get("status")),
         cut(issue.get("title"), 180),
@@ -1163,6 +1171,8 @@ pub(super) async fn issue_page(
         } else {
             String::new()
         },
+        details = t!("edit.details"),
+        task = t!("edit.task"),
         w0 = t!("home.comments")
     );
     if let Some(first) = comments.first() {
@@ -1173,7 +1183,26 @@ pub(super) async fn issue_page(
             let at: Time = comment.get("created_at");
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
             let origin = comment.get::<Option<&str>, _>("github_origin");
+            let mut details = ago(at);
+            if comment.get::<i64, _>("rev") > 1 {
+                let _ = write!(
+                    details,
+                    " · {}",
+                    t!("edit.edited", at = ago(comment.get("updated_at")))
+                );
+            }
             let body: &str = comment.get("body");
+            if comment.get::<Id, _>("author_id") == p.actor
+                && !origin.is_some_and(|key| key.starts_with("in:"))
+                && !zack_core::rooms::handed_on(body)
+            {
+                let key: Id = comment.get("id");
+                let _ = write!(
+                    details,
+                    r#" · <a href="/issues/{id}/comments/{key}">{}</a>"#,
+                    t!("contacts.edit")
+                );
+            }
             // Only a comment received through the connector can replace the member's name.
             let (author, text) = match origin {
                 Some(key) if key.starts_with("in:") => body
@@ -1185,7 +1214,13 @@ pub(super) async fn issue_page(
             markdown(&zack_i18n::own(text), &mut piece);
             if comment.get::<Id, _>("author_id") == p.actor && origin.is_none() {
                 for target in &targets {
-                    if !piece.push(&github::share_form(app, caller, comment.get("id"), target)) {
+                    if !piece.push(&github::share_form(
+                        app,
+                        caller,
+                        comment.get("id"),
+                        comment.get("rev"),
+                        target,
+                    )) {
                         break;
                     }
                 }
@@ -1193,7 +1228,7 @@ pub(super) async fn issue_page(
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
                 cut(author, 80),
-                ago(at),
+                details,
                 piece.html,
                 if piece.full {
                     part(full)
