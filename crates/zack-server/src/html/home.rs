@@ -261,16 +261,21 @@ pub(super) async fn enter(app: &Arc<App>, path: &str, request: Request) -> Respo
 }
 
 pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
-    if let Some(n) = request
+    if let Some(key) = request
         .uri()
         .query()
         .into_iter()
         .flat_map(|query| query.split('&'))
         .find_map(|pair| pair.strip_prefix("t="))
-        .and_then(|n| n.parse::<u32>().ok())
-        .filter(|n| *n > 0)
+        .and_then(|s| {
+            s.parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(Ref::Issue)
+                .or_else(|| Ref::typed_key(s))
+        })
     {
-        return issue(State(app), Path(format!("Z-{n}")), request).await;
+        return issue(State(app), Path(key.to_string()), request).await;
     }
     let (parts, _) = request.into_parts();
     let run = async {
@@ -739,6 +744,39 @@ pub(super) async fn wiki_post(
     run.await.unwrap_or_else(unread)
 }
 
+// A draft has no live issue number. Its old number still names the proposal
+// after approval, when the new issue may have a different number and audience.
+async fn draft_bookmark(tx: &mut Tx<'_>, viewer: &Viewer, key: Ref) -> Result<Response, ErrorCode> {
+    let (table, name) = match key {
+        Ref::Issue(n) => ("task#number", n.to_string()),
+        Ref::IssueKey(name) => ("task#key", name),
+        _ => return Err(ErrorCode::NotFound),
+    };
+    let row: Option<(Id, Id, bool)> = sqlx::query_as(
+        "SELECT p.id,p.target_id,p.state='accepted' FROM migration_map m
+         JOIN proposals p ON p.workspace_id=m.workspace_id AND m.target_ref='proposal:'||p.id
+         WHERE m.workspace_id=$1 AND m.source_table=$2 AND m.source_id=$3
+           AND p.kind='draft' AND p.op='issue.create' AND p.archived_at IS NULL
+           AND (p.state='accepted' OR (p.state='pending' AND p.reviewer_id=$4
+                AND (p.expires_at IS NULL OR p.expires_at>now())))",
+    )
+    .bind(viewer.workspace)
+    .bind(table)
+    .bind(name)
+    .bind(viewer.actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let (proposal, issue, accepted) = row.ok_or(ErrorCode::NotFound)?;
+    if !accepted {
+        return Ok(redirect(&format!("/approve/{proposal}")));
+    }
+    if !zack_core::access::visible(tx, viewer, "issue", issue).await? {
+        return Err(ErrorCode::NotFound);
+    }
+    Ok(redirect(&format!("/issues/{issue}")))
+}
+
 pub(super) async fn issue(
     State(app): AppRef,
     Path(id): Path<String>,
@@ -753,8 +791,11 @@ pub(super) async fn issue(
                     let p = caller.principal;
                     let mut tx = app.scoped(p.workspace, p.actor).await?;
                     let viewer = Viewer::load(&mut tx, p).await?;
-                    let (_, id) = zack_core::access::resolve(&mut tx, &viewer, &key).await?;
-                    return Ok(redirect(&format!("/issues/{id}")));
+                    return match zack_core::access::resolve(&mut tx, &viewer, &key).await {
+                        Ok((_, id)) => Ok(redirect(&format!("/issues/{id}"))),
+                        Err(ErrorCode::NotFound) => draft_bookmark(&mut tx, &viewer, key).await,
+                        Err(code) => Err(code),
+                    };
                 }
                 let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
                 issue_page(&app, &caller, id, all(&parts), 200, None, "").await

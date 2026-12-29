@@ -5863,3 +5863,80 @@ async fn mcp_checks_pages_only_as_a_person_and_preserves_sources() {
     assert_eq!(fact["kind"], "correction");
     assert_eq!(fact["source_ref"], format!("page:{id}"));
 }
+
+#[tokio::test]
+async fn imported_draft_bookmarks_follow_the_review_decision() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (_, email) = lab.human("noor", "member").await;
+    let other = lab.sign_in(&email).await;
+    let agent = lab.connect(&cookie, "Editor", "zack-cli").await;
+    let missing = lab.get("/issues/Z-99", &other).await.is(404).body;
+    for (n, action) in [(41, "approve"), (42, "reject")] {
+        let id = Id::new_v4();
+        let draft = json!({"id":id,"mode":"draft","fields":{"title":"Review the map"},
+            "evidence":{"note":"Route changed","source_ref":format!("actor:{owner}")}});
+        let staged = agent
+            .op(&lab, "issue.create", draft, &format!("imported-draft-{n}"))
+            .await
+            .is(202)
+            .json();
+        let proposal: Id = staged["data"]["id"].as_str().unwrap().parse().unwrap();
+        let key = format!("MAP-{n}");
+        sqlx::query("INSERT INTO migration_map(workspace_id,source_instance,source_table,source_id,target_ref,digest)
+            SELECT $1,'v1',kind,name,'proposal:'||$2::uuid,'' FROM (VALUES ('task#number',$3),('task#key',$4)) t(kind,name)")
+            .bind(lab.ws).bind(proposal).bind(n.to_string()).bind(&key).execute(&lab.pool).await.unwrap();
+        let links = [format!("/?t={n}"), format!("/?t={key}")];
+        lab.exec_with("UPDATE proposals SET expires_at=now()-interval '1 day' WHERE workspace_id=$1 AND id=$2",proposal).await;
+        for link in &links {
+            assert_eq!(lab.get(link, &cookie).await.is(404).body, missing);
+        }
+        lab.exec_with(
+            "UPDATE proposals SET expires_at=NULL WHERE workspace_id=$1 AND id=$2",
+            proposal,
+        )
+        .await;
+        let path = format!("/approve/{proposal}");
+        for link in &links {
+            assert_eq!(lab.get(link, &other).await.is(404).body, missing);
+            assert_eq!(
+                lab.get(link, &cookie).await.is(303).header("location"),
+                path
+            );
+        }
+        assert!(lab.get("/", &cookie).await.is(200).body.contains(&path));
+        let card = lab.get(&path, &cookie).await.is(200);
+        assert!(!card.body.contains("<dt>Until</dt>"));
+        lab.submit(
+            &path,
+            &cookie,
+            &[
+                ("csrf", &card.hidden("csrf")),
+                ("rev", &card.hidden("rev")),
+                ("action", action),
+            ],
+        )
+        .await
+        .is(303);
+        for link in &links {
+            if action == "approve" {
+                assert_eq!(
+                    lab.get(link, &cookie).await.is(303).header("location"),
+                    format!("/issues/{id}")
+                );
+            } else {
+                assert_eq!(lab.get(link, &cookie).await.is(404).body, missing);
+            }
+        }
+        if action == "approve" {
+            lab.exec_with(
+                "UPDATE issues SET scope='private',creator_id=$2 WHERE workspace_id=$1",
+                owner,
+            )
+            .await;
+            for link in &links {
+                assert_eq!(lab.get(link, &other).await.is(404).body, missing);
+            }
+        }
+    }
+}
