@@ -688,6 +688,12 @@ fn operations(w: &World) -> Vec<Row> {
             "404 200 404 404 401",
         ),
         (
+            "comment.edit",
+            "hers",
+            json!({"id":id("comment"),"expected":"1","body":"Corrected"}),
+            "404 200 404 404 401",
+        ),
+        (
             "issue.comment",
             "hers",
             json!({"id":"NEW","issue":id("issue"),"body":"x"}),

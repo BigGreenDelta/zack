@@ -286,6 +286,9 @@ pub enum Command {
     /// list, today, next, get, create, update, transition, relate, comment.
     #[command(override_help = commands::namespace_help("issue"))]
     Issue(OpArgs),
+    /// Edit a comment you wrote.
+    #[command(override_help = commands::namespace_help("comment"))]
+    Comment(OpArgs),
     /// list, save.
     #[command(override_help = commands::namespace_help("project"))]
     Project(OpArgs),
@@ -986,6 +989,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 }
             }
         }
+        Command::Comment(op) => commands::words(open, &word_args("comment", op)).await?,
         Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,
         Command::Project(op) => commands::words(open, &word_args("project", op)).await?,
         Command::Page(op) => commands::words(open, &word_args("page", op)).await?,

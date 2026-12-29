@@ -282,6 +282,7 @@ pub(crate) fn weigh(input: &Input) -> Word {
         | Input::RequestStop(_)
         | Input::IssueRelate(_)
         | Input::IssueComment(_)
+        | Input::CommentEdit(_)
         | Input::RequestAsk(_)
         | Input::RequestClaim(_)
         | Input::KeyRequest(_)

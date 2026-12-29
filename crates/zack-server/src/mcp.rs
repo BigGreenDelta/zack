@@ -603,7 +603,7 @@ impl Named {
             | WEB_READ | WEB_BROWSE => return named,
             "issue.today" | "issue.next" | "issue.list" | "issue.get" | "issue.create"
             | "issue.update" | "issue.transition" => Some("issue"),
-            "issue.comment" => Some("comment"),
+            "issue.comment" | "comment.edit" => Some("comment"),
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
             "time.list" | "time.save" => Some("time_entry"),

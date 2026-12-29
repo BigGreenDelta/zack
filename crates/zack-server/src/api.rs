@@ -559,6 +559,7 @@ pub(crate) async fn failure(
         "label.save" => "labels",
         "view.save" => "saved_views",
         "contact.save" => "contacts",
+        "comment.edit" => "comments",
         "note.save" => "contact_notes",
         "time.save" => "time_entries",
         "page.save" => "pages",

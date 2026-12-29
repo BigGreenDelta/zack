@@ -149,6 +149,7 @@ registry! {
 "issue.transition",IssueTransition,IssueTransitionInput,IssueTransitionOutput,Write,Public,true;
 "issue.relate",IssueRelate,IssueRelateInput,IssueRelateOutput,Write,Public,true;
 "issue.comment",IssueComment,IssueCommentInput,IssueCommentOutput,Write,Public,true;
+"comment.edit",CommentEdit,CommentEditInput,Comment,Write,Public,true;
 "talk.read",TalkRead,TalkReadInput,TalkReadOutput,Read,Public,true;
 "proposal.list",ProposalList,ProposalListInput,ProposalListOutput,Read,Public,true;
 "proposal.resolve",ProposalResolve,ProposalResolveInput,ProposalResolveOutput,Write,Public,false;

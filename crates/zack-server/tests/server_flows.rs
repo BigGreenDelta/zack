@@ -801,6 +801,7 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "issue.transition",
     "issue.relate",
     "issue.comment",
+    "comment.edit",
     // The computer takes keys out before it sends what was said, and the vault is not asked.
     "talk.read",
     "proposal.list",

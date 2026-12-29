@@ -1006,7 +1006,7 @@ pub(super) async fn issue_page(
     .ok_or(ErrorCode::NotFound)?;
     // The issue was just found visible, and its comments share its audience.
     let comments = sqlx::query(
-        "SELECT c.id,c.body,c.created_at,c.author_id,c.github_origin,a.name,count(*) OVER () AS total FROM comments c
+        "SELECT c.id,c.rev,c.updated_at,c.body,c.created_at,c.author_id,c.github_origin,a.name,count(*) OVER () AS total FROM comments c
          JOIN actors a ON a.workspace_id=c.workspace_id AND a.id=c.author_id
          WHERE c.workspace_id=$1 AND c.issue_id=$2 AND c.archived_at IS NULL
          ORDER BY c.created_at DESC,c.id DESC LIMIT $3",
@@ -1153,7 +1153,13 @@ pub(super) async fn issue_page(
             markdown(&zack_i18n::own(text), &mut piece);
             if comment.get::<Id, _>("author_id") == p.actor && origin.is_none() {
                 for target in &targets {
-                    if !piece.push(&github::share_form(app, caller, comment.get("id"), target)) {
+                    if !piece.push(&github::share_form(
+                        app,
+                        caller,
+                        comment.get("id"),
+                        comment.get("rev"),
+                        target,
+                    )) {
                         break;
                     }
                 }

@@ -21,7 +21,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Registry
 
-61 operations. 26 reads, 31 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+62 operations. 26 reads, 32 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -86,6 +86,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 59 | `file.read` | read | `ref:string,from?:u32` | `{name,folder,untrusted:true,text,from:u32,next?:u32,note}` | zack_read |
 | 60 | `issue.today` | read | `zone?:str,P` | `List<Issue> + {day:Date}` | zack_read |
 | 61 | `issue.next` | read | `zone?:str` | `{issue?:Issue,reason:str}` | zack_read |
+| 62 | `comment.edit` | write | `V,body:str` | `Comment` | zack_write |
 
 ## Shared records
 
@@ -159,7 +160,7 @@ Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,up
   blocked?:true,ready?:true,archived?:true}
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
-Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}
+Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time,edited_at?:Time,external?:true}
 IssueDetail = Issue + {relations:Edge[],comments:List<Comment>,children:Id[],prs:PrLink[],proof?:Vouched,files?:Attachment[]}
 Attachment = {id:Id,name:str,mime:str,size:u32,by:Id,at:Time}
 Vouched = {by:pull_request|person|agent,who?:Id,note:str,source_ref:Ref,quote?:str,cites?:str}
@@ -336,6 +337,7 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 
 ## Ready, blocked and finished
 
+- Only the author can change a comment, including an agent's own words. Use the comment ID and revision from `issue.get`. Comments received from GitHub (`external`) stay as received. Edits change only the text in Zack, keep evidence and links, and send no new mentions. The original time stays in `at`. Read `event.list` for previous text. Withdrawing the posting still withdraws the latest text if the posting allows undo.
 - `issue.today` lists the caller's own visible open assignments. Due or overdue comes first, then planned for the day, then earlier plans, once each in issue number order. Carrying over leaves `planned_on` alone. The cursor expires when the day changes.
 - `issue.next` returns one of the caller's ready assignments. Reasons in order are `overdue`, `due_today`, `carried`, `planned_today`, `unplanned` and `later`. Priority, due date, planned date and issue number break ties. With no match the reason is `none` and there is no issue. This starts or claims nothing. Two sessions may see the same assignment.
 - Both reads use the person's time zone (the owner's for an agent, UTC by default). Give `zone` a time zone name such as `Europe/Berlin` for one read.
