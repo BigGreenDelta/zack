@@ -279,7 +279,7 @@ fn the_list_opens_a_question_by_key() {
     ui.run(Act::Go(Screen::Issues));
     ui.0.update(|s, _| s.cur = one.clone());
     ui.rest();
-    ui.keys("q");
+    ui.keys("r");
     assert_eq!(ui.s().screen, Screen::Inbox);
     assert_eq!(ui.s().item.as_deref(), Some("a"));
 }

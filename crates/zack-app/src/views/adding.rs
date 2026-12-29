@@ -184,7 +184,7 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
         .px(20.0)
         .pt(18.0)
         .pb(14.0)
-        .child(para(title, SECTION, t.ink).role("heading"));
+        .child(para(title, SECTION, t.ink).role("heading").mr(28.0));
     let choose = |label| {
         button(
             t,
@@ -224,13 +224,9 @@ pub fn view(s: &State, size: (f32, f32)) -> El {
     // Nothing to press before something can be added.
     let add = (n > 0).then(|| button(t, Kind::Primary, None, &label, "cmd ret", act(Add::Save)));
     let who = private(t, a.private, act(Add::Private));
-    let bar = foot(s)
-        .child(who)
-        .child(gap())
-        .child(leave(t))
-        .children(add);
+    let bar = foot(s).child(who).child(gap()).children(add);
     let body = pane("adding").child(body);
-    let all = col().min_h(0.0).child(body).child(bar);
+    let all = col().min_h(0.0).child(body).child(bar).child(leave(t));
     let to = a.project.clone();
     let all = all
         .on_drop_files(move |s: &mut State, files: &[PathBuf], tx| {

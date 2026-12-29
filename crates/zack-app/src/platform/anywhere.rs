@@ -80,9 +80,20 @@ fn costs() -> bool {
     let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     cfg!(target_os = "linux") && (set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET"))
 }
+/// The line to the X server that [`z`] asked on, until the window has its own. An X server that nobody
+/// is connected to any more may start over, as Xvfb does. A window that opens in that moment is refused,
+/// and Zack was gone a second after its start.
+#[cfg(target_os = "linux")]
+static ASKED: std::sync::Mutex<Option<rune_x11::XcbConn>> = std::sync::Mutex::new(None);
+#[cfg(target_os = "linux")]
+pub(super) fn opened() {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
 #[cfg(target_os = "linux")]
 fn z() -> Option<u32> {
     let (x, _) = rune_x11::connect(None).ok()?;
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    let x = asked.insert(x);
     let (first, last) = (x.setup().min_keycode, x.setup().max_keycode);
     let count = last.checked_sub(first)?.saturating_add(1);
     let map = x.get_keyboard_mapping(first, count).ok()?.reply().ok()?;

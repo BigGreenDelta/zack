@@ -138,6 +138,7 @@ impl State {
         !s.asked
             && !self.demo
             && s.lestack == LeStack::Off
+            && self.screen == super::Screen::Agents
             && self.welcome.is_none()
             && self.locked.is_none()
     }
@@ -471,11 +472,14 @@ mod tests {
         let mut s = State::mock().with_prefs(file.clone());
         assert!(!s.asks_lestack(), "nothing is known yet");
         s.settings.lestack = LeStack::Off;
+        assert!(!s.asks_lestack(), "the Inbox has other questions");
+        s.apply(Act::Go(Screen::Agents));
         assert!(s.asks_lestack());
         s.apply(Act::Settings(Do::NoLeStack));
         assert!(!s.asks_lestack());
         let mut again = State::mock().with_prefs(file.clone());
         again.settings.lestack = LeStack::Off;
+        again.apply(Act::Go(Screen::Agents));
         assert!(!again.asks_lestack());
         let _ = std::fs::remove_file(file);
     }

@@ -1405,7 +1405,7 @@ impl Worker {
             // The form with the evidence says nothing about what was wrong with it.
             let why = error["message"].as_str();
             let why = why.filter(|_| input["evidence"].is_object());
-            let why = why.map(|why| t!("sync.not_saved", t = why));
+            let why = why.map(|why| t!("sync.not_saved", t = worded(why)));
             if restored || write.reviewable(stale) {
                 let rejection = News::Rejected {
                     write,
@@ -1832,7 +1832,7 @@ impl Worker {
                 if signed_out(&e) {
                     return self.failed(Fail::Lost(SIGNED_OUT));
                 }
-                let text = t!("sync.sync_refused", why = why);
+                let text = t!("sync.sync_refused", why = worded(why));
                 self.tell(News::Warn(text.clone()));
                 text
             }
@@ -2278,8 +2278,8 @@ impl Worker {
                         // The server knows what still works instead.
                         Some("invalid_transition") if p.op == "event.undo" => e["message"]
                             .as_str()
-                            .unwrap_or(t!("sync.could_not_undo"))
-                            .to_string(),
+                            .map_or(t!("sync.could_not_undo").into(), worded)
+                            .into_owned(),
                         _ if p.op == "event.undo" => {
                             t!("sync.could_not_undo_check_the").to_string()
                         }
@@ -2306,7 +2306,7 @@ impl Worker {
                             "sync.not_saved",
                             t = e["message"]
                                 .as_str()
-                                .unwrap_or(t!("sync.the_server_refused_it"))
+                                .map_or(t!("sync.the_server_refused_it").into(), worded)
                         ),
                     };
                     if p.op == "issue.comment"
@@ -4005,7 +4005,7 @@ fn refused_import(error: &Value) -> String {
             "time.server_does_not_take",
             why = error["message"]
                 .as_str()
-                .unwrap_or(t!("time.it_says_no_more"))
+                .map_or(t!("time.it_says_no_more").into(), worded)
         ),
     }
 }
@@ -5186,7 +5186,7 @@ fn project_rows(
             editor: format!(
                 "{}, {}",
                 db.name(&person(&d["author"])),
-                ago(d["updated_at"].as_str().unwrap_or_default())
+                worded(&ago(d["updated_at"].as_str().unwrap_or_default()))
             ),
             md: s(&d["markdown"]),
             facts: facts.into_iter().map(|f| f.1).collect(),
@@ -5253,7 +5253,10 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
                 .map(|q| t!("sync.quoted", quote = q));
             // An agent that cites a person is still an agent. What it cites stands beside its word.
             let cites = proof["cites"].as_str().map(zack_proto::card::drawn);
-            let cites = cites.map_or_else(|| ".".into(), |c| t!("sync.citing", source = c));
+            let cites = cites.map_or_else(
+                || ".".into(),
+                |c| t!("sync.citing", source = zack_i18n::cited(&c)),
+            );
             let by = match proof["by"].as_str() {
                 Some("pull_request") => t!("sync.github_reported_the_pull").into(),
                 Some("person") => t!("sync.a_person_says_so", cites = cites),

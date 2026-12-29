@@ -282,13 +282,15 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
 <section class=\"card\" id=\"road\"><h2>{act}</h2><p class=\"fine\">{as_of}</p>{road}</section>
-<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/access\">{access}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/outside\">{w12}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a>{}<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
-<section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
+<details class=\"card you\"><summary><span>{w1} <b>{}</b></span></summary>
+<div class=\"ways\"><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/runner\">{w7}</a><a href=\"/access\">{access}</a><a href=\"/keys/use\">{w8}</a><a href=\"/ssh-key\">{w9}</a><a href=\"/outside\">{w12}</a><a href=\"/slack\">{}Slack</a>{}</div>
+<section id=\"computers\"><h2>{w6}</h2>{computers}</section>
+<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button class=\"q\">{w5}</button></form></details>
 {GET_ZACK}<script>{FRESH}</script>",
         cut(&caller.name, 80),
         mark::one("slack"),
         if viewer.admin {
-            format!("<a href=\"/github\">{}{}</a>",mark::one("github"), t!("github.connect"))
+            format!("<a href=\"/github\">{}GitHub</a>", mark::one("github"))
         } else {
             String::new()
         },
@@ -315,7 +317,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
 }
 /// What this page says is true for a moment. Whoever comes back to it gets it anew, and every time
 /// stands there as the phone's own clock shows it.
-pub(super) const FRESH: &str = r#"for(const t of document.querySelectorAll("time")){const d=new Date(t.dateTime),o={hour:"2-digit",minute:"2-digit"};if(d.toDateString()!=new Date().toDateString())o.month="short",o.day="numeric";t.textContent=d.toLocaleString([],o)}addEventListener("pageshow",e=>{if(e.persisted)location.reload()});document.addEventListener("visibilitychange",()=>{if(!document.hidden)location.reload()})"#;
+pub(super) const FRESH: &str = r#"const l=document.documentElement.lang;for(const t of document.querySelectorAll("time")){const d=new Date(t.dateTime),o={hour:"2-digit",minute:"2-digit"};if(d.toDateString()!=new Date().toDateString())o.month="short",o.day="numeric";t.textContent=d.toLocaleString(navigator.language.startsWith(l)?[]:l,o)}addEventListener("pageshow",e=>{if(e.persisted)location.reload()});document.addEventListener("visibilitychange",()=>{if(!document.hidden)location.reload()})"#;
 pub(super) static WITH_FRESH: LazyLock<HeaderValue> = LazyLock::new(|| policy_with(FRESH));
 /// A day and a time where the page has no way to know the clock of whoever reads it.
 pub(super) fn dated(at: Time) -> String {
@@ -523,7 +525,7 @@ fn paged(rows: &[PgRow], show: &str, from: i64, item: impl Fn(&PgRow) -> Item) -
         "<a href=\"/find?show={show}&amp;from={next}\">{w0}</a>",
         w0 = t!("home.show_more")
     );
-    list(rows, total, 30_000, t!("home.nothing_here"), &more, item)
+    list(rows, total, 28_000, t!("home.nothing_here"), &more, item)
 }
 pub(super) struct Item {
     pub href: Option<String>,
@@ -930,7 +932,7 @@ fn whose(proof: &Vouched, name: Option<&str>) -> String {
     let cites = proof
         .cites
         .as_deref()
-        .map(|c| t!("suggestion.citing", c = c));
+        .map(|c| t!("suggestion.citing", c = zack_i18n::cited(c)));
     match (proof.by, name) {
         (VouchedBy::PullRequest, _) => t!("suggestion.the_pull_request_was_merged").into(),
         (_, Some(name)) => format!("{name}{}", cites.unwrap_or_default()),
@@ -1074,7 +1076,7 @@ pub(super) async fn issue_page(
         facts.push(&format!("<dt>GitHub</dt><dd>{value}</dd>"));
     }
     if let Some(source) = cited {
-        let text = cut(&source.text, 200);
+        let text = cut(&zack_i18n::cited(&source.text), 200);
         facts.push(&match source.path {
             Some(link) => format!(
                 "<dt>{w0}</dt><dd><a href=\"{}\">{text}</a></dd>",
@@ -1115,10 +1117,18 @@ pub(super) async fn issue_page(
         for comment in &comments {
             let at: Time = comment.get("created_at");
             let mut piece = Bounded::new(room(left.saturating_sub(700).min(6_000)));
-            markdown(&zack_i18n::own(comment.get("body")), &mut piece);
-            if comment.get::<Id, _>("author_id") == p.actor
-                && comment.get::<Option<String>, _>("github_origin").is_none()
-            {
+            let origin = comment.get::<Option<&str>, _>("github_origin");
+            let body: &str = comment.get("body");
+            // Only a comment received through the connector can replace the member's name.
+            let (author, text) = match origin {
+                Some(key) if key.starts_with("in:") => body
+                    .split_once("\n\n")
+                    .filter(|(head, _)| head.starts_with("GitHub · "))
+                    .unwrap_or(("GitHub", body)),
+                _ => (comment.get("name"), body),
+            };
+            markdown(&zack_i18n::own(text), &mut piece);
+            if comment.get::<Id, _>("author_id") == p.actor && origin.is_none() {
                 for target in &targets {
                     if !piece.push(&github::share_form(app, caller, comment.get("id"), target)) {
                         break;
@@ -1127,7 +1137,7 @@ pub(super) async fn issue_page(
             }
             let fits = out.push(&format!(
                 "<div class=\"say\"><p class=\"fine\"><b>{}</b> · {}</p>{}{}</div>",
-                cut(comment.get("name"), 80),
+                cut(author, 80),
                 ago(at),
                 piece.html,
                 if piece.full {

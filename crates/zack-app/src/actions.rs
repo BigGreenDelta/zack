@@ -10,7 +10,7 @@ use crate::state::time::TimeAct;
 use crate::state::voice::{Voice, mb};
 use crate::state::wiki::Do;
 use crate::state::{Act, AgentTab, Glyph, PTab, Prop, Screen, State};
-use crate::state::{plan, props, templates};
+use crate::state::{pad, plan, props, templates};
 use rune::{El, Icon};
 use zack_i18n::Choice;
 use zack_proto::parts::Part;
@@ -300,7 +300,7 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
         if let Some((first, n)) = s.db.questions(&i.id) {
             let name = tn!("now.answer", n);
             let act = Act::Question(first.into());
-            out.push(row(&icons::INBOX, &name, "Q", 0, act));
+            out.push(row(&icons::INBOX, &name, "R", 0, act));
         }
         if i.draft {
             let yes = Act::Approve(id.clone());
@@ -360,6 +360,10 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
         let act = Act::Time(TimeAct::Toggle(Some(i.lasting().into())));
         if !s.off(Part::Time) || s.runs_on(&i.id) {
             out.push(row(&icons::CLOCK, name, "T", 1, act));
+        }
+        if s.open.as_deref().is_some_and(|open| i.is(open)) {
+            let draw = pad::Do::Open.into();
+            out.push(row(&icons::PEN, t!("linear-edit.draw"), "", 1, draw));
         }
         let keep = templates::Do::SaveIssue(i.lasting().into());
         let keep = Act::Template(keep);

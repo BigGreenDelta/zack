@@ -39,7 +39,7 @@ pub fn tag() -> &'static str {
 pub fn worded(en: &str) -> Cow<'_, str> {
     static ENGLISH: LazyLock<HashMap<&str, Key>> = LazyLock::new(|| {
         // "Open" is a state on a card and something to press elsewhere. Only cards come as data.
-        let known = KEYS.iter().filter(|k| !is_own(k));
+        let known = KEYS.iter().filter(|k| !is_own(k) && !k.starts_with(TOLD));
         let (card, rest): (Vec<_>, Vec<_>) = known.partition(|k| k.starts_with("card."));
         let mut all = HashMap::new();
         for name in card.into_iter().chain(rest) {
@@ -78,9 +78,12 @@ fn filled(en: &str) -> Option<String> {
         Key::named(KEYS, "rights.ask_until"),
         Key::named(KEYS, "rights.ask"),
         Key::named(KEYS, "rights.look_until"),
+        Key::named(KEYS, "rights.look_days"),
         Key::named(KEYS, "rights.look"),
         Key::named(KEYS, "rights.work_until"),
+        Key::named(KEYS, "rights.work_days"),
         Key::named(KEYS, "rights.work"),
+        Key::named(KEYS, "rights.folder"),
         Key::named(KEYS, "rights.and_their_agents"),
         Key::named(KEYS, "access.agent_of"),
         Key::named(KEYS, "access.as_administrator"),
@@ -131,6 +134,51 @@ fn places<'a>(sentence: &'a str, en: &'a str) -> Option<Vec<(&'a str, &'a str)>>
         rest = left;
     }
     rest.is_empty().then_some(found)
+}
+
+/// What a proof rests on, as `zack_core::rights::cited` names it. The text itself stays as it is.
+pub fn cited(en: &str) -> Cow<'_, str> {
+    const SOURCES: &[Key] = &[
+        // The longer one first: without it, the issue would be read as part of the name.
+        Key::named(KEYS, "cite.comment_on"),
+        Key::named(KEYS, "cite.comment"),
+        Key::named(KEYS, "cite.question"),
+        Key::named(KEYS, "cite.fact"),
+        Key::named(KEYS, "cite.note"),
+        Key::named(KEYS, "cite.page"),
+        Key::named(KEYS, "cite.contact"),
+    ];
+    let found = SOURCES.iter().find_map(|&k| {
+        let found = places(I18N.text_in(0, k), en)?;
+        // A name ends where its text begins.
+        let named = |(place, what): &(&str, &str)| *place != "who" || !what.contains(": ");
+        let found = found.iter().all(named).then_some(found)?;
+        let found: Vec<_> = found
+            .into_iter()
+            .map(|(p, what)| (p, what.into()))
+            .collect();
+        Some(fill(k, &found))
+    });
+    match now() {
+        0 => en.into(),
+        _ => found.map_or(en.into(), Cow::from),
+    }
+}
+
+/// The sentences and words of `zack_proto::history`, with its `{slots}`.
+const TOLD: &str = "history.";
+pub fn told(english: &'static str) -> &'static str {
+    static HISTORY: LazyLock<HashMap<&str, Key>> = LazyLock::new(|| {
+        let told = KEYS.iter().filter(|name| name.starts_with(TOLD));
+        let keys = told.map(|name| Key::named(KEYS, name));
+        keys.map(|k| (I18N.text_in(0, k), k)).collect()
+    });
+    match now() {
+        0 => english,
+        other => HISTORY
+            .get(english)
+            .map_or(english, |k| I18N.text_in(other, *k)),
+    }
 }
 
 /// The words of a card or a comment that Zack writes itself, for a person. They are kept and sent in
@@ -483,6 +531,37 @@ mod tests {
     /// Whoever changes a sentence that Zack writes itself has to change its key too, or it reads
     /// English again.
     #[test]
+    fn what_a_proof_rests_on_reads_german() {
+        speak(1);
+        for (en, de) in [
+            (
+                "a comment by Kim: All on Z-4: done",
+                "Kommentar von Kim: All on Z-4: done",
+            ),
+            (
+                "a comment by Kim on Z-4: Done",
+                "Kommentar von Kim zu Z-4: Done",
+            ),
+            ("the page Payments", "Seite „Payments“"),
+            ("Z-12 Pick the regions", "Z-12 Pick the regions"),
+        ] {
+            assert_eq!(cited(en), de);
+        }
+        // Each refusal of the server that has no words of its own.
+        let server = include_str!("../../zack-server/src/lib.rs");
+        let all = server.split("let default = match code {").nth(1).unwrap();
+        let all = all
+            .split("};")
+            .next()
+            .unwrap()
+            .split('"')
+            .skip(1)
+            .step_by(2);
+        for en in all {
+            assert_ne!(worded(en), en);
+        }
+    }
+    #[test]
     fn every_own_sentence_is_still_written_somewhere() {
         fn read(dir: &std::path::Path, all: &mut String) {
             for entry in std::fs::read_dir(dir).expect("sources") {
@@ -497,11 +576,13 @@ mod tests {
             }
         }
         let mut all = String::new();
-        for name in ["zack-cli", "zack-core"] {
+        for name in ["zack-cli", "zack-core", "zack-server"] {
             let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
             read(&dir.with_file_name(name).join("src"), &mut all);
         }
-        for name in KEYS.iter().filter(|name| is_own(name)) {
+        let kept =
+            |name: &&&str| is_own(name) || name.starts_with("cite.") || name.starts_with("fault.");
+        for name in KEYS.iter().filter(kept) {
             let text = I18N.text_in(0, Key::named(KEYS, name));
             for part in text.split("{{") {
                 let part = part.split_once("}}").map_or(part, |part| part.1);

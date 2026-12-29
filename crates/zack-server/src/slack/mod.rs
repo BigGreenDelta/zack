@@ -4,7 +4,7 @@ mod channels;
 mod delivery;
 mod pictures;
 mod settings;
-mod words;
+pub(crate) mod words;
 mod work;
 
 use crate::{App, db, keys::sha256, sync::advance, webhooks::window_error};
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 pub(crate) use settings::{save, settings};
 use sqlx::{Row, postgres::PgRow};
 use std::time::Duration;
-pub(crate) use work::{Command, MAKE, command, off, pressed, submitted};
+pub(crate) use work::{Command, MAKE, command, later, off, pressed, submitted, whisper};
 use zack_core::{Principal, Tx};
 use zack_proto::{
     ErrorCode::{self, *},
@@ -370,8 +370,10 @@ pub(crate) async fn lock(tx: &mut Tx<'_>, ws: Id) -> Result<(), ErrorCode> {
     Ok(())
 }
 /// Give a signed action its own non-login audit identity. It is never exposed as an active
-/// installation and borrows no device credentials.
+/// installation and borrows no device credentials. Whatever is written as a person because of Slack needs it, so this
+/// is where the gate stands.
 pub(crate) async fn hand(tx: &mut Tx<'_>, ws: Id, actor: Id) -> Result<Id, ErrorCode> {
+    crate::gate::slack(tx, ws, actor).await?;
     sqlx::query_scalar(
         "WITH person AS (UPDATE actors SET slack_action_id=coalesce(slack_action_id,gen_random_uuid())
              WHERE workspace_id=$1 AND id=$2 RETURNING slack_action_id)

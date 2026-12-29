@@ -707,8 +707,8 @@ async fn a_person_outside_answers_on_the_page_in_their_language() {
     let page = a.browse(&a.link, "de-DE,de;q=0.9").await.is(200);
     check_page("a question from outside", &page);
     assert!(
-        page.body.contains("Deine Antwort")
-            && page.body.contains("<title>Eine Frage an dich")
+        page.body.contains("Ihre Antwort")
+            && page.body.contains("<title>Eine Frage an Sie")
             && page.body.contains("<html lang=\"de\">")
     );
     let cookie = page.cookie();
@@ -751,6 +751,19 @@ async fn a_person_outside_answers_on_the_page_in_their_language() {
         "{seen}"
     );
     assert!(!seen.contains('\u{202e}') && seen.contains("&lt;img src=x"));
+    // Each of these letters is six bytes on the way, and a text of the full length still arrives.
+    let page = a.browse(&a.link, "de").await.is(200);
+    let (csrf, once) = (page.hidden("csrf"), page.hidden("challenge"));
+    let full = "ü".repeat(16_000);
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("challenge", &once),
+        ("action", "say"),
+        ("text", &full),
+    ];
+    let cookie = page.cookie();
+    a.lab.submit(&a.link, &cookie, &fields).await.is(303);
+    assert_eq!(a.messages().await, 2);
     // Too long comes back with every word.
     let long = "a".repeat(16_001);
     let fields = [
@@ -762,7 +775,7 @@ async fn a_person_outside_answers_on_the_page_in_their_language() {
     let again = a.lab.submit(&a.link, &cookie, &fields).await.is(413);
     assert!(again.body.contains(&long));
     // Far too long is not even read, and the browser still has the text.
-    let huge = "a".repeat(64 * 1024);
+    let huge = "a".repeat(256 * 1024);
     let fields = [("csrf", csrf.as_str()), ("text", &huge)];
     let page = a.lab.submit(&a.link, &cookie, &fields).await.is(413);
     assert!(page.body.contains("Go back.") && page.body.len() < 60_000);

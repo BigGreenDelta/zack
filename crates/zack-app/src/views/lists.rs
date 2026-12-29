@@ -5,7 +5,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::state::lists::Do;
 use crate::state::{Act, State};
-use rune::{El, col, el, row, text_input};
+use rune::{El, col, row, text_input};
 
 pub fn page(s: &State) -> El {
     let t = &s.t;
@@ -107,7 +107,7 @@ pub fn form(s: &State, size: (f32, f32)) -> El {
         .pt(18.0)
         .pb(16.0)
         .gap(14.0)
-        .child(name)
+        .child(name.mr(28.0))
         .child(
             row()
                 .key("pictures")
@@ -127,12 +127,12 @@ pub fn form(s: &State, size: (f32, f32)) -> El {
         t!("linear-lists.save_view")
     };
     let save = button(t, Kind::Primary, None, text, "ret", Do::Named.into());
-    let bar = foot(s).child(leave(t)).child(save.key("save-view-form"));
+    let bar = foot(s).child(save.key("save-view-form"));
     let title = if of.is_some() {
         t!("linear-lists.edit_view_title")
     } else {
         t!("linear-lists.save_view")
     };
-    let all = col().child(body).child(bar).child(el());
+    let all = col().child(body).child(bar).child(leave(t));
     dialog(s, size, title, 460.0, all)
 }

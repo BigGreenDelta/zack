@@ -264,6 +264,9 @@ pub fn run(args: Args) -> Result<(), String> {
     } else if let Ok(id) = std::env::var("ZACK_LANGUAGE") {
         zack_i18n::follow(zack_i18n::Choice::parse(&id));
     }
+    if !still {
+        platform::last::start(data_dir().as_deref());
+    }
     let own = signin::root(|k| std::env::var_os(k)).map(|root| signin::file(&root));
     let what = window_name(&start, own.as_deref());
     if !platform::claim(what.as_deref(), data_dir().as_deref())? {
@@ -299,8 +302,13 @@ pub fn run(args: Args) -> Result<(), String> {
         .with_state(state)
         .on_key_capture(capture)
         .on_key_up_capture(|s, _, tx| s.voice_key_up(tx));
-    platform::attach(app, data_dir()).run();
-    Ok(())
+    let app = platform::attach(app, data_dir());
+    if still {
+        // Rune ends these itself, and its exit codes say what a check found.
+        app.run();
+        return Ok(());
+    }
+    app.try_run()
 }
 
 #[cfg(test)]

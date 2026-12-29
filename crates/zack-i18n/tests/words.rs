@@ -24,6 +24,7 @@ const FILES: &[&str] = &[
     "moving.rs",
     "icons.rs",
     "alone.rs",
+    "last.rs",
     "main.rs",
     "terminal.rs",
     // What an agent reads at the address of a link.
@@ -172,6 +173,7 @@ const CALLS: &[&str] = &[
     "include_bytes",
     "println",
     "eprintln",
+    "to_log",
 ];
 
 struct Text {

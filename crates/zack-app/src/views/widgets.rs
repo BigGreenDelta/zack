@@ -238,6 +238,17 @@ pub fn tally(at: AtWork) -> String {
         false => all.join(" · "),
     }
 }
+/// What a session does with an issue, as a list says it. One that waits for an answer is said by its
+/// question, and one that does nothing is not worth a word there.
+pub fn life_of(s: &State, i: &Issue) -> Option<Line> {
+    let line = s.lives.issue(i)?;
+    let asked = s.sel.is_empty() && s.db.questions(&i.id).is_some();
+    match line.standing {
+        Standing::Idle => None,
+        Standing::Needs if asked => None,
+        _ => Some(line),
+    }
+}
 /// The questions about an issue that wait for this person. A press opens the first of them.
 pub fn questions(s: &State, i: &Issue) -> Option<El> {
     // While issues are picked a press picks.
@@ -245,7 +256,21 @@ pub fn questions(s: &State, i: &Issue) -> Option<El> {
     let words = asked(n);
     let label = t!("now.asked_about", words = words, number = i.number());
     let act = Act::Question(first.into());
-    Some(micro(&s.t, &words, label, act).key(format!("questions-{}", i.id)))
+    let t = &s.t;
+    let e = row()
+        .h(24.0)
+        .px(6.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .hover_fill(t.hover)
+        .held(t.pressed)
+        .child(dot(6.0, t.needs.glyph))
+        .child(low(txt(words, META, t.ink2)))
+        .key(format!("questions-{}", i.id))
+        .role("button")
+        .label(label);
+    Some(focusable(e.on_press(on(act)), t))
 }
 /// The one place that turns the number into words.
 pub fn asked(n: usize) -> String {

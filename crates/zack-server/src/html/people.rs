@@ -276,7 +276,7 @@ async fn list_page(
     }
     let mut main = format!(
         "<div class=\"bar\"><p><a href=\"/\">{w0}</a></p></div><section class=\"card\"><h1>{w1}</h1><ul class=\"rows\">{rows}</ul></section>",
-        w0 = t!("agents.back_to_home"),
+        w0 = t!("html.back_to_inbox"),
         w1 = t!("state.people")
     );
     if owner {

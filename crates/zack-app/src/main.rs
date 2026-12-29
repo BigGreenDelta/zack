@@ -17,6 +17,7 @@ fn main() -> std::process::ExitCode {
     match run {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
+            zack_app::platform::last::to_log(&e);
             eprintln!("zack-app: {e}");
             std::process::ExitCode::from(2)
         }

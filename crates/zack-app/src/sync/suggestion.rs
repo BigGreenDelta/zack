@@ -206,7 +206,7 @@ pub(super) fn proof(rows: &[Arc<Row>], v: &Value) -> Option<Proof> {
             let who = v["who"].as_str().and_then(|id| named(&by, id));
             let cites = v["cites"]
                 .as_str()
-                .map(|c| t!("suggestion.citing", c = drawn(c)));
+                .map(|c| t!("suggestion.citing", c = zack_i18n::cited(&drawn(c))));
             match (v["by"].as_str(), who) {
                 (Some("pull_request"), _) => t!("suggestion.the_pull_request_was_merged").into(),
                 (_, Some(who)) => who + &cites.unwrap_or_default(),

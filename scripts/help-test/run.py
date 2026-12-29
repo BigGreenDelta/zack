@@ -831,7 +831,7 @@ async def not_every_browser_can(world):
     old = await theirs.new_context(locale="de-DE", java_script_enabled=False)
     page = await old.new_page()
     await page.goto(link)
-    check("it says what to do", "in einem neuen Chrome, Edge oder Firefox" in await page.inner_text("main"))
+    check("it says what to do", "in einem aktuellen Chrome, Edge oder Firefox" in await page.inner_text("main"))
     await look.context.close()
 
 
