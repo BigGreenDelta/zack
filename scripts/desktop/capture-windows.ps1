@@ -206,7 +206,9 @@ Check 'an unpacked copy and a sample register nothing' ($null -eq (Handler))
 Remove-Item $copy -Recurse -ErrorAction SilentlyContinue
 foreach ($theme in 'dark', 'light', 'black', 'glass') {
   Set-Content "$data\theme" "$theme steel"
-  Start-Process $target -ArgumentList '--mock'
+  $said = Join-Path $env:TEMP "zack-$theme.txt"
+  $app = Start-Process $target -ArgumentList '--mock' -PassThru -RedirectStandardError $said
+  $null = $app.Handle # Or there is no exit code later.
   $h = Window
   Check "the $theme window opens" ($null -ne $h)
   if (-not $h) { continue }
@@ -216,6 +218,14 @@ foreach ($theme in 'dark', 'light', 'black', 'glass') {
   [void][Win]::MoveWindow($h, 20, 20, [Math]::Min(1440, $screen.Width - 40), [Math]::Min(900, $screen.Height - 80), $true)
   [void][Win]::SetForegroundWindow($h)
   Start-Sleep 2
+  # A window can be replaced by another one of the same app. An app that ended says why.
+  $h = Window
+  if (-not $h) {
+    $end = if ($app.HasExited) { "it ended with $($app.ExitCode)" } else { 'it runs without a window' }
+    Check "the $theme window stays ($($end): $("$(Get-Content $said -Raw)".Trim()))" $false
+    Get-Process zack-app -ErrorAction SilentlyContinue | Stop-Process -Force
+    continue
+  }
   Shot $theme $h
   if ($theme -eq 'dark') {
     [void][Win]::MoveWindow($h, 20, 20, 960, 600, $true); Start-Sleep 1; Shot 'dark-small' $h
