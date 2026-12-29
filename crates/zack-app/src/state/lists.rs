@@ -436,7 +436,7 @@ impl State {
         (by != By::None && by != self.shape().group).then(|| self.group_in(by, i))
     }
     /// Every group there can be, in its order.
-    fn kinds(&self, by: By) -> Vec<Group> {
+    fn every_group(&self, by: By) -> Vec<Group> {
         let d = &self.db;
         let ids = |all: Vec<&String>, to: fn(String) -> Group| -> Vec<Group> {
             let none = std::iter::once(String::new());
@@ -473,7 +473,7 @@ impl State {
             _ => vec![Group::All],
         }
     }
-    /// The place of an issue among [`State::kinds`]. It looks nothing up twice, because it runs for
+    /// The place of an issue among [`State::every_group`]. It looks nothing up twice, because it runs for
     /// every issue on every key.
     fn seats<'a>(&'a self, by: By, kinds: &'a [Group]) -> impl Fn(&Issue) -> usize + 'a {
         let last = kinds.len() - 1;
@@ -556,7 +556,7 @@ impl State {
                 // A name is looked up once for each person, not for each issue.
                 let mut names: Vec<_> = d.who.iter().map(|w| w.name.to_lowercase()).collect();
                 names.push(String::new());
-                let kinds = self.kinds(By::Who);
+                let kinds = self.every_group(By::Who);
                 let at = self.seats(By::Who, &kinds);
                 // Nobody comes first, as an empty name does.
                 pool.sort_by(|(_, a), (_, b)| names[at(a)].cmp(&names[at(b)]));
@@ -567,7 +567,7 @@ impl State {
             }),
             By::Due => pool.sort_by_key(|(_, i)| i.due.as_ref().map_or(i32::MAX, |d| d.day)),
             By::Milestone | By::Cycle | By::Label | By::Parent => {
-                let kinds = self.kinds(by);
+                let kinds = self.every_group(by);
                 let at = self.seats(by, &kinds);
                 pool.sort_by_key(|(_, i)| at(i));
             }
@@ -639,7 +639,7 @@ impl State {
         let all = all.map(|(n, i)| (n, &**i));
         let mut pool: Vec<_> = all.filter(|(_, i)| self.shows(i)).collect();
         self.sort(&mut pool, shape.sort);
-        let kinds = self.kinds(shape.group);
+        let kinds = self.every_group(shape.group);
         let mut lists = vec![vec![]; kinds.len()];
         {
             let at = self.seats(shape.group, &kinds);
@@ -651,7 +651,7 @@ impl State {
             lists = lists.into_iter().map(|l| self.nested(l)).collect();
         }
         if shape.lanes != By::None && shape.lanes != shape.group {
-            let kinds = self.kinds(shape.lanes);
+            let kinds = self.every_group(shape.lanes);
             let at = self.seats(shape.lanes, &kinds);
             for l in &mut lists {
                 l.sort_by_key(|n| at(&self.db.issues[*n]));
@@ -667,7 +667,7 @@ impl State {
         if by == By::None || by == self.shape().group {
             return vec![];
         }
-        let kinds = self.kinds(by);
+        let kinds = self.every_group(by);
         let mut n = vec![0; kinds.len()];
         let at = self.seats(by, &kinds);
         let shown = self.db.issues.iter().filter(|i| self.shows(i));
@@ -925,7 +925,7 @@ impl State {
         None
     }
     /// Several fields of one or many issues and their place, as one undo step.
-    fn put(&mut self, ids: Vec<String>, to: Vec<Group>, at: Option<Beside>) {
+    fn move_to(&mut self, ids: Vec<String>, to: Vec<Group>, at: Option<Beside>) {
         // Needs you and Blocked follow from a question or a relation, so that is asked first.
         for g in &to {
             if let Group::Status(st) = g
@@ -1056,7 +1056,7 @@ impl State {
             return;
         }
         let marked = self.sel.clone();
-        self.put(ids, vec![], Some((to, by > 0)));
+        self.move_to(ids, vec![], Some((to, by > 0)));
         // The next step moves the same ones.
         self.sel = marked;
     }
@@ -1399,7 +1399,7 @@ impl State {
                 }
                 self.reshape(|x| flip(&mut x.hidden, word));
             }
-            Do::Put(ids, to, at) => self.put(ids, to, at),
+            Do::Put(ids, to, at) => self.move_to(ids, to, at),
             Do::Step(by) => self.step(by),
             Do::PickAll(ids) => {
                 let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
@@ -1536,7 +1536,11 @@ impl State {
     pub(super) fn values(&self, on: &actions::On, hit: &dyn Fn(&str) -> bool) -> Vec<PalItem> {
         let mut out = vec![];
         for r in actions::rows(self, on) {
-            for m in self.choices(&r.act) {
+            let all = match &r.act {
+                Act::Props(act) => self.props_choices(act),
+                act => self.choices(act),
+            };
+            for m in all {
                 let text = format!("{}: {}", r.name, m.text);
                 if hit(&format!("{text} {}", r.also)) && !hit(&r.name) {
                     out.push(PalItem {

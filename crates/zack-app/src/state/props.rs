@@ -1011,6 +1011,29 @@ impl State {
         }
     }
 
+    /// What the search offers without the window: labels, milestones and cycles by their names.
+    pub(super) fn props_choices(&self, act: &Do) -> Vec<MenuItem> {
+        let Do::Open(kind @ (Kind::Labels | Kind::Milestone | Kind::Cycle), ids) = act else {
+            return vec![];
+        };
+        let sheet = Sheet {
+            kind: kind.clone(),
+            ids: ids.clone(),
+            sel: None,
+            anchor: String::new(),
+        };
+        let all = self.sheet_rows(&sheet).into_iter().filter(|c| !c.off);
+        all.map(|c| MenuItem {
+            glyph: match c.mark {
+                Mark::Glyph(g) => g,
+                _ => Glyph::None,
+            },
+            text: c.text,
+            on: c.has == Has::All,
+            act: c.act,
+        })
+        .collect()
+    }
     fn run_choice(&mut self, id: &str) {
         let Some(Overlay::Props(x)) = self.ov.clone() else {
             return;
