@@ -137,7 +137,7 @@ pub(crate) async fn audience(
 macro_rules! deal_stage {
     () => {
         "JOIN crm_pipelines p ON p.workspace_id=d.workspace_id AND p.id=d.pipeline_id
-         CROSS JOIN LATERAL (SELECT (x->>'probability')::int AS probability,(x->>'stale_days')::int AS stale_days
+         CROSS JOIN LATERAL (SELECT (x->>'probability')::int AS probability
            FROM jsonb_array_elements(p.stages) x WHERE (x->>'id')::uuid=d.stage_id) s"
     };
 }
