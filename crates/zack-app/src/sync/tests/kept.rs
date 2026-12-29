@@ -102,7 +102,7 @@ fn lands(device: &Device, what: &str, f: impl Fn(&str) -> bool) {
 }
 /// The same without a connection: the list is the one from the disk.
 pub(super) fn died_offline(device: &Device, ui: Window) -> Window {
-    drop(ui);
+    device.close(ui);
     let mut ui = window(device);
     ui.hooks.on_key_capture = Some(crate::keys::capture);
     wait(&mut ui, "a list", |s| s.db.issue("Z-42").is_some());
@@ -110,7 +110,7 @@ pub(super) fn died_offline(device: &Device, ui: Window) -> Window {
 }
 /// The app is gone without a chance to save anything.
 fn died(device: &Device, ui: Window) -> Window {
-    drop(ui);
+    device.close(ui);
     desk(device)
 }
 fn button(ui: &mut Window, name: &str) -> bool {
@@ -1386,7 +1386,7 @@ fn a_field_left_by_a_crash_is_saved_at_the_next_start() {
     // The next start has nothing left to do.
     let ui = died(&device, ui);
     assert_eq!(sent::<Value>(&fake, "contact.save").len(), 1);
-    drop(ui);
+    device.close(ui);
 }
 /// The answer to the last save is still on its way, for up to half a minute, and the person types on
 /// in the same field. The disk does not wait for the network.
@@ -1422,7 +1422,7 @@ fn a_field_that_needs_no_save_any_more_is_forgotten_at_once() {
     let issue = ui.state.db.issue("Z-42").unwrap();
     let (r, title) = (issue.remote.clone().unwrap(), issue.title.clone());
     let lena = ui.state.db.contact(C1).unwrap().name.clone();
-    drop(ui);
+    device.close(ui);
     let fields = json!([
         {"issue": r.id, "on": [r.id, r.rev], "patch": {"title": title}, "seen": null},
         {"contact": C1, "fields": [lena, null, null, null], "seen": null}]);
@@ -1731,7 +1731,7 @@ fn two_first_saves_leave_one_house_page_and_both_texts() {
         std::thread::sleep(Wait::from_millis(5));
     }
     std::thread::sleep(Wait::from_millis(300));
-    drop(ui);
+    device.close(ui);
     let held = "SELECT (SELECT count(*) FROM pending WHERE op='page.save')
         + (SELECT count(*) FROM conflicts WHERE json_extract(local,'$.op')='page.save')";
     let held: i64 = disk.query_row(held, [], |r| r.get(0)).unwrap();

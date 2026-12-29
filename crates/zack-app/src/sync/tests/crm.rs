@@ -378,7 +378,7 @@ fn every_step_of_a_deal_arrives() {
 #[test]
 fn a_start_without_a_connection_shows_the_customers() {
     let (fake, device, ui) = open();
-    drop(ui);
+    device.close(ui);
     fake.lock().unwrap().gone = true;
     let mut ui = window(&device);
     wait(&mut ui, "the rows", |s| s.db.deal(DEAL).is_some());
@@ -390,7 +390,7 @@ fn a_start_without_a_connection_shows_the_customers() {
     }
     round_now(&mut ui);
     wait(&mut ui, "the answer", |s| !s.has_crm());
-    drop(ui);
+    device.close(ui);
     fake.lock().unwrap().gone = true;
     let mut ui = window(&device);
     wait(&mut ui, "the rows again", |s| s.db.issue("Z-42").is_some());
@@ -432,7 +432,7 @@ fn today_is_the_day_of_the_profile() {
         let device = device_of_leo(&origin, &fake);
         let mut ui = window(&device);
         wait(&mut ui, "the deal", |s| s.db.deal(DEAL).is_some());
-        drop(ui);
+        device.close(ui);
         // It is the same without a connection.
         fake.lock().unwrap().gone = true;
         let mut ui = window(&device);
@@ -480,7 +480,7 @@ fn a_stage_that_goes_offline_takes_its_deals_along() {
 #[test]
 fn only_what_version_1_0_left_here_names_a_stage_of_a_person() {
     let (fake, device, ui) = open();
-    drop(ui);
+    device.close(ui);
     let mut store = Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
     let old = json!({"id": C1, "expected": "3", "stage": "offer"});
     let left = Pending {

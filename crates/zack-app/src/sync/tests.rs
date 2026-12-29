@@ -1766,13 +1766,14 @@ fn titled(n: &News, title: &str) -> bool {
     matches!(n, News::Db(db) if db.issue("Z-42").is_some_and(|i| i.title == title))
 }
 
-/// A profile file and a replica in a folder of their own, removed at the end.
-struct Device(std::path::PathBuf);
+/// A profile file and a replica in a folder of their own, removed at the end. Every worker on it holds
+/// the second part, see [`Device::close`].
+struct Device(std::path::PathBuf, Arc<()>);
 impl Device {
     fn new(origin: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("zack-sync-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let d = Self(dir);
+        let d = Self(dir, Arc::default());
         d.sign_in(origin, "old-token");
         d
     }
@@ -1794,7 +1795,21 @@ impl Device {
         Login::from_profile(&self.0.join("profile.json")).unwrap()
     }
     fn start(&self) -> Result<Handle, String> {
-        start(self.login(), Some(self.0.join("replica.sqlite3")), || {})
+        let running = self.1.clone();
+        let wake = move || {
+            let _ = &running;
+        };
+        start(self.login(), Some(self.0.join("replica.sqlite3")), wake)
+    }
+    /// Quits. The worker of a window goes on for a moment, and in the real app it ends with the
+    /// program. Without the wait it would send what the next window finds in the queue as well.
+    fn close<T>(&self, window: T) {
+        drop(window);
+        let end = Instant::now() + Wait::from_secs(10);
+        while Arc::strong_count(&self.1) > 1 {
+            assert!(Instant::now() < end, "the worker never ended");
+            std::thread::sleep(Wait::from_millis(1));
+        }
     }
     fn open(&self) -> State {
         State::live(self.start().unwrap())
@@ -2225,23 +2240,12 @@ fn with_a_queued_write(token: &str) -> (String, Arc<Mutex<Fake>>, Device) {
     fake.lock().unwrap().down = true;
     let device = Device::new(&origin);
     device.sign_in(&origin, token);
-    let running = Arc::new(());
-    let (alive, file) = (running.clone(), device.0.join("replica.sqlite3"));
-    let wake = move || {
-        let _ = &alive;
-    };
-    let mut h = start(device.login(), Some(file), wake).unwrap();
+    let mut h = device.start().unwrap();
     let mut rest = VecDeque::new();
     until(&mut h, &mut rest, |n| titled(n, "Verify webhooks"));
     h.send("issue.update", "4".into(), edit("Mine"));
     until(&mut h, &mut rest, |n| queued(n, 1));
-    // Its worker is over before anybody else signs in.
-    drop(h);
-    let end = Instant::now() + Wait::from_secs(10);
-    while Arc::strong_count(&running) > 1 {
-        assert!(Instant::now() < end, "the worker never ended");
-        std::thread::sleep(Wait::from_millis(5));
-    }
+    device.close(h);
     let mut f = fake.lock().unwrap();
     f.down = false;
     f.seen.clear();
@@ -2950,7 +2954,7 @@ fn a_refused_pull_after_a_sent_write_shows_nothing_more() {
         let mut round = round.take_while(|l| !l.contains(WHOAMI));
         assert_eq!(round.any(|l| l.contains("since=0")), reset, "{lines:?}");
         assert_eq!(kept(&device), (0, 0));
-        drop(h);
+        device.close(h);
         assert_closed_offline(&fake, &device);
     };
     std::thread::scope(|s| {
@@ -3124,7 +3128,7 @@ fn a_cache_with_an_older_proof_waits_for_the_server_and_keeps_its_edits() {
         fake.lock().unwrap().gone = true;
         let mut h = device.start().unwrap();
         until(&mut h, &mut VecDeque::new(), |n| titled(n, "Mine"));
-        drop(h);
+        device.close(h);
         device.sign_in(&origin, b);
         assert_closed_offline(&fake, &device);
     }
@@ -3293,7 +3297,7 @@ fn an_older_cache_stays_closed_until_a_whole_snapshot_replaced_it() {
         assert!(pulls.iter().all(|l| l.contains("since=0&")), "{pulls:?}");
         let second = pulls.iter().any(|l| l.ends_with("&cursor=1"));
         assert_eq!((pulls.is_empty(), second), (false, count > 1), "{what}");
-        drop(h);
+        device.close(h);
 
         // Without a connection a new start is as closed.
         fake.lock().unwrap().gone = true;
@@ -3367,7 +3371,7 @@ fn a_cache_with_an_r5_proof_opens_only_after_a_fresh_snapshot() {
         assert!(!stored.iter().any(|r| r[1] == I9), "{what}");
         assert_eq!(at, [Some("7".into()), Some("1".into()), Some(current)]);
         waiting();
-        drop(h);
+        device.close(h);
 
         // From now on it opens without the server.
         fake.lock().unwrap().gone = true;
@@ -3414,7 +3418,7 @@ fn a_whole_snapshot_of_several_pages_replaces_an_older_cache_and_opens_it() {
     assert_eq!((seq.as_deref(), epoch.as_deref()), (Some("7"), Some("1")));
     assert!(proven.unwrap().starts_with(PROOF));
     assert_eq!(kept(&device), (1, 0));
-    drop(h);
+    device.close(h);
 
     fake.lock().unwrap().gone = true;
     opened(&mut device.start().unwrap());
@@ -3911,7 +3915,7 @@ fn work_of_an_earlier_connection_survives_an_old_place_in_the_history() {
     let device = Device::new(&origin);
     let mut ui = window(&device);
     wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
-    drop(ui);
+    device.close(ui);
     let mut s = store::Store::open(Some(&device.0.join("replica.sqlite3"))).unwrap();
     s.push(&Pending {
         key: "late".into(),
@@ -4079,7 +4083,7 @@ fn a_write_too_new_for_the_server_waits_until_it_is_newer() {
     assert!(ui.state.locked.is_none() && !ui.state.offline);
 
     // The same edits, after a restart and an update of the server.
-    drop(ui);
+    device.close(ui);
     let mut ui = window(&device);
     wait(&mut ui, "the rows again", |s| s.db.older);
     assert_eq!(kept(&device), (2, 0));
@@ -4475,7 +4479,7 @@ fn a_lock_keeps_every_typed_word_for_its_person() {
     assert_closed(&mut ui, &why);
     assert!(!on_screen(&mut ui, "Typed"));
     assert_eq!(kept(&device).1, 1);
-    drop(ui);
+    device.close(ui);
 
     // Somebody else on the same device.
     let who = ("other-token".to_string(), [1, 9, 9]);
@@ -5436,7 +5440,7 @@ fn what_was_typed_about_a_contact_comes_back() {
     on_page(&mut ui, Rec::Edit(lena_id(), "phone".into()));
     ui.update(|s, _| s.crm.record.text = TextEdit::new("+49 30 1234567"));
     assert_eq!(quit(&mut ui).1, rune::QuitResponse::Quit);
-    drop(ui);
+    device.close(ui);
     let mut ui = window(&device);
     wait(&mut ui, "the offline contact and its draft", |s| {
         s.offline && s.queued == 1 && s.db.contact(C1).is_some()

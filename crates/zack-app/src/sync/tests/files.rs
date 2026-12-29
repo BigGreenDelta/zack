@@ -242,7 +242,9 @@ fn a_finished_protocol_waits() {
         assert_eq!(ui.state.adding.ready(), 1);
     }
     run(&mut ui, Add::Leave(1));
-    assert!(ui.state.adding.items.is_empty() && ui.state.unsent().is_none());
+    assert!(ui.state.adding.items.is_empty());
+    // Leaving asks about the title of the new issue as well, until that is on the disk.
+    wait(&mut ui, "nothing to ask about", |s| s.unsent().is_none());
 }
 /// A list goes to one place. What is dropped on another one meanwhile is not taken.
 #[test]
@@ -283,7 +285,7 @@ fn quitting_waits_for_spoken_words() {
     ui.state.speech.pretend_words("Spoken words");
     wait(&mut ui, "the words", |s| s.comment.text == "Spoken words");
     assert!(finish(&mut ui));
-    drop(ui);
+    device.close(ui);
     // The next start has them.
     let mut ui = window(&device);
     wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
