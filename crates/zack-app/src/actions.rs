@@ -66,10 +66,13 @@ fn away(name: &str, act: Act) -> Row {
 pub fn rows(s: &State, on: &On) -> Vec<Row> {
     match on {
         On::Issues(ids) => issues(s, ids),
-        On::Project(id) => vec![
-            row(&icons::PROJECT, "Open", "", 0, Act::OpenProject(id.clone())),
-            away("Archive project", Act::ArchiveProject(id.clone())),
-        ],
+        On::Project(id) => {
+            let open = Act::OpenProject(id.clone());
+            let mut out = vec![row(&icons::PROJECT, "Open", "", 0, open)];
+            out.extend(outside(s, "Page for a customer", on));
+            out.push(away("Archive project", Act::ArchiveProject(id.clone())));
+            out
+        }
         On::Page(id) => page(s, id),
         On::Contact(id) => contact(s, id),
         On::App => app(s),
@@ -97,6 +100,10 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
         }
         let link = Act::CopyLink(i.id.clone());
         out.push(row(&icons::LINK, "Copy link", "", 2, link));
+        if !matches!(i.stored, Stored::Done | Stored::Canceled) {
+            let on = On::Issues(vec![i.lasting().into()]);
+            out.extend(outside(s, "Ask outside", &on));
+        }
     }
     // A draft only waits for a yes or a no.
     let ids = lasting(found.iter().filter(|i| !i.draft));
@@ -129,6 +136,15 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     }
     out.sort_by_key(|r| r.group);
     out
+}
+
+/// A link lets a stranger in, so only a person in the browser makes one.
+fn outside(s: &State, name: &str, on: &On) -> Option<Row> {
+    s.outside_page(on)?;
+    Some(Row {
+        also: "guest customer external share link question",
+        ..row(&icons::USERS, name, "", 2, Act::Outside(on.clone()))
+    })
 }
 
 fn page(s: &State, id: &str) -> Vec<Row> {
@@ -203,6 +219,7 @@ fn app(s: &State) -> Vec<Row> {
         let act = Act::Contact(ContactAct::Start);
         v.push(c(&icons::USERS, "Add contact", keys, act));
     }
+    v.extend(outside(s, "Open to people outside", &On::App).map(|r| Row { group: 0, ..r }));
     if s.screen == Issues {
         v.push(c(&icons::FILTER, "Filter", "F", Act::FilterMenu));
     }

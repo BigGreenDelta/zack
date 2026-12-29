@@ -1,5 +1,6 @@
 //! Agents & Vault. Every security action asks once, in place, and has no undo.
 use super::widgets::*;
+use crate::actions::On;
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, State, left};
@@ -339,6 +340,32 @@ fn vault(s: &State) -> El {
             BODY,
             t.ink3,
         )));
+    let outside = col()
+        .mt(28.0)
+        .child(
+            table_title(t, "People outside").child(gap()).child(
+                button(
+                    t,
+                    Kind::Secondary,
+                    None,
+                    "Open in browser",
+                    "",
+                    Act::Outside(On::App),
+                )
+                .key("outside"),
+            ),
+        )
+        .child(el().py(8.0).child(cut(
+            "Questions and customer pages that are open right now, and until when",
+            BODY,
+            t.ink3,
+        )));
     let (outer, inner) = tables("vault");
-    outer.child(inner.child(access).child(cols).child(services))
+    outer.child(
+        inner
+            .child(access)
+            .child(cols)
+            .child(services)
+            .child(outside),
+    )
 }

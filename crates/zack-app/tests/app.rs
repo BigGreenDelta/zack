@@ -664,6 +664,9 @@ fn revoking_asks_once_and_a_key_is_added_elsewhere() {
         ui.s().toast.as_ref().unwrap().text,
         "Connect them in your browser"
     );
+    ui.click("outside");
+    let said = &ui.s().toast.as_ref().unwrap().text;
+    assert!(said.starts_with("Needs a connection. Links"), "{said}");
 }
 
 #[test]

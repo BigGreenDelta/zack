@@ -57,6 +57,10 @@ An agent that is waiting gets the answer at once. If its session has ended, Clau
 
 Permission prompts are not questions in Zack. If Claude Code has waited in its own window for a minute, your inbox tells you on which computer. You can only decide it there. Zack does not see the prompts of other agents.
 
+## Ask somebody outside
+
+Choose **Ask outside** in the menu of an issue. You get a link for one question, and whoever has it can answer in the browser or let their agent answer. It ends on the day you choose, or when you press **End now**. A project can have a page for a customer in the same way. [How it works](OUTSIDE.md)
+
 ## Connect another computer
 
 Open `/download` on your Zack server there, for example `https://zack.example.com/download`. The page shows one line for that computer. It checks the download before it installs anything: a release lists the checksum of every file, and that list is signed. Then it installs the app and the `zack` command and opens the app. You approve once in the browser. If Zack is already there, click **Connect Zack to this server** instead, then **Sign in** in Zack. Then restart the agents that were already running.

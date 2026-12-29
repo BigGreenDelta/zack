@@ -1,5 +1,6 @@
 //! App state and every action. Views only send [`Act`]s, keys do the same, so pointer and keyboard
 //! can never drift apart.
+use crate::actions::On;
 use crate::look::{Look, file};
 use crate::model::*;
 use crate::signin::{self, Step};
@@ -331,6 +332,8 @@ pub enum Act {
     Revoke(String),
     AddKey,
     Services,
+    /// Somebody outside: ask about this one, or see everything that is open to them.
+    Outside(On),
     OpenVault,
     Palette,
     /// Runs the result with this name, see `PalItem::id`.
@@ -1007,6 +1010,25 @@ impl State {
             .filter(|a| !self.offline && self.in_browser(a))?;
         let request = &ask.remote.as_ref()?.id;
         Some(format!("{}/approve/{request}", self.live.as_ref()?.origin))
+    }
+    /// Where a link for somebody outside is made. Needs a server that can be reached and that knows it.
+    pub fn outside_page(&self, on: &On) -> Option<String> {
+        let live = self.live.as_ref().filter(|_| !self.offline)?;
+        let known = |r: Option<&Remote>| r.filter(|r| !r.id.is_empty()).map(|r| r.id.clone());
+        let about = match on {
+            On::App => String::new(),
+            On::Issues(ids) => {
+                let [id] = &ids[..] else { return None };
+                let issue = self.db.issue(id).filter(|i| !i.draft)?;
+                format!("/issue/{}", known(issue.remote.as_ref())?)
+            }
+            On::Project(id) => {
+                let project = self.db.project(id)?;
+                format!("/project/{}", known(project.remote.as_ref())?)
+            }
+            On::Page(_) | On::Contact(_) => return None,
+        };
+        Some(format!("{}/outside{about}", live.origin))
     }
     pub fn can_undo(&self) -> bool {
         self.kept.is_some() || !self.undo.is_empty()
@@ -2280,6 +2302,7 @@ impl State {
                 let live = self.live.as_ref();
                 live.map(|l| format!("{}/tools", l.origin))
             }
+            Act::Outside(on) => self.outside_page(on),
             _ => None,
         };
         if let Some(url) = page {
@@ -3033,6 +3056,7 @@ impl State {
                 | Act::CopyAddress(_)
                 | Act::CopyLine(_)
                 | Act::OpenUrl(_)
+                | Act::Outside(_)
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
@@ -4081,6 +4105,13 @@ impl State {
                 self.toast = None;
             }
             Act::OpenUrl(_) => {}
+            Act::Outside(on) => {
+                if self.outside_page(&on).is_none() {
+                    let text =
+                        "Needs a connection. Links for people outside are made in your browser.";
+                    self.say(text, ToastAct::None);
+                }
+            }
             Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
