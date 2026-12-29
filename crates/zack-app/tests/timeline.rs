@@ -154,6 +154,9 @@ fn a_scale_shows_its_days_and_t_goes_back_to_today() {
             let days = ui.0.state.span.days;
             assert!((days - scale.days()).abs() < 0.5, "{scale:?}: {days}");
             assert_eq!(Scale::of(ui.0.state.span), scale);
+            let [x, _, w, _] = ui.rect("chart");
+            let today = ui.at(ui.0.state.db.timeline.today);
+            assert!(x <= today && today <= x + w, "{scale:?} lost today");
         }
         (0..8).for_each(|_| ui.key(Key::Right));
         ui.keys("t");

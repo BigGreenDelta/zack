@@ -373,7 +373,8 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
         col()
             .key("choices")
             .padding(4.0)
-            .max_h(high.min(size.1 * 0.7))
+            // The head, the field and the foot need their room as well.
+            .max_h(high.min((size.1 - 250.0).max(160.0)))
             .min_h(0.0)
             .scroll(ScrollSpec::default())
             .children(rows),
@@ -407,7 +408,8 @@ fn choice(s: &State, x: &Sheet, c: &Choice, sel: bool, digit: Option<usize>) -> 
     let t = &s.t;
     let mark = match &c.mark {
         Mark::None => None,
-        Mark::Glyph(g) => glyph(s, g),
+        // One width for every icon, so the names stand in one line.
+        Mark::Glyph(g) => glyph(s, g).map(|g| row().w(18.0).justify_center().child(g)),
         Mark::Issue(id) => s.db.issue(id).map(|i| {
             row()
                 .gap(8.0)

@@ -1278,7 +1278,12 @@ impl State {
                     self.plan.open.insert(id);
                 }
             }
-            Do::Scale(to) => self.show_span(self.span.zoom(self.span.days / to.days(), 0.5)),
+            Do::Scale(to) => {
+                // Today stays where it stands, or the days would open on a week far from it.
+                let now = (self.db.timeline.today as f32 - self.span.from) / self.span.days;
+                let at = if (0.0..=1.0).contains(&now) { now } else { 0.5 };
+                self.show_span(self.span.zoom(self.span.days / to.days(), at));
+            }
             Do::Today => {
                 let from = self.db.timeline.today as f32 - self.span.days / 4.0;
                 self.show_span(Span { from, ..self.span });

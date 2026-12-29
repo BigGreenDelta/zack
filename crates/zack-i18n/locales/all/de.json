@@ -1158,6 +1158,7 @@
   "linear-edit.two_days_please_like_jan_4": "Es braucht zwei Tage, etwa 4. jan bis 17. jan",
   "linear-edit.type_the_new_name": "Tipp den neuen Namen",
   "linear-edit.undo": "Rückgängig: {{what}}",
+  "linear-edit.until": "bis",
   "linear-edit.wait_for_later.one": "1 wartet auf das nächste Mal",
   "linear-edit.wait_for_later.other": "{{count}} warten auf das nächste Mal",
   "linear-edit.was_not_added": "{{name}} wurde nicht hinzugefügt. {{why}}",

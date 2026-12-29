@@ -148,7 +148,7 @@ pub fn facts(s: &State, p: &Project) -> [El; 3] {
             t!("people.start"),
             End::Start,
         ))
-        .child(txt(t!("html.to"), BODY, t.ink3).mx(4.0))
+        .child(txt(t!("linear-edit.until"), BODY, t.ink3).mx(4.0))
         .child(end(
             target,
             t!("linear-edit.no_target"),

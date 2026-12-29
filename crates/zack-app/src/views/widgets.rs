@@ -445,8 +445,8 @@ pub(super) fn button_press(
 /// The switch that keeps something from everybody else. It says who sees it now.
 pub fn private(t: &Tokens, on_: bool, act: Act) -> El {
     let (icon, who) = match on_ {
-        true => (&icons::LOCK, "Private"),
-        false => (&icons::USERS, "Team"),
+        true => (&icons::LOCK, t!("widgets.private")),
+        false => (&icons::USERS, t!("overlays.team")),
     };
     let e = row()
         .key("private")

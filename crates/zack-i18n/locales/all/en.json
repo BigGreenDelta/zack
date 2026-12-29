@@ -1158,6 +1158,7 @@
   "linear-edit.two_days_please_like_jan_4": "Two days, please, like Jan 4 to Jan 17",
   "linear-edit.type_the_new_name": "Type the new name",
   "linear-edit.undo": "Undo: {{what}}",
+  "linear-edit.until": "to",
   "linear-edit.wait_for_later.one": "1 waits for the next time",
   "linear-edit.wait_for_later.other": "{{count}} wait for the next time",
   "linear-edit.was_not_added": "{{name}} was not added. {{why}}",
