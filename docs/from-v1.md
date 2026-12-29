@@ -113,6 +113,8 @@ Only the apply report counts citations to deleted chats and quotes without a mat
 
 Publishing a private page or transferring it to another owner does not give new readers access to its imported files, so they may see broken images.
 
+If v1 held at least one saved conversation, the explanations written by its source check stay behind for every page: warning texts, the text of corrections it proposed and the summaries of old digests. They can repeat words from a conversation. The page still says that it needs a review.
+
 A file linked only from a draft issue has no reader after the move, even after approval, because the draft arrives as a proposal.
 
 ## Complete an earlier import

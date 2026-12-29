@@ -1426,7 +1426,7 @@ impl Mapper<'_> {
             .filter_map(|(name, v)| Some(format!("{name}: {}", v?)))
             .collect();
             // v1 stored the source check's explanation as the correction text.
-            let mut body = if private_chat && e["kind"] == "correction" {
+            let mut body = if private_chat && chats::checked(e) {
                 self.report.note("private correction reasons left out");
                 "Correction".to_owned()
             } else {

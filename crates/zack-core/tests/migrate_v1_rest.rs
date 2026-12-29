@@ -2610,7 +2610,7 @@ async fn private_chat_corrections_can_cite_another_entry() {
         run(&w.v1, CHAT).await;
         run(&w.v1, &format!("UPDATE doc_entry SET source='Zebra diary',source_ref='source:'||md5('1')::uuid,quote='Quokka passage' WHERE text='Port is 1';
             UPDATE doc_entry SET source='Zebra diary',source_ref='entry:42000000-0000-4000-8000-000000000001',quote='Quokka passage',
-              kind='correction',text='Quokka reason' WHERE text='Port is 2';
+              kind='correction',text='Quokka reason',reviewed_by='{ADA}' WHERE text='Port is 2';
             ALTER TABLE doc_suggestion ADD COLUMN correction jsonb;
             UPDATE doc_suggestion SET reason='Quokka reason',correction=jsonb_build_object('ref','entry:42000000-0000-4000-8000-000000000002',
                 'label','Zebra diary','quote','Quokka passage') WHERE doc_id='{HANDBUCH}';
@@ -2674,5 +2674,24 @@ async fn private_chat_check_reasons_leave_the_page_due_for_review() {
         ])).await;
         no_chat_copies(&w).await;
         assert_eq!(count(&w.v2, "SELECT count(*) FROM pages WHERE slug='handbuch' AND review->>'due'='true'").await, 1);
+    }).await;
+}
+
+#[tokio::test]
+async fn a_correction_filed_from_a_chat_keeps_its_text() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        let entry = Id::new_v4();
+        let batch = Id::new_v4();
+        let chat: Id = sqlx::query_scalar("SELECT md5('1')::uuid").fetch_one(&w.v1).await.unwrap();
+        run(&w.v1, &format!("INSERT INTO doc_entry(id,doc_id,at,kind,text,source,quote,actor_id,import_id)
+            VALUES('{entry}','{HANDBUCH}','2025-03-01Z','correction','The port is 5433, not 5432','source:{chat}','Quokka passage','{ADA}','{batch}')")).await;
+        told(&w.v1, "doc_entry", &entry.to_string(), "Imported", json!([
+            {"entity":"doc_entry","id":entry,"after":{"id":entry,"docId":HANDBUCH,"kind":"correction","importId":batch,
+              "text":"The port is 5433, not 5432","source":format!("source:{chat}"),"quote":"Quokka passage","actorId":ADA}}])).await;
+        no_chat_copies(&w).await;
+        let live: String = sqlx::query_scalar(&format!("SELECT text FROM memory_facts WHERE id='{entry}'")).fetch_one(&w.v2).await.unwrap();
+        let archived = count(&w.v2, "SELECT count(*) FROM legacy_records WHERE data::text LIKE '%5433%'").await;
+        assert!(live.contains("5433"), "live text is {live:?}, archive rows with the text: {archived}");
     }).await;
 }

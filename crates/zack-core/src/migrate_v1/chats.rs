@@ -406,6 +406,15 @@ fn ids_in(value: &str) -> impl Iterator<Item = Id> + '_ {
         .filter_map(|token| token.parse().ok())
 }
 
+// Accepting a correction of the source check writes a reviewed entry outside
+// of any batch. A filed or remembered correction is a fact of its own.
+pub(super) fn checked(row: &Value) -> bool {
+    row["kind"] == "correction"
+        && (text(row, "reviewed_by").is_some() || text(row, "reviewedBy").is_some())
+        && text(row, "import_id").is_none()
+        && text(row, "importId").is_none()
+}
+
 impl References {
     fn references<'a>(&'a self, row: &'a Value) -> impl Iterator<Item = Id> + 'a {
         [
@@ -527,7 +536,7 @@ impl References {
                 &["fact_flag", "factFlag"]
             }
             "doc_entry" if self.citation(row).is_some() => {
-                if row["kind"] == "correction" {
+                if checked(row) {
                     &["source", "source_ref", "sourceRef", "quote", "text"]
                 } else {
                     &["source", "source_ref", "sourceRef", "quote"]
