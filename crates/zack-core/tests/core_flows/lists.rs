@@ -117,6 +117,26 @@ async fn a_filter_finds_the_issues_of_a_customer() {
     let list = w.ok(w.bob, "issue.list", json!({"view":view["id"]})).await;
     assert_eq!(list["items"].as_array().unwrap().len(), 1);
 
+    // What everybody reads names no customer that only some may see. The refusal says as much of it as
+    // of one that never was.
+    let new = |ids: Value, visibility: &str| json!({"id":id(),"expected":"0","name":"Hers","filter":{"customers":ids},"layout":"list","visibility":visibility});
+    let nobody = json!([id()]);
+    for (who, ids, visibility) in [
+        (w.ada, json!([hers]), "workspace"),
+        (w.bob, json!([hers]), "workspace"),
+        (w.bob, json!([hers]), "private"),
+        (w.bob, nobody.clone(), "private"),
+        (w.ada, nobody, "workspace"),
+        (w.ada, json!([firm, hers]), "workspace"),
+    ] {
+        let view = new(ids, visibility);
+        assert_eq!(w.err(who, "view.save", view).await, InvalidInput);
+    }
+    let mut own = new(json!([hers, person]), "private");
+    w.ok(w.ada, "view.save", own.clone()).await;
+    (own["expected"], own["visibility"]) = (json!("1"), json!("workspace"));
+    assert_eq!(w.err(w.ada, "view.save", own).await, InvalidInput);
+
     // Put away, nobody finds the customer any more, so the issue stands without one.
     let gone = json!({"id":other,"expected":"1","archived":true});
     w.ok(w.ada, "company.save", gone).await;
@@ -254,8 +274,6 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
         ("contact.save", &contact, "zip", json!("10115")),
         ("contact.save", &contact, "city", json!("Berlin")),
         ("contact.save", &contact, "country", json!("DE")),
-        ("contact.save", &contact, "lifecycle", json!("customer")),
-        ("contact.save", &contact, "lead", json!("open")),
         ("contact.save", &contact, "no_mail", json!(true)),
         ("contact.save", &contact, "fields", json!({"town":"Berlin"})),
         (
@@ -274,6 +292,7 @@ async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
         ("project.save", &base, "color", json!("rose")),
         ("view.save", &view, "icon", json!("bolt")),
         ("view.save", &view, "display", json!({"group": "project"})),
+        ("view.save", &view, "customers", json!({"step": "late"})),
         ("view.save", &view, "archived", json!(true)),
         ("issue.update", &issue, "patch.position", json!(1.5)),
         (

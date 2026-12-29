@@ -204,8 +204,10 @@ pub(crate) async fn looks_after(
 
 // ---- When something last happened ----
 
-/// Kinds with which somebody was reached. A plain note is not one of them.
-const REACHED: &str = "('call','email','meeting')";
+/// Whether they heard from us in note `n`: a call that reached somebody, a meeting that took place, or a
+/// mail that we sent.
+pub(crate) const REACHED: &str = "(n.kind='call' AND COALESCE(n.outcome,'') NOT IN ('no_answer','busy','voicemail','wrong_number')
+    OR n.kind='meeting' AND COALESCE(n.outcome,'') NOT IN ('moved','no_show','canceled') OR n.kind='email' AND n.direction='out')";
 /// Whether note `n` is about something that not everybody sees.
 const PRIVATE: &str = "(EXISTS(SELECT FROM contacts x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.contacts) AND x.scope='private')
     OR EXISTS(SELECT FROM companies x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.companies) AND x.scope='private')
@@ -235,9 +237,9 @@ pub(crate) async fn happened(
             continue;
         }
         let rows = sqlx::query(&format!(
-            "UPDATE {table} r SET last_at=greatest(r.last_at,n.at),contacted_at=CASE WHEN n.kind IN {REACHED} THEN greatest(r.contacted_at,n.at) ELSE r.contacted_at END
+            "UPDATE {table} r SET last_at=greatest(r.last_at,n.at),contacted_at=CASE WHEN {REACHED} THEN greatest(r.contacted_at,n.at) ELSE r.contacted_at END
              FROM contact_notes n WHERE n.workspace_id=$1 AND n.id=$2 AND n.at<=clock_timestamp() AND r.workspace_id=$1 AND r.id=ANY($3)
-               AND (r.last_at IS NULL OR r.last_at<n.at OR n.kind IN {REACHED} AND (r.contacted_at IS NULL OR r.contacted_at<n.at))
+               AND (r.last_at IS NULL OR r.last_at<n.at OR {REACHED} AND (r.contacted_at IS NULL OR r.contacted_at<n.at))
                AND (r.scope='private' OR NOT {PRIVATE}) RETURNING r.id,r.rev,r.scope,r.creator_id"
         ))
         .bind(workspace)
@@ -279,7 +281,7 @@ pub(crate) async fn recount(
              WHERE r.workspace_id=$1 AND r.id=v.id AND (r.last_at,r.contacted_at) IS DISTINCT FROM (v.last,v.contacted)
              RETURNING r.id,r.rev,r.scope,r.creator_id",
             newest(""),
-            newest(&format!("AND n.kind IN {REACHED}"))
+            newest(&format!("AND {REACHED}"))
         ))
         .bind(workspace)
         .bind(ids)

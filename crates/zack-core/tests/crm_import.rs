@@ -361,9 +361,6 @@ async fn files_come_over_as_the_look_said_and_only_once() {
         json!({"state": "won", "closed_at": "2022-05-01T10:00:00+00:00"})
     );
     assert_eq!(ends[1]["state"], "lost");
-    // One line for each deal, and no stage did anything by itself.
-    assert_eq!(w.count("SELECT count(*) FROM deal_moves WHERE workspace_id=$1 AND NOT acted AND from_stage IS NULL").await, 3);
-
     let call = w
         .one("SELECT * FROM contact_notes WHERE workspace_id=$1 AND kind='call'")
         .await;
@@ -795,7 +792,7 @@ async fn an_account_and_its_export_are_the_same_customers() {
     };
     use ImportKind::*;
     let stages = json!({"name": "Sales there", "stages": [
-        {"outside": "s1", "name": "First talk", "kind": "open", "probability": 20},
+        {"outside": "s1", "name": "First talk", "kind": "open"},
         {"outside": "s2", "name": "Closed won", "kind": "won"},
         {"outside": "s3", "name": "Closed lost", "kind": "lost"}]});
     let batch = Batch {

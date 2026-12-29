@@ -1,6 +1,6 @@
 //! What another program wrote into a cell, as a value of a record here.
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Utc};
-use zack_proto::{FieldOption, FieldType, FieldValue, LeadStatus, Lifecycle, Short, Time};
+use zack_proto::{FieldOption, FieldType, FieldValue, Short, Time};
 
 /// The clock of a place: since when it differs from UTC by how many seconds.
 #[derive(Debug, Clone, Default)]
@@ -235,33 +235,6 @@ pub(super) fn mail(cell: &str) -> Option<String> {
     (fine && text.chars().count() <= 254).then(|| text.to_owned())
 }
 
-pub(super) fn lifecycle(cell: &str) -> Option<Lifecycle> {
-    Some(match squeezed(cell).as_str() {
-        "subscriber" | "abonnent" => Lifecycle::Subscriber,
-        "lead" => Lifecycle::Lead,
-        "marketingqualifiedlead" | "mql" => Lifecycle::MarketingLead,
-        "salesqualifiedlead" | "sql" => Lifecycle::SalesLead,
-        "opportunity" | "gelegenheit" | "verkaufschance" => Lifecycle::Opportunity,
-        "customer" | "kunde" => Lifecycle::Customer,
-        "evangelist" | "fürsprecher" => Lifecycle::Evangelist,
-        "" => return None,
-        // Stages that a team made for itself have only a number there.
-        _ => Lifecycle::Other,
-    })
-}
-pub(super) fn lead(cell: &str) -> Option<LeadStatus> {
-    Some(match squeezed(cell).as_str() {
-        "new" | "neu" => LeadStatus::New,
-        "open" | "offen" => LeadStatus::Open,
-        "inprogress" | "inbearbeitung" => LeadStatus::InProgress,
-        "opendeal" | "offenerdeal" => LeadStatus::OpenDeal,
-        "unqualified" | "nichtqualifiziert" => LeadStatus::Unqualified,
-        "attemptedtocontact" | "attempted" | "kontaktversucht" => LeadStatus::Attempted,
-        "connected" | "verbunden" => LeadStatus::Connected,
-        "badtiming" | "schlechterzeitpunkt" => LeadStatus::BadTiming,
-        _ => return None,
-    })
-}
 /// A name as it is compared: small, with single blanks.
 pub(super) fn name_key(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();

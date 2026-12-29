@@ -9,7 +9,6 @@ use crate::sync::Frame;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sqlx::Row;
-use std::collections::BTreeMap;
 use zack_proto::{ErrorCode::*, *};
 
 /// As many own fields and stages as Zack can hold.
@@ -38,8 +37,6 @@ struct NewStage {
     outside: String,
     name: String,
     kind: StageKind,
-    #[serde(default)]
-    probability: Option<u8>,
 }
 /// Where the stages of a pipeline there are here.
 #[derive(Default, Serialize, Deserialize)]
@@ -214,8 +211,6 @@ async fn make_fields(
                 name,
                 r#type: new.r#type,
                 options: Some(new.options).filter(|o| !o.is_empty()),
-                group: None,
-                required: None,
                 position: 0.0,
                 archived: false,
             };
@@ -379,12 +374,7 @@ async fn make_pipelines(
                 missing.push(stage.name.clone());
                 continue;
             }
-            let made = made(
-                &stage.name,
-                stage.kind,
-                stage.probability,
-                given(&stage.outside),
-            )?;
+            let made = made(&stage.name, stage.kind, given(&stage.outside))?;
             plan.stages
                 .push((stage.outside.clone(), made.id, made.kind));
             // What ends stands at the end.
@@ -409,7 +399,7 @@ async fn make_pipelines(
             ] {
                 if !stages.iter().any(|s| s.kind == kind) {
                     let key = format!("+{}", wire(&kind));
-                    let made = made(name, kind, None, given(&key))?;
+                    let made = made(name, kind, given(&key))?;
                     plan.stages.push((key, made.id, kind));
                     let place = match kind {
                         StageKind::Open => Some(0),
@@ -419,7 +409,6 @@ async fn make_pipelines(
                     stages.insert(place.unwrap_or(stages.len()), made);
                 }
             }
-            spread(&mut stages, &new.stages);
         }
         for name in missing {
             let why = if viewer.admin {
@@ -442,7 +431,6 @@ async fn make_pipelines(
                 name: name.clone().unwrap_or_else(|| "Sales".into()),
                 position: 0.0,
                 stages: stages.clone(),
-                goals: None,
                 archived: false,
             }),
         }
@@ -491,40 +479,10 @@ async fn make_pipelines(
     }
     Ok(done)
 }
-fn made(
-    name: &str,
-    kind: StageKind,
-    probability: Option<u8>,
-    id: Option<Id>,
-) -> Result<DealStage, ErrorCode> {
+fn made(name: &str, kind: StageKind, id: Option<Id>) -> Result<DealStage, ErrorCode> {
     Ok(DealStage {
         id: id.unwrap_or_else(Id::new_v4),
         name: Short::new(&values::cut(name, 80).0).ok_or(Unavailable)?,
         kind,
-        probability: match kind {
-            StageKind::Open => probability.unwrap_or(50).min(99),
-            StageKind::Won => 100,
-            StageKind::Lost => 0,
-        },
-        stale_days: None,
-        needs: None,
-        on_enter: None,
     })
-}
-/// Nobody said how likely a stage is, so each one is a bit more likely than the one before.
-fn spread(stages: &mut [DealStage], new: &[NewStage]) {
-    let said: BTreeMap<String, u8> = new
-        .iter()
-        .filter_map(|s| Some((values::squeezed(&s.name), s.probability?)))
-        .collect();
-    let open = stages.iter().filter(|s| s.kind == StageKind::Open).count();
-    for (n, stage) in stages
-        .iter_mut()
-        .filter(|s| s.kind == StageKind::Open)
-        .enumerate()
-    {
-        if !said.contains_key(&values::squeezed(&stage.name)) {
-            stage.probability = u8::try_from((n + 1) * 100 / (open + 1)).unwrap_or(50);
-        }
-    }
 }

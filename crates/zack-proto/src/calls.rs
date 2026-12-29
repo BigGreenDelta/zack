@@ -519,7 +519,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
             ),
             (
                 &["view.", "row.saved_view"],
-                &["filter.customer", "filter.customers", "customers"],
+                &["customers", "filter.customer", "filter.customers"],
             ),
         ],
     ),

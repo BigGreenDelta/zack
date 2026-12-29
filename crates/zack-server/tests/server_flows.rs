@@ -801,7 +801,6 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "crm.setup",
     "crm.save",
     "crm.merge",
-    "crm.report",
     "crm.import",
     // Hours and what they are worth. `time.rs` writes to its own three tables only.
     "time.list",
@@ -1769,7 +1768,6 @@ async fn what_an_agent_reads_stays_small() {
         largest = largest.max((read("ops", json!({ "name": op.name })).await, op.name));
     }
     for part in [
-        "crm.save.view",
         "crm.save.field",
         "crm.save.pipeline",
         "crm.save.settings",
@@ -3359,9 +3357,13 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     let (_, cookie) = lab.owner().await;
     let device = lab.connect(&cookie, "Codex", "zack-cli").await;
     let (view, who) = (Id::new_v4(), device.text("actor_id"));
+    let firm = Id::new_v4();
+    let new = json!({"id": firm, "expected": "0", "name": "Flowers"});
+    let new = device.op(&lab, "company.save", new, "older-firm-0000001");
+    new.await.is(200);
     let mut input = json!({"id": view, "expected": "0", "name": "Mine", "layout": "list",
         "visibility": "workspace", "filter": {"assignees": [who], "due": "week", "ready": true,
-            "customer": true, "customers": [who]},
+            "customer": true, "customers": [firm]},
         "display": {"sort": "manual", "group": "customer"}, "icon": "bolt"});
     let made = device.op(&lab, "view.save", input.clone(), "older-view-0000001");
     assert_eq!(made.await.is(200).json()["data"]["icon"], "bolt");
@@ -3404,7 +3406,7 @@ async fn an_older_program_gets_and_saves_only_what_it_knows() {
     assert_eq!(
         new["filter"],
         json!({"status": ["todo"], "assignees": [who], "due": "week", "ready": true,
-            "customer": true, "customers": [who]})
+            "customer": true, "customers": [firm]})
     );
     assert_eq!(
         (&new["name"], &new["icon"]),

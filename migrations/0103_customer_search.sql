@@ -11,14 +11,14 @@ ALTER TABLE memory_entities
 -- Use the same text for the mention index and the live search projection.
 CREATE FUNCTION zack_customer_text(k contacts) RETURNS text LANGUAGE sql STABLE AS $$
     SELECT concat_ws(E'\n',k.company,k.email,k.phone,k.role,k.website,k.next_step,array_to_string(k.emails,' '),
-        k.mobile,k.linkedin,k.address,k.zip,k.city,k.country,k.lifecycle,k.lead,k.fields::text)
+        k.mobile,k.linkedin,k.address,k.zip,k.city,k.country,k.fields::text)
 $$;
 CREATE FUNCTION zack_customer_text(k companies) RETURNS text LANGUAGE sql STABLE AS $$
     SELECT concat_ws(E'\n',k.domain,array_to_string(k.domains,' '),k.phone,k.website,k.linkedin,k.industry,
-        k.size,k.address,k.zip,k.city,k.country,k.about,k.lifecycle,k.lead,k.fields::text)
+        k.size,k.address,k.zip,k.city,k.country,k.about,k.fields::text)
 $$;
 CREATE FUNCTION zack_customer_text(k deals) RETURNS text LANGUAGE sql STABLE AS $$
-    SELECT concat_ws(E'\n',k.cents,k.currency,k.close_on,k.priority,k.kind,k.next,k.about,k.reason,k.fields::text)
+    SELECT concat_ws(E'\n',k.cents,k.currency,k.close_on,k.next,k.about,k.reason,k.fields::text)
 $$;
 CREATE FUNCTION zack_customer_text(n contact_notes) RETURNS text LANGUAGE sql STABLE AS $$
     SELECT CASE WHEN n.archived_at IS NOT NULL THEN '' ELSE

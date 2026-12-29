@@ -686,7 +686,6 @@ impl Named {
                         "deal" => Some("deal"),
                         "settings" => Some("crm_settings"),
                         "pipeline" | "pipelines" => Some("crm_pipeline"),
-                        "view" | "views" => Some("crm_view"),
                         "field" | "fields" if row.is_none() => Some("crm_field"),
                         "notes" => Some("contact_note"),
                         "comments" => Some("comment"),
@@ -1238,14 +1237,9 @@ mod tests {
         let [rows, _] = list(
             "crm.setup",
             json!({"pipelines":[{"id":id(1)}],"fields":[{"id":id(2)}],
-            "views":[{"id":id(3)}],"settings":{"id":id(4)}}),
+            "settings":{"id":id(4)}}),
         );
-        for (kind, n) in [
-            ("crm_pipeline", 1),
-            ("crm_field", 2),
-            ("crm_view", 3),
-            ("crm_settings", 4),
-        ] {
+        for (kind, n) in [("crm_pipeline", 1), ("crm_field", 2), ("crm_settings", 4)] {
             assert!(rows.contains(&named(kind, n)), "{rows:?}");
         }
         // A staged page has no page yet, only its proposal.

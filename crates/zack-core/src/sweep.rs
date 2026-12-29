@@ -37,6 +37,8 @@ pub struct SweepReport {
     pub silent: u32,
     /// Notes about something planned that has happened by now.
     pub dates: u32,
+    /// Contacts of 1.0 that became customers.
+    pub customers: u32,
 }
 impl SweepReport {
     fn add(&mut self, other: &Self) {
@@ -51,6 +53,7 @@ impl SweepReport {
         self.rooms += other.rooms;
         self.silent += other.silent;
         self.dates += other.dates;
+        self.customers += other.customers;
     }
     fn changed(&self) -> bool {
         let own = Self {
@@ -79,6 +82,7 @@ pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
          OR EXISTS(SELECT FROM rooms WHERE workspace_id=w.id AND ended_at IS NOT NULL AND notice_id IS NOT NULL)
          OR EXISTS(SELECT FROM files f WHERE f.workspace_id=w.id AND {lost})
          OR EXISTS(SELECT FROM contact_notes n WHERE n.workspace_id=w.id AND {arrived})
+         OR EXISTS(SELECT FROM contacts WHERE workspace_id=w.id) AND NOT EXISTS(SELECT FROM crm_pipelines WHERE workspace_id=w.id)
          ORDER BY w.id",
     ), lost = lost(), arrived = crate::crm::notes::arrived()))
     .fetch_all(&core.pool)
@@ -116,14 +120,44 @@ pub async fn sweep_workspace(core: &Core, workspace: Id) -> Result<SweepReport, 
 
 /// Expired secrets are erased even when the rest of the sweep cannot finish.
 async fn sweep(pool: &PgPool, workspace: Id) -> Result<(SweepReport, Option<Hint>), ErrorCode> {
+    // The first thing, so that nothing else keeps a team that comes from 1.0 from its customers, and
+    // on its own, so that the rest goes on without it.
+    let brought = customers(pool, workspace).await;
     let swept = overdue(pool, workspace).await;
     let erased = zack_vault::one_use::purge_expired_one_use(pool, workspace).await?;
     let files = files(pool, workspace).await;
-    let (mut report, hint) = swept?;
+    let (mut report, mut hint) = swept?;
+    match brought {
+        Ok((n, news)) => {
+            report.customers = n;
+            hint = hint.or(news);
+        }
+        Err(_) => report.failed += 1,
+    }
     // The next try repeats it, and what is done above is told to everybody anyway.
     report.failed += u32::from(files.is_err());
     report.credentials += u32::try_from(erased).map_err(|_| Unavailable)?;
     Ok((report, hint))
+}
+
+/// The contacts of 1.0 become customers, completely or not at all. A second server waits for the
+/// lock and finds nothing left to do.
+async fn customers(pool: &PgPool, workspace: Id) -> Result<(u32, Option<Hint>), ErrorCode> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    crate::access::scope_tx(&mut tx, workspace, None).await?;
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(workspace)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    let n = crate::crm::setup::bring(&mut tx, workspace).await?;
+    if n == 0 {
+        return Ok((0, None));
+    }
+    let through = swept_seq(&mut tx, workspace).await?;
+    let hint = hint(&mut tx, workspace, through).await?;
+    tx.commit().await.map_err(db)?;
+    Ok((n, Some(hint)))
 }
 
 /// Takes the files without a page. Nobody could open them, so nobody has to hear of it.

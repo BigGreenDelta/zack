@@ -12,7 +12,10 @@ use chrono::{NaiveDate, NaiveDateTime};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, json};
 use sqlx::postgres::PgRow;
-use zack_core::{crm::query::Setup, issue_live};
+use zack_core::{
+    crm::{deals::moves, query::Setup},
+    issue_live,
+};
 use zack_proto::{
     CompanyDetail, ContactDetail, ContactNote, CrmSetupOutput, Deal, DealListOutput, DealStage,
     Direction, List, NoteKind, StageKind, parts::Part,
@@ -960,31 +963,6 @@ async fn steps(
     .await
     .map_err(db)
 }
-/// The stages that were changed between two moments, newest first. The deals are ones the caller's
-/// own list named, so they are theirs to see.
-async fn moves(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    deals: &[Id],
-    from: Option<Time>,
-    until: Option<Time>,
-) -> Result<Vec<PgRow>, ErrorCode> {
-    sqlx::query(
-        "SELECT m.at,m.from_stage,m.stage_id,a.name AS who FROM deal_moves m
-         LEFT JOIN actors a ON a.workspace_id=m.workspace_id AND a.id=m.actor_id
-         WHERE m.workspace_id=$1 AND m.deal_id=ANY($2) AND m.from_stage<>m.stage_id
-           AND ($3::timestamptz IS NULL OR m.at>=$3) AND ($4::timestamptz IS NULL OR m.at<$4)
-         ORDER BY m.at DESC LIMIT 10",
-    )
-    .bind(workspace)
-    .bind(deals)
-    .bind(from)
-    .bind(until)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)
-}
-
 /// The stage of a customer. A tap on it shows the others, a tap on one of them moves it there.
 fn stage_chip(
     open_form: &str,
@@ -1130,7 +1108,7 @@ async fn customer_page(
     let oldest = notes.items.last().map(|n| n.at);
     let from = notes.cursor.as_ref().and(oldest);
     let until = view.seen.until.and_then(Time::from_timestamp_micros);
-    let moved = moves(&mut tx, p.workspace, &deal_ids, from, until).await?;
+    let moved = moves(&mut tx, &viewer, &deal_ids, from, until).await?;
     let mut moments: Vec<Time> = notes.items.iter().map(|n| n.at).collect();
     moments.extend(moved.iter().map(|m| m.get::<Time, _>("at")));
     let local = clock.local(&mut tx, &moments).await?;
@@ -1536,7 +1514,6 @@ async fn move_to(
         .iter()
         .find(|p| p.stages.iter().any(|s| s.id == stage))
         .ok_or(ErrorCode::InvalidInput)?;
-    let target = stage_of(&setup, stage).ok_or(ErrorCode::InvalidInput)?;
     let input = if form.deal.is_empty() {
         let name: String = who.name.chars().take(TITLE).collect();
         let mut input = json!({"id":born(form,"stage"),"expected":Rev::ZERO,"name":name,
@@ -1561,14 +1538,6 @@ async fn move_to(
     };
     match save(app, caller, form, "stage", "deal.save", input).await {
         Ok(()) => Ok(Ok(())),
-        Err(code @ (ErrorCode::InvalidInput | ErrorCode::InvalidTransition))
-            if target.needs.as_ref().is_some_and(|n| !n.is_empty()) =>
-        {
-            Ok(Err((
-                code.http_status(),
-                t!("crm_phone.stage_needs").into(),
-            )))
-        }
         Err(code) => refusal(code),
     }
 }

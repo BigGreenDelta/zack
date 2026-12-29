@@ -618,8 +618,8 @@ pub async fn issue_list(
             crate::projects::views(tx, &viewer, &[id])
                 .await?
                 .pop()
-                // A deleted one is only there to be brought back.
-                .filter(|v| v.archived.is_none())
+                // A deleted one is only there to be brought back, and one of customers has no issues.
+                .filter(|v| v.archived.is_none() && v.customers.is_none())
                 .ok_or(NotFound)?
                 .filter,
         ),
@@ -1481,22 +1481,6 @@ pub async fn issue_create(
     Ok(IssueOrProposal::Issue {
         value: saved.issue.into(),
     })
-}
-
-/// A task that a stage of a pipeline makes when a deal comes in. An admin decided that, so it needs
-/// nobody's yes and waits for no triage, whoever moved the deal.
-pub(crate) async fn by_itself(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    viewer: &Viewer,
-    id: Id,
-    fields: Fields,
-) -> Result<(), ErrorCode> {
-    let mut issue = from_fields(tx, viewer, id, viewer.actor, &fields).await?;
-    issue.status = Status::Todo;
-    check(tx, viewer, &issue, None, viewer.owner).await?;
-    let saved = insert(tx, viewer, &issue, None).await?;
-    record(tx, call, "issue.create", None, &saved).await
 }
 
 /// The issue after a partial change. An explicit null clears, an absent field stays.

@@ -1253,12 +1253,6 @@ impl Fake {
                 }
                 page
             }
-            "crm.report" => {
-                let none = json!({"count": 0, "money": []});
-                json!({"from": "2026-01-01", "to": "2026-12-31", "won": none, "lost": none,
-                    "created": none, "open": none, "weighted": [], "months": [], "stages": [],
-                    "people": [], "reasons": []})
-            }
             "crm.save" => {
                 let (what, edit) = input.as_object().unwrap().iter().next().unwrap();
                 let row = self.saved_object(&format!("crm.{what}"), edit, actor);

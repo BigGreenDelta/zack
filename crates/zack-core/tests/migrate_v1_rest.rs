@@ -1278,7 +1278,8 @@ async fn before_the_release(w: &World) {
          DROP TRIGGER search_imported_note ON contact_notes;
          DROP FUNCTION zack_imported_note(),zack_note_document(contact_notes),
              zack_customer_text(contacts),zack_customer_text(companies),zack_customer_text(deals),zack_customer_text(contact_notes);
-         DROP TABLE crm_merges,crm_settings,crm_views,crm_fields,deal_moves,deals,crm_pipelines,companies;
+         DROP TABLE crm_merges,crm_settings,crm_fields,deals,crm_pipelines,companies;
+         ALTER TABLE saved_views DROP COLUMN customers;
          ALTER TABLE issues DROP COLUMN about_contacts,DROP COLUMN about_companies,DROP COLUMN about_deals,
              DROP COLUMN task,DROP COLUMN due_time;
          DROP TABLE time_imports,time_locks,time_projects,time_entries,visits,legacy_records,contact_notes,contacts,link_mentions,search_sources,search_postings;

@@ -1639,7 +1639,6 @@ async fn only_whose_it_is_changes_who_may_see_it() {
     let kinds = [
         ("company.save", "companies", "scope"),
         ("contact.save", "contacts", "scope"),
-        ("crm.save", "crm_views", "visibility"),
         ("deal.save", "deals", "scope"),
         ("issue.update", "issues", "scope"),
         ("page.save", "pages", "scope"),
@@ -1671,9 +1670,6 @@ async fn only_whose_it_is_changes_who_may_see_it() {
                     }
                     "company.save" | "deal.save" => {
                         json!({"id":thing,"expected":rev,"name":format!("Roofers {thing}"),"scope":scope})
-                    }
-                    "crm.save" => {
-                        json!({"view":{"id":thing,"expected":rev,"name":"Mine","of":"contact","visibility":scope}})
                     }
                     "view.save" => {
                         json!({"id":thing,"expected":rev,"name":"Mine","filter":{},"layout":"list","visibility":scope})
@@ -1710,10 +1706,7 @@ async fn only_whose_it_is_changes_who_may_see_it() {
                     assert_eq!(now().await, from, "{what}: {sent:?}");
                 }
                 // A view that an agent keeps for itself is not even shown to its person.
-                if matches!(op, "view.save" | "crm.save")
-                    && from == "private"
-                    && maker.actor == w.ada_agent.actor
-                {
+                if op == "view.save" && from == "private" && maker.actor == w.ada_agent.actor {
                     assert_eq!(w.err(w.ada, op, input("1", to)).await, NotFound);
                     continue;
                 }

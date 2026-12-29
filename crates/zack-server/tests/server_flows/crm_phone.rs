@@ -137,17 +137,14 @@ async fn one_line_leads_to_one_list_by_stage() {
     let start = round.lab.get("/", &round.cookie).await.is(200).body;
     assert!(start.contains("<a href=\"/crm\">Customers</a>"), "{start}");
     let list = round.page("/crm").await.body;
-    assert!(
-        list.contains("<h2>Appointment <span>1</span></h2>"),
-        "{list}"
-    );
+    assert!(list.contains("<h2>Lead <span>1</span></h2>"), "{list}");
     let row = format!("href=\"{}\"", round.firm());
     assert!(list.contains(&row));
     assert!(list.contains("<b>Nordwind Optik</b> <span>Anna Berger</span>"));
     assert!(list.contains("No next step"));
     // The deal has no name on the screen, and no record has its kind on it.
     let said = words_of(&list);
-    for word in ["New till", "Contact", "Company", "Deal", "Lead"] {
+    for word in ["New till", "Contact", "Company", "Deal"] {
         assert!(!said.contains(word), "{word}");
     }
     // A second open one of the same firm is a second row, which its name tells apart.
@@ -166,7 +163,7 @@ async fn one_line_leads_to_one_list_by_stage() {
     for q in ["nordwind", "berger", "two+shops"] {
         let body = round.page(&format!("/crm?q={q}")).await.body;
         assert_eq!(body.matches(&row).count(), 1, "{q}: {body}");
-        assert!(body.contains("<em>Appointment</em>"), "{q}");
+        assert!(body.contains("<em>Lead</em>"), "{q}");
     }
     assert!(
         round
@@ -209,11 +206,11 @@ async fn won_lost_and_without_a_stage_are_folded_and_found() {
     let path = format!("/crm/contact/{alone}");
     let page = round.page(&path).await.body;
     assert!(page.contains("href=\"tel:+49171000\"") && page.contains("No stage"));
-    let qualified = round.stage("Qualified").await;
-    let fields = [("stage", qualified.as_str()), ("deal", ""), ("rev", "")];
+    let offer = round.stage("Offer").await;
+    let fields = [("stage", offer.as_str()), ("deal", ""), ("rev", "")];
     round.press(&path, &fields).await.is(303);
     let list = round.page("/crm").await.body;
-    assert!(list.contains("<h2>Qualified <span>1</span></h2>"), "{list}");
+    assert!(list.contains("<h2>Offer <span>1</span></h2>"), "{list}");
     assert!(list.contains("<b>Jonas Alone</b>"));
 
     // One tap moves the firm on; once won it leaves the list and is under the fold.
@@ -235,7 +232,7 @@ async fn won_lost_and_without_a_stage_are_folded_and_found() {
     assert!(rest.contains("<h2>Won <span>1</span></h2>") && rest.contains("Nordwind"));
     // The history says who moved it where.
     let page = round.page(&round.firm()).await.body;
-    assert!(page.contains("Appointment → Won · mara · Today"), "{page}");
+    assert!(page.contains("Lead → Won · mara · Today"), "{page}");
     // A page that was open before it was moved moves nothing.
     let lost = round.stage("Lost").await;
     let fields = [("stage", lost.as_str()), ("deal", &deal), ("rev", &rev)];
@@ -249,7 +246,7 @@ async fn one_page_holds_the_customer() {
     let page = round.page(&round.firm()).await.body;
     let order = [
         "<h1>Nordwind Optik</h1>",
-        "Appointment</summary>",
+        "Lead</summary>",
         "class=\"charge\">Assignee: mara<",
         "<h2>Next steps</h2>",
         "<h2>People</h2>",

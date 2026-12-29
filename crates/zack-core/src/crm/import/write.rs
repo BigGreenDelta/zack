@@ -3,6 +3,7 @@
 //! The look before a run and the run itself go through [`records`]. The look keeps in the rows what it
 //! found out (`is_id`, `does`, `plan`) and writes no record. The run takes the same ids and does the
 //! same, so its numbers are the ones that somebody said yes to.
+use super::super::notes::REACHED;
 use super::blend::{Here, blend, columns};
 use super::shape::{self, Shaped, To};
 use super::{Next, ORDER, Run, finish, setup, values};
@@ -921,20 +922,6 @@ async fn save(
         .collect();
     all.sort_by_key(|(id, s)| (s.place, *id));
     let (old, new): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, s)| s.rev.is_some());
-    let mut lines = vec![];
-    if of == ImportKind::Deal {
-        // Every way through a pipeline has its line. What a stage does by itself does not happen here.
-        for (id, state) in old
-            .iter()
-            .chain(&new)
-            .filter(|(_, s)| s.wrote.contains_key("stage_id"))
-        {
-            let was = |c: &str| state.was.get(c).cloned().unwrap_or(Value::Null);
-            lines.push(json!({"deal_id": id, "from_pipeline": was("pipeline_id"), "from_stage": was("stage_id"),
-                "pipeline_id": state.flat["pipeline_id"], "stage_id": state.flat["stage_id"],
-                "state": state.flat["state"], "at": state.flat["stage_since"]}));
-        }
-    }
     let mut did: Vec<Did> = vec![];
     if !new.is_empty() {
         let mut number = 0;
@@ -956,7 +943,6 @@ async fn save(
         names.extend(match of {
             ImportKind::Note => &["source"][..],
             ImportKind::Task => &["creator_id", "scope", "number"],
-            ImportKind::Deal => &["creator_id", "scope", "source", "position"],
             _ => &["creator_id", "scope", "source"],
         });
         let mut rows = vec![];
@@ -964,7 +950,7 @@ async fn save(
             let mut row = unflatten(of, *id, &state.flat);
             row.entry("author_id").or_insert(json!(viewer.actor));
             let book = json!({"workspace_id": workspace, "created_at": state.created.unwrap_or(now).min(now), "updated_at": now, "rev": 1,
-                "creator_id": viewer.actor, "scope": run.scope, "source": source, "number": number + n as i64, "position": state.place});
+                "creator_id": viewer.actor, "scope": run.scope, "source": source, "number": number + n as i64});
             row.extend(book.as_object().cloned().unwrap_or_default());
             rows.push(Value::Object(row));
         }
@@ -995,19 +981,6 @@ async fn save(
             wrote: state.wrote,
             rev,
         });
-    }
-    if !lines.is_empty() {
-        sqlx::query(
-            "INSERT INTO deal_moves(workspace_id,deal_id,from_pipeline,from_stage,pipeline_id,stage_id,state,at,actor_id)
-             SELECT $1,deal_id,from_pipeline,from_stage,pipeline_id,stage_id,state,at,$3
-             FROM jsonb_populate_recordset(NULL::deal_moves,$2)",
-        )
-        .bind(workspace)
-        .bind(Value::Array(lines))
-        .bind(viewer.actor)
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
     }
     for one in &did {
         touch(tx, workspace, frame, of, one.id, one.rev).await?;
@@ -1238,7 +1211,7 @@ async fn dates(
              GREATEST(k.last_at,(SELECT max(n.at) FROM contact_notes n WHERE n.workspace_id=$1 AND n.{table} @> ARRAY[k.id]
                AND n.archived_at IS NULL AND n.at<=now())) AS last,
              GREATEST(k.contacted_at,(SELECT max(n.at) FROM contact_notes n WHERE n.workspace_id=$1 AND n.{table} @> ARRAY[k.id]
-               AND n.archived_at IS NULL AND n.at<=now() AND n.kind<>'note')) AS contacted
+               AND n.archived_at IS NULL AND n.at<=now() AND {REACHED})) AS contacted
            FROM {table} k WHERE k.workspace_id=$1 AND k.id=ANY($2))
          UPDATE {table} k SET last_at=s.last,contacted_at=s.contacted,rev=k.rev+1 FROM said s
          WHERE k.workspace_id=$1 AND k.id=s.id AND (s.last,s.contacted) IS DISTINCT FROM (s.last_at,s.contacted_at)

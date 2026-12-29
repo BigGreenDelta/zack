@@ -5,8 +5,8 @@ use crate::{client::Client, dir::Dir, error::Result};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use zack_proto::{
-    Company, Contact, ContactNote, CrmKind, CrmView, Deal, Field, FieldType, FieldValue,
-    FieldValues, Id, List, Pipeline, csv, read_reply,
+    Company, Contact, ContactNote, CrmKind, Deal, Field, FieldType, FieldValue, FieldValues, Id,
+    List, Pipeline, csv, read_reply,
 };
 
 /// A list of notes cuts longer texts. Then the note itself has all of it.
@@ -173,10 +173,6 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         .each("crm_pipeline")
         .map(|r| Ok(r?.1))
         .collect::<Result<_>>()?;
-    let views: Vec<CrmView> = data
-        .each("crm_view")
-        .map(|r| Ok(r?.1))
-        .collect::<Result<_>>()?;
     if companies.is_empty() && contacts.is_empty() && deals.is_empty() {
         return Ok(None);
     }
@@ -234,14 +230,6 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         ("Description", Box::new(|c| say(&c.about))),
         ("Parent Company ID", Box::new(|c| say(&c.parent))),
         ("Company owner", Box::new(|c| person(&c.owner))),
-        (
-            "Lifecycle Stage",
-            Box::new(|c| c.lifecycle.map(|l| word(&l)).unwrap_or_default()),
-        ),
-        (
-            "Lead Status",
-            Box::new(|c| c.lead.map(|l| word(&l)).unwrap_or_default()),
-        ),
         ("Labels", Box::new(|c| labels(&c.labels))),
         ("Create Date", Box::new(|c| c.created.to_rfc3339())),
     ];
@@ -277,14 +265,6 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         ("City", Box::new(|c| say(&c.city))),
         ("Country/Region", Box::new(|c| say(&c.country))),
         ("Contact owner", Box::new(|c| person(&c.owner))),
-        (
-            "Lifecycle Stage",
-            Box::new(|c| c.lifecycle.map(|l| word(&l)).unwrap_or_default()),
-        ),
-        (
-            "Lead Status",
-            Box::new(|c| c.lead.map(|l| word(&l)).unwrap_or_default()),
-        ),
         (
             "Unsubscribed from all email",
             Box::new(|c| {
@@ -355,14 +335,6 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         ("Associated Company IDs", Box::new(|d| ids(&d.companies))),
         ("Contacts", Box::new(|d| named(&people, &d.contacts))),
         ("Associated Contact IDs", Box::new(|d| ids(&d.contacts))),
-        (
-            "Deal Type",
-            Box::new(|d| d.kind.map(|k| word(&k)).unwrap_or_default()),
-        ),
-        (
-            "Priority",
-            Box::new(|d| d.priority.map(|p| word(&p)).unwrap_or_default()),
-        ),
         ("Next step", Box::new(|d| say(&d.next))),
         ("Deal Description", Box::new(|d| say(&d.about))),
         ("Closed Lost Reason", Box::new(|d| say(&d.reason))),
@@ -416,11 +388,7 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
         "customers/activities.csv",
         &table(&notes, columns, &[], book, |_| &None),
     )?;
-    write(
-        root,
-        "customers/README.md",
-        &setup(book, &fields, &pipelines, &views),
-    )?;
+    write(root, "customers/README.md", &setup(&fields, &pipelines))?;
     let counts = [
         (companies.len(), "company", "companies"),
         (contacts.len(), "contact", "contacts"),
@@ -434,8 +402,8 @@ pub(super) fn folder(book: &Book, data: &Data, root: &Dir) -> Result<Option<Stri
     Ok(Some(counts.join(", ")))
 }
 
-/// Pipelines, own fields and saved views, for somebody who sets this up elsewhere.
-fn setup(book: &Book, fields: &[Field], pipelines: &[Pipeline], views: &[CrmView]) -> String {
+/// Pipelines and own fields, for somebody who sets this up elsewhere.
+fn setup(fields: &[Field], pipelines: &[Pipeline]) -> String {
     let mut text = String::from(
         "# Customers\n\nThe tables open in any spreadsheet. `zack crm import` takes them back into a Zack.\n",
     );
@@ -448,11 +416,10 @@ fn setup(book: &Book, fields: &[Field], pipelines: &[Pipeline], views: &[CrmView
         ));
         for (n, stage) in pipeline.stages.iter().enumerate() {
             text.push_str(&format!(
-                "{}. {} · {} · {} %\n",
+                "{}. {} · {}\n",
                 n + 1,
                 plain(&stage.name),
-                word(&stage.kind),
-                stage.probability
+                word(&stage.kind)
             ));
         }
     }
@@ -478,21 +445,6 @@ fn setup(book: &Book, fields: &[Field], pipelines: &[Pipeline], views: &[CrmView
                 text.push_str(&format!(": {}", options.join(", ")));
             }
             text.push('\n');
-        }
-    }
-    if !views.is_empty() {
-        text.push_str(
-            "\n## Views\n\nTheir rules are in [data/crm_view.json](../data/crm_view.json).\n\n",
-        );
-        for view in views {
-            let whose = book.person(view.owner);
-            text.push_str(&format!(
-                "- {} · {} · {} · {whose}{}\n",
-                of(view.of),
-                plain(&view.name),
-                word(&view.layout),
-                gone(view.archived)
-            ));
         }
     }
     text.push_str("\nThe same with everything else is in `data/`, as the server sends it. What was changed in the past is not in it.\n");

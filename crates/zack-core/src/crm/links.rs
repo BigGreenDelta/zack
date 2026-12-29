@@ -8,7 +8,7 @@ use crate::sync::{Audience, Frame};
 use crate::{Tx, human_of, issue_live, issue_visible, rights};
 use sqlx::Row;
 use std::collections::HashMap;
-use zack_proto::{ErrorCode::*, crm_fields, *};
+use zack_proto::{ErrorCode::*, *};
 
 /// The kinds that have an audience of their own, with their tables.
 pub(crate) const KINDS: [(&str, &str); 3] = [
@@ -144,48 +144,6 @@ pub(crate) async fn fitting(
     })
 }
 
-/// The customers that the rules of a view name.
-pub(crate) fn ruled(rules: &Rules) -> About {
-    use crm_fields::{Holds, Points};
-    const ALL: [CrmKind; 4] = [
-        CrmKind::Contact,
-        CrmKind::Company,
-        CrmKind::Deal,
-        CrmKind::Task,
-    ];
-    fn ids(value: &RuleValue, to: &mut Vec<Id>) {
-        match value {
-            RuleValue::Text(id) => to.extend(id.parse::<Id>().ok()),
-            RuleValue::Many(all) => all.iter().for_each(|v| ids(v, to)),
-            _ => {}
-        }
-    }
-    let [mut contacts, mut companies, mut deals] = [vec![], vec![], vec![]];
-    for rule in rules.any.iter().flat_map(|g| &g.all) {
-        // A name points at the same kind of record wherever it is a field.
-        let found = ALL
-            .into_iter()
-            .find_map(|of| crm_fields::find(of, &rule.field, &[]));
-        let to = match found.map(|f| f.holds()) {
-            Some(Holds::One(Points::Contact) | Holds::Many(Points::Contact)) => &mut contacts,
-            Some(Holds::One(Points::Company) | Holds::Many(Points::Company)) => &mut companies,
-            Some(Holds::One(Points::Deal) | Holds::Many(Points::Deal)) => &mut deals,
-            _ => continue,
-        };
-        rule.value.iter().for_each(|v| ids(v, to));
-    }
-    let once = |mut all: Vec<Id>| {
-        all.sort_unstable();
-        all.dedup();
-        some(all)
-    };
-    About {
-        contacts: once(contacts),
-        companies: once(companies),
-        deals: once(deals),
-    }
-}
-
 /// Refuses to make a record private while shared ones point at it. Everybody sees those, so the
 /// answer can name the first one. Archived tasks lose the link instead, see [`loosen`].
 pub(crate) async fn unnamed(
@@ -194,7 +152,7 @@ pub(crate) async fn unnamed(
     kind: &str,
     id: Id,
 ) -> Result<(), ErrorCode> {
-    // An issue that was withdrawn and a view that was archived are checked again when they come back.
+    // An issue that was withdrawn is checked again when it comes back.
     let by: Option<(String, Id, String)> = sqlx::query_as(
         "SELECT 'contact',id,name FROM contacts WHERE $2='company' AND workspace_id=$1 AND scope='workspace' AND companies @> ARRAY[$3::uuid]
          UNION ALL SELECT 'company',id,name FROM companies WHERE $2='company' AND workspace_id=$1 AND scope='workspace' AND parent_id=$3
@@ -203,8 +161,6 @@ pub(crate) async fn unnamed(
          UNION ALL SELECT 'issue',id,title FROM issues WHERE workspace_id=$1 AND scope='workspace' AND NOT withdrawn AND archived_at IS NULL
            AND ($2='company' AND about_companies @> ARRAY[$3] OR $2='contact' AND about_contacts @> ARRAY[$3]
              OR $2='deal' AND about_deals @> ARRAY[$3])
-         UNION ALL SELECT 'crm_view',id,name FROM crm_views WHERE workspace_id=$1 AND visibility='workspace' AND archived_at IS NULL
-           AND position($3::text IN rules::text)>0
          LIMIT 1",
     )
     .bind(workspace)
@@ -218,8 +174,7 @@ pub(crate) async fn unnamed(
         Some((of, by, name)) => Err(refuse(
             InvalidTransition,
             format!(
-                "This {kind} cannot be private, because the shared {} {name} ({}) points at it.",
-                of.trim_start_matches("crm_"),
+                "This {kind} cannot be private, because the shared {of} {name} ({}) points at it.",
                 object(&of, by)
             ),
             "Take the link away there first, or keep this record shared.",

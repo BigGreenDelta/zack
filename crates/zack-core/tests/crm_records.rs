@@ -240,7 +240,7 @@ async fn a_company_is_saved_found_and_counted() {
         .company(
             w.ada,
             json!({"name":" Acme GmbH ","domain":"https://www.Acme.com/de","domains":["acme.de","ACME.com","acme.de"],
-              "size":12,"city":"Berlin","phone":" ","about":"100% steel","owner":w.bob.actor,"lifecycle":"lead"}),
+              "size":12,"city":"Berlin","phone":" ","about":"100% steel","owner":w.bob.actor}),
         )
         .await;
     assert_eq!(
@@ -266,7 +266,7 @@ async fn a_company_is_saved_found_and_counted() {
     let both = vec!["Acme GmbH".to_owned(), "Zeta".to_owned()];
     assert_eq!(
         names_of,
-        [&one, &one, &one, &one, &one, &vec![], &both].map(Clone::clone)
+        [&one, &one, &one, &one, &one, &both, &both].map(Clone::clone)
     );
     // Page by page, and a cursor belongs to its question.
     let first = w.ok(w.ada, "company.list", json!({"limit":1})).await;
@@ -477,14 +477,7 @@ async fn people_write_by_hand_and_agents_fill_blanks() {
             .save(w.ada, op, None, json!({"name":"Anna","phone":"1"}))
             .await;
         // A blank is filled, and what an agent wrote it may correct.
-        let of = w
-            .save(
-                w.agent,
-                op,
-                Some(&of),
-                json!({"city":"Bonn","lifecycle":"lead"}),
-            )
-            .await;
+        let of = w.save(w.agent, op, Some(&of), json!({"city":"Bonn"})).await;
         let of = w
             .save(w.agent, op, Some(&of), json!({"city":"Berlin","phone":"1"}))
             .await;
@@ -574,8 +567,6 @@ async fn undone(kind: &str) {
         ("city", json!("a"), json!("b")),
         ("country", json!("a"), json!("b")),
         ("owner", json!(w.ada.actor), json!(w.bob.actor)),
-        ("lifecycle", json!("lead"), json!("customer")),
-        ("lead", json!("new"), json!("open")),
         ("labels", json!([labels[0]]), json!([labels[1]])),
         ("fields", json!({"shoe":38}), json!({"shoe":41.5})),
         ("name", json!("One"), json!("Two")),
@@ -872,7 +863,9 @@ async fn dates_follow_what_happened() {
     both((&n, &n), "a call").await;
     let word = w.note(w.bob, on("note", &newest)).await;
     both((&t, &n), "a note reaches nobody").await;
-    w.note(w.ada, on("email", &old)).await;
+    let mut mail = on("email", &old);
+    mail["direction"] = json!("out");
+    w.note(w.ada, mail).await;
     both((&t, &n), "an older mail").await;
     let call = w
         .save(w.ada, "note.save", Some(&call), json!({"archived":true}))
@@ -1043,7 +1036,7 @@ async fn a_mail_address_leads_to_the_company() {
         (back.get("companies"), &back["company"]),
         (None, &json!("Own"))
     );
-    w.sql("INSERT INTO crm_settings(workspace_id,id,company_by_mail) VALUES($1,$1,false)")
+    w.sql("UPDATE crm_settings SET company_by_mail=false WHERE workspace_id=$1")
         .await;
     let off = w
         .contact(w.ada, json!({"name":"Off","email":"off@delta.com"}))
@@ -1192,8 +1185,8 @@ async fn contacts_are_found_by_what_is_known_of_them() {
         (json!({"text":"acme"}), vec!["Anna"]),
         (json!({"company":acme["id"]}), vec!["Anna"]),
         (json!({"owner":w.ada.actor}), vec!["Anna"]),
-        (json!({"quiet_days":9}), vec!["Ben"]),
-        (json!({"quiet_days":11}), vec![]),
+        // Nobody was called, and a note reaches nobody.
+        (json!({"quiet_days":9}), vec!["Anna", "Ben"]),
         (json!({}), vec!["Anna", "Ben"]),
     ] {
         let page = w.ok(w.bob, "contact.list", input.clone()).await;
@@ -1326,7 +1319,7 @@ async fn contacts_of_before_keep_everything() {
     assert_eq!(read().await, before);
 
     let w = World::on(admin.clone(), options, ada).await;
-    // The dates come with the first sweep, and nothing else changes.
+    // The dates come with the first sweep, and nothing else of them changes.
     let report = sweep::sweep_workspace(&w.core, w.ws).await.unwrap();
     assert!(report.dates > 0);
     assert_eq!(read().await, before);
@@ -1346,7 +1339,12 @@ async fn contacts_of_before_keep_everything() {
         let silent = s(&c["name"]).ends_with('7');
         assert_eq!(notes["total_count"], if silent { 0 } else { 2 });
         if !silent {
-            assert_eq!(notes["items"][0]["about"], json!({"contacts":[c["id"]]}));
+            // The sweep made a customer of them, and the note is about that one too.
+            let about = &notes["items"][0]["about"];
+            assert_eq!(
+                (&about["contacts"], &about["companies"]),
+                (&json!([c["id"]]), &c["companies"])
+            );
             assert_eq!(
                 (&c["last"], &c["contacted"]),
                 (
@@ -1373,52 +1371,6 @@ async fn contacts_of_before_keep_everything() {
 }
 
 #[tokio::test]
-async fn a_deal_moves_its_people_forward() {
-    let w = World::new().await;
-    let company = w.company(w.ada, json!({"name":"Roofers"})).await;
-    let hidden = w
-        .contact(w.ada, json!({"name":"Quiet","scope":"private"}))
-        .await;
-    let ben = w.contact(w.ada, json!({"name":"Ben"})).await;
-    let cleo = w
-        .contact(w.ada, json!({"name":"Cleo","lifecycle":"evangelist"}))
-        .await;
-    let setup = w.ok(w.ada, "crm.setup", json!({})).await;
-    let stages = setup["pipelines"][0]["stages"].as_array().unwrap().clone();
-    let of = |kind: &str| stages.iter().find(|s| s["kind"] == kind).unwrap()["id"].clone();
-    let stage = async |kind: &str, of: &Value| w.get(w.ada, kind, of).await["lifecycle"].clone();
-
-    // Nobody can tell from a shared record that there is a private deal.
-    let quiet = json!({"name":"Secret","scope":"private","contacts":[ben["id"],hidden["id"]]});
-    w.save(w.ada, "deal.save", None, quiet).await;
-    assert_eq!(stage("contact", &ben).await, json!(null));
-    assert_eq!(stage("contact", &hidden).await, "opportunity");
-
-    let on = json!({"name":"Roof","contacts":[ben["id"],cleo["id"]],"companies":[company["id"]]});
-    let deal = w.save(w.ada, "deal.save", None, on).await;
-    assert_eq!(stage("contact", &ben).await, "opportunity");
-    assert_eq!(stage("company", &company).await, "opportunity");
-    // Never back.
-    assert_eq!(stage("contact", &cleo).await, "evangelist");
-
-    // What a person says about somebody stays until the deal itself goes on.
-    let now = w.get(w.ada, "contact", &ben).await;
-    let back = json!({"lifecycle":"lead"});
-    w.save(w.ada, "contact.save", Some(&now), back).await;
-    let deal = w
-        .save(w.ada, "deal.save", Some(&deal), json!({"cents":100}))
-        .await;
-    assert_eq!(stage("contact", &ben).await, "lead");
-    let won = json!({"stage":of("won")});
-    let deal = w.save(w.ada, "deal.save", Some(&deal), won).await;
-    assert_eq!(stage("contact", &ben).await, "customer");
-    assert_eq!(stage("company", &company).await, "customer");
-    let open = json!({"stage":of("open")});
-    w.save(w.ada, "deal.save", Some(&deal), open).await;
-    assert_eq!(stage("contact", &ben).await, "customer");
-}
-
-#[tokio::test]
 async fn what_an_agent_looks_after_belongs_to_its_person() {
     let w = World::new().await;
     for kind in ["contact", "company"] {
@@ -1429,7 +1381,7 @@ async fn what_an_agent_looks_after_belongs_to_its_person() {
         w.save(w.bob, &op, None, json!({"name":"Lou","owner":w.bob.actor}))
             .await;
         // For an agent "me" is its person, and so is its own id.
-        let mine = json!({"rules":{"any":[{"all":[{"field":"owner","is":"is","value":"me"}]}]}});
+        let mine = json!({"rules":[{"field":"owner","is":"is","value":"me"}]});
         for who in [w.ada, w.agent] {
             let page = w.ok(who, &list, mine.clone()).await;
             assert_eq!(names(&page, kind), ["Kim"]);
@@ -1507,66 +1459,6 @@ async fn what_went_private_is_named_nowhere() {
     w.ok(w.bob, "proposal.resolve", yes).await;
     let made = w.ok(w.bob, "issue.list", json!({})).await["items"][0].clone();
     assert_eq!(made["about"], json!({"contacts":[jo["id"]]}));
-}
-
-/// The rules of a shared view are for everybody, so they name nothing private.
-#[tokio::test]
-async fn a_shared_view_names_nothing_private() {
-    let w = World::new().await;
-    w.ok(w.ada, "crm.setup", json!({})).await;
-    let secret = json!({"name":"Secret","scope":"private"});
-    let secret = w.company(w.ada, secret).await;
-    let open = w.company(w.ada, json!({"name":"Open"})).await;
-    let rules = |of: &Value, field: &str| json!({"any":[{"all":[{"field":field,"is":"any_of","value":[of["id"]]}]}]});
-    let view = |of: &str, visibility: &str, rules: Value| json!({"view":{"id":id(),"expected":"0","of":of,"name":"Big","visibility":visibility,"rules":rules}});
-    for (of, field) in [
-        ("deal", "companies"),
-        ("contact", "companies"),
-        ("company", "parent"),
-        ("task", "about.companies"),
-    ] {
-        let input = view(of, "workspace", rules(&secret, field));
-        let (code, words) = w.err(w.ada, "crm.save", input).await;
-        assert_eq!(code, InvalidTransition, "{of}");
-        assert!(words.contains("Secret is private"), "{words}");
-    }
-    // To Bob it is an id that is not there.
-    let input = view("deal", "workspace", rules(&secret, "companies"));
-    assert_eq!(
-        w.err(w.bob, "crm.save", input).await,
-        (InvalidInput, "rules".into())
-    );
-    // Whose the view is keeps it private, and cannot share it like this.
-    let input = view("deal", "private", rules(&secret, "companies"));
-    let mine = w.ok(w.ada, "crm.save", input).await["view"].clone();
-    let edit = |of: &Value, more: Value| json!({ "view": saving(Some(of), more) });
-    let share = edit(&mine, json!({"visibility":"workspace"}));
-    assert_eq!(w.err(w.ada, "crm.save", share).await.0, InvalidTransition);
-    let share = json!({"visibility":"workspace","rules":rules(&open, "companies")});
-    let ours = w.ok(w.ada, "crm.save", edit(&mine, share)).await["view"].clone();
-    // The rules of before were private, also in the history.
-    for who in [w.bob, w.ada] {
-        let read = w.ok(who, "event.list", json!({"limit":100})).await;
-        assert_eq!(
-            read.to_string().contains(s(&secret["id"])),
-            who.actor == w.ada.actor
-        );
-    }
-    // While a shared view names it, a company cannot go private.
-    let hide = saving(Some(&open), json!({"scope":"private"}));
-    let (code, words) = w.err(w.ada, "company.save", hide.clone()).await;
-    assert_eq!(code, InvalidTransition);
-    assert!(words.contains("the shared view Big"), "{words}");
-    // One that is archived stands in nobody's way, and does not come back with it.
-    let gone = w
-        .ok(w.ada, "crm.save", edit(&ours, json!({"archived":true})))
-        .await["view"]
-        .clone();
-    w.ok(w.ada, "company.save", hide).await;
-    let back = edit(&gone, json!({"archived":false}));
-    assert_eq!(w.err(w.ada, "crm.save", back).await.0, InvalidTransition);
-    let read = w.ok(w.bob, "event.list", json!({"limit":100})).await;
-    assert!(!read.to_string().contains(s(&open["id"])), "{read}");
 }
 
 /// A next step that somebody cannot see any more is replaced by the one they write.

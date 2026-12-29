@@ -346,7 +346,7 @@ async fn start(
         return Err(wrong("zone"));
     }
     // A deal needs a pipeline and a currency, and what a run would do is counted against them.
-    super::setup::first_use(tx, auth.workspace).await?;
+    super::setup::first_use(tx, auth).await?;
     let scope = input.scope.unwrap_or(Scope::Workspace);
     // An agent could not see what it brings.
     if scope == Scope::Private && !viewer.delegated {

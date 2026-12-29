@@ -270,41 +270,86 @@ async fn a_private_view_is_undoable_and_its_receipt_loses_access() {
     let l = Lab::new().await;
     l.ok("crm.setup", json!({})).await;
     let id = Id::new_v4();
-    let input =
-        json!({"view":{"id":id,"expected":"0","name":"Hidden","visibility":"private","of":"deal"}});
+    let input = json!({"id":id,"expected":"0","name":"Hidden","visibility":"private","layout":"list","filter":{},"customers":{"step":"late"}});
     let key = Id::new_v4();
-    l.call(l.owner, "crm.save", input.clone(), key, true)
+    l.call(l.owner, "view.save", input.clone(), key, true)
         .await
         .unwrap();
     let history = l
-        .ok("event.list", json!({"subject":format!("crm_view:{id}")}))
+        .ok("event.list", json!({"subject":format!("saved_view:{id}")}))
         .await;
     let event = &history["items"][0]["id"];
     assert!(event.is_string(), "{history}");
-    assert!(
-        !l.ok("crm.setup", json!({})).await["views"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    let other = l
-        .call(l.other, "crm.setup", json!({}), Id::new_v4(), true)
-        .await
-        .unwrap();
-    assert!(!other.to_string().contains("Hidden"));
+    let seen = async |who| l.page(who, Seq::ZERO, true).await.to_string();
+    assert!(seen(l.owner).await.contains("Hidden"));
+    assert!(!seen(l.other).await.contains("Hidden"));
     l.ok("event.undo", json!({"event_id":event})).await;
+    let page = l.page(l.owner, Seq::ZERO, true).await;
+    let gone = page["snapshot"].to_string();
     assert!(
-        !l.ok("crm.setup", json!({}))
-            .await
-            .to_string()
-            .contains("Hidden")
+        gone.contains("Hidden") == gone.contains("\"archived\":true"),
+        "{gone}"
     );
     assert_eq!(
-        l.call(l.owner, "crm.save", input, key, true)
+        l.call(l.owner, "view.save", input, key, true)
             .await
             .unwrap_err(),
         ErrorCode::NotFound
     );
+}
+
+/// A program of 1.0 would show a view of customers as one of all issues.
+#[tokio::test]
+async fn an_old_program_never_receives_a_view_of_customers() {
+    let l = Lab::new().await;
+    let [hers, turned] = std::array::from_fn(|_| Id::new_v4());
+    let view = |id: Id, rev: &str, name: &str, more: Value| {
+        let mut v = json!({"id":id,"expected":rev,"name":name,"visibility":"workspace","layout":"list","filter":{}});
+        for (k, x) in more.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    l.ok("view.save", view(turned, "0", "Plain", json!({})))
+        .await;
+    let since = l.page(l.owner, Seq::ZERO, true).await["high_water"].clone();
+    let since: Seq = serde_json::from_value(since).unwrap();
+    let step = json!({"customers":{"step":"none"}});
+    l.ok("view.save", view(hers, "0", "Orchard", step.clone()))
+        .await;
+    l.ok("view.save", view(turned, "1", "Meadow", step)).await;
+    for from in [Seq::ZERO, since] {
+        let new = l.page(l.other, from, true).await.to_string();
+        assert!(new.contains("Orchard") && new.contains("Meadow"), "{new}");
+        let old = l.page(l.other, from, false).await;
+        let text = old.to_string();
+        assert!(
+            !text.contains("Orchard") && !text.contains("Meadow"),
+            "{old}"
+        );
+        assert!(!text.contains("customers"), "{old}");
+        // The one it knew is taken from it.
+        let changes = old["frames"].as_array().into_iter().flatten();
+        let mut changes = changes.flat_map(|f| f["changes"].as_array().unwrap());
+        assert_eq!(
+            changes.any(|c| c["type"] == "remove" && c["id"] == json!(turned)),
+            from == since,
+            "{old}"
+        );
+    }
+    // Nor does it write in one, or take the answer of a new program for its own.
+    let key = Id::new_v4();
+    let name = view(hers, "1", "Mine", json!({}));
+    let old = l.call(l.other, "view.save", name.clone(), key, false).await;
+    assert_eq!(old.unwrap_err(), ErrorCode::NotFound);
+    let still = l.page(l.owner, Seq::ZERO, true).await.to_string();
+    assert!(still.contains("Orchard") && !still.contains("Mine"));
+    let key = Id::new_v4();
+    l.call(l.other, "view.save", name.clone(), key, true)
+        .await
+        .unwrap();
+    let again = l.call(l.other, "view.save", name, key, false).await;
+    assert_eq!(again.unwrap_err(), ErrorCode::NotFound);
 }
 
 impl Lab {
@@ -326,12 +371,12 @@ async fn a_deal_is_found_by_its_own_field_until_undo() {
     l.ok("crm.save",json!({"field":{"id":field,"expected":"0","of":"deal","key":"region","name":"Region","type":"text"}})).await;
     l.ok(
         "crm.save",
-        json!({"field":{"id":field,"expected":"1","required":true}}),
+        json!({"field":{"id":field,"expected":"1","name":"Area"}}),
     )
     .await;
     l.undo_last("crm_field", field).await;
     let setup = l.ok("crm.setup", json!({})).await;
-    assert_ne!(setup["fields"][0]["required"], true, "{setup}");
+    assert_eq!(setup["fields"][0]["name"], "Region", "{setup}");
     l.ok(
         "deal.save",
         json!({"id":deal,"expected":"0","name":"Window repair","fields":{"region":"Seabrook"}}),
@@ -604,67 +649,48 @@ async fn archived_issues_lose_a_deal_that_goes_private() {
     assert_eq!(other["items"], json!([]));
 }
 
+/// Aborted copies are in nobody's way, and whoever still reads an older one reads to its end.
 #[tokio::test]
-async fn active_snapshots_finish_before_a_restart_can_replace_them() {
+async fn starting_again_takes_no_place_from_anybody() {
     let l = Lab::new().await;
-    l.ok("crm.setup", json!({})).await;
-    let start = || sync::sync_page(&l.core.pool, l.owner, Seq::ZERO, None, Some(1), None);
-    let first = start().await.unwrap().cursor.unwrap();
-    let second = start().await.unwrap().cursor.unwrap();
-    assert!(matches!(start().await, Err(ErrorCode::RateLimited)));
-    for cursor in [first, second] {
-        let page = sync::sync_page(
-            &l.core.pool,
-            l.owner,
-            Seq::ZERO,
-            None,
-            Some(500),
-            Some(&cursor),
-        )
-        .await
-        .unwrap();
-        assert!(!page.more);
-        assert!(matches!(
-            sync::sync_page(
-                &l.core.pool,
-                l.owner,
-                Seq::ZERO,
-                None,
-                Some(500),
-                Some(&cursor)
-            )
-            .await,
-            Err(ErrorCode::CursorExpired)
-        ));
-        assert!(start().await.unwrap().more);
+    let page = async |limit: u32, cursor: Option<&str>| {
+        let page = sync::sync_page(&l.core.pool, l.owner, Seq::ZERO, None, Some(limit), cursor);
+        page.await.unwrap()
+    };
+    let mut starts = vec![];
+    for n in 0..5 {
+        let new = json!({"id":Id::new_v4(),"expected":"0","name":format!("Shop {n}")});
+        l.ok("company.save", new).await;
+        starts.push((n + 1, page(1, None).await));
     }
-}
-
-#[tokio::test]
-async fn an_old_export_waits_for_a_snapshot_to_finish() {
-    let l = Lab::new().await;
-    l.ok("crm.setup", json!({})).await;
-    let start = || sync::sync_page(&l.core.pool, l.owner, Seq::ZERO, None, Some(1), None);
-    let first = start().await.unwrap().cursor.unwrap();
-    assert!(start().await.unwrap().more);
-    let export = sync::sync_page_for(&l.core.pool, l.owner, Seq::ZERO, None, Some(1), None, false);
-    tokio::pin!(export);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut export)
-            .await
-            .is_err()
-    );
-    sync::sync_page(
-        &l.core.pool,
-        l.owner,
-        Seq::ZERO,
-        None,
-        Some(500),
-        Some(&first),
-    )
-    .await
-    .unwrap();
-    assert!(export.await.unwrap().more);
+    let shops = |p: &SyncPage| {
+        let rows = p.objects.iter().flatten();
+        rows.filter(|r| r.kind == "company")
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    for (n, first) in starts {
+        let (mut seen, mut cursor) = (shops(&first), first.cursor.clone());
+        while let Some(at) = cursor {
+            let next = page(2, Some(&at)).await;
+            assert_eq!(next.high_water, first.high_water);
+            seen.extend(shops(&next));
+            if !next.more {
+                assert_eq!(next.through, first.high_water);
+            }
+            cursor = next.cursor;
+        }
+        let all = seen.len();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), all, "nothing comes twice");
+        assert!((n..=5).contains(&all), "{n}: {all}");
+        // The frames from there on say everything that came later.
+        let later = l.page(l.owner, first.high_water, true).await.to_string();
+        for id in shops(&page(500, None).await) {
+            assert!(seen.contains(&id) || later.contains(&id.to_string()));
+        }
+    }
 }
 
 #[tokio::test]
@@ -734,45 +760,6 @@ async fn legacy_search_names_the_first_project_contact_for_a_note() {
         .await
         .unwrap();
     assert_eq!(hits["total_count"], 0, "{hits}");
-}
-
-#[tokio::test]
-async fn lift_refreshes_company_and_contact_text() {
-    let l = Lab::new().await;
-    let [company, contact, deal] = std::array::from_fn(|_| Id::new_v4());
-    l.ok("crm.setup", json!({})).await;
-    let mut tx = l.db.begin().await.unwrap();
-    for (table, kind, id) in [
-        ("companies", EntityKind::Company, company),
-        ("contacts", EntityKind::Contact, contact),
-    ] {
-        sqlx::query(&format!(
-            "INSERT INTO {table}(workspace_id,id,creator_id,name) VALUES($1,$2,$3,'Factory')"
-        ))
-        .bind(l.owner.workspace)
-        .bind(id)
-        .bind(l.owner.actor)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-        zack_memory::index::refresh(&mut tx, l.owner.workspace, kind, id)
-            .await
-            .unwrap();
-    }
-    tx.commit().await.unwrap();
-    l.ok("deal.save",json!({"id":deal,"expected":"0","name":"Repair","companies":[company],"contacts":[contact]})).await;
-    let ready: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM search_sources s
-          JOIN memory_entities e USING (workspace_id,kind,object_id)
-          JOIN search_documents d ON d.workspace_id=s.workspace_id AND d.entity_id=e.id
-         WHERE s.workspace_id=$1 AND s.kind IN ('company','contact')
-           AND s.rev=s.document_rev AND d.normalized_text LIKE '%opportunity%'",
-    )
-    .bind(l.owner.workspace)
-    .fetch_one(&l.db)
-    .await
-    .unwrap();
-    assert_eq!(ready, 2);
 }
 
 #[tokio::test]
@@ -850,38 +837,6 @@ async fn stored_results_guard_archived_notes_but_reject_hidden_ones() {
             );
         }
     }
-}
-
-#[tokio::test]
-async fn renumber_keeps_the_same_search_document() {
-    let l = Lab::new().await;
-    let [deal, other] = std::array::from_fn(|_| Id::new_v4());
-    l.ok("crm.setup", json!({})).await;
-    let doc = "SELECT d.id,d.source_rev,k.rev FROM deals k JOIN memory_entities e ON e.workspace_id=k.workspace_id AND e.kind='deal' AND e.object_id=k.id JOIN search_documents d ON d.workspace_id=e.workspace_id AND d.entity_id=e.id WHERE k.workspace_id=$1 AND k.id=$2";
-    l.ok(
-        "deal.save",
-        json!({"id":deal,"expected":"0","name":"First","position":1.0}),
-    )
-    .await;
-    let (id, _, before): (Id, i64, i64) = sqlx::query_as(doc)
-        .bind(l.owner.workspace)
-        .bind(deal)
-        .fetch_one(&l.db)
-        .await
-        .unwrap();
-    l.ok(
-        "deal.save",
-        json!({"id":other,"expected":"0","name":"Second","position":1.0}),
-    )
-    .await;
-    let (new, source, rev): (Id, i64, i64) = sqlx::query_as(doc)
-        .bind(l.owner.workspace)
-        .bind(deal)
-        .fetch_one(&l.db)
-        .await
-        .unwrap();
-    assert!(rev > before);
-    assert_eq!((new, source), (id, rev));
 }
 
 #[tokio::test]

@@ -18,9 +18,8 @@ const SAID: [&str; 10] = [
     "stage_since",
     "closed",
 ];
-/// Whom a record is for and whether it is there have rules of their own, and so does the place on a
-/// board. Nobody writes them by hand.
-const APART: [&str; 3] = ["scope", "archived", "position"];
+/// Whom a record is for and whether it is there have rules of their own.
+const APART: [&str; 2] = ["scope", "archived"];
 
 /// The names of the fields that differ, own ones as `fields.key`, and whether there was a value.
 fn changed(before: &Value, after: &Value) -> Vec<(String, bool)> {
@@ -134,7 +133,7 @@ async fn spoken(
         "SELECT field FROM (SELECT DISTINCT ON (c->>'field') c->>'field' AS field,a.kind='human' AS person
            FROM audit_events e JOIN actors a ON a.workspace_id=e.workspace_id AND a.id=e.actor_id
            CROSS JOIN LATERAL jsonb_array_elements(e.safe_changes) c
-           WHERE e.workspace_id=$1 AND e.subjects @> ARRAY[$2] AND c->>'subject'=$2 AND c->>'field'=ANY($3)
+           WHERE e.workspace_id=$1 AND e.subjects @> ARRAY[$2] AND c->>'subject'=$2 AND c->>'field'=ANY($3) AND e.op<>'sweep.customers'
              AND NOT (c->>'field'='stage' AND c->>'after'='lead' AND COALESCE(c->'before','null')='null')
            ORDER BY c->>'field',e.sync_seq DESC) last WHERE person",
     )

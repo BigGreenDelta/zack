@@ -47,8 +47,6 @@ fn contact(row: &PgRow) -> Result<Contact, ErrorCode> {
         zip: row.get("zip"),
         city: row.get("city"),
         country: row.get("country"),
-        lifecycle: maybe(row, "lifecycle")?,
-        lead: maybe(row, "lead")?,
         no_mail: row.get::<bool, _>("no_mail").then_some(true),
         fields: values(row)?,
         source: row.get("source"),
@@ -229,7 +227,7 @@ pub async fn contact_list(
         after = cursors.read(input.cursor.as_deref())?;
     }
     let setup = Setup::load(tx, &viewer).await?;
-    let (rules, sort) = (input.rules.as_ref(), input.sort.as_deref());
+    let (rules, sort) = (input.rules.as_deref(), input.sort.as_deref());
     let text = input.text.as_deref();
     let mut q = Query::new(CrmKind::Contact, rules, sort, text, &viewer, &setup)?;
     if let Some(id) = input.id {
@@ -383,8 +381,6 @@ fn blank(id: Id, creator: Id) -> Contact {
         zip: None,
         city: None,
         country: None,
-        lifecycle: None,
-        lead: None,
         no_mail: None,
         fields: None,
         source: None,
@@ -495,6 +491,7 @@ pub async fn contact_save(
 ) -> Result<ContactSaveOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let workspace = viewer.workspace;
+    setup::first_use(tx, call.auth).await?;
     let before = stored(tx, workspace, &[input.id]).await?.pop();
     let old = before.as_ref();
     // Somebody else's private contact looks missing, whatever revision was expected.
@@ -543,15 +540,12 @@ pub async fn contact_save(
     line(&mut c.zip, input.zip);
     line(&mut c.city, input.city);
     line(&mut c.country, input.country);
-    c.lifecycle = input.lifecycle.unwrap_or(c.lifecycle);
-    c.lead = input.lead.unwrap_or(c.lead);
     c.no_mail = input.no_mail.map_or(c.no_mail, |no| no.then_some(true));
     let chosen = input.companies.is_some();
     list(&mut c.companies, input.companies);
     list(&mut c.labels, input.labels);
-    let new = old.is_none() && viewer.human;
     let (patch, of) = (input.fields.as_ref(), CrmKind::Contact);
-    let fields = setup::own_fields(tx, workspace, of, patch, c.fields.as_ref(), new).await?;
+    let fields = setup::own_fields(tx, workspace, of, patch, c.fields.as_ref()).await?;
     c.fields = (!fields.is_empty()).then_some(fields);
     let named = input.name.is_some();
     if let Some(name) = input.name {
@@ -666,15 +660,15 @@ pub async fn contact_save(
     let by_hand = hand::by_hand(tx, &viewer, who, (&first, &c), told, &derived).await?;
     let row = sqlx::query(
         "INSERT INTO contacts(workspace_id,id,project_id,creator_id,name,company,email,phone,stage,owner_id,next_id,scope,archived_at,role,website,next_step,next_on,
-           emails,mobile,companies,labels,linkedin,address,zip,city,country,lifecycle,lead,no_mail,fields,by_hand)
+           emails,mobile,companies,labels,linkedin,address,zip,city,country,no_mail,fields,by_hand)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END,$14,$15,$16,$17,
-           $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31)
+           $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
          ON CONFLICT(workspace_id,id) DO UPDATE SET project_id=excluded.project_id,name=excluded.name,company=excluded.company,
            email=excluded.email,phone=excluded.phone,stage=excluded.stage,owner_id=excluded.owner_id,next_id=excluded.next_id,
            role=excluded.role,website=excluded.website,next_step=excluded.next_step,next_on=excluded.next_on,
            emails=excluded.emails,mobile=excluded.mobile,companies=excluded.companies,labels=excluded.labels,linkedin=excluded.linkedin,
-           address=excluded.address,zip=excluded.zip,city=excluded.city,country=excluded.country,lifecycle=excluded.lifecycle,
-           lead=excluded.lead,no_mail=excluded.no_mail,fields=excluded.fields,by_hand=excluded.by_hand,
+           address=excluded.address,zip=excluded.zip,city=excluded.city,country=excluded.country,
+           no_mail=excluded.no_mail,fields=excluded.fields,by_hand=excluded.by_hand,
            scope=excluded.scope,archived_at=CASE WHEN $13 THEN COALESCE(contacts.archived_at,now()) END,
            rev=contacts.rev+1,updated_at=now() RETURNING *",
     )
@@ -704,8 +698,6 @@ pub async fn contact_save(
     .bind(&c.zip)
     .bind(&c.city)
     .bind(&c.country)
-    .bind(c.lifecycle.as_ref().map(wire))
-    .bind(c.lead.as_ref().map(wire))
     .bind(c.no_mail.unwrap_or(false))
     .bind(json(&c.fields.unwrap_or_default())?)
     .bind(by_hand)

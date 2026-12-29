@@ -563,7 +563,7 @@ pub struct View {
     pub display: Option<Display>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
-    /// Then it shows customers and no issues, and `filter` is empty.
+    /// Shows customers, not issues. Leave `filter` empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub customers: Option<Customers>,
 }
@@ -2283,7 +2283,7 @@ pub struct ViewSaveInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = never_null)]
     pub archived: Option<bool>,
-    /// Then it shows customers and no issues, and `filter` is empty.
+    /// Shows customers, not issues. Leave `filter` empty.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

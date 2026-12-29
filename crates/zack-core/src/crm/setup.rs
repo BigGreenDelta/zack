@@ -1,15 +1,15 @@
-//! How a team works with its customers: the settings, the pipelines, its own fields and its views.
+//! How a team works with its customers: the settings, the pipelines and its own fields.
 //!
 //! Settings and the first pipeline are made on first use. A pipeline is one record with its stages
 //! in it, and a deal names one of them, so a stage only goes once its deals have another place.
-use crate::access::{Get, Viewer, accountable, db, json, object, refuse, rows_by_id, wire, wrong};
+use crate::access::{Get, Viewer, db, json, object, refuse, rows_by_id, wire, wrong};
 use crate::contacts::some;
-use crate::crm::links;
 use crate::projects::guard;
-use crate::sync::{Audience, Frame, Origin, bump_epoch, diff, hint, next_seq};
-use crate::{Call, Core, Tx, company_visible, contact_visible, deal_visible, human_of};
+use crate::sync::{Audience, Frame, Origin, diff, hint, next_seq};
+use crate::{Call, Core, Tx, company_visible, contact_visible, deal_visible};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::{BTreeMap, BTreeSet};
+use zack_i18n::{I18N, KEYS, Key};
 use zack_proto::{ErrorCode::*, crm_fields, *};
 
 /// The largest amount in cents. Ten thousand of them still fit into one sum.
@@ -27,7 +27,6 @@ fn pipeline(row: &PgRow) -> Result<Pipeline, ErrorCode> {
         name: row.get("name"),
         position: row.get("position"),
         stages: row.document("stages")?.ok_or(Unavailable)?,
-        goals: some(row.document("goals")?.unwrap_or_default()),
         archived: gone(row),
     })
 }
@@ -40,26 +39,7 @@ fn field(row: &PgRow) -> Result<Field, ErrorCode> {
         name: row.get("name"),
         r#type: row.code("type")?,
         options: some(row.document("options")?.unwrap_or_default()),
-        group: row.get("group"),
-        required: row.get::<bool, _>("required").then_some(true),
         position: row.get("position"),
-        archived: gone(row),
-    })
-}
-fn view(row: &PgRow) -> Result<CrmView, ErrorCode> {
-    Ok(CrmView {
-        id: row.get("id"),
-        rev: row.rev_of("rev")?,
-        of: row.code("of")?,
-        name: row.get("name"),
-        layout: row.code("layout")?,
-        rules: row.document("rules")?,
-        columns: row.get("columns"),
-        sort: row.document("sort")?,
-        pipeline: row.get("pipeline_id"),
-        position: row.get("position"),
-        visibility: row.code("visibility")?,
-        owner: row.get("owner_id"),
         archived: gone(row),
     })
 }
@@ -114,43 +94,6 @@ pub(crate) async fn fields(
     .map(field)
     .collect()
 }
-/// What this viewer may see of the views with these ids, or of all that are there.
-pub(crate) async fn views(
-    tx: &mut Tx<'_>,
-    viewer: &Viewer,
-    ids: Option<&[Id]>,
-    of: Option<CrmKind>,
-) -> Result<Vec<CrmView>, ErrorCode> {
-    sqlx::query(
-        "SELECT * FROM crm_views WHERE workspace_id=$1
-           AND (visibility='workspace' OR owner_id=$2 OR ($4 AND owner_id=$3))
-           AND CASE WHEN $5::uuid[] IS NULL THEN archived_at IS NULL ELSE id=ANY($5) END
-           AND ($6::text IS NULL OR of=$6)
-         ORDER BY of,position,created_at,id",
-    )
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(ids)
-    .bind(of.as_ref().map(wire))
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?
-    .iter()
-    .map(view)
-    .collect()
-}
-/// Whoever they belong to, for the frame of the running commit.
-pub(crate) async fn stored_views(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    ids: &[Id],
-) -> Result<Vec<CrmView>, ErrorCode> {
-    let sql = "SELECT * FROM crm_views WHERE workspace_id=$1 AND id=ANY($2)";
-    let rows = rows_by_id(tx, workspace, ids, sql).await?;
-    rows.iter().map(view).collect()
-}
 /// None before the first use.
 pub(crate) async fn settings(
     tx: &mut Tx<'_>,
@@ -179,8 +122,7 @@ pub async fn crm_setup(
     call: Call<'_>,
     input: CrmSetupInput,
 ) -> Result<CrmSetupOutput, ErrorCode> {
-    let viewer = Viewer::load(tx, call.auth).await?;
-    let workspace = viewer.workspace;
+    let workspace = Viewer::load(tx, call.auth).await?.workspace;
     let deals = matches!(input.of, None | Some(CrmKind::Deal));
     Ok(CrmSetupOutput {
         settings: settings(tx, workspace).await?.ok_or(Unavailable)?,
@@ -190,26 +132,88 @@ pub async fn crm_setup(
             vec![]
         },
         fields: fields(tx, workspace, input.of).await?,
-        views: views(tx, &viewer, None, input.of).await?,
     })
 }
 
 // ---- The first use ----
 
-/// What every team starts with. The names are words of the team from then on, so they can be changed.
-const FIRST: [(&str, StageKind, u8); 7] = [
-    ("Appointment", StageKind::Open, 20),
-    ("Qualified", StageKind::Open, 40),
-    ("Presentation", StageKind::Open, 60),
-    ("Decision", StageKind::Open, 80),
-    ("Contract sent", StageKind::Open, 90),
-    ("Won", StageKind::Won, 100),
-    ("Lost", StageKind::Lost, 0),
+/// What every team starts with: the stages that a contact had in 1.0, in the same order. The names
+/// are words of the team from then on, so they can be changed.
+const FIRST: [(Key, StageKind); 5] = [
+    (Key::named(KEYS, "crm_first.lead"), StageKind::Open),
+    (Key::named(KEYS, "crm_first.talking"), StageKind::Open),
+    (Key::named(KEYS, "crm_first.offer"), StageKind::Open),
+    (Key::named(KEYS, "crm_first.won"), StageKind::Won),
+    (Key::named(KEYS, "crm_first.lost"), StageKind::Lost),
 ];
+fn first(language: Option<&str>) -> (&'static str, [&'static str; 5]) {
+    let language = zack_i18n::for_accept_language(language.unwrap_or_default());
+    let word = |key| I18N.text_in(language, key);
+    let name = word(Key::named(KEYS, "crm_first.pipeline"));
+    (name, FIRST.map(|(key, _)| word(key)))
+}
+/// The language of the person behind this member, if they ever said it.
+async fn language(tx: &mut Tx<'_>, p: AuthContext) -> Result<Option<String>, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT h.digest_language FROM actors a JOIN actors h ON h.workspace_id=$1 AND h.id=coalesce(a.owner_id,a.id)
+         WHERE a.workspace_id=$1 AND a.id=$2",
+    )
+    .bind(p.workspace)
+    .bind(p.actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map(Option::flatten)
+    .map_err(db)
+}
 
-/// Makes the settings and the first pipeline if they are missing. The caller holds the workspace
-/// lock, so two servers do this one after the other and the second finds everything there.
-pub(crate) async fn first_use(tx: &mut Tx<'_>, workspace: Id) -> Result<bool, ErrorCode> {
+/// The language that most of the team speaks, as far as anybody said it.
+async fn common(tx: &mut Tx<'_>, workspace: Id) -> Result<Option<String>, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT left(digest_language,2) FROM actors WHERE workspace_id=$1 AND kind='human' AND digest_language IS NOT NULL
+         GROUP BY 1 ORDER BY count(*) DESC,min(created_at) LIMIT 1",
+    )
+    .bind(workspace)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)
+}
+async fn ready(tx: &mut Tx<'_>, workspace: Id) -> Result<bool, ErrorCode> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM crm_settings WHERE workspace_id=$1) AND EXISTS(SELECT FROM crm_pipelines WHERE workspace_id=$1)",
+    )
+    .bind(workspace)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)
+}
+
+/// Makes the settings and the first pipeline if they are missing, and customers of the contacts that
+/// a team brings from 1.0. The caller holds the workspace lock, so two servers do this one after the
+/// other and the second finds everything there. Every write that makes a customer calls it first.
+pub(crate) async fn first_use(tx: &mut Tx<'_>, p: AuthContext) -> Result<bool, ErrorCode> {
+    if ready(tx, p.workspace).await? {
+        return Ok(false);
+    }
+    let language = language(tx, p).await?;
+    make(tx, p.workspace, language).await
+}
+/// The same for the sweep, which nobody asks: a team that comes from 1.0 finds its customers there.
+/// How many contacts it had.
+pub(crate) async fn bring(tx: &mut Tx<'_>, workspace: Id) -> Result<u32, ErrorCode> {
+    let contacts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND NOT EXISTS(SELECT FROM crm_pipelines WHERE workspace_id=$1)",
+    )
+    .bind(workspace)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if contacts > 0 {
+        let language = common(tx, workspace).await?;
+        make(tx, workspace, language).await?;
+    }
+    contacts.try_into().map_err(|_| Unavailable)
+}
+async fn make(tx: &mut Tx<'_>, workspace: Id, language: Option<String>) -> Result<bool, ErrorCode> {
     let mut frame = Frame::default();
     let made = sqlx::query(
         "INSERT INTO crm_settings(workspace_id,id) VALUES($1,$1) ON CONFLICT DO NOTHING",
@@ -222,57 +226,112 @@ pub(crate) async fn first_use(tx: &mut Tx<'_>, workspace: Id) -> Result<bool, Er
     if new {
         frame.upsert("crm_settings", workspace, Rev::from(1));
     }
-    let stages: Vec<DealStage> = FIRST
+    let (name, words) = first(language.as_deref());
+    let stages: Vec<DealStage> = words
         .iter()
-        .map(|(name, kind, probability)| {
+        .zip(FIRST)
+        .map(|(name, (_, kind))| {
             Ok(DealStage {
                 id: Id::new_v4(),
                 name: Short::new(name).ok_or(Unavailable)?,
-                kind: *kind,
-                probability: *probability,
-                stale_days: None,
-                needs: None,
-                on_enter: None,
+                kind,
             })
         })
         .collect::<Result<_, ErrorCode>>()?;
+    // The first revision says that nobody's language was known, see `unsettled`.
+    let rev = 1 + i64::from(language.is_some());
     let made: Option<Id> = sqlx::query_scalar(
-        "INSERT INTO crm_pipelines(workspace_id,name,stages) SELECT $1,'Sales',$2
+        "INSERT INTO crm_pipelines(workspace_id,name,stages,rev) SELECT $1,$3,$2,$4
          WHERE NOT EXISTS(SELECT FROM crm_pipelines WHERE workspace_id=$1) RETURNING id",
     )
     .bind(workspace)
     .bind(json(&stages)?)
+    .bind(name)
+    .bind(rev)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
     if let Some(id) = made {
-        frame.upsert("crm_pipeline", id, Rev::from(1));
+        frame.upsert("crm_pipeline", id, Rev::new(rev)?);
         new = true;
+        super::upgrade::customers(tx, workspace, (id, &stages), &mut frame).await?;
     }
-    // Nobody did this, it is only there from now on.
-    let origin = Origin {
-        workspace,
-        actor: Id::nil(),
-        connection: None,
-    };
     if new {
         crate::backlinks::separate_timelines(tx, workspace, &mut frame).await?;
     }
-    frame.stage_any(tx, origin).await?;
+    frame.stage_any(tx, nobody(workspace)).await?;
     Ok(new)
+}
+/// The first pipeline while it waits for somebody whose language is known: made for one whose
+/// language is not, touched by nobody, and without a deal but the ones that came from 1.0 with it.
+/// Then their words replace the English ones.
+async fn unsettled(tx: &mut Tx<'_>, workspace: Id) -> Result<Option<Pipeline>, ErrorCode> {
+    let mut all = pipelines(tx, workspace, None).await?;
+    let one = if all.len() == 1 { all.pop() } else { None };
+    let (name, words) = first(None);
+    let same = |p: &Pipeline| {
+        let stages = p.stages.iter().map(|s| (&*s.name, s.kind));
+        let english = words
+            .iter()
+            .zip(FIRST)
+            .map(|(word, (_, kind))| (*word, kind));
+        p.rev == Rev::from(1) && !p.archived && p.name == name && stages.eq(english)
+    };
+    let Some(one) = one.filter(same) else {
+        return Ok(None);
+    };
+    let deals: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM deals d JOIN crm_pipelines p ON p.workspace_id=$1 AND p.id=d.pipeline_id
+           WHERE d.workspace_id=$1 AND (d.rev>1 OR d.source IS NOT NULL OR d.created_at>=p.created_at))",
+    )
+    .bind(workspace)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    Ok((!deals).then_some(one))
+}
+async fn settle(tx: &mut Tx<'_>, p: AuthContext) -> Result<bool, ErrorCode> {
+    let Some(language) = language(tx, p).await? else {
+        return Ok(false);
+    };
+    let Some(mut first_one) = unsettled(tx, p.workspace).await? else {
+        return Ok(false);
+    };
+    let (name, words) = first(Some(&language));
+    for (stage, word) in first_one.stages.iter_mut().zip(words) {
+        stage.name = Short::new(word).ok_or(Unavailable)?;
+    }
+    let rev: i64 = sqlx::query_scalar(
+        "UPDATE crm_pipelines SET name=$3,stages=$4,rev=rev+1,updated_at=now() WHERE workspace_id=$1 AND id=$2 RETURNING rev",
+    )
+    .bind(p.workspace)
+    .bind(first_one.id)
+    .bind(name)
+    .bind(json(&first_one.stages)?)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut frame = Frame::default();
+    frame.upsert("crm_pipeline", first_one.id, Rev::new(rev)?);
+    frame.stage_any(tx, nobody(p.workspace)).await?;
+    Ok(true)
+}
+/// Nobody did this, it is only there from now on.
+fn nobody(workspace: Id) -> Origin {
+    Origin {
+        workspace,
+        actor: Id::nil(),
+        connection: None,
+    }
 }
 /// The first use through a question, which writes nothing itself. Runs before its transaction.
 pub(crate) async fn begin(core: &Core, p: AuthContext) -> Result<(), ErrorCode> {
     {
         let mut tx = core.read(p).await?;
         Viewer::load(&mut tx, p).await?;
-        let ready: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM crm_settings WHERE workspace_id=$1) AND EXISTS(SELECT FROM crm_pipelines WHERE workspace_id=$1)",
-        )
-        .bind(p.workspace)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db)?;
+        let ready = ready(&mut tx, p.workspace).await?
+            && (language(&mut tx, p).await?.is_none()
+                || unsettled(&mut tx, p.workspace).await?.is_none());
         // The question itself is refused if the team does not use this part.
         if ready
             || crate::parts::check(&mut tx, p.workspace, "crm.setup")
@@ -284,7 +343,7 @@ pub(crate) async fn begin(core: &Core, p: AuthContext) -> Result<(), ErrorCode> 
         }
     }
     let (mut tx, _) = core.write(p).await?;
-    if first_use(&mut tx, p.workspace).await? {
+    if first_use(&mut tx, p).await? || settle(&mut tx, p).await? {
         let seq = next_seq(&mut tx, p.workspace).await?;
         let hint = hint(&mut tx, p.workspace, seq).await?;
         tx.commit().await.map_err(db)?;
@@ -301,8 +360,6 @@ pub(crate) struct Checked {
     pub values: FieldValues,
     /// Keys that no field ever had. They are left out: a save refuses them by name, an import says so.
     pub unknown: Vec<String>,
-    /// Names of the fields that a new record of a person must have and has not.
-    pub missing: Vec<String>,
     /// Members that a new value names. Whoever calls has to know that they are there.
     pub people: Vec<Id>,
 }
@@ -359,11 +416,6 @@ pub(crate) fn check_fields(
             "Read crm.setup for the type and the options of each field.",
         ));
     }
-    done.missing = own
-        .iter()
-        .filter(|f| f.required == Some(true) && !f.archived && !done.values.contains_key(&f.key))
-        .map(|f| f.name.clone())
-        .collect();
     Ok(done)
 }
 /// The value as it is stored, nothing for an empty one, or what the field takes instead.
@@ -467,21 +519,18 @@ pub(crate) async fn members(
     ))
 }
 /// [`check_fields`] for one record of the running save, with everything it needs from the database.
-/// `new` is whether a person makes the record right now: only they are asked for what is required.
 pub(crate) async fn own_fields(
     tx: &mut Tx<'_>,
     workspace: Id,
     of: CrmKind,
     patch: Option<&FieldPatch>,
     values: Option<&FieldValues>,
-    new: bool,
 ) -> Result<FieldValues, ErrorCode> {
-    if patch.is_none() && !new {
+    let Some(patch) = patch else {
         return Ok(values.cloned().unwrap_or_default());
-    }
+    };
     let own = fields(tx, workspace, Some(of)).await?;
-    let empty = FieldPatch::new();
-    let done = check_fields(&own, patch.unwrap_or(&empty), values)?;
+    let done = check_fields(&own, patch, values)?;
     if !done.unknown.is_empty() {
         return Err(refuse(
             InvalidInput,
@@ -490,14 +539,74 @@ pub(crate) async fn own_fields(
         ));
     }
     members(tx, workspace, &done.people).await?;
-    if new && !done.missing.is_empty() {
-        return Err(refuse(
-            InvalidInput,
-            format!("This is missing: {}.", done.missing.join(", ")),
-            "Fill it in and save again.",
-        ));
-    }
     Ok(done.values)
+}
+
+/// What a view of customers asks for, as it is stored. Everything new in it is there, and nothing of
+/// it can be a customer, so a shared view never names a private one. What was in the view before
+/// stays, also when a stage or a label is gone by now.
+pub(crate) async fn shows(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    old: Option<&Customers>,
+    mut new: Customers,
+) -> Result<Customers, ErrorCode> {
+    type Ids = fn(&Customers) -> &Option<Vec<Id>>;
+    let fresh = |of: Ids| -> Vec<Id> {
+        let held = old.and_then(|o| of(o).as_ref());
+        let all = of(&new).iter().flatten().copied();
+        all.filter(|id| !held.is_some_and(|h| h.contains(id)))
+            .collect()
+    };
+    let wrong = || wrong("customers");
+    let stages = fresh(|c| &c.stages);
+    if !stages.is_empty() {
+        let all = pipelines(tx, workspace, None).await?;
+        let there = |id: &Id| all.iter().any(|p| p.stages.iter().any(|s| s.id == *id));
+        if !stages.iter().all(there) {
+            return Err(wrong());
+        }
+    }
+    let projects = fresh(|c| &c.projects);
+    let labels = fresh(|c| &c.labels);
+    if crate::projects::projects(tx, workspace, &projects)
+        .await?
+        .len()
+        != projects.len()
+        || crate::projects::labels(tx, workspace, &labels).await?.len() != labels.len()
+    {
+        return Err(wrong());
+    }
+    let mut people = vec![];
+    for one in new.owners.iter().flatten() {
+        let held = old.and_then(|o| o.owners.as_ref());
+        if let Whose::Person(id) = one
+            && !held.is_some_and(|h| h.contains(one))
+        {
+            people.push(*id);
+        }
+    }
+    let asked = new.fields.as_mut();
+    let ids: Vec<Id> = asked.iter().flat_map(|f| f.keys().copied()).collect();
+    let own = stored_fields(tx, workspace, &ids).await?;
+    for (id, values) in asked.into_iter().flatten() {
+        if old.and_then(|o| o.fields.as_ref()?.get(id)) == Some(values) {
+            continue;
+        }
+        let mut field = own.iter().find(|f| f.id == *id).ok_or_else(wrong)?.clone();
+        // One of several is asked for like the only one.
+        if field.r#type == FieldType::Choices {
+            field.r#type = FieldType::Choice;
+        }
+        for value in values {
+            *value = fit(&field, value, None).ok().flatten().ok_or_else(wrong)?;
+            if let (FieldType::Person, FieldValue::Text(id)) = (field.r#type, &*value) {
+                people.extend(id.parse::<Id>().ok());
+            }
+        }
+    }
+    members(tx, workspace, &people).await?;
+    Ok(new)
 }
 
 // ---- Saving ----
@@ -509,22 +618,19 @@ pub async fn crm_save(
 ) -> Result<CrmSaveOutput, ErrorCode> {
     let viewer = Viewer::load(tx, call.auth).await?;
     let mut done = CrmSaveOutput {
-        view: None,
         field: None,
         pipeline: None,
         settings: None,
     };
-    if input.view.is_none() && !viewer.admin {
+    if !viewer.admin {
         return Err(refuse(
             Forbidden,
             "Fields, pipelines and the settings for customers are for admins.".into(),
             "Ask an owner or an admin of the workspace.",
         ));
     }
-    first_use(tx, viewer.workspace).await?;
-    if let Some(edit) = input.view {
-        done.view = Some(view_save(tx, call, &viewer, edit).await?);
-    } else if let Some(edit) = input.field {
+    first_use(tx, call.auth).await?;
+    if let Some(edit) = input.field {
         done.field = Some(field_save(tx, call, &viewer, edit).await?);
     } else if let Some(edit) = input.pipeline {
         done.pipeline = Some(pipeline_save(tx, call, &viewer, edit).await?);
@@ -541,7 +647,6 @@ async fn record<T: serde::Serialize>(
     (kind, id): (&str, Id),
     before: Option<&T>,
     after: &T,
-    audience: Audience,
     mut frame: Frame,
 ) -> Result<(), ErrorCode> {
     let subject = object(kind, id);
@@ -549,13 +654,10 @@ async fn record<T: serde::Serialize>(
     let after = json(after)?;
     let rev = after["rev"].as_str().ok_or(Unavailable)?.parse()?;
     let changes = diff(&subject, before.as_ref(), Some(&after));
-    // A view that is gone leaves. Fields and pipelines stay with their flag: records still name them.
-    if kind == "crm_view" && after["archived"] == true {
-        frame.remove(kind, id, rev, audience.clone());
-    } else {
-        frame.upsert(kind, id, rev);
-    }
-    frame.event("crm.save", vec![subject], changes, true, audience);
+    // What is off stays with its flag: records still name it.
+    frame.upsert(kind, id, rev);
+    let all = Audience::workspace();
+    frame.event("crm.save", vec![subject], changes, true, all);
     frame.stage(tx, call.auth).await
 }
 
@@ -588,170 +690,12 @@ async fn settings_save(
         ("crm_settings", workspace),
         Some(&before),
         &saved,
-        Audience::workspace(),
         Frame::default(),
     )
     .await?;
     Ok(saved)
 }
 
-/// The rules of `projects::view_save`: anybody tunes a shared view, only whose it is hides or shares it.
-async fn view_save(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    viewer: &Viewer,
-    edit: CrmViewEdit,
-) -> Result<CrmView, ErrorCode> {
-    let workspace = viewer.workspace;
-    let held = stored_views(tx, workspace, &[edit.id]).await?.pop();
-    let before = views(tx, viewer, Some(&[edit.id]), None).await?.pop();
-    // Somebody else's private view looks missing, whatever revision was expected.
-    if held.is_some() && before.is_none() {
-        return Err(NotFound);
-    }
-    let old = before.as_ref();
-    guard(edit.expected, old.map(|v| v.rev))?;
-    if !viewer.human && edit.archived == Some(true) {
-        return Err(Forbidden);
-    }
-    let of = old.map(|v| v.of).or(edit.of).ok_or_else(|| wrong("of"))?;
-    if edit.of.is_some_and(|new| new != of) {
-        return Err(wrong("of"));
-    }
-    let name = edit.name.map(|n| n.to_string());
-    let name = name
-        .or(old.map(|v| v.name.clone()))
-        .ok_or_else(|| wrong("name"))?;
-    let visibility = edit.visibility.or(old.map(|v| v.visibility));
-    let visibility = visibility.unwrap_or(Scope::Private);
-    if let Some(old) = old {
-        let own = old.owner == viewer.actor || viewer.reads_private_of(old.owner);
-        if !own && !viewer.human {
-            return Err(Forbidden);
-        }
-        if old.visibility != visibility {
-            let owner = accountable(tx, workspace, old.owner).await?;
-            if !viewer.decides_audience(owner) {
-                return Err(Forbidden);
-            }
-        }
-    }
-    let on = edit.pipeline.unwrap_or(old.and_then(|v| v.pipeline));
-    if let Some(on) = on
-        && (of != CrmKind::Deal || pipelines(tx, workspace, Some(&[on])).await?.is_empty())
-    {
-        return Err(wrong("pipeline"));
-    }
-    let layout = edit.layout.or(old.map(|v| v.layout));
-    let own = fields(tx, workspace, Some(of)).await?;
-    let can = |name: &str, what: fn(&crm_fields::Known) -> bool| {
-        crm_fields::find(of, name, &own).is_some_and(|f| what(&f))
-    };
-    let ruled = |r: &Rules| {
-        let mut all = r.any.iter().flat_map(|g| &g.all);
-        all.all(|r| can(&r.field, |f| f.filters()))
-    };
-    if !edit
-        .columns
-        .iter()
-        .flatten()
-        .flatten()
-        .all(|c| can(c, |f| f.column()))
-    {
-        return Err(wrong("columns"));
-    }
-    if !edit
-        .sort
-        .iter()
-        .flatten()
-        .flatten()
-        .all(|s| can(&s.field, |f| f.sorts()))
-    {
-        return Err(wrong("sort"));
-    }
-    if !edit.rules.iter().flatten().all(ruled) {
-        return Err(wrong("rules"));
-    }
-    let columns = match edit.columns {
-        Some(new) => new.map(|all| all.iter().map(|c| c.to_string()).collect()),
-        None => old.and_then(|v| v.columns.clone()),
-    };
-    let rules = edit.rules.unwrap_or(old.and_then(|v| v.rules.clone()));
-    let sort = edit.sort.unwrap_or(old.and_then(|v| v.sort.clone()));
-    let position = match edit.position.or(old.map(|v| v.position)) {
-        Some(position) => position,
-        None => behind(tx, viewer, of, visibility).await?,
-    };
-    let archived = edit.archived.unwrap_or(old.is_some_and(|v| v.archived));
-    // What the rules name is for everybody who sees the view. An archived one can wait until it is back.
-    let same =
-        |v: &CrmView| v.visibility == visibility && v.rules == rules && (archived || !v.archived);
-    if visibility == Scope::Workspace
-        && !old.is_some_and(same)
-        && let Some(rules) = &rules
-    {
-        let named = links::ruled(rules);
-        links::fits(tx, viewer, Some(visibility), &named, "rules").await?;
-    }
-    let row = sqlx::query(
-        "INSERT INTO crm_views AS v(workspace_id,id,owner_id,of,name,layout,rules,columns,sort,pipeline_id,position,visibility,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END)
-         ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,layout=excluded.layout,rules=excluded.rules,
-           columns=excluded.columns,sort=excluded.sort,pipeline_id=excluded.pipeline_id,position=excluded.position,
-           visibility=excluded.visibility,archived_at=excluded.archived_at,rev=v.rev+1,updated_at=now() RETURNING *",
-    )
-    .bind(workspace)
-    .bind(edit.id)
-    .bind(viewer.actor)
-    .bind(wire(&of))
-    .bind(name)
-    .bind(wire(&layout.unwrap_or(CrmLayout::List)))
-    .bind(rules.as_ref().map(json).transpose()?)
-    .bind(columns)
-    .bind(sort.as_ref().map(json).transpose()?)
-    .bind(on)
-    .bind(position)
-    .bind(wire(&visibility))
-    .bind(archived)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
-    let saved = view(&row)?;
-    if old.is_some_and(|b| b.visibility != saved.visibility) {
-        bump_epoch(tx, workspace).await?;
-    }
-    let shared = |v: &CrmView| v.visibility == Scope::Workspace;
-    let audience = if shared(&saved) && old.is_none_or(shared) {
-        Audience::workspace()
-    } else {
-        Audience::private(viewer.owner, saved.owner)
-    };
-    let subject = ("crm_view", saved.id);
-    record(tx, call, subject, old, &saved, audience, Frame::default()).await?;
-    Ok(saved)
-}
-/// The place behind all views that this one stands among. The place of a shared one says nothing
-/// about private ones, and that of a private one nothing about those of others.
-async fn behind(
-    tx: &mut Tx<'_>,
-    viewer: &Viewer,
-    of: CrmKind,
-    visibility: Scope,
-) -> Result<f64, ErrorCode> {
-    sqlx::query_scalar(
-        "SELECT COALESCE(max(position)+1000,0) FROM crm_views WHERE workspace_id=$1 AND of=$5
-           AND (visibility='workspace' OR $6 AND (owner_id=$2 OR $4 AND owner_id=$3))",
-    )
-    .bind(viewer.workspace)
-    .bind(viewer.actor)
-    .bind(viewer.owner)
-    .bind(viewer.delegated)
-    .bind(wire(&of))
-    .bind(visibility == Scope::Private)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)
-}
 /// The place behind all others.
 async fn last(
     tx: &mut Tx<'_>,
@@ -842,68 +786,16 @@ async fn field_save(
     if chosen && options.is_empty() || keys.len() != options.len() {
         return Err(wrong("options"));
     }
-    let group = match edit.group {
-        Some(new) => new.and_then(Short::filled),
-        None => old.and_then(|f| f.group.clone()),
-    };
-    let required = edit.required.or(old.and_then(|f| f.required));
     let position = match edit.position.or(old.map(|f| f.position)) {
         Some(position) => position,
         None => last(tx, workspace, "crm_fields", Some(of)).await?,
     };
     let archived = edit.archived.unwrap_or(old.is_some_and(|f| f.archived));
-    if archived && of == CrmKind::Deal && old.is_some_and(|f| !f.archived) {
-        // Nobody could fill it in any more, so no deal would get into that stage.
-        let named = format!("fields.{key}");
-        let needs = |s: &DealStage| s.needs.iter().flatten().any(|n| **n == *named);
-        let all = pipelines(tx, workspace, None).await?;
-        if let Some(stage) = all.iter().flat_map(|p| &p.stages).find(|s| needs(s)) {
-            return Err(refuse(
-                InvalidTransition,
-                format!("The stage {} needs {name}.", &*stage.name),
-                "Take it out of the stage first.",
-            ));
-        }
-    }
-    if let Some(old) = old.filter(|_| of == CrmKind::Deal) {
-        // A stage would ask every deal for a value that it cannot have.
-        let new = Field {
-            r#type: kind,
-            options: Some(options.clone()),
-            archived,
-            ..old.clone()
-        };
-        let named = format!("fields.{key}");
-        let takes = |field: &Field, value: &FieldValue| {
-            let patch = FieldPatch::from([(key.clone(), Some(value.clone()))]);
-            let done = check_fields(std::slice::from_ref(field), &patch, None);
-            done.is_ok_and(|d| d.values.contains_key(&key))
-        };
-        let sets = |s: &DealStage| {
-            let mut all = s.on_enter.iter().flatten();
-            all.any(|a| {
-                matches!(a, StageAction::Set { field, value }
-                    if **field == *named && takes(old, value) && !takes(&new, value))
-            })
-        };
-        let all = pipelines(tx, workspace, None).await?;
-        if let Some(stage) = all.iter().flat_map(|p| &p.stages).find(|s| sets(s)) {
-            return Err(refuse(
-                InvalidTransition,
-                format!(
-                    "The stage {} sets {name}, and this value would not fit any more.",
-                    &*stage.name
-                ),
-                "Change what the stage does first.",
-            ));
-        }
-    }
     let row = sqlx::query(
-        "INSERT INTO crm_fields AS f(workspace_id,id,of,key,name,type,options,\"group\",required,position,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $11 THEN now() END)
+        "INSERT INTO crm_fields AS f(workspace_id,id,of,key,name,type,options,position,archived_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $9 THEN now() END)
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,type=excluded.type,options=excluded.options,
-           \"group\"=excluded.\"group\",required=excluded.required,position=excluded.position,
-           archived_at=CASE WHEN $11 THEN COALESCE(f.archived_at,now()) END,rev=f.rev+1,updated_at=now() RETURNING *",
+           position=excluded.position,archived_at=CASE WHEN $9 THEN COALESCE(f.archived_at,now()) END,rev=f.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
     .bind(edit.id)
@@ -912,8 +804,6 @@ async fn field_save(
     .bind(name)
     .bind(wire(&kind))
     .bind(json(&options)?)
-    .bind(group)
-    .bind(required == Some(true))
     .bind(position)
     .bind(archived)
     .fetch_one(&mut **tx)
@@ -921,8 +811,7 @@ async fn field_save(
     .map_err(db)?;
     let saved = field(&row)?;
     let subject = ("crm_field", saved.id);
-    let all = Audience::workspace();
-    record(tx, call, subject, old, &saved, all, Frame::default()).await?;
+    record(tx, call, subject, old, &saved, Frame::default()).await?;
     Ok(saved)
 }
 /// A refusal because records are in the way. Those that the caller cannot see are not counted out
@@ -976,17 +865,13 @@ async fn pipeline_save(
         .ok_or_else(|| wrong("name"))?;
     let stages = edit.stages.or(old.map(|p| p.stages.clone()));
     let stages = stages.ok_or_else(|| wrong("stages"))?;
-    let goals = edit.goals.or(old.and_then(|p| p.goals.clone()));
-    let mut goals = goals.unwrap_or_default();
-    // A goal is one of a person, like the deals that count for it.
-    for goal in &mut goals {
-        if let Ok(person) = accountable(tx, workspace, goal.person).await {
-            goal.person = person;
-        }
-    }
     let known: &[DealStage] = old.map_or(&[], |p| &p.stages);
-    check_stages(tx, workspace, &all, edit.id, known, &stages).await?;
-    check_goals(tx, workspace, old, &goals).await?;
+    // A stage has an id of its own.
+    let others = all.iter().filter(|p| p.id != edit.id);
+    let others: BTreeSet<Id> = others.flat_map(|p| &p.stages).map(|s| s.id).collect();
+    if stages.iter().any(|s| others.contains(&s.id)) {
+        return Err(wrong("stages"));
+    }
     let position = match edit.position.or(old.map(|p| p.position)) {
         Some(position) => position,
         None => last(tx, workspace, "crm_pipelines", None).await?,
@@ -1022,10 +907,10 @@ async fn pipeline_save(
         }
     }
     let row = sqlx::query(
-        "INSERT INTO crm_pipelines AS p(workspace_id,id,name,position,stages,goals,archived_at)
-         VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $7 THEN now() END)
+        "INSERT INTO crm_pipelines AS p(workspace_id,id,name,position,stages,archived_at)
+         VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() END)
          ON CONFLICT(workspace_id,id) DO UPDATE SET name=excluded.name,position=excluded.position,stages=excluded.stages,
-           goals=excluded.goals,archived_at=CASE WHEN $7 THEN COALESCE(p.archived_at,now()) END,
+           archived_at=CASE WHEN $6 THEN COALESCE(p.archived_at,now()) END,
            rev=p.rev+1,updated_at=now() RETURNING *",
     )
     .bind(workspace)
@@ -1033,7 +918,6 @@ async fn pipeline_save(
     .bind(name)
     .bind(position)
     .bind(json(&stages)?)
-    .bind(json(&goals)?)
     .bind(archived)
     .fetch_one(&mut **tx)
     .await
@@ -1043,13 +927,12 @@ async fn pipeline_save(
     let mut frame = Frame::default();
     rehome(tx, viewer, known, &saved, &moved, &mut frame).await?;
     let subject = ("crm_pipeline", saved.id);
-    record(tx, call, subject, old, &saved, Audience::workspace(), frame).await?;
+    record(tx, call, subject, old, &saved, frame).await?;
     Ok(saved)
 }
 
 /// Deals of a stage that is not there any more go where `moved` says. Their clock runs on, because
-/// nothing happened to them, and their way through the pipeline gets its line. The places of shared
-/// ones say nothing about private ones.
+/// nothing happened to them.
 ///
 /// Ported from `deleteStage` in `src/features/pipelines/stageActions.ts` of warpdrive (MIT, 0040c18f):
 /// deals have to be moved, never by themselves, and keep `stage_entered_at`.
@@ -1104,138 +987,21 @@ async fn rehome(
             ));
         };
         let rows: Vec<super::deals::Follows> = sqlx::query_as(
-            concat!(
-            "WITH goes AS (SELECT o.*,row_number() OVER (PARTITION BY o.keeper ORDER BY o.position,o.id) AS n
-                FROM (SELECT d.id,d.position,CASE WHEN d.scope='private' THEN ",
-            human_of!("d.workspace_id", "d.creator_id"),
-            " END AS keeper FROM deals d WHERE d.workspace_id=$1 AND d.pipeline_id=$2 AND d.stage_id=$3) o),
-              shared AS (SELECT COALESCE((SELECT max(position) FROM deals WHERE workspace_id=$1 AND stage_id=$4 AND scope='workspace'),0) AS after,
-                (SELECT count(*) FROM goes WHERE keeper IS NULL) AS n),
-              place AS (SELECT g.id,1000*g.n+CASE WHEN g.keeper IS NULL THEN s.after ELSE greatest(s.after+1000*s.n,
-                  (SELECT max(d.position) FROM deals d WHERE d.workspace_id=$1 AND d.stage_id=$4 AND d.scope='private' AND g.keeper=",
-            human_of!("d.workspace_id", "d.creator_id"),
-            ")) END AS place FROM goes g,shared s),
-              went AS (UPDATE deals d SET stage_id=$4,position=place.place,rev=rev+1,updated_at=now()
-                FROM place WHERE d.workspace_id=$1 AND d.id=place.id RETURNING d.id,d.rev,d.state,d.scope='private' AS private,d.creator_id),
-              line AS (INSERT INTO deal_moves(workspace_id,deal_id,from_pipeline,from_stage,pipeline_id,stage_id,state,actor_id)
-                SELECT $1,id,$2,$3,$2,$4,state,$5 FROM went)
-             SELECT id,rev,private,creator_id FROM went ORDER BY id"),
+            "WITH went AS (UPDATE deals SET stage_id=$4,rev=rev+1,updated_at=now()
+                WHERE workspace_id=$1 AND pipeline_id=$2 AND stage_id=$3
+                RETURNING id,rev,scope='private' AS private,creator_id)
+             SELECT id,rev,private,creator_id FROM went ORDER BY id",
         )
         .bind(viewer.workspace)
         .bind(saved.id)
         .bind(old.id)
         .bind(to.id)
-        .bind(viewer.actor)
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
         super::deals::follow(tx, viewer.workspace, "deal", rows, frame).await?;
     }
     Ok(())
-}
-
-/// Every stage makes sense, and what it asks for or does exists. What was there before is not asked
-/// again, or nobody could rename a stage after somebody left the team.
-async fn check_stages(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    all: &[Pipeline],
-    pipeline: Id,
-    known: &[DealStage],
-    stages: &[DealStage],
-) -> Result<(), ErrorCode> {
-    let others = all.iter().filter(|p| p.id != pipeline);
-    let others: BTreeSet<Id> = others.flat_map(|p| &p.stages).map(|s| s.id).collect();
-    let own = fields(tx, workspace, Some(CrmKind::Deal)).await?;
-    let mut people = vec![];
-    for stage in stages {
-        let before = known.iter().find(|s| s.id == stage.id);
-        let sure = match stage.kind {
-            StageKind::Open => true,
-            StageKind::Won => stage.probability == 100,
-            StageKind::Lost => stage.probability == 0,
-        };
-        let days = stage
-            .stale_days
-            .is_none_or(|days| (1..=3650).contains(&days));
-        if others.contains(&stage.id) || !sure || !days {
-            return Err(refuse(
-                InvalidInput,
-                format!("The stage {} does not fit.", &*stage.name),
-                "Won is always 100 percent and lost 0. stale_days is between 1 and 3650. A stage has an id of its own.",
-            ));
-        }
-        let held = |name: &Short<80>| {
-            before.is_some_and(|b| b.needs.iter().flatten().any(|old| old == name))
-        };
-        for need in stage.needs.iter().flatten() {
-            let there = match need.strip_prefix("fields.") {
-                Some(key) => own.iter().any(|f| f.key == key && !f.archived),
-                None => super::deals::needed(need),
-            };
-            if !there && !held(need) {
-                return Err(refuse(
-                    InvalidInput,
-                    format!("{} needs a field that no deal has.", &*stage.name),
-                    "Name a field of a deal that can be changed, or fields.KEY.",
-                ));
-            }
-        }
-        for action in stage.on_enter.iter().flatten() {
-            if before.is_some_and(|b| b.on_enter.iter().flatten().any(|old| old == action)) {
-                continue;
-            }
-            let fits = match action {
-                StageAction::Task {
-                    title, days, to, ..
-                } => {
-                    people.extend(*to);
-                    !title.is_empty() && *days <= 3650
-                }
-                StageAction::Tell { who } => {
-                    people.push(*who);
-                    true
-                }
-                StageAction::Set { field, value } => match field.strip_prefix("fields.") {
-                    Some(key) => {
-                        let patch = FieldPatch::from([(key.to_owned(), Some(value.clone()))]);
-                        let done = check_fields(&own, &patch, None)?;
-                        people.extend(&done.people);
-                        done.values.contains_key(key)
-                    }
-                    None => super::deals::settable(field, value),
-                },
-            };
-            if !fits {
-                return Err(refuse(
-                    InvalidInput,
-                    format!("{} cannot do this when a deal comes in.", &*stage.name),
-                    "A task has a title and at most 3650 days. Set takes a field that every deal has once, never the stage, or fields.KEY, with a value that fits.",
-                ));
-            }
-        }
-    }
-    members(tx, workspace, &people).await
-}
-async fn check_goals(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    old: Option<&Pipeline>,
-    goals: &[Goal],
-) -> Result<(), ErrorCode> {
-    let each: BTreeSet<_> = goals
-        .iter()
-        .map(|g| (g.person, &g.money.currency))
-        .collect();
-    if each.len() != goals.len() || goals.iter().any(|g| g.money.cents > MOST) {
-        return Err(wrong("goals"));
-    }
-    let had = |person: Id| {
-        let mut held = old.iter().flat_map(|p| p.goals.iter().flatten());
-        held.any(|g| g.person == person)
-    };
-    let new = goals.iter().map(|g| g.person).filter(|p| !had(*p));
-    members(tx, workspace, &new.collect::<Vec<_>>()).await
 }
 
 #[cfg(test)]
@@ -1252,8 +1018,6 @@ mod tests {
             name: key.to_uppercase(),
             r#type: kind,
             options: None,
-            group: None,
-            required: None,
             position: 0.0,
             archived: false,
         };
@@ -1380,17 +1144,14 @@ mod tests {
                 f.options = options(&["s", "m"])
             }),
             own("old", FieldType::Text, |f| f.archived = true),
-            own("must", FieldType::Text, |f| f.required = Some(true)),
-            own("gone", FieldType::Text, |f| {
-                (f.required, f.archived) = (Some(true), true)
-            }),
+            own("must", FieldType::Text, |_| {}),
         ];
         let held = values(json!({"size":"xl","old":"kept","must":"here"}));
         let check = |sent| check_fields(&all, &patch(sent), Some(&held)).unwrap();
         // Nothing sent, or everything sent back as it was: an option that is gone is no reason to refuse.
         for sent in [json!({}), json!({"size":"xl","old":"kept","must":"here"})] {
             let done = check(sent);
-            assert_eq!((&done.values, done.missing.len()), (&held, 0));
+            assert_eq!(done.values, held);
         }
         // A field that is off cannot be written, and does not lose what it has.
         assert_eq!(check(json!({"old":"new"})).values, held);
@@ -1399,7 +1160,6 @@ mod tests {
         for empty in [json!(null), json!(""), json!("  ")] {
             let done = check(json!({ "must": empty }));
             assert_eq!(done.values, values(json!({"size":"xl","old":"kept"})));
-            assert_eq!(done.missing, ["MUST"]);
         }
         // A key that nobody has is left out and named.
         let done = check(json!({"nothing":"x","size":"m"}));

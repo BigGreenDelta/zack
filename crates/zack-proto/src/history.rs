@@ -230,6 +230,13 @@ pub fn sentence(event: &Event, names: &dyn Names) -> Vec<Part> {
             "Zack canceled {it} after a week in the backlog without a renewal",
             &[],
         ),
+        "sweep.customers" if kind == Some("issue") => {
+            l.say("The update to 1.1 tied {it} to its customer", &[])
+        }
+        "sweep.customers" => l.say(
+            "The update to 1.1 made a customer with a stage out of the contacts",
+            &[],
+        ),
         "sweep.quiet" => l.say("Zack archived a project nobody touched for two weeks", &[]),
         "sweep.proposal" => l.say("A suggestion expired because nobody decided on it", &[]),
         "sweep.lease" => l.say("Access to keys ran out", &[]),
