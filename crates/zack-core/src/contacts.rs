@@ -7,6 +7,7 @@ use crate::access::{
     rows_by_id, standing_sql, total, visible, wire, wrong,
 };
 use crate::backlinks::refresh;
+use crate::crm::deals::keeper;
 use crate::crm::hand::{self, line, list};
 use crate::crm::links::{self, Whose, circle};
 use crate::crm::query::{Query, Setup};
@@ -250,7 +251,7 @@ pub async fn contact_list(
         ));
     }
     if let Some(owner) = input.owner {
-        let owner = q.bind(owner);
+        let owner = q.bind(keeper(tx, viewer.workspace, owner).await?);
         q.and(format!("k.owner_id={owner}"));
     }
     if let Some(days) = input.quiet_days {
@@ -514,7 +515,13 @@ pub async fn contact_save(
         .next_on
         .unwrap_or(c.next_on.filter(|_| c.next_step.is_some()));
     c.stage = input.stage.unwrap_or(c.stage);
-    c.owner = input.owner.unwrap_or(c.owner);
+    if let Some(owner) = input.owner {
+        // What an agent looks after belongs to its person.
+        c.owner = match owner {
+            Some(owner) => Some(keeper(tx, workspace, owner).await?),
+            None => None,
+        };
+    }
     c.scope = input.scope.unwrap_or(c.scope);
     c.archived = input.archived.unwrap_or(c.archived);
     if let Some(all) = input.emails {

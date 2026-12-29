@@ -24,13 +24,19 @@ impl<T: Row> Row for Arc<T> {
 
 /// Reads like a `Vec`. [`Table::row`], `push`, `insert`, `remove`, `retain` and `extend` note the rows
 /// they touch while somebody watches. Every other way to write keeps a copy of all rows of this table.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Table<T> {
     rows: Vec<T>,
     watch: Option<Past<T>>,
     turn: u64,
     /// Where each row stands. Made when somebody asks, gone with the next change.
     places: OnceLock<Arc<HashMap<String, usize>>>,
+}
+/// Only the rows: the rest says how they are kept, and is another one in every copy.
+impl<T: std::fmt::Debug> std::fmt::Debug for Table<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.rows.fmt(f)
+    }
 }
 impl<T: PartialEq> PartialEq for Table<T> {
     fn eq(&self, other: &Self) -> bool {

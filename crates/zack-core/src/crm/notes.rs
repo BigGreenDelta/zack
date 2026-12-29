@@ -26,7 +26,12 @@ pub async fn note_list(
         if let Some(id) = id
             && !visible(tx, &viewer, kind, id).await?
         {
-            return Err(NotFound);
+            // Hidden and missing are the same empty list.
+            return Ok(List {
+                items: vec![],
+                cursor: None,
+                total_count: 0,
+            });
         }
     }
     let kinds: Vec<String> = input.kinds.iter().flatten().map(wire).collect();

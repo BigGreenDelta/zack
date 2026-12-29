@@ -6,7 +6,7 @@ use crate::access::{Get, Viewer, accountable, db, json, object, refuse, rows_by_
 use crate::contacts::some;
 use crate::projects::guard;
 use crate::sync::{Audience, Frame, Origin, bump_epoch, diff, hint, next_seq};
-use crate::{Call, Core, Tx};
+use crate::{Call, Core, Tx, human_of};
 use sqlx::{Row, postgres::PgRow};
 use std::collections::{BTreeMap, BTreeSet};
 use zack_proto::{ErrorCode::*, crm_fields, *};
@@ -830,6 +830,39 @@ async fn field_save(
             ));
         }
     }
+    if let Some(old) = old.filter(|_| of == CrmKind::Deal) {
+        // A stage would ask every deal for a value that it cannot have.
+        let new = Field {
+            r#type: kind,
+            options: Some(options.clone()),
+            archived,
+            ..old.clone()
+        };
+        let named = format!("fields.{key}");
+        let takes = |field: &Field, value: &FieldValue| {
+            let patch = FieldPatch::from([(key.clone(), Some(value.clone()))]);
+            let done = check_fields(std::slice::from_ref(field), &patch, None);
+            done.is_ok_and(|d| d.values.contains_key(&key))
+        };
+        let sets = |s: &DealStage| {
+            let mut all = s.on_enter.iter().flatten();
+            all.any(|a| {
+                matches!(a, StageAction::Set { field, value }
+                    if **field == *named && takes(old, value) && !takes(&new, value))
+            })
+        };
+        let all = pipelines(tx, workspace, None).await?;
+        if let Some(stage) = all.iter().flat_map(|p| &p.stages).find(|s| sets(s)) {
+            return Err(refuse(
+                InvalidTransition,
+                format!(
+                    "The stage {} sets {name}, and this value would not fit any more.",
+                    &*stage.name
+                ),
+                "Change what the stage does first.",
+            ));
+        }
+    }
     let row = sqlx::query(
         "INSERT INTO crm_fields AS f(workspace_id,id,of,key,name,type,options,\"group\",required,position,archived_at)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $11 THEN now() END)
@@ -892,7 +925,13 @@ async fn pipeline_save(
     let stages = edit.stages.or(old.map(|p| p.stages.clone()));
     let stages = stages.ok_or_else(|| wrong("stages"))?;
     let goals = edit.goals.or(old.and_then(|p| p.goals.clone()));
-    let goals = goals.unwrap_or_default();
+    let mut goals = goals.unwrap_or_default();
+    // A goal is one of a person, like the deals that count for it.
+    for goal in &mut goals {
+        if let Ok(person) = accountable(tx, workspace, goal.person).await {
+            goal.person = person;
+        }
+    }
     let known: &[DealStage] = old.map_or(&[], |p| &p.stages);
     check_stages(tx, workspace, &all, edit.id, known, &stages).await?;
     check_goals(tx, workspace, old, &goals).await?;
@@ -952,7 +991,8 @@ async fn pipeline_save(
 }
 
 /// Deals of a stage that is not there any more go where `moved` says. Their clock runs on, because
-/// nothing happened to them, and their way through the pipeline gets its line.
+/// nothing happened to them, and their way through the pipeline gets its line. The places of shared
+/// ones say nothing about private ones.
 ///
 /// Ported from `deleteStage` in `src/features/pipelines/stageActions.ts` of warpdrive (MIT, 0040c18f):
 /// deals have to be moved, never by themselves, and keep `stage_entered_at`.
@@ -1001,15 +1041,23 @@ async fn rehome(
                 "Say in moved to which other stage they go. It has to be open, won or lost like this one.",
             ));
         };
-        let rows: Vec<(Id, i64)> = sqlx::query_as(
-            "WITH place AS (SELECT COALESCE(max(position),0) AS after FROM deals WHERE workspace_id=$1 AND stage_id=$4),
-              goes AS (SELECT id,row_number() OVER (ORDER BY position,id) AS n FROM deals
-                WHERE workspace_id=$1 AND pipeline_id=$2 AND stage_id=$3),
-              went AS (UPDATE deals d SET stage_id=$4,position=place.after+1000*goes.n,rev=rev+1,updated_at=now()
-                FROM goes,place WHERE d.workspace_id=$1 AND d.id=goes.id RETURNING d.id,d.rev,d.state),
+        let rows: Vec<super::deals::Follows> = sqlx::query_as(
+            concat!(
+            "WITH goes AS (SELECT o.*,row_number() OVER (PARTITION BY o.keeper ORDER BY o.position,o.id) AS n
+                FROM (SELECT d.id,d.position,CASE WHEN d.scope='private' THEN ",
+            human_of!("d.workspace_id", "d.creator_id"),
+            " END AS keeper FROM deals d WHERE d.workspace_id=$1 AND d.pipeline_id=$2 AND d.stage_id=$3) o),
+              shared AS (SELECT COALESCE((SELECT max(position) FROM deals WHERE workspace_id=$1 AND stage_id=$4 AND scope='workspace'),0) AS after,
+                (SELECT count(*) FROM goes WHERE keeper IS NULL) AS n),
+              place AS (SELECT g.id,1000*g.n+CASE WHEN g.keeper IS NULL THEN s.after ELSE greatest(s.after+1000*s.n,
+                  (SELECT max(d.position) FROM deals d WHERE d.workspace_id=$1 AND d.stage_id=$4 AND d.scope='private' AND g.keeper=",
+            human_of!("d.workspace_id", "d.creator_id"),
+            ")) END AS place FROM goes g,shared s),
+              went AS (UPDATE deals d SET stage_id=$4,position=place.place,rev=rev+1,updated_at=now()
+                FROM place WHERE d.workspace_id=$1 AND d.id=place.id RETURNING d.id,d.rev,d.state,d.scope='private' AS private,d.creator_id),
               line AS (INSERT INTO deal_moves(workspace_id,deal_id,from_pipeline,from_stage,pipeline_id,stage_id,state,actor_id)
                 SELECT $1,id,$2,$3,$2,$4,state,$5 FROM went)
-             SELECT id,rev FROM went ORDER BY id",
+             SELECT id,rev,private,creator_id FROM went ORDER BY id"),
         )
         .bind(viewer.workspace)
         .bind(saved.id)
@@ -1019,9 +1067,7 @@ async fn rehome(
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
-        for (id, rev) in rows {
-            frame.follow("deal", id, Rev::new(rev)?, Audience::workspace());
-        }
+        super::deals::follow(tx, viewer.workspace, "deal", rows, frame).await?;
     }
     Ok(())
 }

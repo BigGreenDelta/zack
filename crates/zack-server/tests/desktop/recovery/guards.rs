@@ -559,10 +559,7 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
         let file = home.0.join("db");
         let mut ui = window(&login, &file);
         let contact = id.to_string();
-        until(&mut ui, "contact", |s| {
-            s.db.contact(&contact).is_some_and(|c| !c.notes.is_empty())
-        })
-        .await;
+        until(&mut ui, "contact", |s| !s.db.notes_of(&contact).is_empty()).await;
         disconnect(&mut ui, proxy, &login, &file).await;
         ui.state
             .apply(Act::Contact(ContactAct::Open(contact.clone())));
@@ -666,7 +663,7 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
         let c = ui.state.db.contact(&contact).unwrap();
         assert_eq!(c.company, if restored { "Initial" } else { "Remote" });
         assert_eq!(
-            c.notes[0].text,
+            ui.state.db.notes_of(&contact)[0].text,
             if restored { "First" } else { "Remote note" }
         );
         proxy.abort();
@@ -973,7 +970,7 @@ async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
         rules.lock().unwrap().waiting > 0
     })
     .await;
-    let note = ui.state.db.contact(&id).unwrap().notes[0].id.clone();
+    let note = ui.state.db.notes_of(&id)[0].id.clone();
     ui.state.apply(Act::Contact(ContactAct::FixNote(note)));
     ui.state.contacts.words.text = "Call in May".into();
     ui.state.apply(Act::Contact(ContactAct::Close));
@@ -990,12 +987,9 @@ async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
     until(&mut ui, "corrected meeting", |s| {
         assert!(!matches!(s.ov, Some(Overlay::Conflict(_))));
         s.queued == 0
-            && s.db
-                .contact(&id)
-                .unwrap()
-                .notes
-                .first()
-                .is_some_and(|n| n.rev == "2" && n.text == "Call in May" && n.meeting)
+            && s.db.notes_of(&id).first().is_some_and(|n| {
+                n.rev == "2" && n.text == "Call in May" && n.kind == zack_proto::NoteKind::Meeting
+            })
     })
     .await;
     assert_eq!(rules.lock().unwrap().note_bases, ["0", "1"]);
@@ -1395,8 +1389,9 @@ async fn review_creations(interrupt: bool) {
         .await;
     }
     until(&mut ui, "all three", |s| {
-        s.db.contact(&contact.to_string())
-            .is_some_and(|c| c.notes.iter().any(|n| n.text == "Call Alex"))
+        s.db.notes_of(&contact.to_string())
+            .iter()
+            .any(|n| n.text == "Call Alex")
     })
     .await;
     assert_eq!(stack.count("SELECT count(*) FROM contact_notes n JOIN contacts c ON c.id=n.contact_id JOIN projects p ON p.id=c.project_id WHERE n.workspace_id=$1 AND p.slug='shop' AND c.name='Alex' AND n.text='Call Alex'").await,1);

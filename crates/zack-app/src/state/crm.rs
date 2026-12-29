@@ -5,7 +5,7 @@ use super::*;
 use crate::store::replacement;
 use crate::sync::{No, Seen};
 use rune::KeyEvent;
-use zack_proto::{Deal, StageKind, Time as At};
+use zack_proto::Time as At;
 
 pub(crate) type Field<'a> = (&'static str, &'a str, bool);
 pub(crate) type Hit<'a> = &'a dyn Fn(&str) -> bool;
@@ -233,14 +233,17 @@ impl State {
                 if self.db.record_name(&r).is_none() {
                     return self.warn(t!("crm_app.it_is_gone"), ToastAct::None);
                 }
+                if self.crm_shut().is_some() {
+                    return self.apply(Act::Go(Screen::Record));
+                }
+                // What was typed belongs to the record that was here until now.
+                self.commit_inspector();
                 // From one page to the next it still goes back to the list.
-                let from = match self.screen {
-                    Screen::Record => self.crm.from,
-                    screen => Some(screen),
-                };
+                if self.screen != Screen::Record {
+                    self.crm.from = Some(self.screen);
+                }
+                self.crm.on = Some(r);
                 self.apply(Act::Go(Screen::Record));
-                (self.crm.on, self.crm.from) = (Some(r), from);
-                crm_record::opened(self);
             }
             CrmAct::Peek(r) => {
                 if self.db.record_name(&r).is_some() {
@@ -397,10 +400,10 @@ impl State {
             _ => vec![],
         }
     }
-    /// What a field of a record says now, for a menu that is about it. `None`: the record is gone.
-    pub(super) fn record_field(&self, r: &RecordId, field: &str) -> Option<String> {
+    /// A record with the names of the protocol. `None`: it is gone.
+    pub fn record_data(&self, r: &RecordId) -> Option<Value> {
         let id = &r.id;
-        let all = match r.kind {
+        Some(match r.kind {
             CrmKind::Contact => json!(self.db.contact(id)?.wire(&self.db)),
             CrmKind::Company => json!(self.db.company(id)?.is),
             CrmKind::Deal => json!(self.db.deal(id)?.is),
@@ -410,12 +413,12 @@ impl State {
                 json!({"title": i.title, "assignee": i.who, "due_on": due, "task": i.task,
                     "due_time": i.due_time, "about": about(&i.about), "status": i.stored.wire()})
             }
-        };
-        let own = field.strip_prefix("fields.");
-        Some(
-            own.map_or(&all[field], |key| &all["fields"][key])
-                .to_string(),
-        )
+        })
+    }
+    /// What a field of a record says now, for a menu that is about it.
+    pub(super) fn record_field(&self, r: &RecordId, field: &str) -> Option<String> {
+        let all = self.record_data(r)?;
+        Some(crm_field::value(&all, field).to_string())
     }
     /// After a change here or news from the server: nobody stays on something that is gone, and every
     /// module looks at what it shows.
@@ -427,10 +430,7 @@ impl State {
         let here = |db: &Db, r: &RecordId| db.record_name(r).is_some();
         let db = &self.db;
         self.crm.peek.take_if(|r| !here(db, r));
-        if self.screen == Screen::Record
-            && self.crm.on.as_ref().is_none_or(|r| !here(db, r))
-            && self.crm.from.is_some()
-        {
+        if self.screen == Screen::Record && self.crm.on.as_ref().is_none_or(|r| !here(db, r)) {
             self.crm(CrmAct::Close);
         }
         crm_record::follow(self);
@@ -800,12 +800,19 @@ fn patch_record(db: &mut Db, r: &RecordId, patch: &Value, now: At) {
             }
         }
         CrmKind::Deal => {
-            let old = db.deal(id).map(|d| d.stage);
-            let new = db.deal(id).and_then(|d| d.patched(patch));
-            let Some(mut new) = new else { return };
-            if old != Some(new.is.stage) {
-                moved(db, &mut new.is, now);
+            let Some(new) = db.deal(id).and_then(|d| d.patched(patch)) else {
+                return;
+            };
+            let same = db.deal(id).is_some_and(|d| d.stage == new.stage);
+            let mut data = json!(new.is);
+            if !same {
+                let ends = db.deal_stage(&new).map(|s| json!(s.kind));
+                let ends = ends.as_ref().and_then(Value::as_str);
+                crate::model::moved(&mut data, ends, patch, now);
             }
+            let Some(new) = new.patched(&data) else {
+                return;
+            };
             if let Some(d) = db.deals.row(|d| d.id == *id) {
                 *d = Arc::new(new);
             }
@@ -839,17 +846,6 @@ fn patch_record(db: &mut Db, r: &RecordId, patch: &Value, now: At) {
                 i.who = who;
             }
         }
-    }
-}
-/// A deal came to another stage. Won and lost set the day, and opening it again clears both.
-fn moved(db: &Db, d: &mut Deal, now: At) {
-    d.stage_since = now;
-    let kind = db.deal_stage(d).map(|s| s.kind);
-    if kind == Some(StageKind::Open) {
-        (d.closed, d.reason) = (None, None);
-    } else if d.closed.is_none() {
-        d.closed = Some(now);
-        d.close_on = Some(now.date_naive());
     }
 }
 fn add_record(db: &mut Db, r: &RecordId, data: &Value, now: At) {

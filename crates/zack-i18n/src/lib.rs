@@ -41,7 +41,9 @@ pub fn worded(en: &str) -> Cow<'_, str> {
         // "Open" is a state on a card and something to press elsewhere. Only cards come as data.
         // The names of fields are always looked up by their key: "Lead" is a person as well.
         let named = |k: &str| k.starts_with("crm_rules.");
-        let known = KEYS.iter().filter(|k| !is_own(k) && !k.starts_with(TOLD) && !named(k));
+        let known = KEYS
+            .iter()
+            .filter(|k| !is_own(k) && !k.starts_with(TOLD) && !named(k));
         let (card, rest): (Vec<_>, Vec<_>) = known.partition(|k| k.starts_with("card."));
         let mut all = HashMap::new();
         for name in card.into_iter().chain(rest) {

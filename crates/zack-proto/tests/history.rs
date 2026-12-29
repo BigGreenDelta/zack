@@ -105,6 +105,7 @@ fn event(op: &str, kind: &str, n: u128, changes: Value) -> Event {
             .collect(),
         undoable: true,
         inverse_of: None,
+        left: None,
     }
 }
 
@@ -1003,6 +1004,9 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
 fn recorded() -> BTreeSet<String> {
     // Database settings and other services' methods, file names, and signals that are no events.
     const ELSEWHERE: [&str; 20] = [
+        // Customer field paths, including user-defined keys like fields.region.
+        "about",
+        "fields",
         "drive",
         "example",
         "files",
@@ -1021,9 +1025,6 @@ fn recorded() -> BTreeSet<String> {
         "host",
         "fcm",
         "updates",
-        // Fields of customers, as the rules of a list name them.
-        "about",
-        "fields",
     ];
     const FILES: [&str; 13] = [
         "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html", "txt", "png", "mp4",

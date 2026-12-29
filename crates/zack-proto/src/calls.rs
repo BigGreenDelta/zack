@@ -515,6 +515,7 @@ const ADDITIONS: &[(&str, &[Fields])] = &[
                 ],
                 &["about", "task", "due_time"],
             ),
+            (&["event.undo", "event.list"], &["left"]),
         ],
     ),
 ];

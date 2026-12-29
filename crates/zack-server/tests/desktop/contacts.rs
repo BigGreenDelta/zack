@@ -139,7 +139,9 @@ async fn contacts_reach_a_project_that_is_no_product() {
     theirs["company"] = json!("Example GmbH");
     theirs["expected"] = theirs["rev"].take();
     let fields = theirs.as_object_mut().unwrap();
-    fields.retain(|k, _| k != "rev" && k != "creator");
+    // What only the server writes.
+    let read_only = ["rev", "creator", "source", "last", "contacted", "created"];
+    fields.retain(|k, _| !read_only.contains(&k.as_str()));
     stack.op("contact.save", theirs).await;
     until(&mut ui, "their company", async |s| {
         s.db.contact(&anna)
@@ -157,7 +159,7 @@ async fn contacts_reach_a_project_that_is_no_product() {
 
     // A note is corrected, removed and brought back.
     ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
-    let note = ui.state.db.contact(&anna).unwrap().notes[0].id.clone();
+    let note = ui.state.db.notes_of(&anna)[0].id.clone();
     ui.state
         .apply(Act::Contact(ContactAct::FixNote(note.clone())));
     ui.state.contacts.words.text = "Met at the fair in Berlin".into();
@@ -167,7 +169,7 @@ async fn contacts_reach_a_project_that_is_no_product() {
         1
     );
     until(&mut ui, "the new words", async |s| {
-        s.db.contact(&anna).unwrap().notes[0].rev == "2"
+        s.db.notes_of(&anna)[0].rev == "2"
     })
     .await;
     ui.state.apply(Act::Contact(ContactAct::Open(anna.clone())));
@@ -176,11 +178,11 @@ async fn contacts_reach_a_project_that_is_no_product() {
     act!(ContactAct::RemoveNote(note), LIVE, 0);
     ui.state.apply(Act::Undo { sure: true });
     until(&mut ui, "the note again", async |s| {
-        stack.count(LIVE).await == 1 && s.db.contact(&anna).unwrap().notes.len() == 1
+        stack.count(LIVE).await == 1 && s.db.notes_of(&anna).len() == 1
     })
     .await;
     assert_eq!(
-        ui.state.db.contact(&anna).unwrap().notes[0].text,
+        ui.state.db.notes_of(&anna)[0].text,
         "Met at the fair in Berlin"
     );
 }

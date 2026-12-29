@@ -13,6 +13,7 @@ use zack_proto::{LockState, phrase};
 
 mod crm;
 pub use crm::*;
+mod found;
 
 /// The six states a person sees. Derived, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
