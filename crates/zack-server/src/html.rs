@@ -7,6 +7,7 @@ pub(crate) mod mark;
 mod people;
 mod phone;
 pub(crate) mod push;
+mod saved;
 
 use crate::{
     App, AppRef, Problem,

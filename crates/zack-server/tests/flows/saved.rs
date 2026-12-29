@@ -218,3 +218,122 @@ async fn saved_parts_keep_the_original_and_only_link_to_open_pages() {
     assert_eq!(detail["pages"].as_array().unwrap().len(), 1);
     assert_eq!(detail["pages"][0]["page"], mine.to_string());
 }
+
+#[tokio::test]
+async fn the_wiki_opens_the_original_as_text_and_keeps_other_wiki_paths() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    let (_, email) = lab.human("noor", "owner").await;
+    let other = lab.sign_in(&email).await;
+    let page = lab
+        .put_page(owner, "plans", "Plans <here>", "private", "On paper")
+        .await;
+    let mut input = part("<script>hello()</script>\n**Snow** [[plans]]");
+    input["title"] = json!("A <winter> plan");
+    input["note"] = json!("Keep <this> & that");
+    let saved = lab
+        .browser_op(&cookie, "saved.add", &input)
+        .await
+        .is(200)
+        .json();
+    let id = saved["data"]["id"].as_str().unwrap();
+    let path = format!("/wiki/saved/{id}");
+    assert_eq!(saved["data"]["url"], path);
+    let mark = json!({"id":id,"expected":"1","state":"filed","pages":["plans"],"result":"Stored <safely>"});
+    lab.browser_op(&cookie, "saved.mark", &mark).await.is(200);
+    lab.put_page(
+        owner,
+        "saved/notes",
+        "Wiki notes",
+        "workspace",
+        "Still here",
+    )
+    .await;
+    let clash = lab
+        .put_page(
+            owner,
+            &format!("saved/{id}"),
+            "Wiki collision",
+            "private",
+            "Still readable",
+        )
+        .await;
+    let wiki = lab.get("/find?show=wiki", &cookie).await.is(200);
+    assert!(wiki.body.contains(r#"href="/wiki/saved">Saved chats"#));
+    assert!(wiki.body.contains(&format!("/wiki/{clash}")));
+    assert!(
+        lab.get(&format!("/wiki/{clash}"), &cookie)
+            .await
+            .is(200)
+            .body
+            .contains("Still readable")
+    );
+    assert!(
+        lab.get("/wiki/saved/notes", &cookie)
+            .await
+            .is(200)
+            .body
+            .contains("Still here")
+    );
+
+    let list = lab
+        .get("/wiki/saved?state=filed&q=snow", &cookie)
+        .await
+        .is(200);
+    check_page("saved list", &list);
+    assert!(list.body.contains(&path));
+    assert!(list.body.contains("A &lt;winter&gt; plan"));
+    for query in ["state=waiting", "q=rain"] {
+        let empty = lab
+            .get(&format!("/wiki/saved?{query}"), &cookie)
+            .await
+            .is(200);
+        assert!(!empty.body.contains(&path));
+    }
+    let detail = lab.get(&path, &cookie).await.is(200);
+    check_page("saved detail", &detail);
+    for shown in [
+        "&lt;script&gt;hello()&lt;/script&gt;\n**Snow** [[plans]]",
+        "Keep &lt;this&gt; &amp; that",
+        "Plans &lt;here&gt;",
+        "Stored &lt;safely&gt;",
+    ] {
+        assert!(detail.body.contains(shown), "{shown}");
+    }
+    assert!(detail.body.contains(&format!("/wiki/{page}")));
+    assert!(!detail.body.contains("Still readable"));
+    assert!(!lab.get(&path, "").await.body.contains("Snow"));
+    lab.get(&path, &other).await.is(404);
+    assert!(
+        !lab.get("/wiki/saved", &other)
+            .await
+            .is(200)
+            .body
+            .contains(&path)
+    );
+
+    let long = part(&format!("{}last line", "<".repeat(17000)));
+    let saved = lab
+        .browser_op(&cookie, "saved.add", &long)
+        .await
+        .is(200)
+        .json();
+    let path = saved["data"]["url"].as_str().unwrap();
+    let preview = lab.get(path, &cookie).await.is(200);
+    check_page("saved preview", &preview);
+    assert!(preview.body.contains("?all=1"));
+    let full = lab.get(&format!("{path}?all=1"), &cookie).await.is(200);
+    let cursor = full
+        .body
+        .split_once("?all=1&amp;cursor=")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let last = lab
+        .get(&format!("{path}?all=1&cursor={cursor}"), &cookie)
+        .await
+        .is(200);
+    assert!(last.body.contains("last line"));
+}

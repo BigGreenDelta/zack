@@ -1,0 +1,198 @@
+//! Keep the saved addresses inside the existing wiki route. A nested wiki
+//! slug like saved/notes is still a page, as is a UUID without a visible chat.
+use super::*;
+use axum::extract::Query;
+use zack_core::access::wire;
+use zack_proto::{List, SavedChat, SavedGetInput, SavedGetOutput, SavedListInput, SavedState};
+
+pub(super) enum Address {
+    List,
+    Chat(Id),
+}
+pub(super) fn address(slug: &str) -> Option<Address> {
+    if slug == "saved" {
+        return Some(Address::List);
+    }
+    let id = slug.strip_prefix("saved/")?;
+    if id.len() != 36 {
+        return None;
+    }
+    id.parse().ok().map(Address::Chat)
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Look {
+    q: String,
+    state: String,
+    cursor: Option<String>,
+    all: String,
+}
+
+pub(super) async fn show(
+    app: &App,
+    caller: &Caller,
+    address: Address,
+    parts: &Parts,
+) -> Result<Response, ErrorCode> {
+    let Query(look) =
+        Query::<Look>::try_from_uri(&parts.uri).map_err(|_| ErrorCode::InvalidInput)?;
+    if look.cursor.as_ref().is_some_and(|s| s.len() > 512) {
+        return Err(ErrorCode::CursorExpired);
+    }
+    match address {
+        Address::List => index(app, caller, look).await,
+        Address::Chat(id) => detail(app, caller, id, look).await,
+    }
+}
+
+fn state(chat: &SavedChat) -> String {
+    let urgent = if chat.urgent { "Urgent · " } else { "" };
+    format!("{urgent}{}", home::words(&wire(&chat.state)))
+}
+
+async fn index(app: &App, caller: &Caller, look: Look) -> Result<Response, ErrorCode> {
+    use SavedState::*;
+    let states = [Waiting, Filed, Skipped, Failed];
+    let selected = states.into_iter().find(|s| wire(s) == look.state);
+    let q: String = look.q.trim().chars().take(200).collect();
+    let input = SavedListInput {
+        query: Some(q.clone()),
+        state: selected,
+        limit: Some(10),
+        cursor: look.cursor,
+    };
+    let data = fetch(app, caller, Input::SavedList(Box::new(input))).await?;
+    let found: List<SavedChat> =
+        serde_json::from_value(data).map_err(|_| ErrorCode::Unavailable)?;
+    let q = tagless(&q);
+    let mut main = format!(
+        r#"<section class="card"><a href="/find?show=wiki">Wiki</a><h1>Saved chats</h1>
+        <form action="/wiki/saved" role="search"><input class="t" type="search" name="q" value="{q}" maxlength="200" placeholder="Search chats" aria-label="Search chats">
+        <select class="t" name="state" aria-label="Filing state"><option value="">All states</option>"#
+    );
+    for choice in states {
+        let on = if selected == Some(choice) {
+            " selected"
+        } else {
+            ""
+        };
+        let value = wire(&choice);
+        let _ = write!(
+            main,
+            r#"<option value="{value}"{on}>{}</option>"#,
+            home::words(&value)
+        );
+    }
+    main.push_str(
+        r#"</select><button class="p">Search</button></form></section><section class="card">"#,
+    );
+    main.push_str(&home::list(
+        &found.items,
+        i64::from(found.total_count),
+        23_000,
+        "No saved chats found.",
+        "# more",
+        |chat| home::Item {
+            href: format!("/wiki/saved/{}", chat.id),
+            title: chat.title.clone(),
+            detail: format!(
+                "{} · Part {} · {}",
+                chat.created_at.format("%b %-d, %Y"),
+                chat.part,
+                chat.app
+            ),
+            chip: state(chat),
+            from_agent: None,
+        },
+    ));
+    if let Some(cursor) = found.cursor {
+        let _ = write!(
+            main,
+            r#"<form action="/wiki/saved"><input type="hidden" name="q" value="{q}">
+            <input type="hidden" name="state" value="{}"><input type="hidden" name="cursor" value="{}">
+            <button>Older chats</button></form>"#,
+            selected.as_ref().map(wire).unwrap_or_default(),
+            tagless(&cursor)
+        );
+    }
+    main.push_str("</section>");
+    Ok(phone::shell(200, "Saved chats", "", 0, &main))
+}
+
+async fn detail(app: &App, caller: &Caller, id: Id, look: Look) -> Result<Response, ErrorCode> {
+    let input = SavedGetInput {
+        id,
+        cursor: look.cursor.clone(),
+    };
+    let data = fetch(app, caller, Input::SavedGet(Box::new(input))).await?;
+    let saved: SavedGetOutput = serde_json::from_value(data).map_err(|_| ErrorCode::Unavailable)?;
+    let chat = saved.chat;
+    let mut main = format!(
+        r#"<article class="card"><a href="/wiki/saved">Saved chats</a><h1>{}</h1>
+        <p>{} · {} · Part {} · {}</p>"#,
+        tagless(&chat.title),
+        state(&chat),
+        chat.created_at.format("%b %-d, %Y"),
+        chat.part,
+        tagless(&chat.app)
+    );
+    let header = main.len();
+    for (heading, note) in [("Note", saved.note), ("Result", saved.result)] {
+        if let Some(note) = note.filter(|s| !s.is_empty()) {
+            let _ = write!(
+                main,
+                r#"<h2>{heading}</h2><p class="exact">{}</p>"#,
+                tagless(&note)
+            );
+        }
+    }
+    if !saved.pages.is_empty() {
+        main.push_str(r#"<h2>Filed to</h2><ul class="rows">"#);
+        for page in saved.pages {
+            let _ = write!(
+                main,
+                r#"<li><a href="/wiki/{}"><b>{}</b></a></li>"#,
+                page.page,
+                tagless(&page.title)
+            );
+        }
+        main.push_str("</ul>");
+    }
+    main.push_str(r#"</article><article class="card"><h2>Conversation</h2>"#);
+    let full = look.all == "1";
+    let mut text = tagless(&saved.text);
+    if !full && main.len() + text.len() > CARD - 800 {
+        let cursor = look
+            .cursor
+            .map(|s| format!("&amp;cursor={}", tagless(&s)))
+            .unwrap_or_default();
+        if main.len() > CARD - 2_000 {
+            main.truncate(header);
+            main.push_str("<p>Open the full part to see the notes and filing links.</p>");
+        }
+        let end = text.floor_char_boundary((CARD - 1_000 - main.len()).min(text.len()));
+        text.truncate(end);
+        let _ = write!(
+            main,
+            r#"<pre class="exact"><span>{text}</span></pre><p class="more"><a href="?all=1{cursor}">Show all of this part</a></p>"#
+        );
+    } else {
+        let _ = write!(main, r#"<pre class="exact"><span>{text}</span></pre>"#);
+        if let Some(cursor) = saved.cursor {
+            let _ = write!(
+                main,
+                r#"<p class="more"><a href="?all=1&amp;cursor={}">Continue reading</a></p>"#,
+                tagless(&cursor)
+            );
+        }
+    }
+    main.push_str("</article>");
+    Ok(phone::shell(
+        200,
+        &chat.title,
+        "",
+        if full { 2 * WHOLE } else { 0 },
+        &main,
+    ))
+}

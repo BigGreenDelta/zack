@@ -577,7 +577,7 @@ pub(super) async fn pages(
 ) -> Result<String, ErrorCode> {
     // A shared name wins over a private one, so a private page behind it needs its id.
     let rows = sqlx::query(&format!(
-        "SELECT p.slug,p.title,p.scope,count(*) OVER () AS total,
+        "SELECT p.id,p.slug,p.title,p.scope,count(*) OVER () AS total,
                 CASE WHEN p.scope='private' AND EXISTS(SELECT FROM page_aliases a WHERE a.workspace_id=$1
                   AND a.slug=p.slug AND a.scope='workspace' AND a.page_id<>p.id) THEN p.id::text ELSE p.slug END AS name
          FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NULL AND {open}
@@ -593,8 +593,11 @@ pub(super) async fn pages(
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(paged(&rows, "wiki", from, |row| Item {
-        href: format!("/wiki/{}", row.get::<&str, _>("name")),
+    let pages = paged(&rows, "wiki", from, |row| Item {
+        href: match row.get::<&str, _>("name") {
+            slug if saved::address(slug).is_some() => format!("/wiki/{}", row.get::<Id, _>("id")),
+            slug => format!("/wiki/{slug}"),
+        },
         title: row.get("title"),
         detail: row.get("slug"),
         from_agent: None,
@@ -602,7 +605,8 @@ pub(super) async fn pages(
             "private" => "Private".into(),
             _ => "Shared".into(),
         },
-    }))
+    });
+    Ok(format!(r#"<a href="/wiki/saved">Saved chats</a>{pages}"#))
 }
 
 // Issues and pages
@@ -664,7 +668,15 @@ pub(super) async fn wiki(
     let run = async {
         let path = wiki_path(&slug).ok_or(ErrorCode::NotFound)?;
         match person(&app, &parts).await? {
-            Some(caller) => wiki_page(&app, &caller, slug, all(&parts)).await,
+            Some(caller) => {
+                if let Some(address) = saved::address(&slug) {
+                    match saved::show(&app, &caller, address, &parts).await {
+                        Err(ErrorCode::NotFound) => (),
+                        result => return result,
+                    }
+                }
+                wiki_page(&app, &caller, slug, all(&parts)).await
+            }
             None => Ok(front(&path).show(&app, &parts, 200, None)),
         }
     };
