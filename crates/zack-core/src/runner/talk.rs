@@ -31,8 +31,12 @@ impl Core {
         let kept = asked!(viewer,
             "INSERT INTO talks(workspace_id,run_id,steps,keys) SELECT $1,run.id,$7,$8 FROM issues i JOIN ",
             last_run!(),
-            " run ON run.actor_id=$2 AND run.connection_id=$5 AND run.left_at IS NULL
-             WHERE i.workspace_id=$1 AND i.id=$6 AND i.archived_at IS NULL AND i.status IN ('in_progress','in_review','done') AND ",
+            " run ON run.actor_id=$2 AND run.connection_id=$5 AND run.left_at IS NULL LEFT JOIN ",
+            last_change!("status"),
+            " moved ON true
+             WHERE i.workspace_id=$1 AND i.id=$6 AND i.archived_at IS NULL AND (i.status IN ('in_review','done') OR ",
+            alive!("run"),
+            ") AND ",
             folder!("$5", "i.project_id"),
             " IS NOT NULL AND ",
             issue_visible!(),

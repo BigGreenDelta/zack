@@ -62,11 +62,14 @@ macro_rules! last_change {
         )
     };
 }
-/// Whether agent $2 waits for an answer about issue alias `i`.
+/// Whether agent $2 waits for an answer about issue alias `i`. A yes to giving the whole issue away
+/// is the answer, and nothing comes back for it. The keys that go with it are for the other agent.
 macro_rules! asks {
     () => {
         "EXISTS(SELECT FROM requests r WHERE r.workspace_id=$1 AND r.issue_id=i.id AND r.requester_id=$2
-           AND r.body->>'notice' IS DISTINCT FROM 'true' AND r.state IN ('pending','open','pending_release','released')
+           AND r.body->>'notice' IS DISTINCT FROM 'true' AND (r.state IN ('pending','open','pending_release')
+             OR r.state='released' AND r.body->'_gives_issue' IS DISTINCT FROM 'true')
+           AND NOT EXISTS(SELECT FROM requests h WHERE h.workspace_id=$1 AND h.key_batch_id=r.id AND h.body->'_gives_issue'='true')
            AND NOT EXISTS(SELECT FROM talk_shares s WHERE s.workspace_id=$1 AND s.request_id=r.id))"
     };
 }
@@ -104,20 +107,38 @@ macro_rules! changed {
     };
 }
 
+/// Whether this run of issue alias `i` still goes on: it did not leave, and nobody moved the issue
+/// since it began. A person who opens the issue again later does not bring it back. The last change
+/// of the status is the alias `moved`.
+macro_rules! alive {
+    ($run:literal) => {
+        concat!(
+            "(i.status='in_progress' AND ",
+            $run,
+            ".left_at IS NULL AND moved.sync_seq=",
+            $run,
+            ".seq)"
+        )
+    };
+}
 /// Whether issue alias `i` is at work with another agent whose computer gives no sign, or may not
 /// give it away. One that is there says so while it hands over, and even then nobody waits for ever.
+/// A computer ends its own client after three minutes without a sign (`SILENCE` in
+/// `zack-cli/src/runner.rs`), and only after that somebody else begins.
 macro_rules! orphan {
     () => {
         concat!(
             "i.status='in_progress' AND ",
             issue_free!(),
-            " AND run.left_at IS NULL AND run.actor_id<>$2 AND given.sync_seq>run.seq
+            " AND ",
+            alive!("run"),
+            " AND run.actor_id<>$2 AND given.sync_seq>run.seq
            AND given.created_at<now()-interval '1 minute'
            AND (given.created_at<now()-interval '15 minutes' OR ",
             folder!("run.connection_id", "i.project_id"),
-            " IS NULL OR NOT EXISTS(SELECT FROM agent_sessions s
-                 WHERE s.workspace_id=$1 AND s.connection_id=run.connection_id AND s.listener
-                   AND s.last_seen>now()-interval '90 seconds'))"
+            " IS NULL AND given.created_at<now()-interval '4 minutes' OR NOT EXISTS(SELECT FROM agent_sessions s
+                 WHERE s.workspace_id=$1 AND s.connection_id=run.connection_id AND (s.listener OR s.session_id=s.connection_id)
+                   AND s.last_seen>now()-interval '4 minutes'))"
         )
     };
 }
@@ -175,16 +196,20 @@ async fn leaving(tx: &mut Tx<'_>, viewer: &Viewer, held: &[Id]) -> Result<Vec<Le
     let rows = asked!(viewer,
         "SELECT i.id,i.number,i.project_id,own.id AS run,i.status<>'in_progress' OR run.id<>own.id AS gone,given.actor_id AS by,
              here.folder,CASE WHEN t.kind='human' THEN t.name END AS person
-         FROM issues i JOIN LATERAL (SELECT r.id,r.seq FROM runs r WHERE r.workspace_id=$1 AND r.issue_id=i.id
+         FROM issues i JOIN LATERAL (SELECT r.id,r.seq,r.left_at FROM runs r WHERE r.workspace_id=$1 AND r.issue_id=i.id
              AND r.actor_id=$2 AND r.connection_id=$5 ORDER BY r.seq DESC LIMIT 1) own ON true JOIN ",
         last_run!(),
         " run ON true JOIN LATERAL (SELECT ",
         folder!("$5", "i.project_id"),
-        " AS folder) here ON true LEFT JOIN actors t ON t.workspace_id=$1 AND t.id=i.assignee_id LEFT JOIN ",
+        " AS folder) here ON true LEFT JOIN ",
+        last_change!("status"),
+        " moved ON true LEFT JOIN actors t ON t.workspace_id=$1 AND t.id=i.assignee_id LEFT JOIN ",
         last_change!("assignee"),
         " given ON given.sync_seq>own.seq
          WHERE i.workspace_id=$1 AND i.id=ANY($6) AND i.archived_at IS NULL AND i.status IN ('todo','in_progress')
-           AND (run.id<>own.id OR i.assignee_id<>$2 AND here.folder IS NOT NULL AND ",
+           AND (run.id<>own.id OR i.assignee_id<>$2 AND here.folder IS NOT NULL AND (i.status='todo' OR ",
+        alive!("own"),
+        ") AND ",
         lets_go!(),
         ") AND ",
         issue_visible!()
@@ -254,11 +279,15 @@ pub(crate) async fn begin(tx: &mut Tx<'_>, call: Call<'_>, issue: Id) -> Result<
 }
 /// Whether this agent is at work on the issue, so that somebody has to hear it before it goes.
 pub(crate) async fn runs(tx: &mut Tx<'_>, viewer: &Viewer, issue: Id) -> Result<bool, ErrorCode> {
-    asked!(viewer,
+    asked!(
+        viewer,
         "SELECT EXISTS(SELECT FROM issues i JOIN ",
         last_run!(),
-        " run ON run.actor_id=$2 AND run.left_at IS NULL WHERE i.workspace_id=$1 AND i.id=$6 AND i.status='in_progress'
-           AND $3::uuid IS NOT NULL AND $4::boolean IS NOT NULL AND $5::uuid IS NOT NULL)"
+        " run ON run.actor_id=$2 JOIN ",
+        last_change!("status"),
+        " moved ON true WHERE i.workspace_id=$1 AND i.id=$6 AND ",
+        alive!("run"),
+        " AND $3::uuid IS NOT NULL AND $4::boolean IS NOT NULL AND $5::uuid IS NOT NULL)"
     )
     .bind(issue)
     .fetch_one(&mut **tx)
@@ -317,7 +346,8 @@ impl Core {
         let given = found.ok_or(ErrorCode::InvalidTransition)?.by;
         sqlx::query(
             "UPDATE runs SET left_at=clock_timestamp(),given_by=$3,commit=$4,noted=$5,
-               arrived_at=CASE WHEN $4 IS NOT NULL OR $5 THEN COALESCE(arrived_at,clock_timestamp()) ELSE arrived_at END WHERE workspace_id=$1 AND id=$2",
+               arrived_at=CASE WHEN $4 IS NOT NULL OR $5 THEN COALESCE(arrived_at,clock_timestamp()) ELSE arrived_at END
+             WHERE workspace_id=$1 AND id=$2 AND left_at IS NULL",
         )
         .bind(who.workspace)
         .bind(input.run)
@@ -446,7 +476,7 @@ async fn stand(
 ) -> Result<Option<Known>, ErrorCode> {
     let row = asked!(viewer,
         "SELECT i.status,COALESCE(i.archived_at IS NULL AND i.assignee_id=$2 AND run.actor_id=$2 AND run.connection_id=$5
-             AND run.left_at IS NULL,false) AS mine,run.claim,",
+             AND run.left_at IS NULL AND (i.status<>'in_progress' OR moved.sync_seq=run.seq),false) AS mine,run.claim,",
         folder!("$5", "i.project_id"),
         " AS folder,",
         changed!("run.seq"),
@@ -454,7 +484,9 @@ async fn stand(
         asks!(),
         " AS asks FROM issues i LEFT JOIN ",
         last_run!(),
-        " run ON true WHERE i.workspace_id=$1 AND i.id=$6 AND ",
+        " run ON true LEFT JOIN ",
+        last_change!("status"),
+        " moved ON true WHERE i.workspace_id=$1 AND i.id=$6 AND ",
         issue_visible!()
     )
     .bind(known)

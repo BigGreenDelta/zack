@@ -620,7 +620,7 @@ pub struct State {
     talk_of: Option<Remote>,
     /// Where the agents are, and what about.
     places: Vec<zack_proto::runner::Place>,
-    placing: Option<sync::Asked>,
+    pub(crate) placing: Option<sync::Asked>,
     pub draft: Draft,
     /// Dialogs somebody closed with text in them, the latest last, as [`drafts`] writes them down.
     laid: Vec<Value>,
