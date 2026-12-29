@@ -55,6 +55,7 @@ const show = async minutes => {
   };
   // One video goes on for our side. An agent gets one of its own that starts after its request, so
   // it cannot show anything older.
+  // A video that got no first picture gets none later, but the next one may.
   let running;
   const grab = async again => {
     const video = await (again ? running ??= play() : play());
@@ -103,8 +104,9 @@ const show = async minutes => {
     }
     if (data.grab) {
       // A video that never starts must not keep the next one waiting.
-      const late = new Promise(done => setTimeout(done, 5000));
-      const picture = await Promise.race([grab(data.again).catch(() => running = null), late]) ?? null;
+      const late = new Promise(done => setTimeout(done, 3000));
+      const picture = await Promise.race([grab(data.again).catch(() => null), late]) ?? null;
+      if (!picture && data.again) running = null;
       worker.postMessage({ picture, n: data.grab }, picture ? [picture] : []);
     }
     if ("watching" in data) {
