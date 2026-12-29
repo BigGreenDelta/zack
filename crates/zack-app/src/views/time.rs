@@ -324,6 +324,8 @@ fn days(s: &State, c: Columns) -> El {
             .justify_end()
             .child(txt(text, META, t.ink3))
     };
+    // The dates of the week stand above, so narrow columns name only the day.
+    let short = if c.wide < DAY { "%a" } else { "%a %-d" };
     let all = c.days().map(|n| {
         let d = week[n];
         let (on_, today) = (n == c.day, c.today == Some(n));
@@ -349,7 +351,7 @@ fn days(s: &State, c: Columns) -> El {
             .role("radio")
             .checked(on_)
             .label(d.format("%A, %B %-d").to_string())
-            .child(txt(d.format("%a %-d").to_string(), style, ink))
+            .child(txt(d.format(short).to_string(), style, ink))
             .on_press(on(act(TimeAct::Day(d))));
         focusable(e, t)
     });
