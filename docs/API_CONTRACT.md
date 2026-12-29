@@ -13,6 +13,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - Kinds are `read`, `write`, `destructive`. The latter requires explicit human confirmation on the exact revision or a reviewed card. Operational acknowledgments and ephemeral dispatch metadata do not authorize any other action.
 
 - `GET /api/v1/runner?issue=Id` and `POST /api/v1/runner/stop` are for the listener of an agent, signed by its installation, and no operations. The first says what may start there and why the rest waits. The second switches the calling computer off. Nothing on this API switches it on. See [RUNNER.md](RUNNER.md).
+- `GET /api/v1/settings` and `POST /api/v1/settings` are for the Settings of the app and no operations. A person reads their name, address, role, `digest` (the morning mail), `mail` (the server can send), `slack` (`none`, `unknown`, `muted`, `on`), the version of the server and `off`, the parts the company has turned off: `contacts`, `time`, `wiki`, `cycles`, `services`. An agent reads only `off`. `POST` takes `{digest,zone}` or `{part,on}`, signed by the installation of a person. A part takes an owner or an admin. A part that is off is missing in the list of `ops` and in `search`. Its operations still work by name, and none of its records change.
 
 ## Registry
 

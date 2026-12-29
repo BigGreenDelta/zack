@@ -30,7 +30,7 @@ The number on the Inbox is how many things wait for you. Nothing else raises it.
 | <kbd>⌃⌥Z</kbd> or <kbd>Ctrl Alt Z</kbd> | New issue, from any program. Not on Wayland, and not on Windows if that key writes a letter there, as in Polish |
 | <kbd>Z</kbd> | Undo your last action |
 | <kbd>⌘K</kbd> or <kbd>Ctrl K</kbd> | Find or run anything |
-| <kbd>G</kbd>, then <kbd>I</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>K</kbd> | Go to inbox, all issues, projects, wiki, agents and vault |
+| <kbd>G</kbd>, then <kbd>I</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>W</kbd> <kbd>K</kbd> <kbd>S</kbd> | Go to inbox, all issues, projects, wiki, agents and vault, settings |
 | <kbd>?</kbd> | All shortcuts |
 
 An answer counts only when you have seen the whole question. On a long one, read on first.
