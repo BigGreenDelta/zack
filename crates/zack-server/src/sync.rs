@@ -47,7 +47,7 @@ async fn page(State(app): AppRef, request: Request) -> Result<Response, Problem>
         .await
         .map_err(|_| ErrorCode::Unavailable)??;
     let known = crate::text(&parts.headers, KNOWS).unwrap_or_default();
-    let body = if zack_proto::names(known, zack_proto::NEWEST) {
+    let body = if known == zack_proto::knows() {
         serde_json::to_vec(&page)
     } else {
         serde_json::to_value(&page).and_then(|mut page| {
