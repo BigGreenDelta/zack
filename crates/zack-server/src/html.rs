@@ -1489,6 +1489,10 @@ impl Decision {
         }
         offer
     }
+    /// Whether a yes gives access or allows a call. Everything else that is said to it is a no.
+    fn gives(&self) -> bool {
+        self.calls || !self.opens.is_empty()
+    }
     /// Whether something that a person agrees to cannot be seen. The change itself has its own card.
     fn hides(&self) -> bool {
         let mut texts = [&self.question]
@@ -2676,7 +2680,7 @@ fn card(
                 };
                 let _ = write!(out, "<p>{says}</p>");
             }
-            if d.calls || !d.opens.is_empty() {
+            if d.gives() {
                 let yes = if d.calls {
                     t!("hub.card_allow")
                 } else {
@@ -2713,13 +2717,19 @@ fn card(
                 "<input type=\"hidden\" name=\"by\" value=\"{}\"><label class=\"f\">{w0}<textarea class=\"t\" name=\"answer\" rows=\"3\">\n{}</textarea></label>",
                 caller.principal.actor,
                 tagless(&d.typed),
-                w0 = if d.options.is_empty() {
+                w0 = if d.gives() {
+                    t!("hub.card_no_why")
+                } else if d.options.is_empty() {
                     t!("overlays.your_answer")
                 } else {
                     t!("inbox.or_answer_in_your_own")
                 }
             );
-            out.push_str(&button("", "answer", t!("html.send_answer")));
+            let send = match d.gives() {
+                true => t!("hub.card_say_no"),
+                false => t!("html.send_answer"),
+            };
+            out.push_str(&button("", "answer", send));
         }
         // A question has no button that says no.
         Kind::Ask => {}
@@ -2895,11 +2905,14 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             if text.is_empty() || text.chars().count() > 4000 {
                 return Err(ErrorCode::InvalidInput);
             }
-            Some(answer(Reply::Answer { text: text.into() }))
+            // The field of such a card is there for a no with its reason.
+            let text = match d.gives() && !zack_core::requests::says_no(text) {
+                true => format!("No. {text}"),
+                false => text.into(),
+            };
+            Some(answer(Reply::Answer { text }))
         }
-        (Kind::Ask, "no") if d.calls || !d.opens.is_empty() => {
-            Some(answer(Reply::Answer { text: "No".into() }))
-        }
+        (Kind::Ask, "no") if d.gives() => Some(answer(Reply::Answer { text: "No".into() })),
         (Kind::Ask, "seen") if d.mention => {
             Some(Input::RequestStop(Box::new(zack_proto::RequestStopInput {
                 id: d.id,

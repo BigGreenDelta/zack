@@ -1,8 +1,9 @@
 //! Questions, handoffs, takeovers and the inbox that carries them.
 
 use crate::access::{
-    Cursor, Get, Viewer, accountable, actor_sees_issue, check_proof, concealed, db, json, now,
-    object, page_size, person, redact, resolve, rows_by_id, total, unjson, visible, wire, withheld,
+    Cursor, Get, Viewer, Why, accountable, actor_sees_issue, because, check_proof, concealed, db,
+    json, now, object, page_size, person, redact, resolve, rows_by_id, total, unjson, visible,
+    wire, withheld,
 };
 use crate::ready::issues_waiting;
 use crate::sync::{Audience, Frame, batch_changed};
@@ -1993,6 +1994,18 @@ pub async fn request_claim(
     project(tx, &viewer, &r).await
 }
 
+/// Whether an answer is a no: that word alone, or with a reason after a mark.
+pub fn says_no(text: &str) -> bool {
+    let text = text.trim();
+    let end = text.find(|c: char| !c.is_alphabetic());
+    let (word, rest) = text.split_at(end.unwrap_or(text.len()));
+    ["no", "nein"].contains(&&*word.to_lowercase())
+        && (rest.is_empty() || rest.starts_with(['.', ',', ':', ';', '!']))
+}
+/// Whether a yes to this request gives access or allows a call. That yes is given on its page.
+pub fn gives(body: &serde_json::Value) -> bool {
+    body["call"].is_object() || body["open"].as_array().is_some_and(|open| !open.is_empty())
+}
 pub async fn request_answer(
     tx: &mut Tx<'_>,
     call: Call<'_>,
@@ -2029,6 +2042,15 @@ pub async fn request_answer(
         return Err(InvalidTransition);
     }
     let (next, _) = machine::step(Some(r.machine()?), event, ctx)?;
+    // An app that does not know such a request shows it as a question. Its "yes" would close the request
+    // and open nothing.
+    if let Reply::Answer { text } = &input.reply
+        && gives(&r.body)
+        && !says_no(text)
+    {
+        because(Why::Words);
+        return Err(Forbidden);
+    }
     if let Reply::Allow { parts, minutes } = &input.reply {
         let RequestBody::Ask { open, call, .. } = r.body()? else {
             return Err(InvalidTransition);

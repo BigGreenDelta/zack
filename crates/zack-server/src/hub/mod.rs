@@ -9,7 +9,7 @@ mod client;
 pub(crate) mod setup;
 
 use crate::{
-    App,
+    App, api,
     auth::Caller,
     calls::refuse,
     db,
@@ -23,7 +23,9 @@ use sqlx::Row;
 use std::{borrow::Cow, collections::HashMap, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use zack_core::{
-    Principal, Tx, rights,
+    Principal, Tx,
+    access::explained,
+    rights,
     services::{self, No, Usable},
 };
 use zack_proto::{ApiError, ErrorCode, Id, Time, ToolCallInput, ToolCallOutput, operation};
@@ -295,7 +297,7 @@ pub(crate) async fn servers(tx: &mut Tx<'_>, workspace: Id) -> Result<Vec<Server
 
 fn closed(app: &App, tool: &str, no: &No) -> ApiError {
     let (code, message) = match no {
-        No::Code(code) => return problem(*code, None),
+        No::Code(code) => return api::off_error(*code).unwrap_or_else(|| problem(*code, None)),
         No::Nothing => (
             ErrorCode::NotFound,
             "No tool with this name is open to you.",
@@ -398,9 +400,11 @@ pub(crate) async fn call(
     })?;
     // In a task of its own: when the caller goes away, the outcome is still noted.
     let app = app.clone();
-    tokio::spawn(async move { made(&app, job, server, until, seat).await })
-        .await
-        .map_err(|_| problem(ErrorCode::Unavailable, None))?
+    tokio::spawn(explained(async move {
+        made(&app, job, server, until, seat).await
+    }))
+    .await
+    .map_err(|_| problem(ErrorCode::Unavailable, None))?
 }
 
 /// A call that is noted. From then on its idempotency key is used up.

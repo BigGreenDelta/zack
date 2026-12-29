@@ -33,11 +33,12 @@ use std::{
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, oneshot, watch};
 use zack_core::{
-    Deadline, Envelope, Principal,
+    Core, Deadline, Envelope, Principal,
     access::{Viewer, visible},
 };
 use zack_proto::{
     ErrorCode, HelpLookInput, HelpLookOutput, Id, Input, NoteSaveInput, Picture, Rev, Time,
+    parts::Part,
 };
 
 /// How long a link waits for the person outside.
@@ -462,6 +463,11 @@ impl Desk {
         Ok(visit)
     }
 }
+/// Whether this company uses contacts. Without them a visit belongs to nobody by name.
+pub(crate) async fn names_contacts(tx: &mut Tx<'_>, p: Principal) -> Result<bool, ErrorCode> {
+    let off = zack_core::parts::off(tx, p.workspace).await?;
+    Ok(!off.contains(&Part::Contacts))
+}
 /// The name of a contact this person may read.
 pub(crate) async fn contact_name(
     app: &App,
@@ -470,7 +476,7 @@ pub(crate) async fn contact_name(
 ) -> Result<Option<String>, ErrorCode> {
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let viewer = Viewer::load(&mut tx, p).await?;
-    if !visible(&mut tx, &viewer, "contact", id).await? {
+    if !names_contacts(&mut tx, p).await? || !visible(&mut tx, &viewer, "contact", id).await? {
         return Ok(None);
     }
     sqlx::query_scalar("SELECT name FROM contacts WHERE workspace_id=$1 AND id=$2")
@@ -521,22 +527,8 @@ async fn ended(
     let Some((contact, _)) = visit.contact else {
         return Ok(());
     };
-    let input = Input::NoteSave(Box::new(NoteSaveInput {
-        id: visit.id,
-        expected: Rev::ZERO,
-        contact: Some(contact),
-        kind: None,
-        at: Some(since),
-        text: Some(note(by, start.elapsed(), agents)),
-        attendees: None,
-        archived: None,
-    }));
-    let envelope = Envelope {
-        input,
-        idempotency_key: Some(format!("visit-note-{}", visit.id)),
-    };
-    let deadline = Deadline::now() + Duration::from_secs(5);
-    app.core.dispatch(p, envelope, deadline).await.map(|_| ())
+    let text = note(by, start.elapsed(), agents);
+    keep_note(&app.core, p, visit.id, contact, since, text).await
 }
 /// What the contact keeps about it.
 fn note(by: By, took: Duration, agents: bool) -> String {
@@ -559,18 +551,74 @@ fn note(by: By, took: Duration, agents: bool) -> String {
         minutes.max(1)
     )
 }
-/// Visits that a crash left open are over. Runs once, before anybody can start one.
-pub async fn sweep(pool: &sqlx::PgPool, workspace: Id) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+/// What only a running process ends and a crash left open is over: visits, and the uses of access. Runs once,
+/// before anybody can start one. Whether a call that was on its way arrived stays unknown.
+pub async fn sweep(core: &Core, workspace: Id) -> Result<(), sqlx::Error> {
+    let mut tx = core.pool.begin().await?;
     sqlx::query("SELECT set_config('zack.workspace_id',$1,true)")
         .bind(workspace.to_string())
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE visits SET ended_at=now(),ended_by='server' WHERE workspace_id=$1 AND ended_at IS NULL")
-        .bind(workspace)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await
+    sqlx::query(
+        "UPDATE pass_uses SET ended_at=greatest(started_at,clock_timestamp())
+         WHERE workspace_id=$1 AND ended_at IS NULL",
+    )
+    .bind(workspace)
+    .execute(&mut *tx)
+    .await?;
+    // Their person writes the note, as at any other end. Without a sign-in of theirs nobody does.
+    let left: Vec<(Id, Id, Option<Id>, Option<Id>, Time)> = sqlx::query_as(&format!(
+        "UPDATE visits v SET ended_at=now(),ended_by='server' WHERE workspace_id=$1 AND ended_at IS NULL
+         RETURNING id,actor_id,contact_id,(SELECT c.id FROM connections c WHERE c.workspace_id=$1
+           AND c.actor_id=v.actor_id AND {} ORDER BY c.created_at DESC,c.id LIMIT 1),created_at",
+        zack_core::auth::signed_in_sql("c")
+    ))
+    .bind(workspace)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    for (id, actor, contact, connection, since) in left {
+        let (Some(contact), Some(connection)) = (contact, connection) else {
+            continue;
+        };
+        let p = Principal {
+            workspace,
+            actor,
+            connection,
+            private: false,
+        };
+        // Nobody knows how long it was.
+        let text = "Showed us their screen. The server restarted.".into();
+        if let Err(code) = keep_note(core, p, id, contact, since, text).await {
+            tracing::warn!(?code, "the end of a visit is not on its contact");
+        }
+    }
+    Ok(())
+}
+async fn keep_note(
+    core: &Core,
+    p: Principal,
+    visit: Id,
+    contact: Id,
+    since: Time,
+    text: String,
+) -> Result<(), ErrorCode> {
+    let input = Input::NoteSave(Box::new(NoteSaveInput {
+        id: visit,
+        expected: Rev::ZERO,
+        contact: Some(contact),
+        kind: None,
+        at: Some(since),
+        text: Some(text),
+        attendees: None,
+        archived: None,
+    }));
+    let envelope = Envelope {
+        input,
+        idempotency_key: Some(format!("visit-note-{visit}")),
+    };
+    let deadline = Deadline::now() + Duration::from_secs(5);
+    core.dispatch(p, envelope, deadline).await.map(|_| ())
 }
 
 /// Stays with a visit from its start to its end, whatever becomes of the two pages.
@@ -1249,7 +1297,12 @@ pub(crate) async fn seen(
     let visit = visit.ok_or_else(nobody)?;
     // An agent without its private view does not learn that a private contact exists.
     let contact = match visit.contact.as_ref().map(|c| c.0) {
-        Some(id) if visible(&mut tx, &viewer, "contact", id).await? => Some(id),
+        Some(id)
+            if names_contacts(&mut tx, p).await?
+                && visible(&mut tx, &viewer, "contact", id).await? =>
+        {
+            Some(id)
+        }
         _ => None,
     };
     drop(tx);

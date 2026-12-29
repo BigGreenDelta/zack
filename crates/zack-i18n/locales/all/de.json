@@ -1307,6 +1307,8 @@
   "hub.card_give": "Zugriff geben",
   "hub.card_gone": "Das gibt es nicht mehr, oder nur ein Inhaber oder Admin kann es öffnen. Es wurde nichts geändert.",
   "hub.card_no": "Nein",
+  "hub.card_no_why": "Oder sag Nein, und warum",
+  "hub.card_say_no": "Nein sagen",
   "hub.card_says": "{{name}} sagt dazu",
   "hub.card_with": "Mit",
   "hub.changed": "Geändert. Sieh sie dir an, bevor jemand sie nutzt",

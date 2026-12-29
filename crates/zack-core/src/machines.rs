@@ -4,6 +4,7 @@
 //! decides itself who comes in.
 use crate::access::{Why, because, db};
 use crate::{Tx, auth::signed_in_sql};
+use chrono::Utc;
 use sqlx::{Row, postgres::PgRow};
 use std::collections::HashMap;
 use zack_proto::{
@@ -88,6 +89,8 @@ fn screen(row: &PgRow) -> Screen {
     let said: Option<sqlx::types::Json<serde_json::Value>> = row.get("screen");
     let said = said.and_then(|said| serde_json::from_value(said.0).ok());
     let mut screen: Screen = said.unwrap_or_default();
+    // One whose time is over is over, also when its computer never came back to say so.
+    screen.turn = screen.turn.filter(|turn| turn.until > Utc::now());
     let stop: Option<Id> = row.get("screen_stop");
     if let Some(turn) = &mut screen.turn {
         turn.stopping = stop == Some(turn.id);
