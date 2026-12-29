@@ -276,7 +276,8 @@ fn active(lines: &[Value]) -> Vec<&Value> {
         .iter()
         .filter_map(|line| Some((line["uuid"].as_str()?, line)))
         .collect();
-    let last = lines.iter().rfind(said);
+    let named = |line: &&Value| said(line) && line["uuid"].is_string();
+    let last = lines.iter().rfind(named);
     let noted = lines
         .iter()
         .rev()
@@ -306,6 +307,8 @@ fn active(lines: &[Value]) -> Vec<&Value> {
         at(a) > at(b)
     };
     match goes_on || after(&late, &old) {
+        // A version that names no line says all of it in order.
+        true if late.is_empty() => lines.iter().filter(said).collect(),
         true => late,
         false => old,
     }
@@ -503,6 +506,7 @@ fn named(text: &str) -> (String, u64) {
         let ends = |c: char| c.is_whitespace() || "\"'`,;)".contains(c);
         let value = &value[..value.find(ends).unwrap_or(value.len())];
         let plain = value.is_empty() || value.starts_with(['$', '{', '<', '*', '[', '/']);
+        let plain = plain || value.contains(['(', '<']) || value.contains("::");
         let digit = value.len() >= 6 && value.contains(|c: char| c.is_ascii_digit());
         out.push_str(before);
         if is(&name.to_lowercase()) && !plain && (shouts && after.starts_with('=') || digit) {

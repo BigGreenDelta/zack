@@ -1188,7 +1188,13 @@ async fn another_person_reads_it_only_after_a_yes() {
     ] {
         let issue = shop.at_work().await;
         shop.speaks(w.ada_agent, &issue, &words).await.unwrap();
-        shop.moves(w.ada_agent, &issue, w.bob_agent, None).await;
+        shop.give(shop.ada, &issue, w.bob_agent).await;
+        let card = w.inbox(shop.bob).await;
+        let card = card.iter().find(|c| c["kind"] == "proposal").unwrap();
+        let takes = json!({"id":card["id"],"expected":card["rev"],"decision":"approve"});
+        w.ok(shop.bob, "proposal.resolve", takes).await;
+        let run = shop.held(w.ada_agent, &issue).await.unwrap().run;
+        shop.says(w.ada_agent, &issue, &run, None).await.unwrap();
         let ask: Vec<Id> = sqlx::query_scalar(
             "SELECT request_id FROM talk_shares WHERE workspace_id=$1 AND issue_id=$2",
         )
