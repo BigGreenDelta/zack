@@ -943,10 +943,14 @@ async fn leave_profile(store: &Store, id: &str, listener: bool) -> Result<()> {
     }
     let profile = profile?;
     if let Err(e) = revoke(&profile).await {
-        commands::print_line(&format!(
+        let message = format!(
             "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
             profile.origin
-        ))?;
+        );
+        if listener {
+            return Err(Error::invalid(message));
+        }
+        commands::print_line(&message)?;
     }
     lock.forget(profile, listener)
 }
