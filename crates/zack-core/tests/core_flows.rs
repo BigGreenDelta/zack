@@ -5483,3 +5483,44 @@ async fn today_and_next_follow_the_person_across_the_date_line() {
         );
     }
 }
+
+#[tokio::test]
+async fn next_skips_work_an_agent_handed_in_for_review() {
+    let w = World::new().await;
+    let agent = w.bob_agent;
+    w.policy(agent, json!({"complete":false})).await;
+    let assigned = |title: &str, priority: &str| {
+        w.issue_with(
+            w.bob,
+            json!({"title":title,"priority":priority,"assignee":agent.actor}),
+        )
+    };
+    w.issue(w.bob, "Test results").await;
+    let first = assigned("Handed in", "high").await;
+    let free = assigned("Free work", "medium").await;
+    let finish = |rev: &str| {
+        json!({"id":first["id"],"expected":rev,"status":"done",
+            "evidence":{"note":"See","source_ref":"Z-1","quote":"Test results"}})
+    };
+    assert_eq!(
+        w.ok(agent, "issue.transition", finish("1")).await["status"],
+        "in_review"
+    );
+    assert_eq!(
+        w.err(agent, "issue.transition", finish("2")).await,
+        Forbidden
+    );
+    assert_eq!(
+        w.ok(agent, "issue.next", json!({})).await["issue"]["id"],
+        free["id"]
+    );
+    w.ok(
+        w.bob,
+        "issue.update",
+        json!({"id":first["id"],"expected":"2","patch":{"assignee":w.bob.actor}}),
+    )
+    .await;
+    let review = w.ok(w.bob, "issue.next", json!({})).await;
+    assert_eq!(review["issue"]["id"], first["id"]);
+    assert_eq!(review["issue"]["status"], "in_review");
+}

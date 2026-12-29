@@ -73,7 +73,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 53 | `issue.today` | read | `zone?:str,P` | `{day:Date,items:Issue[],cursor?:str,total_count:uint}` | zack_read |
 | 54 | `issue.next` | read | `zone?:str` | `{issue?:Issue,reason:str}` | zack_read |
 
-`issue.next` picks one open assignment with no visible open prerequisite. Overdue work comes first, then work due today, in progress, carried over, planned for today, without a plan and planned for later. Priority, due date, planned day and issue number break ties. The reason names the group or explains an empty result. Neither read changes an assignment or starts work. Two sessions of the same agent can receive the same issue because there is no per-session claim.
+`issue.next` picks one open assignment with no visible open prerequisite. It skips `in_review` assignments for agents while a person can still receive their own review work. Overdue work comes first, then work due today, in progress, carried over, planned for today, without a plan and planned for later. Priority, due date, planned day and issue number break ties. The reason names the group or explains an empty result. Neither read changes an assignment or starts work. Two sessions of the same agent can receive the same issue because there is no per-session claim.
 
 `issue.today` lists the caller's open assignments due or overdue, planned for today, then carried over from earlier days. Each appears once, in issue number order within its group.
 

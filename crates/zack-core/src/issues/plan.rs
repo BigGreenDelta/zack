@@ -99,7 +99,8 @@ pub(crate) async fn next(
                  WHEN i.status='in_progress' THEN 3 WHEN i.planned_on < $5 THEN 4
                  WHEN i.planned_on = $5 THEN 5 WHEN i.planned_on IS NULL THEN 6 ELSE 7 END AS rank
          FROM issues i WHERE i.workspace_id=$1 AND i.assignee_id=$2
-           AND i.status NOT IN ('done','canceled') AND NOT i.withdrawn AND ",
+           AND i.status NOT IN ('done','canceled') AND NOT i.withdrawn
+           AND ($6 OR i.status<>'in_review') AND ",
         issue_live!(),
         " AND ",
         issue_visible!(),
@@ -114,6 +115,7 @@ pub(crate) async fn next(
     .bind(viewer.owner)
     .bind(viewer.delegated)
     .bind(day)
+    .bind(viewer.human)
     .fetch_optional(&mut **tx)
     .await
     .map_err(db)?;
