@@ -329,7 +329,7 @@ def person(**more):
     path = "/usr/bin:/bin:/usr/sbin:/sbin" if MAC else os.environ["PATH"]
     path = [p for p in path.split(":") if pathlib.Path(p) != HOME / ".local/bin"]
     names = ("HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR",
-             "DBUS_SESSION_BUS_ADDRESS")
+             "DBUS_SESSION_BUS_ADDRESS", "ZACK_CREDENTIAL_STORE")
     return {**{n: os.environ[n] for n in names if n in os.environ}, "PATH": ":".join(path), **more}
 
 
@@ -663,6 +663,8 @@ def one_zack(site, work, packages):
 
 
 def prove(work, packages, server, cli):
+    check(person().get("ZACK_CREDENTIAL_STORE") == os.environ.get("ZACK_CREDENTIAL_STORE"),
+          "the installer inherits the chosen credential store")
     for name, text in MINE.items():
         path = HOME / name
         if path.exists():

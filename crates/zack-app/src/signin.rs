@@ -1,6 +1,8 @@
 //! Sign-in from inside the app. One approval in the browser covers this window and, through the
 //! `zack` command next to it, every agent client on this computer. The person's own sign-in lives
 //! in a file of its own, so no agent profile is ever opened as a person.
+mod credentials;
+
 use crate::sync::{Login, canonical_origin, http_client};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Duration, Utc};
@@ -266,6 +268,7 @@ impl Agents {
 }
 
 async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> {
+    zack_credentials::check(false)?;
     let origin = &options.origin;
     let http = http_client(origin)?;
     let had = agents_here(&options.root);
@@ -403,7 +406,7 @@ async fn sign_in(options: &Options, tell: &impl Fn(News)) -> Result<(), String> 
         let text = if had { UNKNOWN } else { UNFINISHED };
         save(&question(&path), &json!({"text":text})).map_err(saved)?;
     }
-    save(&path, &profile).map_err(saved)?;
+    credentials::install(&path, profile)?;
     let login = Login::from_profile(&path)?;
 
     let person = login.profile.as_ref().map(|p| p.actor_id.to_string());
@@ -623,7 +626,7 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
     if path.parent().and_then(Path::file_name) != Some("app".as_ref()) {
         return;
     }
-    let read = || -> Option<Value> { serde_json::from_slice(&std::fs::read(path).ok()?).ok() };
+    let read = || credentials::read(path);
     let due = |v: &Value| match stale {
         Some(old) => v["access_token"] == old,
         None => {
@@ -654,6 +657,24 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
     let (Some(key), false) = (key, refresh.is_empty()) else {
         return;
     };
+    if v["credential_store"].is_null()
+        && let Err(e) = credentials::persist(path, &mut v)
+    {
+        tracing::warn!("sign-in not moved: {e}");
+        return;
+    }
+    let rotation = match zack_credentials::Refresh::begin(v.clone()) {
+        Ok(rotation) => rotation,
+        Err(e) => {
+            tracing::warn!("sign-in not renewed: {e}");
+            return;
+        }
+    };
+    let persist = |v| {
+        rotation.save(v, |metadata| {
+            save(path, metadata).map_err(|e| e.to_string())
+        })
+    };
     let key = SigningKey::from_bytes(&key);
     let origin = text(&v, "origin");
     let open = |v: &Value| {
@@ -680,21 +701,21 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
                 }
                 v["token_expires_at"] = expiry(&new).into();
                 v.as_object_mut().map(|o| o.remove("refresh_unknown_since"));
-                if let Err(e) = save(path, &v) {
+                if let Err(e) = persist(v) {
                     tracing::warn!("sign-in not saved: {e}");
                 }
                 return;
             }
             Posted::Refused(e) if e == "invalid_grant" => {
                 v["refresh_token"] = "".into();
-                let _ = save(path, &v);
+                let _ = credentials::persist(path, &mut v);
                 return;
             }
             Posted::Refused(_) | Posted::Lost { sent: false } => return,
             Posted::Lost { sent: true } => {
                 if open(&v).is_none() {
                     v["refresh_unknown_since"] = began.into();
-                    let _ = save(path, &v);
+                    let _ = persist(v.clone());
                 }
             }
         }
@@ -702,7 +723,7 @@ pub async fn renew(http: &reqwest::Client, path: &Path, stale: Option<&str>) {
     }
     if over(&v) {
         v["refresh_token"] = "".into();
-        let _ = save(path, &v);
+        let _ = credentials::persist(path, &mut v);
     }
 }
 

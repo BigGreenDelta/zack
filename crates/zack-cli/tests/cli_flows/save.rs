@@ -20,7 +20,13 @@ fn speech(id: u8, text: &str) -> Value {
 fn log(rows: &[Value]) -> String {
     rows.iter().map(|v| format!("{v}\r\n")).collect()
 }
-fn receipt(call: &Call) -> Answer {
+#[cfg(target_os = "linux")]
+pub(super) fn save_example(bench: &Bench) -> tokio::process::Command {
+    let rows = [speech(1, "Private message"), speech(2, "/save Private note")];
+    bench.home.write(CLAUDE, &log(&rows));
+    save(bench)
+}
+pub(super) fn receipt(call: &Call) -> Answer {
     let input: zack_proto::SavedAddInput = serde_json::from_slice(&call.body).unwrap();
     let id = Id::from_u128(input.part.into());
     ok(json!({"id":id,"rev":"1","url":format!("/wiki/saved/{id}")}))
@@ -28,7 +34,7 @@ fn receipt(call: &Call) -> Answer {
 fn link(mock: &Mock, n: u128) -> String {
     format!("{}/wiki/saved/{}", mock.origin, Id::from_u128(n))
 }
-fn checkpoint(bench: &Bench) -> Value {
+pub(super) fn checkpoint(bench: &Bench) -> Value {
     let state = tree(&bench.store.dir(PROFILE).unwrap());
     let bytes = state
         .iter()
