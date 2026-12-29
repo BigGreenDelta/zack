@@ -8,6 +8,15 @@ For programs that only have a window. An agent sees the screen of one of your co
 2. For an agent on another computer, also run `zack computer agents on` there.
 3. Tell the agent what to do. A card shows which agent asks and for which job. Choose **Look only** or **Look and act**, for 1 hour or 8 hours.
 
+<p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="media/screen-phone-dark.webp">
+  <source media="(max-width: 600px)" srcset="media/screen-phone-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="media/screen-dark.webp">
+  <img src="media/screen-light.webp" alt="A card. Claude Code on studio wants to use the screen of web-2: open the invoice from the printer shop in the mail program and save it under Taxes 2026. It sees everything that is open there. The buttons say 1 hour, 8 hours, Look only, Look and act, No." width="100%">
+</picture>
+</p>
+
 The agent sees everything that is open on that screen, and its pictures usually go to the maker of its model. Close what is private first.
 
 ## Stop

@@ -2,6 +2,15 @@
 
 Press <kbd>T</kbd> on an issue to start the timer, and again to stop it. You have one timer, the same on every device. It is at the bottom of the sidebar.
 
+<p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="media/time-phone-dark.webp">
+  <source media="(max-width: 600px)" srcset="media/time-phone-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="media/time-dark.webp">
+  <img src="media/time-light.webp" alt="The week in Zack. Each row is an issue or a project with its hours for each day, and below them the total, what of it is billable, and the hours of the agents apart." width="100%">
+</picture>
+</p>
+
 **Forgot to start?** Under **Time**, type a phrase at the top: `1:30 yesterday Z-12 call with the customer`. A phrase without a time starts the timer. In your week, you can also press a cell and type how long.
 
 **Forgot to stop?** If a timer runs for more than ten hours, or while the computer slept, Zack asks once when it should have stopped.

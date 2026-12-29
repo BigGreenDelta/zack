@@ -2,6 +2,15 @@
 
 **Access** in the app, or `/access` on your server, lists everything that is open: your computers, services, folders, keys, and customers who show you their screen. Each line says who may use it, how far, and until when.
 
+<p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="media/access-phone-dark.webp">
+  <source media="(max-width: 600px)" srcset="media/access-phone-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="media/access-dark.webp">
+  <img src="media/access-light.webp" alt="The list under Access. Computers and services, each with who may use it, what they may do and when that ends. Every line has a button End." width="100%">
+</picture>
+</p>
+
 **End** closes it at the first press. Removing a computer asks once more.
 
 Nothing is opened on this page without you. Whatever gives an agent or a person a way in starts closed, or open to you alone, and is opened in the browser or at the computer itself. An agent cannot do that.
