@@ -373,6 +373,12 @@ impl Rotation {
         if disk.access_token != *self.stale && !expires_within(&disk, REFRESH_AHEAD) {
             return Ok(disk);
         }
+        // Publish the keyring reference before the server can spend a legacy file token.
+        // A failed migration therefore leaves the original generation valid.
+        if disk.credential_store.is_none() {
+            lock.save(&disk)?;
+            disk = pinned(lock.load()?, self.connection)?;
+        }
         let mut reply = self.request(&lock, &mut disk).await?;
         disk.replace_credentials(
             std::mem::take(&mut reply.access_token),

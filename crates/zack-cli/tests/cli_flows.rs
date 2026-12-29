@@ -9,6 +9,9 @@ mod script;
 #[cfg_attr(unix, path = "common/unix.rs")]
 #[cfg_attr(windows, path = "common/windows.rs")]
 mod system;
+#[cfg(target_os = "linux")]
+#[path = "common/keyring.rs"]
+mod keyring;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{Value, json};
@@ -845,6 +848,10 @@ async fn concurrent_refreshes_rotate_once() {
     let bench = Bench::new();
     let mock = bench.mock(rotating()).await;
     bench.sign_in(&mock.origin, 30);
+    check_rotation(&bench, &mock).await;
+}
+
+async fn check_rotation(bench: &Bench, mock: &Mock) {
     // Independent clients stand in for the daemon and MCP, real processes for the CLI.
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..12 {
