@@ -1,7 +1,8 @@
 //! The customers on the phone: what a salesperson does between two visits, and what nobody else may.
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 
-/// The team of one salesperson, with a company, a person there and a deal.
+/// The team of one salesperson, with a firm, a person there and its stage.
 struct Round {
     lab: Lab,
     mara: Id,
@@ -19,6 +20,24 @@ async fn put(lab: &Lab, cookie: &str, op: &str, input: Value) -> Value {
 async fn read(lab: &Lab, cookie: &str, op: &str, input: Value) -> Value {
     lab.browser_op(cookie, op, &input).await.is(200).json()["data"].clone()
 }
+/// The words of a page, without its styles and tags.
+fn words_of(body: &str) -> String {
+    let body = body.split("<body").nth(1).unwrap_or(body);
+    let mut out = String::new();
+    let mut inside = false;
+    for c in body.chars() {
+        match c {
+            '<' => inside = true,
+            '>' => {
+                inside = false;
+                out.push(' ');
+            }
+            c if !inside => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
 
 impl Round {
     async fn new() -> Self {
@@ -30,7 +49,7 @@ impl Round {
             &lab,
             &cookie,
             "company.save",
-            json!({"id":company,"expected":"0","name":"Nordwind Optik","city":"Kiel",
+            json!({"id":company,"expected":"0","name":"Nordwind Optik",
                    "phone":"+49 431 55 20","domain":"nordwind.example"}),
         )
         .await;
@@ -47,8 +66,8 @@ impl Round {
             &lab,
             &cookie,
             "deal.save",
-            json!({"id":deal,"expected":"0","name":"New till for two shops","cents":1_250_000,
-                   "currency":"EUR","companies":[company],"contacts":[anna],"owner":mara}),
+            json!({"id":deal,"expected":"0","name":"New till for two shops",
+                   "companies":[company],"contacts":[anna],"owner":mara}),
         )
         .await;
         Self {
@@ -66,10 +85,10 @@ impl Round {
         check_page(path, &page);
         page
     }
-    fn anna_path(&self) -> String {
-        format!("/crm/contact/{}", self.anna)
+    fn firm(&self) -> String {
+        format!("/crm/company/{}", self.company)
     }
-    /// Fills in the form of a page as it came.
+    /// Fills in a form of a page as it came.
     async fn press(&self, path: &str, fields: &[(&str, &str)]) -> Res {
         let csrf = self.page(path).await.hidden("csrf");
         let mut all = vec![("csrf", csrf.as_str())];
@@ -77,24 +96,29 @@ impl Round {
         self.lab.submit(path, &self.cookie, &all).await
     }
     async fn notes(&self) -> Vec<Value> {
-        let found = read(
-            &self.lab,
-            &self.cookie,
-            "note.list",
-            json!({"contact":self.anna}),
-        )
-        .await;
+        let input = json!({"company":self.company});
+        let found = read(&self.lab, &self.cookie, "note.list", input).await;
         found["items"].as_array().unwrap().clone()
     }
     async fn issues(&self) -> Vec<Value> {
         let found = read(&self.lab, &self.cookie, "issue.list", json!({})).await;
         found["items"].as_array().unwrap().clone()
     }
+    async fn deals(&self) -> Vec<Value> {
+        let found = read(&self.lab, &self.cookie, "deal.list", json!({})).await;
+        found["items"].as_array().unwrap().clone()
+    }
+    async fn stage(&self, name: &str) -> String {
+        let setup = read(&self.lab, &self.cookie, "crm.setup", json!({"of":"deal"})).await;
+        let stages = setup["pipelines"][0]["stages"].as_array().unwrap();
+        let found = stages.iter().find(|s| s["name"] == name).unwrap();
+        found["id"].as_str().unwrap().to_owned()
+    }
     async fn writes(&self) -> i64 {
         self.lab
             .count(
                 "SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op IN
-                 ('note.save','issue.create','issue.transition','deal.save')",
+                 ('note.save','issue.create','deal.save')",
             )
             .await
     }
@@ -108,56 +132,163 @@ impl Round {
 }
 
 #[tokio::test]
-async fn the_start_page_leads_to_one_list_that_finds_and_rings() {
+async fn one_line_leads_to_one_list_by_stage() {
     let round = Round::new().await;
     let start = round.lab.get("/", &round.cookie).await.is(200).body;
     assert!(start.contains("<a href=\"/crm\">Customers</a>"), "{start}");
-    let contacts = round.page("/crm").await.body;
-    assert!(contacts.contains("Anna Berger"));
-    assert!(contacts.contains("href=\"tel:+491701234567\""));
-    assert!(contacts.contains(&format!("href=\"/crm/contact/{}\"", round.anna)));
-    let companies = round.page("/crm?show=companies").await.body;
-    assert!(companies.contains("Nordwind Optik") && companies.contains("Kiel"));
-    assert!(companies.contains("href=\"tel:+494315520\""));
-    let deals = round.page("/crm?show=deals").await.body;
-    assert!(deals.contains("New till for two shops") && deals.contains("12,500\u{a0}EUR"));
-    assert!(deals.contains("Nordwind Optik · Appointment"));
-    for (path, there, gone) in [
-        ("/crm?q=berger", "Anna Berger", "Nothing found"),
-        ("/crm?q=zebra", "Nothing found", "Anna Berger"),
-        (
-            "/crm?show=companies&q=nordwind",
-            "Nordwind Optik",
-            "Nothing found",
-        ),
-        ("/crm?show=deals&q=zebra", "Nothing found", "New till"),
-    ] {
-        let body = round.page(path).await.body;
-        assert!(body.contains(there) && !body.contains(gone), "{path}");
+    let list = round.page("/crm").await.body;
+    assert!(
+        list.contains("<h2>Appointment <span>1</span></h2>"),
+        "{list}"
+    );
+    let row = format!("href=\"{}\"", round.firm());
+    assert!(list.contains(&row));
+    assert!(list.contains("<b>Nordwind Optik</b> <span>Anna Berger</span>"));
+    assert!(list.contains("No next step"));
+    // The deal has no name on the screen, and no record has its kind on it.
+    let said = words_of(&list);
+    for word in ["New till", "Contact", "Company", "Deal", "Lead"] {
+        assert!(!said.contains(word), "{word}");
     }
+    // A second open one of the same firm is a second row, which its name tells apart.
+    put(
+        &round.lab,
+        &round.cookie,
+        "deal.save",
+        json!({"id":Id::new_v4(),"expected":"0","name":"Second shop","companies":[round.company]}),
+    )
+    .await;
+    let list = round.page("/crm").await.body;
+    assert_eq!(list.matches(&row).count(), 2);
+    assert!(list.contains("<b>Nordwind Optik</b> <span>Second shop</span>"));
+
+    // Found by the firm, by the person and by what the deal is called, once, with its stage.
+    for q in ["nordwind", "berger", "two+shops"] {
+        let body = round.page(&format!("/crm?q={q}")).await.body;
+        assert_eq!(body.matches(&row).count(), 1, "{q}: {body}");
+        assert!(body.contains("<em>Appointment</em>"), "{q}");
+    }
+    assert!(
+        round
+            .page("/crm?q=zebra")
+            .await
+            .body
+            .contains("Nothing found")
+    );
     // Markup that somebody typed stays text.
     let odd = round.page("/crm?q=%22%3E%3Cscript%3E").await.body;
     assert!(odd.contains("&quot;&gt;&lt;script&gt;"));
 }
 
 #[tokio::test]
-async fn a_call_and_the_next_step_are_one_form() {
+async fn won_lost_and_without_a_stage_are_folded_and_found() {
     let round = Round::new().await;
-    let path = round.anna_path();
+    let lab = &round.lab;
+    let (bare, alone) = (Id::new_v4(), Id::new_v4());
+    let input = json!({"id":bare,"expected":"0","name":"Quiet Harbour"});
+    put(lab, &round.cookie, "company.save", input).await;
+    let input = json!({"id":alone,"expected":"0","name":"Jonas Alone","phone":"+49 171 000"});
+    put(lab, &round.cookie, "contact.save", input).await;
+    let list = round.page("/crm").await.body;
+    assert!(!list.contains("Quiet Harbour") && !list.contains("Jonas Alone"));
+    assert!(list.contains("href=\"/crm?rest=all\">Won, lost, without a stage</a>"));
+    let rest = round.page("/crm?rest=all").await.body;
+    assert!(rest.contains("No stage"));
+    assert!(rest.contains(&format!("href=\"/crm/company/{bare}\"")));
+    assert!(rest.contains(&format!("href=\"/crm/contact/{alone}\"")));
+    assert!(!rest.contains("Nordwind"));
+    assert!(
+        round
+            .page("/crm?q=quiet")
+            .await
+            .body
+            .contains("<em>No stage</em>")
+    );
+
+    // A person without a firm is a customer, and the first tap on a stage gives them one.
+    let path = format!("/crm/contact/{alone}");
     let page = round.page(&path).await.body;
+    assert!(page.contains("href=\"tel:+49171000\"") && page.contains("No stage"));
+    let qualified = round.stage("Qualified").await;
+    let fields = [("stage", qualified.as_str()), ("deal", ""), ("rev", "")];
+    round.press(&path, &fields).await.is(303);
+    let list = round.page("/crm").await.body;
+    assert!(list.contains("<h2>Qualified <span>1</span></h2>"), "{list}");
+    assert!(list.contains("<b>Jonas Alone</b>"));
+
+    // One tap moves the firm on; once won it leaves the list and is under the fold.
+    let won = round.stage("Won").await;
+    let deal = round.deal.to_string();
+    let rev = round
+        .deals()
+        .await
+        .iter()
+        .find(|d| d["id"] == json!(round.deal))
+        .unwrap()["rev"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let fields = [("stage", won.as_str()), ("deal", &deal), ("rev", &rev)];
+    round.press(&round.firm(), &fields).await.is(303);
+    assert!(!round.page("/crm").await.body.contains("Nordwind"));
+    let rest = round.page("/crm?rest=all").await.body;
+    assert!(rest.contains("<h2>Won <span>1</span></h2>") && rest.contains("Nordwind"));
+    // The history says who moved it where.
+    let page = round.page(&round.firm()).await.body;
+    assert!(page.contains("Appointment → Won · mara · Today"), "{page}");
+    // A page that was open before it was moved moves nothing.
+    let lost = round.stage("Lost").await;
+    let fields = [("stage", lost.as_str()), ("deal", &deal), ("rev", &rev)];
+    let page = round.press(&round.firm(), &fields).await.is(409);
+    assert!(page.body.contains("Nothing was saved"), "{}", page.body);
+}
+
+#[tokio::test]
+async fn one_page_holds_the_customer() {
+    let round = Round::new().await;
+    let page = round.page(&round.firm()).await.body;
+    let order = [
+        "<h1>Nordwind Optik</h1>",
+        "Appointment</summary>",
+        "class=\"charge\">Assignee: mara<",
+        "<h2>Next steps</h2>",
+        "<h2>People</h2>",
+        "<h2>History</h2>",
+        "<textarea",
+        "Then …",
+    ];
+    let at: Vec<usize> = order
+        .iter()
+        .map(|part| page.find(part).unwrap_or_else(|| panic!("{part}\n{page}")))
+        .collect();
+    assert!(at.is_sorted(), "{at:?}");
     assert!(page.contains("href=\"tel:+491701234567\""));
     assert!(page.contains("href=\"mailto:anna@nordwind.example\""));
-    assert!(page.contains("Nordwind Optik"));
-    assert!(page.contains("name=\"kind\" value=\"call\" checked"));
+    assert!(page.contains("href=\"tel:+494315520\""));
+    let said = words_of(&page);
+    for word in ["Contact", "Company", "Deal", "Lead"] {
+        assert!(!said.contains(word), "{word}");
+    }
+    // Who belongs to a firm has no page of their own.
+    let person = round
+        .lab
+        .get(&format!("/crm/contact/{}", round.anna), &round.cookie)
+        .await
+        .is(303);
+    assert_eq!(person.header("location"), round.firm());
+}
+
+#[tokio::test]
+async fn what_was_said_and_what_comes_next_are_one_box() {
+    let round = Round::new().await;
+    let path = round.firm();
     let csrf = round.page(&path).await.hidden("csrf");
     let fields = [
         ("csrf", csrf.as_str()),
         ("action", "log"),
         ("kind", "call"),
-        ("outcome", "connected"),
         ("text", "Wants the offer for two tills.\r\nBudget is fine."),
-        ("then", "Send the offer"),
-        ("due", "1"),
+        ("then", "send the offer tomorrow"),
     ];
     let done = round
         .lab
@@ -174,17 +305,12 @@ async fn a_call_and_the_next_step_are_one_form() {
         notes[0]["text"],
         "Wants the offer for two tills.\nBudget is fine."
     );
-    // With the person also their company and the open deal, as in the app.
-    assert_eq!(notes[0]["about"]["companies"], json!([round.company]));
-    assert_eq!(notes[0]["about"]["deals"], json!([round.deal]));
     let tasks = round.issues().await;
     assert_eq!(tasks.len(), 1);
     let task = &tasks[0];
     assert_eq!(task["title"], "Send the offer");
-    assert_eq!(task["task"], "todo");
     assert_eq!(task["due_on"], round.today(1).await);
     assert_eq!(task["assignee"], json!(round.mara));
-    assert_eq!(task["about"]["contacts"], json!([round.anna]));
     assert_eq!(task["about"]["companies"], json!([round.company]));
     assert_eq!(task["about"]["deals"], json!([round.deal]));
     // The same form again is the same write.
@@ -198,71 +324,58 @@ async fn a_call_and_the_next_step_are_one_form() {
         (1, 1)
     );
 
-    let page = round.page(&format!("{path}?ok=saved")).await.body;
-    assert!(page.contains("Saved."));
-    assert!(page.contains("Call</b> · Reached") && page.contains("Budget is fine."));
-    // What comes next is an ordinary issue, finished on its own page.
-    let issue = format!("/issues/{}", task["id"].as_str().unwrap());
-    assert!(page.contains("Coming up") && page.contains(&format!("href=\"{issue}\"")));
-    let issue = round.lab.get(&issue, &round.cookie).await.is(200).body;
-    assert!(issue.contains("Send the offer") && issue.contains("Mark as done"));
-}
-
-#[tokio::test]
-async fn a_step_alone_and_a_note_alone() {
-    let round = Round::new().await;
-    let path = round.anna_path();
-    // Only a day: the issue says whom to call.
-    round
-        .press(&path, &[("action", "log"), ("kind", "call"), ("due", "7")])
-        .await
-        .is(303);
-    assert!(round.notes().await.is_empty());
-    let first = round.issues().await[0].clone();
-    assert_eq!(first["title"], "Call Anna Berger");
-    assert_eq!(first["task"], "call");
-    assert_eq!(first["due_on"], round.today(7).await);
-    // A call that only has a result, and a day said in the line.
-    let fields = [
-        ("action", "log"),
-        ("kind", "call"),
-        ("outcome", "no_answer"),
-        ("then", "Try again friday"),
-    ];
+    // A call nobody took needs no word.
+    let fields = [("action", "log"), ("kind", "missed")];
     round.press(&path, &fields).await.is(303);
     let notes = round.notes().await;
     assert_eq!(notes[0]["outcome"], "no_answer");
-    assert_eq!(notes[0]["title"], "Call");
-    let issues = round.issues().await;
-    let again = issues.iter().find(|i| i["title"] == "Try again").unwrap();
-    // A new issue starts where every new issue does, as in the app.
-    assert_eq!(again["status"], "triage");
-    assert!(again["due_on"].is_string());
-    // A note alone, then a step with a day typed in the form.
-    let fields = [
-        ("action", "log"),
-        ("kind", "note"),
-        ("text", "Moves in May."),
-    ];
+    // One line under the next steps adds one, with or without a day.
+    let fields = [("action", "step"), ("step", "Bring the samples")];
     round.press(&path, &fields).await.is(303);
-    assert_eq!(round.notes().await.len(), 2);
-    let fields = [
-        ("action", "log"),
-        ("kind", "note"),
-        ("then", "Visit"),
-        ("day", "2031-03-04"),
-    ];
-    round.press(&path, &fields).await.is(303);
-    let issues = round.issues().await;
-    let visit = issues.iter().find(|i| i["title"] == "Visit").unwrap();
-    assert_eq!(visit["due_on"], "2031-03-04");
+    assert_eq!(round.issues().await.len(), 2);
+
+    let page = round.page(&format!("{path}?ok=saved")).await.body;
+    assert!(page.contains("Saved."));
+    assert!(page.contains("Budget is fine.") && page.contains("<small>No answer · mara · Today"));
+    assert!(page.contains("Send the offer") && page.contains("Bring the samples"));
+    // The list shows the one with the day, and that there is one more.
+    let list = round.page("/crm").await.body;
+    assert!(
+        list.contains(
+            "<i>Send the offer</i><span class=\"day\">+1</span><span class=\"day\">Tomorrow</span>"
+        ),
+        "{list}"
+    );
+
+    // What comes next is an ordinary issue: its page and its rows carry the customer's name.
+    let id = task["id"].as_str().unwrap();
+    let issue = round.page(&format!("/issues/{id}")).await.body;
+    let link = format!("<a class=\"cust\" href=\"{path}\">Nordwind Optik</a>");
+    assert!(
+        issue.contains("<dt>Customer</dt>") && issue.contains(&link),
+        "{issue}"
+    );
+    for rows in ["/find?show=mine", "/find?show=triage", "/find?q=offer"] {
+        let page = round.page(rows).await;
+        assert!(page.body.contains(&link), "{rows}: {}", page.body);
+        // Every style of the page, also the one that came with the name, is one the policy allows.
+        let policy = page.header("content-security-policy");
+        for style in page.body.split("<style>").skip(1) {
+            let style = style.split("</style>").next().unwrap();
+            let hash = STANDARD.encode(keys::sha256(style.as_bytes()));
+            assert!(
+                policy.contains(&format!("'sha256-{hash}'")),
+                "{rows}: {style}"
+            );
+        }
+    }
+
     // Nothing said and nothing planned writes nothing, and says so with the form again.
     let before = round.writes().await;
-    let page = round
-        .press(&path, &[("action", "log"), ("kind", "call")])
-        .await
-        .is(400);
-    assert!(page.body.contains("Write what was said"));
+    let page = round.press(&path, &[("action", "log")]).await.is(400);
+    assert!(page.body.contains("Write what happened"));
+    let page = round.press(&path, &[("action", "step")]).await.is(400);
+    assert!(page.body.contains("Write what happened"));
     let long = "x".repeat(4001);
     let page = round
         .press(&path, &[("action", "log"), ("text", &long)])
@@ -270,28 +383,6 @@ async fn a_step_alone_and_a_note_alone() {
         .is(413);
     assert!(page.body.contains(&long), "what was typed comes back");
     assert_eq!(round.writes().await, before);
-}
-
-#[tokio::test]
-async fn a_deal_rings_its_people() {
-    let round = Round::new().await;
-    let path = format!("/crm/deal/{}", round.deal);
-    let page = round.page(&path).await.body;
-    assert!(page.contains("12,500\u{a0}EUR") && page.contains("Appointment"));
-    // A deal has no number: its person stands ready above the form, and a call is a call to them.
-    assert!(page.find("href=\"tel:+491701234567\"").unwrap() < page.find("<textarea").unwrap());
-    assert!(page.contains("name=\"kind\" value=\"call\" checked"));
-    round
-        .press(&path, &[("action", "log"), ("kind", "call"), ("due", "1")])
-        .await
-        .is(303);
-    assert_eq!(round.issues().await[0]["title"], "Call Anna Berger");
-    // The company has a number of its own: its people follow the history.
-    let company = round.page(&format!("/crm/company/{}", round.company)).await;
-    assert!(company.body.contains("href=\"tel:+494315520\""));
-    let history = company.body.find("id=\"history\"").unwrap();
-    let person = format!("href=\"/crm/contact/{}\"", round.anna);
-    assert!(company.body.find(&person).unwrap() > history);
 }
 
 #[tokio::test]
@@ -310,17 +401,15 @@ async fn somebody_elses_private_customer_is_nowhere() {
     )
     .await;
     let path = format!("/crm/contact/{secret}");
-    for cookie in [&round.cookie] {
-        lab.get(&path, cookie).await.is(404);
-        for list in ["/crm", "/crm?q=NOORSECRET"] {
-            let body = lab.get(list, cookie).await.is(200).body;
-            assert!(!body.contains("NOORSECRET Person"), "{list}");
-        }
-        // A form with a token of another page, sent to the hidden record.
-        let csrf = round.page(&round.anna_path()).await.hidden("csrf");
-        let fields = [("csrf", csrf.as_str()), ("action", "log"), ("text", "mine")];
-        lab.submit(&path, cookie, &fields).await.is(404);
+    lab.get(&path, &round.cookie).await.is(404);
+    for list in ["/crm", "/crm?q=NOORSECRET", "/crm?rest=all"] {
+        let body = lab.get(list, &round.cookie).await.is(200).body;
+        assert!(!body.contains("NOORSECRET Person"), "{list}");
     }
+    // A form with a token of another page, sent to the hidden record.
+    let csrf = round.page(&round.firm()).await.hidden("csrf");
+    let fields = [("csrf", csrf.as_str()), ("action", "log"), ("text", "mine")];
+    lab.submit(&path, &round.cookie, &fields).await.is(404);
     let theirs_page = lab.get(&path, &theirs).await.is(200);
     assert!(theirs_page.body.contains("NOORSECRET Person"));
     // What the owner writes about it stays with them.
@@ -333,16 +422,17 @@ async fn somebody_elses_private_customer_is_nowhere() {
         ("then", "NOORSECRET step"),
     ];
     lab.submit(&path, &theirs, &fields).await.is(303);
-    for list in ["/crm", "/find", "/", &round.anna_path()] {
+    for list in ["/crm", "/find", "/find?q=NOORSECRET", "/", &round.firm()] {
         let body = lab.get(list, &round.cookie).await.is(200).body;
-        assert!(!body.contains("NOORSECRET"), "{list}");
+        let body = body.replace("value=\"NOORSECRET\"", "");
+        assert!(!body.contains("NOORSECRET"), "{list}: {body}");
     }
     // Ids of something that was never there look the same.
     for path in [
         format!("/crm/contact/{}", Id::new_v4()),
         format!("/crm/company/{}", round.anna),
         "/crm/contact/nonsense".into(),
-        format!("/crm/robot/{}", round.anna),
+        format!("/crm/deal/{}", round.deal),
     ] {
         lab.get(&path, &round.cookie).await.is(404);
     }
@@ -352,24 +442,34 @@ async fn somebody_elses_private_customer_is_nowhere() {
 async fn switched_off_there_is_no_way_in() {
     let round = Round::new().await;
     let lab = &round.lab;
-    let csrf = round.page(&round.anna_path()).await.hidden("csrf");
+    let fields = [("action", "step"), ("step", "Visit")];
+    round.press(&round.firm(), &fields).await.is(303);
+    let csrf = round.page(&round.firm()).await.hidden("csrf");
+    let issue = round.issues().await[0]["id"].as_str().unwrap().to_owned();
     lab.exec("INSERT INTO workspace_parts(workspace_id,id,off) VALUES($1,$1,ARRAY['contacts'])")
         .await;
     for path in [
         "/crm".to_owned(),
-        "/crm?show=deals".to_owned(),
-        round.anna_path(),
-        format!("/crm/company/{}", round.company),
+        "/crm?q=nordwind".to_owned(),
+        round.firm(),
+        format!("/crm/contact/{}", round.anna),
     ] {
         let page = lab.get(&path, &round.cookie).await.is(403);
-        assert!(page.body.contains("Contacts are switched off"), "{path}");
+        assert!(page.body.contains("Customers are switched off"), "{path}");
         assert!(!page.body.contains("Anna Berger") && !page.body.contains("Nordwind"));
     }
     let inbox = lab.get("/", &round.cookie).await.is(200).body;
     assert!(!inbox.contains("href=\"/crm\""));
+    for path in [format!("/issues/{issue}"), "/find?show=mine".into()] {
+        let body = round.page(&path).await.body;
+        assert!(
+            body.contains("Visit") && !body.contains("Nordwind"),
+            "{path}"
+        );
+    }
     let before = round.writes().await;
     let fields = [("csrf", csrf.as_str()), ("action", "log"), ("text", "x")];
-    lab.submit(&round.anna_path(), &round.cookie, &fields)
+    lab.submit(&round.firm(), &round.cookie, &fields)
         .await
         .is(403);
     assert_eq!(round.writes().await, before);
@@ -379,7 +479,7 @@ async fn switched_off_there_is_no_way_in() {
 async fn a_forged_form_writes_nothing_and_a_lost_sign_in_loses_nothing() {
     let round = Round::new().await;
     let lab = &round.lab;
-    let path = round.anna_path();
+    let path = round.firm();
     let csrf = round.page(&path).await.hidden("csrf");
     let start = round.writes().await;
     let page = lab
@@ -391,18 +491,6 @@ async fn a_forged_form_writes_nothing_and_a_lost_sign_in_loses_nothing() {
         .await
         .is(403);
     assert!(page.body.contains("Kept words"));
-    // A token of another page is no token of this one.
-    let other = round
-        .page(&format!("/crm/deal/{}", round.deal))
-        .await
-        .hidden("csrf");
-    lab.submit(
-        &path,
-        &round.cookie,
-        &[("csrf", &other), ("action", "log"), ("text", "x")],
-    )
-    .await
-    .is(403);
     // From another site.
     let body = format!("csrf={csrf}&action=log&text=x");
     let request = Request::post(&path)
@@ -461,16 +549,16 @@ async fn german_and_a_long_history_stay_within_a_page() {
             lab,
             &round.cookie,
             "note.save",
-            json!({"id":Id::new_v4(),"expected":"0","contact":round.anna,"kind":"note",
-                   "text":format!("Entry {n} {}", "\"<&>".repeat(900))}),
+            json!({"id":Id::new_v4(),"expected":"0","about":{"companies":[round.company]},
+                   "kind":"note","text":format!("Entry {n} {}", "\"<&>".repeat(900))}),
         )
         .await;
     }
-    let page = round.page(&round.anna_path()).await;
+    let page = round.page(&round.firm()).await;
     assert!(page.body.contains("Show older") && page.body.contains("Entry 13"));
     let at = page.body.find("?before=").unwrap();
     let older = page.body[at..].split('#').next().unwrap().to_owned();
-    let older = round.page(&format!("{}{older}", round.anna_path())).await;
+    let older = round.page(&format!("{}{older}", round.firm())).await;
     assert!(older.body.contains("Entry 0"), "{}", older.body.len());
     let german = async |path: String| {
         let request = Request::get(&path)
@@ -485,20 +573,32 @@ async fn german_and_a_long_history_stay_within_a_page() {
         lab,
         &round.cookie,
         "note.save",
-        json!({"id":Id::new_v4(),"expected":"0","contact":round.anna,"kind":"call","title":"Call"}),
+        json!({"id":Id::new_v4(),"expected":"0","about":{"companies":[round.company]},
+               "kind":"call","title":"Call"}),
     )
     .await;
-    let body = german(round.anna_path()).await;
+    let body = german(round.firm()).await;
     assert!(!body.contains("<b>Call</b>"));
     for word in [
+        "Kein nächster Schritt",
+        "Nächste Schritte",
+        "Personen",
         "Anrufen",
-        "Was wurde gesagt?",
-        "Nächster Schritt",
-        "Morgen",
         "Verlauf",
+        "Notiz",
+        "Nicht erreicht",
+        "Treffen",
+        "Was ist passiert?",
+        "Danach …",
     ] {
         assert!(body.contains(word), "{word}");
     }
-    let body = german("/crm?show=deals".into()).await;
-    assert!(body.contains("12.500\u{a0}EUR") && body.contains("Deals suchen"));
+    let said = words_of(&body);
+    for word in ["Kontakt", "Firma", "Deal", "Lead"] {
+        assert!(!said.contains(word), "{word}");
+    }
+    let body = german("/crm".into()).await;
+    for word in ["Kunden suchen", "Gewonnen, verloren, ohne Phase"] {
+        assert!(body.contains(word), "{word}");
+    }
 }

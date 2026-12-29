@@ -1095,6 +1095,7 @@ GET /: 200 200 200 200 200
 GET /login: 200 200 200 200 200
 GET /now: 200 200 200 200 200
 GET /find: 200 200 200 200 200
+GET /crm: 200 200 200 200 200
 GET /people: 200 200 200 200 200
 GET /access: 200 200 200 200 200
 GET /tools: 303 303 303 303 303
@@ -1155,6 +1156,7 @@ GET /ask/{token} hers: 200 404 200 200 200
 GET /ask/{token}/files/{file} hers: 404 404 404 404 404
 GET /wiki/{*slug} hers: 404 200 404 200 200
 GET /issues/{id} hers: 404 200 404 200 200
+GET /crm/{kind}/{id} hers: 404 200 404 200 200
 GET /approve/{id} hers: 404 200 404 200 200
 GET /requests/{id} hers: 303 303 303 303 303
 GET /agents/browser/{id} hers: 404 404 404 404 404
@@ -1182,6 +1184,7 @@ POST /outside/project/{id}: 400 400 400 403 403
 POST /ask/{token} of the guest: 404 404 403 200 403
 POST /login: 303 303 303 403 403
 POST /find: 303 303 303 403 403
+POST /crm/{kind}/{id} hers: 404 400 404 403 403
 POST /now: 303 303 303 403 403
 POST /issues/new: 400 400 400 403 403
 POST /people: 200 403 403 403 403
@@ -1584,6 +1587,7 @@ fn ways(w: &World) -> Vec<Way> {
         ("/login", "/login"),
         ("/now", "/now"),
         ("/find", "/find"),
+        ("/crm", "/crm"),
         ("/people", "/people"),
         ("/access", "/access"),
         ("/tools", "/tools"),
@@ -1658,6 +1662,10 @@ fn ways(w: &World) -> Vec<Way> {
         ),
         ("/wiki/{*slug}", at("/wiki/hers")),
         ("/issues/{id}", format!("/issues/{}", id("issue"))),
+        (
+            "/crm/{kind}/{id}",
+            format!("/crm/company/{}", id("company")),
+        ),
         ("/approve/{id}", format!("/approve/{}", id("asked"))),
         ("/requests/{id}", format!("/requests/{}", id("asked"))),
         (
@@ -1812,6 +1820,12 @@ fn ways(w: &World) -> Vec<Way> {
         ),
         ("/login", "", at("/login"), at("action=x")),
         ("/find", "", at("/find"), at("action=x")),
+        (
+            "/crm/{kind}/{id}",
+            "hers",
+            format!("/crm/company/{}", id("company")),
+            at("action=x"),
+        ),
         ("/now", "", at("/now"), at("action=x")),
         ("/issues/new", "", at("/issues/new"), at("action=x")),
         (

@@ -91,9 +91,9 @@ const CARD: usize = PAGE_LIMIT - FRAME;
 const PRE_COOKIE: &str = "zack_pre";
 
 static POLICY: LazyLock<HeaderValue> = LazyLock::new(|| {
-    let [css, now, crm] =
-        [CSS, now::CSS, crm::CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
-    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}' 'sha256-{crm}' 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
+    let [css, now, crm, name] =
+        [CSS, now::CSS, crm::CSS, crm::NAME_CSS].map(|css| STANDARD.encode(sha256(css.as_bytes())));
+    format!("default-src 'none'; style-src 'sha256-{css}' 'sha256-{now}' 'sha256-{crm}' 'sha256-{name}' 'self'; img-src 'self'; form-action 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'")
         .parse()
         .expect("policy characters")
 });
