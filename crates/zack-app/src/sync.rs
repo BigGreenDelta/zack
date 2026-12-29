@@ -2549,12 +2549,14 @@ fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
     let data = &reply["data"];
     let row = data.get("value").unwrap_or(data);
     let to = row["rev"].as_str()?;
+    // The server leaves out what is not so: `archived` of an open milestone.
+    let kept = |k: &String, v: &Value| row[k] == *v || row[k].is_null() && *v == false;
     if row["id"].as_str()? != p.input["id"].as_str()?
         || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
         || staged(&p.op, data)
         || [reply, data, row].iter().any(|v| v["merged"] == true)
         || p.patch()
-            .is_some_and(|fields| fields.iter().any(|(key, value)| row[key] != *value))
+            .is_some_and(|fields| fields.iter().any(|(key, value)| !kept(key, value)))
     {
         return None;
     }
