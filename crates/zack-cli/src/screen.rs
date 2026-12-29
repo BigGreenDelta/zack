@@ -41,7 +41,7 @@ pub enum Do {
 /// Brings the app forward when an agent asks. Without the app nothing happens, and the question is in `zack screen`.
 fn show() {
     #[cfg(debug_assertions)]
-    if std::env::var_os("ZACK_TEST_SCREEN_DRIVER").is_some() {
+    if cfg!(test) || std::env::var_os("ZACK_TEST_SCREEN_DRIVER").is_some() {
         return;
     }
     tokio::spawn(async {

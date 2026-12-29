@@ -594,3 +594,79 @@ async fn say(write: &mut (impl AsyncWrite + Unpin), what: &Value) -> std::io::Re
     write.write_all(format!("{what}\n").as_bytes()).await?;
     write.flush().await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn desk() -> (Arc<Desk>, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("zack-desk-{}", Id::new_v4()));
+        let store = Store::open(&root).unwrap();
+        let dir = store.home().private_child("desk").unwrap();
+        (Desk::new(store, dir), root)
+    }
+    fn from(decides: bool) -> From {
+        let name = "laptop".into();
+        From { name, decides }
+    }
+    fn why<T>(done: Result<T>) -> String {
+        done.err().map(|e| e.to_string()).unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn one_agent_asks_at_a_time_and_only_where_it_is_on() {
+        let (desk, root) = desk();
+        let ask = |job: &str| desk.ask(&from(true), "Codex".into(), job.into());
+        assert!(why(ask("Mail")).contains("does not let agents use"));
+        desk.now().on = true;
+        let (first, over) = ask("Mail").unwrap();
+        assert!(why(ask("Bank")).contains("waits for a yes"));
+        // A no holds for a while, whatever is asked next.
+        desk.answer(&from(false), first, None).await.unwrap();
+        assert_eq!(*over.borrow(), Some(Why::No));
+        assert!(why(ask("Bank")).contains("said no"));
+        desk.now().peace = None;
+        let (_, over) = ask("Bank").unwrap();
+        desk.switch(false).unwrap();
+        assert_eq!(*over.borrow(), Some(Why::Off));
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[tokio::test]
+    async fn a_yes_counts_from_the_right_place_for_this_question_and_a_time() {
+        let (desk, root) = desk();
+        desk.now().on = true;
+        let (id, _over) = desk
+            .ask(&from(true), "Codex".into(), "Mail".into())
+            .unwrap();
+        let yes = |hours| Some(Yes { act: false, hours });
+        let elsewhere = desk.answer(&from(false), id, yes(1)).await;
+        assert!(why(elsewhere).contains("Say yes on that computer"));
+        for hours in [0, 9] {
+            assert!(why(desk.answer(&from(true), id, yes(hours)).await).contains("1 to 8"));
+        }
+        let other = desk.answer(&from(true), Id::new_v4(), yes(1)).await;
+        assert!(why(other).contains("is over"));
+        assert!(!desk.is_driven());
+        // The server knows it already here. Without it nobody may act, which takes ten seconds to tell.
+        let heard = desk.clone();
+        let hears = async move {
+            let mut changes = heard.changes();
+            while heard.screen().turn.unwrap().state == TurnState::Asks {
+                changes.changed().await.unwrap();
+            }
+            heard.heard(&heard.screen());
+        };
+        let act = Some(Yes {
+            act: true,
+            hours: 8,
+        });
+        let (done, ()) = tokio::join!(desk.answer(&from(true), id, act), hears);
+        done.unwrap();
+        assert!(desk.is_driven());
+        let again = desk.answer(&from(true), id, yes(1)).await;
+        assert!(why(again).contains("is over"), "one yes for one question");
+        desk.stop(None);
+        assert!(!desk.is_driven());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
