@@ -21,6 +21,15 @@ async fn told(lab: &Lab, person: Id) -> Vec<(Id, String)> {
     .await
     .unwrap()
 }
+/// The version of a request that a device has.
+async fn rev(lab: &Lab, request: Id) -> String {
+    sqlx::query_scalar("SELECT rev::text FROM requests WHERE workspace_id=$1 AND id=$2")
+        .bind(lab.ws)
+        .bind(request)
+        .fetch_one(&lab.pool)
+        .await
+        .unwrap()
+}
 
 #[tokio::test]
 async fn a_mention_reaches_the_person_it_names() {
@@ -81,6 +90,33 @@ async fn a_mention_reaches_the_person_it_names() {
         .await;
     assert_eq!(heard, 0);
     assert!(event.is_string());
+
+    // The app puts it away with the same right, and only the one who is named has it.
+    let input = json!({ "id": Id::new_v4(), "issue": task["id"], "body": "@mara and one more" });
+    op(&lab, &member, "issue.comment", input).await.is(200);
+    let one = told(&lab, mara).await[0].0;
+    let (ines, email) = lab.human("ines", "member").await;
+    let ines_cookie = lab.sign_in(&email).await;
+    let other = lab.connect(&ines_cookie, "Zack for Mac", "zack-app").await;
+    let end = json!({ "id": one, "expected": rev(&lab, one).await, "reason": "Seen" });
+    let refused = op(&lab, &other, "request.stop", end.clone()).await;
+    assert!(refused.status.is_client_error(), "{}", refused.body);
+    assert_eq!(told(&lab, mara).await.len(), 1);
+    op(&lab, &owner, "request.stop", end).await.is(200);
+    assert!(told(&lab, mara).await.is_empty());
+
+    // A notice is put away like that too. A question still needs its answer.
+    for notice in [true, false] {
+        let id = Id::new_v4();
+        let soon = chrono::Utc::now() + chrono::Duration::hours(1);
+        let ask = json!({ "id": id, "to": mara, "question": "Look at your laptop", "notice": notice, "deadline": soon });
+        op(&lab, &member, "request.ask", ask).await.is(200);
+        let end = json!({ "id": id, "expected": rev(&lab, id).await, "reason": "Seen" });
+        let ended = op(&lab, &owner, "request.stop", end).await;
+        assert_eq!(ended.status.is_success(), notice, "{}", ended.body);
+        assert!(notice || ended.body.contains("forbidden"), "{}", ended.body);
+    }
+    assert_ne!(ines, noor);
 
     // Words in a quote or in code name nobody.
     for body in ["> @mara said so\n\nDone.", "run `@mara`"] {
