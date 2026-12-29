@@ -1485,7 +1485,6 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
         named,
         [
             ("Claude Code", "connected", true),
-            ("Questions of Claude Code", "connected", true),
             ("Codex", "connected", true)
         ]
     );
