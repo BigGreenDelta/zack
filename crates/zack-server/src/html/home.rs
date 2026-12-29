@@ -13,7 +13,7 @@ const COMMENTS: i64 = 30;
 // Markdown
 
 /// One line of a stored text can be as long as the text.
-const LINE: usize = 4_000;
+pub(super) const LINE: usize = 4_000;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Block {

@@ -189,7 +189,17 @@ async fn shown(
 ) -> Result<String, ErrorCode> {
     let mut body = Bounded::new(60_000);
     home::markdown(&room.body, &mut body);
-    let mut out = body.html;
+    // Whoever answers sees all of it. What does not fit with its format stands there as written.
+    let whole = !body.full
+        && room
+            .body
+            .lines()
+            .all(|line| line.chars().count() <= home::LINE);
+    let mut out = if whole {
+        body.html
+    } else {
+        format!("<p class=\"exact\">{}</p>", esc(&room.body))
+    };
     if let (true, About::Project(project)) = (room.progress, room.about) {
         let far = rooms::progress(tx, workspace, project).await?;
         let _ = write!(

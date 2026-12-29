@@ -921,7 +921,8 @@ async fn a_room_has_an_end_in_length_too() {
         .exec("INSERT INTO room_messages(workspace_id,room_id,n,actor_id,program,text) SELECT $1,r.id,n,r.host_id,false,'x' FROM rooms r,generate_series(1,200) n WHERE r.workspace_id=$1")
         .await;
     a.write(&a.link, "one more").await.is(409);
-    let (text, id) = (a.read(&a.link).await.is(200).body, a.host);
+    let last = format!("{}?after=150", a.link);
+    let (text, id) = (a.read(&last).await.is(200).body, a.host);
     assert!(text.contains("Message 200") && !text.contains(&id.to_string()));
 }
 
@@ -981,7 +982,7 @@ async fn the_copy_for_a_chat_ends_with_the_last_message() {
     a.press(&a.cookie, &say).await.is(303);
     let path = format!("{}?copy=1", a.link);
     let page = a.browse(&a.link, "en").await.is(200).body;
-    // The page only has the way to it.
+    // The page shows the whole question once, and has only the way to the copy.
     assert!(page.contains(&format!("href=\"{path}\"")) && page.matches(&long).count() == 1);
     let copy = a.browse(&path, "en").await.is(200);
     assert_eq!(copy.header("content-type"), "text/plain; charset=utf-8");
