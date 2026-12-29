@@ -175,7 +175,9 @@ fn confirmation(text: &str) -> &str {
     static CONFIRM: LazyLock<Regex> = LazyLock::new(|| {
         let page = r"https?://[^\s<>()\[\]]+/[0-9a-f-]{36}(?![\w/?#-])";
         let label = r"Saved(?:, urgent)?(?: already(?:, nothing new since)?)?";
-        let pattern = format!(r"^[*_`]*(?:{label}[*_`]*:[*_`]*\s+[*_`]*(?:\[[^\]\n]*\]\(<?{page}>?\)|<?{page}>?)|\[[*_`]*{label}[*_`]*(?::\s+{page})?[*_`]*\]\(<?{page}>?\)|{label}\.?[*_`]*\s+Source:?\s+[*_`]*[0-9a-f-]{{36}}[*_`]*(?: \(\d[^()\n]* s\))?|(?:Not )?saved(?=[.*_`\s]*$))[*_`]*\.?\s*");
+        let pattern = format!(
+            r"^[*_`]*(?:{label}[*_`]*:[*_`]*\s+[*_`]*(?:\[[^\]\n]*\]\(<?{page}>?\)|<?{page}>?)|\[[*_`]*{label}[*_`]*(?::\s+{page})?[*_`]*\]\(<?{page}>?\)|{label}\.?[*_`]*\s+Source:?\s+[*_`]*[0-9a-f-]{{36}}[*_`]*(?: \(\d[^()\n]* s\))?|(?:Not )?saved(?=[.*_`\s]*$))[*_`]*\.?\s*"
+        );
         Regex::with_flags(&pattern, "i").unwrap()
     });
     CONFIRM.find(text).map_or(text, |m| &text[m.end()..])
@@ -203,9 +205,14 @@ impl Chat {
     }
 
     fn announcement(&mut self) {
-        let saving = rx!(r"^(?:(?:ok|okay|now|first|i'll|i will|let me|i'm|i am)[,.]? )*(?:sav(?:e|ing)|сохраняю)(?: (?:the|this|whole|current|full|chat|session|conversation|to|in|zack|now|it|чат))*[.!:… ]*$", "i");
+        let saving = rx!(
+            r"^(?:(?:ok|okay|now|first|i'll|i will|let me|i'm|i am)[,.]? )*(?:sav(?:e|ing)|сохраняю)(?: (?:the|this|whole|current|full|chat|session|conversation|to|in|zack|now|it|чат))*[.!:… ]*$",
+            "i"
+        );
         if let Some(last) = self.messages.last_mut()
-            && last.role == "Assistant" && saving.find(&last.text).is_some() {
+            && last.role == "Assistant"
+            && saving.find(&last.text).is_some()
+        {
             last.skip = true;
         }
     }
@@ -293,7 +300,9 @@ impl Chat {
                 body = mail.replace_all(text, "");
                 text = context(body.trim());
             }
-            let injected = rx!(r"^(?:<local-command-|<bash-std(?:out|err)>|<task-notification>|<environment_context>|<user_instructions>|<turn_aborted>|<skill>|# AGENTS\.md instructions|Base directory for this skill:|\[Request interrupted by user|Caveat: The messages below were generated)");
+            let injected = rx!(
+                r"^(?:<local-command-|<bash-std(?:out|err)>|<task-notification>|<environment_context>|<user_instructions>|<turn_aborted>|<skill>|# AGENTS\.md instructions|Base directory for this skill:|\[Request interrupted by user|Caveat: The messages below were generated)"
+            );
             if !text.is_empty() && injected.find(text).is_none() {
                 parts.push(text.to_owned());
             }
@@ -303,8 +312,12 @@ impl Chat {
         }
         self.printed = None;
         let text = parts.join("\n\n");
-        let command = rx!(r"^\[?[/$](?:[\w-]+:)*(?:mcp__[\w.-]+__)?(?:save-asap|fast-save|save)(?![\w-])(?:\]\([^)\n]*\))?");
-        let note = command.find(&text).map(|m| text[m.end()..].trim().to_owned());
+        let command = rx!(
+            r"^\[?[/$](?:[\w-]+:)*(?:mcp__[\w.-]+__)?(?:save-asap|fast-save|save)(?![\w-])(?:\]\([^)\n]*\))?"
+        );
+        let note = command
+            .find(&text)
+            .map(|m| text[m.end()..].trim().to_owned());
         self.push(role, id, time, text, note);
     }
 }

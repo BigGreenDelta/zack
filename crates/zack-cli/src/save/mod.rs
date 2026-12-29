@@ -1,6 +1,7 @@
 //! Read once under the session lock. A lost reply must repeat the original
 //! request even if more lines (including another /save) have arrived meanwhile.
 mod log;
+mod output;
 mod scrub;
 
 use crate::{
@@ -376,12 +377,6 @@ pub async fn run(args: Args, open: impl FnOnce() -> Result<Client>) -> Result<()
     });
     match result {
         Ok(line) => commands::print_line(&line),
-        Err(e) => Err(Error::invalid(format!(
-            "NOT SAVED: {}",
-            flat(&Scrub::new().clean(&e.to_string()))
-                .chars()
-                .take(400)
-                .collect::<String>()
-        ))),
+        Err(e) => Err(output::failure(e)),
     }
 }

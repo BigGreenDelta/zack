@@ -297,3 +297,74 @@ async fn oversized_speech_resumes_at_the_first_missing_part() {
     assert_eq!(seen, 500_010);
     assert_eq!(checkpoint(&bench)["cursor"]["part"], 2);
 }
+
+#[tokio::test]
+async fn a_missing_grant_or_deleted_session_never_uses_a_different_connection() {
+    for (status, code, advice) in [
+        (403, "forbidden", "zack connect --switch"),
+        (404, "not_found", "Start a new conversation"),
+    ] {
+        let bench = Bench::new();
+        let mock = bench.mock(move |_| refused(status, code)).await;
+        bench.sign_in(&mock.origin, 900);
+        bench
+            .home
+            .write(CLAUDE, &log(&[speech(1, "First"), speech(2, "/save")]));
+        let result = save(&bench).output().await.unwrap();
+        let reason = err(&result);
+        assert!(!result.status.success() && out(&result).is_empty());
+        assert!(
+            reason.starts_with("NOT SAVED: ") && reason.contains(advice),
+            "{reason}"
+        );
+        assert_eq!(mock.op("saved.add").len(), 1);
+        assert_eq!(mock.calls.lock().unwrap().len(), 1);
+        assert!(checkpoint(&bench)["cursor"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn a_server_error_is_scrubbed_and_not_treated_as_a_receipt() {
+    let bench = Bench::new();
+    let mock = bench
+        .mock(|_| {
+            Answer::Json(
+                400,
+                json!({"error":{"message":"Too big, password: bad!22\nCheck size"}}),
+            )
+        })
+        .await;
+    bench.sign_in(&mock.origin, 900);
+    bench.home.write(CLAUDE, &log(&[speech(1, "Test")]));
+    let result = save(&bench).output().await.unwrap();
+    let reason = err(&result);
+    assert!(
+        reason.starts_with("NOT SAVED: ") && reason.contains("Too big, password: [secret removed]")
+    );
+    assert_eq!(reason.lines().count(), 1);
+    assert!(!reason.contains("bad!22"));
+    assert!(checkpoint(&bench)["cursor"].is_null());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn warns_after_a_confirmed_save_when_the_state_is_read_only() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    bench.home.write(CLAUDE, &log(&[speech(1, "First")]));
+    let folder = bench.store.dir(PROFILE).unwrap();
+    chmod(&folder, 0o500);
+    let result = save(&bench).output().await.unwrap();
+    chmod(&folder, 0o700);
+    assert_eq!(
+        out(&result),
+        format!(
+            "Saved: {}\nNot remembered: cannot write the save state. The next save may repeat these messages.\n",
+            link(&mock, 1)
+        ),
+        "{}",
+        err(&result)
+    );
+    assert_eq!(mock.op("saved.add").len(), 1);
+}
