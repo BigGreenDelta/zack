@@ -395,7 +395,10 @@ fn below(s: &State, p: &Project) -> Option<El> {
         let says = hours.unwrap_or_else(|| words(name, on_));
         let head = row()
             .key(format!("below-{x:?}"))
-            .h(28.0)
+            // The hours need a second line in a small window.
+            .min_h(28.0)
+            .max_w_full()
+            .min_w(0.0)
             .gap(6.0)
             .px(6.0)
             .mx(-6.0)
