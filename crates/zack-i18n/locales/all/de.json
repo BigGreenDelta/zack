@@ -1166,6 +1166,7 @@
   "linear-edit.years": "Jahre",
   "linear-lists.active_issues": "Aktive Issues",
   "linear-lists.all_issues": "Alle Issues",
+  "linear-lists.and": "und",
   "linear-lists.archive_issues.one": "Ein Issue archivieren",
   "linear-lists.archive_issues.other": "{{count}} Issues archivieren",
   "linear-lists.archived": "{{what}} archiviert",
