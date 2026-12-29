@@ -5,6 +5,7 @@ use crate::actions::{self, On};
 use crate::icons;
 use crate::look::file::Entry;
 use crate::model::*;
+use crate::state::import::Found;
 use crate::state::templates::Of;
 use crate::state::*;
 use crate::theme::{Accent, Theme, Tokens};
@@ -90,6 +91,7 @@ fn one(s: &State, size: (f32, f32), o: &Overlay) -> Option<El> {
         Overlay::Props(x) => super::props::sheet(s, size, x),
         Overlay::Plan(x) => super::plan::sheet(s, size, x),
         Overlay::File(id) => super::files::large(s, size, *id)?,
+        Overlay::Import(found) => import(s, size, found),
         Overlay::Theme => theme(s, size.1),
         Overlay::NewIssue => new_issue(s, size),
         Overlay::NewProject => new_project(s, size),
@@ -1360,6 +1362,72 @@ fn evidence(s: &State, size: (f32, f32)) -> El {
         Act::SubmitEvidence,
     ));
     dialog(s, size, "Add evidence", 560., col().child(body).child(bar))
+}
+
+/// Rows of the look before an import. Enough to see that it is the right file.
+const SHOWN: usize = 100;
+
+/// What is in a file of another program, and one press that takes it over.
+fn import(s: &State, size: (f32, f32), found: &Found) -> El {
+    let t = &s.t;
+    let many = |n: usize, one: &str, more: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {more}")),
+    };
+    let new = found.new.len();
+    let title = many(new, "task becomes", "tasks become");
+    let title = title.map_or("Nothing new in this file".into(), |n| {
+        format!("{n} private issues only you see")
+            .replace("becomes private issues", "becomes a private issue")
+    });
+    let left = [
+        many(found.here, "is here already", "are here already"),
+        many(found.done, "is done", "are done"),
+        many(found.notes, "is a note", "are notes"),
+        many(
+            found.later,
+            "waits for the next time",
+            "wait for the next time",
+        ),
+    ];
+    let left: Vec<String> = left.into_iter().flatten().collect();
+    let mut head = col().px(20.0).pt(18.0).pb(10.0).gap(4.0);
+    head = head.child(para(title, SECTION, t.ink).role("heading"));
+    if !left.is_empty() {
+        let words = format!("Left out: {}.", left.join(", "));
+        head = head.child(para(words, BODY, t.ink3));
+    }
+    let repeat = many(found.repeats, "task repeats", "tasks repeat");
+    if let Some(n) = repeat {
+        let words = format!("{n}. Only the next day comes over, the rule stands in the text.");
+        head = head.child(para(words, BODY, t.ink3));
+    }
+    if let Some(n) = many(found.cut, "text is", "texts are") {
+        head = head.child(para(
+            format!("{n} too long and will be cut."),
+            BODY,
+            t.needs.ink,
+        ));
+    }
+    let mut list = pane("import-list").px(20.0).pb(12.0).gap(2.0);
+    for x in found.new.iter().take(SHOWN) {
+        let day = x.due.map(|d| s.say_day(d)).unwrap_or_default();
+        let line = row().h(28.0).gap(10.0).items_center();
+        let name = cut(x.title.clone(), BODY, t.ink).grow(1.0);
+        let line = line.child(name).child(txt(x.list.clone(), META, t.ink3));
+        list = list.child(line.child(txt(day, META, t.ink2)));
+    }
+    if new > SHOWN {
+        list = list.child(txt(format!("And {} more", new - SHOWN), META, t.ink3));
+    }
+    let mut bar = foot(s).child(leave(t));
+    if new > 0 {
+        let name = if new == 1 { "Add it" } else { "Add them" };
+        bar = bar.child(button(t, Kind::Primary, None, name, "ret", Act::Import).key("import"));
+    }
+    let body = col().child(head).child(list).child(bar);
+    dialog(s, size, "Import from TickTick", 560.0, body)
 }
 
 fn question(s: &State, size: (f32, f32), issue: &str) -> El {

@@ -207,6 +207,10 @@ fn app(s: &State) -> Vec<Row> {
             also: "todo note notiz private",
             ..c(&icons::BOLT, "Quick capture", "Q", Act::Capture)
         },
+        Row {
+            also: "ticktick csv todo backup tasks importieren",
+            ..c(&icons::ARROWDOWN, "Import from TickTick", "", Act::PickImport)
+        },
         go(&icons::INBOX, "Inbox", "G I", Inbox),
         go(&icons::USER, "My Issues", "G M", My),
         go(&icons::ISSUES, "All Issues", "G A", Issues),

@@ -440,8 +440,10 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
         }
         Overlay::NewIssue if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::Create),
         Overlay::NewProject if matches!(k, K::Enter) && e.mods.cmd => go(s, Act::CreateProject),
+        Overlay::Import(_) if matches!(k, K::Enter) => go(s, Act::Import),
         Overlay::NewIssue
         | Overlay::NewProject
+        | Overlay::Import(_)
         | Overlay::Connect
         | Overlay::Conflict(_)
         | Overlay::Evidence

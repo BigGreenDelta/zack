@@ -18,6 +18,7 @@ pub mod contacts;
 mod drafts;
 pub mod files;
 pub mod history;
+pub mod import;
 pub mod lists;
 pub mod plan;
 pub mod props;
@@ -255,6 +256,8 @@ pub enum Overlay {
     Plan(plan::Sheet),
     /// A picture of the open issue, large.
     File(zack_proto::Id),
+    /// What is in a file of another program, before anything is made of it.
+    Import(Arc<import::Found>),
     Theme,
     Conflict(Box<Conflict>),
     Evidence,
@@ -298,6 +301,9 @@ pub enum Act {
     /// Choose files for the open issue.
     PickFiles,
     SaveFile(zack_proto::Id),
+    /// Choose a backup of TickTick, and make issues of what is in it.
+    PickImport,
+    Import,
     Status(Vec<String>, St),
     Priority(Vec<String>, u8),
     Assign(Vec<String>, String),
@@ -2351,6 +2357,7 @@ impl State {
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
             Act::PickFiles | Act::SaveFile(_) => self.file_dialog(&act, tx),
+            Act::PickImport => self.import_dialog(tx),
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -3143,6 +3150,7 @@ impl State {
                 | Act::OpenUrl(_)
                 | Act::Files(_)
                 | Act::SaveFile(_)
+                | Act::Import
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
@@ -4246,7 +4254,8 @@ impl State {
                 }
                 self.toast = None;
             }
-            Act::OpenUrl(_) | Act::PickFiles | Act::SaveFile(_) => {}
+            Act::OpenUrl(_) | Act::PickFiles | Act::SaveFile(_) | Act::PickImport => {}
+            Act::Import => self.bring_in(),
             Act::Contact(a) => self.contact(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;

@@ -45,6 +45,8 @@ Everything that hands out a key opens in the browser, because every agent on you
 - Drop files on an issue or its comment, paste a picture there, or press the clip.
 - Open the menu of an issue or a project and pick "Save as template". The next new one offers it. The
   templates are pages of the wiki, below `templates`, so you change them like any page.
+- "Import from TickTick" in <kbd>⌘K</kbd> reads a backup of TickTick (Settings, Account, Generate Backup). You see what comes
+  over before anything is made, only you see the issues, and the same file twice makes none twice.
 - Every line under Activity that can be taken back has its own Undo.
 
 ## Ask an agent to ask you
