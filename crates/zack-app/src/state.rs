@@ -378,6 +378,17 @@ pub enum Act {
     DraftMenu(Prop),
     DraftSet(Prop, String),
     Create,
+    /// Creates it and keeps the form for the next one.
+    CreateMore,
+    /// The form for a new issue as one line, private until somebody says otherwise.
+    Capture,
+    /// Makes the whole form out of the line.
+    Spread,
+    DraftDay(Option<chrono::NaiveDate>),
+    /// The words offered as a day are the day.
+    DraftTake,
+    DraftLabels,
+    DraftLabel(String),
     NewProject,
     CreateProject,
     CopyLink(String),
@@ -489,6 +500,14 @@ pub struct Draft {
     pub kind: String,
     /// Only its owner and their agents see the issue.
     pub private: bool,
+    /// One line and nothing else, until somebody wants the whole form.
+    pub line: bool,
+    /// A day picked by hand, or that it has none. It wins over the words of the title.
+    pub due: Option<Option<chrono::NaiveDate>>,
+    /// Words of the title that were only offered as a day, and taken.
+    took: String,
+    /// By their ID.
+    pub labels: Vec<String>,
 }
 
 /// What Undo brings back into its dialog.
@@ -737,6 +756,10 @@ fn draft() -> Draft {
         target: String::new(),
         kind: "firma".into(),
         private: false,
+        line: false,
+        due: None,
+        took: String::new(),
+        labels: vec![],
     }
 }
 
@@ -3099,6 +3122,7 @@ impl State {
         ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
         let same = match (&act, self.dialog()) {
             (Act::New(title), Some(Overlay::NewIssue)) => title.is_empty(),
+            (Act::Capture, Some(Overlay::NewIssue)) => true,
             (Act::NewProject, Some(Overlay::NewProject)) => true,
             (Act::Connect, Some(Overlay::Connect)) => true,
             _ => false,
@@ -4020,6 +4044,22 @@ impl State {
                     self.draft.who.clone_from(&self.db.me);
                 }
             }
+            Act::DraftMenu(Prop::Due) => {
+                let now = self.draft_day().1;
+                let act = |a| match a {
+                    Act::Due(_, day) => Some(Act::DraftDay(day)),
+                    _ => None,
+                };
+                let items = self.due_items(&[], now).into_iter();
+                let items = items.filter_map(|i| {
+                    Some(MenuItem {
+                        act: act(i.act)?,
+                        ..i
+                    })
+                });
+                let items = items.collect();
+                self.menu(About::Nothing, "Due date", "new-Due", items);
+            }
             Act::DraftMenu(p) => {
                 let d = &self.draft;
                 let now = match p {
@@ -4044,59 +4084,57 @@ impl State {
                 Prop::Kind => self.draft.kind = v,
                 _ => self.draft.target = v,
             },
-            Act::Create => {
-                let d = self.draft.clone();
-                let title = d.title.text.trim().to_string();
-                if title.is_empty() {
-                    return;
+            Act::Create => self.create_issue(),
+            Act::CreateMore => {
+                let last = self.draft.clone();
+                self.create_issue();
+                // Behind the evidence form it does not exist yet.
+                if self.ov.is_none() {
+                    let next = Draft {
+                        replaces: None,
+                        title: TextEdit::default(),
+                        desc: TextEdit::default(),
+                        due: None,
+                        proof: Default::default(),
+                        ..last
+                    };
+                    self.draft = next;
+                    self.ov = Some(Overlay::NewIssue);
                 }
-                let (project, who) = (self.project_id(&d.project), self.person_id(&d.who));
-                if self.live.is_some() {
-                    let gone = |id: &str, v: &Value| !id.is_empty() && v.is_null();
-                    if gone(&d.project, &project) {
-                        return self.warn(NO_PROJECT, ToastAct::None);
-                    }
-                    if gone(&d.who, &who) {
-                        return self.warn(NO_PERSON, ToastAct::None);
-                    }
+            }
+            Act::Capture => {
+                if let Some(v) = self.take_laid(|v| v["kind"] == "issue") {
+                    return self.reopen(v);
                 }
-                self.ov = None;
-                self.seq += 1;
-                let (id, remote) = self.new_issue_id();
-                let desc = d.desc.text.trim().to_string();
-                // A workspace puts it where the server will have it, or it jumps a moment later.
-                let live = self.live.is_some();
-                let stored = if live { Stored::Triage } else { Stored::Todo };
-                let issue = Issue {
-                    project: d.project.clone(),
-                    prio: d.prio,
-                    who: d.who.clone(),
-                    up: "now".into(),
-                    desc: if desc.is_empty() && !live {
-                        "No details yet.".into()
-                    } else {
-                        desc.clone()
-                    },
-                    side: self.side,
-                    private: d.private,
-                    remote: remote.clone(),
-                    ..Issue::new(&id, &title, stored)
+                self.brought = false;
+                self.draft = draft();
+                self.draft.who = self.db.me.clone();
+                (self.draft.line, self.draft.private) = (true, true);
+                self.ov = Some(Overlay::NewIssue);
+            }
+            Act::Spread => self.draft.line = false,
+            Act::DraftDay(day) => self.draft.due = Some(day),
+            Act::DraftTake => {
+                if let Some(f) = self.day_said() {
+                    self.draft.took = self.draft.title.text[f.range].trim().into();
+                }
+            }
+            Act::DraftLabels => {
+                let label = |l: &Label| MenuItem {
+                    glyph: Glyph::Icon(&icons::TAG),
+                    text: l.name.clone(),
+                    on: self.draft.labels.contains(&l.id),
+                    act: Act::DraftLabel(l.id.clone()),
                 };
-                self.create(&issue.new_name("Issue"), |db| {
-                    db.issues.insert(0, issue.into())
-                });
-                self.go_to(id);
-                let mut fields = json!({
-                    "title": title, "body": desc, "project": project,
-                    "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
-                });
-                if d.private {
-                    fields["scope"] = json!("private");
+                let items = self.db.labels.iter().map(label).collect();
+                self.menu(About::Nothing, "Labels", "new-Labels", items);
+            }
+            Act::DraftLabel(id) => {
+                let had = self.draft.labels.len();
+                self.draft.labels.retain(|l| *l != id);
+                if self.draft.labels.len() == had {
+                    self.draft.labels.push(id);
                 }
-                // Unlike a patch, absent create fields must be omitted.
-                fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
-                let input = json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
-                self.send("issue.create", None, input);
             }
             Act::NewProject => {
                 if let Some(v) = self.take_laid(|v| v["kind"] == "project") {
@@ -4314,6 +4352,98 @@ impl State {
         if self.sel.remove(id) {
             self.sel.insert(new);
         }
+    }
+
+    /// The day that stands in the title of the new issue, unless the person said it is none.
+    pub fn day_said(&self) -> Option<zack_proto::when::Found> {
+        let d = &self.draft;
+        if d.due.is_some() {
+            return None;
+        }
+        let mut found = zack_proto::when::find(&d.title.text, self.today())?;
+        // A day alone is no title.
+        if !found.rest.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+        found.taken |= d.title.text[found.range.clone()].trim() == d.took;
+        Some(found)
+    }
+    /// The title without the day in it, and that day or the one picked by hand.
+    pub fn draft_day(&self) -> (String, Option<chrono::NaiveDate>) {
+        let whole = self.draft.title.text.trim().to_string();
+        match self.day_said().filter(|f| f.taken) {
+            Some(f) => (f.rest.trim().to_string(), Some(f.day)),
+            None => (whole, self.draft.due.flatten()),
+        }
+    }
+    fn create_issue(&mut self) {
+        let d = self.draft.clone();
+        let (title, due) = self.draft_day();
+        if title.is_empty() {
+            return;
+        }
+        let (project, who) = (self.project_id(&d.project), self.person_id(&d.who));
+        if self.live.is_some() {
+            let gone = |id: &str, v: &Value| !id.is_empty() && v.is_null();
+            if gone(&d.project, &project) {
+                return self.warn(NO_PROJECT, ToastAct::None);
+            }
+            if gone(&d.who, &who) {
+                return self.warn(NO_PERSON, ToastAct::None);
+            }
+        }
+        self.ov = None;
+        self.seq += 1;
+        let (id, remote) = self.new_issue_id();
+        let desc = d.desc.text.trim().to_string();
+        // A workspace puts it where the server will have it, or it jumps a moment later.
+        let live = self.live.is_some();
+        let stored = if live { Stored::Triage } else { Stored::Todo };
+        let issue = Issue {
+            project: d.project.clone(),
+            prio: d.prio,
+            who: d.who.clone(),
+            up: "now".into(),
+            desc: if desc.is_empty() && !live {
+                "No details yet.".into()
+            } else {
+                desc.clone()
+            },
+            due: due.map(|d| self.due_on(d)),
+            labels: self
+                .db
+                .labels
+                .iter()
+                .filter(|l| d.labels.contains(&l.id))
+                .map(|l| l.name.clone())
+                .collect(),
+            side: self.side,
+            private: d.private,
+            remote: remote.clone(),
+            ..Issue::new(&id, &title, stored)
+        };
+        self.create(&issue.new_name("Issue"), |db| {
+            db.issues.insert(0, issue.into())
+        });
+        self.go_to(id);
+        let mut fields = json!({
+            "title": title, "body": desc, "project": project,
+            "priority": PRIORITY_WIRE[d.prio as usize], "assignee": who,
+        });
+        if let Some(due) = due {
+            fields["due_on"] = json!(due.to_string());
+        }
+        if !d.labels.is_empty() {
+            fields["labels"] = json!(d.labels);
+        }
+        if d.private {
+            fields["scope"] = json!("private");
+        }
+        // Unlike a patch, absent create fields must be omitted.
+        fields.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        let input =
+            json!({"id": remote.map(|r| r.id), "mode": zack_proto::Mode::Commit, "fields": fields});
+        self.send("issue.create", None, input);
     }
 
     fn create_project(&mut self) {
