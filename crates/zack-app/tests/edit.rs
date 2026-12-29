@@ -256,8 +256,8 @@ fn a_drawing_becomes_a_picture_under_the_issue() {
 #[test]
 fn an_issue_becomes_a_template_and_a_new_one_starts_from_it() {
     let mut ui = Ui::new();
-    let from = ui.s().db.issues.iter();
-    let from = from.filter(|i| !i.draft && !i.subs.is_empty()).next();
+    let mut from = ui.s().db.issues.iter();
+    let from = from.find(|i| !i.draft && !i.subs.is_empty());
     let from = from.expect("one with sub-issues").clone();
     ui.run(Act::New(String::new()));
     assert!(ui.0.find("new-template").is_none(), "nothing to choose yet");

@@ -73,8 +73,8 @@ async fn a_mention_reaches_the_person_it_names() {
     let path = format!("/approve/{}", cards[0].0);
     let page = lab.get(&path, &mara_cookie).await.is(200);
     assert!(page.body.contains("mentioned you") && page.body.contains("Done"));
-    let (csrf, rev) = (page.hidden("csrf"), page.hidden("rev"));
-    let fields = [("csrf", &*csrf), ("rev", &*rev), ("action", "seen")];
+    let (csrf, seen) = (page.hidden("csrf"), page.hidden("rev"));
+    let fields = [("csrf", &*csrf), ("rev", &*seen), ("action", "seen")];
     let done = lab.submit(&path, &mara_cookie, &fields).await;
     assert!(done.status.is_redirection(), "{}", done.body);
     assert!(told(&lab, mara).await.is_empty());
