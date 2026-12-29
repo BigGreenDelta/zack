@@ -367,7 +367,7 @@ async fn strands(
 ) -> Result<HashMap<Id, Strand>, ErrorCode> {
     let rows = sqlx::query(
         "WITH n AS MATERIALIZED (SELECT id,canonical_ref FROM memory_entities WHERE workspace_id=$1
-             AND kind IN ('page','issue','comment','project','contact') AND object_id=ANY($2)),
+             AND kind IN ('page','issue','comment','project','contact','company','deal','contact_note') AND object_id=ANY($2)),
          near AS (SELECT id FROM memory_edges WHERE workspace_id=$1 AND from_id IN (SELECT id FROM n)
              UNION SELECT id FROM memory_edges WHERE workspace_id=$1 AND to_id IN (SELECT id FROM n)
              UNION SELECT id FROM memory_edges WHERE $3 AND workspace_id=$1
@@ -379,7 +379,7 @@ async fn strands(
          FROM near JOIN memory_edges e ON e.workspace_id=$1 AND e.id=near.id
          JOIN memory_entities f ON f.workspace_id=$1 AND f.id=e.from_id
          JOIN memory_entities t ON t.workspace_id=$1 AND t.id=e.to_id
-         CROSS JOIN LATERAL (SELECT CASE WHEN e.source_ref ~ '^[a-z]+:[0-9a-f-]{36}$' THEN split_part(e.source_ref,':',2)::uuid END AS id) c
+         CROSS JOIN LATERAL (SELECT CASE WHEN e.source_ref ~ '^[a-z_]+:[0-9a-f-]{36}$' THEN split_part(e.source_ref,':',2)::uuid END AS id) c
          WHERE e.archived_at IS NULL
            AND NOT EXISTS(SELECT FROM pages p WHERE p.workspace_id=$1 AND p.archived_at IS NOT NULL
              AND p.id=ANY(ARRAY[f.object_id,t.object_id,c.id]))",

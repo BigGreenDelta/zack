@@ -341,7 +341,7 @@ async fn found_among(
             CROSS JOIN q LEFT JOIN LATERAL (
                 SELECT greatest(similarity(t.title,q.fuzzy),word_similarity(q.fuzzy,t.title),word_similarity(q.fuzzy,t.body)) AS alike,
                     similarity(t.title,q.fuzzy) AS title FROM (
-                    SELECT CASE WHEN v.kind IN ('fact','comment') THEN '' ELSE lower(v.title) END AS title,
+                    SELECT CASE WHEN v.kind IN ('fact','comment','contact_note') THEN '' ELSE lower(v.title) END AS title,
                         CASE WHEN v.folded IS NOT NULL THEN v.folded
                             WHEN v.whole OR v.has IS NOT NULL AND v.most<=10 AND NOT v.worded THEN (SELECT normalized_text FROM search_documents WHERE workspace_id=$1 AND id=v.doc)
                             ELSE (SELECT lower(content) FROM search_passages WHERE workspace_id=$1 AND document_id=v.doc AND ordinal=v.ordinal)

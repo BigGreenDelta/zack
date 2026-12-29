@@ -250,7 +250,7 @@ impl Core {
                 waits: false,
             };
             let mut output = self
-                .route(&mut tx, call, envelope.input, question.as_ref())
+                .route(&mut tx, call, envelope.input, question.as_ref(), crm)
                 .await?;
             if !crm {
                 sync::legacy(&mut tx, p.workspace, op, &mut output).await?;
@@ -355,7 +355,7 @@ impl Core {
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
         // On the heap: it is as large as the largest operation, and this one is part of others.
-        let output = match Box::pin(self.route(tx, call, input, None)).await {
+        let output = match Box::pin(self.route(tx, call, input, None, true)).await {
             // The first one reserved the id of this new record. That it exists is the answer.
             Err(ErrorCode::StaleRevision) if creates && twin.is_some() => {
                 return Err(ErrorCode::InvalidTransition);
@@ -406,6 +406,7 @@ impl Core {
         call: Call<'_>,
         input: Input,
         question: Option<&zack_memory::meaning::Question>,
+        crm: bool,
     ) -> Result<Output, ErrorCode> {
         let auth = call.auth;
         let root = || self.root.as_ref().ok_or(ErrorCode::Unavailable);
@@ -446,7 +447,7 @@ impl Core {
             Input::LabelSave(v) => serde_json::to_value(projects::label_save(tx, call, *v).await?),
             Input::ViewSave(v) => serde_json::to_value(projects::view_save(tx, call, *v).await?),
             Input::ContactList(v) => {
-                serde_json::to_value(contacts::contact_list(tx, call, *v).await?)
+                serde_json::to_value(contacts::contact_list(tx, call, *v, crm).await?)
             }
             Input::ContactSave(v) => {
                 serde_json::to_value(contacts::contact_save(tx, call, *v).await?)

@@ -119,7 +119,7 @@ pub(crate) fn named() -> String {
     let name = |text: &str| format!("btrim({text},' ?!.,:;')");
     let title = "lower(regexp_replace(normalize(o.title),'\\s+',' ','g'))";
     format!(
-        "(o.kind NOT IN ('fact','comment') AND {asked}<>'' AND {own}={asked})",
+        "(o.kind NOT IN ('fact','comment','contact_note') AND {asked}<>'' AND {own}={asked})",
         own = name(title),
         asked = name("q.fuzzy")
     )

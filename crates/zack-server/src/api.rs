@@ -493,7 +493,7 @@ pub(crate) async fn failure(
         )),
         ("contact.save", ErrorCode::InvalidInput) => Some((
             "The name, the owner, the next step or the project does not fit this contact.",
-            "Give a new contact a name and an existing project. To list contacts of an archived project, pass its id as project to contact.list. The owner is a member. Use next_step with optional next_on (YYYY-MM-DD), or next for a visible issue in this project. Clear the other kind with null when switching.",
+            "Give a new contact a name. If you choose a project, use an existing one. To list contacts of an archived project, pass its id as project to contact.list. The owner is a member. Use next_step with optional next_on (YYYY-MM-DD), or next for a visible issue in this project. Clear the other kind with null when switching.",
         )),
         ("note.save", ErrorCode::Forbidden) => Some((
             "Only the author changes a note. The person who owns the contact can remove it.",
@@ -565,6 +565,8 @@ pub(crate) async fn failure(
         "label.save" => "labels",
         "view.save" => "saved_views",
         "contact.save" => "contacts",
+        "company.save" => "companies",
+        "deal.save" => "deals",
         "note.save" => "contact_notes",
         "time.save" => "time_entries",
         "page.save" => "pages",

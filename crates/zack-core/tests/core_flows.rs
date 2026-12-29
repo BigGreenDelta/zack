@@ -4665,7 +4665,7 @@ async fn contacts_keep_who_what_and_next() {
     let known = format!(
         "SELECT count(*) FROM memory_edges e JOIN memory_entities a ON a.id=e.from_id JOIN memory_entities b ON b.id=e.to_id
          WHERE e.workspace_id=$1 AND a.object_id='{}' AND b.object_id='{}'",
-        s(&anna["id"]),
+        s(&call["id"]),
         s(&offer["id"])
     );
     assert_eq!(w.count(&known).await, 1);
