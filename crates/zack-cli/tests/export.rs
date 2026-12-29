@@ -601,7 +601,8 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     mara.op(
         "contact.save",
         json!({ "id": contact, "expected": "0", "project": project, "name": "Nora Print",
-            "company": "Printshop", "stage": "talking" }),
+            "company": "Printshop", "stage": "talking", "role": "Buyer", "website": "print.example",
+            "next_step": "Send quote", "next_on": "2027-01-08" }),
     )
     .await;
     mara.op(
@@ -716,7 +717,7 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         assert!(readme.contains(line), "{line}\n{readme}");
     }
     for line in [
-        "## Contacts\n\n- **Nora Print · Printshop · Talking",
+        "## Contacts\n\n- **Nora Print · Buyer · Printshop · print.example · Talking** · next: Send quote (2027-01-08)",
         " · Meeting · ",
         "Wants toner monthly, see [Z-2 Fix the printer](Z-2%20fix-the-printer.md).",
     ] {
