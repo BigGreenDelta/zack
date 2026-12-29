@@ -1133,6 +1133,60 @@ async fn lexical_search_stems_german_and_recovers_typos() {
 }
 
 #[tokio::test]
+async fn russian_forms_find_only_what_the_reader_can_open() {
+    let w = World::new().await;
+    let page = w
+        .page(w.ada, "garden", "Garden", "В саду растут Ёлки.")
+        .await;
+    let hidden = w.save(w.ada, private("park", "Парк", "Под ёлкой.")).await;
+    let fact = w.fact(hidden.id, "Здесь ёлка.", at("2026-01-01")).await;
+    let issue = w.issue(1, "Посадить ёлку", "", "private", w.ada).await;
+
+    // No shared trigrams. The page and fact need the new postings, the issue has none yet.
+    let query = "елками";
+    let hits = w.find(w.bob, query).await;
+    assert_eq!(sources(&hits), [page_ref(&page)]);
+    assert_eq!(hits[0].found_by, FoundBy::Similarity);
+    assert!(hits[0].excerpt.contains("**Ёлки**"), "{}", hits[0].excerpt);
+    assert!(w.find(w.bob, "Garden -елками").await.is_empty());
+    assert_eq!(
+        sources(&w.find(w.bob, "елками ещё всё").await),
+        [page_ref(&page)]
+    );
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT zack_russian('Ещё всё') = zack_russian('Еще все')")
+            .fetch_one(&w.pool)
+            .await
+            .unwrap()
+    );
+    assert_eq!(w.find(w.bob, "ёлки").await[0].found_by, FoundBy::Words);
+
+    let mut expected = vec![
+        page_ref(&page),
+        page_ref(&hidden),
+        object("fact", fact.id),
+        object("issue", issue),
+    ];
+    expected.sort();
+    let check = async || {
+        let mut found = sources(&w.find(w.ada, query).await);
+        found.sort();
+        assert_eq!(found, expected);
+        for actor in [w.bob, w.agent] {
+            assert_eq!(sources(&w.find(actor, query).await), [page_ref(&page)]);
+        }
+    };
+    check().await;
+    let mut tx = w.begin(w.ada, false).await;
+    index::refresh(&mut tx, w.workspace, EntityKind::Issue, issue)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    check().await;
+    w.done().await;
+}
+
+#[tokio::test]
 async fn search_covers_every_visible_kind_with_filters_and_pages() {
     let w = World::new().await;
     let page = PageSaveInput {
@@ -1838,6 +1892,33 @@ async fn tables(pool: &PgPool) -> (i64, i64) {
 }
 
 #[tokio::test]
+async fn existing_pages_gain_russian_stems_only_once() {
+    let (pool, admin, name) = scratch().await;
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    let all = sqlx::migrate::Migrator::new(directory.clone())
+        .await
+        .unwrap();
+    let mut before = sqlx::migrate::Migrator::DEFAULT;
+    before.migrations = all.iter().filter(|m| m.version < 9008).cloned().collect();
+    before.run(&pool).await.unwrap();
+    let w = World::seed(pool.clone()).await;
+    let page = w
+        .page(w.ada, "notes", "Notes", "Ёлки. Rechnung. Deployed.")
+        .await;
+    let stems = "SELECT count(*) FROM search_postings WHERE workspace_id=$1 AND term='wелк'";
+    assert_eq!(w.number(stems).await, 0);
+    let migration = std::fs::read_to_string(directory.join("9008_russian_search.sql")).unwrap();
+    for _ in 0..2 {
+        sqlx::raw_sql(&migration).execute(&pool).await.unwrap();
+        assert_eq!(w.number(stems).await, 1);
+        for query in ["елками", "Rechnungen", "deploying"] {
+            assert_eq!(sources(&w.find(w.bob, query).await), [page_ref(&page)]);
+        }
+    }
+    drop_scratch(pool, admin, name).await;
+}
+
+#[tokio::test]
 async fn migration_gives_existing_rows_the_audience_of_their_page() {
     let (pool, admin, name) = scratch().await;
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
@@ -2002,6 +2083,7 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
         "0020_link_mentions.sql",
         "0021_search_candidates.sql",
         "0022_search_backfill.sql",
+        "9008_russian_search.sql",
     ] {
         sqlx::raw_sql(&std::fs::read_to_string(directory.join(file)).unwrap())
             .execute(&pool)
