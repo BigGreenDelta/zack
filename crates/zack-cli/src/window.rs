@@ -66,10 +66,10 @@ const CONSENT: &str = "answers.json";
 impl Consent {
     fn of(store: &Store, profile: &str) -> Self {
         let dir = store.profile_dir(profile);
-        let read = |bytes: Vec<u8>| serde_json::from_slice(&bytes).ok();
+        let read = |bytes: &[u8]| serde_json::from_slice(bytes).ok();
         match dir.and_then(|dir| dir.read_private(CONSENT)) {
             // What nobody can read allows nothing.
-            Ok(bytes) => read(bytes).unwrap_or(Self {
+            Ok(bytes) => read(&bytes).unwrap_or(Self {
                 which: Which::Off,
                 until: None,
             }),

@@ -554,7 +554,7 @@ enum Holds {
     Stays,
 }
 /// Every file of Zack in its private folder. A folder is ours when one of these is below it.
-const OWN: [(&str, Holds); 25] = [
+const OWN: [(&str, Holds); 26] = [
     (RECEIPT, Holds::Stays),
     (SERVER_FILE, Holds::Stays),
     ("clients.lock", Holds::Nothing),
@@ -569,6 +569,7 @@ const OWN: [(&str, Holds); 25] = [
     ("profiles/<profile>/profile.lock", Holds::Nothing),
     ("profiles/<profile>/daemon.lock", Holds::Nothing),
     ("profiles/<profile>/sessions.json", Holds::Object),
+    ("profiles/<profile>/answers.json", Holds::Object),
     (
         "profiles/<profile>/journal.jsonl",
         Holds::Lines("session_id"),
