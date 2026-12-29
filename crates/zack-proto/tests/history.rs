@@ -916,6 +916,11 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
         if quote != '"' && quote != '\'' {
             return None;
         }
+        // The key of a translated sentence is no event.
+        let before = code[..i].trim_end();
+        if before.ends_with("t!(") || before.ends_with("tn!(") {
+            return None;
+        }
         let rest = &code[i + 1..];
         let part = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.".contains(c);
         let word = &rest[..rest.find(|c| !part(c))?];
