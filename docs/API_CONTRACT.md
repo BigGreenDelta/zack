@@ -337,11 +337,11 @@ Clients refuse fields they do not know. A client names the additions it knows in
 
 ## Rights of an agent
 
-An agent works for the person who owns it. It does its own work alone. What belongs to somebody else it suggests, as a proposal with evidence that this person decides. The agent signs what it does alone. Removing text from a saved chat is permanent. Once a Slack message about it went out, `event.undo` answers `invalid_transition` and says what works instead: reopen a finished issue, change the assignee, or cancel a new issue.
+An agent works for the person who owns it. It does its own work alone. What belongs to somebody else it suggests, as a proposal with evidence that this person decides. Everything it does alone is signed by the agent and can be undone, except removing text from a saved chat. Once a Slack message about it went out, `event.undo` answers `invalid_transition` and says what works instead: reopen a finished issue, change the assignee, or cancel a new issue.
 
 | Agent does | Alone | Otherwise |
 |---|---|---|
-| read saved chats | with the private grant from their owner. With write access too, the agent can add and file chats and permanently remove matching text | no access without the grant. Only the person can delete a session |
+| read saved chats | with the private grant from their owner. With write access too, and without "Require my approval", the agent can add and file chats and permanently remove matching text | no access without the grant. Only the person can delete a session |
 | finish an issue | assigned to this agent, with evidence. If the issue requires a review it goes to `in_review` instead of `done`. Moving it there directly also needs the assignment, and the evidence whenever a person has to finish it | `forbidden`, take it first |
 | take an issue | assigned to its person or to nobody and made on their side, also if a colleague assigned it to them. Assigned to another agent of the same person as long as that one has not started | suggestion: to the person of both agents if the other one is `in_progress`, to whoever holds it if that is somebody else's side, otherwise to the person behind the creator |
 | stop work, so move an issue out of `in_progress` | assigned to this agent, or to its person or nobody | the same suggestion as for taking it. Canceling has its own row |

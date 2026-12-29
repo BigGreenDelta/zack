@@ -36,6 +36,7 @@ const FILES: &[&str] = &[
 const NAMES: &[&str] = &[
     // How an older server refuses what it does not know. The app looks for these words.
     "{op} is not an operation.",
+    "project.save has no field prefix.",
     "A field of {op} has the wrong type",
     "does not accept this value",
     "Google Drive",
