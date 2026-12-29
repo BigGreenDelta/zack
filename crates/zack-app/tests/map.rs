@@ -385,6 +385,7 @@ fn only_quiet_points_fold() {
     let idle = Kind::Agents.of(&ui.0.state.db.agents[99].id);
     assert!(ui.has(&idle));
     ui.click(&line);
+    ui.settle();
     assert!(!ui.0.state.map.open && !ui.has(&idle), "folded again");
 }
 
@@ -558,6 +559,7 @@ fn a_key_that_ran_out_goes_without_any_news() {
     assert!(ui.says("<1 min") && ui.has(&format!("gate-{road}")));
     assert!(ui.says("12 points · 1 moving"));
     ui.pass(31);
+    ui.settle();
     assert!(!ui.has(&road) && !ui.has(&format!("gate-{road}")));
     assert!(ui.says("12 points · 0 moving"));
     assert!(!ui.tells("0 min"), "an ended key has no time");

@@ -244,14 +244,14 @@ fn an_open_map_asks_who_is_still_there() {
             "old-token".into(),
             [1, U1.parse::<Id>().unwrap().as_u128(), 3],
         );
-        // On the first issue its question is where the work is.
-        f.more = vec![session(S1, I2, now, 5)];
+        // On the first issue its question is where the work is, and the sample has a session of its own.
+        f.more = vec![session(S3, I2, now, 5)];
         f.more.push(collection(G1, "payments", json!([])));
         f.quiet_reads = vec![
             (
                 "directory",
                 json!([{"id":A1,"sessions":[
-                {"id":S1,"rev":"1","state":"idle","last_seen":before(now, 100),"listener":false}]}]),
+                {"id":S3,"rev":"1","state":"idle","last_seen":before(now, 100),"listener":false}]}]),
             ),
             (
                 "key.list",

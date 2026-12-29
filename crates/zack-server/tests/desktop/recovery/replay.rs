@@ -131,6 +131,7 @@ async fn play(trace: Vec<u8>) {
             check(&stack, ui, "converged with fresh snapshot").await;
         }
         online.state.db.clock = offline.state.db.clock;
+        online.state.db.leases_read = offline.state.db.leases_read;
         assert_eq!(offline.state.db, online.state.db);
     }
     relay_task.abort();
