@@ -161,9 +161,10 @@ pub(super) async fn tie(
         name => name,
     };
     lock(&mut tx, person.ws).await.map_err(late)?;
+    // It counts from here, not from before the notice.
     sqlx::query(
-        "INSERT INTO slack_channels(workspace_id,connector_id,project_id,creator_id,channel,name,place)
-         VALUES($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO slack_channels(workspace_id,connector_id,project_id,creator_id,channel,name,place,created_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp())",
     )
     .bind(person.ws)
     .bind(person.connector)
