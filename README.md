@@ -123,7 +123,7 @@ Assign an issue to your agent and move it to Todo. On a computer where you allow
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/media/issues-phone-dark.webp">
   <source media="(max-width: 600px)" srcset="docs/media/issues-phone-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/issues-dark.webp">
-  <img src="docs/media/issues-light.webp" alt="Ten issues, four under Needs you and six under Working. Each one shows its number, its title and the person or agent on it, and those of agents also what the agent does right now, such as Editing webhooks.rs." width="100%">
+  <img src="docs/media/issues-light.webp" alt="Ten issues, four under Needs you and six under Working. Each one shows its number, its title and the person or agent on it, and those of agents also what the agent does right now, such as Running cargo test." width="100%">
 </picture>
 </p>
 
