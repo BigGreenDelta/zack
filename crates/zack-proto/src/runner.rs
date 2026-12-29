@@ -136,6 +136,10 @@ pub struct Account {
     /// Ask the person what becomes of this session. The same id is the same card.
     #[serde(default)]
     pub ask: Option<Id>,
+    /// That session belongs to another client than the one that starts work here. Then this is about
+    /// the card alone, and the agent itself is as before.
+    #[serde(default)]
+    pub apart: bool,
     /// The program of that session, for the card.
     #[serde(default)]
     pub client: Option<String>,

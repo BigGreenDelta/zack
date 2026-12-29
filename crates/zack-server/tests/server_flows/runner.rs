@@ -311,3 +311,50 @@ async fn only_a_signed_agent_says_that_a_run_leaves() {
     shop.signed(&shop.app, "POST", path).await.is(403);
     shop.signed(&shop.agent, "POST", path).await.is(400);
 }
+
+#[tokio::test]
+async fn at_a_limit_the_work_waits_until_a_person_says_otherwise() {
+    let shop = Shop::new().await;
+    let passes = async || {
+        let sql = "SELECT count(*) FROM connections WHERE workspace_id=$1 AND passes_on";
+        shop.lab.count(sql).await == 1
+    };
+    let page = async || shop.lab.get("/runner", &shop.cookie).await.is(200);
+    shop.press(&shop.cookie, "allow", "/work/till")
+        .await
+        .is(303);
+    assert!(!passes().await && page().await.body.contains("it waits and goes on by itself"));
+    let (_, email) = shop.lab.human("noor", "admin").await;
+    let noor = shop.lab.sign_in(&email).await;
+    let hers = shop.lab.connect(&noor, "Codex", "zack-cli").await;
+    let hers = format!(
+        "/runner?connection={}&project={}&folder=/hers",
+        hers.id("connection_id"),
+        shop.project
+    );
+    let csrf = shop.lab.get(&hers, &noor).await.is(200).hidden("csrf");
+    let fields = [
+        ("csrf", csrf.as_str()),
+        ("action", "pass"),
+        ("connection", shop.agent.text("connection_id")),
+    ];
+    shop.lab.submit("/runner", &noor, &fields).await.is(404);
+    // It is about a computer, never about a project.
+    for what in ["pass", "pass project"] {
+        shop.press(&shop.cookie, what, "").await.is(400);
+    }
+    assert!(!passes().await);
+    shop.press(&shop.cookie, "pass computer", "").await.is(303);
+    let on = page().await;
+    check_page("runner", &on);
+    assert!(passes().await && on.body.contains("another ready agent of yours goes on"));
+    assert_eq!(shop.on().await, ON);
+    shop.press(&shop.cookie, "wait computer", "").await.is(303);
+    assert!(!passes().await);
+    assert_eq!(shop.on().await, ON);
+
+    // Only the signed computer of an agent says how its account is.
+    let path = "/api/v1/runner/account";
+    shop.signed(&shop.app, "POST", path).await.is(403);
+    shop.signed(&shop.agent, "POST", path).await.is(400);
+}

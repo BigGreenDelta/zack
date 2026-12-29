@@ -107,7 +107,9 @@ impl Core {
             return Err(ErrorCode::Forbidden);
         }
         let start = sync::progress(&mut tx, who.workspace).await?;
-        note(&mut tx, who, input.halted).await?;
+        if !input.apart {
+            note(&mut tx, who, input.halted).await?;
+        }
         let call = Call {
             core: self,
             auth: who,

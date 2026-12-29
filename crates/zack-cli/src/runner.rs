@@ -559,8 +559,9 @@ impl Runner {
                 issue: Some(run.issue),
                 ask: (!rest.alone).then_some(rest.id),
                 client: Some(run.seat.host.name().into()),
+                ..Account::default()
             };
-            let paused = match account_is(&self.client, &account).await {
+            let paused = match account_is(&self.client, &run.seat, account).await {
                 // This server does not know the question, so the card is the one from before.
                 Err(e) if e.api_code().is_some_and(refused) && !rest.alone => {
                     self.tell(&run, "Its account or its service stopped it.")
@@ -612,7 +613,7 @@ impl Runner {
         let _ = own::remove(&self.dir, RESTS);
         if rest.why == Why::SignedOut {
             let free = Account::default();
-            told(account_is(&self.client, &free).await)?;
+            told(account_is(&self.client, &run.seat, free).await)?;
         }
         Ok(LOOK)
     }
@@ -946,8 +947,20 @@ pub(crate) fn started(client: &Client, seat: &Seat) -> Result<Option<Run>> {
     let dir = client.store().profile_dir(client.id())?;
     Ok(load(&dir.private_child("runner")?, RESTS)?.filter(same))
 }
+/// Whether work starts here with another client or account than the one of this session.
+pub(crate) fn apart(client: &Client, seat: &Seat) -> Result<bool> {
+    let dir = client.store().profile_dir(client.id())?;
+    let consent: Consent = load(&dir.private_child("runner")?, CONSENT)?.unwrap_or_default();
+    let starts = (consent.client.unwrap_or(Host::Claude), &consent.config);
+    Ok(!consent.folders.is_empty() && starts != (seat.host, &seat.config))
+}
 /// Tells the server how the account of this computer is.
-pub(crate) async fn account_is(client: &Client, account: &Account) -> Result<Paused> {
+pub(crate) async fn account_is(
+    client: &Client,
+    seat: &Seat,
+    mut account: Account,
+) -> Result<Paused> {
+    account.apart = apart(client, seat)?;
     let (body, target) = (json!(account).to_string(), format!("{ROUTE}/account"));
     let said = client.route(Method::POST, &target, body.as_bytes()).await?;
     serde_json::from_value(said).map_err(|_| Error::invalid("the server's answer"))
@@ -964,6 +977,18 @@ pub(crate) fn remember(store: &Store, seat: &Seat, until: Time) -> Result<()> {
     limits.retain(|_, until| *until > crate::now());
     limits.insert(account(seat.host, seat.config.as_deref()), until);
     save(&place, LIMITS, &limits)
+}
+/// It just did a turn, so whatever was said about it is over.
+pub(crate) fn works(store: &Store, seat: &Seat) -> Result<()> {
+    let place = place(store)?;
+    let mut limits: BTreeMap<String, Time> = load(&place, LIMITS)?.unwrap_or_default();
+    match limits.remove(&account(seat.host, seat.config.as_deref())) {
+        Some(_) => save(&place, LIMITS, &limits),
+        None => Ok(()),
+    }
+}
+pub(crate) fn full(store: &Store, seat: &Seat) -> Result<bool> {
+    limited(&place(store)?, seat.host, seat.config.as_deref())
 }
 fn limited(place: &Dir, host: Host, config: Option<&Path>) -> Result<bool> {
     let limits: BTreeMap<String, Time> = load(place, LIMITS)?.unwrap_or_default();

@@ -243,6 +243,8 @@ pub struct Waker {
     fading: Mutex<HashMap<Id, Instant>>,
     /// Cards that this process has already sent without a note on the disk.
     warned: Mutex<HashSet<Id>>,
+    /// An account here may be known as one that cannot work. The first turn that ends well says more.
+    halted: AtomicBool,
     /// There may be something to deliver.
     nudge: Arc<Notify>,
     /// Who is open changed.
@@ -276,6 +278,7 @@ impl Waker {
             gone: Default::default(),
             fading: Default::default(),
             warned: Default::default(),
+            halted: AtomicBool::new(true),
             nudge: Default::default(),
             moved: Default::default(),
         }))
@@ -862,12 +865,14 @@ impl Waker {
             return Ok(leaves.told && !busy && words);
         }
         let over = closed && !busy && (gone || ask.stand);
+        // An account at its limit has no last words. What it wrote before goes along.
+        let mute = closed && !busy && runner::full(self.client.store(), &ask.seat)?;
         self.asks.change(issue, |ask| {
             ask.stand &= over;
             ask.leaves = Some(Leaves {
                 since: crate::now(),
                 gone,
-                told: over,
+                told: over || mute,
                 out: None,
             });
         })?;
@@ -1150,7 +1155,8 @@ impl Waker {
             ..Account::default()
         };
         let here = runner::remember(self.client.store(), seat, until);
-        let there = runner::account_is(&self.client, &account).await;
+        let there = runner::account_is(&self.client, seat, account).await;
+        self.halted.store(true, Relaxed);
         if let Err(e) = here.and(there.map(drop)) {
             eprintln!("Account: {e}");
         }
@@ -1654,7 +1660,7 @@ impl Waker {
         seen.retain(|id, _| seats.contains_key(id));
         for (id, (seat, state)) in seats {
             if state != Presence::Idle {
-                seen.remove(&id);
+                seen.insert(id, None);
                 continue;
             }
             if seat.hosted || runner::started(&self.client, &seat)?.is_some() {
@@ -1691,7 +1697,16 @@ impl Waker {
                         halted: Some(Halted::SignedOut),
                         ..Account::default()
                     };
-                    refusable(runner::account_is(&self.client, &account).await)?;
+                    refusable(runner::account_is(&self.client, &seat, account).await)?;
+                    self.halted.store(true, Relaxed);
+                }
+                (None, None) if seen.contains_key(&id) && self.halted.load(Relaxed) => {
+                    runner::works(self.client.store(), &seat)?;
+                    if !runner::apart(&self.client, &seat)? {
+                        let free = Account::default();
+                        refusable(runner::account_is(&self.client, &seat, free).await)?;
+                        self.halted.store(false, Relaxed);
+                    }
                 }
                 _ => {}
             }
@@ -1723,8 +1738,10 @@ impl Waker {
             issue,
             ask: Some(id),
             client: Some(seat.host.name().into()),
+            ..Account::default()
         };
-        let paused = refusable(runner::account_is(&self.client, &account).await)?;
+        self.halted.store(true, Relaxed);
+        let paused = refusable(runner::account_is(&self.client, &seat, account).await)?;
         match paused.and_then(|paused| paused.go) {
             Some(go) => self.asks.change(id, |ask| {
                 (ask.known, ask.go) = (true, Some((go, until)));
