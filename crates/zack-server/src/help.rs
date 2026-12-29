@@ -28,6 +28,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     collections::HashMap,
+    convert::Infallible,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -49,6 +50,8 @@ const MORE: i64 = 30;
 const MOST: i64 = 4 * 60;
 /// Without a word from their page it is over. The page counts the same on its own.
 const LOST: Duration = Duration::from_secs(20);
+/// A visit goes on for so long after the last time the database said that whoever helps may do it.
+const UNSURE: Duration = Duration::from_secs(40);
 /// After this long without a word a line counts as broken, and nobody sees an old picture on it.
 const SILENT: Duration = Duration::from_secs(10);
 /// How often our side says something, so that both ends notice a silent line.
@@ -563,47 +566,62 @@ pub async fn sweep(pool: &sqlx::PgPool, workspace: Id) -> Result<(), sqlx::Error
 async fn keep(app: Arc<App>, visit: Arc<Visit>, _place: OwnedSemaphorePermit) {
     // The process waits for this lock before it closes the database.
     let _open = app.config.visits.clone().read_owned().await;
-    let mut feed = Feed::new(app.clone(), visit.caller.clone(), None, false);
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut now = visit.now.subscribe();
-    let mut unsure = None;
+    let over = async {
+        let over = now.wait_for(|now| matches!(now.stage, Stage::Ended(_)));
+        over.await.expect("the visit is here").clone()
+    };
+    // Side by side: a database that does not answer never holds up the clock.
+    let state = tokio::select! {
+        state = over => state,
+        never = clock(&visit) => match never {},
+        never = allowed(&app, &visit) => match never {},
+    };
+    let Stage::Ended(by) = state.stage else {
+        return;
+    };
+    let since = state.since.map_or_else(Utc::now, |since| since.1);
+    if let Err(code) = ended(&app, &visit, by, since, state.agents_ever).await {
+        tracing::warn!(?code, "the end of a visit is not on its contact");
+    }
+}
+/// Ends the visit when its time is over or their page is gone.
+async fn clock(visit: &Visit) -> Infallible {
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
-        tokio::select! {
-            step = feed.next() => if !matches!(step, Step::Closed) {
-                unsure = None;
-            } else if app.config.stopping.as_ref().is_some_and(|s| *s.borrow()) {
-                visit.end(By::Server);
-            } else if still_ours(&app, &visit).await {
-                feed = Feed::new(app.clone(), visit.caller.clone(), None, false);
-            } else if visit.over() {
-                // They signed out or are no longer one of us.
-            } else if unsure.get_or_insert_with(Instant::now).elapsed() > LOST {
-                // The person did not sign out, but the database does not say so for too long.
-                visit.end(By::Server);
-            } else {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                feed = Feed::new(app.clone(), visit.caller.clone(), None, false);
-            },
-            _ = now.changed() => {}
-            _ = tick.tick() => {
-                let over = visit.now.borrow().over(Instant::now());
-                if let Some(by) = over {
-                    visit.end(by);
-                }
-                visit.now.send_if_modified(|now| {
-                    let silent = !now.away && now.heard.elapsed() > SILENT;
-                    now.away |= silent;
-                    silent
-                });
-            }
+        tick.tick().await;
+        let over = visit.now.borrow().over(Instant::now());
+        if let Some(by) = over {
+            visit.end(by);
         }
-        let state = now.borrow_and_update().clone();
-        if let Stage::Ended(by) = state.stage {
-            let since = state.since.map_or_else(Utc::now, |since| since.1);
-            if let Err(code) = ended(&app, &visit, by, since, state.agents_ever).await {
-                tracing::warn!(?code, "the end of a visit is not on its contact");
-            }
-            return;
+        visit.now.send_if_modified(|now| {
+            let silent = !now.away && now.heard.elapsed() > SILENT;
+            now.away |= silent;
+            silent
+        });
+    }
+}
+/// Ends the visit when whoever helps signed out, is no longer one of us, or the database does not
+/// say for too long that they still are.
+async fn allowed(app: &Arc<App>, visit: &Visit) -> Infallible {
+    let mut sure = Instant::now();
+    loop {
+        let mut feed = Feed::new(app.clone(), visit.caller.clone(), None, false);
+        // After each yes it says something within `KEEPALIVE`.
+        while let Ok(Step::Change(_) | Step::KeepAlive) =
+            tokio::time::timeout_at((sure + UNSURE).into(), feed.next()).await
+        {
+            sure = Instant::now();
+        }
+        let stopping = app.config.stopping.as_ref().is_some_and(|s| *s.borrow());
+        if stopping || sure.elapsed() >= UNSURE {
+            visit.end(By::Server);
+            return std::future::pending().await;
+        }
+        let asked = tokio::time::timeout_at((sure + UNSURE).into(), still_ours(app, visit));
+        match asked.await {
+            Ok(true) => sure = Instant::now(),
+            _ => tokio::time::sleep(Duration::from_secs(1)).await,
         }
     }
 }
@@ -1098,6 +1116,9 @@ async fn watching(visit: Arc<Visit>, mut feed: Feed, mut socket: WebSocket) {
         let _ = socket.send(Message::Close(None)).await;
         return;
     };
+    // One question to the end. Asked anew for every picture, a slow database would never answer it.
+    let closed = async { while !matches!(feed.next().await, Step::Closed) {} };
+    tokio::pin!(closed);
     let mut heart = tokio::time::interval(HEART);
     let mut heard = Instant::now();
     let mut last = None;
@@ -1132,7 +1153,7 @@ async fn watching(visit: Arc<Visit>, mut feed: Feed, mut socket: WebSocket) {
                 }
                 Err(broadcast::error::RecvError::Closed) => false,
             },
-            step = feed.next() => !matches!(step, Step::Closed),
+            () = &mut closed => false,
             // A page cannot see a ping and a sleeping one does not answer it, so both are sent.
             _ = heart.tick() => {
                 heard.elapsed() <= SILENT

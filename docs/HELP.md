@@ -31,7 +31,8 @@ Both sides read German or English, whichever their browser asks for. The words a
 - **It ends** when either side presses End, when the customer closes or reloads the page or stops sharing
   in the browser, when the time is over, when the line is dead for 20 seconds, when the browser gives no
   picture for ten seconds, when the computer slept, when the person who helps signs out or is removed, and
-  when the server stops. An unused link ends with the sign-out, too.
+  when the server stops. It also ends when the database does not say for 40 seconds that this person may
+  still help. An unused link ends with the sign-out, too.
 - **Your window goes blank** at the end, when the time is over, when you leave the page, and as soon as
   either line breaks. A line that says nothing for ten seconds counts as broken.
 - **What stays**: who helped, which contact, from when to when, who ended it, and whether an AI assistant

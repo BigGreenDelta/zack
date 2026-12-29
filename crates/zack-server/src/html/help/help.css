@@ -13,3 +13,4 @@ p.code{margin:0;color:var(--ink);font-size:24px;line-height:32px;font-weight:600
 .seen canvas{display:block;max-width:100%;max-height:calc(100dvh - 150px);margin:0 auto;cursor:zoom-in}
 .seen .real{max-width:none;max-height:none;cursor:zoom-out}
 button:disabled{opacity:.5;cursor:default}
+@media(max-width:600px){.screen .bar{flex-wrap:wrap}.screen .bar p{flex:1 0 100%}}
