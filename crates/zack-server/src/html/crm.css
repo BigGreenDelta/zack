@@ -54,5 +54,7 @@
 .past li>b{display:block;font-weight:500}
 .past small{display:block;font-size:13px;line-height:20px;color:var(--ink3)}
 .past .said{margin-top:0;white-space:pre-wrap;color:var(--ink)}
+/* "Then" waits until something is said. A browser that knows no :has() keeps it. */
+.box form:has([value=note]:checked):has(textarea:placeholder-shown) [name=then]:placeholder-shown:not(:focus){display:none}
 .nr{white-space:nowrap}
 @media(max-width:359px){.kinds{display:grid;grid-template-columns:1fr 1fr}.kinds span{justify-content:center}}

@@ -1,13 +1,14 @@
 //! An open customer, in the panel of an issue: its name and facts, what comes next, its people, what
 //! happened, and the box to write in.
 use super::crm::{LATER, stage_ring};
-use super::inspector::{self, empty_chip, entry, happened, line, prop_chip, section_with};
+use super::inspector::{self, chip_in, empty_chip, entry, happened, line, prop_chip, section_with};
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::icons;
-use crate::model::{Contact, CrmKind, Customer, Direction, Note, NoteKind, RecordId};
+use crate::model::{Company, Contact, CrmKind, Customer, Direction, Note, NoteKind, RecordId, St};
 use crate::state::crm_field as field;
 use crate::state::crm_lists;
+use crate::state::crm_merge;
 use crate::state::crm_record::{Adding, Do, Write, field_icon, read_plan, typeable};
 use crate::state::{Act, Prop, State};
 use rune::{El, TextStyle, col, row, text_input};
@@ -76,7 +77,8 @@ fn then(s: &State) -> Option<El> {
         .color(t.ink)
         .on_edit(|s: &mut State| &mut s.crm.record.then)
         .on_submit(on(Act::Comment));
-    let e = field(t, input, x.then.focused).mt(6.0);
+    // What stands here becomes the next step above, and looks like one.
+    let e = field_after(t, Some(ring(t, St::Todo)), input, x.then.focused).mt(6.0);
     Some(e.children(planned(s, &x.then.text)))
 }
 /// The day and the time that were read out of the line.
@@ -117,64 +119,81 @@ fn chips(s: &State, c: &Customer) -> El {
         let name = t!("actions.project");
         e = e.child(menu(Prop::Project, name, bead(t, p.bead), &p.name));
     }
+    // What is known of a person stands with the person.
+    let firm = c.firm.map(|f| RecordId::new(CrmKind::Company, &*f.id));
+    let deal = c.deal.map(|_| main.clone());
+    let on = deal.into_iter().chain(firm);
+    let mut all: Vec<(u8, El)> = on.flat_map(|on| facts(s, &on)).collect();
     let labels: Vec<_> = s.labels_of(c).iter().map(|l| &*l.name).collect();
     if !labels.is_empty() {
         let act = crm_lists::Do::Ask("labels", ids.clone()).into();
         let g = ic(&icons::TAG, 14.0, t.ink3);
         let name = format!("{}: {}", t!("linear-edit.labels"), labels.join(", "));
         let labels = labels.join(", ");
-        e = e.child(prop_chip(s, "prop-Labels".into(), name, g, &labels, act));
+        all.push((2, prop_chip(s, "prop-Labels".into(), name, g, &labels, act)));
     }
-    // What is known of a person stands with the person.
-    let firm = c.firm.map(|f| RecordId::new(CrmKind::Company, &*f.id));
-    let deal = c.deal.map(|_| main.clone());
-    let on = deal.into_iter().chain(firm);
-    let mut all: Vec<El> = on.flat_map(|on| facts(s, &on)).collect();
-    let more = rest(s, Adding::Fact, all.len());
-    // The one somebody types in stays, wherever it is.
-    let typing = s.crm.record.open_field().is_some();
-    if !typing {
-        all.truncate(few(s, Adding::Fact, all.len()));
-    }
-    e = e.children(all).children(more.filter(|_| !typing));
+    all.sort_by_key(|x| x.0);
+    let fixed = all.iter().take_while(|x| x.0 == 0).count();
+    let more = rest(s, Adding::Fact, all.len() - fixed);
+    all.truncate(fixed + few(s, Adding::Fact, all.len() - fixed));
+    e = e.children(all.into_iter().map(|x| x.1)).children(more);
+    e = e.children(adding(
+        s,
+        Adding::Fact,
+        t!("crm_field.new"),
+        t!("crm_field.hint"),
+    ));
     let plus = icon_button(t, &icons::PLUS, t!("linear-edit.all_properties"), {
         Do::Plus(main).into()
     });
     let e = e.child(plus.size(26.0, 26.0).key("prop-more")).key("props");
     col().mt(14.0).child(e)
 }
-fn facts(s: &State, r: &RecordId) -> Vec<El> {
+/// Each with its place: the amount and what somebody types in, the team's own fields, the others, and
+/// last what seldom changes what one does.
+fn facts(s: &State, r: &RecordId) -> Vec<(u8, El)> {
     let t = &s.t;
     let data = s.record_data(r).unwrap_or_default();
     let own = s.record_fields(r.kind);
     let typing = s.crm.record.typing(r);
-    let mut all: Vec<El> = vec![];
+    let mut all = vec![];
     for f in s.facts(r, &own, true) {
         let key = f.name();
-        if typing == Some(&*key) {
-            all.push(typed(s, &f));
+        // The number of a firm stands with its people.
+        if key == "phone" {
             continue;
         }
+        if typing == Some(&*key) {
+            all.push((0, typed(s, &f)));
+            continue;
+        }
+        let place = match &*key {
+            "cents" => 0,
+            "close_on" => 3,
+            key if key.starts_with("fields.") => 1,
+            _ => 2,
+        };
         let said = s.fact_said(&f, &data);
         // Money, a page and an address say themselves what they are.
-        let plain = matches!(&*key, "cents" | "website" | "domain" | "address" | "phone");
+        let plain = matches!(&*key, "cents" | "website" | "domain" | "address");
         let label = format!("{}: {said}", field::name(&f));
-        let said = said.trim_start_matches("https://").to_owned();
-        let said = if plain {
-            said
-        } else {
-            format!("{} {said}", field::name(&f))
-        };
+        let said = cut(said.trim_start_matches("https://"), META_M, t.ink2);
+        let name = (!plain).then(|| txt(field::name(&f), META_M, t.ink3));
+        let said = row().gap(5.0).min_w(0.0).children(name).child(said);
         let act = Do::Edit(r.clone(), key.clone().into_owned()).into();
         let key_ = format!("field-{key}");
-        let mark = ic(field_icon(&key), 14.0, t.ink3);
-        let chip = prop_chip(s, key_, label, mark, &said, act);
-        all.push(chip.max_w(280.0));
+        // The team's own have no picture of their own.
+        let mark = (place != 1).then(|| ic(field_icon(&key), 14.0, t.ink3));
+        let chip = chip_in(s, key_, label, mark, said, act);
+        all.push((place, chip.max_w(280.0)));
     }
     // One that says nothing yet stands there as soon as somebody types in it.
     let new = s.facts(r, &own, false);
     let new = new.iter().find(|f| typing == Some(&*f.name()));
-    all.extend(new.map(|f| typed(s, f)));
+    all.extend(
+        new.filter(|f| f.name() != "phone")
+            .map(|f| (0, typed(s, f))),
+    );
     all
 }
 /// The chip somebody types in.
@@ -245,17 +264,25 @@ fn adding(s: &State, what: Adding, name: &str, hint: &str) -> Option<El> {
 fn rest(s: &State, what: Adding, all: usize) -> Option<El> {
     let t = &s.t;
     let shown = s.crm.record.all.contains(&what);
+    let most = most(what);
     let words = match shown {
         true => t!("crm_app.less").to_string(),
-        false => tn!("crm_box.more", all.checked_sub(FEW)?),
+        false if what == Adding::Person => tn!("crm_box.more_people", all.checked_sub(most)?),
+        false => tn!("crm_box.more", all.checked_sub(most)?),
     };
     let e = ghost(t, &words, t.ink3, Do::All(what).into());
-    (all > FEW).then(|| row().ml(-8.0).child(e.key(format!("all-{what:?}"))))
+    let e = e.key(format!("all-{what:?}"));
+    let e = if what == Adding::Fact { e } else { e.ml(-8.0) };
+    (all > most).then(|| row().min_h(26.0).items_center().child(e))
+}
+/// Of the facts only the stage, the person in charge, the project and the amount are there at once.
+fn most(what: Adding) -> usize {
+    if what == Adding::Fact { 0 } else { FEW }
 }
 fn few(s: &State, what: Adding, all: usize) -> usize {
     match s.crm.record.all.contains(&what) {
         true => all,
-        false => FEW.min(all),
+        false => most(what).min(all),
     }
 }
 fn count(n: usize) -> String {
@@ -297,20 +324,59 @@ fn people(s: &State, c: &Customer) -> El {
     let plus = may.then(|| plus(s, what, name));
     section_with(s, t!("crm_box.people"), &count(n), plus)
         .children(rows)
+        .children(c.firm.and_then(|f| main_line(s, f)))
         .children(rest(s, what, n))
         .children(adding(s, what, name, t!("crm_box.person_hint")))
+}
+/// One press calls the number.
+fn call(s: &State, id: &str, name: &str, number: &str) -> El {
+    let digits = number.chars().filter(|c| c.is_ascii_digit() || *c == '+');
+    let act = Act::OpenUrl(format!("tel:{}", digits.collect::<String>()));
+    let say = t!("crm_box.call", name = name);
+    icon_button(&s.t, &icons::PHONE, &say, act).key(format!("call-{id}"))
+}
+/// What stands below the people: the number of the firm itself.
+fn main_line(s: &State, firm: &Company) -> Option<El> {
+    let t = &s.t;
+    let id = firm.id.to_string();
+    let r = RecordId::new(CrmKind::Company, &*id);
+    if s.crm.record.typing(&r) == Some("phone") {
+        let f = field::find(CrmKind::Company, "phone", &[])?;
+        return Some(row().h(32.0).child(typed(s, &f)));
+    }
+    let number = firm.phone.as_deref().filter(|x| !x.is_empty())?;
+    let name = row()
+        .h(32.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .child(txt(t!("crm_box.main_line"), BODY, t.ink3))
+        .child(gap())
+        .child(txt(number, num(META), t.ink3))
+        .role("button")
+        .label(format!("{}: {number}", t!("crm_box.main_line")))
+        .on_press(on(Do::Edit(r, "phone".into()).into()));
+    let e = person_row(s, "main").child(focusable(name.key("main-line"), t));
+    Some(e.child(call(s, &id, &firm.name, number)))
+}
+fn person_row(s: &State, id: &str) -> El {
+    row()
+        .key(format!("person-row-{id}"))
+        .mx(-8.0)
+        .pl(8.0)
+        .pr(3.0)
+        .gap(4.0)
+        .items_center()
+        .radius(6.0)
+        .hover_fill(s.t.hover)
 }
 /// Somebody, with one press to call and to write. A press on the name shows everything there is.
 fn person(s: &State, p: &Contact) -> Vec<El> {
     let t = &s.t;
     let open = s.crm.record.who.as_ref() == Some(&p.id);
     let phone = [&p.phone, &p.mobile].into_iter().find(|x| !x.is_empty());
-    let call = phone.map(|x| {
-        let say = t!("crm_box.call", name = p.name);
-        let digits = x.chars().filter(|c| c.is_ascii_digit() || *c == '+');
-        let act = Act::OpenUrl(format!("tel:{}", digits.collect::<String>()));
-        icon_button(t, &icons::PHONE, &say, act).key(format!("call-{}", p.id))
-    });
+    let call = phone.map(|x| call(s, &p.id, &p.name, x));
     let mail = (!p.email.is_empty()).then(|| {
         let say = t!("crm_box.write", name = p.name);
         let act = Act::OpenUrl(format!("mailto:{}", p.email));
@@ -332,15 +398,7 @@ fn person(s: &State, p: &Contact) -> Vec<El> {
         .label(&*p.name)
         .expanded(open)
         .on_press(on(Do::Who(p.id.clone()).into()));
-    let e = row()
-        .key(format!("person-row-{}", p.id))
-        .mx(-8.0)
-        .pl(8.0)
-        .pr(3.0)
-        .gap(4.0)
-        .items_center()
-        .radius(6.0)
-        .hover_fill(t.hover)
+    let e = person_row(s, &p.id)
         .child(focusable(name, t))
         .children(call)
         .children(mail);
@@ -398,10 +456,13 @@ fn about(s: &State, p: &Contact) -> El {
     });
     let away = Do::Away(p.id.clone()).into();
     let away = ghost(t, t!("contacts.remove"), t.ink3, away).key("person-away");
+    let same = crm_merge::does(crm_merge::Do::With(r.clone()));
+    let same = ghost(t, t!("crm_bring.merge_with_row"), t.ink3, same).key("person-merge");
     let end = row().ml(-6.0).items_center().child(plus.key("person-more"));
     let e = col().key(format!("about-{}", p.id)).pl(12.0).mb(6.0);
     let e = e.border_sides([0.0, 0.0, 0.0, 1.0], t.line);
-    e.children(lines).child(end.child(gap()).child(away))
+    e.children(lines)
+        .child(end.child(gap()).child(same).child(away))
 }
 
 // ── What happened ──────────────────────────────────────────────────────────
@@ -427,7 +488,7 @@ fn history(s: &State, c: &Customer) -> El {
             t.ink2,
         );
         let at = d.stage_since;
-        let e = entry(s, stage_ring(s, Some(x)), words, None, &at.to_rfc3339());
+        let e = entry(s, stage_ring(s, Some(x)), words, None, &s.since(Some(at)));
         all.push((Some(at), e));
     }
     all.sort_by_key(|x| (x.0.is_some(), std::cmp::Reverse(x.0)));
@@ -500,8 +561,8 @@ fn note(s: &State, n: &Note) -> El {
             .group_opacity(0.0, 1.0)
             .key(format!("entry-more-{}", n.id))
     });
-    let at = n.at.to_rfc3339();
-    let label = format!("{kind} {}", worded(&ago(&at)));
+    let at = s.since(Some(n.at));
+    let label = format!("{kind} {}", worded(&at));
     let e = entry(s, mark, words, more, &at).hover_group();
     e.key(format!("entry-{}", n.id))
         .role("article")

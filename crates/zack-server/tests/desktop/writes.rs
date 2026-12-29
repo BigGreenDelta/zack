@@ -305,7 +305,7 @@ async fn desktop_writes() {
         prio: vec![4, 3],
         ..Default::default()
     };
-    ui.state.apply(Act::SetFilter(filter.clone()));
+    ui.state.apply(Act::SetFilter(filter.clone().into()));
     ui.state.apply(Act::Board(true));
     act!(Act::SaveView);
     assert_eq!(ui.state.db.views.len(), 1);
@@ -976,8 +976,9 @@ async fn check(stack: &Stack, ui: &mut Window, what: &str) {
         let mut db = s.db.clone();
         still(&mut db);
         db.quiet.retain(|q| expected.quiet.contains(q));
-        // What the server's clock said is no row of the replica, and neither is who read the keys.
-        (db.clock, db.leases_read) = (expected.clock, expected.leases_read);
+        // What the server's clock said is no row of the replica, and neither is who read the keys or
+        // which zone the person's profile names.
+        (db.clock, db.leases_read, db.days) = (expected.clock, expected.leases_read, expected.days);
         let (here, there) = (format!("{db:#?}"), format!("{expected:#?}"));
         let same = here.lines().zip(there.lines()).take_while(|(a, b)| a == b);
         let from = same.count().saturating_sub(2);

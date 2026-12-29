@@ -2,10 +2,11 @@
 //! choose. Every screen of the customers says amounts, numbers, days and names with it.
 use super::*;
 use crate::model::{Db, Id, StageKind, wire_id};
-use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, Utc, Weekday};
+use chrono::{DateTime, Local, NaiveDate, NaiveTime, Utc};
 use zack_i18n::number as count;
-use zack_proto::crm_fields::{self, Holds, Known, Points};
-use zack_proto::{phrase, when};
+pub use zack_proto::crm_fields::find;
+use zack_proto::crm_fields::{Holds, Known, Points};
+use zack_proto::when;
 
 /// The name of a field in the language of the person.
 pub fn name<'a>(field: &Known<'a>) -> &'a str {
@@ -22,15 +23,6 @@ pub fn word(key: &str) -> &'static str {
             zack_i18n::Key::named(zack_i18n::KEYS, key),
         ),
         Err(_) => "",
-    }
-}
-/// "Contact", for one of them.
-pub fn kind_name(kind: CrmKind) -> &'static str {
-    match kind {
-        CrmKind::Contact => t!("contacts.contact_2"),
-        CrmKind::Company => t!("crm_rules.company"),
-        CrmKind::Deal => t!("crm_app.deal"),
-        CrmKind::Task => t!("crm_app.task"),
     }
 }
 pub fn kind_icon(kind: CrmKind) -> &'static rune::Icon {
@@ -125,25 +117,6 @@ pub fn cash(cents: i64, currency: &str) -> String {
     let minus = if cents < 0 { "-" } else { "" };
     let whole = count(cents.unsigned_abs() / 100);
     with_sign(&format!("{minus}{whole}{rest}"), currency)
-}
-/// The same where there is little room: "€42k", "42k €".
-pub fn brief_cash(cents: i64, currency: &str) -> String {
-    with_sign(&brief(cents), currency)
-}
-/// "42k", "1.5M", in German "42k", "1,5 Mio.".
-pub fn brief(cents: i64) -> String {
-    let units = (cents / 100) as f64;
-    let (n, unit) = match units.abs() {
-        n if n >= 999_500.0 => (units / 1e6, t!("crm_table.million")),
-        n if n >= 1000.0 => (units / 1e3, "k"),
-        _ => return number(units),
-    };
-    // One digit behind the point, as long as it says something.
-    let n = match n.abs() < 9.95 {
-        true => (n * 10.0).round() / 10.0,
-        false => n.round(),
-    };
-    number(n) + unit
 }
 /// "€" for "EUR". One without a sign stands as it is.
 pub fn sign(currency: &str) -> &str {
@@ -248,10 +221,6 @@ pub enum Unfit {
     Currency,
     /// A record without a name cannot be found again.
     Name,
-    /// Nothing of what was offered was picked.
-    Pick,
-    /// The stage of a deal asks for it.
-    Needed,
     Long(usize),
 }
 impl Unfit {
@@ -263,8 +232,6 @@ impl Unfit {
             Unfit::Percent => t!("crm_app.no_percent").into(),
             Unfit::Currency => t!("crm_app.no_currency").into(),
             Unfit::Name => t!("crm_app.no_name").into(),
-            Unfit::Pick => t!("crm_table.pick_one").into(),
-            Unfit::Needed => t!("crm_table.is_needed").into(),
             Unfit::Long(most) => t!("crm_app.too_long", most = most),
         }
     }
@@ -274,13 +241,13 @@ impl Unfit {
 fn most(field: &str) -> usize {
     match field {
         "name" | "title" => 180,
-        "role" | "industry" | "city" | "country" => 160,
+        "role" | "city" | "country" => 160,
         "zip" => 30,
         "phone" | "mobile" => 60,
         "email" => 254,
         "domain" => 253,
         "address" => 300,
-        "website" | "linkedin" | "next_step" => 500,
+        "website" | "next_step" => 500,
         "next" | "reason" => 1000,
         _ => 4000,
     }
@@ -346,56 +313,6 @@ pub fn read_time(text: &str) -> (String, Option<NaiveTime>) {
     }
     (words.join(" "), None)
 }
-fn weekday(word: &str) -> Option<Weekday> {
-    let word = word.to_lowercase();
-    let german = [
-        ("montag", Weekday::Mon),
-        ("dienstag", Weekday::Tue),
-        ("mittwoch", Weekday::Wed),
-        ("donnerstag", Weekday::Thu),
-        ("freitag", Weekday::Fri),
-        ("samstag", Weekday::Sat),
-        ("sonntag", Weekday::Sun),
-    ];
-    let named = german.into_iter().find(|d| d.0 == word).map(|d| d.1);
-    named.or_else(|| word.parse().ok())
-}
-/// "tomorrow", "Friday", "3.12." or "Dec 3": the day that a text means.
-pub fn read_day(text: &str, today: NaiveDate) -> Option<NaiveDate> {
-    when::day(text, today).or_else(|| contacts::day(text, today))
-}
-/// When something happened: "yesterday 14:00", "Friday" for the last one, "12.3." for the past one.
-/// `ahead`: it may still be to come, as a meeting that is planned.
-pub fn read_moment(text: &str, now: DateTime<Utc>, ahead: bool) -> Option<DateTime<Utc>> {
-    let today = now.with_timezone(&Local).date_naive();
-    let (words, time) = read_time(text);
-    let back = |n: u64| today.checked_sub_days(Days::new(n));
-    let day = match &*words.to_lowercase() {
-        "" | "today" | "heute" | "now" | "jetzt" => Some(today),
-        "yesterday" | "gestern" => back(1),
-        "vorgestern" => back(2),
-        one if !ahead && weekday(one).is_some() => {
-            let of = weekday(one)?.num_days_from_monday();
-            let ago = (7 + today.weekday().num_days_from_monday() - of) % 7;
-            back(if ago == 0 { 7 } else { ago.into() })
-        }
-        _ => {
-            let day = read_day(&words, today)?;
-            let year = words.contains(&day.year().to_string());
-            match day > today && !ahead && !year {
-                true => day.with_year(day.year() - 1),
-                false => Some(day),
-            }
-        }
-    }?;
-    let at = match time {
-        Some(time) => phrase::local(&Local, day, time),
-        None if day == today => return Some(now),
-        None => phrase::local(&Local, day, NaiveTime::from_hms_opt(12, 0, 0)?),
-    };
-    (ahead || at <= now).then_some(at)
-}
-
 impl State {
     /// Every field there is for records of this kind, the own ones of the team behind the others.
     pub fn record_fields(&self, of: CrmKind) -> Vec<crate::model::Field> {
@@ -418,10 +335,7 @@ impl State {
     pub fn field_said(&self, field: &Known, v: &Value, data: &Value) -> String {
         let own = matches!(field, Known::Own(_));
         let currency = data["currency"].as_str().filter(|_| !own);
-        self.said_with(field, v, currency.unwrap_or(self.db.currency()))
-    }
-    /// The same with the currency of its amount.
-    pub fn said_with(&self, field: &Known, v: &Value, currency: &str) -> String {
+        let currency = currency.unwrap_or(self.db.currency());
         let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         if is_empty(v) {
             return String::new();
@@ -476,17 +390,6 @@ impl State {
                 Some(day) if zack_i18n::now() != 0 => day.format("%-d.%-m.%Y").to_string(),
                 _ => v.as_str().unwrap_or_default().into(),
             },
-            Holds::Moment => match known::<DateTime<Utc>>(v) {
-                Some(at) => {
-                    let at = at.with_timezone(&Local);
-                    let shape = match zack_i18n::now() {
-                        0 => "%Y-%m-%d %H:%M",
-                        _ => "%-d.%-m.%Y %H:%M",
-                    };
-                    at.format(shape).to_string()
-                }
-                None => String::new(),
-            },
             _ => self.field_said(field, v, data),
         }
     }
@@ -505,7 +408,6 @@ impl State {
                 _ => Ok(patch(&name, Value::Null)),
             };
         }
-        let day = |text: &str| read_day(text, self.today()).ok_or(Unfit::Day);
         let new = match field.holds() {
             Holds::Money => {
                 let (cents, currency) = read_cash(text).ok_or(Unfit::Number)?;
@@ -515,31 +417,12 @@ impl State {
                 }
                 return Ok(new);
             }
-            Holds::Number => {
-                let n = read_number(text).ok_or(Unfit::Number)?;
-                match name == "size" && (n.fract() != 0.0 || !(0.0..4e9).contains(&n)) {
-                    true => return Err(Unfit::Number),
-                    false => exact(n),
-                }
-            }
+            Holds::Number => exact(read_number(text).ok_or(Unfit::Number)?),
             Holds::Percent => {
-                let n = read_number(text.trim_end_matches('%')).ok_or(Unfit::Percent)?;
-                match name == "probability" {
-                    true if (0.0..=100.0).contains(&n) => json!(n.round() as u8),
-                    true => return Err(Unfit::Percent),
-                    false => exact(n),
-                }
+                let n = read_number(text.trim_end_matches('%'));
+                exact(n.ok_or(Unfit::Percent)?)
             }
-            Holds::Date => json!(day(text)?),
-            Holds::Moment => {
-                let (words, time) = read_time(text);
-                let day = match &*words {
-                    "" => self.today(),
-                    words => day(words)?,
-                };
-                let time = time.unwrap_or_default();
-                json!(phrase::local(&Local, day, time))
-            }
+            Holds::Date => json!(when::day(text, self.today()).ok_or(Unfit::Day)?),
             Holds::Mail if !contacts::is_email(text) => return Err(Unfit::Mail),
             Holds::Texts => {
                 let all = text.split([',', ';', ' ', '\n']).map(str::trim);
@@ -575,7 +458,6 @@ impl State {
             glyph,
             text,
             value,
-            new: false,
         };
         let clears = match &*field.name() {
             "scope" | "stage" | "pipeline" => false,
@@ -589,17 +471,8 @@ impl State {
             ],
             Holds::Choice | Holds::Choices => {
                 let keys = field.options().into_iter();
-                keys.map(|key| {
-                    let glyph = match (&*field.name(), key) {
-                        ("priority", "urgent") => Glyph::Prio(4),
-                        ("priority", "high") => Glyph::Prio(3),
-                        ("priority", "medium") => Glyph::Prio(2),
-                        ("priority", "low") => Glyph::Prio(1),
-                        _ => Glyph::None,
-                    };
-                    one(glyph, option(field, key), json!(key))
-                })
-                .collect()
+                keys.map(|key| one(Glyph::None, option(field, key), json!(key)))
+                    .collect()
             }
             Holds::One(Points::Person) | Holds::Many(Points::Person) => {
                 let who = self.db.who.iter();
@@ -660,8 +533,6 @@ pub struct Choice {
     pub on: bool,
     /// Null takes away what is there.
     pub value: Value,
-    /// Does not exist yet and is made when it is picked.
-    pub new: bool,
 }
 /// The name of what a field points at.
 pub fn points_at(db: &Db, what: Points, id: Id) -> Option<String> {
@@ -688,11 +559,6 @@ pub fn points_at(db: &Db, what: Points, id: Id) -> Option<String> {
             all.find(|s| s.id == id)?.name.to_string()
         }
     })
-}
-
-/// The field with this name, also one of the team.
-pub fn find<'a>(of: CrmKind, name: &str, own: &'a [crate::model::Field]) -> Option<Known<'a>> {
-    crm_fields::find(of, name, own)
 }
 
 #[cfg(test)]
@@ -756,11 +622,6 @@ mod tests {
         assert_eq!(cash(-1_234_500, "CHF"), "CHF -12,345");
         let numbers = [1250.5, 3.0, 100.0, -0.25, 4012.0].map(number);
         assert_eq!(numbers, ["1,250.5", "3", "100", "-0.25", "4,012"]);
-        let brief = |units: i64| brief_cash(units * 100, "EUR");
-        assert_eq!(
-            [0, 950, 4200, 42_000, 999_400, 1_250_000].map(brief),
-            ["€0", "€950", "€4.2k", "€42k", "€999k", "€1.3M"]
-        );
     }
 
     #[test]
@@ -780,34 +641,5 @@ mod tests {
         ] {
             assert_eq!(read_time(text), (rest.into(), time), "{text}");
         }
-    }
-
-    #[test]
-    fn what_happened_lies_behind_and_a_plan_may_lie_ahead() {
-        // A Sunday.
-        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d).unwrap();
-        let noon = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
-        let now = phrase::local(
-            &Local,
-            day(12, 27),
-            NaiveTime::from_hms_opt(15, 20, 0).unwrap(),
-        );
-        let read = |text: &str, ahead| {
-            let at = read_moment(text, now, ahead)?.with_timezone(&Local);
-            Some((at.date_naive(), at.time()))
-        };
-        let at = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
-        assert_eq!(read_moment("", now, false), Some(now));
-        assert_eq!(read("yesterday", false), Some((day(12, 26), noon)));
-        assert_eq!(read("gestern 14:00", false), Some((day(12, 26), at(14, 0))));
-        assert_eq!(read("9:30", false), Some((day(12, 27), at(9, 30))));
-        assert_eq!(read("Friday", false), Some((day(12, 25), noon)));
-        assert_eq!(read("3.12.", false), Some((day(12, 3), noon)));
-        // It cannot have happened yet, unless it is a plan.
-        assert_eq!(read("18:00", false), None);
-        assert_eq!(read("18:00", true), Some((day(12, 27), at(18, 0))));
-        let friday = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
-        assert_eq!(read("Freitag 10 Uhr", true), Some((friday, at(10, 0))));
-        assert_eq!(read("one day", true), None);
     }
 }

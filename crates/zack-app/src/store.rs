@@ -401,7 +401,6 @@ impl Pending {
                     words(&["text", "title"]) && (words(&["contact"]) || v["about"].is_object())
                 }
                 "company.save" | "deal.save" | "crm.pipeline" => words(&["name"]) && used,
-                "crm.view" => words(&["name"]) && words(&["of"]),
                 "crm.field" => words(&["name"]) && words(&["key"]),
                 "crm.settings" => false,
                 _ => true,
@@ -413,7 +412,7 @@ impl Pending {
             && self.input["id"].is_string()
             && match self.op.as_str() {
                 "contact.save" | "note.save" | "company.save" | "deal.save" | "crm.pipeline"
-                | "crm.view" | "crm.field" => self.creates(),
+                | "crm.field" => self.creates(),
                 "project.save" | "label.save" => self.input["name"].is_string(),
                 "milestone.save" => {
                     self.input["project"].is_string() && self.input["name"].is_string()
@@ -433,8 +432,8 @@ impl Pending {
             "issue.comment" => vec![&v["body"]],
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
-            "milestone.save" | "cycle.save" | "label.save" | "view.save" | "crm.view"
-            | "crm.field" | "crm.pipeline" => vec![&v["name"]],
+            "milestone.save" | "cycle.save" | "label.save" | "view.save" | "crm.field"
+            | "crm.pipeline" => vec![&v["name"]],
             "company.save" => vec![&v["name"], &v["about"]],
             "deal.save" => vec![&v["name"], &v["next"], &v["about"], &v["reason"]],
             "contact.save" => CONTACT_FIELDS
@@ -567,7 +566,6 @@ impl Pending {
             "time.worth" => ("time.save", serde_json::json!({ "project": input })),
             "time.lock" => ("time.save", serde_json::json!({ "lock": input })),
             "time.import" => ("time.save", serde_json::json!({ "import": input })),
-            "crm.view" => ("crm.save", serde_json::json!({ "view": input })),
             "crm.field" => ("crm.save", serde_json::json!({ "field": input })),
             "crm.pipeline" => ("crm.save", serde_json::json!({ "pipeline": input })),
             "crm.settings" => {
@@ -631,7 +629,6 @@ pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("note.save", "contact_note"),
     ("company.save", "company"),
     ("deal.save", "deal"),
-    ("crm.view", "crm_view"),
     ("crm.field", "crm_field"),
     ("crm.pipeline", "crm_pipeline"),
     ("crm.settings", "crm_settings"),
@@ -650,7 +647,6 @@ fn patches(op: &str) -> bool {
             | "note.save"
             | "company.save"
             | "deal.save"
-            | "crm.view"
             | "crm.field"
             | "crm.pipeline"
             | "crm.settings"
@@ -2196,7 +2192,7 @@ mod tests {
         // What a project is worth goes to the server as the same operation as an entry.
         // All that a team sets up goes as one operation, too.
         let editable = REPLACEMENTS.iter().map(|&(op, _)| match op {
-            "crm.view" | "crm.field" | "crm.pipeline" | "crm.settings" => "crm.save",
+            "crm.field" | "crm.pipeline" | "crm.settings" => "crm.save",
             op => op,
         });
         let editable = editable.filter(|op| *op != "time.worth");
@@ -2226,7 +2222,7 @@ mod tests {
                 }
                 "page.save" => ("markdown", "First", "Last"),
                 "contact.save" => ("company", "First", "Last"),
-                "company.save" | "deal.save" | "crm.view" | "crm.field" | "crm.pipeline" => {
+                "company.save" | "deal.save" | "crm.field" | "crm.pipeline" => {
                     ("name", "First", "Last")
                 }
                 "crm.settings" => ("currency", "USD", "CHF"),

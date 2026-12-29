@@ -181,7 +181,7 @@ fn work(s: &State, id: &str) -> Vec<Row> {
         who: vec![w.id.clone()],
         ..Filter::default()
     };
-    let show = lists::Do::Show(filter).into();
+    let show = lists::Do::Show(filter.into()).into();
     let new = lists::Do::New(Group::Who(w.id.clone())).into();
     let mut out = vec![row(
         &icons::ISSUES,
@@ -223,7 +223,7 @@ fn view(s: &State, id: &str) -> Vec<Row> {
             lists::Do::Form(Some(id())),
         ),
     ];
-    if s.view == v.id && s.strayed() {
+    if s.saved().is_some_and(|x| x.id == v.id) && s.strayed() {
         let update = lists::Do::Update(id());
         out.push(act(
             &icons::CHECK,
@@ -298,6 +298,13 @@ fn group(s: &State, g: &Group, outer: Option<&Group>) -> Vec<Row> {
         (&icons::DOWN, name, Act::Fold(g.clone()))
     };
     out.push(act(icon, name, 0, fold));
+    if let Group::Stage(x) = g {
+        let all = s.stage_rows(x).into_iter();
+        out.extend(all.filter_map(|m| match m.glyph {
+            Glyph::Icon(icon) => Some(row(icon, &m.text, "", 1, m.act)),
+            _ => None,
+        }));
+    }
     out
 }
 
@@ -644,7 +651,7 @@ fn app(s: &State) -> Vec<Row> {
     v.extend(
         outside(s, t!("rooms.open_to_people_outside"), &On::App).map(|r| Row { group: 0, ..r }),
     );
-    if s.screen == Issues {
+    if s.screen == Issues || s.screen == Customers && s.on_customers() {
         v.push(c(
             &icons::FILTER,
             t!("actions.filter"),
@@ -835,10 +842,6 @@ fn about_customers(s: &State) -> Vec<Row> {
                 Act::Go(CrmImport),
             )
         },
-        Row {
-            also: t!("crm_app.merge_also"),
-            ..row(&icons::COPY, t!("crm_app.merge"), "", 0, Act::Go(CrmMerge))
-        },
     ]
 }
 
@@ -894,7 +897,7 @@ pub fn menu(e: El, on: On) -> El {
         }
     })
 }
-fn entries(s: &State, on: &On) -> Vec<Entry> {
+pub(crate) fn entries(s: &State, on: &On) -> Vec<Entry> {
     let mut out = vec![];
     let mut group = 0;
     for r in rows(s, on) {

@@ -31,6 +31,7 @@ pub mod crm_import;
 pub mod crm_lists;
 pub mod crm_merge;
 pub mod crm_record;
+pub mod crm_views;
 mod customer;
 mod drafts;
 pub mod files;
@@ -77,7 +78,6 @@ pub enum Screen {
     /// The customers of the team, as a list and as a board.
     Customers,
     CrmImport,
-    CrmMerge,
 }
 /// The same thing twice: who may use what.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +137,25 @@ pub struct MenuItem {
     pub text: String,
     pub on: bool,
     pub act: Act,
+}
+impl MenuItem {
+    pub fn new(glyph: impl Into<Glyph>, text: impl Into<String>, act: impl Into<Act>) -> Self {
+        Self {
+            glyph: glyph.into(),
+            text: text.into(),
+            on: false,
+            act: act.into(),
+        }
+    }
+    /// It is what holds now.
+    pub fn on(self, on: bool) -> Self {
+        Self { on, ..self }
+    }
+}
+impl From<&'static rune::Icon> for Glyph {
+    fn from(icon: &'static rune::Icon) -> Self {
+        Glyph::Icon(icon)
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Menu {
@@ -328,7 +347,8 @@ pub enum Overlay {
         issue: String,
     },
     /// A dialog about customers.
-    Crm(crm::Sheet),
+    /// Two people or two firms become one, see [`crm_merge`].
+    Merge,
 }
 
 #[derive(Clone, Debug)]
@@ -411,7 +431,7 @@ pub enum Act {
     View(String),
     FilterMenu,
     FilterBy(u8),
-    SetFilter(Filter),
+    SetFilter(Box<Filter>),
     ClearFilter,
     SaveView,
     ProjectTab(PTab),
@@ -559,6 +579,8 @@ pub enum ToastAct {
     Page(String),
     /// These words refused something. They can become a rule for the own agents.
     Always(String),
+    /// Makes two of what a merge made one, by its event on the server.
+    Unmerge(Id),
     /// Puts these words into the clipboard.
     Copy(String),
     /// This copy goes to Applications. It stays until something else is said.
@@ -1843,9 +1865,7 @@ impl State {
 
     fn menu(&mut self, about: About, title: &str, anchor: &str, items: Vec<MenuItem>) {
         let back = match self.ov.take() {
-            Some(o @ (Overlay::NewIssue | Overlay::NewProject | Overlay::Crm(_))) => {
-                Some(Box::new(o))
-            }
+            Some(o @ (Overlay::NewIssue | Overlay::NewProject)) => Some(Box::new(o)),
             _ => None,
         };
         let sel = items.iter().position(|i| i.on).unwrap_or(0);
@@ -2841,6 +2861,11 @@ impl State {
         if let Act::Voice(voice::Voice::Copy(words)) = &act {
             tx.copy(words.clone());
         }
+        if let Act::Crm(crm::CrmAct::Lists(crm_lists::Do::Mail)) = act
+            && let Some(mail) = self.crm_mail()
+        {
+            tx.copy(mail);
+        }
         if let Act::CopyLine(id) = &act
             && let Some(q) = self.db.quiet.iter().find(|q| q.id == *id)
         {
@@ -2993,6 +3018,8 @@ impl State {
             tx.scroll_into_view(x.anchor.clone());
         } else if let Some(Overlay::Plan(x)) = &self.ov {
             tx.scroll_into_view(x.anchor());
+        } else if let Some(row) = self.crm.lists.show.take() {
+            tx.scroll_into_view(row);
         } else if !beside
             && self.open.is_some()
             && let Some(row) = self.cursor_row()
@@ -4672,8 +4699,12 @@ impl State {
             Act::View(id) => self.open_view(id),
             Act::FilterMenu => self.filter_menu(),
             Act::FilterBy(n) => self.filter_by(n),
-            Act::SetFilter(f) => self.set_filter(f),
+            Act::SetFilter(f) => self.set_filter(*f),
             // A saved view without its filter is another list.
+            Act::ClearFilter if self.on_customers() => {
+                let tab = self.crm.lists.tab;
+                self.show_customers(tab, None);
+            }
             Act::ClearFilter if self.saved().is_some() => self.open_view("All".into()),
             Act::ClearFilter => self.set_filter(Filter::default()),
             Act::SaveView => {
@@ -5564,7 +5595,7 @@ impl State {
         };
         let ready = |id: &String| self.db.issue(id).is_some_and(|i| !i.draft);
         let ids: Vec<_> = ids.into_iter().filter(ready).collect();
-        let d = contacts::day(after_due(q)?, self.today()).filter(|_| !ids.is_empty())?;
+        let d = zack_proto::when::day(after_due(q)?, self.today()).filter(|_| !ids.is_empty())?;
         Some(PalItem {
             glyph: Glyph::Icon(&icons::CALENDAR),
             text: t!(
@@ -5709,10 +5740,7 @@ impl State {
                 plain(Glyph::Icon(&icons::PAGE), &p.name, act)
             })
             .collect();
-        let mut contacts = self.contact_results(&q, &hit);
-        if self.off(Part::Contacts) {
-            contacts.clear();
-        }
+        let [mut contacts, firms, deals] = self.crm_results(&q, &hit);
         let named = |items: &[PalItem]| {
             items
                 .first()
@@ -5734,9 +5762,8 @@ impl State {
             group(app, cmds);
         }
         group(t!("state.contacts"), contacts);
-        for (title, items) in self.crm_results(&q, &hit) {
-            group(title, items);
-        }
+        group(t!("crm_app.companies"), firms);
+        group(t!("crm_app.deals"), deals);
         group(t!("state.drafts"), laid);
         let mut projects: Vec<_> = self.db.projects.iter().filter(|p| hit(&p.name)).collect();
         projects.sort_by_key(|p| !whole(&p.name));

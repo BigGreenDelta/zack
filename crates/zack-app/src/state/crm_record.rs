@@ -1,6 +1,6 @@
 //! An open customer: the facts on it, its people, what happened with them, and what somebody writes
 //! down. The name, the words in the box and the panel itself are the ones of an issue.
-use super::contacts::{brief, read_step};
+use super::contacts::brief;
 use super::crm::{Asker, CrmAct, Field};
 use super::crm_field::{self as field, read_time};
 use super::*;
@@ -44,7 +44,7 @@ impl Write {
 pub enum Adding {
     Step,
     Person,
-    /// Only shown whole or in part: a field is added with the "+" of the facts.
+    /// A new field of the team's own.
     Fact,
 }
 
@@ -73,6 +73,8 @@ pub enum Do {
     All(Adding),
     /// The fields that say nothing yet, and what else a customer can get.
     Plus(RecordId),
+    /// A field of the team with this name for records like this one.
+    Field(RecordId, String, zack_proto::FieldType),
     /// Another deal with the same customer.
     Deal,
     /// Everything that can be done with the customer.
@@ -146,7 +148,9 @@ impl Local {
     fn typed_half(&self) -> Option<Value> {
         let fix = self.fix.as_ref().map(|id| json!([id, self.words.text]));
         let write = Write::ALL.iter().position(|w| *w == self.write);
-        let line = self.adding.filter(|_| typed(&self.line));
+        let line = self
+            .adding
+            .filter(|x| *x != Adding::Fact && typed(&self.line));
         let line = line.map(|what| json!([what == Adding::Person, self.line.text]));
         let any = typed(&self.then) || fix.is_some() || line.is_some() || write != Some(0);
         any.then(|| json!({"write": write, "then": self.then.text, "fix": fix, "line": line}))
@@ -182,19 +186,13 @@ impl Local {
 /// The parts of an address that is shown and typed as one.
 const PLACE: [&str; 4] = ["address", "zip", "city", "country"];
 /// Fields with a place of their own on the panel, or that nobody types.
-const ELSEWHERE: [&str; 22] = [
-    "kind",
-    "lead",
-    "lifecycle",
-    "priority",
-    "probability",
+const ELSEWHERE: &[&str] = &[
     "name",
     "companies",
     "contacts",
     "stage",
     "pipeline",
     "currency",
-    "position",
     "owner",
     "project",
     "labels",
@@ -203,8 +201,11 @@ const ELSEWHERE: [&str; 22] = [
     "city",
     "country",
     "domains",
-    "parent",
     "next",
+    "parent",
+    "industry",
+    "size",
+    "linkedin",
 ];
 /// The ones that everybody has of a person, also as long as they are empty.
 const REACH: [&str; 3] = ["role", "email", "phone"];
@@ -234,11 +235,8 @@ pub(super) fn act(s: &mut State, act: Do) {
         }
         Do::Typed => drop(leave_field(s, false)),
         Do::WriteMenu => {
-            let item = |w: Write| MenuItem {
-                glyph: Glyph::Icon(w.icon()),
-                text: w.name().into(),
-                on: w == s.crm.record.write,
-                act: Do::Write(w).into(),
+            let item = |w: Write| {
+                MenuItem::new(w.icon(), w.name(), Do::Write(w)).on(w == s.crm.record.write)
             };
             let items = Write::ALL.map(item).into();
             s.menu(About::Nothing, "", "record-write", items);
@@ -252,16 +250,11 @@ pub(super) fn act(s: &mut State, act: Do) {
             let Some(n) = s.db.notes.by_id(&id).cloned() else {
                 return;
             };
-            let item = |icon, text: &str, act: Do| MenuItem {
-                glyph: Glyph::Icon(icon),
-                text: text.into(),
-                on: false,
-                act: act.into(),
-            };
             // The words are of whoever wrote them. The server refuses them from anybody else.
             let fix = s.db.is_mine(&n.who);
-            let fix = fix.then(|| item(&icons::PEN, t!("contacts.edit"), Do::Fix(id.clone())));
-            let away = item(
+            let fix =
+                fix.then(|| MenuItem::new(&icons::PEN, t!("contacts.edit"), Do::Fix(id.clone())));
+            let away = MenuItem::new(
                 &icons::ARCHIVE,
                 t!("contacts.remove"),
                 Do::Forget(id.clone()),
@@ -318,48 +311,47 @@ pub(super) fn act(s: &mut State, act: Do) {
             }
         }
         Do::Plus(on) => {
-            let own = s.record_fields(on.kind);
-            let empty = s.facts(&on, &own, false).into_iter();
-            let empty = empty.map(|f| MenuItem {
-                glyph: Glyph::Icon(field_icon(&f.name())),
-                text: field::name(&f).into(),
-                on: false,
-                act: Do::Edit(on.clone(), f.name().into_owned()).into(),
-            });
-            let mut items: Vec<_> = empty.collect();
+            let empty = |on: &RecordId| -> Vec<MenuItem> {
+                let own = s.record_fields(on.kind);
+                let all = s.facts(on, &own, false).into_iter();
+                let item = |f: Known| {
+                    let act = Do::Edit(on.clone(), f.name().into_owned());
+                    MenuItem::new(field_icon(&f.name()), field::name(&f), act)
+                };
+                all.map(item).collect()
+            };
+            let mut items = empty(&on);
             if on != r && on.kind == CrmKind::Contact {
                 return s.menu(About::Nothing, "", "person-more", items);
             }
             // A company has fields of its own beside those of its deal.
             let named = s.db.customer_at(&r.id).and_then(|c| c.named());
             if let Some(firm) = named.filter(|n| *n != on && n.kind == CrmKind::Company) {
-                let own = s.record_fields(firm.kind);
-                let empty = s.facts(&firm, &own, false).into_iter();
-                items.extend(empty.map(|f| MenuItem {
-                    glyph: Glyph::Icon(field_icon(&f.name())),
-                    text: field::name(&f).into(),
-                    on: false,
-                    act: Do::Edit(firm.clone(), f.name().into_owned()).into(),
-                }));
+                items.extend(empty(&firm));
             }
             for (field, icon) in [("project", &icons::PROJECT), ("labels", &icons::TAG)] {
                 let ask = crm_lists::Do::Ask(field, vec![r.id.clone()]);
                 let known = crm_fields::find(CrmKind::Deal, field, &[]);
-                items.extend(known.map(|f| MenuItem {
-                    glyph: Glyph::Icon(icon),
-                    text: field::name(&f).into(),
-                    on: false,
-                    act: ask.into(),
-                }));
+                items.extend(known.map(|f| MenuItem::new(icon, field::name(&f), ask)));
             }
-            items.push(MenuItem {
-                glyph: Glyph::Icon(&icons::PLUS),
-                text: t!("crm_box.another_deal").into(),
-                on: false,
-                act: Do::Deal.into(),
-            });
+            items.push(MenuItem::new(
+                &icons::PLUS,
+                t!("crm_box.another_deal"),
+                Do::Deal,
+            ));
+            items.extend(
+                s.db.is_admin().then(|| {
+                    MenuItem::new(&icons::PLUS, t!("crm_field.new"), Do::New(Adding::Fact))
+                }),
+            );
             s.menu(About::Nothing, "", "prop-more", items);
         }
+        Do::Field(_, name, zack_proto::FieldType::Choice) => {
+            let x = &mut s.crm.record;
+            (x.adding, x.line) = (Some(Adding::Fact), TextEdit::new(format!("{name}: ")));
+            s.crm.focus = Some("record-line".into());
+        }
+        Do::Field(on, name, of) => s.make_field(&on, &name, of, &[]),
         Do::Deal => {
             let Some(c) = s.db.customer_at(&r.id) else {
                 return;
@@ -380,12 +372,7 @@ pub(super) fn act(s: &mut State, act: Do) {
         }
         Do::Menu => {
             let on = On::Customers(vec![r.id]);
-            let item = |x: crate::actions::Row| MenuItem {
-                glyph: x.glyph,
-                text: x.name,
-                on: false,
-                act: x.act,
-            };
+            let item = |x: crate::actions::Row| MenuItem::new(x.glyph, x.name, x.act);
             let items = crate::actions::rows(s, &on).into_iter().map(item);
             let items = items.collect();
             s.menu(About::Nothing, "", "record-more", items);
@@ -395,7 +382,7 @@ pub(super) fn act(s: &mut State, act: Do) {
 pub fn field_icon(name: &str) -> &'static rune::Icon {
     match name {
         "cents" => &icons::DEAL,
-        "website" | "domain" | "linkedin" => &icons::LINK,
+        "website" | "domain" => &icons::LINK,
         "address" => &icons::COMPANY,
         "phone" | "mobile" => &icons::PHONE,
         "email" | "emails" => &icons::MAIL,
@@ -417,7 +404,11 @@ fn add_typed(s: &mut State) {
     match what {
         Adding::Step => s.plan_step(&r.id, &typed),
         Adding::Person => s.add_person(&r.id, &typed),
-        Adding::Fact => {}
+        Adding::Fact => {
+            s.crm.record.adding = None;
+            let on = s.db.customer_at(&r.id).and_then(|c| c.named());
+            return s.new_field(&on.unwrap_or(r), &typed);
+        }
     }
     // The next one can be typed at once.
     s.crm.focus = Some("record-line".into());
@@ -758,7 +749,7 @@ pub(super) fn write_down(s: &mut State) {
     });
     s.one_step(|s| {
         if let Some(note) = note {
-            s.new_activity(t!("crm_app.written_down"), note, None);
+            s.new_activity(t!("crm_app.written_down"), note);
         }
         if !then.is_empty() {
             s.plan_step(&r.id, &then);
@@ -845,6 +836,10 @@ impl State {
         let Some((f, data)) = field::find(r.kind, &name, &own).zip(self.record_data(r)) else {
             return;
         };
+        // What somebody fills in stays in sight.
+        if r.kind != CrmKind::Contact && !["cents", "phone"].contains(&&*name) {
+            self.crm.record.all.insert(Adding::Fact);
+        }
         let v = field::value(&data, &name);
         if f.holds() == Holds::Yesno {
             return self.put_field(r, &name, field::patch(&name, json!(*v != true)));
@@ -852,14 +847,10 @@ impl State {
         if !typeable(&f) {
             let several = matches!(f.holds(), Holds::Many(_) | Holds::Choices);
             let all = self.field_choices(&f, v, data["scope"] == "private");
-            let items = all.into_iter().map(|c| MenuItem {
-                glyph: c.glyph,
-                text: c.text,
-                on: c.on,
-                act: match several {
-                    true => Do::Turn(r.clone(), name.clone(), c.value).into(),
-                    false => Do::Put(r.clone(), name.clone(), c.value).into(),
-                },
+            let items = all.into_iter().map(|c| {
+                let act = if several { Do::Turn } else { Do::Put };
+                let act = act(r.clone(), name.clone(), c.value);
+                MenuItem::new(c.glyph, c.text, act).on(c.on)
             });
             let items: Vec<_> = items.collect();
             if items.is_empty() {
@@ -929,22 +920,12 @@ impl State {
         }
         self.crm.record.past.asked = self.crm_ask(Asker::Record, "note.list", input);
     }
-    /// What happened with a customer, newest first. What names only another deal belongs there.
-    pub fn timeline(&self, c: &Customer) -> Vec<&Note> {
-        let all = c.records();
-        let mut notes: Vec<&Note> = vec![];
-        for r in &all {
-            notes.extend(self.db.notes_of(&r.id));
-        }
+    /// What happened with the open customer, newest first, with what an import brought.
+    pub fn timeline<'a>(&'a self, c: &Customer<'a>) -> Vec<&'a Note> {
+        let mut notes = c.notes(&self.db);
+        let mut seen: HashSet<&str> = notes.iter().map(|n| &*n.id).collect();
         let older = self.crm.record.past.notes.iter();
-        notes.extend(older.filter(|n| self.db.notes.by_id(&n.id).is_none()));
-        let own = c.deal.map(|d| &*d.id);
-        let mut seen = HashSet::new();
-        notes.retain(|n| {
-            let mut deals = n.about.iter().filter(|r| r.kind == CrmKind::Deal);
-            let mine = deals.clone().next().is_none() || deals.any(|r| Some(&*r.id) == own);
-            mine && seen.insert(&*n.id)
-        });
+        notes.extend(older.filter(|n| seen.insert(&n.id)));
         notes.sort_by_key(|n| std::cmp::Reverse(n.at));
         notes
     }
@@ -1059,10 +1040,13 @@ impl State {
             return false;
         };
         let lost = c.stage.is_some_and(|x| x.kind == StageKind::Lost) && d.reason.is_none();
-        lost && self
-            .timeline(&c)
-            .first()
-            .is_none_or(|n| n.at < d.stage_since)
+        // What was said about another deal does not tell why.
+        let other = |n: &Note| {
+            let mut deals = n.about.iter().filter(|r| r.kind == CrmKind::Deal);
+            deals.clone().next().is_some() && deals.all(|r| r.id != d.id)
+        };
+        let mut notes = self.timeline(&c).into_iter().filter(|n| !other(n));
+        lost && notes.next().is_none_or(|n| n.at < d.stage_since)
     }
 }
 fn address(data: &Value) -> String {
@@ -1075,18 +1059,15 @@ fn address(data: &Value) -> String {
 /// What to do, on which day and when: "Send the offer on Friday 14:00", "Am Freitag anrufen".
 pub fn read_plan(text: &str, today: NaiveDate) -> (String, Option<NaiveDate>, Option<NaiveTime>) {
     let (words, time) = read_time(text);
-    let (mut what, mut day) = read_step(&words, today);
-    if day.is_none()
-        && let Some(found) = zack_proto::when::find(&words, today)
-        && found.rest.chars().any(char::is_alphanumeric)
-    {
-        let mut rest = found.rest.trim().chars();
-        // What stood behind the day begins the line now.
-        let first = rest.next().into_iter().flat_map(char::to_uppercase);
-        what = first.chain(rest).collect();
-        day = Some(found.day);
-    }
-    (what, day.or(time.map(|_| today)), time)
+    let found = zack_proto::when::find(&words, today);
+    let found = found.filter(|f| f.rest.chars().any(char::is_alphanumeric));
+    let Some(found) = found else {
+        return (words, time.map(|_| today), time);
+    };
+    // What stood behind the day begins the line now.
+    let mut rest = found.rest.trim().trim_end_matches(',').chars();
+    let first = rest.next().into_iter().flat_map(char::to_uppercase);
+    (first.chain(rest).collect(), Some(found.day), time)
 }
 /// One can type in it. Everything else is chosen.
 pub fn typeable(f: &Known) -> bool {

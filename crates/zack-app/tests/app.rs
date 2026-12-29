@@ -1317,7 +1317,7 @@ fn every_dialog_takes_its_own_buttons_and_keys() {
         | Overlay::File(_)
         | Overlay::Import(_)
         | Overlay::Pad
-        | Overlay::Crm(_) => vec![],
+        | Overlay::Merge => vec![],
         Overlay::Evidence | Overlay::Question { .. } => vec![send()],
         Overlay::Theme | Overlay::Conflict(_) | Overlay::Keys | Overlay::Adding => vec![],
     };
@@ -1977,7 +1977,7 @@ fn long_and_missing_contact_fields_stay_inside_the_window() {
                 let key = e.key.as_deref().unwrap_or_default();
                 // The columns of a board go on to the side, and none is wider for a long name.
                 if board && key.starts_with("row-") {
-                    assert!(e.rect[2] <= 260.0, "{key} is wider than its column");
+                    assert!(e.rect[2] < w / 3.0, "{key} is wider than its column");
                 } else if key.starts_with("row-") || key == "comment" || key.starts_with("go-") {
                     assert!(e.rect[0] + e.rect[2] <= w, "{key} leaves a {w} window");
                 }

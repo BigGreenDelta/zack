@@ -1,15 +1,16 @@
-//! Everything from another program, once. The server does the work of a run; here somebody gives it a
-//! key or files, looks at what will happen, says who is who, and can take it all back.
-use super::crm::{Asker, Field, Sheet as CrmSheet};
+//! Everything from another program, once: files or a key, what will come in, the run, and the way
+//! back. The server does the work; here somebody says who is who.
+use super::crm::Asker;
 use super::crm_field::kind_icon;
 use super::*;
 use crate::sync::No;
-use rune::{FileDialogOptions, KeyEvent};
-use std::collections::BTreeMap;
+use rune::FileDialogOptions;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use zack_proto::crm_columns::{self, Goes};
 use zack_proto::{
-    ImportColumn, ImportKind, ImportRun, ImportSource, ImportState, ImportStep, KeyRef, csv,
+    ImportColumn, ImportKind, ImportRun, ImportSource, ImportState, ImportStep, ImportWhy, KeyRef,
+    csv,
 };
 
 /// The rights that a key of HubSpot needs, in the order of its own list.
@@ -23,7 +24,7 @@ pub const RIGHTS: [&str; 5] = [
 /// Where the key may be sent. With it Zack sends the key there, and nobody gets to see it.
 pub const HOST: &str = "api.hubapi.com";
 /// The kinds that a file can hold, in the order in which they are sent.
-pub const FILE_KINDS: [ImportKind; 5] = [
+const FILE_KINDS: [ImportKind; 5] = [
     ImportKind::Company,
     ImportKind::Contact,
     ImportKind::Deal,
@@ -37,47 +38,40 @@ const BYTES: usize = 1_500_000;
 /// Larger than any export of a team, and still read in a moment.
 const SIZE: u64 = 200 * 1024 * 1024;
 
+/// What Zack may not know for sure: who somebody is, and where a column goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unclear {
+    Owners,
+    Fields,
+}
 #[derive(Clone, Debug)]
 pub enum Do {
-    /// Back to the two ways.
+    /// Back to the first page. What was only looked at is forgotten.
     Start,
     Show(Id),
-    PickKey,
-    Key(KeyRef),
-    /// Look again whether the key is there now.
-    Keys,
-    Mails,
+    /// Files are chosen. Zack looks at them right away.
     Add(Vec<PathBuf>),
     Over(bool),
-    Remove(usize),
-    PickKind(usize),
-    Kind(usize, ImportKind),
-    /// Starts a run that changes nothing yet.
-    Look(ImportSource),
+    /// Looks at what HubSpot has.
+    Hubspot,
+    /// How to get a key.
+    How,
     Step(Id, ImportStep),
-    AskUndo(Id),
     PickPerson(String),
     Person(String, Option<Id>),
     PickColumn(ImportKind, String),
     Column(ImportKind, String, String),
-    /// Also the columns that Zack knew by their name.
-    AllColumns,
+    /// Also what Zack knew by itself.
+    All(Unclear),
     /// Sends what got no answer once more.
     Again,
-}
-/// The dialogs of this module.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Sheet {
-    /// Take everything back?
-    Undo(Id),
 }
 
 /// One file, or one table in a zip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table {
     pub file: String,
-    /// What its lines are. None until somebody says it, where the names of the columns do not.
-    pub of: Option<ImportKind>,
+    pub of: ImportKind,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<String>>,
 }
@@ -106,17 +100,21 @@ struct Sent {
 pub struct Local {
     /// Every run the server told of, newest first.
     pub runs: Vec<ImportRun>,
-    /// The run on screen. None for the two ways.
+    /// The run on screen. None for the first page.
     pub on: Option<Id>,
-    /// Somebody chose to see the two ways, so no run comes to the front by itself.
+    /// Somebody went back to the first page, so no run comes to the front by itself.
     start: bool,
-    /// The keys in the vault that this person may see.
-    pub keys: Option<Vec<KeyRef>>,
+    /// The key for HubSpot out of the vault, and whether the vault answered.
     pub key: Option<KeyRef>,
-    pub without_mails: bool,
+    keys: bool,
+    pub how: bool,
+    /// What the run on screen was made of. More files make a new one of all.
     pub files: Vec<Table>,
     pub over: bool,
-    pub all_columns: bool,
+    /// The groups that show also what Zack knew by itself.
+    pub all: Vec<Unclear>,
+    /// What somebody said by hand stays in sight, by the element of its menu.
+    pub said: BTreeSet<String>,
     upload: Option<Upload>,
     sent: Vec<Sent>,
     /// Why the last request did not work.
@@ -130,6 +128,10 @@ impl Local {
         let id = self.on?;
         self.runs.iter().find(|r| r.id == id)
     }
+    fn shown(&mut self) -> Option<&mut ImportRun> {
+        let id = self.on?;
+        self.runs.iter_mut().find(|r| r.id == id)
+    }
     /// A run that the server is working on.
     pub fn going(&self) -> Option<&ImportRun> {
         self.runs.iter().find(|r| going(r.state))
@@ -140,6 +142,10 @@ impl Local {
         let lines = |v: &Value| v["rows"]["rows"].as_array().map_or(0, Vec::len);
         let done = up.all[..up.next].iter().map(lines).sum();
         Some((done, up.all.iter().map(lines).sum()))
+    }
+    /// A look has begun, and its run is not there yet.
+    pub fn starting(&self) -> bool {
+        self.sent.iter().any(|x| matches!(x.want, Want::Start(_)))
     }
     /// What waits for an answer, the question first that was asked first.
     pub fn asked(&self) -> impl Iterator<Item = (&str, &Value)> {
@@ -194,7 +200,8 @@ fn read(path: &std::path::Path) -> Result<Vec<Table>, String> {
                 return None;
             }
             let columns: Vec<String> = rows.remove(0);
-            let of = crm_columns::kind(&columns);
+            // Lines that tell nothing about themselves are people, as in most lists.
+            let of = crm_columns::kind(&columns).unwrap_or(ImportKind::Contact);
             let file = table.name;
             Some(Table {
                 file,
@@ -232,7 +239,7 @@ fn requests(run: Id, files: &[Table]) -> Vec<Value> {
     let mut all: Vec<Value> = vec![];
     for of in FILE_KINDS {
         let mut first = 0;
-        for table in files.iter().filter(|t| t.of == Some(of)) {
+        for table in files.iter().filter(|t| t.of == of) {
             let keep = sent_columns(of, table);
             if keep.is_empty() {
                 continue;
@@ -271,142 +278,114 @@ pub(super) fn act(s: &mut State, act: Do) {
     let here = &mut s.crm.import;
     match act {
         Do::Start => {
+            let looked = here.run().filter(|r| r.state == ImportState::Ready);
+            let looked = looked.map(|r| r.id);
             (here.on, here.start, here.failed) = (None, true, None);
             here.unheard = None;
+            here.files.clear();
+            if let Some(id) = looked {
+                step(s, id, ImportStep::Undo, Value::Null);
+            }
         }
         Do::Show(id) => {
             (here.on, here.start, here.failed) = (Some(id), false, None);
-            (here.unheard, here.all_columns) = (None, false);
+            here.unheard = None;
+            here.all.clear();
+            here.said.clear();
             step(s, id, ImportStep::Look, Value::Null);
         }
-        Do::PickKey => {
-            let now = here.key.clone();
-            let keys = here.keys.clone().unwrap_or_default();
-            let items = (keys.into_iter())
-                .map(|k| MenuItem {
-                    glyph: Glyph::Icon(&icons::LOCK),
-                    text: k.r#ref.to_string(),
-                    on: now.as_ref().is_some_and(|n| n.r#ref == k.r#ref),
-                    act: does(Do::Key(k)),
-                })
-                .collect();
-            s.menu(About::Nothing, t!("crm_bring.key"), "bring-key", items);
-        }
-        Do::Key(key) => here.key = Some(key),
-        Do::Keys => keys(s),
-        Do::Mails => here.without_mails = !here.without_mails,
         Do::Over(over) => here.over = over,
-        Do::Add(paths) => {
-            (here.over, here.failed) = (false, None);
-            let mut failed = None;
-            for path in paths {
-                match read(&path) {
-                    Ok(tables) => {
-                        here.files
-                            .retain(|f| tables.iter().all(|t| t.file != f.file));
-                        here.files.extend(tables);
-                    }
-                    Err(why) => failed = Some(why),
-                }
-            }
-            here.failed = failed;
-        }
-        Do::Remove(n) => {
-            if n < here.files.len() {
-                here.files.remove(n);
-            }
-        }
-        Do::PickKind(n) => {
-            let now = here.files.get(n).and_then(|f| f.of);
-            let items = (FILE_KINDS.into_iter())
-                .map(|of| MenuItem {
-                    glyph: Glyph::Icon(glyph(of)),
-                    text: kind_name(of).into(),
-                    on: now == Some(of),
-                    act: does(Do::Kind(n, of)),
-                })
-                .collect();
-            let anchor = format!("bring-kind-{n}");
-            s.menu(
-                About::Nothing,
-                t!("crm_bring.what_is_in_it"),
-                &anchor,
-                items,
-            );
-        }
-        Do::Kind(n, of) => {
-            if let Some(f) = here.files.get_mut(n) {
-                f.of = Some(of);
-            }
-        }
-        Do::Look(source) => look(s, source),
-        Do::Step(id, what) => {
-            // A dialog that asked is answered with it.
-            if matches!(s.ov, Some(Overlay::Crm(CrmSheet::Import(_)))) {
-                s.ov = None;
-            }
-            step(s, id, what, Value::Null);
-        }
-        Do::AskUndo(id) => s.ov = Some(Overlay::Crm(CrmSheet::Import(Sheet::Undo(id)))),
+        Do::Add(paths) => add(s, paths),
+        Do::Hubspot if here.busy() => {}
+        Do::Hubspot => look(s, ImportSource::Hubspot),
+        Do::How => here.how = !here.how,
+        Do::Step(id, what) => step(s, id, what, Value::Null),
         Do::PickPerson(outside) => {
             let run = here.run();
             let now = run.and_then(|r| r.people.iter().find(|p| p.outside == outside));
             let now = now.and_then(|p| p.is);
-            let mut items = vec![MenuItem {
-                glyph: Glyph::Icon(&icons::X),
-                text: t!("crm_bring.nobody").into(),
-                on: now.is_none(),
-                act: does(Do::Person(outside.clone(), None)),
-            }];
+            let mut items = vec![
+                MenuItem::new(
+                    &icons::X,
+                    t!("crm_bring.nobody"),
+                    does(Do::Person(outside.clone(), None)),
+                )
+                .on(now.is_none()),
+            ];
             let people = s.db.who.iter().filter(|w| w.human && !w.gone);
             items.extend(people.map(|w| {
                 let id = crate::model::wire_id(&s.db.lasting_person(&w.id));
-                MenuItem {
-                    glyph: Glyph::Badge(w.id.clone()),
-                    text: w.name.clone(),
-                    on: now == Some(id),
-                    act: does(Do::Person(outside.clone(), Some(id))),
-                }
+                MenuItem::new(
+                    Glyph::Badge(w.id.clone()),
+                    w.name.clone(),
+                    does(Do::Person(outside.clone(), Some(id))),
+                )
+                .on(now == Some(id))
             }));
-            let anchor = format!("bring-person-{outside}");
+            let anchor = person_key(&outside);
             s.menu(About::Nothing, t!("crm_bring.is_here"), &anchor, items);
         }
         Do::Person(outside, is) => {
-            let Some(id) = here.on else { return };
-            if let Some(run) = here.runs.iter_mut().find(|r| r.id == id) {
-                for p in run.people.iter_mut().filter(|p| p.outside == outside) {
-                    p.is = is;
-                }
+            here.said.insert(person_key(&outside));
+            let Some(run) = here.shown() else { return };
+            for p in run.people.iter_mut().filter(|p| p.outside == outside) {
+                p.is = is;
             }
+            let id = run.id;
             let people = BTreeMap::from([(outside, is)]);
             step(s, id, ImportStep::Look, json!({ "people": people }));
         }
         Do::PickColumn(of, column) => pick_column(s, of, column),
         Do::Column(of, column, field) => {
-            let Some(id) = here.on else { return };
-            let mine = |c: &ImportColumn| c.of == of && c.column == column;
-            if let Some(run) = here.runs.iter_mut().find(|r| r.id == id) {
-                for c in run.columns.iter_mut().filter(|c| mine(c)) {
-                    (c.field, c.guessed) = (field.clone(), Some(false));
-                }
+            here.said.insert(column_key(of, &column));
+            let Some(run) = here.shown() else { return };
+            let mine = |c: &&mut ImportColumn| c.of == of && c.column == column;
+            for c in run.columns.iter_mut().filter(mine) {
+                (c.field, c.guessed) = (field.clone(), Some(false));
             }
+            let id = run.id;
             let into = json!([{"of": of, "column": column, "field": field}]);
             step(s, id, ImportStep::Look, json!({ "into": into }));
         }
-        Do::AllColumns => here.all_columns = !here.all_columns,
+        Do::All(of) => lists::flip(&mut here.all, of),
         Do::Again => {
             here.failed = None;
-            if let Some(sent) = here.unheard.take() {
-                let Sent {
-                    key,
-                    want,
-                    op,
-                    input,
-                } = sent;
-                send(s, want, op, input, Some(key));
+            if let Some(x) = here.unheard.take() {
+                send(s, x.want, x.op, x.input, Some(x.key));
             }
         }
     }
+}
+/// Reads the files and looks at all there are. Files that come later join those of before.
+fn add(s: &mut State, paths: Vec<PathBuf>) {
+    let here = &mut s.crm.import;
+    (here.over, here.failed) = (false, None);
+    if here.busy() {
+        return;
+    }
+    let mut new = false;
+    for path in paths {
+        match read(&path) {
+            Ok(tables) => {
+                here.files
+                    .retain(|f| tables.iter().all(|t| t.file != f.file));
+                here.files.extend(tables);
+                new = true;
+            }
+            Err(why) => here.failed = Some(why),
+        }
+    }
+    let why = here.failed.clone();
+    let looked = here.run().filter(|r| r.state == ImportState::Ready);
+    let looked = looked.map(|r| r.id);
+    if !new {
+        return;
+    }
+    if let Some(id) = looked {
+        step(s, id, ImportStep::Undo, Value::Null);
+    }
+    look(s, ImportSource::Csv);
+    s.crm.import.failed = why;
 }
 /// The act that the window runs for this module.
 pub(crate) fn does(act: Do) -> Act {
@@ -467,43 +446,11 @@ pub fn field_name(s: &State, of: ImportKind, field: &str) -> String {
         };
     }
     // What an import knows and a record does not have under that name.
-    let only = match field {
-        "id" => t!("crm_bring.field_id"),
-        "first_name" => t!("crm_bring.field_first_name"),
-        "last_name" => t!("crm_bring.field_last_name"),
-        "amount" => t!("crm_rules.amount"),
-        "merged" => t!("crm_bring.field_merged"),
-        "main_company" => t!("crm_bring.field_main_company"),
-        "kind" if of == ImportKind::Note => t!("crm_bring.field_activity_kind"),
-        "at" => t!("crm_bring.field_at"),
-        "author" => t!("crm_bring.field_author"),
-        "title" => t!("crm_rules.title"),
-        "text" => t!("crm_bring.field_text"),
-        "outcome" => t!("crm_app.field_outcome"),
-        "direction" => t!("crm_bring.field_direction"),
-        "minutes" | "milliseconds" => t!("crm_bring.field_duration"),
-        "from" => t!("crm_app.field_from"),
-        "to" => t!("crm_app.field_to"),
-        "attendees" => t!("crm_app.field_with"),
-        "contacts" if of != ImportKind::Deal => t!("crm_rules.contacts"),
-        "companies" if of != ImportKind::Contact && of != ImportKind::Deal => {
-            t!("crm_rules.company")
-        }
-        "deals" => t!("crm_rules.deals"),
-        "due" => t!("crm_rules.due_on"),
-        "status" => t!("crm_rules.status"),
-        "task" => t!("crm_rules.task"),
-        "closed" if of == ImportKind::Task => t!("crm_rules.closed"),
-        "lost" => t!("crm_bring.field_lost"),
-        "won" => t!("crm_bring.field_won"),
-        "next" => t!("crm_rules.next_step"),
-        _ => "",
-    };
-    if !only.is_empty() {
-        return only.into();
-    }
+    let only = crm_field::word(&format!("crm_field_of.{field}"));
+    let only = Some(only).filter(|w| !w.is_empty());
     let known = kind.and_then(|k| zack_proto::crm_fields::find(k, field, &[]));
-    known.map_or(field, |f| crm_field::name(&f)).into()
+    let known = known.map(|f| crm_field::name(&f));
+    known.or(only).unwrap_or(field).into()
 }
 
 fn pick_column(s: &mut State, of: ImportKind, column: String) {
@@ -532,15 +479,17 @@ fn pick_column(s: &mut State, of: ImportKind, column: String) {
     }
     fields.extend(own);
     let items = (fields.into_iter())
-        .map(|field| MenuItem {
-            glyph: Glyph::Icon(match &*field {
-                "-" => &icons::X,
-                f if f.starts_with("fields.") => &icons::PLUS,
-                _ => &icons::RIGHT,
-            }),
-            text: field_name(s, of, &field),
-            on: field == now,
-            act: does(Do::Column(of, column.clone(), field.clone())),
+        .map(|field| {
+            MenuItem::new(
+                match &*field {
+                    "-" => &icons::X,
+                    f if f.starts_with("fields.") => &icons::PLUS,
+                    _ => &icons::RIGHT,
+                },
+                field_name(s, of, &field),
+                does(Do::Column(of, column.clone(), field.clone())),
+            )
+            .on(field == now)
         })
         .collect();
     let anchor = column_key(of, &column);
@@ -549,6 +498,23 @@ fn pick_column(s: &mut State, of: ImportKind, column: String) {
 /// The element that a column's menu hangs on.
 pub fn column_key(of: ImportKind, column: &str) -> String {
     format!("bring-column-{of:?}-{column}")
+}
+
+/// The element that the menu of somebody hangs on.
+pub fn person_key(outside: &str) -> String {
+    format!("bring-person-{outside}")
+}
+/// Why something waits, or is not taken as it is there.
+pub fn why_not(s: &State, of: ImportKind, why: ImportWhy, with: Option<&str>) -> String {
+    let key = json!(why);
+    let words = crm_field::word(&format!("crm_why.{}", key.as_str().unwrap_or_default()));
+    let with = with.unwrap_or_default();
+    let with = match why {
+        ImportWhy::KeyHost => HOST.into(),
+        ImportWhy::KeptHere | ImportWhy::BadValue => field_name(s, of, with),
+        _ => with.to_owned(),
+    };
+    words.replace("{{what}}", &with)
 }
 
 /// Asks, and remembers what for. Without a server the question still stands, for a test to answer.
@@ -595,22 +561,19 @@ fn keys(s: &mut State) {
 }
 /// Starts a run. It reads and counts, and writes nothing until somebody says so.
 fn look(s: &mut State, source: ImportSource) {
-    if s.crm.import.busy() {
-        return;
-    }
     let id = uuid::Uuid::new_v4();
     let here = &mut s.crm.import;
-    here.failed = None;
+    (here.on, here.failed) = (None, None);
     let mut start = json!({"id": id, "source": source, "zone": zone()});
     match source {
         ImportSource::Hubspot => {
             let Some(key) = &here.key else { return };
             start["key"] = json!(key);
-            start["mails"] = json!(!here.without_mails);
+            start["mails"] = json!(true);
         }
         ImportSource::Csv => {
             let all = requests(id, &here.files);
-            if all.is_empty() || here.files.iter().any(|f| f.of.is_none()) {
+            if all.is_empty() {
                 return;
             }
             here.upload = Some(Upload { all, next: 0 });
@@ -628,10 +591,7 @@ fn lines(s: &mut State) {
     let Some(up) = &here.upload else { return };
     match up.all.get(up.next).cloned() {
         Some(input) => send(s, Want::Rows, "crm.import", input, None),
-        None => {
-            here.upload = None;
-            here.files.clear();
-        }
+        None => here.upload = None,
     }
 }
 
@@ -696,19 +656,18 @@ fn heard(s: &mut State, sent: Sent, said: Result<Value, No>) {
         Err(no) => return refused(s, sent, no),
     };
     if sent.want == Want::Keys {
-        // Only the names count here, so a newer server with more to say changes nothing.
+        // Only these fields count here, so a newer server with more to say changes nothing.
         let collections = value["items"].as_array().into_iter().flatten();
         let all = collections.flat_map(|c| c["keys"].as_array().into_iter().flatten());
-        let mut keys: Vec<KeyRef> = all
-            .filter_map(|k| serde_json::from_value(k["key_ref"].clone()).ok())
-            .collect();
-        let hubspot = |k: &KeyRef| k.r#ref.to_string().to_lowercase().contains("hubspot");
-        keys.sort_by_key(|k| (!hubspot(k), k.r#ref.to_string()));
+        // The one that goes to HubSpot, or the one that is called so.
+        let fits = |k: &&Value| match k["use"]["host"].as_str() {
+            Some(host) => host == HOST,
+            None => k["key_ref"]["ref"].to_string().contains("hubspot"),
+        };
+        let mut all = all.filter(fits);
         let here = &mut s.crm.import;
-        let same = |k: &KeyRef| here.key.as_ref().is_some_and(|old| old.r#ref == k.r#ref);
-        let again = keys.iter().find(|k| same(k)).cloned();
-        here.key = again.or_else(|| keys.first().filter(|k| hubspot(k)).cloned());
-        here.keys = Some(keys);
+        here.key = all.find_map(|k| serde_json::from_value(k["key_ref"].clone()).ok());
+        here.keys = true;
         return;
     }
     let runs = serde_json::from_value::<Vec<ImportRun>>(value["runs"].clone());
@@ -729,7 +688,9 @@ fn heard(s: &mut State, sent: Sent, said: Result<Value, No>) {
         }
         Want::Start(id) => {
             let here = &mut s.crm.import;
-            (here.on, here.start, here.all_columns) = (Some(id), false, false);
+            (here.on, here.start) = (Some(id), false);
+            here.all.clear();
+            here.said.clear();
             lines(s);
         }
         Want::Rows => {
@@ -778,30 +739,9 @@ pub(super) fn opened(s: &mut State) {
 pub(super) fn follow(s: &mut State) {
     let here = &s.crm.import;
     let ways = s.screen == Screen::CrmImport && here.run().is_none();
-    if ways && here.keys.is_some() && here.key.is_none() {
+    if ways && here.keys && here.key.is_none() {
         keys(s);
     }
-}
-/// True: the key is used up. `typing`: a field has the caret and would get it next.
-pub(super) fn key(_: &mut State, _: &KeyEvent, _typing: bool, _: &mut Tx) -> bool {
-    false
-}
-/// A key while a dialog of this module is open. Escape closes it before this is asked.
-pub(super) fn sheet_key(s: &mut State, sheet: &Sheet, e: &KeyEvent, _: &mut Tx) -> bool {
-    let &Sheet::Undo(id) = sheet;
-    let yes = e.key == rune::Key::Enter && e.mods.cmd;
-    if yes {
-        s.apply(does(Do::Step(id, ImportStep::Undo)));
-    }
-    yes
-}
-/// Whether the caret stands in a field of this dialog.
-pub(super) fn writes(_: &State, _: &Sheet) -> bool {
-    false
-}
-/// The text fields on screen: a name, the ID of what each belongs to, and whether the caret is there.
-pub(super) fn fields(_: &State) -> Vec<Field<'_>> {
-    vec![]
 }
 /// The server answered [`State::crm_ask`].
 pub(super) fn answered(s: &mut State, key: &str, said: Result<Value, No>) {

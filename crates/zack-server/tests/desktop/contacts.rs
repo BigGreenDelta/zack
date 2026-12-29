@@ -71,7 +71,7 @@ async fn contacts_reach_a_project_that_is_no_product() {
         ($a:expr, $sql:expr, $n:expr) => {{
             let act = $a;
             let what = format!("{act:?}");
-            ui.state.apply(Act::Crm(act));
+            ui.state.apply(act);
             until(&mut ui, &what, async |_| stack.count($sql).await == $n).await;
         }};
     }
@@ -83,11 +83,11 @@ async fn contacts_reach_a_project_that_is_no_product() {
 
     ui.state.apply(Act::OpenProject("fair".into()));
     ui.state.apply(Act::Contact(ContactAct::Tab(true)));
-    ui.state.crm.lists.add.text = "Anna Berg, anna@example.com, met at a fair\nBen Ray".into();
+    ui.state.crm.lists.add.text = "Anna Berg, anna@example.com\nBen Ray, ben@example.com".into();
     act!(
-        CrmAct::Lists(crm_lists::Do::Add),
+        Act::Crm(CrmAct::Lists(crm_lists::Do::Add)),
         "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND project_id IS NOT NULL \
-         AND (name='Ben Ray' OR role='met at a fair')",
+         AND name IN ('Anna Berg', 'Ben Ray')",
         2
     );
     until(&mut ui, "both here", async |s| {
@@ -134,16 +134,18 @@ async fn contacts_reach_a_project_that_is_no_product() {
     ui.state.apply(open());
 
     // The next step is an issue about them.
-    ui.state.apply(on(Rec::Write(Write::Task)));
-    ui.state.crm.record.note.text = "Send the offer tomorrow".into();
+    ui.state.crm.record.then.text = "Send the offer tomorrow".into();
     act!(
-        CrmAct::Record(Rec::Save),
+        Act::Comment,
         "SELECT count(*) FROM issues WHERE workspace_id=$1 AND title='Send the offer' AND due_on IS NOT NULL",
         1
     );
 
     // A colleague writes down the role while the number is typed here. Both stay.
-    ui.state.apply(on(Rec::Edit("phone".into())));
+    ui.state.apply(on(Rec::Edit(
+        RecordId::new(CrmKind::Contact, &*anna),
+        "phone".into(),
+    )));
     ui.state.crm.record.text = rune::TextEdit::new("+49 30 123456");
     let mut theirs = shown(&anna).await["contact"].clone();
     theirs["role"] = json!("Buyer");
@@ -159,7 +161,7 @@ async fn contacts_reach_a_project_that_is_no_product() {
     .await;
     assert_eq!(ui.state.crm.record.text.text, "+49 30 123456");
     act!(
-        CrmAct::Close,
+        Act::Close,
         "SELECT count(*) FROM contacts WHERE workspace_id=$1 AND role='Buyer' \
          AND phone='+49 30 123456' AND email='anna@example.com'",
         1
@@ -170,29 +172,31 @@ async fn contacts_reach_a_project_that_is_no_product() {
         "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND archived_at IS NULL";
     ui.state.apply(open());
     ui.state.apply(on(Rec::Write(Write::Note)));
-    ui.state.crm.record.note.text = "Met at the fair".into();
-    act!(CrmAct::Record(Rec::Save), LIVE, 1);
-    let note = ui.state.db.notes_of(&anna)[0].id.clone();
+    ui.state.comment.text = "Met at the fair".into();
+    act!(Act::Comment, LIVE, 1);
+    // Both write from the same address, so the note is about the firm they are at.
+    let firm = ui.state.record().unwrap().id;
+    let note = ui.state.db.notes_of(&firm)[0].id.clone();
     ui.state.apply(on(Rec::Fix(note.clone())));
     ui.state.crm.record.words.text = "Met at the fair in Berlin".into();
     act!(
-        CrmAct::Close,
+        Act::Close,
         "SELECT count(*) FROM contact_notes WHERE workspace_id=$1 AND text='Met at the fair in Berlin'",
         1
     );
     until(&mut ui, "the new words", async |s| {
-        s.db.notes_of(&anna)[0].rev == "2"
+        s.db.notes_of(&firm)[0].rev == "2"
     })
     .await;
     ui.state.apply(open());
-    act!(CrmAct::Record(Rec::Forget(note)), LIVE, 0);
+    act!(on(Rec::Forget(note)), LIVE, 0);
     ui.state.apply(Act::Undo { sure: true });
     until(&mut ui, "the note again", async |s| {
-        stack.count(LIVE).await == 1 && s.db.notes_of(&anna).len() == 1
+        stack.count(LIVE).await == 1 && s.db.notes_of(&firm).len() == 1
     })
     .await;
     assert_eq!(
-        ui.state.db.notes_of(&anna)[0].text,
+        ui.state.db.notes_of(&firm)[0].text,
         "Met at the fair in Berlin"
     );
 }

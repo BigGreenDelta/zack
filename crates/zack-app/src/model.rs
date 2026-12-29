@@ -875,6 +875,9 @@ pub struct Filter {
     pub customer: Option<bool>,
     #[serde(default)]
     pub customers: Vec<String>,
+    /// These customers instead of issues, for a list or a view that shows customers.
+    #[serde(default)]
+    pub list: Option<zack_proto::Customers>,
 }
 impl Filter {
     pub const HIGH: [u8; 2] = [4, 3];
@@ -882,7 +885,9 @@ impl Filter {
     pub const ACTIVE: [St; 4] = [St::Needs, St::Working, St::Blocked, St::Todo];
 
     pub fn is_empty(&self) -> bool {
+        let all = zack_proto::Customers::default();
         *self == Filter::default()
+            || self.list.as_ref() == Some(&all) && *self == Filter::customers(all)
     }
     /// The server cannot ask for a state that follows from questions and relations, unless it is
     /// about all active work.
@@ -1271,9 +1276,10 @@ pub struct Db {
     /// Pipelines, own fields and views in their order, also those that are put away.
     pub pipelines: Table<Rec<Pipeline>>,
     pub fields: Table<Rec<Field>>,
-    pub crm_views: Table<Rec<CrmView>>,
     /// One row, or none before the server said it.
     pub crm_settings: Table<Rec<CrmSettings>>,
+    /// The archived ones. Only the archive shows them.
+    pub customers_away: Table<Away>,
     pub looked: Looked,
     /// The server knows companies and deals.
     pub crm: bool,
@@ -1327,11 +1333,16 @@ named!(
     Who by id, Project by id, Agent by id, Issue by id, Ask by id, Quiet by id, Collection by name,
     Lease by id, SavedView by id, Page by id, Note by id, Label by id, Cycle by id, Work by id, Worth by id, Closed by id
 );
+impl Row for Away {
+    fn id(&self) -> &str {
+        &self.at.id
+    }
+}
 /// The same step for every table of two workspaces.
 macro_rules! tables {
     ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
         tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed elsewhere quiet vault
-            leases views pages contacts companies deals notes pipelines fields crm_views crm_settings work
+            leases views pages contacts companies deals customers_away notes pipelines fields crm_settings work
             worth archived labels cycles)
     };
     (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
@@ -1394,8 +1405,8 @@ impl Db {
             notes: vec![].into(),
             pipelines: vec![].into(),
             fields: vec![].into(),
-            crm_views: vec![].into(),
             crm_settings: vec![].into(),
+            customers_away: vec![].into(),
             looked: Looked::default(),
             crm: false,
             days: DaysOf::default(),

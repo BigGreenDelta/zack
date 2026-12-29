@@ -14,7 +14,8 @@ fn on_contact(ui: &mut Window, act: Rec) {
 }
 /// Opens a field of the contact and types in it. It is saved once somebody leaves it.
 fn type_in(ui: &mut Window, field: &str, words: &str) {
-    on_contact(ui, Rec::Edit(field.into()));
+    let on = ui.state.record().unwrap();
+    on_contact(ui, Rec::Edit(on, field.into()));
     ui.state.crm.record.text = rune::TextEdit::new(words);
 }
 
@@ -580,7 +581,7 @@ async fn contacts_and_notes_survive_offline_conflict_and_restore() {
         on_contact(&mut ui, Rec::Fix(note.to_string()));
         ui.state.crm.record.words.text = "Local note".into();
         type_in(&mut ui, "role", "Local role");
-        ui.state.apply(Act::Crm(CrmAct::Close));
+        ui.state.apply(Act::Close);
         until(&mut ui, "offline", |s| s.offline && s.queued == 2).await;
         drop(ui);
         if restored {
@@ -893,7 +894,7 @@ async fn failed_pull_between_edits(single_pages: bool) {
     );
     open_contact(&mut ui, &id);
     type_in(&mut ui, "role", "My role");
-    ui.state.apply(Act::Crm(CrmAct::Close));
+    ui.state.apply(Act::Close);
     until(&mut ui, "first three", |s| {
         s.offline && s.queued == waiting[0]
     })
@@ -903,7 +904,7 @@ async fn failed_pull_between_edits(single_pages: bool) {
     ui.state.apply(Act::Health(Health::Risk));
     open_contact(&mut ui, &id);
     type_in(&mut ui, "phone", "555123");
-    ui.state.apply(Act::Crm(CrmAct::Close));
+    ui.state.apply(Act::Close);
     until(&mut ui, "second three", |s| {
         s.offline && s.queued == waiting[1]
     })
@@ -950,7 +951,7 @@ async fn failed_pull_between_edits(single_pages: bool) {
 }
 
 #[tokio::test]
-async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
+async fn editing_a_meeting_while_its_creation_is_in_flight() {
     let stack = Stack::new().await;
     let (project, contact) = (Id::new_v4(), Id::new_v4());
     stack
@@ -976,9 +977,8 @@ async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
     rules.lock().unwrap().pause = Some(("/note.save", gate.clone()));
     open_contact(&mut ui, &id);
     on_contact(&mut ui, Rec::Write(Write::Meeting));
-    ui.state.crm.record.when.text = "yesterday".into();
-    ui.state.crm.record.note.text = "Call".into();
-    on_contact(&mut ui, Rec::Save);
+    ui.state.comment.text = "Call".into();
+    ui.state.apply(Act::Comment);
     until(&mut ui, "sending meeting", |_| {
         rules.lock().unwrap().waiting > 0
     })
@@ -986,14 +986,13 @@ async fn editing_yesterdays_meeting_while_its_creation_is_in_flight() {
     let note = ui.state.db.notes_of(&id)[0].id.clone();
     on_contact(&mut ui, Rec::Fix(note));
     ui.state.crm.record.words.text = "Call in May".into();
-    ui.state.apply(Act::Crm(CrmAct::Close));
+    ui.state.apply(Act::Close);
     let cache = Store::open(Some(&file)).unwrap();
     until(&mut ui, "both edits", |_| {
         cache.pending().unwrap().len() == 2
     })
     .await;
     let pending = cache.pending().unwrap();
-    assert!(pending[0].input["at"].is_string());
     assert_eq!(pending[1].base_rev, "0");
     rules.lock().unwrap().pause = None;
     gate.notify_one();

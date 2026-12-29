@@ -346,8 +346,8 @@ pub fn db() -> Db {
         notes: crm::pilot().into_iter().map(Arc::new).collect(),
         pipelines: vec![].into(),
         fields: vec![].into(),
-        crm_views: vec![].into(),
         crm_settings: vec![].into(),
+        customers_away: vec![].into(),
         looked: Looked::default(),
         work: vec![].into(),
         worth: vec![].into(),
@@ -1474,13 +1474,13 @@ mod tests {
                 d.agents.len(),
                 d.inbox.len()
             ),
-            (37, 4, 6, 4)
+            (54, 4, 6, 4)
         );
-        // Twelve of them are tasks with customers.
-        assert_eq!(d.issues.iter().filter(|i| i.task.is_some()).count(), 12);
+        // These are the next steps with customers.
+        assert_eq!(d.issues.iter().filter(|i| i.task.is_some()).count(), 29);
         assert_eq!(d.issues.iter().filter(|i| i.draft).count(), 2);
         let count = |s| d.issues.iter().filter(|i| i.st == s).count();
-        assert_eq!(St::ORDER.map(count), [4, 6, 3, 18, 2, 4]);
+        assert_eq!(St::ORDER.map(count), [4, 6, 3, 35, 2, 4]);
         assert_eq!(
             d.issue("Z-46").unwrap().st,
             St::Blocked,

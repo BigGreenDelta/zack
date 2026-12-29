@@ -8,8 +8,8 @@ use std::ops::Deref;
 use std::sync::LazyLock;
 use zack_proto::rules::Zone;
 pub use zack_proto::{
-    About, Company, CrmKind, CrmSettings, CrmView, Deal, DealStage, Direction, Field, FieldPatch,
-    FieldValue, FieldValues, Id, LeadStatus, Lifecycle, NoteKind, Pipeline, StageKind, TaskKind,
+    About, Company, CrmKind, CrmSettings, Deal, DealStage, Direction, Field, FieldPatch,
+    FieldValue, FieldValues, Id, NoteKind, Pipeline, StageKind, TaskKind,
 };
 
 /// Names one record of the CRM. A task is an issue, and its ID is the lasting one.
@@ -128,8 +128,8 @@ pub fn merge(data: &mut Value, patch: &Value) {
     }
 }
 
-/// Where the days of the person begin and end, for everything that the server counts too: the rules
-/// of a view, and the day a deal closes. It is the zone in their profile. Without one, from an older
+/// Where the days of the person begin and end, for the day a deal closes, which
+/// the server counts too. It is the zone in their profile. Without one, from an older
 /// server or in the sample, it is the one of this computer.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DaysOf(pub Option<chrono_tz::Tz>);
@@ -138,12 +138,6 @@ impl Zone for DaysOf {
         match self.0 {
             Some(zone) => zone.day(at),
             None => chrono::Local.day(at),
-        }
-    }
-    fn start(&self, day: NaiveDate) -> DateTime<Utc> {
-        match self.0 {
-            Some(zone) => zone.start(day),
-            None => chrono::Local.start(day),
         }
     }
 }
@@ -184,13 +178,48 @@ fn without_nulls(v: &mut Value) {
     }
 }
 
+/// The same without what says nothing.
+pub fn without_empty(mut v: Value) -> Value {
+    without_nulls(&mut v);
+    v
+}
+
+/// A record that was archived, as its row has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Away {
+    pub at: RecordId,
+    pub rev: String,
+    pub name: String,
+    /// The firms it belongs to, or the people of a deal without one.
+    pub with: Vec<String>,
+    pub data: Value,
+}
+impl Away {
+    pub fn new(kind: CrmKind, id: &str, rev: &str, data: &Value) -> Self {
+        let ids = |k: &str| -> Vec<String> {
+            let all = data[k].as_array().into_iter().flatten();
+            all.filter_map(|v| Some(v.as_str()?.to_owned())).collect()
+        };
+        let mut with = ids("companies");
+        if with.is_empty() && kind == CrmKind::Deal {
+            with = ids("contacts");
+        }
+        Self {
+            at: RecordId::new(kind, id),
+            rev: rev.into(),
+            name: data["name"].as_str().unwrap_or_default().into(),
+            with,
+            data: data.clone(),
+        }
+    }
+}
+
 /// What a row of this kind has as long as nobody said anything else.
 fn blank(kind: &str, me: Option<Id>, now: DateTime<Utc>) -> Value {
     let mut all = json!({"name": "", "archived": false, "position": 0.0, "creator": me.unwrap_or_default(),
         "created": now, "scope": "workspace", "stage_since": now, "currency": "EUR",
         "pipeline": Id::nil(), "stage": Id::nil(), "stages": [], "of": "contact", "key": "",
-        "type": "text", "layout": "list", "visibility": "workspace",
-        "owner": me.unwrap_or_default(), "company_by_mail": true});
+        "type": "text", "owner": me.unwrap_or_default(), "company_by_mail": true});
     let needs: &[&str] = match kind {
         "company" => &["name", "archived", "creator", "created", "scope"],
         "deal" => &[
@@ -199,7 +228,6 @@ fn blank(kind: &str, me: Option<Id>, now: DateTime<Utc>) -> Value {
             "creator",
             "created",
             "scope",
-            "position",
             "stage_since",
             "currency",
             "pipeline",
@@ -207,15 +235,6 @@ fn blank(kind: &str, me: Option<Id>, now: DateTime<Utc>) -> Value {
         ],
         "crm_pipeline" => &["name", "archived", "position", "stages"],
         "crm_field" => &["name", "archived", "position", "of", "key", "type"],
-        "crm_view" => &[
-            "name",
-            "archived",
-            "position",
-            "of",
-            "layout",
-            "visibility",
-            "owner",
-        ],
         "crm_settings" => &["currency", "company_by_mail"],
         _ => &[],
     };
@@ -295,9 +314,6 @@ fn many<T>(all: Vec<T>) -> Option<Vec<T>> {
 fn known<T: DeserializeOwned>(v: &Value) -> Option<T> {
     T::deserialize(v).ok()
 }
-fn number<T: TryFrom<u64>>(v: &Value) -> Option<T> {
-    v.as_u64()?.try_into().ok()
-}
 /// How the window calls the person, the project and the issue with this ID of the server.
 #[derive(Clone, Copy)]
 pub struct Names<'a> {
@@ -319,14 +335,8 @@ pub struct Note {
     /// How it ended, by its key like `no_answer`.
     pub outcome: String,
     pub direction: Option<Direction>,
-    pub minutes: Option<u32>,
     /// Of a mail.
     pub from: String,
-    pub to: Vec<String>,
-    pub pinned: bool,
-    /// Where an import brought it from.
-    pub source: String,
-    pub with: Vec<String>,
     pub who: String,
     /// Everybody and everything it is about, people first.
     pub about: Vec<RecordId>,
@@ -351,12 +361,7 @@ impl Note {
             text: text(&d["text"]),
             outcome: text(&d["outcome"]),
             direction: known(&d["direction"]),
-            minutes: number(&d["minutes"]),
             from: text(&d["from"]),
-            to: texts(&d["to"]),
-            pinned: d["pinned"] == true,
-            source: text(&d["source"]),
-            with: texts(&d["attendees"]),
             who: (names.person)(&d["author"]),
             about,
         }
@@ -374,17 +379,7 @@ impl Note {
         let mut new = self.clone();
         for (k, v) in patch.as_object().into_iter().flatten() {
             match k.as_str() {
-                "kind" => new.kind = known(v).unwrap_or(new.kind),
-                "at" => new.at = known(v).unwrap_or(new.at),
-                "title" => new.title = text(v),
                 "text" => new.text = text(v),
-                "outcome" => new.outcome = text(v),
-                "direction" => new.direction = known(v),
-                "minutes" => new.minutes = number(v),
-                "from" => new.from = text(v),
-                "to" => new.to = texts(v),
-                "attendees" => new.with = texts(v),
-                "pinned" => new.pinned = *v == true,
                 "about" => new.about = read_about(v),
                 _ => {}
             }
@@ -429,8 +424,6 @@ pub struct Contact {
     pub zip: String,
     pub city: String,
     pub country: String,
-    pub lifecycle: Option<Lifecycle>,
-    pub lead: Option<LeadStatus>,
     /// Asked for no more mail.
     pub no_mail: bool,
     pub fields: FieldValues,
@@ -491,8 +484,6 @@ impl Contact {
             zip: text(&d["zip"]),
             city: text(&d["city"]),
             country: text(&d["country"]),
-            lifecycle: known(&d["lifecycle"]),
-            lead: known(&d["lead"]),
             no_mail: d["no_mail"] == true,
             fields: d["fields"]
                 .as_object()
@@ -545,8 +536,6 @@ impl Contact {
             zip: some(&self.zip),
             city: some(&self.city),
             country: some(&self.country),
-            lifecycle: self.lifecycle,
-            lead: self.lead,
             no_mail: self.no_mail.then_some(true),
             fields: (!self.fields.is_empty()).then(|| self.fields.clone()),
             source: some(&self.source),
@@ -649,12 +638,39 @@ impl<'a> Customer<'a> {
         deal.or_else(|| Some(person()?.project.clone()))
             .unwrap_or_default()
     }
-    /// The last call, mail or meeting with any of them.
-    pub fn contacted(&self) -> Option<DateTime<Utc>> {
-        let deal = self.deal.and_then(|d| d.contacted);
-        let firm = self.firm.and_then(|c| c.contacted);
-        let people = self.people.iter().map(|c| c.contacted);
-        people.chain([deal, firm]).max().flatten()
+    /// What its history is about: all that it is made of, and its other deals, also closed ones.
+    fn past(&self, db: &Db) -> Vec<RecordId> {
+        let mut all = self.records();
+        let deals = self.named().map(|r| db.deals_of(&r.id));
+        let deals = deals.into_iter().flatten();
+        all.extend(deals.map(|d| RecordId::new(CrmKind::Deal, &*d.id)));
+        all
+    }
+    /// What was said and written down with them, newest first. The history shows it.
+    pub fn notes(&self, db: &'a Db) -> Vec<&'a Note> {
+        let mut seen = HashSet::new();
+        let past = self.past(db);
+        let all = past.iter().flat_map(|r| db.notes_of(&r.id));
+        let mut all: Vec<_> = all.filter(|n| seen.insert(&*n.id)).collect();
+        all.sort_by_key(|n| std::cmp::Reverse(n.at));
+        all
+    }
+    /// When the newest of it was that has happened by now. The row counts from here.
+    pub fn last(&self, db: &Db, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let past = self.past(db);
+        let here = past.iter().filter_map(|r| {
+            let mut notes = db.notes_of(&r.id).into_iter();
+            notes.find(|n| n.at <= now).map(|n| n.at)
+        });
+        // Of what an import brought the server knows the day. The history asks for that of the
+        // company with its people, or of the one person.
+        let theirs = |p: &&&Contact| match self.firm {
+            Some(f) => p.companies.contains(&f.id.to_string()),
+            None => self.people.first().is_some_and(|x| x.id == p.id),
+        };
+        let people = self.people.iter().filter(theirs).filter_map(|p| p.last);
+        let firm = self.firm.and_then(|f| f.last);
+        here.chain(people).chain(firm).max()
     }
     /// The open issues about it, the next one first. What names another deal belongs to that one.
     pub fn steps(&self, db: &'a Db) -> Vec<&'a Issue> {
@@ -683,10 +699,9 @@ impl<'a> Customer<'a> {
 /// Which records belong together, by the ID of either side.
 #[derive(Debug, Default)]
 pub struct Kin {
-    /// Where the people, the deals and the companies below this one stand in their tables.
+    /// Where the people and the deals stand in their tables.
     contacts: HashMap<String, Vec<usize>>,
     deals: HashMap<String, Vec<usize>>,
-    below: HashMap<String, Vec<usize>>,
 }
 /// Where something stands in its table, by the ID of the record it is about.
 type Places = HashMap<String, Vec<usize>>;
@@ -763,43 +778,28 @@ impl Db {
     }
     /// The customer whose row has this ID: one of a deal, else of a company, else of a person.
     pub fn customer_at(&self, id: &str) -> Option<Customer<'_>> {
-        let (stage, people) = (None, vec![]);
-        if let Some(d) = self.deal(id) {
-            let all = d.companies.iter().flatten();
-            let firm = all.filter_map(|c| self.company(&c.to_string())).next();
-            let all = d.contacts.iter().flatten();
-            let mut people: Vec<&Contact> =
-                all.filter_map(|c| self.contact(&c.to_string())).collect();
-            for c in firm.map(|c| self.people_of(&c.id)).unwrap_or_default() {
-                if !people.iter().any(|x| x.id == c.id) {
-                    people.push(c);
-                }
+        let deal = self.deal(id);
+        let firm = match deal {
+            Some(d) => {
+                let mut all = d.companies.iter().flatten();
+                all.find_map(|c| self.company(&c.to_string()))
             }
-            let stage = self.deal_stage(d);
-            let stage = stage.filter(|x| self.stage(&x.id.to_string()).is_some());
-            let deal = Some(d);
-            return Some(Customer {
-                deal,
-                stage,
-                firm,
-                people,
-            });
+            None => self.company(id),
+        };
+        let own = deal.and_then(|d| d.contacts.as_ref()).into_iter().flatten();
+        let mut people: Vec<&Contact> = own.filter_map(|c| self.contact(&c.to_string())).collect();
+        for c in firm.map(|c| self.people_of(&c.id)).unwrap_or_default() {
+            if !people.iter().any(|x| x.id == c.id) {
+                people.push(c);
+            }
         }
-        let deal = None;
-        if let Some(c) = self.company(id) {
-            let (firm, people) = (Some(c), self.people_of(id));
-            return Some(Customer {
-                deal,
-                stage,
-                firm,
-                people,
-            });
+        if deal.is_none() && firm.is_none() {
+            people.push(self.contact(id)?);
         }
-        let people = [people, vec![self.contact(id)?]].concat();
-        let firm = None;
+        let stage = deal.and_then(|d| self.deal_stage(d));
         Some(Customer {
             deal,
-            stage,
+            stage: stage.filter(|x| self.stage(&x.id.to_string()).is_some()),
             firm,
             people,
         })
@@ -887,11 +887,7 @@ impl Db {
             .collect()
     }
     fn kin(&self) -> Arc<Kin> {
-        let of = [
-            self.contacts.turn(),
-            self.companies.turn(),
-            self.deals.turn(),
-        ];
+        let of = [self.contacts.turn(), self.deals.turn()];
         self.looked.kin.get(of, || {
             let mut kin = Kin::default();
             for (n, c) in self.contacts.iter().enumerate() {
@@ -905,11 +901,6 @@ impl Db {
                     kin.deals.entry(id.to_string()).or_default().push(n);
                 }
             }
-            for (n, c) in self.companies.iter().enumerate() {
-                if let Some(up) = c.parent {
-                    kin.below.entry(up.to_string()).or_default().push(n);
-                }
-            }
             kin
         })
     }
@@ -919,14 +910,6 @@ impl Db {
         let found = kin.contacts.get(company).into_iter().flatten();
         found
             .filter_map(|n| self.contacts.get(*n).map(|c| &**c))
-            .collect()
-    }
-    /// The companies below this one.
-    pub fn companies_below(&self, company: &str) -> Vec<&Rec<Company>> {
-        let kin = self.kin();
-        let found = kin.below.get(company).into_iter().flatten();
-        found
-            .filter_map(|n| self.companies.get(*n).map(|c| &**c))
             .collect()
     }
     /// The deals of a person or a company, by its ID here.
@@ -954,20 +937,15 @@ mod tests {
 
     #[test]
     fn a_row_never_disappears_because_of_what_it_says() {
-        let c = company(json!({"name": "Acme", "size": 12, "unsent": true, "domain": null}));
-        assert_eq!(
-            (&*c.name, c.size, c.unsent, &*c.rev),
-            ("Acme", Some(12), true, "3")
-        );
+        let c = company(json!({"name": "Acme", "next": null, "unsent": true, "domain": null}));
+        assert_eq!((&*c.name, c.unsent, &*c.rev), ("Acme", true, "3"));
         assert_eq!(c.created, now());
         // A newer server says more, and one thing in a way that nobody here knows.
         for _ in 0..2 {
-            let c = company(
-                json!({"name": "Acme", "mood": "fine", "lifecycle": "fan", "city": "Bonn"}),
-            );
+            let c = company(json!({"name": "Acme", "mood": "fine", "domain": 7, "city": "Bonn"}));
             assert_eq!(
-                (&*c.name, c.lifecycle, c.city.as_deref()),
-                ("Acme", None, Some("Bonn"))
+                (&*c.name, &c.domain, c.city.as_deref()),
+                ("Acme", &None, Some("Bonn"))
             );
         }
         let deal = json!({"name": "Shop", "cents": 420_000, "archived": null});
@@ -986,7 +964,7 @@ mod tests {
         assert_eq!((&*new.name, &new.city, new.unsent), ("Acme", &None, true));
         let keys: Vec<_> = new.fields.iter().flatten().map(|f| &**f.0).collect();
         assert_eq!(keys, ["seats", "since"]);
-        assert_eq!(c.patched(&json!({"size": "many"})), None);
+        assert_eq!(c.patched(&json!({"domain": 7})), None);
     }
 
     #[test]

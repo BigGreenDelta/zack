@@ -14,7 +14,7 @@ pub(crate) type Hit<'a> = &'a dyn Fn(&str) -> bool;
 pub enum CrmAct {
     /// The caret goes to the line that adds somebody.
     Add,
-    /// The customer that a record belongs to. A task opens as the issue it is.
+    /// The customer that a record belongs to.
     Open(RecordId),
     /// Takes customers away. They can come back with undo.
     Archive(Vec<String>),
@@ -23,12 +23,6 @@ pub enum CrmAct {
     Import(crm_import::Do),
     Merge(crm_merge::Do),
 }
-/// A dialog of one of the modules.
-#[derive(Clone, Debug)]
-pub enum Sheet {
-    Import(crm_import::Sheet),
-    Merge(crm_merge::Sheet),
-}
 /// The module that asked the server for something and gets the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asker {
@@ -36,21 +30,17 @@ pub enum Asker {
     Import,
     Merge,
 }
-/// What a team sets up for everybody. All four go to the server as one operation.
+/// What a team sets up for everybody.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetUp {
-    View,
     Field,
     Pipeline,
-    Settings,
 }
 impl SetUp {
     pub fn op(self) -> &'static str {
         match self {
-            SetUp::View => "crm.view",
             SetUp::Field => "crm.field",
             SetUp::Pipeline => "crm.pipeline",
-            SetUp::Settings => "crm.settings",
         }
     }
 }
@@ -71,7 +61,7 @@ impl Screen {
     /// The screens about customers. Without that part of Zack none of them is there.
     pub fn crm(self) -> bool {
         use Screen::*;
-        matches!(self, Customers | CrmImport | CrmMerge)
+        matches!(self, Customers | CrmImport)
     }
 }
 
@@ -126,7 +116,6 @@ impl State {
         match self.crm_screen() {
             Screen::Customers => crm_lists::follow(self),
             Screen::CrmImport => crm_import::opened(self),
-            Screen::CrmMerge => crm_merge::opened(self),
             _ => {}
         }
     }
@@ -151,12 +140,14 @@ impl State {
                     self.crm.focus = Some("crm-line".into());
                 }
             }
-            CrmAct::Open(r) if r.kind == CrmKind::Task => self.apply(Act::Open(r.id)),
             CrmAct::Open(r) => {
                 let Some(row) = self.db.row_of(&r) else {
                     return self.warn(t!("crm_app.it_is_gone"), ToastAct::None);
                 };
-                self.apply(Act::Open(row.id));
+                self.apply(Act::Open(row.id.clone()));
+                if self.on_customers() {
+                    self.bring_into_view(row.id);
+                }
                 if r.kind == CrmKind::Contact {
                     self.crm.record.who = Some(r.id);
                 }
@@ -214,16 +205,7 @@ impl State {
         }
         match self.crm_screen() {
             Screen::Customers => crm_lists::key(self, e, typing, tx),
-            Screen::CrmImport => crm_import::key(self, e, typing, tx),
-            Screen::CrmMerge => crm_merge::key(self, e, typing, tx),
             _ => false,
-        }
-    }
-    /// A key in a dialog of a module.
-    pub(crate) fn sheet_key(&mut self, sheet: &Sheet, e: &KeyEvent, tx: &mut Tx) -> bool {
-        match sheet {
-            Sheet::Import(x) => crm_import::sheet_key(self, x, e, tx),
-            Sheet::Merge(x) => crm_merge::sheet_key(self, x, e, tx),
         }
     }
     /// The text fields on screen, for the caret: a name, what it belongs to, and whether it is there.
@@ -234,18 +216,9 @@ impl State {
         }
         all.extend(match self.crm_screen() {
             Screen::Customers => crm_lists::fields(self),
-            Screen::CrmImport => crm_import::fields(self),
-            Screen::CrmMerge => crm_merge::fields(self),
             _ => vec![],
         });
         all
-    }
-    /// The caret stands in a field of the open dialog of a module.
-    pub(super) fn sheet_writes(&self, sheet: &Sheet) -> bool {
-        match sheet {
-            Sheet::Import(x) => crm_import::writes(self, x),
-            Sheet::Merge(x) => crm_merge::writes(self, x),
-        }
     }
     /// Somebody leaves what they typed in: a field that is edited in place saves now.
     pub(super) fn crm_commit(&mut self) {
@@ -262,12 +235,7 @@ impl State {
             CrmKind::Contact => json!(self.db.contact(id)?.wire(&self.db)),
             CrmKind::Company => json!(self.db.company(id)?.is),
             CrmKind::Deal => json!(self.db.deal(id)?.is),
-            CrmKind::Task => {
-                let i = self.db.issue(id)?;
-                let due = i.due.as_ref().map(|d| d.day);
-                json!({"title": i.title, "assignee": i.who, "due_on": due, "task": i.task,
-                    "due_time": i.due_time, "about": about(&i.about), "status": i.stored.wire()})
-            }
+            CrmKind::Task => return None,
         })
     }
     /// What a field of a record says now, for a menu that is about it.
@@ -306,36 +274,40 @@ impl State {
             crm_lists::bring_back(self, v);
         }
     }
-    /// Companies and deals that match, the ones called `q` first. People have a group of their own.
-    pub(super) fn crm_results(&self, q: &str, hit: Hit) -> Vec<(&'static str, Vec<PalItem>)> {
-        if !self.has_crm() {
-            return vec![];
+    /// People, companies and deals that match, the ones called `q` first.
+    pub(super) fn crm_results(&self, q: &str, hit: Hit) -> [Vec<PalItem>; 3] {
+        if self.off(Part::Contacts) {
+            return Default::default();
         }
-        let item = |kind, icon, id: &str, text: String| PalItem {
-            glyph: Glyph::Icon(icon),
-            text,
-            number: String::new(),
-            draft: false,
-            keys: "",
-            act: Act::Crm(CrmAct::Open(RecordId::new(kind, id))),
+        let best = |kind, icon, mut all: Vec<(&str, String)>| -> Vec<PalItem> {
+            all.sort_by_cached_key(|x| !x.1.to_lowercase().starts_with(q));
+            let item = |(id, text): (&str, String)| PalItem {
+                glyph: Glyph::Icon(icon),
+                text,
+                number: String::new(),
+                draft: false,
+                keys: "",
+                act: Act::Crm(CrmAct::Open(RecordId::new(kind, id))),
+            };
+            all.into_iter().take(6).map(item).collect()
         };
-        let first = |name: &str| !name.to_lowercase().starts_with(q);
-        let mut companies: Vec<_> = self.db.companies.iter().collect();
-        companies.retain(|c| hit(&c.name) || c.domain.as_ref().is_some_and(|d| hit(d)));
-        companies.sort_by_cached_key(|c| first(&c.name));
-        let companies = companies.into_iter().take(6);
-        let companies = companies
-            .map(|c| item(CrmKind::Company, &icons::COMPANY, &c.id, c.name.clone()))
-            .collect();
-        let mut deals: Vec<_> = self.db.deals.iter().filter(|d| hit(&d.name)).collect();
-        deals.sort_by_cached_key(|d| first(&d.name));
-        let deals = deals.into_iter().take(6);
-        let deals = deals
-            .map(|d| item(CrmKind::Deal, &icons::DEAL, &d.id, d.name.clone()))
-            .collect();
-        vec![
-            (t!("crm_app.companies"), companies),
-            (t!("crm_app.deals"), deals),
+        let people = self.db.contacts.iter().filter(|c| {
+            let all = [&c.name, &c.company, &c.email, &c.role, &c.website];
+            hit(&all.map(|x| &**x).join(" "))
+        });
+        let people = people.map(|c| match &*c.company {
+            "" => (&*c.id, c.name.clone()),
+            firm => (&*c.id, format!("{}, {firm}", c.name)),
+        });
+        let firms = self.db.companies.iter();
+        let firms = firms.filter(|c| hit(&c.name) || c.domain.as_ref().is_some_and(|d| hit(d)));
+        let firms = firms.map(|c| (&*c.id, c.name.clone()));
+        let deals = self.db.deals.iter().filter(|d| hit(&d.name));
+        let deals = deals.map(|d| (&*d.id, d.name.clone()));
+        [
+            best(CrmKind::Contact, &icons::USER, people.collect()),
+            best(CrmKind::Company, &icons::COMPANY, firms.collect()),
+            best(CrmKind::Deal, &icons::DEAL, deals.collect()),
         ]
     }
 
@@ -381,7 +353,7 @@ impl State {
             CrmKind::Contact => self.db.contact(&r.id).and_then(|c| c.remote.clone()),
             CrmKind::Company => self.db.company(&r.id).map(|c| rec(&c.id, &c.rev)),
             CrmKind::Deal => self.db.deal(&r.id).map(|d| rec(&d.id, &d.rev)),
-            CrmKind::Task => self.db.issue(&r.id).and_then(|i| i.remote.clone()),
+            CrmKind::Task => None,
         };
         known.unwrap_or_else(|| rec(&r.id, "0"))
     }
@@ -433,18 +405,37 @@ impl State {
             .unwrap_or(known)
         };
         let known: Vec<Remote> = all.iter().map(known).collect();
+        let away = all.iter().zip(&known).filter(|x| x.0.1["archived"] == true);
+        let away = away.filter_map(|((r, ..), known)| {
+            Some(Away::new(r.kind, &r.id, &known.rev, &self.record_data(r)?))
+        });
+        let away: Vec<_> = away.collect();
         self.change(msg, |db| {
             for (r, patch, _) in &all {
                 patch_record(db, r, patch, now);
             }
+            db.customers_away.extend(away);
         });
         for ((r, patch, seen), known) in all.into_iter().zip(known) {
             let known = Some(known).filter(|k| !k.id.is_empty());
-            let patch = match r.kind {
-                CrmKind::Task => json!({ "patch": patch }),
-                _ => patch,
-            };
             self.send_seen(save_op(r.kind), known, patch, seen);
+        }
+    }
+    /// Archived records are in use again.
+    pub(super) fn bring_records_back(&mut self, msg: String, all: Vec<Away>) {
+        let now = self.now();
+        self.change(msg, |db| {
+            for x in &all {
+                db.customers_away.retain(|y| y.at != x.at);
+                add_record(db, &x.at, &x.data, &x.rev, now);
+            }
+        });
+        for x in all {
+            let known = Remote {
+                id: x.at.id,
+                rev: x.rev,
+            };
+            self.send(save_op(x.at.kind), Some(known), json!({"archived": false}));
         }
     }
     /// Makes records from the fields of the protocol, as one step to undo. A new contact and a new
@@ -457,9 +448,9 @@ impl State {
     ) -> Vec<RecordId> {
         let now = self.now();
         let mut made = vec![];
-        for (kind, mut data) in all.into_iter().filter(|n| n.0 != CrmKind::Task) {
+        for (kind, mut data) in all {
             if kind == CrmKind::Deal {
-                let first = self.db.open_pipelines().next();
+                let first = self.crm_line();
                 if data["pipeline"].is_null() {
                     data["pipeline"] = json!(first.map(|p| p.is.id));
                 }
@@ -488,7 +479,7 @@ impl State {
         }
         self.change(msg, |db| {
             for (r, data) in &made {
-                add_record(db, r, data, now);
+                add_record(db, r, data, "0", now);
             }
         });
         for (r, data) in &made {
@@ -497,20 +488,16 @@ impl State {
         }
         made.into_iter().map(|m| m.0).collect()
     }
-    /// Writes down what happened: a note, a call, a mail or a meeting. Without `at` it happened now.
-    pub fn new_activity(&mut self, msg: impl Into<String>, mut note: Note, at: Option<At>) {
+    /// Writes down what happened just now: a note, a call or a meeting.
+    pub fn new_activity(&mut self, msg: impl Into<String>, mut note: Note) {
         note.id = new_id();
         note.who.clone_from(&self.db.me);
-        note.at = at.unwrap_or_else(|| self.now());
+        note.at = self.now();
         let about = about(&note.about);
         let text = |s: &str| (!s.is_empty()).then(|| s.to_owned());
-        let many = |all: &[String]| (!all.is_empty()).then(|| all.to_vec());
         let mut input = json!({"id": note.id, "expected": "0", "archived": false, "kind": note.kind,
-            "contact": about.contacts().first(), "about": about, "at": at,
-            "title": text(&note.title), "text": text(&note.text), "outcome": text(&note.outcome),
-            "direction": note.direction, "minutes": note.minutes, "from": text(&note.from),
-            "to": many(&note.to), "attendees": many(&note.with),
-            "pinned": note.pinned.then_some(true)});
+            "contact": about.contacts().first(), "about": about, "title": text(&note.title),
+            "text": text(&note.text), "outcome": text(&note.outcome), "direction": note.direction});
         if let Some(input) = input.as_object_mut() {
             input.retain(|_, v| !v.is_null());
         }
@@ -606,13 +593,20 @@ impl State {
             "0".into()
         }
         let mut rev = String::new();
+        // The server moves the deals of a stage that goes.
+        let mut said = patch.clone();
+        let moved = said.as_object_mut().and_then(|p| p.remove("moved"));
+        let moved: std::collections::BTreeMap<Id, Id> = moved
+            .and_then(|m| serde_json::from_value(m).ok())
+            .unwrap_or_default();
         self.change(msg, |db| {
+            for d in db.deals.iter_mut().filter(|d| moved.contains_key(&d.stage)) {
+                Arc::make_mut(d).is.stage = moved[&d.stage];
+            }
             let on = (kind, id);
             rev = match what {
-                SetUp::View => put(&mut db.crm_views, on, &patch, me, now),
-                SetUp::Field => put(&mut db.fields, on, &patch, me, now),
-                SetUp::Pipeline => put(&mut db.pipelines, on, &patch, me, now),
-                SetUp::Settings => put(&mut db.crm_settings, on, &patch, me, now),
+                SetUp::Field => put(&mut db.fields, on, &said, me, now),
+                SetUp::Pipeline => put(&mut db.pipelines, on, &said, me, now),
             };
         });
         let id = id.into();
@@ -633,10 +627,6 @@ fn patch_record(db: &mut Db, r: &RecordId, patch: &Value, now: At) {
         CrmKind::Contact if away => db.contacts.retain(|c| c.id != *id),
         CrmKind::Company if away => db.companies.retain(|c| c.id != *id),
         CrmKind::Deal if away => db.deals.retain(|d| d.id != *id),
-        CrmKind::Task if away => {
-            let id = db.lasting_issue(id);
-            db.archive_issues(|i| i.is(&id));
-        }
         CrmKind::Contact => {
             let new = db.contact(id).map(|c| c.patched(db, patch));
             if let Some(new) = new
@@ -671,68 +661,40 @@ fn patch_record(db: &mut Db, r: &RecordId, patch: &Value, now: At) {
                 *d = Arc::new(new);
             }
         }
-        CrmKind::Task => {
-            let day = patch.get("due_on").map(|d| {
-                let day = d.as_str()?.parse::<chrono::NaiveDate>().ok()?;
-                Some(db.due(day))
-            });
-            let who = patch.get("assignee").map(|w| db.person_called(w));
-            let Some(i) = db.issue_mut(id) else { return };
-            if let Some(title) = patch["title"].as_str() {
-                i.title = title.into();
-            }
-            if let Some(body) = patch.get("body") {
-                i.desc = body.as_str().unwrap_or_default().into();
-            }
-            if let Some(about) = patch.get("about") {
-                i.about = read_about(about);
-            }
-            if let Some(task) = patch.get("task") {
-                i.task = serde_json::from_value(task.clone()).ok();
-            }
-            if let Some(time) = patch.get("due_time") {
-                i.due_time = time.as_str().unwrap_or_default().into();
-            }
-            if let Some(due) = day {
-                i.due = due;
-            }
-            if let Some(who) = who {
-                i.who = who;
-            }
-        }
+        CrmKind::Task => {}
     }
 }
-fn add_record(db: &mut Db, r: &RecordId, data: &Value, now: At) {
+fn add_record(db: &mut Db, r: &RecordId, data: &Value, rev: &str, now: At) {
     let me = (!db.me.is_empty()).then(|| wire_id(&db.lasting_person(&db.me)));
     match r.kind {
         CrmKind::Contact => {
             let mut c = Contact::new(&r.id, "").patched(db, data);
             c.creator.clone_from(&db.me);
             c.created = Some(now);
+            if rev != "0" {
+                let (id, rev) = (r.id.clone(), rev.into());
+                c.remote = Some(Remote { id, rev });
+            }
             db.contacts.push(c.into());
         }
         CrmKind::Company => {
-            let new = crate::model::read(["company", &r.id, "0"], data, me, now);
+            let new = crate::model::read(["company", &r.id, rev], data, me, now);
             db.companies.extend(new.map(Arc::new));
         }
         CrmKind::Deal => {
-            let new = crate::model::read(["deal", &r.id, "0"], data, me, now);
+            let new = crate::model::read(["deal", &r.id, rev], data, me, now);
             db.deals.extend(new.map(Arc::new));
         }
         CrmKind::Task => {}
     }
 }
-/// Something happened with a record, so its last day moves. A plan for later is not the last one.
+/// Something happened with a record, so its last day moves.
 fn touch(db: &mut Db, r: &RecordId, note: &Note, now: At) {
-    if note.at > now {
-        return;
-    }
     let spoke = note.kind != NoteKind::Note;
-    let later = |old: &mut Option<At>| *old = (*old).max(Some(note.at));
     let set = |last: &mut Option<At>, contacted: &mut Option<At>| {
-        later(last);
+        *last = Some(now);
         if spoke {
-            later(contacted);
+            *contacted = Some(now);
         }
     };
     match r.kind {

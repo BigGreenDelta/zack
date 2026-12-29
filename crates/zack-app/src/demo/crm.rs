@@ -1,6 +1,6 @@
 //! The customers of the sample workspace: forty companies, the people in them, one pipeline of deals,
 //! and what was said. Everybody is invented, and every address ends in a domain that belongs to nobody.
-use super::{issue, key_id, list, s};
+use super::{issue, key_id, s};
 use crate::model::*;
 use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ fn names(part: usize) -> Vec<&'static str> {
 }
 const OWNERS: [&str; 5] = ["mara", "jonas", "leo", "mara", ""];
 /// How many of the 45 deals stand in each stage.
-const IN_STAGE: [usize; 7] = [9, 8, 7, 5, 4, 8, 4];
+const IN_STAGE: [usize; 5] = [12, 13, 8, 8, 4];
 
 /// The same number for the same place, every time and on every computer.
 fn dice(n: usize, sides: usize) -> usize {
@@ -59,6 +59,19 @@ fn ago(days: i64, hour: u32, minute: u32) -> DateTime<Utc> {
 }
 
 pub(super) fn fill(db: &mut Db) {
+    let is = CrmSettings {
+        id: key_id("customers"),
+        rev: zack_proto::Rev::ZERO,
+        currency: s("EUR"),
+        company_by_mail: true,
+        mail: Some(s("customers@mail.example.com")),
+    };
+    db.crm_settings.push(Rec {
+        id: is.id.to_string(),
+        rev: s("0"),
+        unsent: false,
+        is,
+    });
     db.crm = true;
     setup(db);
     companies(db);
@@ -75,25 +88,13 @@ fn row<T: serde::de::DeserializeOwned>(kind: &str, id: &str, data: Value) -> Opt
 }
 
 fn setup(db: &mut Db) {
-    let stage = |n: usize, name: &str, kind: &str, probability: u8| {
-        let mut stage =
-            json!({"id": id("stage", n), "name": name, "kind": kind, "probability": probability});
-        // What a stage does not say is left out. Nobody reads a null there.
-        match kind {
-            "open" => stage["stale_days"] = json!(21),
-            "lost" => stage["needs"] = json!(["reason"]),
-            _ => {}
-        }
-        stage
-    };
+    let stage = |n: usize, name: &str, kind: &str| json!({"id": id("stage", n), "name": name, "kind": kind});
     let stages = [
-        stage(0, t!("crm_app.sample_appointment"), "open", 20),
-        stage(1, t!("crm_app.sample_qualified"), "open", 40),
-        stage(2, t!("crm_app.sample_presentation"), "open", 60),
-        stage(3, t!("crm_app.sample_decision"), "open", 80),
-        stage(4, t!("crm_app.sample_contract"), "open", 90),
-        stage(5, t!("crm_app.sample_won"), "won", 100),
-        stage(6, t!("crm_app.sample_lost"), "lost", 0),
+        stage(0, t!("model.lead"), "open"),
+        stage(1, t!("model.talking"), "open"),
+        stage(2, t!("model.offer"), "open"),
+        stage(3, t!("model.won"), "won"),
+        stage(4, t!("model.lost"), "lost"),
     ];
     db.pipelines.extend(row(
         "crm_pipeline",
@@ -131,16 +132,13 @@ fn companies(db: &mut Db) {
     for (n, (name, rest)) in pilot.chain(others).enumerate() {
         let mut rest = rest.split('|');
         let (city, country) = (rest.next(), rest.next());
-        let size = rest.next().and_then(|n| n.parse::<u32>().ok());
         let domain = format!("{}.example.com", plain(name));
         let owner = OWNERS[dice(n, OWNERS.len())];
         let till = ["counter", "tablet", "none"][dice(n + 70, 3)];
         let data = json!({"name": name, "domain": domain, "website": format!("https://{domain}"),
-            "city": city, "country": country, "size": size,
+            "city": city, "country": country,
             "phone": format!("+49 30 5550 {:03}", 200 + n),
             "owner": (!owner.is_empty()).then(|| key_id(owner)),
-            // One firm with two shops of its own.
-            "parent": (n == 23).then(|| id("company", 8)),
             "fields": {"till": till, "shops": 1 + dice(n + 30, 6)},
             "source": (n % 3 == 1).then_some("import"),
             "created": ago(30 + 11 * n as i64, 10, 5)});
@@ -245,7 +243,7 @@ fn deals(db: &mut Db) {
             continue;
         };
         let who = db.people_of(&company).first().map(|c| wire_id(&c.id));
-        let (won, lost) = (stage == 5, stage == 6);
+        let (won, lost) = (stage == 3, stage == 4);
         let closed = won || lost;
         let dollars = matches!(firm.1.as_deref(), Some("US" | "CA"));
         let since = match closed {
@@ -263,10 +261,9 @@ fn deals(db: &mut Db) {
             "currency": if dollars { "USD" } else { "EUR" },
             "pipeline": id("pipeline", 0), "stage": id("stage", stage), "close_on": close,
             "owner": key_id(owner), "companies": [company], "contacts": who.map(|w| [w]),
-            "kind": if n % 4 == 0 { "existing" } else { "new" },
             "fields": {"terminals": 1 + dice(n + 13, 12)},
             "reason": lost.then(|| reasons[n % reasons.len()]),
-            "position": n as f64 + 1.0, "stage_since": ago(since, 11, 0),
+            "stage_since": ago(since, 11, 0),
             "closed": closed.then(|| ago(since, 11, 0)),
             "created": ago(since + 12 + dice(n, 40) as i64, 14, 0)});
         db.deals
@@ -300,9 +297,9 @@ fn said(db: &mut Db) {
         about.extend(company.map(|id| RecordId::new(CrmKind::Company, id.to_string())));
         about.push(RecordId::new(CrmKind::Deal, &*d.id));
         for k in 0..1 + dice(n + 51, 5) {
-            let (kind, text, outcome) = words[(n + k * 3) % words.len()];
+            let (kind, text, outcome) = words[(n + n / 40 + k * 3) % words.len()];
             let mail = kind == NoteKind::Email;
-            let out = (n + k) % 3 != 0;
+            let out = text != t!("crm_app.sample_mail_terms") && (mail || (n + k) % 3 != 0);
             let who = db.person_called(&json!(d.owner));
             let theirs = person.map_or("", |c| &c.email);
             let ours = format!("{who}@example.com");
@@ -314,7 +311,7 @@ fn said(db: &mut Db) {
             );
             made.push(Arc::new(Note {
                 kind,
-                title: match mail {
+                title: match mail && out {
                     true => s(t!("crm_app.sample_mail_title")),
                     false => String::new(),
                 },
@@ -324,26 +321,11 @@ fn said(db: &mut Db) {
                     true => Direction::Out,
                     false => Direction::In,
                 }),
-                minutes: match kind {
-                    NoteKind::Call if outcome == "connected" => Some(4 + dice(n + k, 20) as u32),
-                    NoteKind::Meeting => Some(45),
-                    _ => None,
-                },
                 from: match mail {
                     true if out => ours.clone(),
                     true => s(theirs),
                     false => String::new(),
                 },
-                to: match mail {
-                    true if out => vec![s(theirs)],
-                    true => vec![ours],
-                    false => vec![],
-                },
-                with: match (kind, person) {
-                    (NoteKind::Meeting, Some(c)) => list(&[&c.name, db.name(&who)]),
-                    _ => vec![],
-                },
-                pinned: n == 11 && k == 0,
                 who,
                 about: about.clone(),
                 ..Note::blank(&id("said", n * 10 + k), at)
@@ -354,43 +336,54 @@ fn said(db: &mut Db) {
 }
 
 fn tasks(db: &mut Db) {
-    // The day from today, the time, what kind, and its title before the name.
+    // What comes next, as people write it. Mails, calls and things to do take turns.
     let all = [
-        (-3, "", TaskKind::Call, t!("crm_app.sample_task_call")),
-        (
-            -1,
-            "10:00",
-            TaskKind::Email,
-            t!("crm_app.sample_task_offer"),
-        ),
-        (0, "16:30", TaskKind::Call, t!("crm_app.sample_task_call")),
-        (0, "", TaskKind::Todo, t!("crm_app.sample_task_terminal")),
-        (0, "", TaskKind::Email, t!("crm_app.sample_task_answer")),
-        (1, "09:00", TaskKind::Call, t!("crm_app.sample_task_call")),
-        (1, "", TaskKind::Todo, t!("crm_app.sample_task_contract")),
-        (2, "14:00", TaskKind::Call, t!("crm_app.sample_task_call")),
-        (3, "", TaskKind::Email, t!("crm_app.sample_task_offer")),
-        (5, "", TaskKind::Todo, t!("crm_app.sample_task_terminal")),
-        (9, "", TaskKind::Email, t!("crm_app.sample_task_answer")),
-        (14, "11:15", TaskKind::Call, t!("crm_app.sample_task_call")),
+        (TaskKind::Call, t!("crm_app.sample_step_back")),
+        (TaskKind::Email, t!("crm_app.sample_step_offer")),
+        (TaskKind::Email, t!("crm_app.sample_step_term")),
+        (TaskKind::Todo, t!("crm_app.sample_step_order")),
+        (TaskKind::Call, t!("crm_app.sample_step_demo")),
+        (TaskKind::Todo, t!("crm_app.sample_step_contract")),
+        (TaskKind::Call, t!("crm_app.sample_step_refit")),
+        (TaskKind::Email, t!("crm_app.sample_step_prices")),
+        (TaskKind::Todo, t!("crm_app.sample_step_device")),
+        (TaskKind::Call, t!("crm_app.sample_step_fits")),
     ];
+    // The day from today and the time. Nobody has planned anything for a few.
+    let days = [
+        (-3, ""),
+        (-1, "10:00"),
+        (0, "16:30"),
+        (0, ""),
+        (1, "09:00"),
+        (1, ""),
+        (2, "14:00"),
+        (3, ""),
+        (3, "11:15"),
+        (5, ""),
+        (6, ""),
+        (8, "15:00"),
+        (9, ""),
+        (14, ""),
+        (21, "10:30"),
+    ];
+    let open = db.deals.iter().take(33).enumerate();
+    let open: Vec<_> = open
+        .filter(|(n, _)| n % 8 != 5)
+        .map(|(_, d)| d.clone())
+        .collect();
     let mut made = vec![];
-    for (n, (days, time, task, title)) in all.into_iter().enumerate() {
-        // The open deals come first.
-        let Some(d) = db.deals.get(n * 5 % 33) else {
-            continue;
-        };
+    for (n, d) in open.iter().enumerate() {
+        let (days, time) = days[n * 4 % days.len()];
+        let (task, title) = all[n * 3 % all.len()];
         let person = d.contacts.iter().flatten().next();
         let person = person.and_then(|id| db.contact(&id.to_string()));
         let mut about = vec![RecordId::new(CrmKind::Deal, &*d.id)];
         about.extend(person.map(|c| RecordId::new(CrmKind::Contact, &*c.id)));
         about.sort();
-        let title = match person {
-            Some(c) => format!("{title}: {}", c.name),
-            None => format!("{title}: {}", d.name),
-        };
         let day = today() + TimeDelta::days(days);
-        let who = ["leo", "mara", "leo", "jonas"][n % 4];
+        let who = db.person_called(&json!(d.owner));
+        let who = &*if who.is_empty() { s("leo") } else { who };
         made.push(Arc::new(Issue {
             about,
             task: Some(task),
@@ -401,8 +394,8 @@ fn tasks(db: &mut Db) {
             due_time: s(time),
             creator: s("leo"),
             ..issue(
-                &format!("Z-{}", n + 1),
-                &title,
+                &format!("Z-{}", if n < 12 { n + 1 } else { n + 500 }),
+                title,
                 Stored::Todo,
                 "",
                 0,
@@ -428,7 +421,7 @@ impl Db {
         let deal = id("deal", 900);
         let data = json!({"name": firm, "pipeline": id("pipeline", 0), "stage": id("stage", 2),
             "cents": 12_345_678_900_i64, "currency": "EUR", "owner": owner, "companies": [company],
-            "position": 0.5, "stage_since": ago(200, 9, 0), "created": ago(300, 9, 0)});
+            "stage_since": ago(200, 9, 0), "created": ago(300, 9, 0)});
         self.deals.extend(row("deal", &deal, data).map(Arc::new));
         let (first, last) = (names(2), names(3));
         for n in 0..40 {
@@ -448,7 +441,7 @@ impl Db {
         }
         let about = RecordId::new(CrmKind::Deal, &*deal);
         for n in 0..12 {
-            let title = format!("{}: {firm}", t!("crm_app.sample_task_offer"));
+            let title = format!("{}: {firm}", t!("crm_app.sample_step_offer"));
             let day = today() + TimeDelta::days(n - 4);
             let key = format!("Z-{}", 90_000 + n);
             self.issues.push(Arc::new(Issue {
@@ -493,14 +486,13 @@ fn last(db: &mut Db) {
 
 /// What was said with the contacts of the pilot. Their list comes with their project.
 pub(super) fn pilot() -> Vec<Note> {
-    let one = |on: &str, who: &str, days, meeting: bool, with: &[&str], text: &str| Note {
+    let one = |on: &str, who: &str, days, meeting: bool, text: &str| Note {
         kind: if meeting {
             NoteKind::Meeting
         } else {
             NoteKind::Note
         },
         text: s(text),
-        with: list(with),
         who: s(who),
         about: vec![RecordId::new(CrmKind::Contact, on)],
         ..Note::blank(
@@ -511,14 +503,12 @@ pub(super) fn pilot() -> Vec<Note> {
             ago(days, 11, 0),
         )
     };
-    let (lena, tom) = (t!("demo.lena_vogt"), t!("demo.tom_keller"));
     vec![
         one(
             "lena",
             "claude-mara",
             5,
             true,
-            &[lena, t!("demo.mara")],
             t!("demo.takes_cards_at_the_counter"),
         ),
         one(
@@ -526,7 +516,6 @@ pub(super) fn pilot() -> Vec<Note> {
             "mara",
             18,
             false,
-            &[],
             t!("demo.found_us_through_the_trade"),
         ),
         one(
@@ -534,23 +523,14 @@ pub(super) fn pilot() -> Vec<Note> {
             "jonas",
             9,
             true,
-            &[tom, t!("demo.jonas")],
             t!("demo.asked_for_yearly_prices_the"),
         ),
-        one(
-            "paul",
-            "leo",
-            20,
-            false,
-            &[],
-            t!("demo.signed_for_the_pilot"),
-        ),
+        one("paul", "leo", 20, false, t!("demo.signed_for_the_pilot")),
         one(
             "nina",
             "mara",
             31,
             false,
-            &[],
             t!("demo.stays_with_the_old_terminal"),
         ),
     ]

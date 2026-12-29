@@ -23,10 +23,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
             .into_iter()
             .map(String::from)
             .map(|v| (worded(&v).into_owned(), s.view == v, Act::View(v)))
-            .chain(s.db.views.iter().map(|v| {
-                let id = v.id.clone();
-                (v.name.clone(), s.view == id, Act::View(id))
-            }))
+            .chain(
+                s.db.views
+                    .iter()
+                    .filter(|v| v.filter.list.is_none())
+                    .map(|v| {
+                        let id = v.id.clone();
+                        (v.name.clone(), s.view == id, Act::View(id))
+                    }),
+            )
             .collect()
     };
     let mut tools = vec![];
@@ -38,23 +43,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     }
     // The tools give up their words before a tab leaves the strip.
     let words = !tight && tabs_fit(&tabs, room.list() - WORDS);
-    if !my && !words {
-        tools.push(
-            icon_button(t, &icons::FILTER, t!("actions.filter"), Act::FilterMenu).key("filter"),
-        );
-    } else if !my {
-        tools.push(
-            button(
-                t,
-                Kind::Quiet,
-                Some(&icons::FILTER),
-                t!("actions.filter"),
-                "",
-                Act::FilterMenu,
-            )
-            .key("filter"),
-        );
-    }
+    tools.extend((!my).then(|| filter_button(s, words)));
     // In little room Cmd K groups and sorts.
     tools.extend((!tight).then(|| arrange(s)));
     let part = |i, name: &str, board| {
@@ -95,6 +84,15 @@ pub fn view(s: &State, cx: &mut Cx<State>, room: super::Room) -> El {
     let list = scroll("issues").role("listbox").label(t!("state.issues"));
     e.children(rows_or_cards(s, cx, room, list))
 }
+/// Opens the parts of the filter. Without room for `words` only its picture.
+pub(super) fn filter_button(s: &State, words: bool) -> El {
+    let (t, name, act) = (&s.t, t!("actions.filter"), Act::FilterMenu);
+    let e = match words {
+        true => button(t, Kind::Quiet, Some(&icons::FILTER), name, "", act),
+        false => icon_button(t, &icons::FILTER, name, act),
+    };
+    e.key("filter")
+}
 /// The list or the board that is on screen, and the bar for what is selected in it.
 pub(super) fn rows_or_cards(
     s: &State,
@@ -111,10 +109,10 @@ pub(super) fn rows_or_cards(
 }
 
 /// The parts of the filter, and how to keep them. Its name opens a part, the cross takes it away.
-fn chips(s: &State, covered: f32) -> Option<El> {
+pub(super) fn chips(s: &State, covered: f32) -> Option<El> {
     let t = &s.t;
     let (saved, strayed) = (s.saved(), s.strayed());
-    if !strayed && (saved.is_some() || s.filter.is_empty()) {
+    if !strayed && (saved.is_some() || s.asked().is_empty()) {
         return None;
     }
     let chips = s.filter_parts().into_iter().map(|p| {
@@ -140,7 +138,7 @@ fn chips(s: &State, covered: f32) -> Option<El> {
             .child(ic(&icons::X, 12.0, t.ink2))
             .role("button")
             .label(t!("linear-lists.remove_filter", name = p.name))
-            .on_press(on(Act::SetFilter(p.rest)));
+            .on_press(on(Act::SetFilter(p.rest.into())));
         row()
             .key(format!("chip-{}", p.name))
             .h(22.0)
@@ -229,7 +227,7 @@ pub(super) fn layouts(
     }
 }
 /// What stands beside the views of a list while its tools have their words.
-const WORDS: f32 = 426.0;
+pub(super) const WORDS: f32 = 426.0;
 
 /// Where the lists start below the window's top: the panel's margin and its header.
 const BAR: f32 = 52.0;
@@ -280,7 +278,8 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let (mut lines, mut heads, mut of) = (vec![], vec![], 0);
     let mut names: Vec<Name> = vec![];
     let mut sums = vec![];
-    for (g, list) in groups.into_iter().filter(|(_, list)| !list.is_empty()) {
+    let there = |(g, list): &(Group, Vec<usize>)| !list.is_empty() || s.stays_empty(g);
+    for (g, list) in groups.into_iter().filter(there) {
         let at = names.len();
         if !lines.is_empty() {
             lines.push(Line::Space(at));
@@ -389,8 +388,38 @@ fn sub_head(s: &State, g: Group, lane: Group, count: usize) -> El {
         at: None,
     })
 }
+/// What can be done with a stage. It shows as soon as the pointer is on the head, and a right-click on
+/// the head has the same.
+fn stage_more(s: &State, g: &Group) -> Option<El> {
+    let Group::Stage(x) = g else { return None };
+    if s.stage_rows(x).is_empty() {
+        return None;
+    }
+    let key = format!("stage-more-{x}");
+    let (on, at) = (On::Group(g.clone()), key.clone());
+    let e = row()
+        .key(key)
+        .size(24.0, 24.0)
+        .items_center()
+        .justify_center()
+        .radius(6.0)
+        .hover_fill(s.t.hover)
+        .child(ic(&icons::MORE, 14.0, s.t.ink3.alpha(0.0)).group_color(s.t.ink3))
+        .role("button")
+        .label(t!("crm_stage.edit", name = s.group_name(g)))
+        .on_press(move |s: &mut State, tx: &mut rune::Tx| {
+            tx.instant();
+            context::open(tx, actions::entries(s, &on), &at);
+        });
+    Some(focusable(e, &s.t))
+}
 fn group_head(s: &State, g: Group, count: usize) -> Head {
     let t = &s.t;
+    let typed = match &g {
+        Group::Stage(x) => super::crm::stage_name(s, x),
+        _ => None,
+    };
+    let more = stage_more(s, &g).filter(|_| typed.is_none());
     Head {
         key: format!("group-{}", g.key()),
         mark: match &g {
@@ -419,6 +448,8 @@ fn group_head(s: &State, g: Group, count: usize) -> Head {
         sum: None,
         refuses: None,
         fold: Act::Fold(g),
+        typed,
+        more,
     }
 }
 
@@ -519,6 +550,9 @@ pub(super) struct Head {
     /// Why the lifted card cannot be dropped here.
     pub refuses: Option<&'static str>,
     pub fold: Act,
+    /// The name while somebody types it, and what else can be done with the group.
+    pub typed: Option<El>,
+    pub more: Option<El>,
 }
 impl Head {
     /// `stuck` is the window's height while the header covers rows, see [`sticks`]. `bar` is where the
@@ -532,11 +566,13 @@ impl Head {
             .gap(10.0)
             .items_center()
             .fill(t.group)
+            .hover_group()
             .child(self.mark)
-            .child(txt(&self.name, MEDIUM, t.ink2))
+            .child((self.typed).unwrap_or_else(|| txt(&self.name, MEDIUM, t.ink2)))
             .child(txt(self.count.to_string(), num(BODY), t.ink3))
             .children(self.sum.map(|x| txt(x, num(META), t.ink3)))
-            .child(gap());
+            .child(gap())
+            .children(self.more);
         if folded {
             head = head.child(ic(&icons::CHEV, 14.0, t.ink3));
         }
@@ -585,15 +621,18 @@ impl Head {
             .px(8.0)
             .gap(10.0)
             .items_center()
+            .hover_group()
             .child(self.mark)
-            .child(cut(&self.name, MEDIUM, t.ink2))
+            .child((self.typed).unwrap_or_else(|| cut(&self.name, MEDIUM, t.ink2)))
             .child(match self.refuses {
                 Some(why) => txt(why, META, t.ink),
                 None => txt(self.count.to_string(), num(BODY), t.ink3),
             })
-            .children(self.sum.map(|x| cut(x, num(META), t.ink3)));
+            .children(self.sum.map(|x| cut(x, num(META), t.ink3)))
+            .child(gap())
+            .children(self.more);
         if folds {
-            head = head.child(gap()).child(ic(&icons::CHEV, 14.0, t.ink3));
+            head = head.child(ic(&icons::CHEV, 14.0, t.ink3));
             head = head
                 .role("button")
                 .label(t!("issues.hide", name = zack_i18n::lower(&self.name)))
@@ -932,7 +971,7 @@ fn approve(s: &State, i: &Issue) -> El {
 /// A folded column, wide enough for "Verloren".
 const RAIL: f32 = 58.0;
 /// The same of customers, wide enough for "Gewonnen".
-const WIDE_RAIL: f32 = 72.0;
+const WIDE_RAIL: f32 = 78.0;
 pub(super) fn columns(key: &str) -> El {
     row()
         .key(key)

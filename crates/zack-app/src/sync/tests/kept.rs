@@ -101,7 +101,7 @@ fn lands(device: &Device, what: &str, f: impl Fn(&str) -> bool) {
     }
 }
 /// The same without a connection: the list is the one from the disk.
-fn died_offline(device: &Device, ui: Window) -> Window {
+pub(super) fn died_offline(device: &Device, ui: Window) -> Window {
     drop(ui);
     let mut ui = window(device);
     ui.hooks.on_key_capture = Some(crate::keys::capture);
@@ -1674,11 +1674,12 @@ fn a_second_save_does_not_replace_a_rule_nobody_compared() {
         if choice != "Take theirs" {
             run(&mut ui, Act::House(Do::Save(false)));
         }
+        // An empty queue may also mean that the save is not counted yet, so the server is asked too.
         wait(&mut ui, "settled", |s| {
-            s.not_saved().is_empty() && s.queued == 0 && !s.house_box(false).changed()
+            let same = there(&fake, &slug) == [&*box_of(s, false).text];
+            same && s.not_saved().is_empty() && s.queued == 0 && !s.house_box(false).changed()
         });
         let now = there(&fake, &slug).remove(0);
-        assert_eq!(now, box_of(&ui.state, false).text, "{choice}");
         let has = [now.contains("Monday"), now.contains("Tuesday")];
         let want = match choice {
             "Keep mine" => [true, false],

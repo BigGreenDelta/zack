@@ -72,10 +72,15 @@ fn a_new_person(s: &State) -> RecordId {
     RecordId::new(CrmKind::Contact, one.map_or("", |c| &c.id))
 }
 const SAMPLE_LINE: &str = "Hotel Lindenhof, Clara Voss, clara@lindenhof.example";
-fn deal_in(s: &State, stage: usize) -> RecordId {
-    let stage = s.db.pipelines[0].stages[stage].id;
-    let one = s.db.deals.iter().find(|d| d.stage == stage);
-    RecordId::new(CrmKind::Deal, one.map_or("", |d| &d.id))
+/// The one with the longest history among the first rows, so that its row is in sight.
+fn in_sight(s: &State) -> RecordId {
+    let deck = s.crm_deck();
+    let rows = deck.groups.first().into_iter().flat_map(|g| &g.1);
+    let rows = rows
+        .take(6)
+        .filter_map(|n| s.db.customer_at(deck.id(&s.db, *n)?));
+    let one = rows.max_by_key(|c| (s.timeline(c).len(), c.people.len()));
+    one.map_or(RecordId::new(CrmKind::Deal, ""), |c| c.main())
 }
 fn at_agents(s: &mut State) {
     at(s, [Act::Go(Screen::Agents)]);
@@ -602,7 +607,7 @@ fn view_form(s: &mut State, t: Theme) {
         st,
         ..Filter::default()
     };
-    at(s, [Act::SetFilter(filter), Do::Form(None).into()]);
+    at(s, [Act::SetFilter(filter.into()), Do::Form(None).into()]);
 }
 
 /// The open issue with two files under it.
@@ -680,7 +685,6 @@ fn history(s: &mut State) {
                 }],
                 undoable: true,
                 inverse_of: None,
-                left: None,
             })
         });
     s.past.of = known(40);
@@ -1070,7 +1074,7 @@ pub static SCENES: &[Scene] = &[
             agent: Some(true),
             ..Filter::default()
         };
-        lists(s, Theme::Dark, [Act::SetFilter(filter)]);
+        lists(s, Theme::Dark, [Act::SetFilter(filter.into())]);
     }),
     ("lists-drag", |s| {
         lists(s, Theme::Dark, [Act::SortBy(By::Hand)]);
@@ -1116,7 +1120,7 @@ pub static SCENES: &[Scene] = &[
             customer: Some(true),
             ..Filter::default()
         };
-        for_customers(s, [Act::SetFilter(filter)]);
+        for_customers(s, [Act::SetFilter(filter.into())]);
     }),
     ("lists-views", |s| at(s, [Act::Go(Screen::Views)])),
     ("lists-views-light", |s| {
@@ -1651,61 +1655,74 @@ pub static SCENES: &[Scene] = &[
     ("crm-list", |s| customers(s, false)),
     ("crm-board", |s| customers(s, true)),
     ("crm-import", |s| at(s, [Act::Go(Screen::CrmImport)])),
-    ("crm-merge", |s| at(s, [Act::Go(Screen::CrmMerge)])),
     ("crm-bring-empty", |s| crm_bring::show(s, "empty")),
     ("crm-bring-settings", |s| crm_bring::show(s, "settings")),
     ("crm-bring-palette", |s| crm_bring::show(s, "palette")),
-    ("crm-bring-ways", |s| crm_bring::show(s, "ways")),
-    ("crm-bring-ways-key", |s| crm_bring::show(s, "ways-key")),
-    ("crm-bring-files", |s| crm_bring::show(s, "files")),
+    ("crm-bring-first", |s| crm_bring::show(s, "first")),
+    ("crm-bring-how", |s| crm_bring::show(s, "how")),
     ("crm-bring-earlier", |s| crm_bring::show(s, "earlier")),
     ("crm-bring-reading", |s| crm_bring::show(s, "reading")),
-    ("crm-bring-preview", |s| crm_bring::show(s, "preview")),
+    ("crm-bring-ready", |s| crm_bring::show(s, "ready")),
+    ("crm-bring-ready-files", |s| {
+        crm_bring::show(s, "ready-files")
+    }),
+    ("crm-bring-ready-all", |s| crm_bring::show(s, "ready-all")),
     ("crm-bring-writing", |s| crm_bring::show(s, "writing")),
     ("crm-bring-elsewhere", |s| crm_bring::show(s, "elsewhere")),
     ("crm-bring-done", |s| crm_bring::show(s, "done")),
     ("crm-bring-stopped", |s| crm_bring::show(s, "stopped")),
     ("crm-bring-failed", |s| crm_bring::show(s, "failed")),
-    ("crm-bring-undo", |s| crm_bring::show(s, "undo")),
     ("crm-bring-undone", |s| crm_bring::show(s, "undone")),
     ("crm-bring-refused", |s| crm_bring::show(s, "refused")),
-    ("crm-bring-merge-menu", |s| crm_bring::show(s, "merge-menu")),
-    ("crm-bring-merge-pairs", |s| {
-        crm_bring::show(s, "merge-pairs")
+    ("crm-merge-find", |s| crm_bring::show(s, "find")),
+    ("crm-merge-both", |s| crm_bring::show(s, "both")),
+    ("crm-filter", |s| {
+        customers(s, false);
+        at(s, [Act::FilterMenu]);
     }),
-    ("crm-bring-merge-find", |s| crm_bring::show(s, "merge-find")),
-    ("crm-bring-merge-both", |s| crm_bring::show(s, "merge-both")),
-    ("crm-bring-merge-done", |s| crm_bring::show(s, "merge-done")),
-    ("crm-bring-merge-typed", |s| {
-        crm_bring::show(s, "merge-typed")
+    ("crm-more", |s| {
+        customers(s, false);
+        at(s, [Act::from(List::More)]);
     }),
-    ("crm-record", |s| record(s, |s| deal_in(s, 3), [])),
+    ("crm-stage", |s| {
+        customers(s, false);
+        let stage = s.db.pipelines[0].stages[1].id;
+        at(s, [Act::from(List::Name(stage))]);
+        if let Some((_, edit)) = &mut s.crm.lists.naming {
+            edit.focused = true;
+        }
+    }),
+    ("crm-record", |s| record(s, in_sight, [])),
     ("crm-record-company", |s| record(s, a_company, [])),
     ("crm-record-contact", |s| record(s, a_person, [])),
     // Nothing happened yet, as with most of what an import brings.
     ("crm-record-new", |s| record(s, a_new_person, [])),
     ("crm-record-person", |s| {
-        record(s, |s| deal_in(s, 3), []);
+        record(s, in_sight, []);
         let who = s.record().and_then(|r| s.db.customer_at(&r.id));
         let who = who.and_then(|c| Some(c.people.first()?.id.clone()));
         at(s, who.map(|id| crm_record::Do::Who(id).into()));
     }),
     ("crm-record-then", |s| {
         let call = crm_record::Do::Write(crm_record::Write::Call);
-        record(s, |s| deal_in(s, 3), [call]);
+        record(s, in_sight, [call]);
         s.comment = TextEdit::new(t!("crm_app.sample_call_prices"));
         s.crm.record.then = TextEdit::new(t!("contacts.send_the_offer_on_friday"));
         s.crm.record.then.focused = true;
     }),
     ("crm-record-lost", |s| {
-        record(s, |s| deal_in(s, 3), []);
-        let lost = s.db.pipelines[0].stages[6].id;
+        record(s, in_sight, []);
+        let lost = s.db.pipelines[0].stages[4].id;
         let row = s.open.clone().unwrap_or_default();
         at(s, [List::Set("stage", vec![row], json!(lost)).into()]);
     }),
+    ("crm-record-fields", |s| {
+        let all = crm_record::Do::All(crm_record::Adding::Fact);
+        record(s, in_sight, [all]);
+    }),
     ("crm-record-plus", |s| {
-        let on = deal_in(s, 3);
-        record(s, |s| deal_in(s, 3), [crm_record::Do::Plus(on)]);
+        let on = in_sight(s);
+        record(s, in_sight, [crm_record::Do::Plus(on)]);
     }),
     // The worst that a workspace can hold.
     ("crm-record-worst", |s| {

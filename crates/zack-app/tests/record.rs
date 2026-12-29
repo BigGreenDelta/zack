@@ -196,6 +196,47 @@ fn the_name_on_top_is_the_one_of_the_company() {
     assert_eq!(name(&ui), firm.name);
 }
 
+/// Beside the stage, who is in charge, the project and the amount nothing stands there unasked.
+#[test]
+fn own_fields_wait_behind_one_press() {
+    let r = deal(&State::mock(), true);
+    let mut ui = Ui::on(&r);
+    let own = "field-fields.terminals";
+    assert!(ui.has("prop-Status") && ui.has("prop-Who") && ui.has("field-cents"));
+    assert!(ui.has("all-Fact") && !ui.has(own));
+    ui.click("all-Fact");
+    let n = json!(ui.s().db.deal(&r.id).unwrap().fields)["terminals"].as_f64();
+    let [x, y, w, h] = ui.rect(own);
+    let all = ui.0.elements();
+    let inside = |r: &[f32; 4]| r[0] >= x && r[0] < x + w && r[1] >= y && r[1] < y + h;
+    let texts = all.iter().filter(|e| inside(&e.rect));
+    let texts: Vec<_> = texts.filter_map(|e| e.text.clone()).collect();
+    assert_eq!(texts, ["Terminals".into(), n.unwrap().to_string()]);
+    ui.click("all-Fact");
+    assert!(!ui.has(own));
+    // What somebody fills in stays in sight.
+    ui.act(Do::Edit(r.clone(), "fields.terminals".into()));
+    ui.keys("3");
+    ui.key(Key::Enter);
+    assert!(ui.has(own));
+    // Without one there is nothing to press.
+    let mut s = State::mock();
+    let alone =
+        s.db.contacts
+            .iter()
+            .find(|c| s.db.customer_at(&c.id).is_some());
+    let alone = Contact {
+        id: "ct-alone".into(),
+        companies: vec![],
+        ..(**alone.unwrap()).clone()
+    };
+    let r = RecordId::new(CrmKind::Contact, &*alone.id);
+    s.db.contacts.push(alone.into());
+    let mut ui = Ui::sized(s, (1440.0, 900.0));
+    ui.open(&r);
+    assert!(ui.has("prop-Status") && !ui.has("all-Fact"));
+}
+
 /// What a customer has no word for hides behind one press.
 #[test]
 fn the_plus_offers_what_is_empty() {
@@ -288,9 +329,9 @@ fn a_lost_customer_is_asked_for_the_reason_in_the_box() {
     let before = ui.s().db.deal(&r.id).unwrap().stage;
     assert!(!ui.s().asks_why());
     ui.click("prop-Status");
-    ui.choose(&line.stages[6].name);
+    ui.choose(&line.stages[4].name);
     assert!(ui.s().ov.is_none());
-    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, line.stages[6].id);
+    assert_eq!(ui.s().db.deal(&r.id).unwrap().stage, line.stages[4].id);
     assert!(ui.s().asks_why());
     ui.0.update(|s, _| s.comment = rune::TextEdit::new("Too expensive"));
     ui.run(Act::Comment);
