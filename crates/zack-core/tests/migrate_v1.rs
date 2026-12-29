@@ -235,7 +235,7 @@ async fn moves(source: String, target: String) {
     );
     for (sql, expected) in [
         (
-            "SELECT count(*) FROM proposals WHERE state='pending' AND kind='draft' AND expires_at>now()",
+            "SELECT count(*) FROM proposals WHERE state='pending' AND kind='draft' AND expires_at IS NULL",
             1,
         ),
         ("SELECT count(*) FROM issue_relations", 2),
@@ -796,3 +796,6 @@ mod extensions;
 
 #[path = "migrate_v1/chats.rs"]
 mod chats;
+
+#[path = "migrate_v1/archives.rs"]
+mod archives;

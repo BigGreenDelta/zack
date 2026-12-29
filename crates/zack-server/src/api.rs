@@ -255,6 +255,10 @@ pub(crate) async fn failure(
     wanted: Option<&Outline>,
 ) -> ApiError {
     let mut error = problem(code, None);
+    if code == ErrorCode::TooLarge && op.name == "page.save" {
+        error.message = "A page cannot be restored if it or any version exceeds 256 KiB.".into();
+        error.next_step = "Keep the original in the archive.".into();
+    }
     if code == ErrorCode::InvalidInput {
         (error.message, error.next_step) = match why() {
             Some(Why::Children(field)) => (

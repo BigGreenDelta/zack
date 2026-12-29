@@ -441,6 +441,41 @@ fn beside(home: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn open_ended_drafts_have_no_deadline_in_the_export_or_list() {
+    let stack = Stack::new().await;
+    let mara = stack.sign_in(OWNER).await;
+    let cli = stack.cli(&mara, "Laptop", true).await;
+    let client = cli.client();
+    let draft = json!({"id":Id::new_v4(),"mode":"draft","fields":{"title":"Review the map"},
+        "evidence":{"note":"Route changed","source_ref":format!("actor:{}", mara.actor)}});
+    let staged = client.call_op("issue.create", &draft, None).await.unwrap();
+    let id: Id = serde_json::from_value(staged.data()["id"].clone()).unwrap();
+    let before = cli.run(&["proposal", "list"]).await;
+    let listed: Value = serde_json::from_slice(&before.stdout).unwrap();
+    assert_eq!(
+        listed["data"]["items"][0]["expires_at"],
+        staged.data()["expires_at"]
+    );
+    sqlx::query("UPDATE proposals SET expires_at=NULL WHERE workspace_id=$1 AND id=$2")
+        .bind(stack.ws)
+        .bind(id)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    cli.export(&["backup"]).await;
+    let rows: Value =
+        serde_json::from_slice(&fs::read(cli.home.0.join("backup/data/proposal.json")).unwrap())
+            .unwrap();
+    let output = cli.run(&["proposal", "list"]).await;
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let list: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for item in [&rows[0]["data"], &list["data"]["items"][0]] {
+        assert_eq!(item["id"], json!(id));
+        assert!(item.get("expires_at").is_none());
+    }
+}
+
+#[tokio::test]
 async fn the_folder_reads_without_zack_and_is_complete() {
     let stack = Stack::new().await;
     let mara = stack.sign_in(OWNER).await;

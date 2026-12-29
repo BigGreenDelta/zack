@@ -916,6 +916,16 @@ fn entry(reply: Reply) -> Result<Value, ErrorCode> {
         return Err(ErrorCode::Forbidden);
     };
     let mut out = json!({ "data": data, "seq": reply.seq });
+    if let Some(items) = out.pointer_mut("/data/items").and_then(Value::as_array_mut) {
+        let marker = json!(zack_proto::NO_DEADLINE);
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            if item.get("expires_at") == Some(&marker)
+                && item.get("kind").is_some_and(|k| k == "draft")
+            {
+                item.remove("expires_at");
+            }
+        }
+    }
     if let Some(event) = reply.event {
         out["event_id"] = json!(event);
     }

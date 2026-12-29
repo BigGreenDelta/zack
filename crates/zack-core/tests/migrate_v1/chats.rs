@@ -2,7 +2,7 @@ use super::*;
 use serde_json::Value;
 use zack_proto::ErrorCode;
 
-async fn connect(v2: &PgPool, handle: &str, private: bool) -> Principal {
+pub(super) async fn connect(v2: &PgPool, handle: &str, private: bool) -> Principal {
     let (workspace, actor, connection) = sqlx::query_as(
         "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key,scopes)
          SELECT workspace_id,id,'test','test','',CASE WHEN $2 THEN '{private}' ELSE '{}' END::text[]
