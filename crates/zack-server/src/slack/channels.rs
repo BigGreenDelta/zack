@@ -354,10 +354,8 @@ pub(crate) async fn heard(
     };
     let mut tx = app.scoped(ws, Id::nil()).await?;
     // Turning off waits for this and then deletes it, or this finds nothing to write to.
-    let tie = sqlx::query(&format!("{TIED} FOR SHARE"))
-        .bind(ws)
-        .bind(connector)
-        .bind(channel);
+    let held = format!("{TIED} FOR SHARE");
+    let tie = sqlx::query(&held).bind(ws).bind(connector).bind(channel);
     let Some(tie) = tie.fetch_optional(&mut *tx).await.map_err(db)? else {
         return Ok("ignored");
     };
