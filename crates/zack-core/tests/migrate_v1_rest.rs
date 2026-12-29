@@ -1087,6 +1087,42 @@ async fn repair_checks_for_issue_aliases_before_indexing_comments() {
 }
 
 #[tokio::test]
+async fn before_deploy_previews_chats_without_the_saved_tables() {
+    between_databases(|w| async move {
+        run(
+            &w.v1,
+            "INSERT INTO source(occurred_at,id,created_by,kind,title,text,meta)
+             SELECT now(),md5(n::text)::uuid,id,'transcript','Chat '||n,'Transcript '||n,
+               jsonb_build_object('origin','fast-save','session','s'||n,'part',1)
+             FROM generate_series(1,2) n CROSS JOIN actor WHERE handle='ada'",
+        )
+        .await;
+        before_the_release(&w).await;
+        run(
+            &w.v2,
+            "DROP TABLE saved_chats,deleted_saved_sessions;
+             DROP FUNCTION zack_saved_reader;
+             DELETE FROM _sqlx_migrations WHERE version=9011;
+             DELETE FROM migration_map WHERE source_table='source'",
+        )
+        .await;
+        let tried = rest_run(&w.source, &w.v2, Run::BeforeDeploy).await.unwrap();
+        assert!(tried.blockers.is_empty(), "{:?}", tried.blockers);
+        assert_eq!(
+            tried.not_possible["personal chats need a full import, run migrate-v1"]["source"],
+            2
+        );
+        let early = rest_run(&w.source, &w.v2, Run::Preview).await.unwrap();
+        assert!(early.blockers.iter().any(|b| b.contains("9011")));
+        deploy(&w, &migrations()).await.unwrap();
+        let after = rest_run(&w.source, &w.v2, Run::Preview).await.unwrap();
+        assert!(after.blockers.is_empty(), "{:?}", after.blockers);
+        assert_eq!(after.not_possible, tried.not_possible);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_numbers_are_known_before_the_deployment() {
     between_databases(numbers).await;
 }

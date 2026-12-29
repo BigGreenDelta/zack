@@ -45,7 +45,7 @@ const COPY: &str = "copy";
 pub(super) const IMPORT: &str = "import";
 pub(super) const REPAIR: &str = "repair";
 /// The migrations this command builds on, in order. Indexing comments also resolves project keys.
-const NEEDED: [(i64, &str); 6] = [
+const NEEDED: [(i64, &str); 7] = [
     (
         9,
         include_str!("../../../../migrations/0009_import_audience.sql"),
@@ -66,6 +66,10 @@ const NEEDED: [(i64, &str); 6] = [
     (
         9001,
         include_str!("../../../../migrations/9001_issue_keys.sql"),
+    ),
+    (
+        9011,
+        include_str!("../../../../migrations/9011_saved_chats.sql"),
     ),
 ];
 
