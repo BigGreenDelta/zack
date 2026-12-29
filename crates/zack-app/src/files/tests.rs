@@ -404,3 +404,31 @@ async fn file_picker_shows_progress_and_cancel_stops_the_following_parts() {
     requests.abort();
     std::fs::remove_file(path).unwrap();
 }
+
+#[tokio::test]
+async fn a_workspace_update_rechecks_without_closing_or_discarding_pictures() {
+    let (connection, _login, requests) = server("file.get", vec![(403, Value::Null)]).await;
+    let mut s = issue(connection);
+    let id = Id::new_v4();
+    let bytes = png();
+    let cached = read::Cached::store(&std::env::temp_dir(), &bytes).unwrap();
+    let preview = Preview {
+        name: "map.png".into(),
+        size: cached.size,
+        picture: Some(Pixels::from_rgba(2, 1, vec![255; 8])),
+    };
+    s.files.complete(id, Some((preview, Some(cached))));
+    s.files.large = Some(id);
+    s.files.checked.insert(id, 1.);
+    s.receive(vec![crate::sync::News::Db(Box::new(s.db.clone()))], 2.);
+    assert_eq!(s.files.large, Some(id));
+    assert!(s.files.previews[&id].picture.is_some());
+    assert!(s.files.cache.contains_key(&id));
+    assert!(s.files.checked.is_empty());
+
+    s.poll_files(2., &mut Tx::default());
+    let (_, rx) = s.files.loading.take().unwrap();
+    s.files.complete(id, rx.await.unwrap());
+    assert_eq!(requests.await.unwrap()[0]["limit"], 1);
+    assert!(s.files.previews.is_empty() && s.files.cache.is_empty() && s.files.large.is_none());
+}

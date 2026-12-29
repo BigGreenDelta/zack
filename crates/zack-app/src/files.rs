@@ -46,7 +46,11 @@ impl Files {
     }
 
     /// A new projection may mean a different audience, even if the link is unchanged.
-    pub fn invalidate(&mut self) {
+    pub fn recheck(&mut self) {
+        self.checked.clear();
+    }
+
+    fn invalidate(&mut self) {
         self.previews.clear();
         self.cache.clear();
         self.loading = None;

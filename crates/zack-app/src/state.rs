@@ -2487,7 +2487,7 @@ impl State {
         for n in news {
             match n {
                 sync::News::Db(db) => {
-                    self.files.invalidate();
+                    self.files.recheck();
                     (self.locked, self.closing) = (None, None);
                     self.replace_db(*db);
                     self.wiki_told();
