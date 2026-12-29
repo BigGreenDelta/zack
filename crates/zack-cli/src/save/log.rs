@@ -265,8 +265,7 @@ impl Chat {
         let mut role = "User";
         let mut parts = Vec::new();
         for raw in words(content) {
-            let clean =
-                rx!(r"<system-reminder>[\s\S]*?(?:</system-reminder>|$)\s*").replace_all(raw, "");
+            let clean = rx!(r"<system-reminder>[\s\S]*?</system-reminder>\s*").replace_all(raw, "");
             let mut text = clean.trim();
             if text.starts_with("Zack chat save request.\n")
                 && let Some(m) = rx!(r"\n(?=/save(?:-asap)?(?:\s|$))").find(text)

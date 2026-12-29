@@ -480,3 +480,20 @@ async fn codex_context_is_never_user_speech() {
     assert_eq!(input["title"], "Actual question");
     assert!(!input.to_string().contains("hidden"));
 }
+
+#[tokio::test]
+async fn keeps_speech_after_a_literal_reminder_tag() {
+    let bench = Bench::new();
+    let mock = bench.mock(receipt).await;
+    bench.sign_in(&mock.origin, 900);
+    let question =
+        "Why do I see <system-reminder> in the output? Decision: we move to plan B on Friday.";
+    bench.home.write(CLAUDE, &log(&[speech(1, question)]));
+    assert!(save(&bench).output().await.unwrap().status.success());
+    assert!(
+        mock.op("saved.add")[0].json()["text"]
+            .as_str()
+            .unwrap()
+            .contains(question)
+    );
+}
