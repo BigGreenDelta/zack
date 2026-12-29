@@ -185,7 +185,7 @@ pub(super) async fn check_workspace(
     Ok(())
 }
 
-const EVERYONE: Id = Id::from_u128(5);
+const EVERYONE: Id = uuid::uuid!("00000000-0000-4000-8000-000000000005");
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Level {
