@@ -13,6 +13,7 @@ use crate::*;
 use chrono::{Datelike, Days, Months, TimeZone};
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use unicode_normalization::UnicodeNormalization;
 
 /// The clock of whoever looks. Every time zone of `chrono` is one, `chrono::Local` too.
 pub trait Zone {
@@ -392,62 +393,21 @@ pub fn missing<'n>(
     needs.into_iter().filter(open).collect()
 }
 
-/// Letters that stand for a plain one, and the signs that turn one into the other. `query` hands
-/// exactly these to Postgres.
-const PLAIN: &[(&str, &str)] = &[
-    ("àáâãäåāăąǎÀÁÂÃÄÅĀĂĄǍ", "a"),
-    ("çćĉċčÇĆĈĊČ", "c"),
-    ("ďđĎĐ", "d"),
-    ("èéêëēĕėęěÈÉÊËĒĔĖĘĚ", "e"),
-    ("ĝğġģĜĞĠĢ", "g"),
-    ("ĥħĤĦ", "h"),
-    ("ìíîïĩīĭįıÌÍÎÏĨĪĬĮİ", "i"),
-    ("ĵĴ", "j"),
-    ("ķĶ", "k"),
-    ("ĺļľłĹĻĽŁ", "l"),
-    ("ñńņňÑŃŅŇ", "n"),
-    ("òóôõöøōŏőÒÓÔÕÖØŌŎŐ", "o"),
-    ("ŕŗřŔŖŘ", "r"),
-    ("śŝşšșŚŜŞŠȘ", "s"),
-    ("ţťŧțŢŤŦȚ", "t"),
-    ("ùúûüũūŭůűųÙÚÛÜŨŪŬŮŰŲ", "u"),
-    ("ŵŴ", "w"),
-    ("ýÿŷÝŸŶ", "y"),
-    ("źżžŹŻŽ", "z"),
-    ("ς", "σ"),
-    // Only where a database knows no other small letters than those of ASCII.
-    ("ẞ", "ß"),
-    // Marks that stand behind their letter, as a Mac writes the names of files.
-    (
-        "\u{300}\u{301}\u{302}\u{303}\u{304}\u{306}\u{307}\u{308}\u{30a}\u{30b}\u{30c}\u{326}\u{327}\u{328}",
-        "",
-    ),
-];
-/// The two texts of `translate` in Postgres that say what [`fold`] does with letters. Behind them
-/// `ß` still has to become `ss`.
-pub fn letters() -> (String, String) {
-    let (mut from, mut to) = (String::new(), String::new());
-    // What has no partner in the second text is removed, so the marks come last.
-    for (letters, plain) in PLAIN {
-        from.push_str(letters);
-        letters.chars().for_each(|_| to.push_str(plain));
-    }
-    (from, to)
-}
-/// A text as it is compared and sorted: small letters without accents.
+/// Letters that no accent makes, with what they are read as. `query` hands them to Postgres.
+pub const LETTERS: (&str, &str) = ("łøđħŧıς", "lodhtiσ");
+/// A text as it is compared and sorted: small letters without the marks on them. It does not matter
+/// either whether an umlaut is one sign or two, as in the names of files on a Mac.
 pub fn fold(text: &str) -> String {
     if text.is_ascii() {
         return text.to_ascii_lowercase();
     }
+    let small = text.chars().flat_map(char::to_lowercase);
     let mut out = String::with_capacity(text.len());
-    for c in text.chars().flat_map(char::to_lowercase) {
-        match c {
-            'ß' => out.push_str("ss"),
-            c if c.is_ascii() => out.push(c),
-            c => match PLAIN.iter().find(|(letters, _)| letters.contains(c)) {
-                Some((_, plain)) => out.push_str(plain),
-                None => out.push(c),
-            },
+    for c in small.nfd().filter(|c| !('\u{300}'..='\u{36f}').contains(c)) {
+        match LETTERS.0.chars().position(|l| l == c) {
+            _ if c == 'ß' => out.push_str("ss"),
+            Some(n) => out.extend(LETTERS.1.chars().nth(n)),
+            None => out.push(c),
         }
     }
     out
@@ -894,7 +854,17 @@ fn key(record: Record<'_>, field: Known<'_>, seen: &Seen<'_>) -> Option<Key> {
             place.map(|n| Key::Number(n as f64))
         }
         Value::Id(id) => name(id),
-        Value::Ids(all) => name(*all.first()?),
+        Value::Ids(all) => {
+            let first = all.first().and_then(|id| name(*id));
+            // Contacts from before there were companies only have what somebody wrote.
+            let written = |company: &String| Some(fold(company)).filter(|c| !c.is_empty());
+            first.or_else(|| match (record, field.holds()) {
+                (Record::Contact(c), Holds::Many(Points::Company)) => {
+                    c.company.as_ref().and_then(written).map(Key::Text)
+                }
+                _ => None,
+            })
+        }
         Value::Nothing | Value::Texts(_) | Value::Keys(_) => None,
     }
 }
@@ -1045,8 +1015,9 @@ mod tests {
             asks(&one, json!({"field":"name","is":is,"value":value}), fit);
         }
         assert_eq!(fold("ẞtraße İstanbul ΟΔΟΣ"), "sstrasse istanbul οδοσ");
-        let (from, to) = letters();
-        assert_eq!(from.chars().count(), to.chars().count() + 14);
+        assert_eq!(fold("Łódź, ẾÊ, ёй, Tromsø"), "lodz, ee, еи, tromso");
+        let (from, to) = LETTERS;
+        assert_eq!(from.chars().count(), to.chars().count());
     }
 
     #[test]
