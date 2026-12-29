@@ -4322,6 +4322,21 @@ fn withdrawing_a_comment_elsewhere_warns_its_editor_and_keeps_the_draft() {
 }
 
 #[test]
+fn a_late_keystroke_cannot_reopen_a_cancelled_correction() {
+    let (_fake, _device, mut ui) = comment_window(false);
+    ui.update(|s, tx| s.run(Act::Revise(C1.into()), tx));
+    ui.frame(0.0);
+    ui.update(|_, tx| tx.focus(format!("revision-{C1}"), false));
+    ui.frame(0.5);
+    assert!(ui.state.revisions[C1].text.focused);
+    // The old field can still receive input until the next frame.
+    ui.state.apply(Act::CancelComment(C1.into()));
+    ui.key(rune::Key::Text("x".into()).into());
+    ui.frame(0.0);
+    assert!(ui.state.revisions.is_empty());
+}
+
+#[test]
 fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
     let (fake, _device, mut ui) = comment_window(false);
     ui.update(|s, tx| {

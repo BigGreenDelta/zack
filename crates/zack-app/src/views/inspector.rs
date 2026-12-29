@@ -579,7 +579,7 @@ fn spoken(s: &State, a: &Activity, name: &str) -> El {
                 .key(format!("revision-{id}"))
                 .label(t!("edit.comment"))
                 .color(t.ink)
-                .on_edit(move |s: &mut State| &mut s.revisions.entry(key.clone()).or_default().text)
+                .on_edit_opt(move |s: &mut State| s.revisions.get_mut(&key).map(|e| &mut e.text))
                 .on_submit(move |s: &mut State, tx| s.run(Act::SaveComment(submit.clone()), tx));
             let save = Act::SaveComment(id.clone());
             let cancel = Act::CancelComment(id);
