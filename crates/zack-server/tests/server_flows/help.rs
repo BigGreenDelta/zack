@@ -943,3 +943,34 @@ async fn a_silent_database_keeps_no_visit_open() {
     tokio::join!(clock, unsure);
     drop((lost, held));
 }
+
+#[tokio::test]
+async fn signed_out_helper_can_sign_in_on_visit_page() {
+    let desk = Desk::new().await;
+    let (ours, _) = desk.link(&[]).await;
+    let door = desk.lab.get(&ours, "").await.is(200);
+    assert!(door.body.contains(&format!("action=\"{ours}\"")));
+    let (pre, csrf) = (door.cookie(), door.hidden("csrf"));
+    let email = [
+        ("csrf", csrf.as_str()),
+        ("action", "email"),
+        ("email", "mara@example.test"),
+    ];
+    let code = desk.lab.submit(&ours, &pre, &email).await.is(200);
+    let magic = keys::b64(&keys::random::<32>());
+    let challenge = json!(code.hidden("challenge"));
+    desk.lab.plant(&challenge, &magic).await;
+    let csrf = code.hidden("csrf");
+    let verify = [
+        ("csrf", csrf.as_str()),
+        ("action", "verify"),
+        ("magic", &magic),
+    ];
+    let done = desk.lab.submit(&ours, &pre, &verify).await.is(303);
+    assert_eq!(done.header("location"), ours);
+    let page = desk.lab.get(&ours, &done.cookie()).await.is(200);
+    assert!(page.body.contains("data-view=\"invited\""));
+    // Whoever signed in elsewhere in the meantime gets the page, too.
+    let twice = desk.lab.submit(&ours, &done.cookie(), &verify).await;
+    assert_eq!(twice.is(303).header("location"), ours);
+}
