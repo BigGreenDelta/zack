@@ -883,7 +883,7 @@ fn unknown_code() -> Response {
 /// One question for all places of that computer. Without an answer yet the lines are ticked, but
 /// not those that the person left out before.
 fn offers(offers: &Offers, ticked: Option<&oauth::Ticked>) -> String {
-    let mut out = "<fieldset><legend>Set up Zack in</legend>".to_owned();
+    let mut out = format!("<fieldset><legend>{}</legend>", t!("html.set_up_zack_in"));
     let mut line = |n: usize, usual: bool, text: &str| {
         let on = ticked.map_or(usual, |t| t.offers.contains(&n));
         let _ = write!(
@@ -893,16 +893,16 @@ fn offers(offers: &Offers, ticked: Option<&oauth::Ticked>) -> String {
         );
     };
     if let Some(usual) = offers.t3 {
-        let text = "T3 Code<small>Every thread on this computer, whoever starts it, can then use Zack as your agent</small>";
-        line(0, usual, text);
+        let text = format!("T3 Code<small>{}</small>", t!("html.every_thread_can"));
+        line(0, usual, &text);
     }
     for (n, name) in offers.accounts.iter().enumerate() {
         let usual = !offers.left_out.contains(&n);
         line(n + 1, usual, &cut(name, 120));
     }
-    out.push_str("<p class=\"fine\">Where you clear a box, Zack also takes out what it set up there earlier.");
+    let _ = write!(out, "<p class=\"fine\">{}", t!("html.where_you_clear"));
     if !offers.accounts.is_empty() {
-        out.push_str(" The boxes for accounts are about these clients outside T3 Code.");
+        let _ = write!(out, " {}", t!("html.boxes_for_accounts"));
     }
     out.push_str("</p>");
     out.push_str("</fieldset>");
@@ -1758,9 +1758,9 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         let whole = serde_json::to_string_pretty(&call.arguments);
         let whole = whole.map_err(|_| ErrorCode::Unavailable)?;
         found.calls = true;
-        let says = format!("{} says", call.service);
-        found.card.note("Calls", &call.name);
-        found.card.note("With", &whole);
+        let says = t!("html.service_says", name = call.service);
+        found.card.note(t!("html.calls"), &call.name);
+        found.card.note(t!("html.calls_with"), &whole);
         found.card.note(&says, &call.about);
     }
     if body["open"].is_array() {
@@ -2147,7 +2147,12 @@ fn card(
         let _ = write!(rows, "<dt>{label}</dt><dd>{}</dd>", fit(text, part(PART)).0);
     }
     for text in &d.opens {
-        let _ = write!(rows, "<dt>Access</dt><dd>{}</dd>", fit(text, part(PART)).0);
+        let access = t!("tools.access");
+        let _ = write!(
+            rows,
+            "<dt>{access}</dt><dd>{}</dd>",
+            fit(&worded(text), part(PART)).0
+        );
     }
     // Without its buttons a question still says what they would have been.
     if d.kind == Kind::Ask && d.open() && !d.options.is_empty() && d.hides() {
@@ -2295,18 +2300,16 @@ fn card(
                 );
             }
             if d.calls {
-                out.push_str(
-                    "<p>This can delete something for good. A yes counts for this one call.</p>",
-                );
+                let _ = write!(out, "<p>{}</p>", t!("html.this_can_delete"));
             }
             if d.calls || !d.opens.is_empty() {
                 let yes = if d.calls {
-                    "Allow this call"
+                    t!("html.allow_this_call")
                 } else {
-                    "Give access"
+                    t!("html.give_access")
                 };
                 out.push_str(&button("p", "allow", yes));
-                out.push_str(&button("", "no", "No"));
+                out.push_str(&button("", "no", t!("html.no")));
             }
             for (n, option) in d.options.iter().enumerate() {
                 if d.several {
@@ -2579,7 +2582,7 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
                     ErrorCode::Forbidden | ErrorCode::NotFound
                         if latest.calls || !latest.opens.is_empty() =>
                     {
-                        "This is not there any more, or only an owner or admin can open it. Nothing was changed."
+                        t!("html.not_there_or_only_owner")
                     }
                     ErrorCode::Forbidden | ErrorCode::NotFound => {
                         t!("html.you_may_not_decide_this")

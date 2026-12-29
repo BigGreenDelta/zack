@@ -263,7 +263,7 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::WIKI, t!("actions.wiki_memory"), "G W", Wiki),
         go(&icons::KEY, t!("actions.agents_vault"), "G K", Agents),
         Row {
-            also: "team working large screen monitor",
+            also: t!("actions.also_wall"),
             ..c(&icons::USERS, t!("now.go"), "G N", Act::Wall)
         },
         c(&icons::CAL2, t!("actions.open_roadmap"), "", roadmap),

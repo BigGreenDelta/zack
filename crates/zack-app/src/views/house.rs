@@ -1,11 +1,9 @@
 //! "How we work" on top of the wiki: two texts that every agent gets when it starts.
 use super::super::widgets::*;
 use crate::icons;
-use crate::state::house::{Do, EXAMPLES, TITLE, budget};
+use crate::state::house::{Do, budget, examples as sentences};
 use crate::state::{Act, State};
 use rune::{El, ScrollSpec, col, el, row, text_input};
-
-const SAY: &str = "Every agent reads this when it starts. A change reaches its next session, not one that is already running.";
 
 fn act(a: Do) -> Act {
     Act::House(a)
@@ -17,15 +15,14 @@ pub fn page(s: &State) -> El {
     let mut e = col()
         .pt(36.0)
         .pb(80.0)
-        .child(para(TITLE, PAGE, t.ink))
-        .child(para(SAY, BODY, t.ink2).mt(8.0));
+        .child(para(t!("house.title"), PAGE, t.ink))
+        .child(para(t!("house.say"), BODY, t.ink2).mt(8.0));
     if s.house.handed_on == Some(false) {
-        let old =
-            "Your server is older and does not hand this to agents yet. Update Zack on the server.";
+        let old = t!("house.server_is_older");
         e = e.child(para(old, BODY, t.blocked.ink).mt(12.0).role("status"));
     }
     if s.needs_proof() {
-        let only = "Only a person changes this. An agent can suggest a change.";
+        let only = t!("house.only_a_person");
         e = e.child(para(only, BODY, t.ink2).mt(12.0).role("status"));
     }
     // One filled button on the screen: the first box that has something to save.
@@ -39,7 +36,7 @@ pub fn page(s: &State) -> El {
     }
     pane("house")
         .role("document")
-        .label(TITLE)
+        .label(t!("house.title"))
         .scroll(ScrollSpec::default())
         .child(
             row().w_full().justify_center().child(
@@ -59,16 +56,16 @@ fn section(s: &State, own: bool, filled: bool) -> El {
     let rules = s.house_box(own);
     let (name, whom, hint, key) = if own {
         (
-            "Only for your agents",
-            "Your team can read it. Only you change it.",
-            "For example: Only plan, let subagents build.",
+            t!("house.own"),
+            t!("house.own_whom"),
+            t!("house.own_hint"),
             "house-own",
         )
     } else {
         (
-            "For the whole team",
-            "Every agent of everyone here gets it. Anyone on the team can change it.",
-            "For example: Roll out without asking.",
+            t!("house.team"),
+            t!("house.team_whom"),
+            t!("house.team_hint"),
             "house-team",
         )
     };
@@ -76,7 +73,7 @@ fn section(s: &State, own: bool, filled: bool) -> El {
     let used = rules.text.text.trim_end().len();
     let most = budget(own);
     let over = used > most;
-    let count = format!("{used} of {}", thousands(most));
+    let count = t!("house.used_of", used = used, most = thousands(most));
     let count = txt(count, num(META), if over { t.blocked.ink } else { t.ink3 });
     let head = row()
         .gap(8.0)
@@ -124,18 +121,32 @@ fn section(s: &State, own: bool, filled: bool) -> El {
     } else {
         Kind::Secondary
     };
-    let save = button(t, kind, None, "Save", "cmd ret", act(Do::Save(own)));
+    let save = button(
+        t,
+        kind,
+        None,
+        t!("phone.save"),
+        "cmd ret",
+        act(Do::Save(own)),
+    );
     let save = save.key(if own {
         "house-own-save"
     } else {
         "house-team-save"
     });
-    let back = button(t, Kind::Quiet, None, "Discard", "", act(Do::Revert(own)));
+    let back = button(
+        t,
+        Kind::Quiet,
+        None,
+        t!("inspector.discard"),
+        "",
+        act(Do::Revert(own)),
+    );
     let why = s.house_refused(own);
     let state = match why {
-        Some(why) => format!("Not saved. {}.", why.trim_end_matches('.')),
-        None if over => format!("Too long by {}.", used - most),
-        None => "Not saved yet".into(),
+        Some(why) => t!("house.not_saved_why", why = why.trim_end_matches('.')),
+        None if over => t!("house.too_long_by", over = used - most),
+        None => t!("house.not_saved_yet").into(),
     };
     let color = if over || why.is_some() {
         t.blocked.ink
@@ -159,7 +170,7 @@ fn examples(s: &State) -> El {
     if s.needs_proof() {
         return el();
     }
-    let chips = EXAMPLES.iter().enumerate().map(|(n, words)| {
+    let chips = sentences().into_iter().enumerate().map(|(n, words)| {
         let a = act(Do::Example(n));
         button(t, Kind::Secondary, Some(&icons::PLUS), words, "", a)
             .key(format!("example-{n}"))
@@ -172,6 +183,6 @@ fn examples(s: &State) -> El {
 fn thousands(n: usize) -> String {
     match n / 1000 {
         0 => n.to_string(),
-        k => format!("{k},{:03}", n % 1000),
+        k => t!("house.thousands", k = k, rest = format!("{:03}", n % 1000)),
     }
 }

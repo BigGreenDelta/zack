@@ -63,7 +63,7 @@ fn filled(en: &str) -> Option<String> {
     if let Some(did) = en.strip_prefix("Last: ") {
         return Some(t!("now.last", what = worded(did)));
     }
-    const SENTENCES: [Key; 7] = [
+    const SENTENCES: [Key; 14] = [
         Key::named(KEYS, "card.can_call"),
         Key::named(KEYS, "card.receives_the_key"),
         Key::named(KEYS, "card.this_card_cannot_show_all"),
@@ -71,6 +71,14 @@ fn filled(en: &str) -> Option<String> {
         Key::named(KEYS, "now.editing"),
         Key::named(KEYS, "now.running"),
         Key::named(KEYS, "model.quiet_for"),
+        // The one with an end first: without it, it would be read as part of the name.
+        Key::named(KEYS, "rights.ask_until"),
+        Key::named(KEYS, "rights.ask"),
+        Key::named(KEYS, "rights.look_until"),
+        Key::named(KEYS, "rights.look"),
+        Key::named(KEYS, "rights.work_until"),
+        Key::named(KEYS, "rights.work"),
+        Key::named(KEYS, "rights.and_their_agents"),
     ];
     SENTENCES.into_iter().find_map(|k| {
         // What stands between the names of the places, and what the text has there.
@@ -83,7 +91,9 @@ fn filled(en: &str) -> Option<String> {
                 "" => rest.len(),
                 _ => rest.find(after)?,
             };
-            found.push((name, &rest[..at]));
+            // "Kim and their agents" inside "{{who}} may ask for …" is a sentence of its own.
+            let who = (name == "who").then(|| filled(&rest[..at])).flatten();
+            found.push((name, who.map_or(rest[..at].into(), Cow::from)));
             rest = &rest[at + after.len()..];
         }
         let places: Vec<(&str, &dyn std::fmt::Display)> = found

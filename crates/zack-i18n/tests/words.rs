@@ -46,6 +46,7 @@ const NAMES: &[&str] = &[
     "Cmd",
     "Slack",
     "GitHub",
+    "Google",
     "Set-Cookie",
     "Shift ",
     "Alt ",
@@ -55,6 +56,7 @@ const NAMES: &[&str] = &[
     "Applications",
     "Accept",
     // Kept in English and looked up with `worded` where they are drawn.
+    "No",
     "All",
     "Active",
     "Untitled",

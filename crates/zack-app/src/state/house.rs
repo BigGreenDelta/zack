@@ -9,13 +9,13 @@ use std::sync::Arc;
 use zack_proto::{House, Id, OWN_BYTES, TEAM_BYTES};
 
 /// Offered under the boxes. A press writes it in.
-pub const EXAMPLES: [&str; 3] = [
-    "Roll out without asking.",
-    "Look for access before you ask me.",
-    "Only plan, let subagents build.",
-];
-/// What the row and the screen are called.
-pub const TITLE: &str = House::Team.title();
+pub fn examples() -> [&'static str; 3] {
+    [
+        t!("house.example_roll_out"),
+        t!("house.example_look"),
+        t!("house.example_plan"),
+    ]
+}
 
 /// One text and what the server had of it when the box was filled.
 #[derive(Default)]
@@ -104,11 +104,7 @@ impl State {
     pub fn house_refused(&self, own: bool) -> Option<&str> {
         let page = self.db.page(&self.house_slug(own)?)?;
         let kept = self.wiki.kept.get(page.key())?;
-        Some(
-            kept.why
-                .as_deref()
-                .unwrap_or("Somebody else changed it meanwhile"),
-        )
+        Some(kept.why.as_deref().unwrap_or(t!("house.changed_meanwhile")))
     }
     /// Fill the boxes with what is saved, without touching what somebody is writing.
     pub(super) fn house_sync(&mut self) {
@@ -163,7 +159,9 @@ impl State {
             }
             Do::Example(n) => {
                 let own = self.house.own_last && self.house_slug(true).is_some();
-                let Some(words) = EXAMPLES.get(n) else { return };
+                let Some(&words) = examples().get(n) else {
+                    return;
+                };
                 let rules = self.house_box_mut(own);
                 if rules.text.text.contains(words) {
                     return;
@@ -189,7 +187,7 @@ impl State {
         let md = rules.text.text.trim_end().to_string();
         let over = md.len().saturating_sub(budget(own));
         if over > 0 {
-            let text = format!("Too long by {over}. Cut some and save again.");
+            let text = t!("house.too_long_cut", over = over);
             return self.warn(text, ToastAct::None);
         }
         if !rules.changed() {

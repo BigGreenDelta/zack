@@ -4,7 +4,6 @@ use crate::actions::{self, On};
 use crate::document;
 use crate::icons;
 use crate::model::*;
-use crate::state::house::TITLE as TITLE_HOUSE;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
 use crate::sync::{Kept, Text};
@@ -89,9 +88,9 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let fit = Fit::new(s, width);
     if zack_proto::House::reserved(&s.page) && s.lost().is_none() {
         let top = head(t)
-            .child(txt("Wiki", BODY, t.ink3))
+            .child(txt(t!("wiki.wiki"), BODY, t.ink3))
             .child(txt("/", BODY, t.ink3))
-            .child(cut(TITLE_HOUSE, BOLD, t.ink).role("heading"));
+            .child(cut(t!("house.title"), BOLD, t.ink).role("heading"));
         let mut body = row().grow(1.0).min_h(0.0);
         if fit.tree > 0.0 {
             body = body.child(tree(s, fit.tree));
@@ -591,10 +590,10 @@ fn tree(s: &State, width: f32) -> El {
     };
     let how = how
         .child(ic(&icons::USERS, 14.0, if open { t.ink } else { t.ink3 }))
-        .child(cut(TITLE_HOUSE, BODY, if open { t.ink } else { t.ink2 }).grow(1.0))
+        .child(cut(t!("house.title"), BODY, if open { t.ink } else { t.ink2 }).grow(1.0))
         .key("how-we-work")
         .role("treeitem")
-        .label(TITLE_HOUSE)
+        .label(t!("house.title"))
         .checked(open)
         .on_press(on(Act::OpenPage(zack_proto::HOUSE.into())));
     pane("tree")
