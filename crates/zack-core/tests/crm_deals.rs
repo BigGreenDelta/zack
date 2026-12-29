@@ -1083,3 +1083,61 @@ async fn only_whose_a_deal_is_changes_who_sees_it() {
         assert_eq!(turned["scope"], to);
     }
 }
+
+#[tokio::test]
+async fn a_deal_moves_its_people_and_companies_only_forward() {
+    let w = World::new().await;
+    let st = w.stages().await;
+    let mut ids = vec![];
+    for (table, lifecycle) in [
+        ("companies", "NULL"),
+        ("companies", "'evangelist'"),
+        ("contacts", "'lead'"),
+        ("contacts", "'other'"),
+    ] {
+        let id = id();
+        w.sql(&format!(
+            "INSERT INTO {table}(workspace_id,id,creator_id,name,lifecycle) VALUES($1,'{id}','{}','X',{lifecycle})",
+            w.ada.actor
+        ))
+        .await;
+        ids.push(id);
+    }
+    let now = async || -> Vec<(Option<String>, i64)> {
+        sqlx::query_as(
+            "SELECT lifecycle,rev FROM (SELECT id,lifecycle,rev FROM companies UNION ALL SELECT id,lifecycle,rev FROM contacts) a
+             JOIN unnest($1::uuid[]) WITH ORDINALITY i(id,n) USING(id) ORDER BY n",
+        )
+        .bind(ids.iter().map(|i| i.parse().unwrap()).collect::<Vec<Id>>())
+        .fetch_all(&w.admin)
+        .await
+        .unwrap()
+    };
+    let is = |a: Option<&str>, ra, c: &str, rc| {
+        let one = |v: Option<&str>, r| (v.map(str::to_owned), r);
+        [
+            one(a, ra),
+            one(Some("evangelist"), 1),
+            one(Some(c), rc),
+            one(Some("other"), 1),
+        ]
+    };
+    let links = json!({"companies":ids[..2],"contacts":ids[2..]});
+    // Nobody hears through a customer that there is a private deal.
+    w.deal(w.ada, with(links.clone(), json!({"scope":"private"})))
+        .await;
+    assert_eq!(now().await, is(None, 1, "lead", 1));
+    let deal = w.deal(w.ada, json!({})).await;
+    let deal = w.edit(w.ada, &deal, links).await;
+    assert_eq!(now().await, is(Some("opportunity"), 2, "opportunity", 2));
+    let won = w.edit(w.ada, &deal, json!({"stage":st[5]})).await;
+    assert_eq!(now().await, is(Some("customer"), 3, "customer", 3));
+    // Neither losing it nor taking the move back makes them less.
+    w.undo(w.ada, &won).await.unwrap();
+    let deal = w.read(w.ada, &won).await;
+    w.edit(w.ada, &deal, json!({"stage":st[6]})).await;
+    assert_eq!(now().await, is(Some("customer"), 3, "customer", 3));
+    // Every computer hears of it, with the deal that did it.
+    let news = "SELECT count(*) FROM sync_log,jsonb_array_elements(mutations) m WHERE workspace_id=$1 AND m->>'kind' IN ('company','contact')";
+    assert_eq!(w.count(news).await, 4);
+}
