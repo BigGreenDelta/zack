@@ -1046,11 +1046,11 @@ class Side(Shop):
         more = [int(one.name.rpartition("-")[2]) for one in folders.glob(f"z-{number}-*")]
         return folders / (f"z-{number}-{max(more)}" if more else f"z-{number}")
 
-    def works(self, number):
-        """The mark of the client that this computer has at work for the issue now."""
+    def works(self, number, told=False):
+        """The mark of the client that this computer has at work for the issue now. `told`: and the server knows that."""
         with contextlib.suppress(OSError, ValueError):
             run = json.loads((pathlib.Path(self.machine.agent["zack_home"]) / "runner/run.json").read_text())
-            return run["number"] == number and run["client"] and run["mark"]
+            return run["number"] == number and run["client"] and (run["told"] or not told) and run["mark"]
 
 
 class Relay:
@@ -1078,7 +1078,7 @@ class Relay:
         self.begins(self.a)
 
     def begins(self, side, seconds=None):
-        return until(f"the client on {side.machine.who}", lambda: side.works(self.number), seconds)
+        return until(f"the client on {side.machine.who}", lambda: side.works(self.number, True), seconds)
 
     def pick(self, side):
         """All that a person does."""
@@ -1133,14 +1133,14 @@ def relays(day, clients):
         (folder / f"new {n}.bin").write_bytes(os.urandom(3000))
         (folder / "price").write_text(f"{n}.99\r\n")
         (folder / "old").unlink(missing_ok=True)
-        dirty, stand = relay.files(here), relay.a.get(relay.id)["stand"]
+        dirty, stand = relay.files(here), relay.a.get(relay.id).get("stand")
         relay.pick(there)
         relay.begins(there)
         if relay.files(there) != dirty or relay.files(here, folder) != dirty:
             raise Wrong(f"hop {n} to {client}: the files are not the same")
         relay.came(there)
-        now = relay.a.get(relay.id)["stand"]
-        if not now["open"].startswith("Mind the cents") or stand and now["open"] == stand["open"]:
+        now = relay.a.get(relay.id).get("stand")
+        if not now or not now["open"].startswith("Mind the cents") or stand and now["open"] == stand["open"]:
             raise Wrong(f"hop {n}: {clients[n - 1]} wrote no Stand")
         relay.says("with the files of the handover at", n)
         relay.once(there)
@@ -1272,12 +1272,12 @@ def handover_keeps_what_is_there(day):
     relay.came(relay.a)
     # To a person. Nothing starts, the files are on the remote, and the issue has a Stand of this hour.
     (second / "last").write_text("x")
-    stand = relay.a.get(relay.id)["stand"]
+    stand = relay.a.get(relay.id).get("stand")
     owner = day.owner("directory", {"actor": day.a.agent["actor"]})["items"][0]["owner"]
     day.owner("issue.update", {"id": relay.id, "expected": relay.a.get(relay.id)["rev"],
                                "patch": {"assignee": owner}})
     until("the end of the client", lambda: not relay.a.works(relay.number))
-    until("the Stand", lambda: relay.a.get(relay.id)["stand"] != stand)
+    until("the Stand", lambda: relay.a.get(relay.id).get("stand") != stand)
     pushed = lambda: subprocess.run(["git", "-C", str(relay.origin), "log", "--all", "--format=%h", "--", "last"],
                                     capture_output=True, text=True).stdout.strip()
     until("the files on the remote", pushed)

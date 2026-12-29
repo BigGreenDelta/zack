@@ -662,7 +662,11 @@ impl Runner {
     fn stands(&self, run: &Run) -> Result<()> {
         let asks = &self.waker.asks;
         asks.begin(run.issue, Role::Stand, false, run.seat.clone())?;
-        asks.change(run.issue, |ask| (ask.known, ask.bare) = (true, !run.open))
+        asks.change(run.issue, |ask| {
+            (ask.known, ask.bare) = (true, !run.open);
+            // When it began Codex had not named it yet.
+            ask.seat.session.clone_from(&run.seat.session);
+        })
     }
     /// The same `name` is the same card if this process dies before it has noted that it is out.
     async fn card(&self, name: &str, issue: Id, question: &str) -> Result<()> {
@@ -691,10 +695,13 @@ impl Runner {
                     end(self.client.store(), run).await?;
                 }
                 if new {
-                    asks.begin(left.id, Role::Stand, false, run.seat.clone())?;
+                    // Codex names its sessions late. Now that it ended the name is there.
+                    let named = self.at_work()?.filter(|now| now.issue == run.issue);
+                    let named = named.unwrap_or_else(|| run.clone());
+                    asks.begin(left.id, Role::Stand, false, named.seat.clone())?;
                     asks.change(left.id, |ask| {
-                        // It was in the middle of something. Codex names its sessions late.
-                        (ask.stand, ask.seat) = (false, run.seat.clone());
+                        // It was in the middle of something.
+                        (ask.stand, ask.seat) = (false, named.seat);
                         ask.bare = !run.open;
                     })?;
                 }
