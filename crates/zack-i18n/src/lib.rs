@@ -63,7 +63,7 @@ fn filled(en: &str) -> Option<String> {
     if let Some(did) = en.strip_prefix("Last: ") {
         return Some(t!("now.last", what = worded(did)));
     }
-    const SENTENCES: [Key; 14] = [
+    const SENTENCES: &[Key] = &[
         Key::named(KEYS, "card.can_call"),
         Key::named(KEYS, "card.receives_the_key"),
         Key::named(KEYS, "card.this_card_cannot_show_all"),
@@ -80,7 +80,7 @@ fn filled(en: &str) -> Option<String> {
         Key::named(KEYS, "rights.work"),
         Key::named(KEYS, "rights.and_their_agents"),
     ];
-    SENTENCES.into_iter().find_map(|k| {
+    SENTENCES.iter().find_map(|&k| {
         // What stands between the names of the places, and what the text has there.
         let mut parts = I18N.text_in(0, k).split("{{");
         let mut rest = en.strip_prefix(parts.next()?)?;

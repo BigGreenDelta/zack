@@ -212,7 +212,8 @@ async fn choices(
     .map_err(db)?;
     for (_, id, name) in &mut all {
         if let Some(place) = places.iter().find(|place| place.agent == *id) {
-            *name = format!("{name} · {}", place.words());
+            let (computers, state) = (place.computers.join(", "), worded(place.words()));
+            *name = format!("{name} · {computers} · {state}");
         }
     }
     Ok(all)
