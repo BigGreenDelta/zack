@@ -664,8 +664,9 @@ impl Login {
     /// which belongs to the CLI and is only read here.
     pub fn from_profile(path: &std::path::Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let v: Value =
+        let mut v: Value =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        zack_credentials::open(&mut v)?;
         let field = |k: &str| {
             v[k].as_str()
                 .map(str::to_string)
@@ -729,7 +730,13 @@ impl Login {
         let file = self.profile.as_ref().map(|p| Self::from_profile(&p.path));
         let new = match file {
             Some(Ok(new)) => new,
-            Some(Err(e)) if strict => return Err(Fail::Later(e)),
+            Some(Err(e))
+                if strict
+                    || e == zack_credentials::Error::Unavailable.message()
+                    || e == zack_credentials::Error::Missing.message() =>
+            {
+                return Err(Fail::Later(e));
+            }
             _ => self.clone(),
         };
         Ok((new.identity() == self.identity() && new.token_fits()).then_some(new))

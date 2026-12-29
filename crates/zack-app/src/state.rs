@@ -3752,6 +3752,7 @@ impl State {
                     return Err(crate::platform::moving::AWAY.into());
                 }
                 let options = signin::Options {
+                    file_store: zack_credentials::file_requested(),
                     origin: origin.clone(),
                     root,
                     cli: signin::cli(),
@@ -6022,6 +6023,7 @@ mod tests {
     fn a_workspace_that_closes_ends_no_sign_in() {
         for running in [true, false] {
             let options = signin::Options {
+                file_store: true,
                 origin: "http://127.0.0.1:9".into(),
                 root: std::env::temp_dir().join("zack-no-such-folder"),
                 cli: None,
