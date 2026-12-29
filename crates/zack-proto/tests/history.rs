@@ -997,7 +997,7 @@ fn quoted_kinds(code: &str) -> impl Iterator<Item = &str> {
         }
         // The key of a translated sentence is no event.
         let before = code[..i].trim_end();
-        if before.ends_with("t!(") || before.ends_with("tn!(") {
+        if ["t!(", "tn!(", "key!("].iter().any(|m| before.ends_with(m)) {
             return None;
         }
         let rest = &code[i + 1..];
