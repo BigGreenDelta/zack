@@ -892,9 +892,9 @@ pub(super) async fn issue_page(
 }
 
 /// Only server paths are links. A supplied label or quote is always plain text.
-fn citation(fact: &Fact, parents: &std::collections::HashMap<String, Id>, full: bool) -> String {
+fn citation(fact: &Fact, parents: &std::collections::HashMap<String, Id>, fallback: &str, full: bool) -> String {
     let reference = fact.source_ref.to_string();
-    let label = cut(fact.source.as_deref().unwrap_or(&reference), 400);
+    let label = cut(fact.source.as_deref().unwrap_or(fallback), 400);
     let path = match &fact.source_ref {
         Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
         Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
@@ -909,7 +909,6 @@ fn citation(fact: &Fact, parents: &std::collections::HashMap<String, Id>, full: 
     };
     let source = match path {
         Some(path) => format!("<a href=\"{path}\">{label}</a>"),
-        None if fact.source.is_some() => format!("{label} ({})", esc(&reference)),
         None => label,
     };
     let quote = fact
@@ -1012,15 +1011,22 @@ async fn wiki_page(
     );
     let mut facts = Bounded::new(room(10_000));
     let parents = parents(app, caller, &known.items).await?;
+    let authors = known.items.iter().filter(|f| f.source.is_none()).map(|f| f.author.to_string()).collect();
+    let authors = names(app, caller, authors).await?;
     let mut shortened = false;
     for fact in &known.items {
+        let fallback = match &fact.source_ref {
+            Ref::Object { kind, id } if kind == "page" && *id == page.id => page.title.as_str(),
+            _ => authors.iter().find(|a| a.kind == "actor" && a.id == fact.author.to_string())
+                .map_or("Source", |a| a.name.as_str()),
+        };
         shortened |= !full && fact.quote.as_ref().is_some_and(|q| q.chars().count() > 320);
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
             "<li><div><span>{}<small>Since {} · {}</small></span><span class=\"chip\">{}</span></div></li>",
             cut(&fact.text, 800),
             fact.valid_from.format("%b %-d, %Y"),
-            citation(fact, &parents, full),
+            citation(fact, &parents, fallback, full),
             words(kind.as_str().unwrap_or_default())
         ));
     }
@@ -1059,7 +1065,7 @@ mod tests {
             "author":id,"valid_from":"2026-01-01T00:00:00Z"
         }))
         .unwrap();
-        let html = citation(&fact, &Default::default(), false);
+        let html = citation(&fact, &Default::default(), "Guide", false);
         assert!(html.contains(&format!("href=\"/wiki/{id}\"")));
         assert!(html.contains("&lt;b&gt;Notes&lt;/b&gt;"));
         assert!(html.contains("A &amp; B"));

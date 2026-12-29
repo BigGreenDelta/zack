@@ -4926,6 +4926,7 @@ fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
     let rows = vec![
         row("page", "one", json!({"slug":"notes","title":"Notes"})),
         row("page", "two", json!({"slug":"plan","title":"Plan"})),
+        row("fact", "old", json!({"page":"one","source_ref":"page:two"})),
         row(
             "fact",
             "three",
@@ -4936,6 +4937,9 @@ fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
     ];
     let db = project(rows, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(), None);
     let fact = &db.page("notes").unwrap().facts[0];
+    let old = &db.page("notes").unwrap().facts[1];
+    assert_eq!(old.source, "Plan");
+    assert_eq!(old.link, Some(FactLink::Page("plan".into())));
     assert_eq!(fact.superseded, None);
     assert_eq!(fact.source, "The plan");
     assert_eq!(fact.link, Some(FactLink::Page("plan".into())));
