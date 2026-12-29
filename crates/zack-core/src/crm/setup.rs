@@ -1215,7 +1215,7 @@ mod tests {
             (
                 Phone,
                 vec![(json!("+49 30 1"), json!("+49 30 1"))],
-                vec![json!("none")],
+                vec![json!(49)],
             ),
             (
                 Link,
