@@ -57,6 +57,18 @@ impl PartialEq for Rrf {
 }
 impl Eq for Rrf {}
 
+/// Whether a connection keeps the statement of a search. After five runs Postgres may take one plan for
+/// every workspace, made for one of average size. With many small ones and a large one that took
+/// 13 s instead of 0.4 s by words, and more than 30 s with meaning. So each search is planned for its
+/// own workspace, which takes some milliseconds.
+pub(crate) const KEPT: bool = false;
+
+/// The current document of object `o`, looked up by its whole key. As a join, a Postgres that expected
+/// one row went through all documents again for every object: 36 million reads for 6,000 of them.
+const DOCUMENT_OF: &str = "(SELECT d.id FROM search_documents d
+        WHERE d.workspace_id=$1 AND d.source_rev=o.rev AND d.entity_id=(SELECT e.id FROM memory_entities e
+            WHERE e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id))";
+
 /// For a plain query a lexical match shares a lexeme with at least one of
 /// the three dictionaries. A trigram match must share at least 30% of the
 /// query's distinct grams, even if the best extent contains no other grams.
@@ -119,9 +131,7 @@ const CLOSE: f64 = 0.5;
 /// refresh have no current document and are folded on the fly, so nothing visible is missing.
 const DOCUMENTS: &str = r#"CANDIDATE_CTE
 eligible AS MATERIALIZED (
-    SELECT o.*,o.kind||':'||o.id AS ref,d.id AS doc FROM objects o
-    LEFT JOIN (memory_entities e JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id)
-        ON e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id AND d.source_rev=o.rev
+    SELECT o.*,o.kind||':'||o.id AS ref,DOCUMENT_OF AS doc FROM objects o
     WHERE CANDIDATE_FILTER NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
     AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
     AND ELIGIBLE_OPEN
@@ -330,6 +340,7 @@ async fn words(
         .all(|c| c.is_alphanumeric() || c.is_whitespace());
     let documents = DOCUMENTS
         .replace("ELIGIBLE_FOLDED", FOLDED)
+        .replace("DOCUMENT_OF", DOCUMENT_OF)
         .replace("ELIGIBLE_OPEN", &open("o.kind", "o.id"))
         .replace("DOCUMENT_SCORE", SCORE)
         .replace("IS_NAMED", &named())
@@ -383,6 +394,7 @@ async fn words(
         .bind(included)
         .bind(&excluded)
         .bind(number)
+        .persistent(KEPT)
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
@@ -455,10 +467,9 @@ async fn excerpts(
         Some(_) => (
             "b.content",
             format!(
-                "LEFT JOIN LATERAL (SELECT p.content FROM (SELECT p.* FROM (SELECT {READ} AS digest OFFSET 0) r CROSS JOIN memory_entities e
-                    JOIN search_documents d ON d.workspace_id=$1 AND d.entity_id=e.id AND d.source_rev=o.rev
-                    JOIN search_passages p ON p.workspace_id=$1 AND p.document_id=d.id AND p.model=$8 AND p.embedding IS NOT NULL AND p.digest=r.digest
-                    WHERE e.workspace_id=$1 AND e.kind=o.kind AND e.object_id=o.id AND p.content<>''
+                "LEFT JOIN LATERAL (SELECT p.content FROM (SELECT p.* FROM (SELECT {READ} AS digest OFFSET 0) r
+                    JOIN search_passages p ON p.workspace_id=$1 AND p.document_id={DOCUMENT_OF} AND p.model=$8 AND p.embedding IS NOT NULL AND p.digest=r.digest
+                    WHERE p.content<>''
                     ORDER BY p.embedding <=> (SELECT $9::vector),p.ordinal LIMIT 3) p
                     WHERE w.here IS NULL OR ({}) @@ w.here
                     ORDER BY p.embedding <=> (SELECT $9::vector),p.ordinal LIMIT 1) b ON true",
@@ -501,7 +512,11 @@ async fn excerpts(
             .bind(&question.model)
             .bind(vector_literal(&question.unit));
     }
-    let rows = rows.fetch_all(&mut **tx).await.map_err(db)?;
+    let rows = rows
+        .persistent(KEPT)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db)?;
     Ok(rows
         .into_iter()
         .map(|(reference, text)| {

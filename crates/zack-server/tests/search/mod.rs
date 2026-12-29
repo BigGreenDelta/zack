@@ -366,3 +366,25 @@ pub async fn large(
     tx.commit().await.unwrap();
     asked
 }
+
+/// How many entries of each index about search were read since the database began, most first.
+/// It ends the connections of `w`, because Postgres counts what a connection read when it ends.
+pub async fn reads(w: &World) -> Vec<(String, i64)> {
+    w.core.pool.close().await;
+    let mut last = vec![];
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let now: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT indexrelname::text,idx_tup_read FROM pg_stat_user_indexes
+             WHERE relname IN ('memory_entities','search_documents','issues','pages','search_passages')
+             ORDER BY idx_tup_read DESC,indexrelname LIMIT 5",
+        )
+        .fetch_all(&w.admin)
+        .await
+        .unwrap();
+        if now == last {
+            return now;
+        }
+        last = now;
+    }
+}

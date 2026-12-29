@@ -2,7 +2,7 @@
 //! The goal is 50 ms on a quiet machine. A shared runner may be slower, so the test compares
 //! with the search by words alone, measured in the same run.
 mod search;
-use search::{World, large, model, questions, say};
+use search::{World, large, model, questions, reads, say};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -109,6 +109,10 @@ async fn search_stays_fast_in_a_large_workspace() {
         "misspelled words",
         &times(&w, &misspelled.map(String::from)).await,
     );
+    // Which index was read most says where a slow search lost its time.
+    if both >= limit || by_words >= MOST_BY_WORDS || misspelled >= MOST_BY_WORDS {
+        say(format!("over its limit, read most: {:?}", reads(&w).await));
+    }
     w.teardown().await;
     say(format!(
         "p95 {both:?}, limit in this run {limit:?}, goal {GOAL:?}"
