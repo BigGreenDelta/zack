@@ -13,9 +13,7 @@ use crate::theme::Tokens;
 use rune::{El, Tx, col, el, row};
 use std::path::PathBuf;
 use zack_i18n::{number, worded};
-use zack_proto::{
-    CrmKind, ImportColumn, ImportKind, ImportRun, ImportSource, ImportState, ImportStep,
-};
+use zack_proto::{ImportColumn, ImportKind, ImportRun, ImportSource, ImportState, ImportStep};
 
 /// Below this width the two ways stand above each other, and a row of a table takes two lines.
 const NARROW: f32 = 640.0;
@@ -604,20 +602,8 @@ fn page(s: &State, run: &ImportRun, narrow: bool) -> Vec<El> {
         ImportState::Done => {
             all.push(heading(t, t!("crm_bring.done_title"), &under));
             all.extend(counts(s, run, Shows::Written, narrow));
-            let open = |label: &str, to| button(t, Kind::Primary, None, label, "", Act::Go(to));
-            let has = |of| {
-                run.counts
-                    .iter()
-                    .any(|c| c.of == of && c.new + c.changed > 0)
-            };
-            let first = if has(ImportKind::Contact) || !has(ImportKind::Deal) {
-                open(
-                    t!("crm_bring.see_contacts"),
-                    Screen::list_of(CrmKind::Contact),
-                )
-            } else {
-                open(t!("crm_bring.see_deals"), Screen::list_of(CrmKind::Deal))
-            };
+            let to = Act::Go(Screen::Customers);
+            let first = button(t, Kind::Primary, None, t!("crm_bring.see_them"), "", to);
             all.push(bottom(vec![first, back()]));
             all.extend(problems(s, run));
         }

@@ -16,7 +16,6 @@ use crate::state::{crm_lists, crm_record};
 use crate::state::{pad, plan, props, templates};
 use rune::{El, Icon};
 use zack_i18n::Choice;
-use zack_proto::CrmLayout;
 use zack_proto::parts::Part;
 
 /// What an action is about.
@@ -487,16 +486,11 @@ fn page(s: &State, id: &str) -> Vec<Row> {
 
 fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
     let mut out = vec![];
-    if let [one] = all {
-        if s.crm.on.as_ref() != Some(one) {
-            let open = Act::Crm(CrmAct::Open(one.clone()));
-            out.push(row(&icons::RIGHT, t!("actions.open"), "ret", 0, open));
-        }
-        if s.record() != Some(one) {
-            let peek = Act::Crm(CrmAct::Peek(one.clone()));
-            let name = t!("crm_app.show_beside");
-            out.push(row(&icons::EYE, name, t!("actions.space"), 0, peek));
-        }
+    if let [one] = all
+        && s.record() != Some(one)
+    {
+        let open = Act::Crm(CrmAct::Open(one.clone()));
+        out.push(row(&icons::RIGHT, t!("actions.open"), "ret", 0, open));
     }
     // What is written down goes to the record on screen.
     if let [one] = all
@@ -506,12 +500,8 @@ fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
             crm_record::Write::Note,
         )));
         out.push(row(&icons::PEN, t!("crm_app.write_down"), "N", 1, write));
-        if one.kind == CrmKind::Deal {
-            let stage = Act::Crm(CrmAct::Record(crm_record::Do::StageMenu));
-            out.push(row(&icons::DEAL, t!("crm_app.change_stage"), "S", 1, stage));
-        }
     }
-    out.extend(crm_lists::rows(s, all));
+    out.extend(crm_lists::rows(all));
     if let [one] = all
         && one.kind == CrmKind::Contact
     {
@@ -627,7 +617,7 @@ fn app(s: &State) -> Vec<Row> {
     if s.off(Part::Wiki) {
         v.retain(|r| !matches!(r.act, Act::Go(Wiki) | Act::Adding(_)));
     }
-    // In its contacts, "New contact" is the same.
+    // In its contacts, "New customer" is the same.
     if s.proj.is_some() && s.has_crm() && !s.on_contacts() {
         let act = Act::Contact(ContactAct::Start);
         v.push(c(&icons::USERS, t!("actions.add_contact"), "", act));
@@ -675,11 +665,9 @@ fn app(s: &State) -> Vec<Row> {
             let on = s.shape().board;
             Some((on, Act::Board(!on)))
         }
-        Contacts | Companies | Deals => {
+        Customers => {
             let on = s.crm_board();
-            let other = if on { CrmLayout::List } else { CrmLayout::Board };
-            let act = crm_lists::Do::Layout(other);
-            Some((on, Act::Crm(CrmAct::Lists(act))))
+            Some((on, Act::Crm(CrmAct::Lists(crm_lists::Do::Board(!on)))))
         }
         _ => None,
     };
@@ -846,26 +834,13 @@ fn customers(s: &State) -> Vec<Row> {
         let name = t!("actions.go_to", name = name);
         row(icon, &name, keys, 0, Act::Go(to))
     };
-    let new = |icon, name: &str, kind| {
-        let here = s.on_crm() && s.crm_screen() == Screen::list_of(kind);
-        let keys = if here { "N" } else { "" };
-        row(icon, name, keys, 0, Act::Crm(CrmAct::New(kind)))
-    };
+    let here = s.on_crm() && s.crm_screen() == Screen::Customers;
+    let add = Act::Crm(CrmAct::Add);
+    let keys = if here { "N" } else { "" };
     use Screen::*;
     vec![
-        go(&icons::USERS, t!("crm_app.contacts"), "G C", Contacts),
-        go(&icons::COMPANY, t!("crm_app.companies"), "G O", Companies),
-        go(&icons::DEAL, t!("crm_app.deals"), "G D", Deals),
-        go(&icons::TASK, t!("crm_app.tasks"), "G J", Tasks),
-        go(&icons::REPORT, t!("crm_app.reports"), "G R", Reports),
-        new(&icons::USERS, t!("crm_app.new_contact"), CrmKind::Contact),
-        new(&icons::COMPANY, t!("crm_app.new_company"), CrmKind::Company),
-        new(&icons::DEAL, t!("crm_app.new_deal"), CrmKind::Deal),
-        new(&icons::TASK, t!("crm_app.new_task"), CrmKind::Task),
-        Row {
-            also: t!("crm_app.setup_also"),
-            ..go(&icons::SETTINGS, t!("crm_app.setup"), "", CrmSetup)
-        },
+        go(&icons::USERS, t!("crm_app.customers"), "G C", Customers),
+        row(&icons::USERS, t!("crm_app.new_customer"), keys, 0, add),
         Row {
             also: t!("crm_app.import_also"),
             ..row(
@@ -925,7 +900,6 @@ pub fn menu(e: El, on: On) -> El {
             On::Issues(ids) if ids.iter().all(marked) => {
                 entries(s, &On::Issues(s.sel.iter().cloned().collect()))
             }
-            On::Records(all) if let Some(all) = crm_lists::along(s, all) => entries(s, &all),
             // How the list is divided stands on the head of each group as well.
             On::Group(_) | On::Cell(..) => {
                 let mut all = entries(s, &on);

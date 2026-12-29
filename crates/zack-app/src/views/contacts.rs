@@ -1,19 +1,22 @@
 //! The contacts of a project: the end of its header, and the list of contacts with only its own.
 use super::issues::TIGHT;
 use super::widgets::*;
-use super::{Room, crm, crm_table};
+use super::{Room, crm};
 use crate::icons;
 use crate::state::contacts::ContactAct;
 use crate::state::{Act, State};
 use rune::{El, col, row};
 use zack_proto::parts::Part;
 
+/// From here on List and Board have their words, as beside the views of All Issues.
+const NAMED: f32 = 800.0;
+
 fn act(a: ContactAct) -> Act {
     Act::Contact(a)
 }
 
 /// The end of the project's header. Its contacts are always one click away, also before the first one.
-/// `width` is what the header has. Beside an open issue with little room only the tab that is on is
+/// `width` is what the header has. Beside an open panel with little room only the tab that is on is
 /// named.
 pub fn header_end(s: &State, head: El, width: f32) -> El {
     let t = &s.t;
@@ -29,19 +32,17 @@ pub fn header_end(s: &State, head: El, width: f32) -> El {
         tab(t!("state.issues"), false),
         tab(t!("state.contacts"), true),
     ];
-    if s.open.is_some() && width < TIGHT {
+    if (s.open.is_some() || s.record().is_some()) && width < TIGHT {
         tabs.retain(|x| x.1);
     }
     let head = head.children(tab_strip(t, tabs, f32::MAX)).child(gap());
-    match on && s.has_crm() {
-        true => head.children(crm_table::find_and_new(s, width)),
-        false => head.child(menu),
-    }
+    let tools = (on && s.has_crm()).then(|| crm::tools(s, width >= NAMED));
+    head.children(tools.flatten()).child(menu)
 }
 
 pub fn view(s: &State, room: Room) -> El {
     match s.has_crm() {
-        true => crm_table::view(s, room),
+        true => crm::list(s, room),
         false => before(s).mr(room.covered),
     }
 }

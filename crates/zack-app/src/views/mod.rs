@@ -4,15 +4,9 @@ pub mod adding;
 pub mod agents;
 pub mod contacts;
 mod crm;
-pub mod crm_board;
 pub mod crm_import;
 pub mod crm_merge;
 pub mod crm_record;
-pub mod crm_report;
-pub mod crm_rules;
-pub mod crm_setup;
-pub mod crm_table;
-pub mod crm_tasks;
 pub mod files;
 pub mod heard;
 pub mod inbox;
@@ -131,13 +125,8 @@ impl Room {
         // The panel's margin on the right, and its border.
         let inner = width - side - 8.0 - 2.0;
         // With less left than this no list can be read beside the panel, so it stays whole below it.
-        let beside = s.open.is_some() || s.peeked().is_some();
-        // Filters stand there while nothing else does.
-        let drawer = match beside {
-            true => inspector::DRAWER,
-            false => crm_rules::PANEL,
-        };
-        let beside = beside || crate::state::crm_rules::open(s);
+        let beside = s.open.is_some() || s.record().is_some();
+        let drawer = inspector::DRAWER;
         let beside = beside && inner - drawer >= 200.0;
         Self {
             width: inner,
@@ -237,10 +226,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content);
     if s.open.is_some() {
         panel = panel.child(inspector::view(s));
-    } else if let Some(r) = s.peeked() {
-        panel = panel.children(crm_record::peek(s, r, room));
-    } else {
-        panel = panel.children(crm_rules::panel(s));
+    } else if let Some(r) = s.record() {
+        panel = panel.children(crm_record::view(s, r, room));
     }
     let main = sheen(
         t,
@@ -520,8 +507,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             name,
             keys,
             s.screen == to && !(to == Screen::Projects && s.proj.is_some())
-                // How customers work is a page of the settings.
-                || s.screen == Screen::CrmSetup && to == Screen::Settings,
+                || s.screen.crm() && to == Screen::Customers,
             Act::Go(to),
         )
     };
@@ -708,19 +694,14 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             places = places.child(focusable(k, t));
         }
     }
+    places = places.child(el().h(apart));
     if s.has_crm() {
+        let customers = t!("crm_app.customers");
         places = places
-            .child(el().h(apart))
-            .children(crm::group(s, mini, |i, name, keys, to| {
-                nav(s, mini, i, name, keys, crm::here(s, to), Act::Go(to))
-            }));
+            .child(go(&icons::USERS, customers, "G C", Screen::Customers))
+            .children(crm_import::going(s).filter(|_| !mini));
     }
-    places = places.child(el().h(apart)).child(go(
-        &icons::VIEWS,
-        t!("actions.views"),
-        "G V",
-        Screen::Views,
-    ));
+    places = places.child(go(&icons::VIEWS, t!("actions.views"), "G V", Screen::Views));
     if !s.off(Part::Wiki) {
         places = places.child(go(
             &icons::WIKI,

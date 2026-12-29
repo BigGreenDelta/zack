@@ -208,6 +208,7 @@ impl State {
         });
         proofs.extend(self.refused_proofs.iter().map(waiting));
         let mut fields: Vec<_> = self.edited_issue().into_iter().collect();
+        fields.extend(crm_record::edited(self));
         fields.extend(self.unfinished.iter().cloned());
         json!({"comments": comments, "refused": refused, "answers": typed_in(&self.reply), "begun": self.props.begun, "plans": self.begun_plans(),
             "dialogs": dialogs, "proofs": proofs, "fields": fields, "house": self.house.unsaved(),
@@ -405,10 +406,20 @@ impl State {
             return false;
         }
         let contacts = !self.off(zack_proto::parts::Part::Contacts);
+        // Until 1.1 only contacts had such fields.
+        let record = |v: &Value| match v["contact"].as_str() {
+            Some(id) => Some(RecordId::new(CrmKind::Contact, id)),
+            None => Some(RecordId::new(
+                serde_json::from_value(v["record"]["kind"].clone()).ok()?,
+                v["record"]["id"].as_str()?,
+            )),
+        };
         let here = |v: &Value| {
-            let is = |k: &str| v[k].as_str().unwrap_or_default();
-            self.db.issue(is("issue")).is_some()
-                || contacts && self.db.contact(is("contact")).is_some()
+            let named = |r| self.db.record_name(&r).is_some();
+            self.db
+                .issue(v["issue"].as_str().unwrap_or_default())
+                .is_some()
+                || contacts && record(v).is_some_and(named)
         };
         let all = std::mem::take(&mut self.unfinished).into_iter();
         let (ready, later) = all.partition::<Vec<_>, _>(here);
@@ -430,20 +441,24 @@ impl State {
             let seen = v["seen"]
                 .is_object()
                 .then(|| sync::Seen::waited(&v["seen"]));
-            if let Some(on) = v["contact"].as_str() {
+            let Some(on) = record(&v) else {
+                self.save_issue(&v, seen);
+                continue;
+            };
+            let new = if v["contact"].is_string() {
                 // Fields of the editor before 1.1, by their place in it. A company was a text there.
                 let keys = ["name", "", "email", "phone", "role", "website"];
-                let new = keys.iter().zip(v["fields"].as_array().into_iter().flatten());
+                let new = keys
+                    .iter()
+                    .zip(v["fields"].as_array().into_iter().flatten());
                 let new = new.filter(|(key, new)| !key.is_empty() && !new.is_null());
                 let none = |v: &Value| if v == "" { Value::Null } else { v.clone() };
                 let new = new.map(|(key, new)| ((*key).to_owned(), none(new)));
-                let on = RecordId::new(CrmKind::Contact, on);
-                let name = contacts::brief(self.db.record_name(&on).unwrap_or_default());
-                let msg = t!("state.edited", name = name);
-                self.save_record(msg, &on, new.collect(), seen);
+                new.collect()
             } else {
-                self.save_issue(&v, seen);
-            }
+                v["patch"].take()
+            };
+            crm_record::finish(self, &on, new, seen);
         }
         // Also where nothing was left to save, nothing of it waits for another start.
         self.refresh_drafts();
@@ -976,14 +991,16 @@ mod tests {
             Act::Contact(C::Tab(false)),
             Act::Contact(C::Tab(true)),
             Act::Contact(C::Start),
-            Act::Go(Screen::Contacts),
-            Act::Go(Screen::Companies),
+            Act::Go(Screen::Customers),
             Act::Crm(CrmAct::Close),
             on_page(Rec::Write(Write::Call)),
             on_page(Rec::Edit("role".into())),
             on_page(Rec::Fix("claude-mara Dec 22".into())),
             on_page(Rec::Forget("claude-mara Dec 22".into())),
-            Act::Crm(CrmAct::Archive(vec![RecordId::new(CrmKind::Contact, "tom")])),
+            Act::Crm(CrmAct::Archive(vec![RecordId::new(
+                CrmKind::Contact,
+                "tom",
+            )])),
         ]
     }
     /// The word is in what goes to the disk, or it was saved.

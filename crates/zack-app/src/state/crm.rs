@@ -12,26 +12,16 @@ pub(crate) type Hit<'a> = &'a dyn Fn(&str) -> bool;
 
 #[derive(Clone, Debug)]
 pub enum CrmAct {
-    /// Folds the group in the sidebar.
-    Fold,
-    /// What can be added, below the plus of that group.
-    Menu,
-    /// Goes to the list of this kind and starts a new one there.
-    New(CrmKind),
-    /// The page of a record. A task opens as the issue it is.
+    /// The caret goes to the line that adds somebody.
+    Add,
+    /// A record beside the list. A task opens as the issue it is.
     Open(RecordId),
-    /// The same beside the list.
-    Peek(RecordId),
-    /// Closes what is beside the list, or goes back from the page to where somebody came from.
+    /// Closes what is beside the list.
     Close,
     /// Takes records away. They can come back with undo.
     Archive(Vec<RecordId>),
     Record(crm_record::Do),
     Lists(crm_lists::Do),
-    Rules(crm_rules::Do),
-    Tasks(crm_tasks::Do),
-    Report(crm_report::Do),
-    Setup(crm_setup::Do),
     Import(crm_import::Do),
     Merge(crm_merge::Do),
 }
@@ -39,11 +29,6 @@ pub enum CrmAct {
 #[derive(Clone, Debug)]
 pub enum Sheet {
     Record(crm_record::Sheet),
-    Lists(crm_lists::Sheet),
-    Rules(crm_rules::Sheet),
-    Tasks(crm_tasks::Sheet),
-    Report(crm_report::Sheet),
-    Setup(crm_setup::Sheet),
     Import(crm_import::Sheet),
     Merge(crm_merge::Sheet),
 }
@@ -51,10 +36,6 @@ pub enum Sheet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asker {
     Record,
-    Lists,
-    Tasks,
-    Report,
-    Setup,
     Import,
     Merge,
 }
@@ -80,25 +61,13 @@ impl SetUp {
 /// What the screens about customers remember. Each module keeps its own part.
 #[derive(Default)]
 pub struct Crm {
-    /// The group in the sidebar is closed.
-    pub fold: bool,
     /// The record beside the list.
-    pub peek: Option<RecordId>,
-    /// The record that has the page.
-    pub on: Option<RecordId>,
-    /// The screen that page was opened from.
-    from: Option<Screen>,
-    /// The project, when it was opened from the contacts of one.
-    from_project: Option<String>,
+    on: Option<RecordId>,
     /// The field that gets the caret after this step, by its key.
     pub focus: Option<String>,
     asked: HashMap<String, Asker>,
     pub record: crm_record::Local,
     pub lists: crm_lists::Local,
-    pub rules: crm_rules::Local,
-    pub tasks: crm_tasks::Local,
-    pub report: crm_report::Local,
-    pub setup: crm_setup::Local,
     pub import: crm_import::Local,
     pub merge: crm_merge::Local,
 }
@@ -106,36 +75,8 @@ pub struct Crm {
 impl Screen {
     /// The screens about customers. Without that part of Zack none of them is there.
     pub fn crm(self) -> bool {
-        matches!(
-            self,
-            Screen::Contacts
-                | Screen::Companies
-                | Screen::Deals
-                | Screen::Tasks
-                | Screen::Reports
-                | Screen::Record
-                | Screen::CrmSetup
-                | Screen::CrmImport
-                | Screen::CrmMerge
-        )
-    }
-    /// The kind of record that a list shows.
-    pub fn kind(self) -> Option<CrmKind> {
-        Some(match self {
-            Screen::Contacts => CrmKind::Contact,
-            Screen::Companies => CrmKind::Company,
-            Screen::Deals => CrmKind::Deal,
-            Screen::Tasks => CrmKind::Task,
-            _ => return None,
-        })
-    }
-    pub fn list_of(kind: CrmKind) -> Self {
-        match kind {
-            CrmKind::Contact => Screen::Contacts,
-            CrmKind::Company => Screen::Companies,
-            CrmKind::Deal => Screen::Deals,
-            CrmKind::Task => Screen::Tasks,
-        }
+        use Screen::*;
+        matches!(self, Customers | CrmImport | CrmMerge)
     }
 }
 
@@ -158,10 +99,10 @@ impl State {
     pub fn has_crm(&self) -> bool {
         self.db.crm && !self.off(Part::Contacts)
     }
-    /// The screen about customers that is shown. The contacts of a project are the list of contacts.
+    /// The screen about customers that is shown. The contacts of a project are the same list.
     pub fn crm_screen(&self) -> Screen {
         match self.on_contacts() && self.has_crm() {
-            true => Screen::Contacts,
+            true => Screen::Customers,
             false => self.screen,
         }
     }
@@ -173,30 +114,16 @@ impl State {
     pub fn on_crm(&self) -> bool {
         self.crm_screen().crm() && !self.team && !self.wall
     }
-    /// The record beside the list, if a list is on screen.
-    pub fn peeked(&self) -> Option<&RecordId> {
-        let peek = self.crm.peek.as_ref()?;
-        (self.on_crm() && self.crm_screen().kind().is_some()).then_some(peek)
-    }
-    /// The record on screen that a command is about: the one on its page, or beside the list.
+    /// The record beside the list.
     pub fn record(&self) -> Option<&RecordId> {
-        match self.screen {
-            Screen::Record => self.crm.on.as_ref(),
-            _ => self.peeked(),
-        }
+        let on = self.crm.on.as_ref()?;
+        (self.on_crm() && self.crm_screen() == Screen::Customers).then_some(on)
     }
     /// A screen opened, by whatever way.
     pub(super) fn crm_went(&mut self) {
-        if self.screen != Screen::Record {
-            (self.crm.on, self.crm.from, self.crm.from_project) = (None, None, None);
-        }
-        self.crm.peek = None;
+        self.crm.on = None;
         match self.crm_screen() {
-            Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::opened(self),
-            Screen::Tasks => crm_tasks::opened(self),
-            Screen::Reports => crm_report::opened(self),
-            Screen::Record => crm_record::opened(self),
-            Screen::CrmSetup => crm_setup::opened(self),
+            Screen::Customers => crm_lists::opened(self),
             Screen::CrmImport => crm_import::opened(self),
             Screen::CrmMerge => crm_merge::opened(self),
             _ => {}
@@ -213,37 +140,13 @@ impl State {
 
     pub(super) fn crm(&mut self, act: CrmAct) {
         match act {
-            CrmAct::Fold => {
-                self.crm.fold = !self.crm.fold;
-                self.save_prefs();
-            }
-            CrmAct::Menu => {
-                let new = |kind, glyph, text: &str| MenuItem {
-                    glyph: Glyph::Icon(glyph),
-                    text: text.into(),
-                    on: false,
-                    act: Act::Crm(CrmAct::New(kind)),
-                };
-                let items = vec![
-                    new(CrmKind::Contact, &icons::USERS, t!("crm_app.new_contact")),
-                    new(CrmKind::Company, &icons::COMPANY, t!("crm_app.new_company")),
-                    new(CrmKind::Deal, &icons::DEAL, t!("crm_app.new_deal")),
-                    new(CrmKind::Task, &icons::TASK, t!("crm_app.new_task")),
-                ];
-                self.menu(About::Nothing, "", "crm-add", items);
-            }
-            CrmAct::New(kind) => {
-                let to = Screen::list_of(kind);
-                if self.crm_screen() != to {
-                    self.apply(Act::Go(to));
+            CrmAct::Add => {
+                if self.crm_screen() != Screen::Customers {
+                    self.apply(Act::Go(Screen::Customers));
                 }
-                // The part is off, or the server does not know it.
-                if self.crm_screen() != to {
-                    return;
-                }
-                match kind {
-                    CrmKind::Task => crm_tasks::add(self),
-                    kind => crm_lists::add(self, kind),
+                // The part can be off, or the server does not know it.
+                if self.crm_screen() == Screen::Customers {
+                    self.crm.focus = Some("crm-line".into());
                 }
             }
             CrmAct::Open(r) if r.kind == CrmKind::Task => self.apply(Act::Open(r.id)),
@@ -251,43 +154,22 @@ impl State {
                 if self.db.record_name(&r).is_none() {
                     return self.warn(t!("crm_app.it_is_gone"), ToastAct::None);
                 }
-                if self.crm_shut().is_some() {
-                    return self.apply(Act::Go(Screen::Record));
-                }
                 // What was typed belongs to the record that was here until now.
                 self.commit_inspector();
-                // From one page to the next it still goes back to the list.
-                if self.screen != Screen::Record {
-                    self.crm.from = Some(self.screen);
-                    self.crm.from_project = self.crm_project().map(String::from);
+                if self.crm_screen() != Screen::Customers || !self.on_crm() {
+                    self.apply(Act::Go(Screen::Customers));
                 }
-                self.crm.on = Some(r);
-                self.apply(Act::Go(Screen::Record));
-            }
-            CrmAct::Peek(r) => {
-                if self.db.record_name(&r).is_some() {
-                    self.commit_inspector();
+                if self.crm_screen() == Screen::Customers {
                     self.open = None;
-                    self.crm.peek = Some(r);
+                    self.crm_shows(&r);
+                    self.crm.on = Some(r);
                     crm_record::opened(self);
                 }
             }
             CrmAct::Close => {
                 self.commit_inspector();
-                if self.screen == Screen::Record {
-                    let on = self.crm.on.clone();
-                    let list = on.map_or(Screen::Contacts, |r| Screen::list_of(r.kind));
-                    let (from, project) = (self.crm.from, self.crm.from_project.take());
-                    match project.filter(|p| self.db.project(p).is_some()) {
-                        Some(p) => {
-                            self.apply(Act::OpenProject(p));
-                            self.contact(ContactAct::Tab(true));
-                        }
-                        None => self.apply(Act::Go(from.unwrap_or(list))),
-                    }
-                } else {
-                    self.crm.peek = None;
-                }
+                self.crm.on = None;
+                crm_record::shut(self);
             }
             CrmAct::Archive(all) => {
                 let msg = match &all[..] {
@@ -297,22 +179,13 @@ impl State {
                     }
                     all => tn!("crm_app.records_removed", all.len()),
                 };
-                let gone = |r: &RecordId| all.contains(r);
-                let left = self.screen == Screen::Record && self.crm.on.as_ref().is_some_and(gone);
                 let away = json!({"archived": true});
                 let all = all.iter().map(|r| (r.clone(), away.clone())).collect();
                 self.save_records(msg, all);
-                if left {
-                    self.crm(CrmAct::Close);
-                }
                 self.crm_follow();
             }
             CrmAct::Record(act) => crm_record::act(self, act),
             CrmAct::Lists(act) => crm_lists::act(self, act),
-            CrmAct::Rules(act) => crm_rules::act(self, act),
-            CrmAct::Tasks(act) => crm_tasks::act(self, act),
-            CrmAct::Report(act) => crm_report::act(self, act),
-            CrmAct::Setup(act) => crm_setup::act(self, act),
             CrmAct::Import(act) => crm_import::act(self, act),
             CrmAct::Merge(act) => crm_merge::act(self, act),
         }
@@ -327,16 +200,8 @@ impl State {
         if self.record().is_some() && crm_record::key(self, e, typing, tx) {
             return true;
         }
-        if crm_rules::key(self, e, typing, tx) {
-            return true;
-        }
         match self.crm_screen() {
-            Screen::Contacts | Screen::Companies | Screen::Deals => {
-                crm_lists::key(self, e, typing, tx)
-            }
-            Screen::Tasks => crm_tasks::key(self, e, typing, tx),
-            Screen::Reports => crm_report::key(self, e, typing, tx),
-            Screen::CrmSetup => crm_setup::key(self, e, typing, tx),
+            Screen::Customers => crm_lists::key(self, e, typing, tx),
             Screen::CrmImport => crm_import::key(self, e, typing, tx),
             Screen::CrmMerge => crm_merge::key(self, e, typing, tx),
             _ => false,
@@ -346,11 +211,6 @@ impl State {
     pub(crate) fn sheet_key(&mut self, sheet: &Sheet, e: &KeyEvent, tx: &mut Tx) -> bool {
         match sheet {
             Sheet::Record(x) => crm_record::sheet_key(self, x, e, tx),
-            Sheet::Lists(x) => crm_lists::sheet_key(self, x, e, tx),
-            Sheet::Rules(x) => crm_rules::sheet_key(self, x, e, tx),
-            Sheet::Tasks(x) => crm_tasks::sheet_key(self, x, e, tx),
-            Sheet::Report(x) => crm_report::sheet_key(self, x, e, tx),
-            Sheet::Setup(x) => crm_setup::sheet_key(self, x, e, tx),
             Sheet::Import(x) => crm_import::sheet_key(self, x, e, tx),
             Sheet::Merge(x) => crm_merge::sheet_key(self, x, e, tx),
         }
@@ -364,12 +224,8 @@ impl State {
             Some(_) => crm_record::fields(self),
             None => vec![],
         };
-        all.extend(crm_rules::fields(self));
         all.extend(match self.crm_screen() {
-            Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::fields(self),
-            Screen::Tasks => crm_tasks::fields(self),
-            Screen::Reports => crm_report::fields(self),
-            Screen::CrmSetup => crm_setup::fields(self),
+            Screen::Customers => crm_lists::fields(self),
             Screen::CrmImport => crm_import::fields(self),
             Screen::CrmMerge => crm_merge::fields(self),
             _ => vec![],
@@ -380,49 +236,35 @@ impl State {
     pub(super) fn sheet_writes(&self, sheet: &Sheet) -> bool {
         match sheet {
             Sheet::Record(x) => crm_record::writes(self, x),
-            Sheet::Lists(x) => crm_lists::writes(self, x),
-            Sheet::Rules(x) => crm_rules::writes(self, x),
-            Sheet::Tasks(x) => crm_tasks::writes(self, x),
-            Sheet::Report(x) => crm_report::writes(self, x),
-            Sheet::Setup(x) => crm_setup::writes(self, x),
             Sheet::Import(x) => crm_import::writes(self, x),
             Sheet::Merge(x) => crm_merge::writes(self, x),
         }
     }
     /// Somebody leaves what they typed in: a field that is edited in place saves now.
     pub(super) fn crm_commit(&mut self) {
-        if self.on_crm() {
-            crm_record::commit(self);
-            crm_lists::commit(self);
-            crm_tasks::commit(self);
-            crm_setup::commit(self);
+        if self.crm_shut().is_some() {
+            self.unfinished.extend(crm_record::edited(self));
+            return crm_record::shut(self);
         }
+        crm_record::commit(self);
     }
     /// The key of the row under the cursor.
     pub(super) fn crm_row(&self) -> Option<String> {
-        match self.crm_screen() {
-            _ if !self.on_crm() => None,
-            Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::row(self),
-            Screen::Tasks => crm_tasks::row(self),
-            _ => None,
-        }
+        let on = self.on_crm() && self.crm_screen() == Screen::Customers;
+        on.then(|| crm_lists::row(self)).flatten()
     }
-    /// What a command is about: the record on screen, else what is selected or under the cursor.
+    /// What a command is about: the record on screen, else the row under the cursor.
     pub(crate) fn crm_meant(&self) -> Option<On> {
         if let Some(r) = self.record() {
             return Some(On::Records(vec![r.clone()]));
         }
-        match self.crm_screen() {
-            Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::meant(self),
-            Screen::Tasks => crm_tasks::meant(self),
-            _ => None,
-        }
+        let on = self.crm_screen() == Screen::Customers;
+        on.then(|| crm_lists::meant(self)).flatten()
     }
     /// The scroll panes around that row, from the outside in.
     pub(super) fn crm_panes(&self) -> Vec<String> {
         match self.crm_screen() {
-            Screen::Contacts | Screen::Companies | Screen::Deals => crm_lists::panes(self),
-            Screen::Tasks => crm_tasks::panes(self),
+            Screen::Customers => crm_lists::panes(self),
             _ => vec![],
         }
     }
@@ -455,16 +297,9 @@ impl State {
         }
         let here = |db: &Db, r: &RecordId| db.record_name(r).is_some();
         let db = &self.db;
-        self.crm.peek.take_if(|r| !here(db, r));
-        if self.screen == Screen::Record && self.crm.on.as_ref().is_none_or(|r| !here(db, r)) {
-            self.crm(CrmAct::Close);
-        }
+        self.crm.on.take_if(|r| !here(db, r));
         crm_record::follow(self);
         crm_lists::follow(self);
-        crm_rules::follow(self);
-        crm_tasks::follow(self);
-        crm_report::follow(self);
-        crm_setup::follow(self);
         crm_import::follow(self);
         crm_merge::follow(self);
     }
@@ -473,8 +308,6 @@ impl State {
         let mut all = json!({
             "record": crm_record::draft(self),
             "lists": crm_lists::draft(self),
-            "tasks": crm_tasks::draft(self),
-            "setup": crm_setup::draft(self),
         });
         if let Some(all) = all.as_object_mut() {
             all.retain(|_, v| !v.is_null());
@@ -488,12 +321,6 @@ impl State {
         }
         if let Some(v) = some(&all["lists"]) {
             crm_lists::bring_back(self, v);
-        }
-        if let Some(v) = some(&all["tasks"]) {
-            crm_tasks::bring_back(self, v);
-        }
-        if let Some(v) = some(&all["setup"]) {
-            crm_setup::bring_back(self, v);
         }
     }
     /// Companies and deals that match, the ones called `q` first. People have a group of their own.
@@ -552,10 +379,6 @@ impl State {
     pub(super) fn crm_answered(&mut self, key: &str, said: Result<Value, No>) {
         match self.crm.asked.remove(key) {
             Some(Asker::Record) => crm_record::answered(self, key, said),
-            Some(Asker::Lists) => crm_lists::answered(self, key, said),
-            Some(Asker::Tasks) => crm_tasks::answered(self, key, said),
-            Some(Asker::Report) => crm_report::answered(self, key, said),
-            Some(Asker::Setup) => crm_setup::answered(self, key, said),
             Some(Asker::Import) => crm_import::answered(self, key, said),
             Some(Asker::Merge) => crm_merge::answered(self, key, said),
             // Nobody waits for it any more.

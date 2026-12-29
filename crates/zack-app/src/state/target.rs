@@ -72,7 +72,7 @@ impl State {
     }
     /// The panel of an issue or a record is open and takes room from the list.
     pub(super) fn beside(&self) -> bool {
-        self.open.is_some() || self.peeked().is_some()
+        self.open.is_some() || self.record().is_some()
     }
     /// What decides which rows are on screen. If it changes, the cursor has to be brought into view.
     pub(super) fn layout(&self) -> impl PartialEq + use<> {

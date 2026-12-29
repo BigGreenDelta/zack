@@ -1,5 +1,5 @@
-//! The page of one contact, company or deal, and the same beside a list: what is known on the left,
-//! what happened in the middle, and what belongs to it on the right.
+//! One contact, company or deal beside the list: what is known, what belongs to it, what happened, and
+//! the box to write in.
 use super::crm::{copy_button, stage_ring};
 use super::inspector::{DRAWER, drawer, prop_chip};
 use super::overlays::{dialog, foot, leave};
@@ -11,12 +11,12 @@ use crate::icons;
 use crate::model::{
     CrmKind, DealStage, Direction, Issue, Note, NoteKind, RecordId, StageKind, TaskKind,
 };
-use crate::state::voice::Place;
 use crate::state::crm::CrmAct;
 use crate::state::crm_field::{self as field, kind_icon, kind_name, read_moment};
 use crate::state::crm_record::{
-    self as record, Do, Hit, Part, Seek, Sheet, Tab, Write, outcome, read_plan, typeable, written,
+    self as record, Do, Hit, Seek, Sheet, Write, outcome, read_plan, typeable, written,
 };
+use crate::state::voice::Place;
 use crate::state::{Act, State, wiki_links};
 use crate::theme::Tokens;
 use chrono::{Datelike, Local, NaiveDate};
@@ -26,134 +26,8 @@ use zack_i18n::worded;
 use zack_proto::crm_fields::{Holds, Known};
 use zack_proto::rules;
 
-/// From here on the three columns stand side by side.
-const WIDE: f32 = 900.0;
-
 fn act(a: Do) -> Act {
     Act::Crm(CrmAct::Record(a))
-}
-fn is_private(s: &State, r: &RecordId) -> bool {
-    match r.kind {
-        CrmKind::Contact => s.db.contact(&r.id).is_some_and(|c| c.private),
-        CrmKind::Company => {
-            let c = s.db.company(&r.id);
-            c.is_some_and(|c| c.scope == zack_proto::Scope::Private)
-        }
-        CrmKind::Deal => {
-            let d = s.db.deal(&r.id);
-            d.is_some_and(|d| d.scope == zack_proto::Scope::Private)
-        }
-        CrmKind::Task => false,
-    }
-}
-
-// ── The page and the panel ─────────────────────────────────────────────────
-
-pub fn view(s: &State, room: Room) -> El {
-    let page = col().grow(1.0).min_h(0.0);
-    let Some(r) = &s.crm.on else { return page };
-    let Some(name) = s.db.record_name(r) else {
-        return page;
-    };
-    let width = room.list();
-    let page = page.mr(room.covered).child(page_head(s, r, name, width));
-    let page = page.children(stages(s, r, width));
-    let pane = |key: &str, e: El| {
-        // Every record starts at the top.
-        let e = scroll(&format!("{key}-{}", r.id)).child(e);
-        e.px(20.0).pt(16.0).pb(64.0)
-    };
-    if width >= WIDE {
-        let side = (width * 0.24).clamp(256.0, 340.0).round();
-        let edge = |e: El, sides| e.border_sides(sides, s.t.line);
-        let left = pane("record-facts", facts(s, r)).grow(0.0).min_w(side);
-        let right = pane("record-links", links(s, r)).grow(0.0).min_w(side);
-        let wide = width - side * 2.0;
-        let past = pane("record-past", past(s, r, wide - 40.0))
-            .grow(1.0)
-            .w(0.0);
-        return page.child(
-            row()
-                .grow(1.0)
-                .min_h(0.0)
-                .child(edge(left, [0.0, 1.0, 0.0, 0.0]))
-                .child(past.min_w(0.0))
-                .child(edge(right, [0.0, 0.0, 0.0, 1.0])),
-        );
-    }
-    let (key, body) = match s.crm.record.part {
-        Part::Past => ("record-past", past(s, r, width - 40.0)),
-        Part::Facts => ("record-facts", facts(s, r)),
-        Part::Links => ("record-links", links(s, r)),
-    };
-    page.child(parts(s)).child(pane(key, body).grow(1.0))
-}
-/// The three columns as tabs, where they do not fit beside each other.
-fn parts(s: &State) -> El {
-    let t = &s.t;
-    let tab = |part, name: &str| {
-        let on_ = s.crm.record.part == part;
-        let c = if on_ { t.ink } else { t.ink3 };
-        let e = row().h(26.0).px(9.0).items_center().radius(6.0);
-        let e = match on_ {
-            true => e.fill(t.selected),
-            false => e.hover_fill(t.hover).held(t.pressed),
-        };
-        let e = e.child(txt(name, MEDIUM, c)).role("tab").checked(on_);
-        focusable(e.label(name).on_press(on(act(Do::Part(part)))), t)
-    };
-    row()
-        .key("record-parts")
-        .h(40.0)
-        .px(12.0)
-        .gap(2.0)
-        .items_center()
-        .border_sides([0.0, 0.0, 1.0, 0.0], t.line)
-        .child(tab(Part::Past, t!("crm_app.history")))
-        .child(tab(Part::Facts, t!("crm_app.details")))
-        .child(tab(Part::Links, t!("crm_app.linked_to")))
-}
-fn page_head(s: &State, r: &RecordId, name: &str, width: f32) -> El {
-    let t = &s.t;
-    let back = icon_button(
-        t,
-        &icons::CHEVL,
-        t!("crm_app.back_esc"),
-        Act::Crm(CrmAct::Close),
-    );
-    // The name stands large on the left. In one column it would be gone with its tab.
-    let title = match width >= WIDE {
-        true => txt(kind_name(r.kind), BODY, t.ink3),
-        false => cut(name, BOLD, t.ink).role("heading"),
-    };
-    let mut e = head(t)
-        .pl(8.0)
-        .child(back.key("record-back"))
-        .child(ic(kind_icon(r.kind), 16.0, t.ink3))
-        .child(title.min_w(0.0).shrink())
-        .children(lock(t, is_private(s, r)))
-        .child(gap());
-    let all = s.around(r);
-    if all.len() > 1 {
-        let at = all.iter().position(|x| x == r).unwrap_or(0);
-        if width >= 520.0 {
-            let place = t!("crm_app.one_of", n = at + 1, all = all.len());
-            e = e.child(txt(place, num(META), t.ink3).mr(2.0));
-        }
-        let step = |icon, name: &str, by: i32, there: bool| {
-            let b = icon_button(t, icon, name, act(Do::Step(by)));
-            if there { b } else { b.opacity(0.35) }
-        };
-        e = e
-            .child(step(&icons::CHEVL, t!("crm_app.previous"), -1, at > 0))
-            .child(step(
-                &icons::CHEV,
-                t!("crm_app.next_one"),
-                1,
-                at + 1 < all.len(),
-            ));
-    }
-    e.child(more(s, r))
 }
 /// Everything that can be done with the record.
 fn more(s: &State, r: &RecordId) -> El {
@@ -163,23 +37,16 @@ fn more(s: &State, r: &RecordId) -> El {
 }
 
 /// The record beside the list. `None` once it is gone.
-pub fn peek(s: &State, r: &RecordId, room: Room) -> Option<El> {
+pub fn view(s: &State, r: &RecordId, room: Room) -> Option<El> {
     // In a small window the panel is narrower than it wants to be.
     let wide = DRAWER.min(room.width);
     let t = &s.t;
     let name = s.db.record_name(r)?;
-    let open = icon_button(
-        t,
-        &icons::RIGHT,
-        t!("crm_app.open_page"),
-        Act::Crm(CrmAct::Open(r.clone())),
-    );
     let head = head(t)
         .child(ic(kind_icon(r.kind), 16.0, t.ink3))
         .child(txt(kind_name(r.kind), BODY, t.ink3))
-        .children(lock(t, is_private(s, r)))
+        .children(lock(t, s.is_private(r)))
         .child(gap())
-        .child(open.key("record-open"))
         .child(more(s, r))
         .child(icon_button(
             t,
@@ -467,7 +334,7 @@ fn fact(s: &State, f: &Known, data: &Value, typing: Option<&str>, edit: Act) -> 
     };
     if typing == Some(&*key) {
         let long = f.holds() == Holds::Long;
-        let box_ = input(s, &key, &label, BODY);
+        let box_ = input(s, &key, label, BODY);
         let box_ = match long {
             true => lines(box_.key("record-long"), 200.0),
             false => box_,
@@ -552,18 +419,6 @@ fn fact(s: &State, f: &Known, data: &Value, typing: Option<&str>, edit: Act) -> 
 
 // ── What happened ──────────────────────────────────────────────────────────
 
-fn past(s: &State, r: &RecordId, width: f32) -> El {
-    // Lines stay readable in a very wide window.
-    let e = col().w_full().max_w(760.0);
-    let pad = col()
-        .padding(10.0)
-        .radius(10.0)
-        .border(1.0, s.t.line)
-        .child(composer(s, width.min(760.0) - 22.0));
-    let width = width.min(760.0);
-    let e = e.child(pad).child(timeline(s, r, width).mt(16.0));
-    col().items_center().child(e)
-}
 fn write_icon(write: Write) -> &'static Icon {
     match write {
         Write::Note => &icons::PEN,
@@ -769,41 +624,10 @@ fn planned(s: &State, text: &str) -> Option<El> {
 fn timeline(s: &State, r: &RecordId, width: f32) -> El {
     let t = &s.t;
     let x = &s.crm.record;
-    let name = |tab| match tab {
-        Tab::All => t!("crm_app.all"),
-        Tab::Notes => t!("contacts.notes"),
-        Tab::Mails => t!("crm_app.mails"),
-        Tab::Calls => t!("crm_app.calls"),
-        Tab::Meetings => t!("crm_app.meetings"),
-        Tab::Tasks => t!("crm_app.tasks"),
-    };
-    let tab = |tab: Tab| {
-        let on_ = x.tab == tab;
-        let c = if on_ { t.ink } else { t.ink3 };
-        let e = row().h(26.0).px(8.0).items_center().radius(6.0);
-        let e = match on_ {
-            true => e.fill(t.selected),
-            false => e.hover_fill(t.hover).held(t.pressed),
-        };
-        let e = e.child(txt(name(tab), MEDIUM, c)).role("tab").checked(on_);
-        focusable(e.label(name(tab)).on_press(on(act(Do::Tab(tab)))), t)
-    };
-    let tabs = row()
-        .key("record-tabs")
-        .mx(-8.0)
-        .mb(6.0)
-        .gap(2.0)
-        .scroll_x()
-        .role("tablist")
-        .children(Tab::ALL.map(tab));
-    let e = col().child(tabs);
-    if x.tab == Tab::Tasks {
-        return e.children(tasks_past(s, r));
-    }
+    let mut e = col();
     let all = s.timeline(r);
     let (shown, more) = s.past_shown(all.len());
     let today = s.today();
-    let mut e = e;
     let mut last = None;
     for n in all.iter().take(shown) {
         let group = when_group(n, today, s.now());
@@ -826,9 +650,6 @@ fn timeline(s: &State, r: &RecordId, width: f32) -> El {
         let line = row().mt(8.0).gap(4.0).items_center();
         let line = line.child(txt(t!("crm_app.older_missing"), META, t.ink3));
         e = e.child(line.child(b));
-    }
-    if all.is_empty() && x.tab != Tab::All {
-        return e.child(para(t!("crm_app.none_of_these"), BODY, t.ink3).mt(8.0));
     }
     e.children(began(s, r))
 }
@@ -1076,14 +897,6 @@ fn task_line(s: &State, i: &Issue) -> El {
         .items_center()
         .child(focusable(ring, t))
         .child(focusable(e, t))
-}
-fn tasks_past(s: &State, r: &RecordId) -> Vec<El> {
-    let t = &s.t;
-    let all = s.db.tasks_of(&r.id);
-    if all.is_empty() {
-        return vec![para(t!("crm_app.no_tasks"), BODY, t.ink3).mt(8.0)];
-    }
-    all.into_iter().map(|i| task_line(s, i)).collect()
 }
 fn section(s: &State, title: &str, count: usize, plus: Option<(String, &str, Act)>) -> El {
     let t = &s.t;

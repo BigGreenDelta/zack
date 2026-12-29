@@ -403,7 +403,7 @@ impl State {
             }
             ContactAct::Start => {
                 self.contact(ContactAct::Tab(true));
-                self.crm(crm::CrmAct::New(CrmKind::Contact));
+                self.crm(crm::CrmAct::Add);
             }
             ContactAct::Tab(on) => {
                 self.commit_inspector();

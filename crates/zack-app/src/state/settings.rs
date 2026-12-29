@@ -358,11 +358,11 @@ fn told(on: bool, v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{PTab, Screen};
+    use super::*;
     use crate::model::{CrmKind, RecordId};
     use crate::state::crm::CrmAct;
     use crate::state::crm_record::Do as Rec;
-    use super::super::{PTab, Screen};
-    use super::*;
 
     fn open() -> State {
         let mut s = State::mock();

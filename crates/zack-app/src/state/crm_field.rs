@@ -33,15 +33,6 @@ pub fn kind_name(kind: CrmKind) -> &'static str {
         CrmKind::Task => t!("crm_app.task"),
     }
 }
-/// "Contacts", for all of them.
-pub fn kind_names(kind: CrmKind) -> &'static str {
-    match kind {
-        CrmKind::Contact => t!("crm_app.contacts"),
-        CrmKind::Company => t!("crm_app.companies"),
-        CrmKind::Deal => t!("crm_app.deals"),
-        CrmKind::Task => t!("crm_app.tasks"),
-    }
-}
 pub fn kind_icon(kind: CrmKind) -> &'static rune::Icon {
     match kind {
         CrmKind::Contact => &icons::USER,

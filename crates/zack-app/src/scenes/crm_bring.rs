@@ -171,17 +171,17 @@ fn earlier(s: &mut State) {
     old["at"] = json!("2026-12-20T15:30:00Z");
     page(s, vec![done, old], true);
 }
-fn nothing_yet(s: &mut State, to: Screen) {
+fn nothing_yet(s: &mut State) {
     let mut db = s.db.clone();
     db.contacts.clear();
     db.companies.clear();
     db.deals.clear();
     s.replace_db(db);
-    at(s, [Act::Go(to)]);
+    at(s, [Act::Go(Screen::Customers)]);
 }
 fn elsewhere(s: &mut State) {
     in_state(s, "writing", 43, json!({}));
-    at(s, [Act::Go(Screen::Contacts)]);
+    at(s, [Act::Go(Screen::Customers)]);
 }
 fn refused(s: &mut State) {
     page(s, vec![], true);
@@ -256,8 +256,7 @@ fn typed(s: &mut State) {
 
 pub(super) fn show(s: &mut State, name: &str) {
     match name {
-        "empty" => nothing_yet(s, Screen::Contacts),
-        "empty-deals" => nothing_yet(s, Screen::Deals),
+        "empty" => nothing_yet(s),
         "settings" => settings(s, Page::Team),
         "palette" => palette(s, "hubspot"),
         "ways" => page(s, vec![], false),
