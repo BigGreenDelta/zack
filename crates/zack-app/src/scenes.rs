@@ -1,7 +1,8 @@
 //! Named still states for `--scene`, which no released app has. Each one is reached through the same actions a person would use.
-use crate::model::{Ask, AskKind, Db, Suggested};
+use crate::model::{Ask, AskKind, Db, Filter, St, Suggested};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
+use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::TextEdit;
@@ -181,6 +182,27 @@ fn contacts(s: &mut State, acts: impl IntoIterator<Item = ContactAct>) {
     let acts = [ContactAct::Tab(true)].into_iter().chain(acts);
     at(s, acts.map(Act::Contact));
 }
+/// All issues, arranged like this.
+fn lists(s: &mut State, t: Theme, acts: impl IntoIterator<Item = Act>) {
+    at(s, [Act::Theme(t), Act::Go(Screen::Issues)]);
+    at(s, acts);
+}
+fn lanes(s: &mut State, t: Theme) {
+    let acts = [Act::Board(true), Do::Lanes(By::Project).into()];
+    lists(s, t, acts);
+    at(s, [Do::Hide(Group::Status(St::Backlog)).into()]);
+}
+fn view_form(s: &mut State, t: Theme) {
+    lists(s, t, []);
+    let prio = Filter::HIGH.into();
+    let st = Filter::ACTIVE.into();
+    let filter = Filter {
+        prio,
+        st,
+        ..Filter::default()
+    };
+    at(s, [Act::SetFilter(filter), Do::Form(None).into()]);
+}
 
 /// The open issue with two files under it.
 fn files(s: &mut State) {
@@ -307,6 +329,46 @@ pub static SCENES: &[Scene] = &[
     }),
     ("board-dark", |s| {
         at(s, [Act::Go(Screen::Issues), Act::Board(true)])
+    }),
+    ("lists-groups", |s| {
+        let acts = [Act::GroupBy(By::Project), Do::Lanes(By::Status).into()];
+        lists(s, Theme::Dark, acts);
+    }),
+    ("lists-people-light", |s| {
+        lists(s, Theme::Light, [Act::GroupBy(By::Who)]);
+    }),
+    ("lists-nested", |s| {
+        lists(s, Theme::Dark, [Do::Nest(true).into()]);
+    }),
+    ("lists-filtered", |s| {
+        let filter = Filter {
+            st: Filter::ACTIVE.into(),
+            prio: Filter::HIGH.into(),
+            agent: Some(true),
+            ..Filter::default()
+        };
+        lists(s, Theme::Dark, [Act::SetFilter(filter)]);
+    }),
+    ("lists-drag", |s| {
+        lists(s, Theme::Dark, [Act::SortBy(By::Hand)]);
+        let all = s.order();
+        let (Some(a), Some(b)) = (all.first(), all.get(2)) else {
+            return;
+        };
+        let to = s.db.issue(b).map(|i| s.group_of(i));
+        s.lift = Some(a.clone());
+        s.lists.aim = Some(Aim {
+            to: to.into_iter().collect(),
+            at: Some((b.clone(), true)),
+        });
+    }),
+    ("lists-lanes", |s| lanes(s, Theme::Dark)),
+    ("lists-lanes-light", |s| lanes(s, Theme::Light)),
+    ("lists-view-form", |s| view_form(s, Theme::Dark)),
+    ("lists-view-form-light", |s| view_form(s, Theme::Light)),
+    ("lists-views", |s| at(s, [Act::Go(Screen::Views)])),
+    ("lists-views-light", |s| {
+        at(s, [Act::Theme(Theme::Light), Act::Go(Screen::Views)]);
     }),
     ("palette-1", |s| palette(s, "")),
     ("palette-2", |s| palette(s, "str")),

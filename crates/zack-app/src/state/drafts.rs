@@ -247,10 +247,10 @@ impl State {
                 }
             }
             for (kind, of) in [
-                ("comment", "comments"),
-                ("answer", "answers"),
+                (t!("drafts.comment"), "comments"),
+                (t!("drafts.answer"), "answers"),
                 ("sub-issue", "begun"),
-                ("change", "plans"),
+                (t!("drafts.change"), "plans"),
             ] {
                 for (id, words) in kept[of].as_object().into_iter().flatten() {
                     all.add(kind, &[id, &words.to_string()]);

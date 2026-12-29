@@ -1,9 +1,11 @@
 //! The normalized workspace the views read. Both the demo data and the live replica become a [`Db`].
+use crate::state::lists::By;
 use crate::table::{Marks, Past, Row, Table};
 use crate::theme::Bead;
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet};
 pub use std::sync::Arc;
+pub use zack_proto::Soon;
 use zack_proto::card::{Base, Card, Offer};
 
 /// The six states a person sees. Derived, never stored.
@@ -228,8 +230,33 @@ pub struct Issue {
     pub becomes: String,
     /// Only its owner and their agents see it.
     pub private: bool,
+    /// Its place in the order set by hand. 0 means nobody moved it, see [`Issue::seat`].
+    pub position: f64,
 }
 impl Issue {
+    /// Sorts by the last change, newest first. The server says a time, the sample says "2h".
+    pub fn quiet(&self) -> (u32, std::cmp::Reverse<&str>) {
+        let up = self.up.trim();
+        let unit = match up.chars().last() {
+            Some('m') => 1,
+            Some('h') => 60,
+            Some('d') => 1440,
+            Some('w') => 10080,
+            _ => 0,
+        };
+        let n = up.trim_end_matches(|c: char| !c.is_ascii_digit()).parse();
+        let age = n.unwrap_or(0) * unit;
+        (age, std::cmp::Reverse(if age > 0 { "" } else { up }))
+    }
+    /// Where it stands in the order set by hand. Until somebody moves it, its number counts, so a new
+    /// issue comes last.
+    pub fn seat(&self) -> f64 {
+        let number = || self.id.strip_prefix("Z-")?.parse().ok();
+        match self.position {
+            0.0 => number().unwrap_or(1e12),
+            at => at,
+        }
+    }
     pub fn new(id: &str, title: &str, stored: Stored) -> Self {
         Self {
             id: id.into(),
@@ -264,6 +291,7 @@ impl Issue {
             remote: None,
             becomes: String::new(),
             private: false,
+            position: 0.0,
         }
     }
     pub fn canceled(&self) -> bool {
@@ -642,28 +670,77 @@ pub struct Collection {
     pub last: String,
 }
 
+/// What a list shows. The parts combine: an issue has to fit all of them. Inside one part any of
+/// the named values is enough, only labels have to be there together.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Filter {
-    pub st: Option<St>,
-    pub project: Option<String>,
+    pub st: Vec<St>,
+    pub project: Vec<String>,
+    pub who: Vec<String>,
     /// `Some(true)` is agents, `Some(false)` is people.
     pub agent: Option<bool>,
-    pub label: Option<String>,
+    pub label: Vec<String>,
+    pub prio: Vec<u8>,
+    pub milestone: Option<String>,
+    pub cycle: Option<String>,
+    pub due: Option<Soon>,
+    pub private: bool,
     pub draft: bool,
-    pub high: bool,
 }
 impl Filter {
+    pub const HIGH: [u8; 2] = [4, 3];
+    /// What somebody works on or could start. The server knows it by the stored status.
+    pub const ACTIVE: [St; 4] = [St::Needs, St::Working, St::Blocked, St::Todo];
+
     pub fn is_empty(&self) -> bool {
         *self == Filter::default()
+    }
+    /// The server cannot ask for a state that follows from questions and relations, unless it is
+    /// about all active work.
+    pub fn lasts(&self) -> bool {
+        Self::ACTIVE.iter().all(|s| self.st.contains(s))
+            || self.st.iter().all(|s| s.writes().is_some())
+    }
+}
+
+/// How a list looks: on this device for the lists everybody has, and for everybody in a saved view.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shape {
+    pub board: bool,
+    pub group: By,
+    /// Divides once more: rows across a board, groups inside the groups of a list.
+    pub lanes: By,
+    pub sort: By,
+    /// Columns that stay shut, by [`Db::word`].
+    pub hidden: Vec<String>,
+    /// Sub-issues stand under the issue they belong to.
+    pub nest: bool,
+}
+impl Default for Shape {
+    fn default() -> Self {
+        Self {
+            board: false,
+            group: By::Status,
+            lanes: By::None,
+            sort: By::Priority,
+            hidden: vec![],
+            nest: false,
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedView {
-    pub board: bool,
+    pub id: String,
     pub name: String,
+    /// Name of its picture, one of [`crate::icons::VIEW`].
+    pub icon: String,
+    /// Only for whoever saved it.
+    pub private: bool,
+    pub owner: String,
     pub filter: Filter,
-    pub caption: String,
+    pub shape: Shape,
+    pub remote: Option<Remote>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -930,7 +1007,7 @@ macro_rules! named {
 }
 named!(
     Who by id, Project by id, Agent by id, Issue by id, Ask by id, Quiet by id, Collection by name,
-    Lease by id, SavedView by name, Page by id, Contact by id, Label by id, Cycle by id
+    Lease by id, SavedView by id, Page by id, Contact by id, Label by id, Cycle by id
 );
 /// The same step for every table of two workspaces.
 macro_rules! tables {
@@ -1042,6 +1119,11 @@ impl Db {
     pub fn project(&self, id: &str) -> Option<&Project> {
         let mut all = self.projects.iter();
         all.find(|p| p.id == id || is(p.remote.as_ref(), id))
+    }
+    /// A milestone and the project it belongs to.
+    pub fn milestone(&self, id: &str) -> Option<(&Project, &Milestone)> {
+        let mut all = self.projects.iter();
+        all.find_map(|p| Some((p, p.milestones().find(|m| !id.is_empty() && m.id == id)?)))
     }
     pub fn archive_issues(&mut self, which: impl Fn(&Issue) -> bool) {
         let gone: Vec<_> = self.issues.iter().filter(|i| which(i)).cloned().collect();
@@ -1273,12 +1355,28 @@ impl Db {
         l
     }
     pub fn matches(&self, i: &Issue, f: &Filter) -> bool {
-        f.st.is_none_or(|s| s == i.st)
-            && f.project.as_ref().is_none_or(|p| *p == i.project)
+        let any = |of: &[String], id: &String| of.is_empty() || of.contains(id);
+        let same = |of: &Option<String>, id: &String| of.as_ref().is_none_or(|x| x == id);
+        (f.st.is_empty() || f.st.contains(&i.st))
+            && (f.prio.is_empty() || f.prio.contains(&i.prio))
+            && any(&f.project, &i.project)
+            && any(&f.who, &i.who)
+            && same(&f.milestone, &i.milestone)
+            && same(&f.cycle, &i.cycle)
             && f.agent.is_none_or(|a| a != self.is_human(&i.who))
-            && f.label.as_ref().is_none_or(|l| i.labels.contains(l))
+            && f.label.iter().all(|l| i.labels.contains(l))
+            && f.due.is_none_or(|soon| self.is_due(i, soon))
             && (!f.draft || i.draft)
-            && (!f.high || i.prio >= 3)
+            && (!f.private || i.private)
+    }
+    /// Open work whose day is over, or comes in the next seven.
+    fn is_due(&self, i: &Issue, soon: Soon) -> bool {
+        let day = i.due.as_ref().filter(|_| i.st != St::Done);
+        day.is_some_and(|d| match (d.day - self.timeline.today, soon) {
+            (..0, Soon::Overdue) => true,
+            (0..7, Soon::Week) => true,
+            _ => false,
+        })
     }
 
     /// Whether an open issue has to be done before this one.

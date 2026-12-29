@@ -994,7 +994,13 @@ impl State {
             self.write_page(&p.id, None, &text, Some(&new));
         }
     }
-    pub(super) fn new_page(&mut self, parent: Option<&str>, title: &str, md: String, private: bool) -> String {
+    pub(super) fn new_page(
+        &mut self,
+        parent: Option<&str>,
+        title: &str,
+        md: String,
+        private: bool,
+    ) -> String {
         let slug = self.free_slug(parent, if title.is_empty() { "untitled" } else { title });
         let title = if title.is_empty() { "Untitled" } else { title };
         let remote = self.live.is_some().then(|| Remote {

@@ -41,6 +41,18 @@ fn agent(id: &str, state: AgentState, on: &str, machine: &str, wake: &str, acces
         heard: None,
     }
 }
+fn view(name: &str, icon: &str, filter: Filter) -> SavedView {
+    SavedView {
+        id: s(name),
+        name: s(name),
+        icon: s(icon),
+        private: false,
+        owner: s("leo"),
+        filter,
+        shape: Shape::default(),
+        remote: None,
+    }
+}
 fn stand(by: &str, at: &str, done: &str, next: &str, needs: &str) -> Option<Stand> {
     Some(Stand {
         by: s(by),
@@ -221,34 +233,31 @@ pub fn db() -> Db {
         .into(),
         label_ids: Default::default(),
         views: vec![
-            SavedView {
-                board: false,
-                name: s(t!("demo.agent_drafts")),
-                filter: Filter {
+            view(
+                t!("demo.agent_drafts"),
+                "bolt",
+                Filter {
                     draft: true,
                     ..Filter::default()
                 },
-                caption: s(t!("demo.drafts_waiting_for_approval")),
-            },
-            SavedView {
-                board: false,
-                name: s(t!("demo.checkout_agents")),
-                filter: Filter {
-                    project: Some(s("checkout")),
+            ),
+            view(
+                t!("demo.checkout_agents"),
+                "project",
+                Filter {
+                    project: vec![s("checkout")],
                     agent: Some(true),
                     ..Filter::default()
                 },
-                caption: s(t!("demo.checkout_assigned_to_agents")),
-            },
-            SavedView {
-                board: false,
-                name: s(t!("demo.high_and_urgent")),
-                filter: Filter {
-                    high: true,
+            ),
+            view(
+                t!("demo.high_and_urgent"),
+                "signal",
+                Filter {
+                    prio: Filter::HIGH.into(),
                     ..Filter::default()
                 },
-                caption: s(t!("demo.priority_high_or_urgent")),
-            },
+            ),
         ]
         .into(),
         pages: pages().into_iter().map(Arc::new).collect(),
@@ -266,11 +275,21 @@ pub fn db() -> Db {
             .to_vec()
             .into(),
         cycles: vec![
-            cycle("c-26", "Cycle 26", t!("demo.dec_7_to_dec_20"), [36, 49]),
-            cycle("c-27", "Cycle 27", t!("demo.dec_21_to_jan_3"), [50, 63]),
+            cycle(
+                "c-26",
+                t!("demo.cycle_26"),
+                t!("demo.dec_7_to_dec_20"),
+                [36, 49],
+            ),
+            cycle(
+                "c-27",
+                t!("demo.cycle_27"),
+                t!("demo.dec_21_to_jan_3"),
+                [50, 63],
+            ),
             cycle(
                 "c-28",
-                "Cycle 28",
+                t!("linear-lists.cycle_28"),
                 t!("linear-edit.jan_4_to_jan_17"),
                 [64, 77],
             ),

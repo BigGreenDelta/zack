@@ -389,7 +389,7 @@ impl Pending {
             "issue.comment" => vec![&v["body"]],
             "page.save" => vec![&v["title"], &v["markdown"]],
             "project.save" => vec![&v["name"], &v["goal"]],
-            "milestone.save" | "cycle.save" | "label.save" => vec![&v["name"]],
+            "milestone.save" | "cycle.save" | "label.save" | "view.save" => vec![&v["name"]],
             "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
             "note.save" => vec![&v["text"]],
             "request.ask" => vec![&v["question"]],
@@ -508,6 +508,7 @@ pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("milestone.save", "milestone"),
     ("cycle.save", "cycle"),
     ("label.save", "label"),
+    ("view.save", "saved_view"),
 ];
 pub(crate) fn replacement(op: &str) -> Option<&'static str> {
     REPLACEMENTS
@@ -1694,8 +1695,8 @@ mod tests {
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
-        let other_writes = "session.beat event.undo view.save issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
-        let other_rows = "actor agent_session saved_view issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
+        let other_writes = "session.beat event.undo issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save";
+        let other_rows = "actor agent_session issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
         assert_eq!(
@@ -1718,7 +1719,7 @@ mod tests {
             let (field, first, last) = match op {
                 "issue.update" => ("title", "First", "Last"),
                 "issue.transition" => ("status", "todo", "done"),
-                "project.save" | "milestone.save" | "cycle.save" | "label.save" => {
+                "project.save" | "milestone.save" | "cycle.save" | "label.save" | "view.save" => {
                     ("name", "First", "Last")
                 }
                 "page.save" => ("markdown", "First", "Last"),

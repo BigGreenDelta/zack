@@ -122,7 +122,7 @@ async fn tasks(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<Vec<Task>, ErrorCode>
         " AND NOT EXISTS(SELECT FROM connections o JOIN work_folders x ON x.workspace_id=$1 AND x.connection_id=o.id
               WHERE o.workspace_id=$1 AND o.id=began.connection_id AND o.id<>$5 AND o.revoked_at IS NULL
                 AND o.starts_work AND x.project_id=i.project_id)
-         ORDER BY array_position(ARRAY['urgent','high','medium','low','none'],i.priority),i.number LIMIT $6"
+         ORDER BY array_position(ARRAY['urgent','high','medium','low','none'],i.priority),COALESCE(NULLIF(i.position,0),i.number),i.number LIMIT $6"
     ))
     .bind(viewer.workspace)
     .bind(viewer.actor)

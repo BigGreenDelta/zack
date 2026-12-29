@@ -554,7 +554,7 @@ fn a_list_alone_can_always_become_a_board() {
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
             rt.frame(0.1);
-            let on = rt.state.board || rt.state.contacts.board;
+            let on = rt.state.is_board() || rt.state.contacts.board;
             assert!(on, "{what}: a press does nothing");
         }
     }
@@ -571,9 +571,9 @@ fn every_filter_can_be_reached_beside_an_open_issue() {
             let rt = zoomed(size, steps, |s| {
                 s.apply(Act::Go(Screen::Issues));
                 s.apply(Act::SetFilter(Filter {
-                    st: Some(St::Needs),
-                    project: Some("checkout".into()),
-                    high: true,
+                    st: vec![St::Needs],
+                    project: vec!["checkout".into()],
+                    prio: Filter::HIGH.into(),
                     ..Filter::default()
                 }));
                 if open {
@@ -708,9 +708,9 @@ fn growing() -> Vec<(&'static str, Box<Runtime<State>>)> {
         }
         s.apply(Act::Go(Screen::Issues));
         s.apply(Act::SetFilter(Filter {
-            st: Some(one.st),
-            project: Some(one.project),
-            high: true,
+            st: vec![one.st],
+            project: vec![one.project],
+            prio: Filter::HIGH.into(),
             ..Filter::default()
         }));
     });

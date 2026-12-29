@@ -2608,33 +2608,166 @@ pub fn snooze_time(z: Snooze) -> String {
         .to_rfc3339()
 }
 
-pub fn view_input(name: &str, f: &Filter, board: bool, db: &Db) -> Value {
+/// A saved view as `view.save` takes it: all of it, because a save replaces the whole view.
+pub fn view_input(v: &SavedView, db: &Db) -> Value {
+    let f = &v.filter;
     let mut q = json!({});
-    if let Some(s) = f.st.and_then(St::writes) {
-        q["status"] = json!([s.wire()]);
+    if !f.st.is_empty() {
+        let active = Filter::ACTIVE.iter().all(|s| f.st.contains(s));
+        let mut st = vec![];
+        for s in &f.st {
+            st.extend(match s {
+                St::Working => vec!["in_progress", "in_review"],
+                St::Todo => vec!["todo"],
+                St::Backlog => vec!["backlog", "triage"],
+                St::Done => vec!["done", "canceled"],
+                // They follow from questions and relations, so only all active work has them.
+                St::Needs | St::Blocked => vec![],
+            });
+        }
+        if active || !st.is_empty() {
+            q["status"] = json!(st);
+        }
     }
-    if let Some(p) = f
-        .project
-        .as_ref()
-        .and_then(|p| db.project(p))
-        .and_then(|p| p.remote.as_ref())
-    {
-        q["project"] = json!(p.id);
+    let ids = |all: Vec<Option<&Remote>>| -> Vec<String> {
+        all.into_iter().flatten().map(|r| r.id.clone()).collect()
+    };
+    let project = |p: &String| db.project(p).and_then(|p| p.remote.as_ref());
+    let person = |w: &String| db.person(w).and_then(|w| w.remote.as_ref());
+    // One goes where versions before this look for it.
+    for (one, many, ids) in [
+        (
+            "project",
+            "projects",
+            ids(f.project.iter().map(project).collect()),
+        ),
+        (
+            "assignee",
+            "assignees",
+            ids(f.who.iter().map(person).collect()),
+        ),
+    ] {
+        match &ids[..] {
+            [] => {}
+            [id] => q[one] = json!(id),
+            ids => q[many] = json!(ids),
+        }
     }
-    if let Some(id) = f.label.as_ref().and_then(|l| db.label_ids.get(l)) {
-        q["labels"] = json!([id]);
+    let labels: Vec<_> = f.label.iter().filter_map(|l| db.label_ids.get(l)).collect();
+    if !labels.is_empty() {
+        q["labels"] = json!(labels);
+    }
+    if !f.prio.is_empty() {
+        let all = f.prio.iter().map(|p| PRIORITY_WIRE[*p as usize]);
+        q["priority"] = json!(all.collect::<Vec<_>>());
     }
     if let Some(a) = f.agent {
         q["assignee_kind"] = json!(if a { "agent" } else { "human" });
     }
+    let milestone = f.milestone.as_ref().and_then(|m| db.milestone(m));
+    if let Some(r) = milestone.and_then(|(_, m)| m.remote.as_ref()) {
+        q["milestone"] = json!(r.id);
+    }
+    let cycle = f
+        .cycle
+        .as_ref()
+        .and_then(|c| db.cycles.iter().find(|x| x.id == *c));
+    if let Some(r) = cycle.and_then(|c| c.remote.as_ref()) {
+        q["cycle"] = json!(r.id);
+    }
+    if let Some(soon) = f.due {
+        q["due"] = json!(soon);
+    }
+    if f.private {
+        q["scope"] = json!("private");
+    }
     if f.draft {
         q["include_drafts"] = json!(true);
     }
-    if f.high {
-        q["priority"] = json!(["high", "urgent"]);
+    let mut input = json!({"id": v.id, "expected": "0", "name": v.name, "filter": q,
+        "layout": if v.shape.board { "board" } else { "list" },
+        "visibility": if v.private { "private" } else { "workspace" },
+        "display": v.shape.wire()});
+    if !v.icon.is_empty() {
+        input["icon"] = json!(v.icon);
     }
-    json!({"id": uuid::Uuid::new_v4(), "expected": "0", "name": name, "filter": q,
-        "layout": if board { "board" } else { "list" }, "visibility": "workspace"})
+    input
+}
+/// The filter and the look of a saved view, from its row.
+fn read_view(r: &Row, db: &Db, projects: &HashMap<String, String>) -> SavedView {
+    let f = &r.data["filter"];
+    let list = |k: &str| -> Vec<String> {
+        let all = f[k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        all.map(Into::into).collect()
+    };
+    // One value has a field of its own.
+    let any = |one: &str, many: &str| {
+        let mut all = list(many);
+        all.extend(f[one].as_str().map(Into::into));
+        all
+    };
+    let status: Vec<_> = list("status")
+        .iter()
+        .filter_map(|s| Stored::parse(s))
+        .collect();
+    let active = [Stored::Todo, Stored::InProgress, Stored::InReview];
+    let mut st: Vec<St> = vec![];
+    if active.iter().all(|s| status.contains(s)) {
+        st.extend(Filter::ACTIVE);
+    }
+    for s in status.into_iter().map(Stored::plain) {
+        if !st.contains(&s) {
+            st.push(s);
+        }
+    }
+    let people = any("assignee", "assignees");
+    let label = |id: &String| {
+        db.labels
+            .iter()
+            .find(|l| l.id == *id)
+            .map(|l| l.name.clone())
+    };
+    let prio = |p: &String| PRIORITY_WIRE.iter().position(|x| x == p).map(|n| n as u8);
+    let mut prio: Vec<u8> = list("priority").iter().filter_map(prio).collect();
+    prio.sort_by(|a, b| b.cmp(a));
+    let own = |id: &String| projects.get(id.as_str()).cloned().unwrap_or(id.clone());
+    let filter = Filter {
+        st,
+        project: any("project", "projects").iter().map(own).collect(),
+        who: people
+            .iter()
+            .map(|id| db.person(id).map_or(id.clone(), |w| w.id.clone()))
+            .collect(),
+        agent: f["assignee_kind"].as_str().map(|k| k == "agent"),
+        label: list("labels").iter().filter_map(label).collect(),
+        prio,
+        milestone: f["milestone"].as_str().map(Into::into),
+        cycle: f["cycle"].as_str().map(Into::into),
+        due: serde_json::from_value(f["due"].clone()).ok(),
+        private: f["scope"] == "private",
+        draft: f["include_drafts"] == true,
+    };
+    let text = |k: &str| r.data[k].as_str().unwrap_or_default().to_string();
+    let display = serde_json::from_value(r.data["display"].clone()).unwrap_or_default();
+    SavedView {
+        id: r.id.clone(),
+        name: text("name"),
+        icon: text("icon"),
+        private: r.data["visibility"] == "private",
+        owner: db
+            .person(&text("owner"))
+            .map_or(String::new(), |w| w.id.clone()),
+        filter,
+        shape: Shape::read(display, r.data["layout"] == "board"),
+        remote: Some(Remote {
+            id: r.id.clone(),
+            rev: r.rev.clone(),
+        }),
+    }
 }
 
 /// Replica rows with the writes that are still on their way, so a restart or a pull never loses an edit.
@@ -2717,7 +2850,7 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                     data,
                 }));
             }
-            "milestone.save" | "cycle.save" | "label.save" => {
+            "milestone.save" | "cycle.save" | "label.save" | "view.save" => {
                 if at.is_none() {
                     add(&mut rows, p.input.clone());
                     continue;
@@ -3176,6 +3309,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         i.who = person(&d["assignee"]);
         i.due = due(&d["due_on"]);
         i.planned = due(&d["planned_on"]);
+        i.position = d["position"].as_f64().unwrap_or_default();
         i.milestone = s(&d["milestone"]);
         i.cycle = s(&d["cycle"]);
         i.expires = due(&d["expires_at"]);
@@ -3884,29 +4018,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         }));
     }
     db.place_pages();
-    for r in all("saved_view") {
-        let f = &r.data["filter"];
-        let list = |k: &str| f[k].as_array().cloned().unwrap_or_default();
-        let filter = Filter {
-            st: list("status")
-                .first()
-                .and_then(Value::as_str)
-                .and_then(Stored::parse)
-                .map(Stored::plain),
-            project: f["project"].as_str().and_then(|p| projects.get(p)).cloned(),
-            agent: f["assignee_kind"].as_str().map(|k| k == "agent"),
-            label: list("labels")
-                .first()
-                .and_then(|l| labels.get(l.as_str()?).cloned()),
-            draft: f["include_drafts"] == true,
-            high: list("priority").iter().any(|p| p == "high"),
-        };
-        db.views.push(SavedView {
-            board: r.data["layout"] == "board",
-            name: s(&r.data["name"]),
-            filter,
-            caption: String::new(),
-        });
+    for r in all("saved_view").filter(|r| r.data["archived"] != true) {
+        let view = read_view(r, &db, &projects);
+        db.views.push(view);
     }
     let gone: HashSet<&str> = archived("issue").map(|r| r.id.as_str()).collect();
     db.archive_issues(|i| i.remote.as_ref().is_some_and(|r| gone.contains(&*r.id)));
