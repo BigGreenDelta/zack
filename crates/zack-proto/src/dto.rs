@@ -1032,6 +1032,14 @@ record! {
 pub enum RequestBody {
     Ask {
         question: String,
+        /// What the question is about, in full: a command, a plan, what each option means.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "String")]
+        detail: Option<String>,
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
@@ -1059,6 +1067,21 @@ pub enum RequestBody {
         /// More than one of the options can be the answer.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         several: bool,
+        /// How many of them, where it is not just one or more.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "u8")]
+        at_least: Option<u8>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present"
+        )]
+        #[schemars(with = "u8")]
+        at_most: Option<u8>,
     },
     Handoff {
         #[serde(
@@ -2013,6 +2036,15 @@ record! {
         #[serde(deserialize_with = "text::<_, 4000>")]
         #[schemars(length(max = 4000))]
         pub question: String,
+        /// What the question is about, for example a plan. It stands below the question, in full.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_text::<_, 16000>"
+        )]
+        #[schemars(with = "String")]
+        #[schemars(length(max = 16000))]
+        pub detail: Option<String>,
         pub options: Option<Vec<String>>,
         #[serde(
             default,
@@ -2036,6 +2068,11 @@ record! {
         /// The person may pick more than one option. The answer names them all, with commas between.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pub several: bool,
+        /// Only with `several`: the person picks at least and at most this many.
+        #[schemars(range(min = 1, max = 100))]
+        pub at_least: Option<u8>,
+        #[schemars(range(min = 1, max = 100))]
+        pub at_most: Option<u8>,
         pub deadline: Time,
     }
 }

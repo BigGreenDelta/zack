@@ -1301,8 +1301,9 @@ fn confirm(s: &State, a: &Ask, room: f32) -> El {
         .filter(|o| o.on)
         .map(|o| o.label.as_str())
         .collect();
-    let label = if on_.is_empty() {
-        "Pick at least one".into()
+    let takes = a.pick.takes(on_.len());
+    let label = if !takes {
+        a.pick.says()
     } else {
         // They stand above in full. A name that does not fit is not repeated here.
         let names = format!("Confirm {}", on_.join(", "));
@@ -1326,6 +1327,6 @@ fn confirm(s: &State, a: &Ask, room: f32) -> El {
     .radius(8.0);
     row()
         .mt(12.0)
-        .child(if on_.is_empty() { b.opacity(0.45) } else { b })
+        .child(if takes { b } else { b.opacity(0.45) })
         .child(el())
 }

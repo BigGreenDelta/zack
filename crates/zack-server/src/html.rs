@@ -43,6 +43,7 @@ use zack_proto::{
     ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
     card::{self, Base, Card, Named, Offer},
     operation,
+    pick::Pick,
 };
 
 /// Every page stays strictly below this many uncompressed UTF-8 bytes.
@@ -1065,6 +1066,8 @@ struct Decision {
     notice: bool,
     /// More than one of the options can be the answer.
     several: bool,
+    /// How many of them.
+    pick: Pick,
     /// Where the record itself is shown on the web, and what it is called there.
     record: Option<(String, &'static str)>,
     /// What changes, and whether this card may approve it.
@@ -1434,6 +1437,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         recommended: field("recommended"),
         notice: body["notice"] == true,
         several: body["several"] == true,
+        pick: Pick::of(&body),
         record: None,
         card: Card::new(Base::Same),
         said: row.get("said"),
@@ -1515,6 +1519,7 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
     match kind {
         Kind::Ask => {
             found.question = field("question").unwrap_or_default();
+            found.context.extend(field("detail"));
             found.options = body["options"]
                 .as_array()
                 .into_iter()
@@ -1826,6 +1831,7 @@ async fn proposal(
         recommended: None,
         notice: false,
         several: false,
+        pick: Pick::default(),
         record: match op {
             "issue.update" | "issue.transition" => Some((format!("/issues/{target_id}"), "issue")),
             "page.save" if exists => Some((format!("/wiki/{target_id}"), "page")),
@@ -2060,6 +2066,9 @@ fn card(
                     issue.number
                 );
             }
+            if d.several {
+                let _ = write!(out, "<p class=\"fine\">{}</p>", d.pick.says());
+            }
             for (n, option) in d.options.iter().enumerate() {
                 if d.several {
                     let _ = write!(
@@ -2172,7 +2181,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
             let on = |(n, _): &(usize, &String)| form.ticks.contains_key(&format!("on{n}"));
             let picked = d.options.iter().enumerate().filter(on);
             let picked: Vec<_> = picked.map(|(_, text)| text.as_str()).collect();
-            if picked.is_empty() {
+            if !d.pick.takes(picked.len()) {
                 return Err(ErrorCode::InvalidInput);
             }
             let text = picked.join(", ");
@@ -2656,6 +2665,7 @@ mod tests {
             recommended: None,
             notice: false,
             several: false,
+            pick: Pick::default(),
             record: None,
             card: Card::new(Base::Same),
             said: None,
@@ -2689,6 +2699,7 @@ mod tests {
         assert!(matches!(press(&d, "several", None), Ok(None)));
         d.several = true;
         d.options = ["A", "B", "C"].map(String::from).into();
+        d.pick = Pick::new(Some(2), None, 3);
         assert!(press(&d, "several", None).is_err());
         let form = Form {
             action: "several".into(),

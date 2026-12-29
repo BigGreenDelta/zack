@@ -889,7 +889,7 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                     && app.config.slack_signing_secret.is_some()
                 {
                     if let Some(labels) = labels
-                        // The page takes several answers, a button only one.
+                        // The window takes several answers, a button only one.
                         && body["several"] != true
                         && labels.len() <= 23
                         && labels.iter().all(|s| s.chars().count() <= 75)
@@ -899,13 +899,18 @@ async fn render(app: &App, tx: &mut Tx<'_>, j: &Job, existing: bool) -> Result<V
                                 "action_id":format!("zack.answer.{i}"),"value":answer_value(app,j.id,r.get("rev"),&body,i)}));
                         }
                     }
-                    buttons.push(json!({"type":"button","text":{"type":"plain_text","text":"Write an answer"},
+                    let write = match super::picks(&body) {
+                        Some(_) => "Pick answers",
+                        None => "Write an answer",
+                    };
+                    buttons.push(json!({"type":"button","text":{"type":"plain_text","text":write},
                         "action_id":"zack.write","value":answer_value(app,j.id,r.get("rev"),&body,WRITE)}));
                 }
-                body["question"]
-                    .as_str()
-                    .ok_or(Skip("invalid_question"))?
-                    .to_owned()
+                let question = body["question"].as_str().ok_or(Skip("invalid_question"))?;
+                match body["detail"].as_str() {
+                    Some(detail) => format!("{question}\n\n{detail}"),
+                    None => question.to_owned(),
+                }
             } else {
                 "A private question needs your answer.".into()
             }

@@ -52,7 +52,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 30 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
 | 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
 | 32 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
-| 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,deadline:Time` | `Request` | zack_write |
+| 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,detail?:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,at_least?:uint,at_most?:uint,deadline:Time` | `Request` | zack_write |
 | 34 | `request.handoff` | write | `id:Id,issue?:Id,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
 | 35 | `request.claim` | write | `V` | `Request` | zack_write |
 | 36 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_write |
@@ -160,7 +160,7 @@ RequestState = pending | open | pending_release | released | fallback | answered
 Request = Row + {kind:ask|handoff|takeover|approval|key,state:RequestState,from:Id,
   to?:Id,issue?:Id,deadline?:Time,body:RequestBody,card?:Card,outcome?:Outcome,late_at?:Time,url:str,
   key_batch_id?:Id,snoozed_until?:Time}
-RequestBody = ask(question:str,options?:str[],recommended?:str,fallback?:str,several?:bool)
+RequestBody = ask(question:str,detail?:str,options?:str[],recommended?:str,fallback?:str,several?:bool,at_least?:uint,at_most?:uint)
   | handoff(target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form)
   | takeover(parent:Id,instruction:str,where:str) | approval(changes:Change[]) | key(batch_id:Id)
   | restricted(capability?:str)

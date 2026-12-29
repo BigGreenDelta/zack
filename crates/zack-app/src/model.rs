@@ -4,7 +4,10 @@ use crate::theme::Bead;
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet};
 pub use std::sync::Arc;
-use zack_proto::card::{Base, Card, Offer};
+use zack_proto::{
+    card::{Base, Card, Offer},
+    pick::Pick,
+};
 
 /// The six states a person sees. Derived, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -524,6 +527,8 @@ pub struct Ask {
     pub key: String,
     pub collection: String,
     pub opts: Vec<Opt>,
+    /// How many of them, for a question with several answers.
+    pub pick: Pick,
     /// Only for a suggestion.
     pub suggested: Option<Suggested>,
     pub keys: Vec<KeyAsk>,

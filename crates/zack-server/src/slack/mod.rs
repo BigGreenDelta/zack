@@ -3,7 +3,8 @@
 mod delivery;
 mod settings;
 
-use crate::{App, db, keys::sha256, sync::advance};
+use crate::{App, db, keys::sha256, sync::advance, webhooks::window_error};
+use axum::response::Response;
 pub(crate) use delivery::{audience, enabled_for, health, run, verify_answer};
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -14,6 +15,7 @@ use zack_core::{Principal, Tx};
 use zack_proto::{
     ErrorCode::{self, *},
     Id, Secret,
+    pick::Pick,
 };
 use zack_vault::{
     VaultRoot,
@@ -393,19 +395,88 @@ pub(crate) async fn disable(
 // A distinct signed action, outside the range of option indexes.
 pub(crate) const WRITE: usize = u32::MAX as usize;
 
+/// How the block with the ticks is named, followed by at least and at most how many, and of how many.
+const PICK: &str = "pick:";
+/// The options that the window draws with a tick each. Slack takes ten with up to 75 letters, and what
+/// it cannot show as it is stays a text to write.
+pub(crate) fn picks(question: &Value) -> Option<Vec<&str>> {
+    let all = question["options"].as_array()?.iter().map(Value::as_str);
+    let all: Vec<&str> = all.collect::<Option<_>>()?;
+    let fits = |o: &&str| o.chars().count() <= 75 && crate::spelled(o) == **o;
+    let several = question["several"] == true && all.len() <= 10;
+    (several && all.iter().all(fits)).then_some(all)
+}
+/// The answer in a window that somebody sent, or what is wrong with it.
+pub(crate) fn written(view: &Value) -> Result<String, Response> {
+    let values = &view["state"]["values"];
+    let own = values["answer"]["text"]["value"].as_str();
+    let own = own.unwrap_or_default();
+    let blocks = values.as_object().into_iter().flatten();
+    let ticked = blocks.filter_map(|(name, block)| Some((name, name.strip_prefix(PICK)?, block)));
+    let mut said = vec![];
+    for (name, limits, block) in ticked {
+        let on = block["several"]["selected_options"].as_array();
+        let on = on.into_iter().flatten();
+        said.extend(on.filter_map(|o| o["text"]["text"].as_str()));
+        let mut limits = limits.split(':').map(|n| n.parse().ok());
+        let mut next = || limits.next().flatten();
+        let (least, most, of) = (next(), next(), next().unwrap_or(0));
+        let pick = Pick::new(least, most, of as usize);
+        // Own words alone are an answer too.
+        if (!said.is_empty() || own.trim().is_empty()) && !pick.takes(said.len()) {
+            return Err(window_error(name, &format!("{}.", pick.says())));
+        }
+    }
+    said.extend(Some(own).filter(|own| !own.trim().is_empty()));
+    let text = said.join(", ");
+    if text.trim().is_empty()
+        || text.chars().count() > 4000
+        || own.chars().count() > 3000
+        || text.contains('\0')
+    {
+        return Err(window_error(
+            "answer",
+            "Enter an answer of up to 3,000 characters.",
+        ));
+    }
+    Ok(text)
+}
+
 pub(crate) async fn open_answer(
     app: &App,
     connector: &PgRow,
     trigger: &str,
     metadata: String,
+    question: &Value,
 ) -> Result<(), ErrorCode> {
     let bot = token(app.core.root.as_ref().ok_or(Unavailable)?, connector)?;
+    let mut blocks = vec![];
+    if let Some(options) = picks(question) {
+        let options = options.iter().enumerate();
+        let options: Vec<Value> = options
+            .map(
+                |(n, text)| json!({"text":{"type":"plain_text","text":text},"value":n.to_string()}),
+            )
+            .collect();
+        let pick = Pick::of(question);
+        let limits = format!("{PICK}{}:{}:{}", pick.least, pick.most, pick.of);
+        blocks.push(json!({"type":"input","block_id":limits,"optional":true,
+            "label":{"type":"plain_text","text":pick.says()},
+            "element":{"type":"checkboxes","action_id":"several","options":options}}));
+    }
+    let own = if blocks.is_empty() {
+        "Answer"
+    } else {
+        "Or in your own words"
+    };
+    blocks.push(json!({"type":"input","block_id":"answer","optional":!blocks.is_empty(),
+        "label":{"type":"plain_text","text":own},
+        "element":{"type":"plain_text_input","action_id":"text","multiline":true,"max_length":3000}}));
     let view = json!({
         "type":"modal", "callback_id":"zack.write", "private_metadata":metadata,
         "title":{"type":"plain_text","text":"Write an answer"},
         "submit":{"type":"plain_text","text":"Send"},
-        "blocks":[{"type":"input","block_id":"answer","label":{"type":"plain_text","text":"Answer"},
-            "element":{"type":"plain_text_input","action_id":"text","multiline":true,"max_length":3000}}]
+        "blocks":blocks
     });
     app.slack
         .call(

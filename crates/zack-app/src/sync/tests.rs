@@ -5144,6 +5144,20 @@ fn a_question_for_several_answers_is_drawn_with_ticks() {
     ask.data["body"]["several"] = json!(true);
     let db = project(all, today(), Some(U1.parse().unwrap()));
     assert_eq!(db.inbox[0].kind, AskKind::Multi);
+    assert_eq!(db.inbox[0].pick.says(), "Pick at least one");
+    let mut all = rows();
+    let ask = all.iter_mut().find(|r| r.id == Q1).unwrap();
+    ask.data["body"]["several"] = json!(true);
+    ask.data["body"]["at_least"] = json!(2);
+    let mut s = State::mock();
+    s.db = project(all, today(), Some(U1.parse().unwrap()));
+    let id = s.db.inbox[0].id.clone();
+    let mut tx = Tx::default();
+    s.run(Act::Tick(id.clone(), 0), &mut tx);
+    s.run(Act::Choose(id.clone(), 0), &mut tx);
+    // One is too few, so the card stays and says it.
+    assert!(s.db.inbox.iter().any(|a| a.id == id));
+    assert_eq!(s.toast.as_ref().unwrap().text, "Pick 2 first.");
 }
 
 /// An agent at work whose computer sends signs all the time, but which said nothing since then.

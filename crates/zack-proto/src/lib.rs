@@ -8,6 +8,7 @@ pub mod house;
 pub mod loopback;
 pub mod mark;
 pub mod origin;
+pub mod pick;
 pub mod place;
 pub mod proof;
 pub mod registry;

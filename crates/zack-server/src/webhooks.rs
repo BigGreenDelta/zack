@@ -960,12 +960,10 @@ async fn actions(State(app): AppRef, request: Request) -> Result<Response, Probl
             return Err(ErrorCode::Forbidden.into());
         }
         let nonce = delivery_id(view["id"].as_str())?;
-        let answer = view["state"]["values"]["answer"]["text"]["value"]
-            .as_str()
-            .unwrap_or_default();
-        if answer.trim().is_empty() || answer.chars().count() > 3000 || answer.contains('\0') {
-            return Ok(answer_error("Enter an answer of up to 3,000 characters."));
-        }
+        let answer = match crate::slack::written(view) {
+            Ok(answer) => answer,
+            Err(why) => return Ok(why),
+        };
         // Slack changes trigger_id and view.hash when someone resubmits the same view.
         // The raw request was signed. Only the identity of the answer needs to be stable.
         let submission = object!([
@@ -1154,9 +1152,13 @@ struct Tap {
 const STALE_ANSWER: &str = "This question changed. Open the latest card.";
 
 fn answer_error(message: &str) -> Response {
+    window_error("answer", message)
+}
+/// What is wrong, below the block of the window that it is about.
+pub(crate) fn window_error(block: &str, message: &str) -> Response {
     json(
         200,
-        object!({"response_action":"errors","errors":{"answer":message}}).to_string(),
+        object!({"response_action":"errors","errors":{block:message}}).to_string(),
     )
 }
 
@@ -1246,7 +1248,8 @@ async fn store_button(
     let ws = app.home().await?.ok_or(Forbidden)?;
     let mut tx = app.scoped(ws, Id::nil()).await?;
     let row=sqlx::query(&format!(
-        "SELECT c.*,o.recipient FROM notification_outbox o
+        "SELECT c.*,o.recipient,(SELECT q.body FROM requests q WHERE q.workspace_id=o.workspace_id
+             AND o.item='request:'||q.id::text) AS question FROM notification_outbox o
          JOIN workspaces w ON w.id=o.workspace_id AND w.slack_active
            AND o.recipient=ANY(w.slack_people)
          JOIN connectors c ON c.workspace_id=o.workspace_id AND c.id=o.connector_id AND c.enabled AND c.archived_at IS NULL
@@ -1272,14 +1275,14 @@ async fn store_button(
             settle(&mut tx, ws, id, "processed").await?;
             tx.commit().await.map_err(db)?;
             let metadata = object!([token, channel, ts]).to_string();
-            crate::slack::open_answer(app, &row, trigger, metadata).await?;
+            let question: Option<Value> = row.get("question");
+            crate::slack::open_answer(app, &row, trigger, metadata, &question.unwrap_or_default())
+                .await?;
         }
         return Ok(None);
     }
     let sealed = if submitting {
-        let text = payload["view"]["state"]["values"]["answer"]["text"]["value"]
-            .as_str()
-            .ok_or(InvalidInput)?;
+        let text = crate::slack::written(&payload["view"]).map_err(|_| InvalidInput)?;
         Some(b64(&app.keys.seal(
             "slack.answer",
             &[ws.as_bytes(), outbox.as_bytes(), nonce.as_bytes()],

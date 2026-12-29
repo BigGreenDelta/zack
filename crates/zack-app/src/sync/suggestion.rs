@@ -94,6 +94,7 @@ pub(super) fn card(
         suggested: Some(suggested),
         keys: vec![],
         facts: vec![],
+        pick: Default::default(),
         minutes: None,
         remote: Some(Remote {
             id: r.id.clone(),

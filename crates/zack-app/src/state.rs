@@ -1253,8 +1253,9 @@ impl State {
             // The card goes when the decision arrives.
             return self.say("Release it in your browser", ToastAct::None);
         }
-        if ask.kind == AskKind::Multi && text.is_none() && !ask.opts.iter().any(|o| o.on) {
-            return self.warn("Pick at least one answer first.", ToastAct::None);
+        let picked = ask.opts.iter().filter(|o| o.on).count();
+        if ask.kind == AskKind::Multi && text.is_none() && !ask.pick.takes(picked) {
+            return self.warn(format!("{} first.", ask.pick.says()), ToastAct::None);
         }
         if text.is_none() && ask.kind == AskKind::Keys && choice == 0 && !ticked {
             return self.warn("Select a key first.", ToastAct::None);

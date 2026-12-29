@@ -20,7 +20,7 @@ mod pages;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 pub use zack_proto::origin::canonical as canonical_origin;
-use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, proof};
+use zack_proto::{ErrorCode, Id, Seq, origin::is_loopback, pick::Pick, proof};
 
 mod suggestion;
 const CHANGED_DECISION: &str =
@@ -3414,7 +3414,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                         _ => format!("Without an answer it continues with: {f}"),
                     })
                     .unwrap_or_default();
-                (s(&b["question"]), note, o, vec![])
+                let about = [s(&b["detail"]), note];
+                let about: Vec<String> = about.into_iter().filter(|t| !t.is_empty()).collect();
+                (s(&b["question"]), about.join("\n\n"), o, vec![])
             }
         };
         let snoozed = ahead(&d["snoozed_until"]).is_some();
@@ -3438,6 +3440,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             suggested: None,
             keys,
             facts: vec![],
+            pick: Pick::of(b),
             remote: remote(r),
             target: card.get("target").filter(|t| t.is_object()).cloned(),
         };
@@ -3488,6 +3491,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             suggested: None,
             keys: vec![],
             facts: vec![],
+            pick: Default::default(),
             minutes: None,
             remote: remote(r),
             target: None,
