@@ -7,6 +7,7 @@ use crate::sync::{Kept, PageCmd, Text, united};
 use rune::TextEdit;
 use serde_json::{Value, json};
 use std::sync::Arc;
+use zack_i18n::{t, worded};
 use zack_proto::{House, Id, OWN_BYTES, TEAM_BYTES};
 
 /// Offered under the boxes. A press writes it in.
@@ -15,8 +16,6 @@ pub const EXAMPLES: [&str; 3] = [
     "Look for access before you ask me.",
     "Only plan, let subagents build.",
 ];
-/// What the row and the screen are called.
-pub const TITLE: &str = House::Team.title();
 
 /// One text and what the server had of it when the box was filled.
 #[derive(Default)]
@@ -229,16 +228,18 @@ impl State {
                 let form = &self.house;
                 let last = form.own_last && !form.team.text.focused;
                 let own = (form.own.text.focused || last) && self.house_slug(true).is_some();
-                let Some(words) = EXAMPLES.get(n) else { return };
+                let Some(words) = EXAMPLES.get(n).map(|words| worded(words)) else {
+                    return;
+                };
                 let rules = self.house_box_mut(own);
-                if rules.text.text.contains(words) {
+                if rules.text.text.contains(&*words) {
                     return;
                 }
                 let mut text = rules.text.text.trim_end().to_string();
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(words);
+                text.push_str(&words);
                 caret::put(&mut rules.text, &text);
             }
             Do::Choose(own, pick, rev) => {
@@ -272,17 +273,16 @@ impl State {
         };
         self.house_sync();
         if self.house.behind {
-            let text = "Still getting their version. Save again in a moment.";
-            return self.warn(text, ToastAct::None);
+            return self.warn(t!("house.still_getting"), ToastAct::None);
         }
         if self.house_theirs(own).is_some() {
-            return self.warn("Choose a version first.", ToastAct::None);
+            return self.warn(t!("house.choose_first"), ToastAct::None);
         }
         let rules = self.house_box_mut(own);
         let md = rules.text.text.trim_end().to_string();
         let over = md.len().saturating_sub(budget(own));
         if over > 0 {
-            let text = format!("Too long by {over}. Cut some and save again.");
+            let text = t!("house.too_long_save", n = over);
             return self.warn(text, ToastAct::None);
         }
         if !rules.changed() {
@@ -325,8 +325,8 @@ impl State {
         });
         self.db.pages.push(Arc::new(Page {
             id: slug.into(),
-            name: House::of(slug).map_or(TITLE, House::title).into(),
-            editor: "you, now".into(),
+            name: House::of(slug).unwrap_or(House::Team).title().into(),
+            editor: t!("wiki.you_now").into(),
             remote,
             ..Page::default()
         }));
