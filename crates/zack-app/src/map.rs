@@ -445,7 +445,8 @@ impl Way for Agent {
             return None;
         }
         // While its question or its handover stands here, that is where the work is.
-        let mut asks = db.inbox.iter().filter(|a| gated(a));
+        let asks = db.inbox.iter().chain(&db.elsewhere);
+        let mut asks = asks.filter(|a| gated(a));
         let asked = asks.any(|a| a.issue == self.on && (a.from == self.id || a.to == self.id));
         let handed = |h: &Handed| h.issue == self.on && (h.from == self.id || h.to == self.id);
         (!asked && !db.handed.iter().any(handed)).then(|| Road {
@@ -604,7 +605,7 @@ impl World {
 
         w.ways(&l, db.agents.iter());
         w.ways(&l, db.handed.iter());
-        w.ways(&l, db.inbox.iter());
+        w.ways(&l, db.inbox.iter().chain(&db.elsewhere));
         let mut keys: BTreeMap<(&str, &str), Keys> = BTreeMap::new();
         let open = db.leases.iter().filter(|x| x.open(l.now));
         // One grant can be for several collections. It stays one, and each has its own keys of it.

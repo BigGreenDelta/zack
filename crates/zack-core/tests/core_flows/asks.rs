@@ -42,3 +42,26 @@ async fn a_file_comes_before_the_answer_or_not_at_all() {
     // The same one again is the answer to a reply that got lost.
     assert_eq!(add(first).await.unwrap().id, first);
 }
+
+/// A mention is put away by the one it is for, and by nobody else: neither its writer nor an agent.
+#[tokio::test]
+async fn only_the_one_who_is_named_puts_a_mention_away() {
+    let w = World::new().await;
+    let issue = w.issue(w.ada, "Refund flow").await;
+    let words = json!({"id":id(),"issue":issue["id"],"body":"@bob can you look?"});
+    for writer in [w.ada, w.ada_agent] {
+        let mut words = words.clone();
+        words["id"] = json!(id());
+        w.ok(writer, "issue.comment", words).await;
+        let card = w.inbox(w.bob).await.remove(0);
+        let stop = json!({"id":card["id"],"expected":card["rev"],"reason":"Seen"});
+        for other in [w.ada, w.ada_agent, w.bob_agent] {
+            let refused = w.err(other, "request.stop", stop.clone()).await;
+            assert!(matches!(refused, Forbidden | NotFound), "{refused:?}");
+        }
+        assert!(w.inbox(w.ada).await.is_empty());
+        assert_eq!(w.inbox(w.bob).await[0]["rev"], card["rev"]);
+        w.ok(w.bob, "request.stop", stop).await;
+        assert!(w.inbox(w.bob).await.is_empty());
+    }
+}

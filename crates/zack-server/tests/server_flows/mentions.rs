@@ -102,6 +102,11 @@ async fn a_mention_reaches_the_person_it_names() {
     let refused = op(&lab, &other, "request.stop", end.clone()).await;
     assert!(refused.status.is_client_error(), "{}", refused.body);
     assert_eq!(told(&lab, mara).await.len(), 1);
+    // Not even the one who wrote it: it stays unread until the other one read it.
+    let refused = op(&lab, &member, "request.stop", end.clone()).await;
+    assert!(refused.is(403).body.contains("forbidden"));
+    assert_eq!(told(&lab, mara).await.len(), 1);
+    assert_eq!(rev_of(&lab, one).await, end["expected"]);
     op(&lab, &owner, "request.stop", end).await.is(200);
     assert!(told(&lab, mara).await.is_empty());
 

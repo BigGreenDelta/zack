@@ -259,6 +259,7 @@
   "asks.sort_order": "sort order agents inbox",
   "asks.stop": "Stop",
   "asks.told_to_stop": "Told to stop.",
+  "asks.waits_for": "Waits for {{who}}",
   "asks.waits_for_you": "Waits for you",
   "auth.if_this_address_has_access": "If this address has access, a code is on its way.",
   "auth.is_your_zack_code": "{{code}} is your Zack code",

@@ -98,7 +98,8 @@ pub fn view(s: &State) -> El {
                 )),
         );
     }
-    body = body.child(props::chips(s, i)).children(quiet(s, i));
+    body = body.child(props::chips(s, i));
+    body = body.children(others(s, i)).children(quiet(s, i));
     if let Some(end) = i.ends {
         let end = end.format("%b %-d, %Y").to_string();
         let words = t!("first-morning.leaves_the_backlog", day = worded(&end));
@@ -604,6 +605,25 @@ fn happened(s: &State, l: crate::state::history::Line) -> El {
             .on_press(on(Act::FoldPast(id))),
         t,
     )
+}
+
+/// The open questions about this that somebody else answers. They are only told here.
+fn others(s: &State, i: &Issue) -> Vec<El> {
+    let t = &s.t;
+    let here = s.db.elsewhere.iter();
+    let here = here.filter(|a| a.issue == i.id && !a.asked.is_empty());
+    let line = |a: &Ask| {
+        let waits = t!("asks.waits_for", who = s.db.name(&a.asked));
+        row()
+            .key(format!("elsewhere-{}", a.id))
+            .mt(12.0)
+            .gap(8.0)
+            .items_center()
+            .child(badge(s, &a.asked))
+            .child(txt(waits, BODY, t.ink))
+            .child(cut(a.q.clone(), BODY, t.ink2).grow(1.0))
+    };
+    here.map(line).collect()
 }
 
 /// Your own agents that work on this and said nothing for a while: ask them, or stop them.

@@ -752,6 +752,8 @@ pub fn issue_row(s: &State, i: &Issue, width: f32, depth: u8) -> El {
     let tight = width < TIGHT;
     if !tight {
         e = e.children(questions(s, i));
+        let other = elsewhere(s, i).map(|who| low(cut(who, META, t.ink3)));
+        e = e.children(other);
     }
     let line = life_of(s, i);
     if let Some(line) = line.as_ref().filter(|_| !tight) {
@@ -1239,6 +1241,7 @@ fn card(s: &State, i: &Issue, line: f32, height: Option<f32>) -> El {
                 .children(lock(t, i.private))
                 .children(questions(s, i))
                 .children(github_byline(t, i))
+                .children(elsewhere(s, i).map(|who| cut(who, META, t.ink3)))
                 .child(gap())
                 .child(badge(s, &i.who)),
         )

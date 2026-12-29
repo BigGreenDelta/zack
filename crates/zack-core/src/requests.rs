@@ -2341,6 +2341,10 @@ pub async fn request_stop(
         return Err(InvalidInput);
     }
     let mut r = lock(tx, &viewer, input.id).await?;
+    // Only the one who is named has read it. The writer takes the comment back, see `unmention`.
+    if r.text("mention").is_some() && r.target != Some(viewer.actor) {
+        return Err(Forbidden);
+    }
     let before = r.state;
     let ctx = r.context(&viewer, now(tx).await?, input.expected);
     let (next, _) = machine::step(Some(r.machine()?), machine::Event::Stop, ctx)?;

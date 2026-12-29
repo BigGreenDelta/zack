@@ -418,6 +418,88 @@ fn rows_become_the_six_states() {
     assert_eq!(doc.blocks.iter().filter(|b| b.is_mermaid()).count(), 1);
 }
 
+/// Two people and an agent. The Inbox has only what is addressed to the one who looks, whoever wrote
+/// it and whosever agent asks.
+#[test]
+fn the_inbox_has_only_what_is_for_this_person() {
+    const BEN: &str = "00000000-0000-4000-8000-0000000000be";
+    const COMMENT: &str = "00000000-0000-4000-8000-0000000000c0";
+    let me = |id: &str| Some(id.parse().unwrap());
+    // Without the question and the session of the sample.
+    let mut all = rows();
+    all.retain(|r| r.kind != "request" && r.kind != "agent_session");
+    let mut agent = all.iter().find(|r| r.id == A1).unwrap().clone();
+    agent.data["owner"] = json!(U1);
+    all.retain(|r| r.id != A1);
+    all.push(agent);
+    all.push(row(
+        "actor",
+        BEN,
+        "1",
+        json!({"id":BEN,"rev":"1","enabled":true,"capabilities":[],"targets":[],"sessions":[],"keys":[],"kind":"human","name":"Ben","handle":"ben"}),
+    ));
+    let ask = |n: u32, from: &str, to: &str, state: &str, more: Value| {
+        let id = format!("00000000-0000-4000-8000-00000000a{n:03}");
+        let mut body =
+            json!({"type":"ask","question":format!("Question {n}?"),"options":["Yes","No"]});
+        for (key, value) in more.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let data = json!({"id":id,"rev":"1","url":"/request","kind":"ask","state":state,"issue":I1,"from":from,"to":to,"body":body,
+            "card":{"id":id,"rev":"1","kind":"question","requester":from,"subject":format!("request:{id}"),
+                "summary":"Question","changes":[],"url":"/request","recipient":to}});
+        row("request", &id, "1", data)
+    };
+    let mention = || json!({"notice":true,"mention":COMMENT,"options":null});
+    // A question to several people is one request for each of them.
+    all.push(ask(1, U1, BEN, "pending", mention()));
+    all.push(ask(2, A1, BEN, "pending", json!({})));
+    all.push(ask(3, A1, U1, "pending", json!({})));
+    all.push(ask(4, A1, BEN, "fallback", json!({"fallback":"Wait"})));
+    all.push(ask(5, BEN, U1, "pending", mention()));
+    all.push(ask(6, U1, A1, "pending", json!({})));
+    // Work for whoever can do it is nobody's card. Taken over, it is one for the person of the agent
+    // that took it.
+    let group = |n: u32, state: &str, person: Option<&str>| {
+        let id = format!("00000000-0000-4000-8000-00000000a{n:03}");
+        let mut data = json!({"id":id,"rev":"1","url":"/request","kind":"handoff","state":state,"issue":I2,"from":A1,
+            "body":{"type":"handoff","capability":"review","need":"Review"}});
+        if let Some(person) = person {
+            data["card"] = json!({"id":id,"rev":"1","kind":"handoff","requester":A1,"subject":format!("request:{id}"),
+                "summary":"Review","changes":[],"url":"/request","recipient":person});
+        }
+        row("request", &id, "1", data)
+    };
+    all.push(group(7, "open", None));
+    all.push(group(8, "pending_release", Some(BEN)));
+    let sees = |who: &str| {
+        let db = project(all.clone(), today(), me(who));
+        let mut asks: Vec<String> = db.inbox.iter().map(|a| a.q.clone()).collect();
+        asks.sort();
+        assert!(db.snoozed.is_empty());
+        assert!(db.inbox.iter().all(|a| a.asked == db.me), "{asks:?}");
+        (asks, db)
+    };
+    let (mine, db) = sees(U1);
+    assert_eq!(mine, ["Question 3?", "Question 5?"]);
+    // What waits for the other person says so on the issue. A mention holds nothing up.
+    assert_eq!(db.waits_for("Z-42"), ["Ben", "codex-hetzner"]);
+    assert_eq!(db.waits_for("Z-44"), ["Ben"]);
+    let (theirs, db) = sees(BEN);
+    let questions = ["Question 1?", "Question 2?", "Question 4?", "Review"];
+    assert_eq!(theirs, questions);
+    assert_eq!(db.waits_for("Z-42"), ["Leo", "codex-hetzner"]);
+    // Nobody is signed in yet, so nothing is addressed to anybody here.
+    assert!(project(all.clone(), today(), None).inbox.is_empty());
+
+    // The agent waits for the colleague alone, although this person is named on the same issue.
+    all.retain(|r| !r.id.ends_with("a003"));
+    let db = project(all, today(), me(U1));
+    let agent = db.agents.iter().find(|a| a.id == "codex-hetzner").unwrap();
+    assert_eq!(agent.state, AgentState::Waiting);
+    assert!(!db.waits_for_me(agent));
+}
+
 /// The page in the browser cuts a long handoff and says that the rest is here.
 #[test]
 fn a_handoff_comes_with_all_of_its_text() {
@@ -428,7 +510,7 @@ fn a_handoff_comes_with_all_of_its_text() {
         I9,
         "1",
         json!({"id":I9,"rev":"1","kind":"handoff","state":"pending_release","from":A1,"to":U1,"body":body,
-            "card":{"summary":"Release the work","target":null,"changes":[]}}),
+            "card":{"summary":"Release the work","target":null,"changes":[],"recipient":U1}}),
     ));
     let db = project(all, today(), Some(U1.parse().unwrap()));
     let ask = db.inbox.iter().find(|a| a.id == I9).expect("the handoff");
@@ -4313,11 +4395,19 @@ fn review(waiting: u32) -> Value {
 fn finished_window() -> (Arc<Mutex<Fake>>, Device, Window) {
     let (origin, fake) = serve();
     fake.lock().unwrap().cards = vec![review(2)];
-    let device = Device::new(&origin);
+    let device = device_of_leo(&origin, &fake);
     let mut ui = window(&device);
     wait(&mut ui, "the card", |s| s.ask(I1).is_some());
     face(&mut ui, I1);
     (fake, device, ui)
+}
+/// A device of the person that the cards of these rows are for.
+fn device_of_leo(origin: &str, fake: &Mutex<Fake>) -> Device {
+    let ids = [1, U1.parse::<Id>().unwrap().as_u128(), 3];
+    fake.lock().unwrap().who.insert("old-token".into(), ids);
+    let device = Device::new(origin);
+    device.sign_in_as(origin, "old-token", ids);
+    device
 }
 /// The person walks to a card and has it before them for a moment.
 fn face(ui: &mut Window, card: &str) {
@@ -4416,7 +4506,7 @@ fn an_answer_says_whether_the_card_named_its_readers() {
         *ask.data.pointer_mut(at).unwrap() = json!(value);
     }
     fake.lock().unwrap().more = vec![issue, ask];
-    let device = Device::new(&origin);
+    let device = device_of_leo(&origin, &fake);
     let mut ui = window(&device);
     wait(&mut ui, "both questions", |s| {
         s.ask(Q1).is_some() && s.ask(S9).is_some()
@@ -4746,7 +4836,7 @@ fn act(ui: &mut Window, a: ContactAct) {
 fn with_lena() -> (Arc<Mutex<Fake>>, Device, Window) {
     let (origin, fake) = serve();
     fake.lock().unwrap().more = vec![lena("3", "Vogt Flowers")];
-    let device = Device::new(&origin);
+    let device = device_of_leo(&origin, &fake);
     let mut ui = window(&device);
     wait(&mut ui, "the contact", |s| s.db.contact(C1).is_some());
     ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
@@ -5500,7 +5590,7 @@ fn a_no_with_a_reason_can_become_a_house_rule() {
 fn files_reach_the_question_before_the_answer_does() {
     use crate::state::clips::Clip;
     let (origin, fake) = serve();
-    let device = Device::new(&origin);
+    let device = device_of_leo(&origin, &fake);
     let mut ui = window(&device);
     wait(&mut ui, "the question", |s| s.ask(Q1).is_some());
     let folder = std::env::temp_dir().join(format!("zack-clips-{}", uuid::Uuid::new_v4()));
