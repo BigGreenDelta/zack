@@ -181,6 +181,7 @@ pub fn access() -> Access {
         since: ago(20),
         until,
         issue: None,
+        issue_key: None,
         used: None,
         ends: true,
         ending: false,
@@ -247,6 +248,7 @@ pub fn access() -> Access {
                         Way {
                             part: Some(s("staging")),
                             issue: Some(42),
+                            issue_key: None,
                             used: Some(ago(3)),
                             ..way(221, agent(5, "codex-hetzner"), Work, end(47))
                         },
@@ -310,6 +312,7 @@ pub fn keys(db: &Db) -> Vec<Thing> {
             since: now,
             until: l.until.or(Some(now + left)),
             issue: None,
+            issue_key: None,
             used: None,
             ends: true,
             ending: false,
@@ -338,6 +341,7 @@ pub fn db() -> Db {
         archived: vec![].into(),
         off: vec![],
         older: false,
+        additions: zack_proto::knows(),
         work: vec![].into(),
         worth: vec![].into(),
         closed: vec![].into(),
@@ -707,6 +711,7 @@ fn cycle(id: &str, name: &str, dates: &str, [from, to]: [i32; 2]) -> Cycle {
 fn projects() -> Vec<Project> {
     vec![
         Project {
+            prefix: None,
             id: s("checkout"),
             name: s(t!("demo.checkout")),
             bead: Bead::Tide,
@@ -728,6 +733,7 @@ fn projects() -> Vec<Project> {
             remote: None,
         },
         Project {
+            prefix: None,
             id: s("importer"),
             name: s(t!("demo.importer")),
             bead: Bead::Moss,
@@ -748,6 +754,7 @@ fn projects() -> Vec<Project> {
             remote: None,
         },
         Project {
+            prefix: None,
             id: s("mobile"),
             name: s(t!("demo.mobile_app")),
             bead: Bead::Plum,
@@ -768,6 +775,7 @@ fn projects() -> Vec<Project> {
             remote: None,
         },
         Project {
+            prefix: None,
             id: s("infra"),
             name: s(t!("demo.infra")),
             bead: Bead::Slate,
