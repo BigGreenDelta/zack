@@ -7,6 +7,19 @@ use crate::{Tx, issue_live};
 use sqlx::{PgPool, Row};
 use zack_proto::{ErrorCode::*, *};
 
+/// True for a file that came before its page. It leaves after 30 days when no page followed, which
+/// leaves room for a page that was saved offline. Files from version 1 have no page either and stay.
+/// Hours, because the length of a day depends on the time zone of the session.
+pub const EARLY: &str = "f.deleted_at IS NOT DISTINCT FROM f.created_at + interval '720 hours'";
+
+/// A file whose page never came, because the app ended in between.
+fn lost() -> String {
+    format!(
+        "{EARLY} AND f.deleted_at<=now()
+            AND NOT EXISTS (SELECT FROM pages p WHERE p.workspace_id=f.workspace_id AND p.id=f.id)"
+    )
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SweepReport {
     pub workspaces: u32,
@@ -40,7 +53,7 @@ impl SweepReport {
 /// Listing the workspaces needs a pool that is not subject to row security, anything else is `Unavailable`.
 pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
     crate::access::all_workspaces(&core.pool).await?;
-    let workspaces: Vec<Id> = sqlx::query_scalar(concat!(
+    let workspaces: Vec<Id> = sqlx::query_scalar(&format!(concat!(
         "SELECT w.id FROM workspaces w WHERE
             EXISTS(SELECT FROM proposals WHERE workspace_id=w.id AND state='pending' AND expires_at<=now())
          OR EXISTS(SELECT FROM issues i WHERE i.workspace_id=w.id AND i.status='backlog' AND i.expires_at<=now() AND ",issue_live!(),")
@@ -48,8 +61,9 @@ pub async fn run_sweep_once(core: &Core) -> Result<SweepReport, ErrorCode> {
          OR EXISTS(SELECT FROM key_leases WHERE workspace_id=w.id AND state='active' AND expires_at<=now())
          OR EXISTS(SELECT FROM one_use_secrets WHERE workspace_id=w.id AND wrapped_dek IS NOT NULL AND expires_at<=now())
          OR EXISTS(SELECT FROM projects WHERE workspace_id=w.id AND archived_at IS NULL AND quiet_from<=now()-interval '14 days')
+         OR EXISTS(SELECT FROM files f WHERE f.workspace_id=w.id AND {lost})
          ORDER BY w.id",
-    ))
+    ), lost = lost()))
     .fetch_all(&core.pool)
     .await
     .map_err(db)?;
@@ -76,9 +90,31 @@ pub async fn sweep_workspace(core: &Core, workspace: Id) -> Result<SweepReport, 
 async fn sweep(pool: &PgPool, workspace: Id) -> Result<(SweepReport, Option<Hint>), ErrorCode> {
     let swept = overdue(pool, workspace).await;
     let erased = zack_vault::one_use::purge_expired_one_use(pool, workspace).await?;
+    let files = files(pool, workspace).await;
     let (mut report, hint) = swept?;
+    // The next try repeats it, and what is done above is told to everybody anyway.
+    report.failed += u32::from(files.is_err());
     report.credentials += u32::try_from(erased).map_err(|_| Unavailable)?;
     Ok((report, hint))
+}
+
+/// Takes the files without a page. Nobody could open them, so nobody has to hear of it.
+async fn files(pool: &PgPool, workspace: Id) -> Result<(), ErrorCode> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    crate::access::scope_tx(&mut tx, workspace, None).await?;
+    // The lock every write takes first, so a page that is being saved right now keeps its file.
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(workspace)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    let gone = format!("DELETE FROM files f WHERE f.workspace_id=$1 AND {}", lost());
+    sqlx::query(&gone)
+        .bind(workspace)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    tx.commit().await.map_err(db)
 }
 
 /// One commit for everything that is due.

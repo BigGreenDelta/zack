@@ -81,9 +81,9 @@ pub struct Adding {
     pub private: bool,
     /// Something is dragged over the place that would take it.
     pub over: bool,
-    /// Pages of this round that are saved, by their key, and whether the team sees one of them.
+    /// Pages of this round that are saved, by their key, and whether some are private and some are not.
     done: Vec<(String, Text)>,
-    team: bool,
+    seen: [bool; 2],
     /// Something is finished or went wrong that nobody has seen yet.
     news: bool,
     tell: mpsc::Sender<(u64, Heard)>,
@@ -100,7 +100,7 @@ impl Default for Adding {
             private: true,
             over: false,
             done: vec![],
-            team: false,
+            seen: [false; 2],
             news: false,
             tell,
             heard,
@@ -444,7 +444,7 @@ impl State {
     }
     fn add_page(&mut self, page: Id, paper: &Paper, to: &To) {
         let mut parts = paper.pages(page).into_iter();
-        self.adding.team |= !to.private;
+        self.adding.seen[usize::from(!to.private)] = true;
         let mut above: Option<String> = None;
         for (n, md) in parts.by_ref().enumerate() {
             let title = match n {
@@ -477,9 +477,11 @@ impl State {
             1 => text.title.clone(),
             n => tn!("voice.documents", n),
         };
-        let said = match std::mem::take(&mut self.adding.team) {
-            false => t!("voice.added_private", what = what),
-            true => t!("voice.added_team", what = what),
+        let said = match std::mem::take(&mut self.adding.seen) {
+            // One sentence for all of them says nothing that is wrong for one.
+            [true, true] => t!("voice.added", what = what),
+            [_, false] => t!("voice.added_private", what = what),
+            [false, true] => t!("voice.added_team", what = what),
         };
         self.page_step(Did::Added(done), said);
         if !self.adding.items.is_empty() {

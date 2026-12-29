@@ -1732,6 +1732,7 @@
   "voice.add_n": "Add {{n}}",
   "voice.add_to": "Add to {{name}}",
   "voice.add_to_the_wiki": "Add to the wiki",
+  "voice.added": "{{what}} added.",
   "voice.added_private": "{{what}} added. Only you see it.",
   "voice.added_team": "{{what}} added. The team sees it.",
   "voice.adding_private": "Adding, only for you…",

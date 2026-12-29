@@ -95,23 +95,6 @@ async fn only_the_owner_of_a_page_adds_its_original_and_only_once() {
         WORDS
     );
 
-    // A file whose page never came goes after a day, and the one with a page stays.
-    keep(&lab, &app, Id::new_v4(), "lost.pdf", WORDS)
-        .await
-        .is(200);
-    let files = "SELECT count(*) FROM files WHERE workspace_id=$1";
-    assert_eq!(lab.count(files).await, 2);
-    sqlx::query(
-        "UPDATE files SET created_at=created_at - interval '48 hours',
-            deleted_at=deleted_at - interval '48 hours' WHERE workspace_id=$1",
-    )
-    .bind(lab.ws)
-    .execute(&lab.pool)
-    .await
-    .unwrap();
-    keep(&lab, &app, page, "a.pdf", WORDS).await.is(200);
-    assert_eq!(lab.count(files).await, 1);
-
     // A copied sign-in has no key to sign with, and a browser does not send files.
     let target = format!("{}?name=b.pdf", original::path(Id::new_v4()));
     let bare = Request::put(&target).header(header::AUTHORIZATION, app.bearer());
@@ -125,5 +108,77 @@ async fn only_the_owner_of_a_page_adds_its_original_and_only_once() {
     keep(&lab, &app, Id::new_v4(), "b.pdf", &large)
         .await
         .is(413);
+    let files = "SELECT count(*) FROM files WHERE workspace_id=$1";
     assert_eq!(lab.count(files).await, 1);
+}
+
+async fn older(lab: &Lab, page: Id, days: i32) {
+    sqlx::query(
+        "UPDATE files SET created_at=created_at - $3 * interval '24 hours',
+            deleted_at=deleted_at - $3 * interval '24 hours' WHERE workspace_id=$1 AND id=$2",
+    )
+    .bind(lab.ws)
+    .bind(page)
+    .bind(days)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+}
+
+/// Nobody uploads anything in between: the hourly sweep does it alone.
+#[tokio::test]
+async fn the_sweep_takes_a_file_whose_page_never_came() {
+    let lab = Lab::new().await;
+    let (_, mara) = lab.owner().await;
+    let app = lab.connect(&mara, "Zack for Mac", "zack-app").await;
+    let [lost, paged, late] = [(); 3].map(|()| Id::new_v4());
+    for (page, days) in [(lost, 40), (paged, 40), (late, 2)] {
+        keep(&lab, &app, page, "a.pdf", WORDS).await.is(200);
+        older(&lab, page, days).await;
+    }
+    save(&lab, &app, paged, "0", "private", false).await.is(200);
+    let swept = zack_core::sweep::sweep_workspace(&lab.core, lab.ws).await;
+    assert_eq!(swept.unwrap().failed, 0);
+    let left: Vec<Id> = sqlx::query_scalar("SELECT id FROM files WHERE workspace_id=$1")
+        .bind(lab.ws)
+        .fetch_all(&lab.pool)
+        .await
+        .unwrap();
+    assert!(!left.contains(&lost), "40 days without a page");
+    assert!(left.contains(&paged) && left.contains(&late), "{left:?}");
+    // The page was saved offline and comes two days later.
+    save(&lab, &app, late, "0", "private", false).await.is(200);
+    for page in [paged, late] {
+        let sent = app.read(&lab, &original::path(page)).await.is(200);
+        assert_eq!(sent.body, WORDS);
+    }
+}
+
+/// The answer to the first one got lost. 15 MiB are left, and 10 MiB come twice.
+#[tokio::test]
+async fn the_same_file_again_needs_no_more_room() {
+    let lab = Lab::new().await;
+    let (owner, mara) = lab.owner().await;
+    let app = lab.connect(&mara, "Zack for Mac", "zack-app").await;
+    // 4 GiB less 15 MiB. The copies stay packed, so they are small on the disk.
+    let one = "INSERT INTO files(workspace_id,name,mime,size,data,created_by)
+        SELECT $1,'full','text/plain',$3<<20,convert_to(repeat('x',$3<<20),'UTF8'),$2";
+    let copies = "INSERT INTO files(workspace_id,name,mime,size,data,created_by)
+        SELECT f.workspace_id,'full',f.mime,f.size,f.data,f.created_by
+            FROM files f, generate_series(1,62) WHERE f.workspace_id=$1";
+    for (sql, size) in [(one, Some(64)), (copies, None), (one, Some(49))] {
+        let mut fill = sqlx::query(sql).bind(lab.ws);
+        if let Some(size) = size {
+            fill = fill.bind(owner).bind(size);
+        }
+        fill.execute(&lab.pool).await.unwrap();
+    }
+    let (page, words) = (Id::new_v4(), "x".repeat(10 << 20));
+    keep(&lab, &app, page, "a.pdf", &words).await.is(200);
+    keep(&lab, &app, page, "a.pdf", &words).await.is(200);
+    let size = "SELECT size::bigint FROM files WHERE workspace_id=$1 AND name='a.pdf'";
+    assert_eq!(lab.count(size).await, 10 << 20);
+    keep(&lab, &app, Id::new_v4(), "b.pdf", &words)
+        .await
+        .is(413);
 }

@@ -1732,6 +1732,7 @@
   "voice.add_n": "{{n}} hinzufügen",
   "voice.add_to": "Zu {{name}} hinzufügen",
   "voice.add_to_the_wiki": "Zum Wiki hinzufügen",
+  "voice.added": "{{what}} hinzugefügt.",
   "voice.added_private": "{{what}} hinzugefügt. Nur du siehst es.",
   "voice.added_team": "{{what}} hinzugefügt. Das Team sieht es.",
   "voice.adding_private": "Fügt hinzu, nur für dich…",
