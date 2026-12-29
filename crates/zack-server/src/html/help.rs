@@ -97,7 +97,7 @@ fn gone() -> String {
 /// `<zack>/<code>`, short enough to say on the phone. Only shows. Mail scanners and chat previews open
 /// every link they see, and a second press on it changes nothing either: the code is used up when
 /// somebody shares a screen.
-pub(super) async fn open(app: Arc<App>, code: String, request: Request) -> Response {
+pub(super) async fn open(app: Arc<App>, code: &str, request: Request) -> Response {
     let get = matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD

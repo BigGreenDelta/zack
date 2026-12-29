@@ -2929,7 +2929,7 @@ async fn install_windows(State(app): AppRef) -> Response {
 /// code is one that a customer types.
 async fn line(State(app): AppRef, Path(code): Path<String>, request: Request) -> Response {
     if !zack_proto::road::is_code(&code) {
-        return help::open(app, code, request).await;
+        return help::open(app, &code, request).await;
     }
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
         return unknown(request).await;
