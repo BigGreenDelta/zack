@@ -200,12 +200,14 @@ fn chips(s: &State, record: Record<'_>, chosen: &[String]) -> Option<El> {
             Is::Key(k) => vec![(k.to_string(), option_name(&field, &k))],
             Is::Keys(all) => {
                 let all = all.iter();
-                all.map(|k| (k.to_string(), option_name(&field, k))).collect()
+                all.map(|k| (k.to_string(), option_name(&field, k)))
+                    .collect()
             }
             Is::Ids(all) => {
                 let name = |id: &Id| entry::points_at(&s.db, Points::Label, *id);
                 let all = all.iter();
-                all.filter_map(|id| Some((id.to_string(), name(id)?))).collect()
+                all.filter_map(|id| Some((id.to_string(), name(id)?)))
+                    .collect()
             }
             _ => vec![],
         };
@@ -219,7 +221,11 @@ fn chips(s: &State, record: Record<'_>, chosen: &[String]) -> Option<El> {
                     .hover_fill(t.hover)
                     .role("button")
                     .checked(on_)
-                    .label(t!("crm_table.only", field = field_name(&field), value = words))
+                    .label(t!(
+                        "crm_table.only",
+                        field = field_name(&field),
+                        value = words
+                    ))
                     .on_press(on(act(Do::Only(name.clone(), key))))
                     .focusable(false),
             );

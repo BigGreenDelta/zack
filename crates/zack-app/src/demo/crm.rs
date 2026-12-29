@@ -155,10 +155,15 @@ fn row<T: serde::de::DeserializeOwned>(kind: &str, id: &str, data: Value) -> Opt
 
 fn setup(db: &mut Db) {
     let stage = |n: usize, name: &str, kind: &str, probability: u8| {
-        let open = kind == "open";
-        json!({"id": id("stage", n), "name": name, "kind": kind, "probability": probability,
-            "stale_days": open.then_some(21),
-            "needs": (kind == "lost").then_some(["reason"])})
+        let mut stage =
+            json!({"id": id("stage", n), "name": name, "kind": kind, "probability": probability});
+        // What a stage does not say is left out. Nobody reads a null there.
+        match kind {
+            "open" => stage["stale_days"] = json!(21),
+            "lost" => stage["needs"] = json!(["reason"]),
+            _ => {}
+        }
+        stage
     };
     let stages = [
         stage(0, t!("crm_app.sample_appointment"), "open", 20),

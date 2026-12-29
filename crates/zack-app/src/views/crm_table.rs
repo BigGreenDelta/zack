@@ -107,13 +107,25 @@ fn top(s: &State, width: f32, list: &List) -> El {
     let new = act_new(list.of);
     let new = match width < 640.0 {
         true => icon_button(t, &icons::PLUS, &format!("{}, N", new_words(list.of)), new),
-        false => button(t, Kind::Primary, Some(&icons::PLUS), new_words(list.of), "N", new),
+        false => button(
+            t,
+            Kind::Primary,
+            Some(&icons::PLUS),
+            new_words(list.of),
+            "N",
+            new,
+        ),
     };
     head(t)
         .pr(16.0)
         .border_sides([0.0; 4], t.line)
         .child(txt(title(list.of), BOLD, t.ink).role("heading"))
-        .child(cut(said, num(META), t.ink3).key("crm-sums").min_w(0.0).shrink())
+        .child(
+            cut(said, num(META), t.ink3)
+                .key("crm-sums")
+                .min_w(0.0)
+                .shrink(),
+        )
         .child(gap())
         .child(find)
         .child(new.key("crm-new"))
@@ -171,7 +183,14 @@ fn tabs(s: &State, width: f32) -> El {
             true => t!("crm_table.on_cards"),
             false => t!("crm_table.columns"),
         };
-        tools.push(tool(s, "crm-columns", &icons::SLIDERS, name, words, Do::Columns));
+        tools.push(tool(
+            s,
+            "crm-columns",
+            &icons::SLIDERS,
+            name,
+            words,
+            Do::Columns,
+        ));
     }
     let part = |i, name: &str, layout| {
         let now = board == (layout == CrmLayout::Board);
@@ -261,12 +280,23 @@ fn add_line(s: &State, width: f32) -> El {
     if let Some((on, sure)) = local.already.as_ref().filter(|_| typed) {
         let name = s.db.record_name(on).unwrap_or_default();
         let there = t!("contacts.is_already_here", name = name);
-        e = e.child(cut(there, MEDIUM, t.needs.ink).key("crm-already").role("status"));
+        e = e.child(
+            cut(there, MEDIUM, t.needs.ink)
+                .key("crm-already")
+                .role("status"),
+        );
         if !sure {
             let name = t!("crm_table.add_anyway");
             e = e.child(ghost(t, name, t.ink2, act(Do::AddAnyway)).key("crm-anyway"));
         }
-        let open = button(t, Kind::Secondary, None, t!("actions.open"), "ret", act(Do::Add));
+        let open = button(
+            t,
+            Kind::Secondary,
+            None,
+            t!("actions.open"),
+            "ret",
+            act(Do::Add),
+        );
         return e.child(open);
     }
     if typed {
@@ -277,7 +307,8 @@ fn add_line(s: &State, width: f32) -> El {
     if typed || local.add.focused {
         let name = t!("crm_table.more_fields");
         // The caret stays where it is, or the line would jump under the pointer.
-        let more = icon_button(t, &icons::MORE, name, act(Do::Longer)).preserve_focus_on_press(true);
+        let more =
+            icon_button(t, &icons::MORE, name, act(Do::Longer)).preserve_focus_on_press(true);
         e = e.child(more.key("crm-longer"));
     }
     e
@@ -288,13 +319,26 @@ fn add_line(s: &State, width: f32) -> El {
 fn nothing_yet(s: &State, of: CrmKind) -> El {
     let t = &s.t;
     let (title, body) = match of {
-        CrmKind::Company => (t!("crm_table.no_companies"), t!("crm_table.no_companies_why")),
+        CrmKind::Company => (
+            t!("crm_table.no_companies"),
+            t!("crm_table.no_companies_why"),
+        ),
         CrmKind::Deal => (t!("crm_table.no_deals"), t!("crm_table.no_deals_why")),
-        _ => (t!("contacts.no_contacts_yet"), t!("crm_table.no_contacts_why")),
+        _ => (
+            t!("contacts.no_contacts_yet"),
+            t!("crm_table.no_contacts_why"),
+        ),
     };
     let add = button(t, Kind::Primary, None, new_words(of), "N", act_new(of));
     let bring = Act::Go(Screen::CrmImport);
-    let bring = button(t, Kind::Secondary, None, t!("crm_table.bring_in"), "", bring);
+    let bring = button(
+        t,
+        Kind::Secondary,
+        None,
+        t!("crm_table.bring_in"),
+        "",
+        bring,
+    );
     let both = row()
         .gap(8.0)
         .flex_wrap()
@@ -394,7 +438,8 @@ fn heads(s: &State, columns: &Columns, wide: f32) -> El {
         let mut e = row()
             .key(format!("crm-head-{name}"))
             .w(*w)
-            .h(HEAD)
+            // The line below stays in sight.
+            .h(HEAD - 1.0)
             .items_center()
             .hover_fill(t.hover);
         if n == 0 {
@@ -408,12 +453,22 @@ fn heads(s: &State, columns: &Columns, wide: f32) -> El {
         let on = sort.filter(|x| *x.field == **name);
         if let Some(on) = on {
             let down = on.down == Some(true);
-            let icon = if down { &icons::ARROWDOWN } else { &icons::ARROWUP };
+            let icon = if down {
+                &icons::ARROWDOWN
+            } else {
+                &icons::ARROWUP
+            };
             inner = inner.child(ic(icon, 12.0, t.ink2));
         }
         let e = e.child(inner).child(edge(s, name, *w, n));
         let e = held_head(s, e, held, n);
-        let e = drags(e, name.clone(), n, widths.clone(), field.is_some_and(|f| f.sorts()));
+        let e = drags(
+            e,
+            name.clone(),
+            n,
+            widths.clone(),
+            field.is_some_and(|f| f.sorts()),
+        );
         let menu = act(Do::HeadMenu(name.clone()));
         let e = e
             .on_secondary_press(move |s: &mut State, _, tx: &mut Tx| {
@@ -572,7 +627,7 @@ fn line(s: &State, id: &str, record: Record<'_>, columns: &Columns, wide: f32) -
         let mut e = row()
             .key(format!("cell-{id}-{name}"))
             .w(*w)
-            .h(ROW)
+            .h(ROW - 1.0)
             .items_center();
         let Some(field) = known.find(of, name) else {
             return e;
@@ -583,20 +638,27 @@ fn line(s: &State, id: &str, record: Record<'_>, columns: &Columns, wide: f32) -
         let typing = local.cell.as_ref();
         let typing = typing.filter(|c| c.on.id == id && c.entry.field == **name);
         let value = record.value(field, &seen);
+        let money = currency.or_else(|| {
+            let kind = match &**name {
+                "won" => StageKind::Won,
+                _ => StageKind::Open,
+            };
+            entry::largest(&s.db, id, kind).map(|x| x.0)
+        });
+        let money = money.unwrap_or(s.db.currency());
         let inner = row().grow(1.0).min_w(0.0).h(ROW - 1.0).items_center();
         let inner = match typing {
             Some(c) => inner.child(editor(s, &c.entry, &field)),
             None => {
-                let money = currency.or_else(|| {
-                    let kind = match &**name {
-                        "won" => StageKind::Won,
-                        _ => StageKind::Open,
-                    };
-                    entry::largest(&s.db, id, kind).map(|x| x.0)
-                });
-                let money = money.unwrap_or(s.db.currency());
-                let right = if number(field.holds()) { inner.justify_end() } else { inner };
-                right.px(8.0).gap(6.0).child(shown(s, record, &field, &value, money))
+                let right = if number(field.holds()) {
+                    inner.justify_end()
+                } else {
+                    inner
+                };
+                right
+                    .px(8.0)
+                    .gap(6.0)
+                    .child(shown(s, record, &field, &value, money))
             }
         };
         // Keys go from cell to cell, and there it stands.
@@ -605,7 +667,11 @@ fn line(s: &State, id: &str, record: Record<'_>, columns: &Columns, wide: f32) -
             true => inner.radius(4.0).border(1.0, t.accent.mark),
             false => inner,
         };
-        let words = format!("{}: {}", field_name(&field), s.crm_words(&field, &value, "EUR"));
+        let words = format!(
+            "{}: {}",
+            field_name(&field),
+            s.crm_words(&field, &value, money)
+        );
         e = e.child(inner).role("gridcell").label(words);
         if typing.is_none() {
             let (once, twice, column) = (id.to_owned(), id.to_owned(), name.clone());
@@ -622,7 +688,7 @@ fn line(s: &State, id: &str, record: Record<'_>, columns: &Columns, wide: f32) -
         match n {
             // What scrolls below it does not shine through.
             0 => ground(s, row().w(*w).h(ROW - 1.0))
-                .child(over(e.h(ROW - 1.0)))
+                .child(over(e))
                 .sticky_left(0.0)
                 .paint_order(1),
             _ => e,
@@ -666,10 +732,18 @@ pub(super) fn pick(s: &State, id: &str, shown: bool) -> El {
             s.pointer = true;
             tx.instant();
             let own = own.clone();
-            let a = if tx.mods().shift { Do::PickTo(own) } else { Do::Pick(own) };
+            let a = if tx.mods().shift {
+                Do::PickTo(own)
+            } else {
+                Do::Pick(own)
+            };
             s.run(act(a), tx);
         });
-    if shown { focusable(e, t) } else { e.focusable(false) }
+    if shown {
+        focusable(e, t)
+    } else {
+        e.focusable(false)
+    }
 }
 
 // ── A value ────────────────────────────────────────────────────────────────
@@ -729,7 +803,7 @@ pub(super) fn shown(s: &State, r: Record<'_>, field: &Known, value: &Is, currenc
             Record::Task(_) => false,
         };
         let words = s.crm_words(field, value, currency);
-        let e = row().gap(6.0).min_w(0.0).items_center();
+        let e = row().gap(6.0).min_w(0.0).shrink().items_center();
         return e.child(cut(words, MEDIUM, t.ink)).children(lock(t, hidden));
     }
     let person = |id: &Id| {
@@ -738,6 +812,7 @@ pub(super) fn shown(s: &State, r: Record<'_>, field: &Known, value: &Is, currenc
         row()
             .gap(6.0)
             .min_w(0.0)
+            .shrink()
             .items_center()
             .child(badge(s, &who))
             .child(cut(name, BODY, t.ink2))
@@ -753,10 +828,13 @@ pub(super) fn shown(s: &State, r: Record<'_>, field: &Known, value: &Is, currenc
         (Holds::One(Points::Person), Is::Id(id)) => person(id),
         (Holds::One(Points::Stage), Is::Id(id)) => {
             let ground = s.crm_ground();
-            let Some(stage) = ground.stage(*id) else { return el() };
+            let Some(stage) = ground.stage(*id) else {
+                return el();
+            };
             row()
                 .gap(8.0)
                 .min_w(0.0)
+                .shrink()
                 .items_center()
                 .child(steps(s, stage))
                 .child(cut(&*stage.name, BODY, t.ink2))
@@ -764,16 +842,18 @@ pub(super) fn shown(s: &State, r: Record<'_>, field: &Known, value: &Is, currenc
         (Holds::Many(Points::Label), Is::Ids(_)) | (Holds::Choices, Is::Keys(_)) => {
             let words = s.crm_words(field, value, currency);
             let all = words.split(", ").map(|w| tag(t, w));
-            row().gap(4.0).min_w(0.0).children(all)
+            row().gap(4.0).min_w(0.0).shrink().children(all)
         }
-        (Holds::Choice, Is::Key(_)) => {
-            row().min_w(0.0).child(tag(t, &s.crm_words(field, value, currency)))
-        }
+        (Holds::Choice, Is::Key(_)) => row()
+            .min_w(0.0)
+            .shrink()
+            .child(tag(t, &s.crm_words(field, value, currency))),
         (Holds::Many(_), Is::Ids(all)) if all.len() > 1 => {
             let words = s.crm_words(field, &Is::Ids(&all[..1]), currency);
             row()
                 .gap(6.0)
                 .min_w(0.0)
+                .shrink()
                 .items_center()
                 .child(cut(words, BODY, t.ink2))
                 .child(txt(format!("+{}", all.len() - 1), num(META), t.ink3))
@@ -828,7 +908,11 @@ fn editor(s: &State, e: &Entry, field: &Known) -> El {
                 s.leave_crm_cell();
             }
         });
-    let ink = if e.wrong.is_some() { t.needs.ink } else { t.accent.mark };
+    let ink = if e.wrong.is_some() {
+        t.needs.ink
+    } else {
+        t.accent.mark
+    };
     row()
         .grow(1.0)
         .min_w(0.0)
@@ -892,7 +976,13 @@ fn offers(s: &State, all: Vec<Choice>, at: usize, take: impl Fn(usize) -> Do) ->
 
 fn bulk(s: &State, of: CrmKind, covered: f32) -> El {
     let t = &s.t;
-    let all: Vec<_> = s.crm.lists.sel.iter().map(|id| RecordId::new(of, &**id)).collect();
+    let all: Vec<_> = s
+        .crm
+        .lists
+        .sel
+        .iter()
+        .map(|id| RecordId::new(of, &**id))
+        .collect();
     let known = s.crm_ground();
     let one = |field: &'static str| {
         let name = known.find(of, field).map_or("", |f| field_name(&f));
@@ -920,7 +1010,12 @@ fn bulk(s: &State, of: CrmKind, covered: f32) -> El {
     let gone = Act::Crm(CrmAct::Archive(all));
     let bar = bar
         .child(icon_button(t, &icons::ARCHIVE, t!("contacts.remove"), gone).key("crm-bulk-remove"))
-        .child(icon_button(t, &icons::X, t!("issues.clear_selection_esc"), act(Do::Unpick)));
+        .child(icon_button(
+            t,
+            &icons::X,
+            t!("issues.clear_selection_esc"),
+            act(Do::Unpick),
+        ));
     row()
         .pin(Some(0.0), None, Some(covered), Some(16.0))
         .justify_center()
@@ -941,7 +1036,9 @@ pub(super) fn sheet(s: &State, size: (f32, f32), sheet: &Sheet) -> El {
 /// A longer form for a new record, or what a stage needs before a deal can go there.
 fn form(s: &State, size: (f32, f32)) -> El {
     let t = &s.t;
-    let Some(form) = &s.crm.lists.form else { return el() };
+    let Some(form) = &s.crm.lists.form else {
+        return el();
+    };
     let kind = s.crm_form_kind();
     let known = s.crm_ground();
     let (title, why, done) = match &form.what {
@@ -1006,7 +1103,11 @@ fn form_line(s: &State, n: usize, e: &Entry, field: &Known) -> El {
             }
         });
     let focused = e.text.focused;
-    let mut right = col().grow(1.0).min_w(0.0).gap(4.0).child(super::widgets::field(t, input, focused));
+    let mut right = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .child(super::widgets::field(t, input, focused));
     if let Some(why) = e.wrong {
         right = right.child(txt(why, META, t.needs.ink).role("alert"));
     }
@@ -1025,7 +1126,7 @@ fn form_line(s: &State, n: usize, e: &Entry, field: &Known) -> El {
             row()
                 .w(120.0)
                 .h(36.0)
-                    .items_center()
+                .items_center()
                 .child(cut(name, BODY, t.ink3)),
         )
         .child(right)
@@ -1057,7 +1158,14 @@ fn naming(s: &State, size: (f32, f32)) -> El {
         .gap(14.0)
         .child(name.mr(28.0))
         .child(row().child(who));
-    let save = button(t, Kind::Primary, None, t!("phone.save"), "ret", act(Do::ViewNamed));
+    let save = button(
+        t,
+        Kind::Primary,
+        None,
+        t!("phone.save"),
+        "ret",
+        act(Do::ViewNamed),
+    );
     let all = col()
         .child(body)
         .child(foot(s).child(save.key("crm-view-save")))
@@ -1105,8 +1213,15 @@ fn choose(s: &State) -> El {
             .on_press(on(act(Do::Column(name))));
         focusable(e, t)
     });
-    let rows = pane("crm-columns-list").max_h(360.0).padding(4.0).children(rows);
-    let e = col().key("crm-columns-panel").w(264.0).child(find).child(rows);
+    let rows = pane("crm-columns-list")
+        .max_h(360.0)
+        .padding(4.0)
+        .children(rows);
+    let e = col()
+        .key("crm-columns-panel")
+        .w(264.0)
+        .child(find)
+        .child(rows);
     overlay(t, e)
         .role("dialog")
         .label(t!("crm_table.choose_columns"))

@@ -2,8 +2,8 @@
 use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{
-    self, AgentState, Ask, AskKind, Clock, Closed, CrmKind, Db, DealStage, Does, Filter, Heard, Opt, RecordId,
-    St, StageKind, Suggested,
+    self, AgentState, Ask, AskKind, Clock, Closed, CrmKind, Db, DealStage, Does, Filter, Heard,
+    Opt, RecordId, St, StageKind, Suggested,
 };
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
@@ -1599,7 +1599,7 @@ pub static SCENES: &[Scene] = &[
         records(s, Screen::Companies, [List::Columns])
     }),
     ("crm-list-picked", |s| {
-        let ids = first(s, CrmKind::Contact, 4).map(List::Pick);
+        let ids = first::<4>(s, CrmKind::Contact, 1).map(List::Pick);
         records(s, Screen::Contacts, ids)
     }),
     ("crm-list-owner", |s| {

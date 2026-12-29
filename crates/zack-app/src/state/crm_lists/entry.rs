@@ -572,9 +572,7 @@ impl State {
                         (t!("crm_table.in_a_month"), ahead(30)),
                     ];
                     for (text, d) in days {
-                        out.extend(d.map(|d| {
-                            day(format!("{text}, {}", day_words(d, today)), d)
-                        }));
+                        out.extend(d.map(|d| day(format!("{text}, {}", day_words(d, today)), d)));
                     }
                     if !e.value.is_null() {
                         let icon = Glyph::Icon(&icons::X);
@@ -665,7 +663,8 @@ impl State {
 /// It still says what was there when somebody came, all of it selected.
 fn untouched(e: &Entry) -> bool {
     let text = &e.text;
-    text.text.trim().is_empty() || text.anchor == 0 && text.focus == text.text.len() && !e.value.is_null()
+    text.text.trim().is_empty()
+        || text.anchor == 0 && text.focus == text.text.len() && !e.value.is_null()
 }
 pub fn is_mail(text: &str) -> bool {
     let two = text.split_once('@');
