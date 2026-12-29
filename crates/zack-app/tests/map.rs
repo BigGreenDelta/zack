@@ -998,7 +998,7 @@ fn whoever_may_use_a_thing_has_a_line_to_it() {
     assert!(w.until.unwrap() <= Utc::now() + TimeDelta::seconds(31));
     // It is over, whatever the last list said.
     let w = World::of(&db, &service(vec![way(1, me(), Some(-5))]));
-    assert!(!w.roads.iter().any(Road::given) && w.beside(&place).count() == 0);
+    assert!(!w.roads.iter().any(|r| r.given()) && w.beside(&place).count() == 0);
 }
 #[test]
 fn a_computer_stands_on_the_map_once() {
@@ -1121,7 +1121,7 @@ fn two_computers_of_the_same_name_stay_two() {
 #[test]
 fn a_list_that_failed_says_so_and_replays_nothing() {
     let mut db = company(12);
-    (db.agents, db.inbox, db.leases) = Default::default();
+    (db.agents, db.inbox, db.leases) = (vec![].into(), vec![].into(), vec![].into());
     let mut ui = Ui::new(db);
     let service = thing(What::Service, 7, "Railway", vec![way(1, me(), Some(20))]);
     let all = || {

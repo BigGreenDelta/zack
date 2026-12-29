@@ -294,7 +294,7 @@ fn offers(connected: &[&Thing]) -> String {
                 rows,
                 "<li><a href=\"{page}\"><span><b>{}</b><small>{}</small></span><span class=\"chip\">{}</span></a></li>",
                 known.name,
-                worded(known.about),
+                worded(&known.about),
                 t!("access.connect")
             );
         }

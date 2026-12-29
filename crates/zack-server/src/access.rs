@@ -110,7 +110,7 @@ async fn computers(
         let row = rows.get(&c.id).ok_or(ErrorCode::Unavailable)?;
         let mut ways = vec![];
         if matches!(state, Stands::On | Stands::Off | Stands::Closing) {
-            let way = |id, to, ending| Way {
+            let way = |id, to, ending: bool| Way {
                 id,
                 to,
                 level: Level::Work,
