@@ -2902,7 +2902,7 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
         (Kind::Approval, "approve") => Some(answer(Reply::Approve {})),
         (Kind::Ask, "answer") => {
             let text = form.answer.trim();
-            if text.is_empty() || text.chars().count() > 4000 {
+            if text.is_empty() {
                 return Err(ErrorCode::InvalidInput);
             }
             // The field of such a card is there for a no with its reason.
@@ -2910,6 +2910,9 @@ fn command(d: &Decision, form: &Form) -> Result<Option<Input>, ErrorCode> {
                 true => format!("No. {text}"),
                 false => text.into(),
             };
+            if text.chars().count() > 4000 {
+                return Err(ErrorCode::InvalidInput);
+            }
             Some(answer(Reply::Answer { text }))
         }
         (Kind::Ask, "no") if d.gives() => Some(answer(Reply::Answer { text: "No".into() })),

@@ -992,10 +992,14 @@ async fn what_a_crash_left_open_is_over_after_the_start() {
     let (project, contact) = (Id::new_v4(), Id::new_v4());
     let save = json!({ "id": project, "expected": "0", "name": "Till", "slug": "till", "tier": "firma",
         "health": "unknown", "archived": false });
-    data(lab.browser_op(&desk.cookie, "project.save", &save).await);
+    lab.browser_op(&desk.cookie, "project.save", &save)
+        .await
+        .is(200);
     let save =
         json!({ "id": contact, "expected": "0", "project": project, "name": "Praxis am Markt" });
-    data(lab.browser_op(&desk.cookie, "contact.save", &save).await);
+    lab.browser_op(&desk.cookie, "contact.save", &save)
+        .await
+        .is(200);
     // One of somebody who is still signed in, and one of somebody who is not. One is over already.
     let (gone, _) = lab.human("gone", "member").await;
     let owner = "(SELECT owner_id FROM actors WHERE workspace_id=$1 AND kind='agent' AND owner_id IS NOT NULL LIMIT 1)";

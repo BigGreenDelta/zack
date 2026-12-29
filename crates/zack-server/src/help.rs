@@ -33,7 +33,7 @@ use std::{
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, oneshot, watch};
 use zack_core::{
-    Core, Deadline, Envelope, Principal,
+    Core, Deadline, Envelope, Principal, Tx,
     access::{Viewer, visible},
 };
 use zack_proto::{

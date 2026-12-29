@@ -526,12 +526,15 @@ fn a_migration_that_changes_rows_lifts_the_wall() {
         let sql = std::fs::read_to_string(file.path()).unwrap();
         let lines = sql.lines().map(|line| line.split("--").next().unwrap());
         let sql = lines.collect::<Vec<_>>().join(" ");
-        // The body of a function runs later, for one workspace. That of DO runs now.
-        let mut now = String::new();
-        for (n, part) in sql.split("$$").enumerate() {
-            let head = now.rsplit(';').next().unwrap();
-            if n % 2 == 0 || !head.contains("FUNCTION") {
-                now += part;
+        // The body of a function runs later, for one workspace. That of DO runs now, and may have others in it.
+        let mut now = sql.clone();
+        for mark in ["$f$", "$$"] {
+            let whole = std::mem::take(&mut now);
+            for (n, part) in whole.split(mark).enumerate() {
+                let head = now.rsplit(';').next().unwrap();
+                if n % 2 == 0 || !head.contains("FUNCTION") {
+                    now += part;
+                }
             }
         }
         for word in ["BEGIN", "THEN", "ELSE", "LOOP"] {
