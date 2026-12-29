@@ -344,7 +344,7 @@ async fn the_wiki_opens_the_original_as_text_and_keeps_other_wiki_paths() {
 #[tokio::test]
 async fn only_the_owner_can_erase_a_session_and_it_stays_erased() {
     let lab = Lab::new().await;
-    let (_, cookie) = lab.owner().await;
+    let (owner, cookie) = lab.owner().await;
     let agent = private_agent(&lab, &cookie).await;
     let (_, email) = lab.human("noor", "owner").await;
     let other = lab.sign_in(&email).await;
@@ -364,6 +364,15 @@ async fn only_the_owner_can_erase_a_session_and_it_stays_erased() {
     keep["session"] = json!("green");
     lab.browser_op(&cookie, "saved.add", &keep).await.is(200);
     let delete = json!({"id":id,"expected":"1"});
+    let legacy = lab.v1_token(owner).await;
+    let app = lab.connect(&cookie, "Desktop", "zack-app").await;
+    for token in [legacy.as_str(), app.text("access_token")] {
+        lab.bare_op(token, "saved.delete", &delete).await.is(403);
+    }
+    let call = json!({"op":"saved.delete","input":delete,"idempotency_key":"mcp-cannot-delete"});
+    let (reply, failed) = app.tool(&lab, "/mcp", "zack_write", call).await;
+    assert!(failed, "{reply}");
+    assert_eq!(reply["error"]["code"], "forbidden");
     agent
         .op(&lab, "saved.delete", delete.clone(), "agent-cannot-delete")
         .await

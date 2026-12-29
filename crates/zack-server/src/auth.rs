@@ -117,7 +117,10 @@ pub fn needs(input: &Input) -> Needs {
             Reply::ReleaseWithKey { .. } => Needs::Browser,
             _ => Needs::Person,
         },
-        Input::KeyGrant(_) | Input::KeyRevoke(_) | Input::ProposalResolve(_) => Needs::Person,
+        Input::KeyGrant(_)
+        | Input::KeyRevoke(_)
+        | Input::ProposalResolve(_)
+        | Input::SavedDelete(_) => Needs::Person,
         // One names who approves, the other is the key.
         Input::KeyCollection(_) | Input::KeySet(_) => Needs::NotSaved,
         _ => Needs::Rights,
