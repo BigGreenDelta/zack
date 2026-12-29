@@ -230,7 +230,7 @@ const READS: &str = "
     /icon.svg /favicon.ico /apple-touch-icon.png /icon-192.png /icon-512.png /manifest.webmanifest
     /api/health /api/v1/access /api/v1/computers /api/v1/folders/asked /api/v1/folders/shared /api/v1/help/show
     /api/v1/help/{id}/watch /api/v1/now /api/v1/ops /api/v1/runner /api/v1/runner/places /api/v1/settings
-    /api/v1/stream /api/v1/sync /api/v1/whoami
+    /api/v1/files/{file} /api/v1/stream /api/v1/sync /api/v1/whoami
 ";
 
 /// Goes through every door with the cookie of a person, first while an agent acts and then without one.
