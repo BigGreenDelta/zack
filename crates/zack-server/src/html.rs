@@ -2450,7 +2450,8 @@ async fn approve_post(State(app): AppRef, Path(id): Path<String>, request: Reque
             Err(_) => {
                 let wrong = phone::too_long(form.answer.trim(), 4_000);
                 let first = t!("html.pick_an_option_or_write");
-                let picks = (form.action == "several").then(|| worded(&current.pick.says()));
+                let says = current.pick.says();
+                let picks = (form.action == "several").then(|| worded(&says));
                 let why = wrong.as_deref().or(picks.as_deref()).unwrap_or(first);
                 return again(400, why);
             }
