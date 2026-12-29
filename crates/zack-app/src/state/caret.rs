@@ -102,6 +102,31 @@ impl State {
         {
             all.push(("project", id, self.plan.words.focused));
         }
+        let time = &self.time;
+        if self.on_time() {
+            all.push(("time", "", time.add.focused));
+            if let Some((on, _)) = &time.cell {
+                all.push((
+                    "hours",
+                    if on.issue.is_empty() {
+                        &on.project
+                    } else {
+                        &on.issue
+                    },
+                    time.amount.focused,
+                ));
+            }
+            if let Some(id) = &time.fix {
+                all.push(("entry", id, time.words.focused));
+            }
+        } else if let Some(p) = self
+            .proj
+            .as_ref()
+            .filter(|_| self.screen == Screen::Projects && self.db.is_admin())
+        {
+            all.push(("rate", p, time.rate.focused));
+            all.push(("budget", p, time.budget.focused));
+        }
         match self.screen {
             Screen::Wiki if zack_proto::House::reserved(&self.page) => {
                 all.push(("house-team", "", self.house.team.text.focused));

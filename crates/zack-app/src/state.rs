@@ -35,6 +35,7 @@ pub mod settings;
 mod shown;
 mod target;
 pub mod templates;
+pub mod time;
 pub mod voice;
 pub mod wiki;
 use adding::{Add, Adding};
@@ -43,6 +44,7 @@ pub(crate) use drafts::Unsent;
 use lists::{By, Group, Lists};
 pub use shown::{FADE, REST, Sheet};
 use target::About;
+use time::{Time, TimeAct};
 use voice::Voice;
 use zack_i18n::worded;
 
@@ -54,6 +56,7 @@ pub enum Screen {
     Projects,
     Views,
     Wiki,
+    Time,
     Agents,
     Settings,
 }
@@ -471,6 +474,7 @@ pub enum Act {
     Contact(ContactAct),
     List(lists::Do),
     Settings(settings::Do),
+    Time(TimeAct),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -540,6 +544,8 @@ enum Timer {
     /// A word about time on the screen is over, see [`State::ages`].
     Quiet,
     SavePage,
+    /// The timer goes on.
+    Minute,
     /// What was typed since the last action goes to the disk.
     Drafts,
     /// Another try to save what is on screen before the workspace closes.
@@ -726,6 +732,8 @@ pub struct State {
     pub past: history::Local,
     pub files: files::Local,
     pub pad: pad::Local,
+    /// On the heap, because a window and a test hold a whole state on the stack.
+    pub time: Box<Time>,
 
     pub reply: HashMap<String, TextEdit>,
     /// The suggestion that is shown in full, and what it said then.
@@ -958,6 +966,7 @@ impl State {
             past: history::Local::default(),
             files: files::Local::default(),
             pad: pad::Local::default(),
+            time: Box::default(),
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
@@ -1241,6 +1250,10 @@ impl State {
             self.say(msg, ToastAct::Undo);
         }
     }
+    #[cfg(test)]
+    pub(crate) fn undo_steps(&self) -> usize {
+        self.undo.len()
+    }
     /// Something new is there.
     fn create(&mut self, what: &str, f: impl FnOnce(&mut Db)) {
         self.change(self.created(what), f);
@@ -1345,7 +1358,7 @@ impl State {
             toast.of = Some(key.clone());
         }
         // Pages have an undo of their own, and what is final belongs to no step.
-        let last = ["request.", "key.", "proposal."];
+        let last = ["request.", "key.", "proposal.", "time.lock"];
         if !page
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
@@ -1919,6 +1932,7 @@ impl State {
         match act {
             Act::PropMenu(p, ids) => self.issue_items(*p, ids).1,
             Act::Plan(act) => self.plan_choices(act),
+            Act::Time(TimeAct::More(id)) => self.time_items(id),
             Act::Contact(ContactAct::StageMenu(id)) => self.stages(id),
             Act::Contact(ContactAct::OwnerMenu(id)) => self.owners(id),
             _ => vec![],
@@ -2423,6 +2437,7 @@ impl State {
         self.props_tidy();
         self.files_tidy();
         self.repair_project();
+        self.follow_worth();
     }
     /// The agents as their page lists them. The server puts the latest sign first. Here a row stays
     /// where it is, and a new agent goes below.
@@ -2599,6 +2614,7 @@ impl State {
         self.run_from(act, true, tx);
     }
     fn run_from(&mut self, act: Act, pressed: bool, tx: &mut Tx) {
+        self.time_touch();
         if self.stops(&act, tx) {
             return;
         }
@@ -2650,6 +2666,15 @@ impl State {
             }
             Act::Adding(add) => self.add_with(add, tx),
             Act::Clip(clip) => self.clip_with(clip, tx),
+            Act::Time(TimeAct::Import) => {
+                let options = rune::FileDialogOptions::new().filter("CSV", &["csv"]);
+                tx.open_file(options, |s: &mut Self, answer, tx| {
+                    if let Ok(Some(path)) = answer {
+                        s.take_table(&path);
+                        tx.instant();
+                    }
+                });
+            }
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2697,7 +2722,7 @@ impl State {
         self.apply(act);
         self.landed();
         let field = self.field();
-        if let Some(key) = self.contacts.focus.take() {
+        if let Some(key) = self.contacts.focus.take().or(self.time.focus.take()) {
             tx.focus_when_shown(key, false);
         } else if confirm {
             tx.focus_when_shown("keep", true);
@@ -2802,6 +2827,11 @@ impl State {
         self.timers.extend(due.map(|due| (due, Timer::Quiet)));
         if let Some(live) = &self.live {
             live.lives(self.wants_lives(tx.window_visible()));
+        }
+        let ticks = self.timers.iter().any(|t| matches!(t.1, Timer::Minute));
+        if !ticks && self.time_ticks() {
+            let first = self.first_tick();
+            self.after(if first { 0.5 } else { 60.0 }, Timer::Minute);
         }
         self.timers
             .extend(self.pending.drain(..).map(|(d, t)| (now + d, t)));
@@ -3130,6 +3160,7 @@ impl State {
                 sync::News::History { page, found } => self.wiki_history(&page, found),
                 sync::News::House(handed_on) => self.house.handed_on = Some(handed_on),
                 sync::News::Page { address, found } => self.wiki_found(&address, found),
+                sync::News::Imported(of, done) => self.imported(&of, done),
                 sync::News::Refused(text) => {
                     self.refused = Some(text.clone());
                     self.warn(text, ToastAct::None);
@@ -3225,6 +3256,7 @@ impl State {
                 true
             }
             Timer::Quiet => self.ages().is_some(),
+            Timer::Minute => self.time_tick(),
             Timer::Lease => {
                 self.finally(|db| {
                     db.leases.iter_mut().for_each(|l| l.min -= 1);
@@ -3249,6 +3281,7 @@ impl State {
                     short: "cs".into(),
                     gone: false,
                     client: String::new(),
+                    admin: false,
                     remote: None,
                 });
             }
@@ -3528,8 +3561,16 @@ impl State {
                 self.ov = None;
                 self.say(t!("company.wiki_is_off"), ToastAct::None);
             }
+            // Whatever still runs can be stopped.
+            Act::Go(Screen::Time) | Act::Time(_)
+                if self.off(Part::Time) && self.running().is_none() =>
+            {
+                self.ov = None;
+                self.say(t!("company.time_is_off"), ToastAct::None);
+            }
             Act::Go(v) => {
                 self.commit_inspector();
+                self.leave_time();
                 self.wiki.lost = None;
                 self.screen = v;
                 self.proj = None;
@@ -3547,6 +3588,7 @@ impl State {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
                 self.proj = Some(p);
+                self.follow_worth();
                 self.contacts.leave();
                 self.open = None;
                 self.ov = None;
@@ -4636,6 +4678,7 @@ impl State {
             Act::Adding(a) => self.add(a),
             Act::Voice(v) => self.voice(v),
             Act::Clip(clip) => self.clip(clip),
+            Act::Time(a) => self.act_time(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
         if was_vault != vault

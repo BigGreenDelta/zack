@@ -10,6 +10,7 @@
 
 mod archive;
 mod document;
+pub mod hours;
 pub mod rest;
 
 use crate::access::{object, scope_tx, wire};

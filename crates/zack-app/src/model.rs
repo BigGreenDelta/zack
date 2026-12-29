@@ -2,13 +2,14 @@
 use crate::state::lists::By;
 use crate::table::{Marks, Past, Row, Table};
 use crate::theme::Bead;
-use chrono::NaiveDate;
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use std::collections::{HashMap, HashSet};
 pub use std::sync::Arc;
 pub use zack_proto::Soon;
 use zack_proto::card::{Base, Card, Offer};
 use zack_proto::pick::Pick;
 use zack_proto::runner::Halted;
+use zack_proto::{LockState, phrase};
 
 /// The six states a person sees. Derived, never stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -125,6 +126,8 @@ pub struct Who {
     pub gone: bool,
     /// The tool an agent was last at work in, as the server says. Empty where nobody said.
     pub client: String,
+    /// Runs the workspace, so everybody's time and what it is worth is here.
+    pub admin: bool,
     pub remote: Option<Remote>,
 }
 
@@ -975,6 +978,100 @@ pub struct Contact {
     pub remote: Option<Remote>,
 }
 
+/// Time somebody worked. Without an end it runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Work {
+    pub id: String,
+    pub rev: String,
+    pub who: String,
+    /// Who wrote it down.
+    pub author: String,
+    /// The own work of an agent, which is nobody's time.
+    pub agent: bool,
+    pub project: String,
+    /// Empty too where you may not see the issue.
+    pub issue: String,
+    pub note: String,
+    pub start: DateTime<Utc>,
+    pub end: Option<DateTime<Utc>>,
+    /// The date on which it began, where that person was.
+    pub day: NaiveDate,
+    /// How far ahead of UTC it was there, at the start and at the end.
+    pub offset: Option<FixedOffset>,
+    pub end_offset: Option<FixedOffset>,
+    /// Started with the timer. Those of one person do not overlap.
+    pub timer: bool,
+    /// It ended because the next one began.
+    pub cut: bool,
+    pub billable: bool,
+    /// Cents an hour and the currency, for admins. It keeps the price it got when it was saved.
+    pub rate: Option<(u32, String)>,
+    /// The day is closed: settled, or handed in and waiting for that.
+    pub locked: bool,
+    pub settled: bool,
+    /// It ended after its day was closed, so it is in no sum of that week.
+    pub late: bool,
+    /// Something of it is only on this computer so far.
+    pub unsent: bool,
+}
+impl Work {
+    pub fn runs(&self) -> bool {
+        self.end.is_none()
+    }
+    /// Whole minutes, so far if it runs.
+    pub fn minutes(&self, now: DateTime<Utc>) -> i64 {
+        phrase::between(self.start, self.end.unwrap_or(now))
+    }
+}
+/// Days that are closed, of one person or of everybody.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Closed {
+    pub id: String,
+    /// Nobody: they are closed for everybody.
+    pub who: Option<String>,
+    pub from: Option<NaiveDate>,
+    pub until: NaiveDate,
+    pub state: LockState,
+    /// Why the week came back.
+    pub note: String,
+}
+impl Closed {
+    /// Whether it says anything about this day of this person.
+    pub fn about(&self, who: &str, day: NaiveDate) -> bool {
+        self.who.as_ref().is_none_or(|w| w == who)
+            && day <= self.until
+            && self.from.is_none_or(|from| day >= from)
+    }
+    pub fn holds(&self) -> bool {
+        self.state != LockState::Returned
+    }
+}
+/// What the hours of a project are worth.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Worth {
+    /// The lasting ID of the project.
+    pub id: String,
+    pub rev: String,
+    pub billable: bool,
+    /// Cents an hour. This and the budget only admins have.
+    pub rate: Option<u32>,
+    pub currency: String,
+    /// In minutes.
+    pub budget: Option<u32>,
+}
+impl Default for Worth {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            rev: "0".into(),
+            billable: false,
+            rate: None,
+            currency: "EUR".into(),
+            budget: None,
+        }
+    }
+}
+
 /// One archived issue, or a project with what went along.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Archived {
@@ -1070,6 +1167,9 @@ pub struct Db {
     pub label_ids: HashMap<String, String>,
     pub pages: Table<Arc<Page>>,
     pub contacts: Table<Arc<Contact>>,
+    pub work: Table<Arc<Work>>,
+    pub worth: Table<Worth>,
+    pub closed: Table<Closed>,
     pub archived: Table<Archived>,
     pub timeline: Timeline,
     /// Every cycle, oldest first.
@@ -1103,13 +1203,13 @@ macro_rules! named {
 }
 named!(
     Who by id, Project by id, Agent by id, Issue by id, Ask by id, Quiet by id, Collection by name,
-    Lease by id, SavedView by id, Page by id, Contact by id, Label by id, Cycle by id
+    Lease by id, SavedView by id, Page by id, Contact by id, Label by id, Cycle by id, Work by id, Worth by id, Closed by id
 );
 /// The same step for every table of two workspaces.
 macro_rules! tables {
     ($a:expr, $b:expr, |$t:ident, $old:ident| $step:expr) => {
         tables!(@ $a, $b, $t, $old, $step, who projects agents issues inbox snoozed quiet vault
-            leases views pages contacts archived labels cycles)
+            leases views pages contacts work worth archived labels cycles)
     };
     (@ $a:expr, $b:expr, $t:ident, $old:ident, $step:expr, $($table:ident)*) => {
         $({
@@ -1166,6 +1266,9 @@ impl Db {
             label_ids: HashMap::new(),
             pages: vec![].into(),
             contacts: vec![].into(),
+            work: vec![].into(),
+            worth: vec![].into(),
+            closed: vec![].into(),
             archived: vec![].into(),
             timeline: Timeline {
                 start: NaiveDate::default(),
@@ -1406,6 +1509,32 @@ impl Db {
     }
     pub fn contact_mut(&mut self, id: &str) -> Option<&mut Contact> {
         self.contacts.row(|c| c.id == id).map(Arc::make_mut)
+    }
+    pub fn work_mut(&mut self, id: &str) -> Option<&mut Work> {
+        self.work.row(|w| w.id == id).map(Arc::make_mut)
+    }
+    /// The timer of this person.
+    pub fn running(&self, who: &str) -> Option<&Work> {
+        let mut all = self.work.iter().map(|w| &**w);
+        all.find(|w| w.runs() && !w.agent && w.who == who)
+    }
+    /// What the hours of a project are worth, by any of its IDs.
+    pub fn worth(&self, project: &str) -> Worth {
+        let id = self.lasting_project(project);
+        let found = self.worth.iter().find(|w| w.id == id).cloned();
+        found.unwrap_or_else(|| Worth {
+            id,
+            ..Worth::default()
+        })
+    }
+    /// What an hour of this project costs now, as far as you may know.
+    pub fn price(&self, project: &str) -> Option<(u32, String)> {
+        let worth = self.worth(project);
+        Some((worth.rate?, worth.currency))
+    }
+    /// Whether everybody's time is here.
+    pub fn is_admin(&self) -> bool {
+        self.person(&self.me).is_some_and(|w| w.admin)
     }
     /// The step that is still ahead. A finished one is history.
     pub fn next_step(&self, c: &Contact) -> Option<&Issue> {

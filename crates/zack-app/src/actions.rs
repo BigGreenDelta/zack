@@ -5,6 +5,7 @@ use crate::platform::context::{self, Entry};
 use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
 use crate::state::lists::{self, By, Group};
+use crate::state::time::TimeAct;
 use crate::state::voice::{Voice, mb};
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
@@ -336,6 +337,14 @@ fn issues(s: &State, ids: &[String]) -> Vec<Row> {
     if let [i] = found[..]
         && !i.draft
     {
+        let name = match s.runs_on(&i.id) {
+            true => t!("time.stop_timer"),
+            false => t!("time.start_timer"),
+        };
+        let act = Act::Time(TimeAct::Toggle(Some(i.lasting().into())));
+        if !s.off(Part::Time) || s.runs_on(&i.id) {
+            out.push(row(&icons::CLOCK, name, "T", 1, act));
+        }
         let keep = templates::Do::SaveIssue(i.lasting().into());
         let keep = Act::Template(keep);
         out.push(row(
@@ -466,6 +475,7 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::PROJECT, t!("actions.projects"), "G P", Projects),
         go(&icons::VIEWS, t!("actions.views"), "G V", Views),
         go(&icons::WIKI, t!("actions.wiki_memory"), "G W", Wiki),
+        go(&icons::CLOCK, t!("time.time"), "G T", Time),
         go(&icons::KEY, t!("actions.agents_vault"), "G K", Agents),
         Row {
             also: t!("actions.also_wall"),
@@ -508,6 +518,25 @@ fn app(s: &State) -> Vec<Row> {
         let keys = if s.on_contacts() { "N" } else { "" };
         let act = Act::Contact(ContactAct::Start);
         v.push(c(&icons::USERS, t!("actions.add_contact"), keys, act));
+    }
+    let time = Act::Time(TimeAct::New);
+    let keys = if s.screen == Time { "N" } else { "" };
+    v.push(c(&icons::CLOCK, t!("time.new_time"), keys, time));
+    // Without an issue under the cursor the key is about the timer alone.
+    if !matches!(current(s), On::Issues(ids) if ids.iter().any(|i| s.db.issue(i).is_some())) {
+        let name = match s.running() {
+            Some(_) => t!("time.stop_timer"),
+            None => t!("time.start_timer"),
+        };
+        v.push(c(
+            &icons::CLOCK,
+            name,
+            "T",
+            Act::Time(TimeAct::Toggle(None)),
+        ));
+    }
+    if s.off(Part::Time) && s.running().is_none() {
+        v.retain(|r| !matches!(r.act, Act::Go(Time) | Act::Time(_)));
     }
     if s.screen == Issues {
         v.push(c(

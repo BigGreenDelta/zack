@@ -41,43 +41,45 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 15 | `contact.list` | read | `project?:Id,id?:Id,stage?:Stage,archived?:bool,P` | `List<ContactDetail>` | zack_read |
 | 16 | `contact.save` | write | `S,project?:Id,name?:str,company?:str\|null,email?:str\|null,phone?:str\|null,stage?:Stage,owner?:Id\|null,next?:Id\|null,scope?:Scope,archived?:bool` | `Contact` | zack_write |
 | 17 | `note.save` | write | `S,contact?:Id,kind?:NoteKind,at?:Time,text?:str,attendees?:str[]\|null,archived?:bool` | `ContactNote` | zack_write |
-| 18 | `issue.list` | read | `filter?:Filter,view?:Id,P` | `List<Issue>` | zack_read |
-| 19 | `issue.get` | read | `ref:Ref,P` | `IssueDetail` | zack_read |
-| 20 | `issue.create` | write | `id:Id,fields:Fields,mode:Mode,evidence?:Proof` | `IssueOrProposal` | zack_write |
-| 21 | `issue.update` | write | `V,patch:Patch,evidence?:Proof` | `IssueOrProposal` | zack_write |
-| 22 | `issue.transition` | write | `V,status:Status,evidence?:Proof` | `Issue` | zack_write |
-| 23 | `issue.relate` | write | `V,to:Id,relation:Relation,remove:bool` | `Edge` | zack_write |
-| 24 | `issue.comment` | write | `id:Id,issue:Id,body:str,evidence?:Proof,link_pr?:PrTarget` | `Comment` | zack_write |
-| 25 | `proposal.list` | read | `subject?:Ref,state?:ProposalState,P` | `List<Proposal>` | zack_read |
-| 26 | `proposal.resolve` | write | `V,decision:Review` | `Resolution` | zack_write, not listed |
-| 27 | `page.get` | read | `ref:Ref,version?:Rev` | `Page` | zack_read |
-| 28 | `page.save` | write | `S,slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,evidence?:Proof,archived?:bool` | `PageOrProposal` | zack_write |
-| 29 | `page.history` | read | `page:Id,P` | `List<PageVersion>` | zack_read |
-| 30 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
-| 31 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
-| 32 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
-| 33 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,detail?:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,at_least?:uint,at_most?:uint,open?:Want[],call?:Called,deadline:Time` | `Request` | zack_write |
-| 34 | `request.handoff` | write | `id:Id,issue?:Id,gives_issue?:bool,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
-| 35 | `request.claim` | write | `V` | `Request` | zack_write |
-| 36 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_write |
-| 37 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_write |
-| 38 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_write |
-| 39 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_read |
-| 40 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
-| 41 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
-| 42 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[],two_yeses?:bool` | `Collection` | zack_write |
-| 43 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret,use?:KeyUse` | `KeyRef` | none |
-| 44 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id,show?:bool` | `Batch` | zack_write |
-| 45 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
-| 46 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_write, not listed |
-| 47 | `key.revoke` | destructive | `V` | `Lease` | zack_write, not listed |
-| 48 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none |
-| 49 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_write |
-| 50 | `key.receive` | destructive | `V` | `Secret` | none |
-| 51 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
-| 52 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
-| 53 | `tool.find` | read | `query?:string,server?:string,name?:string` | `{tools:string[],more?:u32,tool?:{name,about,arguments,untrusted:true},next_step}` | zack_read |
-| 54 | `tool.call` | write | `name:string,arguments:object,approved?:Id` | `{from,untrusted:true,failed?:true,content}` | zack_write |
+| 18 | `time.list` | read | `team?:bool,person?:Id,project?:Id,issue?:Id,company?:str,from?:Date,to?:Date,running?:bool,agent?:bool,P` | `List<TimeEntry> + {sums:TimeSum[],locks:TimeLock[]}` | zack_read |
+| 19 | `time.save` | write | `entry(TimeEdit)`, `project(TimeProjectEdit)`, `lock(TimeLockEdit)` or `import(TimeImport)`, exactly one | `{entry?:TimeEntry,project?:TimeProject,lock?:TimeLock,import?:TimeImported}` | zack_write |
+| 20 | `issue.list` | read | `filter?:Filter,view?:Id,P` | `List<Issue>` | zack_read |
+| 21 | `issue.get` | read | `ref:Ref,P` | `IssueDetail` | zack_read |
+| 22 | `issue.create` | write | `id:Id,fields:Fields,mode:Mode,evidence?:Proof` | `IssueOrProposal` | zack_write |
+| 23 | `issue.update` | write | `V,patch:Patch,evidence?:Proof` | `IssueOrProposal` | zack_write |
+| 24 | `issue.transition` | write | `V,status:Status,evidence?:Proof` | `Issue` | zack_write |
+| 25 | `issue.relate` | write | `V,to:Id,relation:Relation,remove:bool` | `Edge` | zack_write |
+| 26 | `issue.comment` | write | `id:Id,issue:Id,body:str,evidence?:Proof,link_pr?:PrTarget` | `Comment` | zack_write |
+| 27 | `proposal.list` | read | `subject?:Ref,state?:ProposalState,P` | `List<Proposal>` | zack_read |
+| 28 | `proposal.resolve` | write | `V,decision:Review` | `Resolution` | zack_write, not listed |
+| 29 | `page.get` | read | `ref:Ref,version?:Rev` | `Page` | zack_read |
+| 30 | `page.save` | write | `S,slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,evidence?:Proof,archived?:bool` | `PageOrProposal` | zack_write |
+| 31 | `page.history` | read | `page:Id,P` | `List<PageVersion>` | zack_read |
+| 32 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
+| 33 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
+| 34 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
+| 35 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,detail?:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,at_least?:uint,at_most?:uint,open?:Want[],call?:Called,deadline:Time` | `Request` | zack_write |
+| 36 | `request.handoff` | write | `id:Id,issue?:Id,gives_issue?:bool,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
+| 37 | `request.claim` | write | `V` | `Request` | zack_write |
+| 38 | `request.answer` | write | `V,reply:Reply,told?:bool` | `Request` | zack_write |
+| 39 | `request.deliver` | write | `V,result:Delivery,evidence:Proof` | `Outcome` | zack_write |
+| 40 | `request.stop` | destructive | `V,reason:str` | `Request` | zack_write |
+| 41 | `request.wait` | read | `id?:Id,since:Seq,seconds?:uint,limit?:uint` | `WaitPage` | zack_read |
+| 42 | `key.list` | read | `collection?:str,query?:str,P` | `List<Collection>` | zack_read |
+| 43 | `key.get` | read | `ref:KeyName` | `KeyMeta` | zack_read |
+| 44 | `key.collection` | write | `S,slug:str,purpose:str,visible_to:Id[],writers:Id[],approvers:Id[],two_yeses?:bool` | `Collection` | zack_write |
+| 45 | `key.set` | write | `ref:KeyName,expected:Rev,value:Secret,use?:KeyUse` | `KeyRef` | none |
+| 46 | `key.request` | write | `refs:KeyRef[],target:Target,minutes:Minutes,reason:str,issue?:Id,show?:bool` | `Batch` | zack_write |
+| 47 | `key.grant` | write | `V,decision:Review,target:Target,minutes:Minutes` | `Batch` | zack_write, not listed |
+| 48 | `key.extend` | write | `V,target:Target,minutes?:Minutes` | `Lease` | zack_write, not listed |
+| 49 | `key.revoke` | destructive | `V` | `Lease` | zack_write, not listed |
+| 50 | `key.redeem` | write | `refs:KeyRef[],leases:Id[]` | `SecretMap` | none |
+| 51 | `key.ssh` | write | `S,actor:Id,public_key:str,verified:bool` | `PublicKey` | zack_write |
+| 52 | `key.receive` | destructive | `V` | `Secret` | none |
+| 53 | `connector.list` | read | `provider?:Provider,P` | `List<Connector>` | zack_read |
+| 54 | `connector.save` | write | `S,provider:Provider,config:Config,enabled:bool` | `Connector` | zack_write, not listed |
+| 55 | `tool.find` | read | `query?:string,server?:string,name?:string` | `{tools:string[],more?:u32,tool?:{name,about,arguments,untrusted:true},next_step}` | zack_read |
+| 56 | `tool.call` | write | `name:string,arguments:object,approved?:Id` | `{from,untrusted:true,failed?:true,content}` | zack_write |
 
 ## Shared records
 
@@ -90,7 +92,7 @@ EntityKind = issue | project | page | fact | actor | comment | contact
 Kind = read | write | destructive
 Presence = working | waiting_for_human | handing_off | idle
 Actor = Row + {name:str,handle:str,kind:human|agent,owner?:Id,capabilities:str[],enabled:bool}
-ActorDetail = Actor + {targets:Destination[],sessions:AgentSession[],keys:PublicKey[]}
+ActorDetail = Actor + {admin?:true,targets:Destination[],sessions:AgentSession[],keys:PublicKey[]}
 AgentSession = Row + {connection:Id,actor:Id,state:Presence,issue?:Id,listener:bool,last_seen:Time,acked:Seq,receipts?:AnswerReceipt[],since?:Time,undecided?:Id[],t3?:T3}
 T3 = {environment:Id,thread:str,label:str}
 AnswerReceipt = {request:Id,state:"delivered"|"resumed"|"open_session"|"working",at:Time,client?:claude|codex|opencode,session?:str,why?:settings|hosted|stopped|unread|unclear,working_at?:Time,fallback?:bool}
@@ -123,6 +125,21 @@ Contact = Row + {project:Id,name:str,company?:str,email?:str,phone?:str,stage:St
 NoteKind = note | meeting
 ContactNote = Row + {contact:Id,kind:NoteKind,at:Time,text:str,attendees:str[],author:Id,archived:bool}
 ContactDetail = {contact:Contact,notes:List<ContactNote>}
+TimeEntry = Row + {person:Id,author:Id,agent:bool,project?:Id,issue?:Id,note?:str,start:Time,end?:Time,day:Date,
+  offset:int,end_offset?:int,timer:bool,cut:bool,late:bool,billable:bool,rate_cents?:uint,currency?:str,locked:bool,settled:bool,
+  archived:bool}
+TimeProject = Row + {billable:bool,rate_cents?:uint,currency:str,budget_minutes?:uint}
+LockState = handed_in | settled | returned
+TimeLock = Row + {person?:Id,from?:Date,until:Date,state:LockState,note?:str,archived:bool}
+TimeSum = {person:Id,project?:Id,agent:bool,late:bool,seconds:uint,billable_seconds:uint,cents?:uint,currency?:str}
+TimeEdit = {id:Id,expected:Rev,issue?:Id|null,project?:Id|null,note?:str|null,start?:Time,end?:Time|null,zone?:str,
+  billable?:bool,agent?:bool,archived?:bool}
+TimeProjectEdit = {id:Id,expected:Rev,billable?:bool,rate_cents?:uint|null,currency?:str,budget_minutes?:uint|null}
+TimeLockEdit = {id:Id,person?:Id,from?:Date,until:Date,state?:LockState,note?:str,archived?:bool}
+TimeImport = {dry_run:bool,zone:str,clock?:bool,rows:TimeRow[1..250]}
+TimeRow = {external_ref:str,person?:Id,project?:Id,issue?:Id,note?:str,start:Time,end:Time,billable:bool,rate_cents?:uint,
+  currency?:str,zone?:str}
+TimeImported = {created:uint,updated:uint,unchanged:uint,locked:uint}
 Status = triage | backlog | todo | in_progress | in_review | done | canceled
 Priority = urgent | high | medium | low | none
 Filter = {project?:Id,assignee?:Id,parent?:Id,labels?:Id[],status?:Status[],priority?:Priority[],
@@ -152,6 +169,8 @@ Resolution = {proposal:Proposal,applied?:VersionedRef}
 ```
 
 A contact is a person or a company that a project talks to. `next` names the issue that is the next step, so its date and assignee are those of that issue. The step belongs to the project of the contact. A shared contact cannot be given a private issue, and when its step becomes private later, `next` is absent for everyone who may not see that issue, and their null leaves it alone. A private contact belongs to whoever added it, so nobody else can be its owner. Only a person or an agent that acts for one can add a private contact, and only the person whose contact it is changes its scope. No new contact goes into an archived project. An agent may add contacts and write notes wherever it can read, but it changes a contact only when that belongs to its own human or to nobody. In `contact.save` and `note.save` a field that is left out stays as it is and null clears it, so whoever knows only the stage sends only the stage. A new contact needs `project` and `name`, a new note `contact` and `text`. Without the rest a contact starts as a shared lead and a note as a plain one from now. `contact.list` carries the last note of each contact. With `id` it returns one contact, and `limit` and `cursor` page its notes, newest first. A note is as visible as its contact, holds up to 20,000 scalars, and `[[Z-12]]` or `[[page-name]]` in it are links. Only the author changes what a note says, where a person and their agents count as one. The author and the person who looks after the contact (its owner, without one whoever added it) may remove it. A removed note reaches nobody, comes back only as it was, and stays in the history. The author's side or whoever removed it brings it back. To undo the creation of a contact or note archives it under the same rules.
+
+Time belongs to one person, and only they change it. Admins read everybody's, and nobody else does. A new entry without `end` is a timer and ends the one before. A save with nothing but `end` stops a timer whatever revision it names, and the earlier of two stops holds. Whoever may not see the issue gets the entry without `issue` and `note`. `rate_cents`, `cents` and `budget_minutes` are only for admins. An entry keeps the rate and the currency it was saved with. An agent adds entries and stops a timer, and changes nothing else. A person hands in their own week, from Monday to Sunday, and an admin settles it or returns it. The id of a `TimeProject` is the one of its project. [Time](TIME.md) has all the rules.
 
 `archived` puts an issue or a project aside, and only a person archives an issue. An archived project and its issues leave everything that shows work, such as lists, `prime` and blockers, but they are not locked: whoever opens one directly can read and comment on it, and search still finds it. The sweep cancels no backlog in an archived project and never wakes one, and backlog has a new week once its project is back. An issue that was archived by itself in an archived project comes back only after the project.
 
@@ -273,6 +292,7 @@ An agent works for the person who owns it. It does its own work alone. What belo
 | cancel an issue | made by this agent and assigned to it or to nobody. Evidence names the reason. Taking an issue first does not help | suggestion to the person behind the creator |
 | save a project or label | new, or it belongs to its person: the lead, otherwise whoever made it | suggestion to that person |
 | save a contact | new, or its person or nobody looks after it | `forbidden`, leave a note on it |
+| save time | for its person, and only what it wrote itself, never as billable. It may stop the timer of its person | `forbidden` |
 
 The owner restricts an agent with an explicit `false` in its policy. A policy that is not set means yes. Only the signed-in owner can change it, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights.
 

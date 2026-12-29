@@ -2,6 +2,8 @@
 use crate::model::*;
 use crate::theme::Bead;
 
+pub(crate) mod time;
+
 fn s(x: &str) -> String {
     x.into()
 }
@@ -17,6 +19,7 @@ fn who(id: &str, name: &str, human: bool, short: &str) -> Who {
         short: s(short),
         gone: false,
         client: String::new(),
+        admin: id == "leo",
         remote: None,
     }
 }
@@ -142,6 +145,9 @@ pub fn db() -> Db {
     let mut db = Db {
         archived: vec![].into(),
         off: vec![],
+        work: vec![].into(),
+        worth: vec![].into(),
+        closed: vec![].into(),
         me: s("leo"),
         who: people().into(),
         projects: projects().into(),
@@ -329,6 +335,8 @@ pub fn db() -> Db {
             i.milestone = s(milestone);
         }
     }
+    let today = db.timeline.date(db.timeline.today);
+    time::fill(&mut db, zack_proto::phrase::monday(today));
     if let Some(i) = db.issue_mut("Z-58") {
         i.due = Some(Due {
             label: s("Dec 30"),

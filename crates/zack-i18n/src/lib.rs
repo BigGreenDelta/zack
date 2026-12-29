@@ -5,7 +5,7 @@
 //! What agents read never comes from here.
 pub mod github;
 
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use rune_i18n::{DateSkeleton, LocaleFormats, NameWidth, TimeZone};
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -171,6 +171,16 @@ fn day_name(en: &str, width: NameWidth) -> Option<String> {
     .iter()
     .position(|n| en == *n || short && en.starts_with(&n[..3]))?;
     Some(FORMATS[now()].weekday_names(width)[at].to_string())
+}
+
+/// "Mon", as the language shortens it.
+pub fn short_weekday(d: NaiveDate) -> String {
+    let at = d.weekday().num_days_from_sunday() as usize;
+    FORMATS[now()].weekday_names(NameWidth::Abbreviated)[at].to_string()
+}
+/// "December", without a day.
+pub fn month(d: NaiveDate) -> String {
+    FORMATS[now()].month_names(NameWidth::Wide)[d.month0() as usize].to_string()
 }
 
 /// What the person picked. `System` follows the machine.

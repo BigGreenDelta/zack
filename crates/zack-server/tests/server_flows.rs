@@ -756,6 +756,9 @@ const NOTHING_ABOUT_KEYS: &[&str] = &[
     "contact.list",
     "contact.save",
     "note.save",
+    // Hours and what they are worth. `time.rs` writes to its own three tables only.
+    "time.list",
+    "time.save",
     "issue.list",
     "issue.get",
     "issue.create",

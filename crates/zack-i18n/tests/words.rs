@@ -72,6 +72,7 @@ const NAMES: &[&str] = &[
     "Mobile",
     "Macintosh",
     "Applications",
+    "Downloads",
     "Accept",
     // Kept in English and looked up with `worded` where they are drawn.
     "No",

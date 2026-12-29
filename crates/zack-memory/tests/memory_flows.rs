@@ -1984,6 +1984,18 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
     // The code of today also reads contacts. Their tables touch nothing that is tested here.
     let contacts = std::fs::read_to_string(directory.join("0015_contacts.sql")).unwrap();
     sqlx::raw_sql(&contacts).execute(&pool).await.unwrap();
+    // The same for hours, whose own step needs the ones before it.
+    sqlx::raw_sql(
+        "CREATE TABLE time_entries(workspace_id uuid,id uuid,person_id uuid,author_id uuid,archived_at timestamptz);
+         CREATE TABLE time_projects(workspace_id uuid,id uuid);
+         CREATE TABLE time_locks(workspace_id uuid,id uuid,person_id uuid,archived_at timestamptz);
+         DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname='zack_runtime') THEN
+             GRANT SELECT ON time_entries,time_projects,time_locks TO zack_runtime;
+         END IF; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     // Exercise today's writer on both sides of 0008. Install only its derived
     // indexes here so the pre-0008 audience still comes from 0007.
     for file in [

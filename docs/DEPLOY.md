@@ -1,6 +1,6 @@
 # Deploy Zack v2 and cut over from v1
 
-One container plus Postgres. Migrations run at startup, then `GET /api/health` answers 200. State lives in Postgres only, so the service needs no volume. Run exactly one replica: live hints stay inside the process, and an older replica beside a newer one would drop the host of a key that is saved.
+One container plus Postgres. Migrations run at startup, then `GET /api/health` answers 200. State lives in Postgres only, so the service needs no volume. Run exactly one replica: live hints stay inside the process, and an older replica beside a newer one would drop the host of a key that is saved and refuse to sync rows of a kind it does not know, such as time. Stop the old one before the new one takes writes. Older apps skip kinds they do not know.
 
 Zack v2 is live. The production import has run. The [v1 cutover](#cutover) below records the original procedure for installations still on v1. What the first released importer left behind follows with [`zack migrate-v1-rest`](#complete-an-earlier-import).
 

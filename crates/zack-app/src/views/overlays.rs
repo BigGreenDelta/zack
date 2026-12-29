@@ -1021,6 +1021,14 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
         "scope" => t!("overlays.visibility"),
         "owner" => t!("actions.owner"),
         "next" => t!("contacts.next_step"),
+        "issue" => t!("time.issue"),
+        "start" => t!("time.start"),
+        "end" => t!("time.end"),
+        "note" => t!("time.description"),
+        "billable" => t!("time.billable"),
+        "rate_cents" => t!("time.hourly_rate"),
+        "currency" => t!("time.currency"),
+        "budget_minutes" => t!("time.budget"),
         _ => field,
     };
     let show = |v: &serde_json::Value| -> String {
@@ -1055,7 +1063,16 @@ fn comparison(db: &Db, field: &str, now: &serde_json::Value, mine: &serde_json::
                     |d| worded(&d.format("%b %-d %Y").to_string()).into(),
                 )
             }
-            serde_json::Value::String(s) if field == "at" => {
+            serde_json::Value::Number(n) if field == "rate_cents" => {
+                format!("{:.2}", n.as_f64().unwrap_or_default() / 100.0)
+            }
+            serde_json::Value::Number(n) if field == "budget_minutes" => {
+                zack_proto::phrase::hours(n.as_i64().unwrap_or_default())
+            }
+            serde_json::Value::String(s) if field == "issue" => {
+                reference(db, "next", s).unwrap_or(s).to_owned()
+            }
+            serde_json::Value::String(s) if matches!(field, "at" | "start" | "end") => {
                 chrono::DateTime::parse_from_rfc3339(s).map_or_else(
                     |_| s.clone(),
                     |d| {
@@ -1158,6 +1175,13 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
     let subject = match p.op.as_str() {
         "project.save" | "contact.save" => name("name").map(String::from),
         "page.save" => name("title").map(String::from),
+        "time.save" => name("issue")
+            .and_then(|id| reference(&s.db, "next", id))
+            .or_else(|| name("project").and_then(|id| reference(&s.db, "project", id)))
+            .map(|name| t!("time.time_for", name = name)),
+        "time.worth" => name("id")
+            .and_then(|id| reference(&s.db, "project", id))
+            .map(String::from),
         "note.save" => name("contact")
             .and_then(|id| reference(&s.db, "contact", id))
             .map(|name| t!("overlays.note_for", name = name)),
@@ -1310,6 +1334,7 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
             let why = match p.op.as_str() {
                 "project.save" => t!("overlays.this_project_was_archived"),
                 "contact.save" => t!("overlays.this_contact_was_removed_from"),
+                "time.save" => t!("time.this_time_was_removed"),
                 _ => t!("overlays.this_note_was_removed"),
             };
             body = body.child(para(why, BODY, t.ink3));
@@ -1393,6 +1418,18 @@ fn conflict(s: &State, size: (f32, f32), p: &Conflict) -> El {
                 "issue.relate" => t!("overlays.link_issues").into(),
                 "event.undo" => t!("overlays.undo_a_change").into(),
                 "view.save" => t!("issues.save_view").into(),
+                "time.save" if p.input["archived"] == true => t!("time.remove_time").into(),
+                "time.save" if p.input["start"].is_string() => t!("time.add_time").into(),
+                "time.save" => t!("time.change_time").into(),
+                "time.worth" => t!("time.change_rate_and_budget").into(),
+                "time.import" => t!("time.import_time").into(),
+                "time.lock" if p.input["archived"] == true => t!("time.open_days_again").into(),
+                "time.lock" => match p.input["state"].as_str() {
+                    Some("handed_in") => t!("time.hand_in_a_week"),
+                    Some("returned") => t!("time.send_a_week_back"),
+                    _ => t!("time.settle_days"),
+                }
+                .into(),
                 "proposal.resolve" if p.input["decision"] == "reject" => {
                     t!("overlays.reject_proposal").into()
                 }

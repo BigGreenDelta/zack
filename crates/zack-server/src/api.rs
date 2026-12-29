@@ -411,6 +411,22 @@ pub(crate) async fn failure(
             "A removed note cannot be changed.",
             "Bring it back as it was with archived false, then change it.",
         )),
+        ("time.save", ErrorCode::Forbidden) if !caller.meets(Needs::Person) => Some((
+            "An agent changes only the time it wrote down itself, may stop the timer of its person, and never says that hours are billable.",
+            "Add an entry of its own, without billable.",
+        )),
+        ("time.save", ErrorCode::Forbidden) => Some((
+            "Everybody changes only their own time. Rates, budgets and locks are for admins.",
+            "Ask whose time it is, or an admin.",
+        )),
+        ("time.save", ErrorCode::InvalidTransition) => Some((
+            "This day is locked, or another timer runs or ran since.",
+            "An admin can open the days again. For more time, add an entry with a start and an end.",
+        )),
+        ("time.save", ErrorCode::InvalidInput) => Some((
+            "The end is before the start, the day is still to come, the time zone is unknown, or the issue and the project do not fit.",
+            "Name a start and an end that are over, a zone like Europe/Berlin, and an issue you can read, without its project.",
+        )),
         _ => None,
     };
     if let Some((message, next)) = told {
@@ -458,6 +474,7 @@ pub(crate) async fn failure(
         "view.save" => "saved_views",
         "contact.save" => "contacts",
         "note.save" => "contact_notes",
+        "time.save" => "time_entries",
         "page.save" => "pages",
         "key.collection" => "key_collections",
         "connector.save" => "connectors",
@@ -573,7 +590,14 @@ pub(crate) fn object_id(body: &[u8]) -> Option<Id> {
         #[serde(alias = "event_id")]
         id: Id,
     }
-    serde_json::from_slice::<Object>(body).ok().map(|o| o.id)
+    /// Time is saved as an entry, a project, a lock or an import.
+    #[derive(Deserialize)]
+    struct Entry {
+        entry: Object,
+    }
+    let inside = || serde_json::from_slice::<Entry>(body).map(|e| e.entry);
+    let object = serde_json::from_slice::<Object>(body).or_else(|_| inside());
+    object.ok().map(|o| o.id)
 }
 
 pub(crate) fn unknown_op(name: &str) -> ApiError {

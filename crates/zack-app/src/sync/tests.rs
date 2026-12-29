@@ -14,6 +14,7 @@ mod links;
 mod shown;
 mod steps;
 mod target;
+mod time;
 
 /// Objects as the server names them.
 const U1: &str = "00000000-0000-4000-8000-000000000001";

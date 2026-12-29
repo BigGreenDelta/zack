@@ -152,6 +152,9 @@ pub(crate) async fn actors(
                 owner: row.get("owner_id"),
                 capabilities: row.get("capabilities"),
                 enabled,
+                admin: matches!(row.get("role"), "owner" | "admin")
+                    .then_some(true)
+                    .filter(|_| row.get::<&str, _>("kind") == "human"),
                 client: serde_json::from_value(
                     row.get::<serde_json::Value, _>("policy")["client"].clone(),
                 )
@@ -446,6 +449,18 @@ pub async fn session_beat(
     {
         return Err(NotFound);
     }
+    // Its last word, if it was silent for a while.
+    let silent: Option<Time> = sqlx::query_scalar(
+        "SELECT last_seen FROM agent_sessions WHERE workspace_id=$1 AND connection_id=$2 AND session_id=$3
+           AND last_seen<=clock_timestamp()-make_interval(secs=>$4)",
+    )
+    .bind(auth.workspace)
+    .bind(auth.connection)
+    .bind(input.session_id)
+    .bind(STALE_SECONDS as f64)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
     // An unchanged beat that is still fresh only moves last_seen. Coming back from stale is news.
     let same: Option<Id> = sqlx::query_scalar(
         "UPDATE agent_sessions SET last_seen=clock_timestamp() WHERE workspace_id=$1 AND connection_id=$2 AND session_id=$3
@@ -522,9 +537,11 @@ pub async fn session_beat(
         .pop()
         .ok_or(NotFound)?;
     session.undecided = undecided;
+    let mut frame = Frame::default();
+    let working = input.state == Presence::Working;
+    crate::time::beat(tx, &viewer, id, working, input.issue, silent, &mut frame).await?;
     if same.is_none() || news {
         // Presence is state, not history: replicas learn it, the audit log stays quiet.
-        let mut frame = Frame::default();
         frame.event(
             "session.beat",
             vec![object("actor", auth.actor)],
@@ -536,8 +553,8 @@ pub async fn session_beat(
         if let Some(rev) = renamed {
             frame.upsert("actor", auth.actor, rev);
         }
-        frame.stage(tx, auth).await?;
     }
+    frame.stage_any(tx, auth).await?;
     Ok(session)
 }
 
@@ -561,7 +578,7 @@ macro_rules! canonical {
 }
 fn canonical_bytes(input: &Input) -> Result<Zeroizing<Vec<u8>>, ErrorCode> {
     canonical!(input, Prime Ops Search Directory SessionBeat InboxList EventList EventUndo ProjectList ProjectSave
-        MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
+        MilestoneSave CycleSave LabelSave ViewSave ContactList ContactSave NoteSave TimeList TimeSave IssueList IssueGet IssueCreate IssueUpdate IssueTransition
         IssueRelate IssueComment ProposalList ProposalResolve PageGet PageSave PageHistory FactList FactRecord
         RequestList RequestAsk RequestHandoff RequestClaim RequestAnswer
         RequestDeliver RequestStop RequestWait KeyList KeyGet KeyCollection KeySet
@@ -784,6 +801,16 @@ async fn replayed(
             }
             json(&contact)
         }
+        Input::TimeSave(_) => {
+            let mut saved: TimeSaveOutput = unjson(result)?;
+            if let Some(entry) = &mut saved.entry {
+                crate::time::redact(tx, viewer, entry).await?;
+            }
+            if let Some(worth) = &mut saved.project {
+                crate::time::redact_worth(viewer, worth);
+            }
+            json(&saved)
+        }
         Input::IssueTransition(_) => {
             let mut issue: Issue = unjson(result)?;
             hide_parent(tx, viewer, &mut issue).await?;
@@ -830,6 +857,7 @@ async fn replayed(
         | Input::EventList(_)
         | Input::ProjectList(_)
         | Input::ContactList(_)
+        | Input::TimeList(_)
         | Input::IssueList(_)
         | Input::IssueGet(_)
         | Input::ProposalList(_)

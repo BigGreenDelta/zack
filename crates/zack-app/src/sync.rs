@@ -6,7 +6,9 @@ use crate::state::Snooze;
 use crate::store::{self, Delta, Identity, Legacy, Pending, Row, Store};
 use crate::theme::Bead;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Datelike, Days, Duration, Local, NaiveDate, NaiveTime, TimeZone, Utc};
+use chrono::{
+    DateTime, Datelike, Days, Duration, FixedOffset, Local, NaiveDate, NaiveTime, TimeZone, Utc,
+};
 use ed25519_dalek::{Signer, SigningKey};
 use reqwest::Url;
 use serde::Deserialize;
@@ -25,7 +27,7 @@ pub use pages::{Kept, PageCmd, Text};
 use zack_i18n::worded;
 pub use zack_proto::origin::canonical as canonical_origin;
 use zack_proto::{
-    ErrorCode, Id, Seq,
+    ErrorCode, Id, LockState, Seq,
     now::{Live, Now},
     nudge::Nudge,
     origin::is_loopback,
@@ -114,6 +116,8 @@ pub enum News {
     /// What was said elsewhere about the project with this id: the newest lines, as many pages of them
     /// as were asked for, and how many there are. None if it could not be asked for.
     Heard(String, Option<(Vec<Heard>, u32)>),
+    /// What an import would do or did, by its number or the key of its write.
+    Imported(String, Result<[u32; 5], String>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -145,6 +149,8 @@ enum Cmd {
     Listen(String, usize),
     /// Something changed on the server that was no write of ours.
     Pull,
+    /// What an import would do. Only the server knows what it has.
+    Try(String, Vec<Value>),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -462,6 +468,10 @@ impl Handle {
     /// Answered by [`News::Heard`].
     pub fn listen(&mut self, project: String, pages: usize) {
         self.submit(Cmd::Listen(project, pages));
+    }
+    /// Answered by [`News::Imported`].
+    pub fn try_import(&mut self, id: String, parts: Vec<Value>) {
+        self.submit(Cmd::Try(id, parts));
     }
     pub fn page(&mut self, ask: PageCmd) {
         self.submit(Cmd::Page(ask));
@@ -881,6 +891,8 @@ struct Worker {
     /// Questions about the settings and changes of them, in their order.
     settings: Vec<Option<Value>>,
     listens: Vec<(String, usize)>,
+    /// The import that waits for its preview. The last one counts.
+    tries: Option<(String, Vec<Value>)>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -1007,6 +1019,7 @@ impl Worker {
             traces: Vec::new(),
             settings: Vec::new(),
             listens: Vec::new(),
+            tries: None,
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1463,6 +1476,13 @@ impl Worker {
                 };
                 self.tell(News::Heard(project, found));
             }
+            if let Some((id, parts)) = self.tries.take() {
+                let done = match ok {
+                    true => self.try_import(&parts).await,
+                    false => Err(t!("time.needs_a_connection").into()),
+                };
+                self.tell(News::Imported(id, done));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1744,6 +1764,7 @@ impl Worker {
             }
             // The same goes for this.
             Cmd::Pull => {}
+            Cmd::Try(id, parts) => self.tries = Some((id, parts)),
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -1832,9 +1853,14 @@ impl Worker {
 
     async fn flush(&mut self) -> Res<()> {
         let mut saved: HashMap<String, Value> = HashMap::new();
+        let (moved, unknown) = self.store.set_clocks_back(Utc::now()).map_err(sql)?;
+        if moved {
+            self.publish();
+        }
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
-        let mut blocked = HashSet::new();
+        // Timers wait as long as nobody said when they began. That holds nothing else back.
+        let mut blocked = unknown.clone();
         // A command taken during a request can lock the window. Then nothing more is sent.
         while self.proven
             && let Some(store::Delivery {
@@ -1909,6 +1935,9 @@ impl Worker {
                         );
                     }
                     self.uncertain.remove(&p.key);
+                    if p.op == "time.import" {
+                        self.tell(News::Imported(p.key.clone(), Ok(counts(&v))));
+                    }
                     let event = v["event_id"].as_str();
                     let inverse = if page {
                         self.settle_page(&p, &v)?
@@ -2058,7 +2087,7 @@ impl Worker {
                 }
             }
         }
-        if blocked.is_empty() {
+        if blocked == unknown {
             Ok(())
         } else {
             Err(Fail::Uncertain)
@@ -2185,6 +2214,27 @@ impl Worker {
         }
         Some((lines, total))
     }
+    /// Every part of it as a preview. The server does the work and takes it back.
+    async fn try_import(&mut self, parts: &[Value]) -> Result<[u32; 5], String> {
+        let mut sum = [0; 5];
+        for part in parts {
+            let mut input = part.clone();
+            input["dry_run"] = json!(true);
+            let body = json!({ "import": input }).to_string().into_bytes();
+            let key = uuid::Uuid::new_v4().to_string();
+            let (login, http) = (self.login.clone(), self.http.clone());
+            let reply = self.receiving(login.post(&http, "time.save", Some(&key), None, body));
+            let reply = match reply.await {
+                Ok(reply) if self.shown => reply,
+                Err(Fail::No(e)) => return Err(refused_import(&e)),
+                _ => return Err(t!("time.server_did_not_answer").into()),
+            };
+            for (n, m) in sum.iter_mut().zip(counts(&reply)) {
+                *n += m;
+            }
+        }
+        Ok(sum)
+    }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
         let mut leases = HashMap::new();
@@ -2261,10 +2311,10 @@ impl Worker {
     }
 
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
-        let input = &p.input;
+        let (op, input) = p.wire();
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
-        if !zack_proto::operation(&p.op).is_some_and(|op| op.parse(&body, false).is_ok()) {
+        if !zack_proto::operation(op).is_some_and(|op| op.parse(&body, false).is_ok()) {
             let fields = &input["fields"];
             let message = if fields["title"]
                 .as_str()
@@ -2282,7 +2332,7 @@ impl Worker {
             return Err(Fail::No(json!({"code":"invalid_input","message":message})));
         }
         let (login, http) = (self.login.clone(), self.http.clone());
-        self.receiving(login.post(&http, &p.op, Some(attempt), restores, body))
+        self.receiving(login.post(&http, op, Some(attempt), restores, body))
             .await
     }
 
@@ -2826,7 +2876,11 @@ fn staged(op: &str, data: &Value) -> bool {
 /// our old screen. A merge, even a successful one, needs a fresh comparison.
 fn own_revision(p: &Pending, reply: &Value) -> Option<String> {
     let data = &reply["data"];
-    let row = data.get("value").unwrap_or(data);
+    let row = match p.op.as_str() {
+        "time.save" => &data["entry"],
+        "time.worth" => &data["project"],
+        _ => data.get("value").unwrap_or(data),
+    };
     let to = row["rev"].as_str()?;
     if row["id"].as_str()? != p.input["id"].as_str()?
         || p.base_rev.parse::<u64>().ok()?.checked_add(1)? != to.parse::<u64>().ok()?
@@ -3094,6 +3148,18 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 data,
             }));
         };
+        // Days that open here are open, whatever the server said about their entries before.
+        if p.op == "time.lock" && (p.input["archived"] == true || p.input["state"] == "returned") {
+            let day = |v: &Value| v.as_str().and_then(date);
+            let (from, until) = (day(&p.input["from"]), day(&p.input["until"]));
+            for row in rows.iter_mut().filter(|r| r.kind == "time_entry") {
+                let on = day(&row.data["day"]);
+                if row.data["person"] == p.input["person"] && on >= from && on <= until {
+                    let data = &mut Arc::make_mut(row).data;
+                    (data["locked"], data["settled"]) = (json!(false), json!(false));
+                }
+            }
+        }
         match p.op.as_str() {
             "issue.update" => {
                 for (k, v) in p.input["patch"].as_object().into_iter().flatten() {
@@ -3125,6 +3191,49 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                         && (x.0 != "archived" || p.op == "project.save")
                 }) {
                     set(&mut rows, k, v.clone());
+                }
+            }
+            "time.save" | "time.worth" if p.input["archived"] == true => {
+                rows.retain(|r| !r.is(kind, id))
+            }
+            "time.lock" if p.input["archived"] == true => rows.retain(|r| !r.is(kind, id)),
+            "time.lock" if at.is_none() => {
+                let same = |r: &Row| {
+                    r.kind == kind
+                        && r.data["state"] == "returned"
+                        && ["person", "from"].iter().all(|k| r.data[k] == p.input[k])
+                };
+                rows.retain(|r| !same(r));
+                add(&mut rows, p.input.clone());
+            }
+            "time.lock" => {
+                set(&mut rows, "state", p.input["state"].clone());
+                set(&mut rows, "note", p.input["note"].clone());
+            }
+            "time.save" | "time.worth" if at.is_none() => {
+                let mut data = p.input.clone();
+                data["timer"] = json!(p.op == "time.save" && data["end"].is_null());
+                (data["unsent"], data["unpriced"]) = (json!(true), json!(true));
+                add(&mut rows, data);
+            }
+            "time.save" | "time.worth" => {
+                set(&mut rows, "unsent", json!(true));
+                for (k, v) in p.patch().into_iter().flatten() {
+                    // It gets the price of where it comes to now.
+                    if matches!(&*k, "issue" | "project" | "agent") {
+                        set(&mut rows, "unpriced", json!(true));
+                    }
+                    // The project comes with the issue, and the day with the start.
+                    match k.as_str() {
+                        "issue" if !v.is_null() => set(&mut rows, "project", Value::Null),
+                        "start" => {
+                            set(&mut rows, "day", Value::Null);
+                            set(&mut rows, "offset", Value::Null);
+                        }
+                        "end" => set(&mut rows, "end_offset", Value::Null),
+                        _ => {}
+                    }
+                    set(&mut rows, &k, v);
                 }
             }
             "page.save" => add(&mut rows, pages::row(p)),
@@ -3409,6 +3518,40 @@ fn went(receipt: &Value, machine: &str, issue: &str) -> String {
     }
 }
 
+/// What waits here can hold a timer that the server ends as soon as it hears of the next one. Newest
+/// first, as they stand here. What the server has already is as it says.
+pub(crate) fn cut_timers(work: &mut [Work]) {
+    let mut next: HashMap<String, (DateTime<Utc>, bool)> = HashMap::new();
+    for w in work.iter_mut().filter(|w| w.timer && !w.agent) {
+        if let Some((at, unsent)) = next.insert(w.who.clone(), (w.start, w.unsent))
+            && (unsent || w.unsent)
+            && w.end.is_none_or(|end| end > at)
+        {
+            (w.end, w.cut) = (Some(at), true);
+        }
+    }
+}
+
+/// New, changed, as before, and left alone because the days are closed.
+fn counts(reply: &Value) -> [u32; 5] {
+    let done = &reply["data"]["import"];
+    ["created", "updated", "unchanged", "locked", "unclear"].map(|k| {
+        let n = done[k].as_u64().and_then(|n| n.try_into().ok());
+        n.unwrap_or_default()
+    })
+}
+fn refused_import(error: &Value) -> String {
+    match error["code"].as_str() {
+        Some("forbidden") => t!("time.only_an_admin_imports").into(),
+        _ => t!(
+            "time.server_does_not_take",
+            why = error["message"]
+                .as_str()
+                .unwrap_or(t!("time.it_says_no_more"))
+        ),
+    }
+}
+
 /// Build the workspace the views read from replica rows.
 pub fn project(rows: Vec<impl Into<Arc<Row>>>, today: NaiveDate, actor: Option<Id>) -> Db {
     let rows: Vec<_> = rows.into_iter().map(Into::into).collect();
@@ -3474,6 +3617,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             short,
             gone: r.data["enabled"] == false,
             client: s(&r.data["client"]),
+            admin: r.data["admin"] == true,
             remote: remote(r),
         });
     }
@@ -3848,6 +3992,19 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         }));
     }
 
+    for r in all("time_project") {
+        let d = &r.data;
+        let number = |v: &Value| v.as_u64().and_then(|n| n.try_into().ok());
+        db.worth.push(Worth {
+            id: r.id.clone(),
+            rev: r.rev.clone(),
+            billable: d["billable"] == true,
+            rate: number(&d["rate_cents"]),
+            currency: d["currency"].as_str().unwrap_or("EUR").into(),
+            budget: number(&d["budget_minutes"]),
+        });
+    }
+
     for r in present(all("agent_session")) {
         let id = person(&r.data["actor"]);
         let state = match r.data["state"].as_str() {
@@ -3943,6 +4100,88 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     db.me = actor
         .and_then(|id| who.get(&id.to_string()).cloned())
         .unwrap_or_default();
+    for r in all("time_lock") {
+        let d = &r.data;
+        let day = |v: &Value| v.as_str().and_then(date);
+        let Some(until) = day(&d["until"]) else {
+            continue;
+        };
+        db.closed.push(Closed {
+            id: r.id.clone(),
+            who: d["person"]
+                .as_str()
+                .map(|p| who.get(p).cloned().unwrap_or_else(|| p.into())),
+            from: day(&d["from"]),
+            until,
+            state: serde_json::from_value(d["state"].clone()).unwrap_or(LockState::Settled),
+            note: s(&d["note"]),
+        });
+    }
+    let mut work: Vec<Work> = all("time_entry")
+        .filter(|r| r.data["archived"] != true)
+        .filter_map(|r| {
+            let d = &r.data;
+            let at = |v: &Value| v.as_str()?.parse::<DateTime<Utc>>().ok();
+            let start = at(&d["start"])?;
+            let offset = |of: &Value| {
+                let east = of.as_i64().and_then(|m| i32::try_from(m * 60).ok());
+                east.and_then(FixedOffset::east_opt)
+            };
+            let here = start.with_timezone(&Local).date_naive();
+            // What waits here names nobody and is yours. Somebody who is not in the list any more
+            // stays somebody else.
+            let mine = |id: &Value| match id.as_str() {
+                None => db.me.clone(),
+                Some(id) => who.get(id).cloned().unwrap_or_else(|| id.into()),
+            };
+            let issue = number(&d["issue"]);
+            let project = d["project"].as_str().and_then(|p| projects.get(p)).cloned();
+            let project = project
+                .or_else(|| Some(db.issue(&issue)?.project.clone()))
+                .unwrap_or_default();
+            let cents: Option<u32> = d["rate_cents"].as_u64().and_then(|n| n.try_into().ok());
+            let rate = match d["unpriced"] == true {
+                true => db.price(&project),
+                false => cents.zip(d["currency"].as_str().map(String::from)),
+            };
+            let end = at(&d["end"]);
+            let whose = mine(&d["person"]);
+            let day = d["day"].as_str().and_then(date).unwrap_or(here);
+            // What was said here about these days holds before the server repeats it.
+            let mut about = db.closed.iter().filter(|c| c.about(&whose, day));
+            let holds = end.is_some() && about.clone().any(Closed::holds);
+            let settles = end.is_some() && about.any(|c| c.state == LockState::Settled);
+            Some(Work {
+                id: r.id.clone(),
+                rev: r.rev.clone(),
+                locked: d["locked"] == true || holds,
+                settled: d["settled"] == true || settles,
+                late: d["late"] == true,
+                unsent: d["unsent"] == true,
+                author: mine(&d["author"]),
+                agent: d["agent"] == true,
+                issue,
+                note: s(&d["note"]),
+                start,
+                end,
+                day,
+                who: whose,
+                offset: offset(&d["offset"]),
+                end_offset: offset(&d["end_offset"]),
+                timer: d["timer"] == true,
+                cut: d["cut"] == true,
+                // What waits here without a word about it is as the server will decide.
+                billable: d["billable"]
+                    .as_bool()
+                    .unwrap_or_else(|| d["unpriced"] == true && db.worth(&project).billable),
+                project,
+                rate,
+            })
+        })
+        .collect();
+    work.sort_by(|a, b| (b.start, &b.id).cmp(&(a.start, &a.id)));
+    cut_timers(&mut work);
+    db.work = work.into_iter().map(Arc::new).collect();
     // What still waits here has no author yet.
     for c in db.contacts.iter_mut().map(Arc::make_mut) {
         let notes = c.notes.iter_mut().map(|n| &mut n.who);

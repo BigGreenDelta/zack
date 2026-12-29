@@ -520,6 +520,7 @@ impl Named {
             "issue.comment" => Some("comment"),
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
+            "time.list" | "time.save" => Some("time_entry"),
             "proposal.list" | "proposal.resolve" => Some("proposal"),
             "page.get" | "page.save" => Some("page"),
             "fact.list" | "fact.record" => Some("fact"),
@@ -580,7 +581,7 @@ impl Named {
                         "items" | "id" | "current" | "outcome" => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
-                        "value" | "proposal" | "contact" => row,
+                        "value" | "proposal" | "contact" | "entry" => row,
                         "notes" => Some("contact_note"),
                         "comments" => Some("comment"),
                         _ => None,

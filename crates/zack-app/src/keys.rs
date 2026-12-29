@@ -4,6 +4,7 @@ use crate::model::*;
 use crate::signin::Step;
 use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
+use crate::state::time::TimeAct;
 use crate::state::*;
 use crate::state::{files, lists, pad, plan, props};
 use crate::theme::{Accent, Theme};
@@ -104,6 +105,7 @@ fn passes(e: &KeyEvent, tx: &Tx) -> bool {
 
 /// `on_key_capture`: true means the key is used up.
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    s.time_touch();
     if s.voice_key(e, tx) {
         return true;
     }
@@ -207,6 +209,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         if matches!(k, K::Esc) {
             tx.instant();
             tx.blur();
+            s.leave_time();
             s.commit_inspector();
             s.refresh_drafts();
             return true;
@@ -296,6 +299,14 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.on_contacts() && s.open.is_none() {
         return contacts(s, &k, tx);
+    }
+    if s.on_time() && s.open.is_none() {
+        let by = match k {
+            K::Left => -1,
+            K::Right => 1,
+            _ => return false,
+        };
+        return go(s, Act::Time(TimeAct::Step(by)));
     }
     if s.on_roadmap() && s.open.is_none() {
         let to = match k {

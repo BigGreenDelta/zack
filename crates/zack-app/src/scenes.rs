@@ -2,7 +2,7 @@
 use crate::document::edit::Spot;
 use crate::document::{Block, Kind};
 use crate::model::{
-    self, AgentState, Ask, AskKind, Clock, Db, Does, Filter, Heard, Opt, St, Suggested,
+    self, AgentState, Ask, AskKind, Clock, Closed, Db, Does, Filter, Heard, Opt, St, Suggested,
 };
 use crate::now::{Life, Lives};
 use crate::papers::Paper;
@@ -11,6 +11,8 @@ use crate::state::adding::{Add, Item, Stage};
 use crate::state::contacts::ContactAct;
 use crate::state::lists::{Aim, By, Do, Group};
 use crate::state::settings::{Do as Set, LeStack, Page};
+use crate::state::time::bring::{Tried, Whose};
+use crate::state::time::{Doubt, Spot as Cell, TimeAct};
 use crate::state::voice::{Fetching, Field, Now, Place, Voice};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
@@ -19,10 +21,11 @@ use rune::TextEdit;
 use serde_json::json;
 use std::collections::HashSet;
 use zack_proto::{
-    Presence,
+    LockState, Presence,
     card::{Base, suggestion},
     now::{Doing, Verb},
     parts::Part,
+    phrase,
     runner::Halted,
 };
 
@@ -653,6 +656,98 @@ fn github(s: &mut State, theme: Theme) {
     );
 }
 
+fn time(s: &mut State, acts: impl IntoIterator<Item = TimeAct>) {
+    let acts = acts.into_iter().map(Act::Time);
+    at(s, [Act::Go(Screen::Time)].into_iter().chain(acts));
+}
+/// The timer of this person runs since that many hours.
+fn runs(s: &mut State, hours: i64) {
+    at(s, [Act::Time(TimeAct::Toggle(Some("Z-42".into())))]);
+    let id = s.running().map(|w| w.id.clone()).unwrap_or_default();
+    if let Some(w) = s.db.work_mut(&id) {
+        w.start -= chrono::Duration::minutes(hours * 60 + 12);
+    }
+}
+/// What another program exports: a project nobody has here, a person nobody knows, a broken line.
+const REPORT: &str = "Project,Description,User,Billable,Start Date,Start Time,End Date,End Time
+Checkout,Call about Z-42,Leo,Yes,14/12/2026,09:00,14/12/2026,10:30
+Online shop of the previous agency,Review,Mara,No,15/12/2026,11:00,15/12/2026,12:00
+Checkout,,Somebody Else,No,15/12/2026,11:00,15/12/2026,12:00
+Checkout,,Leo,No,,,,
+";
+/// Everybody of that report is somebody here, or nobody.
+fn assigned() -> [TimeAct; 3] {
+    [
+        TimeAct::Assign(0, Whose::Is("leo".into())),
+        TimeAct::Assign(1, Whose::Is("mara".into())),
+        TimeAct::Assign(2, Whose::Out),
+    ]
+}
+/// Two weeks that wait, one that came back, and an hour that came too late.
+fn weeks(s: &mut State) {
+    let mut db = s.db.clone();
+    let monday = phrase::monday(s.today());
+    let week = |who: &str, state, note: &str| Closed {
+        id: format!("week-{who}"),
+        who: Some(who.into()),
+        from: Some(monday),
+        until: monday + chrono::Days::new(6),
+        state,
+        note: note.into(),
+    };
+    db.closed = vec![
+        week("mara", LockState::HandedIn, ""),
+        week("aylin", LockState::HandedIn, ""),
+        week(
+            "leo",
+            LockState::Returned,
+            "Wednesday is missing, and the call with Acme is billable",
+        ),
+    ]
+    .into();
+    let late = db
+        .work
+        .iter()
+        .find(|w| w.who == "mara")
+        .map(|w| w.id.clone());
+    let all: Vec<String> = db.work.iter().map(|w| w.id.clone()).collect();
+    for id in all {
+        let Some(w) = db.work_mut(&id) else { continue };
+        w.locked = matches!(&*w.who, "mara" | "aylin");
+        w.late = Some(&id) == late.as_ref();
+    }
+    s.db = db;
+}
+/// Many entries, on things with long names and with short ones.
+fn many(s: &mut State, count: usize) {
+    let long = "Reconcile international settlement reports with the ledger of the previous year";
+    let names = [long, "Q", "Verify everything once more"];
+    let mut db = s.db.clone();
+    for (n, i) in (0_usize..).zip(["Z-42", "Z-45", "Z-53"]) {
+        if let Some(i) = db.issue_mut(i) {
+            i.title = names[n].into();
+        }
+    }
+    if let Some(p) = db.projects.row(|p| p.id == "checkout") {
+        p.name = "Checkout for Germany, Austria and Switzerland with invoices".into();
+    }
+    let whole: Vec<_> = db.work.iter().cloned().collect();
+    let here = |n: usize| &whole[n % whole.len()];
+    let more = (0..count).map(|n| {
+        let mut w = (**here(n)).clone();
+        w.id = format!("many-{n}");
+        w.note = long.repeat(1 + n % 3);
+        if n % 2 == 0 {
+            w.day = s.today();
+            (w.issue, w.project) = (String::new(), db.projects[n % 4].id.clone());
+        }
+        std::sync::Arc::new(w)
+    });
+    let more: Vec<_> = more.collect();
+    db.work.extend(more);
+    s.replace_db(db);
+}
+
 type Scene = (&'static str, fn(&mut State));
 
 pub static SCENES: &[Scene] = &[
@@ -1010,6 +1105,150 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::OpenPage("payments".into())]);
         let first = s.wiki.ed.doc.blocks[0].id;
         speaks(s, Field::Page("payments".into(), first.into()));
+    }),
+    ("time-week", |s| time(s, [])),
+    ("time-light", |s| {
+        theme(s, Theme::Light);
+        time(s, []);
+    }),
+    ("time-team", |s| time(s, [TimeAct::Team(true)])),
+    ("time-team-light", |s| {
+        theme(s, Theme::Light);
+        time(s, [TimeAct::Team(true)]);
+    }),
+    ("time-filter", |s| {
+        time(s, [TimeAct::Team(true), TimeAct::FilterMenu])
+    }),
+    ("time-export", |s| time(s, [TimeAct::ExportMenu])),
+    ("time-empty", |s| time(s, [TimeAct::Turn(-3)])),
+    ("time-team-empty", |s| {
+        time(s, [TimeAct::Team(true), TimeAct::Turn(-3)])
+    }),
+    ("time-cell", |s| {
+        let who = s.db.me.clone();
+        let spot = Cell {
+            who,
+            project: "checkout".into(),
+            issue: "Z-45".into(),
+        };
+        time(s, [TimeAct::Cell(spot, 1)]);
+    }),
+    ("time-fix", |s| time(s, [TimeAct::Fix("w10".into())])),
+    ("time-more", |s| time(s, [TimeAct::More("w10".into())])),
+    ("time-running", |s| {
+        runs(s, 1);
+        time(s, []);
+    }),
+    ("time-mini", |s| {
+        runs(s, 1);
+        time(s, []);
+        at(s, [Act::Mini]);
+    }),
+    ("time-open", |s| {
+        time(s, []);
+        at(s, [Act::Open("Z-42".into())]);
+    }),
+    ("time-again", |s| time(s, [TimeAct::AgainMenu])),
+    ("time-doubt", |s| {
+        runs(s, 11);
+        time(s, []);
+        s.time.doubt = s.running().map(|w| Doubt {
+            id: w.id.clone(),
+            end: w.start + chrono::Duration::hours(8),
+            slept: false,
+            ahead: false,
+        });
+    }),
+    ("time-ahead", |s| {
+        at(s, [Act::Time(TimeAct::Toggle(Some("Z-42".into())))]);
+        s.time.doubt = s.running().map(|w| Doubt {
+            id: w.id.clone(),
+            end: w.start,
+            slept: false,
+            ahead: true,
+        });
+        time(s, []);
+        s.toast = None;
+    }),
+    ("time-slept", |s| {
+        theme(s, Theme::Light);
+        runs(s, 4);
+        time(s, []);
+        s.time.doubt = s.running().map(|w| Doubt {
+            id: w.id.clone(),
+            end: w.start + chrono::Duration::hours(1),
+            slept: true,
+            ahead: false,
+        });
+    }),
+    ("time-import", |s| {
+        time(s, []);
+        let _ = s.read_table(REPORT);
+    }),
+    ("time-import-asks", |s| {
+        time(s, []);
+        let _ = s.read_table(&REPORT.replace("14/12", "03/12").replace("15/12", "04/12"));
+        s.time.zone = rune::TextEdit::new("Europe/Berlin");
+        time(s, [TimeAct::DayFirst(true)]);
+    }),
+    ("time-import-ready", |s| {
+        time(s, []);
+        let _ = s.read_table(REPORT);
+        time(s, assigned());
+        if let Some(b) = &mut s.time.brought {
+            b.tried = Tried::Is([2, 1, 14, 3, 1]);
+        }
+    }),
+    ("time-import-light", |s| {
+        theme(s, Theme::Light);
+        time(s, []);
+        let _ = s.read_table(REPORT);
+        time(s, assigned());
+    }),
+    ("time-handed-in", |s| {
+        time(s, [TimeAct::HandIn]);
+        s.toast = None;
+    }),
+    ("time-returned", |s| {
+        weeks(s);
+        time(s, []);
+    }),
+    ("time-returned-light", |s| {
+        theme(s, Theme::Light);
+        weeks(s);
+        time(s, []);
+    }),
+    ("time-weeks", |s| {
+        weeks(s);
+        time(s, [TimeAct::Team(true)]);
+    }),
+    ("time-weeks-light", |s| {
+        theme(s, Theme::Light);
+        weeks(s);
+        time(s, [TimeAct::Team(true)]);
+    }),
+    ("time-send-back", |s| {
+        weeks(s);
+        time(
+            s,
+            [TimeAct::Team(true), TimeAct::Why(Some("week-mara".into()))],
+        );
+    }),
+    ("time-many", |s| {
+        many(s, 200);
+        time(s, []);
+    }),
+    ("time-team-many", |s| {
+        many(s, 200);
+        time(s, [TimeAct::Team(true)]);
+    }),
+    ("time-issue", |s| {
+        runs(s, 1);
+        issues(s);
+        at(s, [Act::Open("Z-42".into())]);
+    }),
+    ("time-project", |s| {
+        at(s, [Act::OpenProject("checkout".into())])
     }),
     ("contacts-list", |s| contacts(s, [])),
     ("contacts-board", |s| contacts(s, [ContactAct::Board(true)])),

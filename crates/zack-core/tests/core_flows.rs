@@ -19,6 +19,8 @@ mod lists;
 mod ready;
 #[path = "core_flows/runner.rs"]
 mod runner;
+#[path = "core_flows/time.rs"]
+mod time;
 
 const ROOT: [u8; 32] = [7; 32];
 

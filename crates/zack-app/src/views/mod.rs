@@ -16,6 +16,7 @@ pub mod plan;
 pub mod projects;
 pub mod props;
 pub mod settings;
+pub mod time;
 pub mod timeline;
 mod voice;
 pub mod welcome;
@@ -199,6 +200,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Projects => projects::view(s, cx, room),
         Screen::Views => lists::page(s),
         Screen::Wiki => wiki::view(s, cx, room.width),
+        Screen::Time => time::view(s, room),
         Screen::Agents => agents::view(s),
         Screen::Settings => settings::view(s),
     };
@@ -222,6 +224,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .mr(8.0)
             .mb(8.0)
             .children(s.agents_open.as_deref().map(|text| agents_open(t, text)))
+            .children(s.time.doubt.as_ref().map(|d| {
+                let [text, what, _] = time::doubt_words(s, d);
+                notice(t, "timer-doubt".into(), &text, what, time::doubt(s, d))
+            }))
             .children(s.legacy.iter().enumerate().map(|(n, l)| legacy(t, n, l)))
             .children(s.asks_lestack().then(|| lestack(t)))
             .child(panel),
@@ -292,7 +298,18 @@ fn notices_height(s: &State, width: f32) -> f32 {
         let (ask, text) = (t!("company.lestack_ask"), t!("company.lestack_text"));
         notice_height(ask, text, buttons, width)
     });
-    old.chain(agents).chain(lestack).sum()
+    let doubt = s.time.doubt.as_ref().map(|d| {
+        let [text, what, stop] = time::doubt_words(s, d);
+        let wide = |x: &str| rune::text::measure(x, &[], MEDIUM, None).0 + 20.0;
+        // The second button has an edge.
+        let keep = if d.ahead {
+            0.0
+        } else {
+            wide(time::keep()) + 6.0
+        };
+        notice_height(&text, &what, keep + wide(&stop), width)
+    });
+    old.chain(agents).chain(lestack).chain(doubt).sum()
 }
 /// A line above the panel that stays until the person did something about it.
 fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
@@ -647,6 +664,9 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
             Screen::Wiki,
         ));
     }
+    if !s.off(Part::Time) {
+        places = places.child(go(&icons::CLOCK, t!("time.time"), "G T", Screen::Time));
+    }
     // Dock. In a low window only what cannot wait stays there, the rest follows the places.
     let agents = go(
         &icons::KEY,
@@ -661,7 +681,8 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         Screen::Settings,
     );
     let more = [agents, set, presence(s, mini)];
-    let low = height < 520.0;
+    let timer = time::timer(s, mini);
+    let low = height < if timer.is_some() { 620.0 } else { 520.0 };
     let mut dock = vec![];
     if low {
         places = places.child(el().h(12.0)).children(more);
@@ -669,6 +690,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
         dock.extend(more);
     }
     e = e.child(places).child(el().h(8.0));
+    e = e.children(timer);
     if let Some(offer) = s.shell.update.offer() {
         use crate::platform::update::{Offer, take};
         let v = offer.version();
@@ -828,6 +850,7 @@ fn presence(s: &State, mini: bool) -> El {
 mod tests {
     use super::*;
     use crate::platform::{frame, window};
+    use crate::state::time::{Doubt, TimeAct};
     use rune::{Env, Runtime};
 
     #[test]
@@ -868,6 +891,16 @@ mod tests {
                     let mut rt = Runtime::new(s, view, size, Env::new(true, 1.0));
                     rt.set_chrome_insets(frame::pretend(platform).unwrap());
                     rt.update(|s, tx| {
+                        if old {
+                            s.apply(Act::Time(TimeAct::Toggle(Some("Z-42".into()))));
+                            s.time.doubt = s.running().map(|w| Doubt {
+                                id: w.id.clone(),
+                                end: w.start,
+                                slept: true,
+                                ahead: false,
+                            });
+                            assert!(s.time.doubt.is_some());
+                        }
                         s.mini = mini;
                         for _ in 0..i32::abs(zoom) {
                             window::zoom(s, zoom.signum(), tx);

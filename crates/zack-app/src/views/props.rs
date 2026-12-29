@@ -98,6 +98,7 @@ pub fn chips(s: &State, i: &Issue) -> El {
         ));
     }
     if !i.draft {
+        e = e.children(super::time::chip(s, i));
         let plus = el()
             .size(26.0, 26.0)
             .radius(6.0)

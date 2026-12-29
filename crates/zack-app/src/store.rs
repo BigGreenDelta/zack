@@ -289,8 +289,10 @@ impl Pending {
     }
 
     pub(crate) fn is_save(&self) -> bool {
-        matches!(self.op.as_str(), "contact.save" | "note.save")
-            || !full_fields(&self.op).is_empty()
+        matches!(
+            self.op.as_str(),
+            "contact.save" | "note.save" | "time.save" | "time.worth"
+        ) || !full_fields(&self.op).is_empty()
     }
 
     /// A page that says itself what it started from. It is merged by block, see `sync/pages.rs`, and its
@@ -376,6 +378,7 @@ impl Pending {
                     self.input["project"].is_string() && self.input["name"].is_string()
                 }
                 "cycle.save" => self.input["start"].is_string() && self.input["end"].is_string(),
+                "time.save" => self.input["start"].is_string(),
                 _ => false,
             }
     }
@@ -392,6 +395,7 @@ impl Pending {
             "milestone.save" | "cycle.save" | "label.save" | "view.save" => vec![&v["name"]],
             "contact.save" => vec![&v["name"], &v["company"], &v["email"], &v["phone"]],
             "note.save" => vec![&v["text"]],
+            "time.save" => vec![&v["note"]],
             "request.ask" => vec![&v["question"]],
             "request.answer" => vec![&v["reply"]["text"]],
             _ => vec![],
@@ -442,14 +446,18 @@ impl Pending {
                     }
                 }
             }
+            "time.save" => {
+                // It only decides which day this is.
+                fields.remove("zone");
+                for key in ["start", "end"] {
+                    if let Some(at) = fields.get_mut(key).filter(|at| !at.is_null()) {
+                        *at = instant(at)?;
+                    }
+                }
+            }
             "note.save" => {
                 if let Some(at) = fields.get_mut("at") {
-                    // UTC +00:00 and Z denote the same instant. Postgres
-                    // timestamps have microsecond precision.
-                    let time = at.as_str()?.parse::<zack_proto::Time>().ok()?;
-                    *at = serde_json::json!(zack_proto::Time::from_timestamp_micros(
-                        time.timestamp_micros()
-                    )?);
+                    *at = instant(at)?;
                 }
                 if let Some(names) = fields.get_mut("attendees") {
                     let all = names
@@ -471,13 +479,38 @@ impl Pending {
             "issue.create" => "issue",
             "issue.comment" => "comment",
             "key.grant" => "request",
+            "time.lock" => "time_lock",
             op => replacement(op).or(self.decision_kind()).unwrap_or(op),
+        }
+    }
+
+    /// The operation and its input as the server gets them. An entry and what a project is worth are
+    /// two kinds of rows here and one operation there.
+    pub(crate) fn wire(&self) -> (&str, Value) {
+        let mut input = self.input.clone();
+        match self.op.as_str() {
+            "time.save" => {
+                // A stop holds whatever the server knows of the timer by now, as long as it is there.
+                let stop = |o: &serde_json::Map<String, Value>| {
+                    o.len() == 3 && o.get("end").is_some_and(Value::is_string)
+                };
+                if input["expected"] == "0" && input.as_object().is_some_and(stop) {
+                    input["expected"] = "1".into();
+                }
+                ("time.save", serde_json::json!({ "entry": input }))
+            }
+            "time.worth" => ("time.save", serde_json::json!({ "project": input })),
+            "time.lock" => ("time.save", serde_json::json!({ "lock": input })),
+            "time.import" => ("time.save", serde_json::json!({ "import": input })),
+            op => (op, input),
         }
     }
 
     pub fn subject(&self) -> &str {
         self.input["issue"]
             .as_str()
+            // An entry only mentions its issue.
+            .filter(|_| self.op != "time.save")
             .or_else(|| self.input["id"].as_str())
             .unwrap_or_default()
     }
@@ -509,7 +542,15 @@ pub(crate) const REPLACEMENTS: &[(&str, &str)] = &[
     ("cycle.save", "cycle"),
     ("label.save", "label"),
     ("view.save", "saved_view"),
+    ("time.save", "time_entry"),
+    ("time.worth", "time_project"),
 ];
+/// UTC +00:00 and Z denote the same instant. Postgres timestamps have microsecond precision.
+fn instant(at: &Value) -> Option<Value> {
+    let time = at.as_str()?.parse::<zack_proto::Time>().ok()?;
+    let time = zack_proto::Time::from_timestamp_micros(time.timestamp_micros())?;
+    Some(serde_json::json!(time))
+}
 pub(crate) fn replacement(op: &str) -> Option<&'static str> {
     REPLACEMENTS
         .iter()
@@ -1067,8 +1108,10 @@ impl Store {
                         before: old,
                     });
                 }
-                if matches!(p.op.as_str(), "contact.save" | "note.save" | "project.save")
-                    && current["archived"] != true
+                if matches!(
+                    p.op.as_str(),
+                    "contact.save" | "note.save" | "project.save" | "time.save" | "time.worth"
+                ) && current["archived"] != true
                     && let Some(changes) = p.changes(&old, &current)
                     && changes.keys().all(|k| current[k] == old[k])
                 {
@@ -1162,6 +1205,73 @@ impl Store {
 
     pub fn pending(&self) -> Result<Vec<Pending>> {
         queue(&self.db)
+    }
+
+    /// Timers that wait here may come from a clock that was ahead. Nobody sends anything before that
+    /// clock is right again, so what lies in the future now shows how far it was off. All of them move
+    /// by the same amount: how long something took is what somebody knows best. If one still runs, no
+    /// clock knows how long already. Then they all wait, by their IDs, until a person says when it
+    /// began, and that says for all of them how far the clock was off.
+    pub(crate) fn set_clocks_back(
+        &mut self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(bool, std::collections::HashSet<String>)> {
+        type At = chrono::DateTime<chrono::Utc>;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut waiting: Vec<(String, Value, &str, At)> = vec![];
+        let rows = tx
+            .prepare_cached("SELECT key,input FROM pending WHERE op='time.save' AND sent_on='' ORDER BY order_no")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, json(r.get(1)?))))?
+            .collect::<Result<Vec<_>>>()?;
+        for (key, input) in rows {
+            let starts = input["start"].is_string() && input["end"].is_null();
+            let stops = input["end"].is_string() && input.as_object().is_some_and(|o| o.len() == 3);
+            let field = if starts { "start" } else { "end" };
+            let at = input[field].as_str().and_then(|t| t.parse::<At>().ok());
+            if let Some(at) = at.filter(|_| starts || stops) {
+                waiting.push((key, input, field, at));
+            }
+        }
+        let id = |w: &(String, Value, &str, At)| w.1["id"].as_str().unwrap_or_default().to_owned();
+        let of = |a: &str| {
+            waiting
+                .iter()
+                .filter(move |w| id(w) == a)
+                .collect::<Vec<_>>()
+        };
+        // The first word about a timer that has no last one yet.
+        let runs = waiting.iter().filter(|w| {
+            let all = of(&id(w));
+            all[0].0 == w.0 && w.2 == "start" && all.iter().all(|w| w.2 == "start")
+        });
+        let runs = runs
+            .max_by_key(|w| w.3)
+            .filter(|w| (w.3 - now).num_seconds() > 60);
+        let (ahead, said) = match runs {
+            Some(w) => {
+                let all = of(&id(w));
+                let Some(said) = all[1..].last().filter(|said| said.3 <= now) else {
+                    return Ok((false, waiting.iter().map(id).collect()));
+                };
+                (Some(w.3 - said.3), Some(said.0.clone()))
+            }
+            None => (waiting.iter().map(|w| w.3 - now).max(), None),
+        };
+        let Some(ahead) = ahead.filter(|d| *d > chrono::Duration::zero()) else {
+            return Ok((false, Default::default()));
+        };
+        waiting.retain(|w| Some(&w.0) != said.as_ref());
+        for (key, mut input, field, at) in waiting {
+            input[field] = serde_json::json!(at - ahead);
+            tx.execute(
+                "UPDATE pending SET input=?2 WHERE key=?1",
+                params![key, input.to_string()],
+            )?;
+        }
+        tx.commit()?;
+        Ok((true, Default::default()))
     }
 
     /// The work on one page, read, changed by `f` and written back in one step. Nothing else touches it.
@@ -1709,12 +1819,99 @@ mod tests {
         }
     }
 
+    /// The clock was an hour ahead while nothing could be sent. Now it is right, and half an hour of
+    /// work is still half an hour.
+    #[test]
+    fn a_clock_that_was_ahead_moves_start_and_end_alike() {
+        let mut s = Store::open(None).unwrap();
+        let push = |s: &mut Store, key: &str, input: Value| {
+            let write = Pending {
+                op: "time.save".into(),
+                key: key.into(),
+                input,
+                base_rev: "0".into(),
+            };
+            s.push(&write).unwrap();
+        };
+        let start = json!({"id":A,"expected":"0","start":"2026-12-21T11:00:00Z","note":"Call"});
+        push(&mut s, "start", start);
+        let stop = json!({"id":A,"expected":"0","end":"2026-12-21T11:30:00Z"});
+        push(&mut s, "stop", stop);
+        let by_hand = json!({"id":B,"expected":"0","start":"2026-12-21T11:00:00Z","end":"2026-12-21T12:00:00Z"});
+        push(&mut s, "by hand", by_hand.clone());
+        let now = "2026-12-21T10:30:00Z".parse().unwrap();
+        assert!(s.set_clocks_back(now).unwrap().0);
+        let all = s.pending().unwrap();
+        assert_eq!(all[0].input["start"], "2026-12-21T10:00:00Z");
+        assert_eq!(all[0].input["note"], "Call");
+        assert_eq!(all[1].input["end"], "2026-12-21T10:30:00Z");
+        assert_eq!(all[2].input, by_hand);
+        // It is right now, so nothing moves twice.
+        assert_eq!(s.set_clocks_back(now).unwrap(), Default::default());
+    }
+    /// One of them still runs. Nobody but the person knows when it began, and then all are right.
+    #[test]
+    fn a_timer_of_a_wrong_clock_waits_for_its_person() {
+        let mut s = Store::open(None).unwrap();
+        let push = |s: &mut Store, key: &str, input: Value| {
+            let write = Pending {
+                op: "time.save".into(),
+                key: key.into(),
+                input,
+                base_rev: "0".into(),
+            };
+            s.push(&write).unwrap();
+        };
+        // An hour ahead: the first one ran from ten to half past nine, as the sun has it.
+        push(
+            &mut s,
+            "first",
+            json!({"id":B,"expected":"0","start":"2026-12-21T10:30:00Z"}),
+        );
+        push(
+            &mut s,
+            "second",
+            json!({"id":A,"expected":"0","start":"2026-12-21T11:00:00Z","note":"Call"}),
+        );
+        let now = "2026-12-21T10:30:00Z".parse().unwrap();
+        let (moved, waits) = s.set_clocks_back(now).unwrap();
+        assert!(!moved && waits.contains(A) && waits.contains(B));
+        assert_eq!(
+            s.pending().unwrap()[1].input["start"],
+            "2026-12-21T11:00:00Z"
+        );
+        push(
+            &mut s,
+            "said",
+            json!({"id":A,"expected":"0","start":"2026-12-21T10:00:00Z"}),
+        );
+        let (moved, waits) = s.set_clocks_back(now).unwrap();
+        assert!(moved && waits.is_empty());
+        let starts: Vec<_> = s
+            .pending()
+            .unwrap()
+            .iter()
+            .map(|p| p.input["start"].clone())
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                "2026-12-21T09:30:00Z",
+                "2026-12-21T10:00:00Z",
+                "2026-12-21T10:00:00Z"
+            ]
+        );
+        assert_eq!(s.set_clocks_back(now).unwrap(), Default::default());
+    }
+
     #[test]
     fn every_write_and_replica_kind_has_an_outbox_policy() {
         use std::collections::BTreeSet;
         let other_writes = "session.beat event.undo issue.create issue.relate issue.comment proposal.resolve fact.record request.ask request.handoff request.claim request.answer request.deliver request.stop key.collection key.set key.request key.grant key.extend key.revoke key.redeem key.ssh key.receive connector.save tool.call";
-        let other_rows = "actor agent_session issue_relation comment pr_link proposal request fact memory_edge key_collection connector";
+        let other_rows = "actor agent_session issue_relation comment pr_link proposal request fact memory_edge key_collection connector time_lock";
+        // What a project is worth goes to the server as the same operation as an entry.
         let editable = REPLACEMENTS.iter().map(|&(op, _)| op);
+        let editable = editable.filter(|op| *op != "time.worth");
         let kinds = REPLACEMENTS.iter().map(|&(_, kind)| kind);
         assert_eq!(
             editable
@@ -1742,6 +1939,8 @@ mod tests {
                 "page.save" => ("markdown", "First", "Last"),
                 "contact.save" => ("company", "First", "Last"),
                 "note.save" => ("text", "First", "Last"),
+                "time.save" => ("note", "First", "Last"),
+                "time.worth" => ("currency", "USD", "CHF"),
                 other => panic!("missing replacement case for {other}"),
             };
             let mut s = Store::open(None).unwrap();
@@ -1767,7 +1966,7 @@ mod tests {
             let write = edit(first, "1");
             assert_eq!(
                 write.draft_text().as_deref(),
-                (op != "issue.transition").then_some(first),
+                (!matches!(op, "issue.transition" | "time.worth")).then_some(first),
                 "{op}"
             );
             s.push(&write).unwrap();

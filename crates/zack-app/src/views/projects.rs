@@ -2,6 +2,7 @@
 use super::adding;
 use super::contacts;
 use super::issues::{TIGHT, capsule, groups};
+use super::time;
 use super::widgets::*;
 use super::{plan, timeline};
 use crate::actions::{self, On};
@@ -302,7 +303,8 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
                 .child(progress_ring(t, d, n))
                 .child(txt(t!("projects.of_done", d = d, n = n), num(BODY), t.ink)),
         )
-        .children(plan::facts(s, p));
+        .children(plan::facts(s, p))
+        .children(time::facts(s, p));
     let mut inner = col()
         .w_full()
         .max_w(824.0)
@@ -310,7 +312,8 @@ fn page(s: &State, p: &Project, cx: &mut Cx<State>, room: super::Room) -> El {
         .pt(28.0)
         .pb(20.0)
         .child(plan::title(s, p))
-        .child(facts);
+        .child(facts)
+        .children(time::terms(s, p));
     inner = inner
         .child(plan::milestones(s, p))
         .child(plan::own_cycles(s, p))

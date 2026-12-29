@@ -37,6 +37,7 @@ pub mod setup;
 pub mod t3;
 pub mod terms;
 pub mod tidy;
+pub mod time;
 pub mod toml_section;
 pub mod wake;
 pub mod window;
@@ -243,6 +244,9 @@ pub enum Command {
     /// list, ask, handoff, claim, answer, deliver, stop, wait, ack.
     #[command(override_help = commands::namespace_help("request"))]
     Request(OpArgs),
+    /// start, stop, add, clockify, list, save.
+    #[command(override_help = format!("{}{}", time::HELP, commands::namespace_help("time")))]
+    Time(OpArgs),
     /// Stored keys. Values never appear in arguments or results.
     Keys {
         #[command(subcommand)]
@@ -293,6 +297,23 @@ pub enum Command {
         /// Dry run on a copy of a v2 database that does not have the migrations yet. Locks it.
         #[arg(long, conflicts_with = "apply")]
         before_deploy: bool,
+    },
+    /// Make entries of the hours that an import left in the archive.
+    ///
+    /// Without --apply it does the whole work, prints the counts and takes everything back.
+    #[command(
+        after_help = "Environment:\n  DATABASE_URL  v2 database, signed in as the owner of its tables\n\nA second run changes nothing, and an entry that somebody changed since stays as it is."
+    )]
+    MigrateV1Time {
+        /// The workspace, as the report of migrate-v1-rest names it.
+        #[arg(long)]
+        workspace: Id,
+        /// The time zone in which the days began, like Europe/Berlin.
+        #[arg(long)]
+        zone: String,
+        /// Keep the result.
+        #[arg(long)]
+        apply: bool,
     },
     /// Dispatch a named operation with JSON on stdin.
     Op {
@@ -744,6 +765,20 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Page(op) => commands::words(open, &word_args("page", op)).await?,
         Command::Fact(op) => commands::words(open, &word_args("fact", op)).await?,
         Command::Request(op) => commands::words(open, &word_args("request", op)).await?,
+        Command::Time(op) => match op.action.as_deref() {
+            Some(verb) if time::knows(verb) => {
+                let mut args = op.args;
+                if op.help {
+                    args.push("--help".into());
+                }
+                time::run(&open()?, verb, &args).await?;
+            }
+            None => {
+                let all = commands::namespace_help("time");
+                commands::print_line(&format!("{}{all}", time::HELP))?;
+            }
+            _ => commands::words(open, &word_args("time", op)).await?,
+        },
         Command::Other(words) => {
             let mut words = words.into_iter();
             let noun = words.next().unwrap_or_default();
@@ -781,6 +816,11 @@ pub async fn run(cli: Cli) -> Result<u8> {
             apply,
             before_deploy,
         } => return migrate_v1_rest(&from, &target, apply.as_deref(), before_deploy).await,
+        Command::MigrateV1Time {
+            workspace,
+            zone,
+            apply,
+        } => return migrate_v1_hours(workspace, &zone, apply).await,
         Command::Op {
             name,
             idempotency_key,
@@ -897,7 +937,7 @@ async fn run_keys(client: &Client, action: Keys) -> Result<u8> {
 }
 
 #[cfg(feature = "migration")]
-use migrate::{migrate_v1, migrate_v1_rest};
+use migrate::{migrate_v1, migrate_v1_hours, migrate_v1_rest};
 #[cfg(not(feature = "migration"))]
 async fn migrate_v1_rest(
     from: &str,
@@ -906,6 +946,10 @@ async fn migrate_v1_rest(
     _before_deploy: bool,
 ) -> Result<u8> {
     migrate_v1(from, apply.is_some(), false).await
+}
+#[cfg(not(feature = "migration"))]
+async fn migrate_v1_hours(_workspace: Id, _zone: &str, apply: bool) -> Result<u8> {
+    migrate_v1("", apply, false).await
 }
 #[cfg(not(feature = "migration"))]
 async fn migrate_v1(_from: &str, _apply: bool, _contacts: bool) -> Result<u8> {
@@ -939,6 +983,10 @@ mod tests {
             "ops --name issue.update --output",
             "issue update Z-1 --expected 2 --title x",
             "proposal list --state pending",
+            "time start Z-12 Review",
+            "time add 1:30 yesterday Z-12 call",
+            "time clockify --key clockify/API_KEY",
+            "time list --from 2026-12-21",
             "keys set mail/KEY",
             "keys set mail/KEY --expected 2",
             "keys run mail/KEY mail/OTHER -- ./verify --flag",
@@ -948,6 +996,7 @@ mod tests {
             "migrate-v1-rest --from local --target zack@7",
             "migrate-v1-rest --from local --target zack@7 --apply 5d41",
             "migrate-v1-rest --from local --target zack@7 --before-deploy",
+            "migrate-v1-time --workspace 320ef76a-f682-42ec-b075-1f391ba74d90 --zone Europe/Berlin --apply",
             "op cycle.save",
         ] {
             Cli::try_parse_from(std::iter::once("zack").chain(args.split_whitespace())).unwrap();

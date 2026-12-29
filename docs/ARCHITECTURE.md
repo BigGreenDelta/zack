@@ -1,6 +1,6 @@
 # Zack v2 architecture
 
-This contract targets Rust 2024, pinned rustc 1.100.1, one Cargo workspace and one Postgres database. All application code, generators, clients and tests use Rust and Rune. No TypeScript, Node, Bun, embedded model, inference call or hosted AI service. Ideen, Asse and Clockify have no v2 domain, importer write path or navigation. Preserve excluded v1 records in the source backup.
+This contract targets Rust 2024, pinned rustc 1.100.1, one Cargo workspace and one Postgres database. All application code, generators, clients and tests use Rust and Rune. No TypeScript, Node, Bun, embedded model, inference call or hosted AI service. Ideen and Asse have no v2 domain, importer write path or navigation. Time tracking is back, see [Time](TIME.md). Preserve excluded v1 records in the source backup.
 
 ## Ownership
 
@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **62 application tables** including 55 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **66 application tables** including 59 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -88,8 +88,12 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 60 | google_accounts | The sign-in of one person at Google for one purpose (mail, files), sealed. email (only they see it), refused. Read through `google::token` alone, which takes the person and no account |
 | 61 | key_yeses | primary key(workspace_id,batch_id,actor_id), said_at. Written once for each person, for a batch that needs two |
 | 62 | session_nudges | primary key(workspace_id,session_row), actor_id, nudge ask or stop. The last word of a person to a quiet session, gone once its computer took it |
-| 63 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
-| 64 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 63 | time_entries | person_id, author_id, agent, session_id, project_id, issue_id, note, started_at, ended_at, zone, day, timer, cut, late, billable, rate_cents, currency, external_ref unique, print, table_ref unique, table_print. At most one running timer per person and one per session |
+| 64 | time_projects | The id of the project, billable, rate_cents, currency, budget_minutes |
+| 65 | time_locks | person_id (none: everybody), from_day, until_day, state (handed_in, settled, returned), note. At most one open week per person and Monday |
+| 66 | time_imports | event_id, entry_id, rev, was. What one import wrote, so that it can be taken back as a whole |
+| 67 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
+| 68 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 

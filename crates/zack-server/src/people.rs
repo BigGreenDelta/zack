@@ -530,6 +530,8 @@ pub(crate) async fn set_role(app: &App, caller: &Caller, id: Id, role: &str) -> 
     .bind(role)
     .execute(&mut *team.tx)
     .await?;
+    // Who sees everybody's hours and what they cost follows from the role, so every copy loads again.
+    zack_core::sync::bump_epoch(&mut team.tx, team.workspace).await?;
     // Or a link made just before would be a way back up.
     end_links(&mut team.tx, team.workspace, "created_by", id).await?;
     team.done(app, &format!("person.role.{role}"), id).await
@@ -591,6 +593,8 @@ async fn retire(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<Vec<Id>, Error
     zack_core::rights::leave(tx, workspace, &all).await?;
     crate::hub::account::leave(tx, workspace, &all).await?;
     crate::google::leave(tx, workspace, &all).await?;
+    // Nobody else could stop their timer, and it would cost more every day.
+    zack_core::time::leave(tx, workspace, id).await?;
     // Agents, sessions and leases ended as well, so every app loads again.
     zack_core::sync::bump_epoch(tx, workspace).await?;
     let open = sqlx::query(

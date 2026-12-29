@@ -173,6 +173,8 @@ record! {
         pub owner: Option<Id>,
         pub capabilities: Vec<String>,
         pub enabled: bool,
+        /// Only there, as `true`, on whoever runs the workspace and so sees everybody's time.
+        pub admin: Option<bool>,
         /// The program the agent was last at work in.
         pub client: Option<AgentClient>,
         pub targets: Vec<Destination>,
@@ -412,6 +414,18 @@ pub struct Proof {
     Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
+pub enum LockState {
+    /// The person is done with this week and waits for an admin.
+    HandedIn,
+    /// Nobody changes these hours any more.
+    Settled,
+    /// An admin gave the week back. It is open again.
+    Returned,
+}
+#[derive(
+    Debug, Clone, PartialEq, Copy, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum Tier {
     Firma,
     Produkt,
@@ -619,6 +633,68 @@ pub struct ContactDetail {
     pub contact: Contact,
     /// Newest first. A plain list holds only the last one.
     pub notes: List<ContactNote>,
+}
+record! {
+    /// Time somebody spent. Without an end it is still running.
+    pub struct TimeEntry {
+        pub id: Id,
+        pub rev: Rev,
+        /// Whose time it is.
+        pub person: Id,
+        /// Who wrote it down.
+        pub author: Id,
+        /// The own work of an agent. It is nobody's time until the person takes it.
+        pub agent: bool,
+        pub project: Option<Id>,
+        /// Left out together with the note where the reader may not see the issue.
+        pub issue: Option<Id>,
+        pub note: Option<String>,
+        pub start: Time,
+        pub end: Option<Time>,
+        /// The date on which it began, where the person was.
+        pub day: Date,
+        /// Minutes ahead of UTC there, at the start and at the end.
+        pub offset: i32,
+        pub end_offset: Option<i32>,
+        /// Started with the timer.
+        pub timer: bool,
+        /// It ended because the next one began.
+        pub cut: bool,
+        /// It still ran when its day was settled. No settled sum has it.
+        pub late: bool,
+        pub billable: bool,
+        /// Cents an hour as they were when this was saved, and of which currency. Only for admins.
+        /// Without a rate it has no price, whatever the project costs today.
+        pub rate_cents: Option<u32>,
+        pub currency: Option<String>,
+        /// The day is settled or handed in, so it cannot change.
+        pub locked: bool,
+        /// An admin settled the day. That is what somebody pays for.
+        pub settled: bool,
+        pub archived: bool,
+    }
+    /// What the hours of a project are worth. The id is the one of the project.
+    pub struct TimeProject {
+        pub id: Id,
+        pub rev: Rev,
+        pub billable: bool,
+        /// Cents an hour. This and the budget are only for admins.
+        pub rate_cents: Option<u32>,
+        pub currency: String,
+        pub budget_minutes: Option<u32>,
+    }
+    /// Closed days, of one person or of everybody.
+    pub struct TimeLock {
+        pub id: Id,
+        pub rev: Rev,
+        pub person: Option<Id>,
+        pub from: Option<Date>,
+        pub until: Date,
+        pub state: LockState,
+        /// Why the week came back.
+        pub note: Option<String>,
+        pub archived: bool,
+    }
 }
 record! {
     pub struct ProjectDetail {
@@ -1738,6 +1814,9 @@ replica_kinds! {
     "pr_link" => PrLink,
     "contact" => Contact,
     "contact_note" => ContactNote,
+    "time_project" => TimeProject,
+    "time_lock" => TimeLock,
+    "time_entry" => TimeEntry,
     "proposal" => Proposal,
     "request" => Request,
     "page" => Page,
@@ -1855,6 +1934,9 @@ pub enum PublicDto {
     Contact(Box<Contact>),
     ContactNote(Box<ContactNote>),
     WorkspaceParts(Box<WorkspaceParts>),
+    TimeProject(Box<TimeProject>),
+    TimeLock(Box<TimeLock>),
+    TimeEntry(Box<TimeEntry>),
 }
 #[derive(Serialize, Deserialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(untagged, deny_unknown_fields)]
@@ -2152,6 +2234,171 @@ record! {
     }
 }
 pub type NoteSaveOutput = ContactNote;
+record! {
+    /// Your own time, newest first, unless a team or a person is named. Those are for admins.
+    pub struct TimeListInput {
+        pub team: Option<bool>,
+        pub person: Option<Id>,
+        pub project: Option<Id>,
+        pub issue: Option<Id>,
+        /// A customer: a company among the contacts of the project.
+        pub company: Option<String>,
+        pub from: Option<Date>,
+        /// The last day, included.
+        pub to: Option<Date>,
+        pub running: Option<bool>,
+        /// Only what agents worked themselves, or none of it.
+        pub agent: Option<bool>,
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    pub struct TimeListOutput {
+        pub items: Vec<TimeEntry>,
+        pub cursor: Option<String>,
+        pub total_count: u32,
+        /// Over everything that was asked for, not only this page. What runs counts until now.
+        pub sums: Vec<TimeSum>,
+        pub locks: Vec<TimeLock>,
+    }
+    /// One for each person, project and currency.
+    pub struct TimeSum {
+        pub person: Id,
+        pub project: Option<Id>,
+        pub agent: bool,
+        /// Hours that came after their day was settled.
+        pub late: bool,
+        pub seconds: u32,
+        pub billable_seconds: u32,
+        /// Only for admins, and only where there is a rate.
+        pub cents: Option<u32>,
+        pub currency: Option<String>,
+    }
+    /// Exactly one of these.
+    pub struct TimeSaveInput {
+        pub entry: Option<TimeEdit>,
+        /// Only a person sends these three, so what an agent reads leaves them out.
+        #[schemars(skip)]
+        pub project: Option<TimeProjectEdit>,
+        #[schemars(skip)]
+        pub lock: Option<TimeLockEdit>,
+        #[schemars(skip)]
+        pub import: Option<TimeImport>,
+    }
+    /// A field that is left out stays as it is. Null clears it. A new entry without an end is a
+    /// running timer, and it stops the one before. A save with nothing but the end stops it.
+    pub struct TimeEdit {
+        pub id: Id,
+        pub expected: Rev,
+        /// The project of the entry is then the one of the issue.
+        pub issue: Option<Option<Id>>,
+        pub project: Option<Option<Id>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "clearable_text::<_, 4000>"
+        )]
+        #[schemars(with = "Option<String>", length(max = 4000))]
+        pub note: Option<Option<String>>,
+        /// Now, if a new entry leaves it out.
+        pub start: Option<Time>,
+        /// Null lets it run again.
+        pub end: Option<Option<Time>>,
+        /// The time zone of the person, like Europe/Berlin. It decides which day this is.
+        pub zone: Option<String>,
+        /// Only a person says so.
+        pub billable: Option<bool>,
+        /// False takes the time of an agent as the person's own.
+        pub agent: Option<bool>,
+        pub archived: Option<bool>,
+    }
+    /// Only for admins.
+    pub struct TimeProjectEdit {
+        /// The project.
+        pub id: Id,
+        pub expected: Rev,
+        pub billable: Option<bool>,
+        #[schemars(range(max = 100_000_000))]
+        pub rate_cents: Option<Option<u32>>,
+        /// Three letters, like EUR.
+        pub currency: Option<String>,
+        #[schemars(range(min = 1, max = 100_000_000))]
+        pub budget_minutes: Option<Option<u32>>,
+    }
+    /// Entries of these days cannot change any more. A person hands in their own week, from Monday to
+    /// Sunday. Everything else is for admins.
+    pub struct TimeLockEdit {
+        pub id: Id,
+        /// Everybody, if it is left out.
+        pub person: Option<Id>,
+        pub from: Option<Date>,
+        pub until: Date,
+        /// Settled, if it is left out.
+        pub state: Option<LockState>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_text::<_, 1000>"
+        )]
+        /// Why the week comes back.
+        #[schemars(with = "String", length(max = 1000))]
+        pub note: Option<String>,
+        /// Opens the days again.
+        pub archived: Option<bool>,
+    }
+    /// Finished entries from another program. Sent again they change nothing.
+    pub struct TimeImport {
+        /// Counts what would happen and writes nothing.
+        pub dry_run: bool,
+        /// Where these people were.
+        pub zone: String,
+        /// Start and end are what a clock there showed, not UTC.
+        pub clock: Option<bool>,
+        #[schemars(length(min = 1, max = 250))]
+        pub rows: Vec<TimeRow>,
+    }
+    pub struct TimeRow {
+        /// What the other program calls it. `clockify-csv:` begins the name of a line without an ID.
+        pub external_ref: String,
+        /// Yourself, if it is left out.
+        pub person: Option<Id>,
+        pub project: Option<Id>,
+        pub issue: Option<Id>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "optional_text::<_, 4000>"
+        )]
+        #[schemars(with = "String", length(max = 4000))]
+        pub note: Option<String>,
+        pub start: Time,
+        pub end: Time,
+        /// How long the other program says it was. That tells the hour apart that a clock shows twice.
+        pub seconds: Option<u32>,
+        pub billable: bool,
+        /// A rate always says of which currency it is.
+        pub rate_cents: Option<u32>,
+        pub currency: Option<String>,
+        /// Where this person was, if it is another place than the one of the import.
+        pub zone: Option<String>,
+    }
+    /// The one that was sent.
+    pub struct TimeSaveOutput {
+        pub entry: Option<TimeEntry>,
+        pub project: Option<TimeProject>,
+        pub lock: Option<TimeLock>,
+        pub import: Option<TimeImported>,
+    }
+    pub struct TimeImported {
+        pub created: u32,
+        pub updated: u32,
+        pub unchanged: u32,
+        /// They lie in settled days and were left alone.
+        pub locked: u32,
+        /// The clock showed these times twice, and nothing says which. They were left alone.
+        pub unclear: u32,
+    }
+}
 record! {
     pub struct IssueListInput {
         pub filter: Option<Filter>,

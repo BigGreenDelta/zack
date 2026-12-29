@@ -1279,6 +1279,9 @@ const KINDS: &[(&str, &str)] = &[
     ("pr_link", "pr_links"),
     ("contact", "contacts"),
     ("contact_note", "contact_notes"),
+    ("time_project", "time_projects"),
+    ("time_lock", "time_locks"),
+    ("time_entry", "time_entries"),
     ("proposal", "proposals"),
     ("request", "requests"),
     ("page", "pages"),
@@ -1350,6 +1353,18 @@ async fn rows(
         "comment" => each!(crate::issues::comments(tx, viewer, ids).await?, Comment),
         "contact" => each!(crate::contacts::contacts(tx, viewer, ids).await?, Contact),
         "contact_note" => each!(crate::contacts::notes(tx, viewer, ids).await?, ContactNote),
+        "time_project" => each!(
+            crate::time::worths(tx, viewer.workspace, ids)
+                .await?
+                .into_iter()
+                .map(|mut w| {
+                    crate::time::redact_worth(viewer, &mut w);
+                    w
+                }),
+            TimeProject
+        ),
+        "time_lock" => each!(crate::time::open_locks(tx, viewer, ids).await?, TimeLock),
+        "time_entry" => each!(crate::time::entries(tx, viewer, ids).await?, TimeEntry),
         "issue_relation" => {
             for (id, edge) in crate::issues::relations(tx, viewer, ids).await? {
                 push(id, Rev::from(1), PublicDto::Edge(Box::new(edge)));
@@ -1801,6 +1816,25 @@ async fn versions(
             ContactNote,
             |n: &ContactNote| own(n.id)
         ),
+        "time_project" => each!(
+            crate::time::worths(tx, workspace, ids).await?,
+            TimeProject,
+            |_: &_| everyone()
+        ),
+        "time_lock" => {
+            for l in crate::time::locks(tx, workspace, ids).await? {
+                let seen = Seen::By(crate::time::lock_audience(tx, workspace, l.person).await?);
+                let (id, rev) = (l.id, l.rev);
+                found.push((id, rev, PublicDto::TimeLock(Box::new(l)), seen, vec![]));
+            }
+        }
+        "time_entry" => {
+            for e in crate::time::stored(tx, workspace, ids).await? {
+                let seen = Seen::By(crate::time::audience(tx, workspace, &e).await?);
+                let (id, rev) = (e.id, e.rev);
+                found.push((id, rev, PublicDto::TimeEntry(Box::new(e)), seen, vec![]));
+            }
+        }
         "fact" => each!(facts(tx, workspace, ids).await?, Fact, |f: &Fact| own(f.id)),
         "memory_edge" => each!(
             edges(tx, workspace, ids, None).await?,
@@ -1945,6 +1979,10 @@ async fn versioned(
     }
     let mut data = decode_replica_data(&kind, version.data)?;
     match &mut data {
+        PublicDto::TimeEntry(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
+        PublicDto::TimeEntry(e) => crate::time::redact(tx, viewer, e).await?,
+        PublicDto::TimeProject(w) => crate::time::redact_worth(viewer, w),
+        PublicDto::TimeLock(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
         PublicDto::View(_) if withheld(tx, viewer, &kind, id).await? => return Ok(None),
         // These are never archived, and who takes part in them changes.
         PublicDto::Collection(_) | PublicDto::Proposal(_) | PublicDto::Request(_)
@@ -2685,8 +2723,10 @@ async fn brief(
         }
         for row in batch {
             let mut fresh = vec![];
-            // A brief names what was written, and not everything that changed with it.
-            let written = row.touches.into_iter().filter(|t| !t.removed && !t.follows);
+            // A brief names what was written, and not everything that changed with it. Hours are no news.
+            let written = row.touches.into_iter();
+            let written =
+                written.filter(|t| !t.removed && !t.follows && !t.kind.starts_with("time_"));
             for touch in written {
                 let reference = object(&touch.kind, touch.id);
                 if !brief.changes.contains(&reference)

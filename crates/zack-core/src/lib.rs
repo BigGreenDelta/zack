@@ -24,6 +24,7 @@ pub mod services;
 pub mod sources;
 pub mod sweep;
 pub mod sync;
+pub mod time;
 use sqlx::{
     PgPool,
     migrate::{MigrateError, Migrator},
@@ -289,6 +290,8 @@ impl Core {
             None => None,
         };
         let creates = wanted.is_some_and(|w| w.creates());
+        let looks =
+            matches!(&input, Input::TimeSave(v) if v.import.as_ref().is_some_and(|i| i.dry_run));
         let start = sync::progress(tx, p.workspace).await?;
         let seen = sync::before(tx, p, &input).await?;
         // On the heap: it is as large as the largest operation, and this one is part of others.
@@ -310,8 +313,9 @@ impl Core {
         if sync::progress(tx, p.workspace).await? == start {
             sync::after(tx, p, seen, &output).await?;
         }
-        // A repeated heartbeat changes no shared state, so it wakes nobody.
-        let quiet = op == "session.beat" && sync::progress(tx, p.workspace).await? == start;
+        // A repeated heartbeat changes no shared state, so it wakes nobody. Neither does a preview.
+        let quiet =
+            (looks || op == "session.beat") && sync::progress(tx, p.workspace).await? == start;
         let event = if quiet {
             None
         } else {
@@ -385,6 +389,8 @@ impl Core {
                 serde_json::to_value(contacts::contact_save(tx, call, *v).await?)
             }
             Input::NoteSave(v) => serde_json::to_value(contacts::note_save(tx, call, *v).await?),
+            Input::TimeList(v) => serde_json::to_value(time::time_list(tx, call, *v).await?),
+            Input::TimeSave(v) => serde_json::to_value(time::time_save(tx, call, *v).await?),
             Input::IssueList(v) => serde_json::to_value(issues::issue_list(tx, call, *v).await?),
             Input::IssueGet(v) => serde_json::to_value(issues::issue_get(tx, call, *v).await?),
             Input::IssueCreate(v) => {
