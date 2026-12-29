@@ -56,4 +56,4 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --locked -p zack-server --test full_stack_e2e -- --nocapture computers::
+      - run: "cargo test --locked -p zack-server --test full_stack_e2e -- --nocapture --test-threads 2 computers::"
