@@ -233,6 +233,24 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     assert_eq!(started["env"], json!([]), "{started}");
     assert!(!text(&started["args"].to_string()).contains("foreground"));
 
+    // Another job is another question. The yes to the first one is gone with it.
+    let job = "Read the calendar";
+    agent
+        .send("tools/call", Agent::call("b", job, "apps", &json!({})))
+        .await;
+    seen_in_list(&a, "asks for it").await;
+    let list = a.says(&["screen", "list"]).await;
+    assert!(
+        list.contains(job) && !list.contains("Read the open letter"),
+        "{list}"
+    );
+    let card = a.person("screen allow b", "\n").await;
+    assert!(card.contains("may look there now"), "{card}");
+    assert_eq!(words(&agent.answer().await), "7 Editor");
+    let started = reached();
+    let started = started.lines().rfind(|line| line.contains("\"pid\""));
+    let started: Value = serde_json::from_str(started.unwrap()).unwrap();
+
     // Stop ends it in the middle of a call, with the program.
     let slow = json!({"query":"slow"});
     agent
@@ -334,6 +352,8 @@ async fn an_agent_uses_the_screen_of_another_computer() {
     assert_eq!(
         audited,
         [
+            "screen.look",
+            "screen.end",
             "screen.look",
             "screen.end",
             "screen.act",

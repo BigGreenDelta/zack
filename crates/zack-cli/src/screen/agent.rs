@@ -5,10 +5,11 @@ use crate::{
     profile::Store,
 };
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt},
     sync::{Mutex, mpsc, oneshot},
+    task::JoinHandle,
 };
 use zack_proto::{
     SCREEN_LIST, SCREEN_USE,
@@ -17,12 +18,30 @@ use zack_proto::{
 
 /// One answer with a picture.
 const LONGEST: u64 = 32 * 1024 * 1024;
+/// How long the end of one job may take before the next one asks.
+const LEAVE: Duration = Duration::from_secs(5);
 const WAITS: &str = "The person has not answered yet. The question is in Zack on their computers and in zack screen allow. Make the same call again to go on waiting.";
 
 type Reply = oneshot::Sender<Result<Value>>;
 struct Line {
     job: String,
     calls: mpsc::Sender<(Value, Reply)>,
+    carries: JoinHandle<()>,
+}
+impl Line {
+    /// Tells that computer that this job is done, so that the next one can ask at once.
+    async fn leave(self) {
+        let (reply, done) = oneshot::channel();
+        let stop = json!({"tool":"computer","args":{"stop":true}});
+        let left = async {
+            if self.calls.send((stop, reply)).await.is_ok() {
+                let _ = done.await;
+            }
+        };
+        let _ = tokio::time::timeout(LEAVE, left).await;
+        // The line ends with it, also in the middle of a call.
+        self.carries.abort();
+    }
 }
 pub struct Screens {
     pub store: Store,
@@ -80,7 +99,7 @@ impl Screens {
                 Some(line) => line.calls.clone(),
                 None => {
                     if let Some(old) = lines.remove(&input.on) {
-                        old.calls.closed().await;
+                        old.leave().await;
                     }
                     let word = Word::Use {
                         agent: self.agent.clone(),
@@ -89,10 +108,11 @@ impl Screens {
                     let (store, exe, on) = (&self.store, &self.exe, Some(&*input.on));
                     let (read, write) = super::line(store, &self.profile, exe, on, &word).await?;
                     let (calls, asked) = mpsc::channel(8);
-                    tokio::spawn(carry(read, write, asked));
+                    let carries = tokio::spawn(carry(read, write, asked));
                     let line = Line {
                         job: input.job.clone(),
                         calls: calls.clone(),
+                        carries,
                     };
                     lines.insert(input.on.clone(), line);
                     calls

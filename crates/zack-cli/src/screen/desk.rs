@@ -506,13 +506,13 @@ impl Desk {
         driver: &mut Option<Driver>,
         call: Call,
     ) -> Result<Came> {
-        let Ok(act) = tokio::time::timeout(PATIENT, self.is_open(id)).await else {
-            return Ok(Came::Waits);
-        };
         if call.args.get("stop") == Some(&Value::Bool(true)) {
             self.end(id, Why::Left);
             return std::future::pending().await;
         }
+        let Ok(act) = tokio::time::timeout(PATIENT, self.is_open(id)).await else {
+            return Ok(Came::Waits);
+        };
         fence::check(call.tool, &call.args, act).map_err(Error::invalid)?;
         if driver.is_none() {
             let session = session::find().await.map_err(Error::invalid)?;
