@@ -257,8 +257,8 @@ fn notices_height(s: &State, width: f32) -> f32 {
     });
     let (stop, stops) = (t!("hands.stop"), t!("hands.stop_ends_it_now"));
     let here = s.agents_here.iter().map(|agent| {
-        let button = rune::text::measure(&stop, &[], MEDIUM, None).0 + 20.0;
-        notice_height(&works_here(agent), &stops, button, width)
+        let button = rune::text::measure(stop, &[], MEDIUM, None).0 + 20.0;
+        notice_height(&works_here(agent), stops, button, width)
     });
     old.chain(agents).chain(here).sum::<f32>() + screens::height(s, width)
 }
@@ -310,7 +310,7 @@ fn works_here(agent: &Visitor) -> String {
 /// An agent from another computer works on this one. It stays in sight on every screen until that ends.
 fn agent_here(t: &Tokens, agent: &Visitor) -> El {
     let act = Act::StopAgents(agent.profile.clone());
-    let stop = button(t, Kind::Secondary, None, &t!("hands.stop"), "", act);
+    let stop = button(t, Kind::Secondary, None, t!("hands.stop"), "", act);
     let key = format!("agent-here-{}", agent.name);
     notice(
         t,
