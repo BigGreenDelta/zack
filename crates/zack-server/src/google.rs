@@ -168,8 +168,8 @@ async fn whole_client(
     let Some(row) = row else {
         return Ok(None);
     };
-    let secret = opened(root(app)?, &client_binding(workspace), &row)?;
-    Ok(Some((row.get("client_id"), secret)))
+    let secret: String = opened(root(app)?, &client_binding(workspace), &row)?;
+    Ok(Some((row.get("client_id"), secret.into())))
 }
 fn client_binding(workspace: Id) -> zack_vault::crypto::Binding<'static> {
     binding(workspace, workspace, workspace, CLIENT)
@@ -279,7 +279,7 @@ pub(crate) async fn finish(
     .ok_or(ErrorCode::Expired)?;
     let purpose = Purpose::from_slug(row.get("purpose")).ok_or(ErrorCode::Expired)?;
     let b = binding(p.workspace, p.actor, family, BEGUN);
-    let verifier: Zeroizing<String> = opened(root(app)?, &b, &row)?;
+    let verifier: Zeroizing<String> = opened::<String>(root(app)?, &b, &row)?.into();
     let client = whole_client(app, &mut tx, p.workspace).await?;
     tx.commit().await.map_err(db)?;
     let (Some((id, secret)), Some(code)) = (client, code) else {
@@ -597,8 +597,8 @@ pub(crate) async fn rewrap(
     let mut count = rows.len() as u64;
     if let Some(row) = client {
         let b = client_binding(workspace);
-        let secret: Zeroizing<String> = opened(old, &b, &row)?;
-        let envelope = sealed(new, &b, &secret)?;
+        let secret: Zeroizing<String> = opened::<String>(old, &b, &row)?.into();
+        let envelope = sealed(new, &b, &*secret)?;
         sqlx::query("UPDATE google_clients SET epoch=$2,envelope=$3 WHERE workspace_id=$1")
             .bind(workspace)
             .bind(envelope.epoch)
