@@ -124,6 +124,10 @@ fn value(action: &str, thing: &Thing, way: Option<&Way>) -> String {
     let kind = zack_core::access::wire(&thing.kind);
     format!("{action}:{kind}:{}:{way}", thing.id)
 }
+/// The same for a page that ends one thing by itself.
+pub(super) fn ends(kind: What, thing: Id, way: Id) -> String {
+    format!("end:{}:{thing}:{way}", zack_core::access::wire(&kind))
+}
 fn pressed(action: &str) -> Option<End> {
     let mut parts = action.splitn(4, ':');
     let what = parts.next()?;
