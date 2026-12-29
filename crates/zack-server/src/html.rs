@@ -40,8 +40,9 @@ use std::{
 use zack_core::access::{Viewer, open_sql, redact, standing_sql};
 use zack_core::{Deadline, Output, Tx, projects, rights};
 use zack_proto::{
-    ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, PageGetInput, Proof,
-    ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target, Time,
+    Calls, ErrorCode, Id, Input, IssueGetInput, KeyGrantInput, KeyRef, Minutes, Opens,
+    PageGetInput, Proof, ProposalResolveInput, Ref, Reply, RequestAnswerInput, Rev, Review, Target,
+    Time,
     card::{self, Base, Card, Named, Offer},
     operation,
 };
@@ -1583,13 +1584,10 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         let whole = serde_json::to_string_pretty(&call.arguments);
         let whole = whole.map_err(|_| ErrorCode::Unavailable)?;
         found.calls = true;
-        for (field, text) in [
-            ("Calls", call.name.as_str()),
-            ("With", &whole),
-            (&format!("{} says", call.service), &call.about),
-        ] {
-            found.card.note(field, text);
-        }
+        let says = format!("{} says", call.service);
+        found.card.note("Calls", &call.name);
+        found.card.note("With", &whole);
+        found.card.note(&says, &call.about);
     }
     if body["open"].is_array() {
         let open: Vec<Opens> =
