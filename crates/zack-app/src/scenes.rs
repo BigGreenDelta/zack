@@ -28,6 +28,16 @@ fn palette(s: &mut State, q: &str) {
 fn theme(s: &mut State, t: Theme) {
     at(s, [Act::Go(Screen::Inbox), Act::Theme(t)]);
 }
+fn light(s: &mut State, scene: impl FnOnce(&mut State)) {
+    at(s, [Act::Theme(Theme::Light)]);
+    scene(s);
+}
+fn pick_two(s: &mut State) {
+    card(s, "i4", |_, a| {
+        a.pick = zack_proto::pick::Pick::new(Some(2), Some(3), 4);
+        a.opts.iter_mut().skip(1).for_each(|o| o.on = false);
+    });
+}
 fn theme_popover(s: &mut State, t: Theme) {
     theme(s, t);
     at(s, [Act::ThemePicker]);
@@ -257,13 +267,17 @@ pub static SCENES: &[Scene] = &[
     }),
     ("card-answers", |s| card(s, "i4", long_answers)),
     ("card-finished", |s| card(s, "i1", finished)),
-    ("card-pick-two", |s| {
-        card(s, "i4", |_, a| {
-            a.pick = zack_proto::pick::Pick::new(Some(2), Some(3), 4);
-            a.opts.iter_mut().skip(1).for_each(|o| o.on = false);
-        });
-    }),
+    ("card-pick-two", pick_two),
+    ("card-pick-two-light", |s| light(s, pick_two)),
     ("card-files", files),
+    ("card-files-light", |s| light(s, files)),
+    ("card-window-command-light", |s| {
+        light(s, |s| card(s, "i2", window_command))
+    }),
+    ("card-window-plan-light", |s| {
+        light(s, |s| card(s, "i2", window_plan))
+    }),
+    ("issue-quiet-light", |s| light(s, quiet)),
     ("card-window-command", |s| card(s, "i2", window_command)),
     ("card-window-plan", |s| card(s, "i2", window_plan)),
     ("card-refused-always", |s| {
