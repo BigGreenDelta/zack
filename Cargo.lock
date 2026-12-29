@@ -7707,6 +7707,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tear-pbt",
+ "unicode-normalization",
  "url",
  "uuid",
  "webpki-roots 1.0.12",
