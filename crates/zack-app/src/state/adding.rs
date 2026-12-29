@@ -480,13 +480,11 @@ impl State {
             1 => text.title.clone(),
             n => tn!("voice.documents", n),
         };
-        self.page_step(
-            Did::Added(done),
-            match std::mem::take(&mut self.adding.team) {
-                false => t!("voice.added_private", what = what),
-                true => t!("voice.added_team", what = what),
-            },
-        );
+        let said = match std::mem::take(&mut self.adding.team) {
+            false => t!("voice.added_private", what = what),
+            true => t!("voice.added_team", what = what),
+        };
+        self.page_step(Did::Added(done), said);
         if !self.adding.items.is_empty() {
             return;
         }
