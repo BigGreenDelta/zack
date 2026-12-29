@@ -25,17 +25,20 @@ const LINES: i64 = 1000;
 /// The program, the account and, for what only one person sees, that person.
 fn origin(run: &Run) -> (&'static str, &str, &str) {
     let (account, whose) = run.account.split_once('#').unwrap_or((&run.account, ""));
-    // A file that carries the ids of HubSpot is the same customers as the ones that a key brings.
-    let ids = |c: &super::Column| {
-        let head = c.column.trim().to_lowercase();
-        c.field == "id" && matches!(&*head, "record id" | "datensatz-id")
-            || head.starts_with("associated ") && head.contains(" id")
-    };
     match run.source {
         ImportSource::Hubspot => ("hubspot", account, whose),
-        ImportSource::Csv if run.columns.iter().any(ids) => ("hubspot", "", whose),
+        ImportSource::Csv if run.place.hubspot => ("hubspot", "", whose),
         ImportSource::Csv => ("csv", account, whose),
     }
+}
+/// Whether a file carries the ids of HubSpot. Then it is the same customers as the ones that a key
+/// brings. Those are numbers, and an export of Zack has its own ids under the same heads.
+pub(super) fn theirs(column: &super::Column, cell: &str) -> bool {
+    let head = column.column.trim().to_lowercase();
+    let ids = column.field == "id" && matches!(&*head, "record id" | "datensatz-id")
+        || head.starts_with("associated ") && head.contains(" id");
+    let number = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
+    ids && cell.split([';', ',']).any(|id| number(id.trim()))
 }
 /// What the records of this run say about where they are from.
 pub(super) fn source(run: &Run) -> &'static str {

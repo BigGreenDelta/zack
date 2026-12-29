@@ -1021,6 +1021,109 @@ async fn nothing_private_reaches_the_team_and_the_other_way_round() {
     assert_eq!(w.rows(all).await, [is("2", "workspace", "two")]);
 }
 
+/// An export of Zack has its own ids. They name exactly the record that they came from, also when it is
+/// one that this import may not change.
+#[tokio::test]
+async fn our_own_tables_come_back_onto_their_records() {
+    let w = World::new().await;
+    let id = |record: &Value| record["id"].as_str().unwrap().to_owned();
+    let team = w
+        .save(w.ada, "Ida", json!({"email": "ida@nordlicht.example"}))
+        .await;
+    let hers = json!({"scope": "private", "email": "kai@example.test"});
+    let hers = w.save(w.ada, "Kai", hers).await;
+    let (team, hers) = (id(&team.unwrap()), id(&hers.unwrap()));
+    let mut notes = vec![];
+    for (text, about) in [("open", &team), ("secret", &hers)] {
+        let note = json!({"id": new_id(), "expected": "0", "kind": "call", "at": "2026-02-02T08:00:00.123456Z",
+            "text": text, "minutes": 5, "outcome": "reached", "about": {"contacts": [about]}});
+        notes.push(id(&w.call(w.ada, "note.save", note).await.unwrap()));
+    }
+    let people = format!(
+        "Record ID|Full name|Email|Phone Number\n{team}|Ida|ida@nordlicht.example|1\n{hers}|Kai|kai@example.test|2"
+    );
+    let said = |open: &str| {
+        let line = |note: &str, about: &str, text: &str| {
+            format!("\n{note}|call|2026-02-02T08:00:00.123456+00:00|5|reached|{text}|{about}")
+        };
+        "Record ID|Activity type|Activity date|Minutes|Outcome|Note body|Associated Contact IDs"
+            .to_owned()
+            + &line(&notes[0], &team, open)
+            + &line(&notes[1], &hers, "secret")
+    };
+    let same = said("open");
+    let files = [("contact", &*people), ("note", &*same)];
+    let private = |run: &Value| {
+        let all = run["problems"].as_array().unwrap().iter();
+        all.filter(|p| p["why"] == "other_scope").count()
+    };
+
+    // For the team only what the team has changes, and her private things come over in no other way.
+    let look = w.files(w.ada, json!({"name": "team.zip"}), &files).await;
+    assert_eq!(count(&look, "contact"), [2, 0, 1, 0, 1]);
+    assert_eq!(count(&look, "note"), [2, 0, 0, 1, 1]);
+    assert_eq!(private(&look), 2);
+    w.write(w.ada, &look).await;
+    let own = json!({"scope": "private", "name": "own.zip"});
+    let look = w.files(w.ada, own.clone(), &files).await;
+    assert_eq!(count(&look, "contact"), [2, 0, 1, 0, 1]);
+    assert_eq!(count(&look, "note"), [2, 0, 0, 1, 1]);
+    assert_eq!(private(&look), 2);
+    w.write(w.ada, &look).await;
+    let phones = "SELECT name,phone,scope FROM contacts WHERE workspace_id=$1 ORDER BY name";
+    let is = |name: &str, phone: &str, scope: &str| json!({"name": name, "phone": phone, "scope": scope});
+    let both = [is("Ida", "1", "workspace"), is("Kai", "2", "private")];
+    assert_eq!(w.rows(phones).await, both);
+    let texts = "SELECT string_agg(text,',' ORDER BY text) AS all FROM contact_notes WHERE workspace_id=$1";
+    assert_eq!(w.one(texts).await, json!({"all": "open,secret"}));
+
+    // Somebody else has the table too. To them her ids are ids like any other one, and they say nothing.
+    let look = w.files(w.bob, json!({"name": "bob.zip"}), &files).await;
+    assert_eq!(private(&look), 0);
+    assert_eq!(count(&look, "contact"), [2, 1, 0, 1, 0]);
+
+    // What is written into the table comes along, once.
+    let later = said("open and more");
+    let look = w
+        .files(w.ada, json!({"name": "team.zip"}), &[("note", &later)])
+        .await;
+    assert_eq!(count(&look, "note"), [2, 0, 1, 0, 1]);
+    w.write(w.ada, &look).await;
+    assert_eq!(
+        w.one(texts).await,
+        json!({"all": "open and more,secret"})
+    );
+    // None of these ids is one of HubSpot.
+    let theirs = "SELECT count(*) FROM import_links WHERE workspace_id=$1 AND source='hubspot'";
+    assert_eq!(w.count(theirs).await, 0);
+}
+
+/// A private import never leaves something for everybody.
+#[tokio::test]
+async fn a_private_note_is_about_somebody_private() {
+    let w = World::new().await;
+    let team = w.save(w.ada, "Ida", json!({})).await.unwrap();
+    let hers = w.save(w.ada, "Kai", json!({"scope": "private"})).await;
+    let (team, hers) = (&team["id"], &hers.unwrap()["id"]);
+    let (team, hers) = (team.as_str().unwrap(), hers.as_str().unwrap());
+    let said = format!(
+        "Record ID|Activity type|Activity date|Note body|Associated Contact IDs\n1|Note|2022-02-02|for all|{team}\n2|Note|2022-02-02|hers|{hers}\n3|Note|2022-02-02|both|{team};{hers}"
+    );
+    let look = w
+        .files(w.ada, json!({"scope": "private"}), &[("note", &said)])
+        .await;
+    assert_eq!(count(&look, "note"), [3, 2, 0, 0, 1]);
+    assert!(has(&look, "other_scope", ""), "{look}");
+    w.write(w.ada, &look).await;
+    let seen = json!({"contact": team, "limit": 10});
+    let bob = w.call(w.bob, "note.list", seen.clone()).await.unwrap();
+    assert_eq!(bob["items"], json!([]));
+    let ada = w.call(w.ada, "note.list", seen).await.unwrap();
+    assert_eq!(ada["items"][0]["text"], "both");
+    let last = "SELECT last_at FROM contacts WHERE workspace_id=$1 AND name='Ida'";
+    assert_eq!(w.one(last).await, json!({"last_at": null}));
+}
+
 /// Every account counts its records from one. Which account a file is from only its lines can say.
 #[tokio::test]
 async fn the_same_id_in_two_accounts_is_two_records() {

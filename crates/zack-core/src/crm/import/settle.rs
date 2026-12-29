@@ -1,4 +1,5 @@
 //! What the columns, the people and the names of a run mean, once all of its rows are there.
+use super::links;
 use super::values::{self, Signs, Way};
 use super::{Column, Outside, Run, keep};
 use crate::Tx;
@@ -72,6 +73,7 @@ const LINES: i64 = 1000;
 /// What is in the columns, in every line of them. One that is empty everywhere is none.
 async fn look(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
     let mut all: HashMap<(ImportKind, String), (Signs, Vec<String>)> = HashMap::new();
+    let mut hubspot = false;
     for of in super::ORDER {
         let mut after = 0;
         while !matches!(of, ImportKind::Field | ImportKind::Pipeline) {
@@ -98,6 +100,11 @@ async fn look(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
                     let Some(cell) = cell.as_str().filter(|_| !column.starts_with('=')) else {
                         continue;
                     };
+                    let mut heads = run.columns.iter();
+                    hubspot = hubspot
+                        || heads
+                            .find(|c| c.of == of && c.column == column)
+                            .is_some_and(|c| links::theirs(c, cell));
                     let (signs, samples) = all.entry((of, column)).or_default();
                     signs.see(cell);
                     let sample = values::cut(cell, 80).0;
@@ -108,6 +115,7 @@ async fn look(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
             }
         }
     }
+    run.place.hubspot = hubspot;
     let america = run.zone.starts_with("America/") || run.zone.starts_with("US/");
     let file = run.source == ImportSource::Csv;
     run.columns.retain_mut(|c| {

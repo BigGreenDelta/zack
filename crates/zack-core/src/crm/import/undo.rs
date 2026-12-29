@@ -3,7 +3,7 @@
 use super::blend::{STAGE, same};
 use super::super::merge;
 use super::settle::owns;
-use super::write::{dates, flatten, table, touch, update, within};
+use super::write::{dates, flatten, table, seen, touch, update};
 use super::{Next, ORDER, Run, finish};
 use crate::Tx;
 use crate::access::{Viewer, db, refuse, unjson, wire};
@@ -98,9 +98,9 @@ pub(super) async fn advance(
         // The revision that each had, and the one it has now.
         let mut revs: Vec<(Id, Option<i64>, i64)> = vec![];
         // Somebody may have shared it since, or taken it back for themselves.
-        let within = match of {
-            ImportKind::Field | ImportKind::Pipeline => rows.iter().map(|r| r.id).collect(),
-            _ => within(tx, viewer, run, of, rows.iter().map(|r| r.id).collect()).await?,
+        let seen = match owns(of).is_some() || matches!(of, ImportKind::Note | ImportKind::Task) {
+            true => seen(tx, viewer, run, of, rows.iter().map(|r| r.id).collect()).await?,
+            false => rows.iter().map(|r| (r.id, true)).collect(),
         };
         for row in &rows {
             let why = match &row.was {
@@ -115,7 +115,7 @@ pub(super) async fn advance(
                     None
                 }
                 None if row.now_rev() != Some(row.rev) => Some(ImportWhy::ChangedSince),
-                Some(_) if !within.contains(&row.id) => Some(ImportWhy::ChangedSince),
+                Some(_) if seen.get(&row.id) != Some(&true) => Some(ImportWhy::ChangedSince),
                 None if used(tx, run, of, row).await? => Some(ImportWhy::UsedSince),
                 None => {
                     let rev = archive(tx, run, frame, of, row).await?;

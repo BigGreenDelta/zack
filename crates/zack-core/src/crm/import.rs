@@ -57,6 +57,8 @@ struct Place {
     told: Vec<(ImportKind, ImportWhy, Option<String>)>,
     /// The people that somebody decided about. Zack does not guess them again.
     named: Vec<String>,
+    /// The files have the ids of HubSpot.
+    hubspot: bool,
     /// Whose ids these are, see [`links::accounts`].
     accounts: Vec<String>,
 }
@@ -258,6 +260,7 @@ impl Run {
             reader: self.place.reader.take(),
             told: std::mem::take(&mut self.place.told),
             named: std::mem::take(&mut self.place.named),
+            hubspot: self.place.hubspot,
             ..Place::default()
         };
         self.problems.clear();

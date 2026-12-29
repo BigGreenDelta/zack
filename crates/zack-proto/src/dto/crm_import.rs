@@ -56,6 +56,8 @@ words! {
         SeveralFit,
         /// Its addresses or ids belong to two records here, so it changes neither.
         FitsTwo,
+        /// It is there for everybody and the import is private, or the other way round.
+        OtherScope,
         /// Another column has something else for `with`, and that one is taken.
         Second,
         /// `with` names what only an admin can make.
@@ -227,6 +229,7 @@ impl ImportWhy {
             Self::Second => format!("Two columns say something else for {with}. Zack took the first."),
             Self::AdminOnly => format!("Only an admin can make {with}."),
             Self::BadValue => format!("The value for {with} does not fit there."),
+            Self::OtherScope => "It would show something private to everybody, or hide something from them, so it stays as it is.".into(),
             Self::Cut => "The text was too long and is cut.".into(),
             Self::Missing => format!("It points at {with}, which does not come over."),
             Self::TooMany => format!("There are too many already, so {with} stays there."),

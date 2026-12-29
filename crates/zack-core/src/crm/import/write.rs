@@ -11,7 +11,9 @@ use super::{Next, ORDER, Run, finish, setup, values};
 use crate::access::{Viewer, db, object, wire};
 use crate::contacts::some;
 use crate::sync::Frame;
-use crate::{Tx, human_of};
+use crate::{
+    Tx, company_visible, contact_visible, deal_visible, human_of, issue_visible, note_visible,
+};
 use serde_json::{Map, Value, json};
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -194,53 +196,62 @@ async fn mark(
 
 // ---- Which record there is which one here ----
 
-/// What a run may change: records for everybody, or private ones of whoever it is for. With the scope as
-/// `$2` and the person as `$3`.
-fn reach(of: ImportKind) -> String {
-    match of {
-        ImportKind::Note => format!("{}=($2='private')", notes::PRIVATE.replace("n.", "k.")),
-        _ => format!(
-            "k.scope=$2 AND (k.scope='workspace' OR {}=$3)",
-            human_of!("k.workspace_id", "k.creator_id")
-        ),
-    }
-}
-/// Those of these records that the run may change, archived ones too.
-pub(super) async fn within(
+/// Of these records the ones that whoever imports sees, archived ones too. True if the run may change
+/// it: one for everybody changes what everybody sees, a private one what only this person does.
+pub(super) async fn seen(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     run: &Run,
     of: ImportKind,
     ids: Vec<Id>,
-) -> Result<HashSet<Id>, ErrorCode> {
-    let ids: Vec<Id> = sqlx::query_scalar(&format!(
-        "SELECT k.id FROM {} k WHERE k.workspace_id=$1 AND k.id=ANY($4) AND {}",
-        table(of).1,
-        reach(of)
+) -> Result<HashMap<Id, bool>, ErrorCode> {
+    let (alias, visible) = match of {
+        ImportKind::Contact => ("k", contact_visible!()),
+        ImportKind::Company => ("c", company_visible!()),
+        ImportKind::Deal => ("d", deal_visible!()),
+        ImportKind::Task => ("i", issue_visible!()),
+        ImportKind::Note => ("n", note_visible!()),
+        ImportKind::Field | ImportKind::Pipeline => return Err(Unavailable),
+    };
+    let private = match of {
+        ImportKind::Note => notes::PRIVATE.to_owned(),
+        _ => format!("{alias}.scope='private'"),
+    };
+    let rows: Vec<(Id, bool)> = sqlx::query_as(&format!(
+        "SELECT {alias}.id,({private})=$6 FROM {} {alias} WHERE {alias}.workspace_id=$1 AND {alias}.id=ANY($5) AND {visible}",
+        table(of).1
     ))
     .bind(run.auth.workspace)
-    .bind(wire(&run.scope))
+    .bind(viewer.actor)
     .bind(viewer.owner)
+    .bind(viewer.delegated)
     .bind(ids)
+    .bind(run.scope == Scope::Private)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
-    Ok(ids.into_iter().collect())
+    Ok(rows.into_iter().collect())
 }
 /// The id of a record here, if somebody wrote one of ours into the table.
 fn ours(outside: &str) -> Option<Id> {
     outside.parse().ok()
 }
 
-/// What of the kind `of` the rows point at. None for a record that is there and cannot be pointed at.
-type Refs = HashMap<(ImportKind, To), Option<Id>>;
+/// What the rows point at.
+#[derive(Default)]
+struct Refs {
+    /// None for a record that is there and cannot be pointed at.
+    ids: HashMap<(ImportKind, To), Option<Id>>,
+    /// Those of them that everybody sees.
+    shared: HashSet<Id>,
+}
 async fn refs(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     run: &Run,
     wanted: HashSet<(ImportKind, To)>,
 ) -> Result<Refs, ErrorCode> {
-    let mut out = Refs::new();
+    let mut out = Refs::default();
     for of in [ImportKind::Company, ImportKind::Contact, ImportKind::Deal] {
         let mine = wanted
             .iter()
@@ -285,19 +296,7 @@ async fn refs(
         let linked = link(tx, run, &wire(&of), &ids).await?;
         // One of ours. What this person does not see looks like any other unknown id.
         let named: Vec<Id> = ids.iter().filter_map(|id| ours(id)).collect();
-        let named: HashSet<Id> = sqlx::query_scalar(&format!(
-            "SELECT k.id FROM {} k WHERE k.workspace_id=$1 AND k.id=ANY($2) AND (k.scope='workspace' OR {}=$3)",
-            table(of).1,
-            human_of!("k.workspace_id", "k.creator_id"),
-        ))
-        .bind(run.auth.workspace)
-        .bind(named)
-        .bind(viewer.owner)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?
-        .into_iter()
-        .collect();
+        let named = seen(tx, viewer, run, of, named).await?;
         for (to, id, ways) in &mine {
             // Two with the same name do not say which one is meant.
             let one = |k: &str| {
@@ -307,22 +306,23 @@ async fn refs(
             };
             let found = ways.iter().find_map(|way| one(way));
             let known = || linked.get(id).map(|l| l.id);
-            let named = || ours(id).filter(|id| named.contains(id));
+            let named = || ours(id).filter(|id| named.contains_key(id));
             if let Some(found) = found.or_else(known).or_else(named) {
-                out.insert((of, (*to).clone()), Some(found));
+                out.ids.insert((of, (*to).clone()), Some(found));
             }
         }
         // A shared record never points at a private one, and nothing points at what was removed.
         let named: Vec<Id> = out
+            .ids
             .iter()
             .filter(|((kind, _), _)| *kind == of)
             .filter_map(|(_, id)| *id)
             .collect();
-        let hidden: Vec<Id> = sqlx::query_scalar(&format!(
-            "SELECT k.id FROM {} k WHERE k.workspace_id=$1 AND k.id=ANY($2)
-               AND NOT (k.archived_at IS NULL AND (k.scope='workspace' OR $3 AND {}=$4))",
-            table(of).1,
+        let there: Vec<(Id, bool, bool)> = sqlx::query_as(&format!(
+            "SELECT k.id,k.scope='workspace',k.archived_at IS NULL AND (k.scope='workspace' OR $3 AND {}=$4)
+             FROM {} k WHERE k.workspace_id=$1 AND k.id=ANY($2)",
             human_of!("k.workspace_id", "k.creator_id"),
+            table(of).1,
         ))
         .bind(run.auth.workspace)
         .bind(named)
@@ -331,10 +331,10 @@ async fn refs(
         .fetch_all(&mut **tx)
         .await
         .map_err(db)?;
-        for ((kind, _), id) in &mut out {
-            if *kind == of && id.is_some_and(|id| hidden.contains(&id)) {
-                *id = None;
-            }
+        let hidden: HashSet<Id> = there.iter().filter(|r| !r.2).map(|r| r.0).collect();
+        out.shared.extend(there.iter().filter(|r| r.1).map(|r| r.0));
+        for id in out.ids.values_mut() {
+            *id = id.filter(|id| !hidden.contains(id));
         }
     }
     Ok(out)
@@ -378,10 +378,10 @@ async fn fits(
     let texts: Vec<&str> = keys.iter().map(|k| &k[2..]).collect();
     let rows: Vec<(String, Id, bool)> = sqlx::query_as(&format!(
         "SELECT f.key,f.id,f.domain FROM ({found}) f JOIN {} k ON k.workspace_id=$1 AND k.id=f.id
-         WHERE k.archived_at IS NULL AND {}
+         WHERE k.archived_at IS NULL AND k.scope=$2 AND (k.scope='workspace' OR {}=$3)
            AND NOT EXISTS(SELECT FROM import_rows r WHERE r.workspace_id=$1 AND r.run_id=$5 AND r.is_id=k.id AND r.does='new')",
         table(of).1,
-        reach(of),
+        human_of!("k.workspace_id", "k.creator_id"),
     ))
     .bind(run.auth.workspace)
     .bind(wire(&run.scope))
@@ -435,8 +435,12 @@ enum Is {
 }
 /// By its id, by an address or a domain, and only then by the name.
 fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
-    if let Some(id) = ours(&line.outside).filter(|id| known.ours.contains(id)) {
-        return Is::One(id);
+    let ours = ours(&line.outside);
+    if let Some((id, mine)) = ours.and_then(|id| known.ours.get_key_value(&id)) {
+        return match mine {
+            true => Is::One(*id),
+            false => Is::Out(ImportWhy::OtherScope),
+        };
     }
     let linked = known.linked.get(&line.outside).map(|l| vec![l.id]);
     let linked = linked.unwrap_or_else(|| {
@@ -490,10 +494,12 @@ fn which(line: &Line, shaped: &Shaped, known: &Known, all: &Fits) -> Is {
     }
     Is::New(Id::new_v4(), false)
 }
-/// What the ids of some rows are here, as far as the run may change it.
+/// What the ids of some rows are here.
 struct Known {
+    /// As far as the run may change it.
     linked: HashMap<String, Link>,
-    ours: HashSet<Id>,
+    /// See [`seen`].
+    ours: HashMap<Id, bool>,
 }
 
 // ---- What is here ----
@@ -671,11 +677,11 @@ async fn records(
     let mut ids: Vec<Id> = linked.values().map(|l| l.id).collect();
     ids.extend(all.iter().filter_map(|(l, _)| ours(&l.outside)));
     // Somebody may have shared it since, or taken it back for themselves.
-    let within = within(tx, viewer, run, of, ids).await?;
-    linked.retain(|_, l| within.contains(&l.id));
+    let there = seen(tx, viewer, run, of, ids).await?;
+    linked.retain(|_, l| there.get(&l.id) == Some(&true));
     let known = Known {
         linked,
-        ours: within,
+        ours: there,
     };
     let mut keys: Vec<String> = all
         .iter()
@@ -747,7 +753,7 @@ async fn records(
         for (column, kind, all) in &shaped.refs {
             let mut ids = vec![];
             for one in all {
-                match refs.get(&(*kind, one.clone())) {
+                match refs.ids.get(&(*kind, one.clone())) {
                     Some(Some(id)) if !ids.contains(id) => ids.push(*id),
                     Some(_) => {}
                     // A kind that does not come over at all is said once, by whoever reads it.
@@ -766,6 +772,17 @@ async fn records(
             && to.iter().all(|(_, ids)| ids.is_empty());
         if nobody && !held {
             out(run, ImportWhy::AboutNobody);
+            done.push(Done::out(line));
+            continue;
+        }
+        // Everybody reads a note that is about nobody private.
+        let mut about = to.iter().flat_map(|(_, ids)| ids);
+        if of == ImportKind::Note
+            && run.scope == Scope::Private
+            && !nobody
+            && about.all(|id| refs.shared.contains(id))
+        {
+            out(run, ImportWhy::OtherScope);
             done.push(Done::out(line));
             continue;
         }
