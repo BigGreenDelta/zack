@@ -186,7 +186,7 @@ async fn branch(
 struct Signal<'a> {
     sha: &'a str,
     number: Option<i64>,
-    key: i64,
+    key: String,
     state: &'static str,
     order: i64,
 }
@@ -205,10 +205,21 @@ fn signal<'a>(kind: &str, v: &'a Value) -> Option<Signal<'a>> {
             "queued" | "in_progress" | "waiting" | "pending" | "requested" => ("pending", 1),
             _ => return None,
         };
+        // A rerun gets a new ID. Group by app and check name so a successful
+        // rerun can replace a failure, even when the first run arrives late.
+        let id = c["id"].as_i64()?;
+        let key = match (c["app"]["id"].as_i64(), c["name"].as_str()) {
+            (Some(app), Some(name)) => format!(
+                "{app}:{}",
+                hex::encode(crate::keys::sha256(name.as_bytes()))
+            ),
+            _ => id.to_string(),
+        };
+        let order = id.checked_mul(3)?.checked_add(order)?;
         Some(Signal {
             sha: c["head_sha"].as_str()?,
             number: None,
-            key: c["id"].as_i64()?,
+            key,
             state,
             order,
         })
@@ -234,7 +245,7 @@ fn signal<'a>(kind: &str, v: &'a Value) -> Option<Signal<'a>> {
         Some(Signal {
             sha: r["commit_id"].as_str()?,
             number: Some(v["pull_request"]["number"].as_i64()?),
-            key: r["user"]["id"].as_i64()?,
+            key: r["user"]["id"].as_i64()?.to_string(),
             state,
             order,
         })
@@ -260,9 +271,9 @@ async fn feedback(
          AND ($4::bigint IS NULL OR l.pr_number=$4) AND l.archived_at IS NULL AND l.by_name
          AND i.workspace_id=$1 AND i.id=l.issue_id AND i.scope='workspace' AND i.project_id=$5 AND i.archived_at IS NULL
          AND coalesce(({column}->$6::text->>'order')::bigint,0)<$8
-         AND ($7->>'state'<>'commented' OR coalesce({column}->$6::text->>'state','') NOT IN ('approved','changes_requested'))
+         AND ($7::jsonb->>'state'<>'commented' OR coalesce({column}->$6::text->>'state','') NOT IN ('approved','changes_requested'))
          RETURNING l.id,l.rev"))
-        .bind(b.principal.workspace).bind(b.connector).bind(s.sha).bind(s.number).bind(b.project).bind(s.key.to_string())
+        .bind(b.principal.workspace).bind(b.connector).bind(s.sha).bind(s.number).bind(b.project).bind(s.key)
         .bind(json!({"state":s.state,"order":s.order})).bind(s.order).fetch_all(&mut **tx).await.map_err(db)?;
     announce(tx, b.principal.workspace, &changed, &[]).await
 }

@@ -1324,6 +1324,7 @@ async fn whoever_does_not_belong_changes_nothing_and_learns_nothing() {
     lab.world().collaborators.clear();
     lab.deliver("w-left", &hidden.merged()).await;
     assert_eq!(lab.status(&open).await, "in_progress");
+    assert_eq!(lab.links(&open).await, ["50:open"]);
     // Somebody makes the issue private after the pull request opened.
     let shut = site.issue().await;
     let pull = Pull {
@@ -1912,8 +1913,7 @@ async fn the_card_describes_only_the_current_head_and_latest_review() {
         )
         .await;
     assert_eq!(detail["prs"][0]["issue"], json!(issue.id));
-    event["check_run"] =
-        json!({"id":2,"head_sha":"sha0","status":"completed","conclusion":"failure"});
+    event["check_run"] = json!({"id":2,"head_sha":"sha0","status":"completed","conclusion":"failure","name":"lint","app":{"id":9}});
     lab.hook("check_run", "failed", &event).await.is(200);
     event["review"]["id"] = json!(14);
     event["review"]["state"] = json!("changes_requested");
@@ -1922,6 +1922,13 @@ async fn the_card_describes_only_the_current_head_and_latest_review() {
         .is(200);
     let page = lab.get(&path, &site.mira.cookie).await.is(200);
     assert!(page.body.contains("Checks failed · Changes requested"));
+    let mut again = event.clone();
+    again["check_run"]["id"] = json!(3);
+    again["check_run"]["conclusion"] = json!("success");
+    lab.hook("check_run", "rerun", &again).await.is(200);
+    lab.hook("check_run", "previous-run", &event).await.is(200);
+    let page = lab.get(&path, &site.mira.cookie).await.is(200);
+    assert!(page.body.contains("Checks passed · Changes requested"));
     lab.deliver("next", &pull.then("synchronize", "open")).await;
     lab.hook("check_run", "old", &event).await.is(200);
     let page = lab.get(&path, &site.mira.cookie).await.is(200);

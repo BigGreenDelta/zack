@@ -389,7 +389,7 @@ pub(crate) async fn relations(
 }
 
 /// A failing check or a request for changes wins over a positive report.
-pub fn github_summary(states: &serde_json::Value, review: bool) -> Option<String> {
+fn github_summary(states: &serde_json::Value, review: bool) -> Option<String> {
     let order: &[&str] = if review {
         &["changes_requested", "approved", "commented"]
     } else {

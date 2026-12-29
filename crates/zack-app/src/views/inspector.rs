@@ -80,7 +80,14 @@ pub fn view(s: &State) -> El {
     }
     body = body.child(props(s, i));
     for pr in &i.pulls {
-        body = body.child(cut(pr.summary(), BODY, t.ink2).mt(8.0));
+        body = body.child(
+            row()
+                .gap(8.0)
+                .mt(8.0)
+                .items_center()
+                .child(crate::marks::one(&["github"], 15.0, t.ink2))
+                .child(cut(pr.summary(), BODY, t.ink2).grow(1.0)),
+        );
     }
     if let Some(x) = &i.stand {
         body = body.child(stand(s, x, true).mt(16.0));

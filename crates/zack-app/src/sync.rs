@@ -3784,10 +3784,11 @@ fn finished(card: &Value, i: &Issue, person: &impl Fn(&Value) -> String) -> Ask 
     }
     for pr in changes().filter(|c| c["field"] == "pr") {
         let pr = &pr["after"];
-        let Ok(link) = serde_json::from_value::<zack_proto::PrLink>(pr.clone()) else {
-            continue;
+        // Earlier review cards carry just a number, state and URL.
+        let label = match serde_json::from_value::<zack_proto::PrLink>(pr.clone()) {
+            Ok(link) => link.summary(),
+            Err(_) => format!("#{}, {}", pr["number"], text(&pr["state"])),
         };
-        let label = link.summary();
         facts.push(("Pull request", label, text(&pr["url"])));
     }
     Ask {

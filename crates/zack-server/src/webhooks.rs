@@ -300,7 +300,7 @@ pub(crate) async fn receive(
                     github::Taken::default()
                 };
                 let changed =
-                    update_links(&mut tx, workspace, connector, repository.id, pull).await?;
+                    update_links(&mut tx, workspace, connector, repository.id, pull, names).await?;
                 // No person acted, so the delivery row is the record, not an audit event.
                 let links: Vec<_> = changed.iter().map(|l| (l.id, l.rev)).collect();
                 hint = github::announce(&mut tx, workspace, &links, &taken.off).await?;
@@ -974,6 +974,7 @@ async fn update_links(
     connector: Id,
     repository: i64,
     pull: &PullRequest,
+    names: Names,
 ) -> Result<Vec<Linked>, ErrorCode> {
     if !pull.html_url.starts_with("https://") || pull.head.sha.len() > 64 {
         return Err(ErrorCode::InvalidInput);
@@ -992,7 +993,7 @@ async fn update_links(
             updated_at=clock_timestamp()
          FROM (SELECT id,state,provider_updated_at FROM pr_links WHERE workspace_id=$1) old
          WHERE p.workspace_id=$1 AND old.id=p.id AND p.connector_id=$2 AND p.repo_id=$3 AND p.pr_number=$4
-           AND p.archived_at IS NULL AND p.provider_updated_at<=$8 AND NOT (p.state='merged' AND $5<>'merged')
+           AND p.archived_at IS NULL AND (NOT p.by_name OR $10) AND p.provider_updated_at<=$8 AND NOT (p.state='merged' AND $5<>'merged')
            AND (p.state,p.url,p.head_sha,p.draft) IS DISTINCT FROM ($5,$6,$7,$9)
          RETURNING p.id,p.rev,p.issue_id,p.by_name,
            old.state<>$5 OR old.provider_updated_at=to_timestamp(0) AS moved",
@@ -1006,6 +1007,7 @@ async fn update_links(
     .bind(&pull.head.sha)
     .bind(pull.updated_at)
     .bind(pull.draft)
+    .bind(names==Names::Read)
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
@@ -1013,7 +1015,7 @@ async fn update_links(
         // When it was merged, however late this delivery is. A link can be younger than the merge.
         "UPDATE pr_links SET provider_updated_at=greatest(provider_updated_at,$5),merged_at=coalesce(merged_at,$6)
          WHERE workspace_id=$1 AND connector_id=$2 AND repo_id=$3 AND pr_number=$4 AND archived_at IS NULL
-           AND (provider_updated_at<$5 OR merged_at IS NULL AND $6 IS NOT NULL)",
+           AND (NOT by_name OR $7) AND (provider_updated_at<$5 OR merged_at IS NULL AND $6::timestamptz IS NOT NULL)",
     )
     .bind(workspace)
     .bind(connector)
@@ -1021,6 +1023,7 @@ async fn update_links(
     .bind(i64::from(pull.number))
     .bind(pull.updated_at)
     .bind(pull.merged_at.filter(|_| pull.merged))
+    .bind(names==Names::Read)
     .execute(&mut **tx)
     .await
     .map_err(db)?;
