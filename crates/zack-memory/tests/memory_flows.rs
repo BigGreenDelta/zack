@@ -1988,7 +1988,10 @@ async fn migration_holds_back_history_whose_audience_was_guessed() {
     sqlx::raw_sql(
         "CREATE TABLE time_entries(workspace_id uuid,id uuid,person_id uuid,author_id uuid,archived_at timestamptz);
          CREATE TABLE time_projects(workspace_id uuid,id uuid);
-         CREATE TABLE time_locks(workspace_id uuid,id uuid,person_id uuid,archived_at timestamptz);",
+         CREATE TABLE time_locks(workspace_id uuid,id uuid,person_id uuid,archived_at timestamptz);
+         DO $$ BEGIN IF EXISTS (SELECT FROM pg_roles WHERE rolname='zack_runtime') THEN
+             GRANT SELECT ON time_entries,time_projects,time_locks TO zack_runtime;
+         END IF; END $$",
     )
     .execute(&pool)
     .await
