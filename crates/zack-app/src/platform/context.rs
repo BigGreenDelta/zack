@@ -35,7 +35,7 @@ impl Entry {
     pub fn act(title: impl Into<String>, act: Act) -> Self {
         Self::Act {
             title: title.into(),
-            act: act.into(),
+            act: Box::new(act),
             keys: None,
             on: false,
             off: false,
