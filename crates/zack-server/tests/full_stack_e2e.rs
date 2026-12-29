@@ -70,6 +70,11 @@ fn chmod(path: impl AsRef<Path>, mode: u32) {
     #[cfg(windows)]
     let _ = (path, mode);
 }
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
@@ -609,8 +614,6 @@ async fn cli_connects_and_gets_its_briefing() {
     let path = cli.profile_path();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(path.parent().unwrap()), 0o700);
     }
@@ -1386,8 +1389,10 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
         ]
     );
     let file = signin::file(&root);
-    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
-    assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+    #[cfg(unix)]
+    {
+        assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
+    }
     let agent = Cli {
         home,
         profile: Value::Null,
@@ -1437,6 +1442,7 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
     fs::write(&lock, "").unwrap();
     chmod(&lock, 0o644);
     signin::renew(&http, &file, Some(&login.token)).await;
+    #[cfg(unix)]
     assert_eq!(mode(&lock), 0o600);
     fs::remove_file(&lock).unwrap();
     let renewed = read();
@@ -1458,6 +1464,7 @@ async fn one_approval_opens_the_app_and_connects_the_agents() {
     stack.send(request).await.is(200);
     signin::renew(&http, &file, Some(text(&renewed["access_token"]))).await;
     assert_eq!(read()["refresh_token"], "");
+    #[cfg(unix)]
     assert_eq!(mode(&lock), 0o600, "a new one too");
 }
 

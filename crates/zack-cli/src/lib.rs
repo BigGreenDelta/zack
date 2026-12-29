@@ -647,7 +647,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
         }
         Command::On { name, command } => {
             let store = Store::from_env()?;
-            return road::on(&store, &exe(&store)?, &name, &command).await;
+            let id = store.select(profile.as_deref())?;
+            return road::on(&store, &id, &exe(&store)?, &name, &command).await;
         }
         Command::Road { action } => {
             let store = Store::from_env()?;

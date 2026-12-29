@@ -73,6 +73,11 @@ impl Terminal {
         };
         (it, log)
     }
+    fn press(&self, keys: &str) {
+        let mut input = self.keys.lock().unwrap();
+        input.write_all(keys.as_bytes()).unwrap();
+        input.flush().unwrap();
+    }
     async fn success(&mut self) -> bool {
         let until = Instant::now() + Duration::from_secs(60);
         loop {
@@ -135,11 +140,6 @@ impl Line {
         };
         seen(&self.screen, "the number", find).await
     }
-    fn press(&mut self, keys: &str) {
-        let mut input = self.adding.keys.lock().unwrap();
-        input.write_all(keys.as_bytes()).unwrap();
-        input.flush().unwrap();
-    }
 }
 async fn listen(stack: &Stack, cli: &Cli) -> (Child, Log) {
     let mut command = cli.command(&["daemon", "--foreground"]).await;
@@ -195,14 +195,27 @@ impl Computer {
         let mut line = self.line(name).await;
         let (cli, mut joining, log) = join(stack, &line.both()).await;
         let number = line.number().await;
-        // Both screens show the same one.
-        seen(&log, "the number", |log| {
-            log.contains(&number).then_some(())
+        // Both screens show the same number and the same name.
+        seen(&log, "the question", |log| {
+            let same = log.contains(&number) && log.contains(&format!("as {name}."));
+            (same && log.contains("n and Enter: no.")).then_some(())
         })
         .await;
-        line.press(if both { "b\r" } else { "\r" });
-        let done = joining.wait().await.unwrap();
-        assert!(done.success(), "{}", log.lock().unwrap());
+        line.shows(&format!("as {name}.")).await;
+        line.adding.press(if both { "b\r" } else { "\r" });
+        line.shows(&format!("Now press Enter on {name} too.")).await;
+        assert!(joining.child.try_wait().unwrap().is_none());
+        assert!(
+            !stack
+                .get("/computers")
+                .await
+                .is(200)
+                .body
+                .contains(&format!("<b>{name}</b>"))
+        );
+        joining.press("\r");
+        let done = joining.success().await;
+        assert!(done, "{}", log.lock().unwrap());
         assert!(
             log.lock().unwrap().contains(&format!("ssh {name}.zack")),
             "{}",
@@ -283,7 +296,7 @@ impl Computer {
     }
 }
 /// Pastes a line on a new computer.
-async fn join(stack: &Stack, line: &str) -> (Cli, Child, Log) {
+async fn join(stack: &Stack, line: &str) -> (Cli, Terminal, Log) {
     let cli = Cli {
         home: Temp::new(),
         profile: Value::Null,
@@ -296,10 +309,8 @@ async fn join(stack: &Stack, line: &str) -> (Cli, Child, Log) {
         "--label",
         "Test-Host",
     ];
-    let mut joining = cli.command(&args).await.env(JOINED, line).spawn().unwrap();
-    let log = Log::default();
-    follow(joining.stdout.take().unwrap(), log.clone());
-    follow(joining.stderr.take().unwrap(), log.clone());
+    let mut command = cli.command(&args).await;
+    let (joining, log) = Terminal::start(command.env(JOINED, line));
     (cli, joining, log)
 }
 /// Somebody types something in an open shell, and it comes back.
@@ -485,13 +496,13 @@ async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
     // Whoever has the code and not the key gets no further, and the code is gone with that.
     let wrong = format!("{} {}", line.code, "a".repeat(line.key.len()));
     let (_home, mut joining, log) = join(&stack, &wrong).await;
-    assert!(!joining.wait().await.unwrap().success());
+    assert!(!joining.success().await);
     seen(&log, "the next step", |log| {
         log.contains("not one of yours yet").then_some(())
     })
     .await;
     let (_home, mut joining, log) = join(&stack, &line.both()).await;
-    assert!(!joining.wait().await.unwrap().success());
+    assert!(!joining.success().await);
     seen(&log, "a used line", |log| {
         log.contains("used already").then_some(())
     })
@@ -511,7 +522,7 @@ async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
         .await
         .unwrap();
     let (_home, mut joining, log) = join(&stack, &line.both()).await;
-    assert!(!joining.wait().await.unwrap().success());
+    assert!(!joining.success().await);
     seen(&log, "an old line", |log| {
         log.contains("too old").then_some(())
     })
@@ -522,9 +533,19 @@ async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
     let mut line = a.line("b").await;
     let (_home, mut joining, log) = join(&stack, &line.both()).await;
     line.number().await;
-    line.press("n\r");
-    assert!(!joining.wait().await.unwrap().success());
+    line.adding.press("n\r");
+    assert!(!joining.success().await);
     seen(&log, "the no", |log| log.contains("said no").then_some(())).await;
+    assert!(!line.adding.success().await);
+    // The same at the new one, also when the first one said yes already.
+    let mut line = a.line("b").await;
+    let (_home, mut joining, _log) = join(&stack, &line.both()).await;
+    line.number().await;
+    line.adding.press("\r");
+    line.shows("Now press Enter on b too.").await;
+    joining.press("n\r");
+    assert!(!joining.success().await);
+    line.shows("The person at the new computer said no.").await;
     assert!(!line.adding.success().await);
     // Nothing of these is signed in, and none is in the list.
     let left = "SELECT count(*) FROM connections WHERE workspace_id=$1 AND revoked_at IS NULL AND scopes<>'{}' AND device_label='Test-Host'";
@@ -701,6 +722,20 @@ async fn a_removed_computer_is_out_at_once() {
     a.refused(&c, "c is closed").await;
     let no = c.cli.run(&["computer", "open"], "").await;
     assert!(show(&no.stderr).contains("Only a person"));
+
+    // Nobody promises anything for one that is off. The list and the answer say the same.
+    let mut c = c;
+    c.listener.kill().await.unwrap();
+    let said = a.says(&["computer", "remove", "c"]).await;
+    assert!(
+        said.contains("Until then zack computer list shows it"),
+        "{said}"
+    );
+    let list = a.says(&["computer", "list"]).await;
+    assert!(
+        list.contains("removed, but it has not looked since"),
+        "{list}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -804,6 +839,49 @@ fn no_other_way(stack: &Stack, computers: [&Computer; 2]) {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ssh_that_ends_early_ends_the_add() {
+    let stack = Stack::new().await;
+    let a = Computer::first(&stack).await;
+    // It writes down what it was asked, reads what it gets, and fails.
+    let (bin, asked) = (a.cli.home.0.join("bin"), a.cli.home.0.join("asked"));
+    fs::create_dir(&bin).unwrap();
+    let text = format!(
+        "#!/bin/sh\necho \"$@\" >>{}\ncat >/dev/null\nexit 255\n",
+        asked.display()
+    );
+    fs::write(bin.join("ssh"), text).unwrap();
+    chmod(bin.join("ssh"), 0o755);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let zack = async |args: &[&str]| {
+        let mut command = a.cli.command(args).await;
+        command.env("PATH", &path);
+        command
+    };
+    let on = ["on", "b", "--", "hostname"];
+    let unknown = [&["--profile", "nonexistent"], &on[..]].concat();
+    let no = zack(&unknown).await.output().await.unwrap();
+    assert!(!no.status.success() && !asked.exists());
+    let id = a.cli.field("profile_id");
+    let known = [&["--profile", id], &on[..]].concat();
+    let ended = zack(&known).await.output().await.unwrap();
+    assert_eq!(ended.status.code(), Some(255), "{}", show(&ended.stderr));
+    let said = fs::read_to_string(&asked).unwrap();
+    assert!(said.contains(&format!("--profile {id} road to")), "{said}");
+
+    let (mut adding, screen) = Terminal::start(&zack(&["computer", "add", "host"]).await);
+    let began = Instant::now();
+    assert!(!adding.success().await);
+    assert!(began.elapsed() < Duration::from_secs(5));
+    seen(&screen, "what to do", |screen| {
+        screen
+            .contains("Then run this again for a new line")
+            .then_some(())
+    })
+    .await;
+}
+
 // The whole way of an update needs a program that may be changed. A Mac refuses one without its seal.
 /// Ends what runs from this folder, also the listeners that nobody started here.
 #[cfg(target_os = "linux")]
@@ -836,8 +914,14 @@ async fn an_update_that_loses_the_server_goes_back() {
         next.display(),
         home.display()
     );
-    let curl = bin.join("curl");
-    fs::write(&curl, format!("#!/bin/sh\ncat <<'END'\n{install}\nEND\n")).unwrap();
+    let (curl, fails) = (bin.join("curl"), home.join("fails"));
+    fs::write(&fails, "").unwrap();
+    let fail = format!("[ ! -e {} ] || exit 22", fails.display());
+    fs::write(
+        &curl,
+        format!("#!/bin/sh\n{fail}\ncat <<'END'\n{install}\nEND\n"),
+    )
+    .unwrap();
     chmod(&curl, 0o755);
     let zack = async |program: &Path, args: &[&str]| {
         let shape = b.cli.command(args).await;
@@ -880,6 +964,9 @@ async fn an_update_that_loses_the_server_goes_back() {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
     };
+    update(&old, "the new version was not installed").await;
+    fs::remove_file(&fails).unwrap();
+    update(&old, "this was the newest version already").await;
     let good = [&old[..], b"\n"].concat();
     update(&good, "the new version runs").await;
     assert!(fs::read(&program).unwrap() == good);

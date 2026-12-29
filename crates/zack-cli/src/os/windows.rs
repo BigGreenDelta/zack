@@ -32,7 +32,7 @@ pub use process::{
     GATE, Paused, Tied, born, end, end_all, group, is_bound, is_left, own_group, parent, parent_id,
     process, started, tie,
 };
-pub use terminal::Terminal;
+pub use terminal::{Terminal, person};
 pub use visit::{end_session, own_session, session_of, shell, shell_line};
 
 use super::Stop;

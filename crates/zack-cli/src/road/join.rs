@@ -1,6 +1,6 @@
 //! How a computer becomes one of a person's. The new one calls the one that made the line, and both
 //! prove that they have the key of the line, which the Zack server never gets. Then both show the same
-//! number, and only a person at the first one says yes.
+//! number, and a person says yes at each of them. Before that nothing is signed.
 use super::{
     net,
     trust::{Known, Own, public, sign},
@@ -49,6 +49,19 @@ struct Reply {
 #[derive(Serialize, Deserialize)]
 struct Shows {
     random: String,
+}
+/// What both screens show with the number.
+#[derive(Serialize, Deserialize)]
+pub struct Offer {
+    /// What the new one will be called.
+    pub name: String,
+    /// What the first one is called.
+    pub first: String,
+}
+/// What a person at the new computer answered.
+#[derive(Serialize, Deserialize)]
+struct Agreed {
+    yes: bool,
 }
 /// What the first computer decided.
 #[derive(Serialize, Deserialize)]
@@ -168,7 +181,21 @@ impl Guest {
             from,
         })
     }
-    /// What a person at this computer said yes to.
+    pub async fn offer(&mut self, name: &str, first: &str) -> Result<()> {
+        let (name, first) = (name.into(), first.into());
+        send(&mut self.to, &Offer { name, first }).await
+    }
+    /// What a person at the new computer says.
+    pub async fn agreed(&mut self) -> Result<bool> {
+        let wait = Duration::from_secs(LINE_MINUTES as u64 * 60);
+        read(&mut self.from, wait)
+            .await
+            .map(|said: Agreed| said.yes)
+    }
+    pub fn connection(&self) -> Connection {
+        self.connection.clone()
+    }
+    /// What the persons at both computers said yes to.
     pub fn sign(&self, own: &Own, name: &str, reaches: bool) -> Signed {
         let word = Belongs {
             person: own.person,
@@ -205,10 +232,6 @@ impl Guest {
         let _ = self.to.finish();
         let _ = timeout(Duration::from_secs(3), self.connection.closed()).await;
     }
-    /// Until the new computer is gone.
-    pub async fn gone(&self) {
-        self.connection.closed().await;
-    }
 }
 
 /// What the Zack server said when the code was used.
@@ -231,13 +254,14 @@ pub struct Joined {
     /// The connection lives as long as this.
     _endpoint: iroh::Endpoint,
 }
-/// Calls the computer that made the line. `show` gets the number as soon as both have it.
+/// Calls the computer that made the line. `asks` gets the number as soon as both have it, and returns
+/// what the person here says.
 pub async fn ask(
     secret: &SigningKey,
     entered: &Entered,
     (code, line): (&str, &str),
     (host, system, root): (&str, &str, bool),
-    show: impl FnOnce(&str) -> Result<()>,
+    asks: impl AsyncFnOnce(&Offer, &str) -> Result<bool>,
 ) -> Result<Joined> {
     let endpoint = net::endpoint(secret.to_bytes(), &entered.relay, &[], net::system()).await?;
     let at = net::at(&entered.by, &entered.relay)?;
@@ -277,17 +301,42 @@ pub async fn ask(
         },
     )
     .await?;
-    show(&number(
-        line,
-        &me,
-        by,
-        [random.as_bytes(), reply.random.as_bytes()],
-    ))?;
+    let offer: Offer = read(&mut from, SOON).await?;
+    if !is_name(&offer.name) || !is_name(&offer.first) {
+        return Err(lost());
+    }
+    let random = [random.as_bytes(), reply.random.as_bytes()];
+    let number = number(line, &me, by, random);
     let wait = Duration::from_secs(LINE_MINUTES as u64 * 60);
-    let welcome = match read(&mut from, wait).await? {
-        Decision::Yes(welcome) => *welcome,
-        Decision::No(why) => return Err(Error::Invalid(why)),
+    let welcome = {
+        let mut decided = std::pin::pin!(read::<Decision>(&mut from, wait));
+        // The other person may say no while this one still thinks.
+        let early = tokio::select! {
+            yes = asks(&offer, &number) => {
+                let yes = yes?;
+                send(&mut to, &Agreed { yes }).await?;
+                if !yes {
+                    let _ = to.finish();
+                    let _ = timeout(Duration::from_secs(3), connection.closed()).await;
+                    return Err(Error::invalid("Nothing was opened."));
+                }
+                None
+            }
+            early = &mut decided => Some(early?),
+        };
+        match early {
+            Some(Decision::No(why)) => return Err(Error::Invalid(why)),
+            // Nobody here said yes, so this counts for nothing.
+            Some(Decision::Yes(_)) => return Err(lost()),
+            None => match decided.await? {
+                Decision::Yes(welcome) => *welcome,
+                Decision::No(why) => return Err(Error::Invalid(why)),
+            },
+        }
     };
+    if welcome.name != offer.name {
+        return Err(lost());
+    }
     let mut own = Own::new(secret, entered.person, entered.relay.clone());
     let there = welcome.known.get(by).cloned();
     let (Some(there), true) = (there, is_name(&welcome.name)) else {
