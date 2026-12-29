@@ -17,8 +17,6 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route(PATH, routing::get(start).post(make))
         .route("/help/show.js", routing::get(script))
         .route("/help/{id}", routing::get(ours).post(sign_in_at))
-        // `<zack>/<code>`, short enough to say on the phone. What a code is for is decided here.
-        .route("/{code}", routing::any(open))
 }
 /// It runs beside the page and has a policy of its own: it speaks with this server and nobody else.
 async fn script(State(app): AppRef) -> Response {
@@ -96,14 +94,14 @@ fn gone() -> String {
         t!("visit.it_works_for_15_minutes_and")
     )
 }
-/// Only shows. Mail scanners and chat previews open every link they see, and a second press on it
+/// `<zack>/<code>`, short enough to say on the phone. Only shows. Mail scanners and chat previews open every link they see, and a second press on it
 /// changes nothing either: the code is used up when somebody shares a screen.
-async fn open(State(app): AppRef, Path(code): Path<String>, request: Request) -> Response {
+pub(super) async fn open(app: Arc<App>, code: &str, request: Request) -> Response {
     let get = matches!(
         *request.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
     );
-    let Some(code) = oauth::normal_code(&code).filter(|_| get) else {
+    let Some(code) = oauth::normal_code(code).filter(|_| get) else {
         return unknown(request).await;
     };
     let (parts, _) = request.into_parts();

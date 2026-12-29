@@ -786,6 +786,20 @@ impl Client {
         serde_json::from_slice(&bytes)
             .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
     }
+    /// A route that is no operation and takes an object.
+    pub async fn post(&self, target: &str, input: &impl serde::Serialize) -> Result<Value> {
+        let body = serde_json::to_vec(input).map_err(|_| Error::invalid("invalid input"))?;
+        let request = Request {
+            method: Method::POST,
+            target,
+            body: &body,
+            headers: vec![],
+            timeout: Some(TIMEOUT),
+        };
+        let (_, bytes) = self.fetch(&request).await?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
+    }
     /// Sends one request through Zack. Never repeated on its own, because the service may
     /// have acted on a request whose answer was lost.
     pub async fn key_call(&self, input: &KeyCallInput, key: Option<&str>) -> Result<KeyAnswer> {

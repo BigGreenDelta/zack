@@ -3,8 +3,10 @@ use super::widgets::*;
 use crate::icons;
 use crate::model::*;
 use crate::state::{Act, State, left};
+use crate::sync::Take;
 use crate::theme::Tokens;
 use rune::{El, col, el, row};
+use zack_proto::road::{Computer, Stop};
 
 pub fn view(s: &State) -> El {
     let t = &s.t;
@@ -146,7 +148,123 @@ fn agents(s: &State) -> El {
     } else {
         inner = inner.child(window_note(t));
     }
-    outer.child(inner)
+    outer.child(inner.children(computers(s)))
+}
+
+/// What is true now, and what was only asked for.
+fn state_of(c: &Computer) -> &'static str {
+    match (c.stop, c.removed) {
+        (Stop::Asked, false) => t!("road.asked_to_close_short"),
+        (Stop::Asked, true) => t!("road.removed_short"),
+        _ if c.closed => t!("road.closed"),
+        _ if c.online && c.agents_allowed => t!("road.on_agents"),
+        _ if c.online => t!("road.on_no_agents"),
+        _ => t!("road.off"),
+    }
+}
+/// The computers that reach each other. One is added in a terminal of one of them, and opened there.
+fn computers(s: &State) -> Option<El> {
+    let t = &s.t;
+    let all = s.computers.as_ref()?;
+    let mut shown: Vec<&Computer> = all
+        .iter()
+        .filter(|c| !c.removed || c.stop == Stop::Asked)
+        .collect();
+    shown.sort_by_key(|c| c.removed);
+    let note = match shown.is_empty() {
+        true => t!("road.none_app").to_owned(),
+        false => t!("road.note_app", command = "zack computer agents on"),
+    };
+    let add = button(
+        t,
+        Kind::Secondary,
+        Some(&icons::PLUS),
+        t!("road.add_a_computer"),
+        "",
+        Act::AddComputer,
+    );
+    let title = table_title(t, t!("road.computers"))
+        .min_h(44.0)
+        .py(6.0)
+        .child(para(note, BODY, t.ink2).grow(1.0).w(0.0).min_w(0.0))
+        .child(add.key("add-computer"));
+    let heads = [
+        (t!("road.name"), 0.25),
+        (t!("road.state"), 0.42),
+        (t!("road.system"), 0.33),
+        ("", COMPUTER_W),
+    ];
+    let rows = shown.iter().map(|c| {
+        let id = c.id.to_string();
+        let live = !c.removed && c.online && !c.closed && c.stop != Stop::Asked;
+        let light = match live {
+            true => dot(8.0, t.working.glyph),
+            false => el().size(8.0, 8.0).radius(4.0).border(1.5, t.idle),
+        };
+        let system = match c.root {
+            true => t!("road.as_administrator", system = c.system),
+            false => c.system.clone(),
+        };
+        let mut does = vec![];
+        let sure = format!("c:{id}");
+        if s.sure.as_ref() == Some(&sure) {
+            let remove = Act::Take(Take::Remove, id.clone());
+            does.push(ghost(t, t!("road.remove_now"), t.needs.ink, remove).key("remove-now"));
+            does.push(ghost(t, t!("sync.keep"), t.ink2, Act::Sure(None)).key("keep"));
+        } else if !c.removed {
+            if live {
+                let open = ghost(
+                    t,
+                    t!("road.open"),
+                    t.ink2,
+                    Act::VisitComputer(c.name.clone()),
+                );
+                let label = t!("road.open_on", name = c.name);
+                does.push(open.label(label).key(format!("open-{id}")));
+            }
+            if !c.closed && c.stop != Stop::Asked {
+                let close = ghost(
+                    t,
+                    t!("road.close"),
+                    t.ink2,
+                    Act::Take(Take::Close, id.clone()),
+                );
+                does.push(
+                    close
+                        .label(t!("road.close_name", name = c.name))
+                        .key(format!("close-{id}")),
+                );
+            }
+            if c.agents_allowed && c.agents_asked == 0 {
+                let out = Act::Take(Take::Agents, id.clone());
+                let label = t!("road.no_agents_on", name = c.name);
+                let out = ghost(t, t!("road.no_agents"), t.ink2, out).label(label);
+                does.push(out.key(format!("agents-{id}")));
+            }
+            let remove = ghost(t, t!("road.remove"), t.ink2, Act::Sure(Some(sure)));
+            does.push(
+                remove
+                    .label(t!("road.remove_name", name = c.name))
+                    .key(format!("remove-{id}")),
+            );
+        }
+        table_row(t)
+            .key(format!("computer-{id}"))
+            .child(cell(0.25, row().child(cut(&c.name, MEDIUM, t.ink))))
+            .child(cell(
+                0.42,
+                row()
+                    .child(row().w(12.0).justify_center().items_center().child(light))
+                    .child(cut(state_of(c), BODY, t.ink)),
+            ))
+            .child(cell(0.33, row().child(cut(system, BODY, t.ink2))))
+            .child(acts(COMPUTER_W).children(does))
+    });
+    let mut table = col().mt(28.0).key("computers").child(title);
+    if !shown.is_empty() {
+        table = table.child(table_head(t, &heads)).children(rows);
+    }
+    Some(table)
 }
 
 /// Only Claude Code tells that it waits in its own window. Silence about the others would look like
@@ -162,6 +280,8 @@ const AGENT_W: f32 = 0.38;
 const WHERE_W: f32 = 0.3;
 const ENDS_W: f32 = 100.0;
 const ACTS_W: f32 = 250.0;
+/// Four words fit into it.
+const COMPUTER_W: f32 = 300.0;
 
 /// Name side of a collection row, as wide as "Key" and "Agent" together. Padding counts toward a
 /// share, so it carries the padding of both cells and anything inside is indented by a spacer.

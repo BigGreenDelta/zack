@@ -102,6 +102,13 @@ impl Lab {
         let pool = PgPool::connect_with(runtime).await.unwrap();
         let core = Arc::new(Core::new(pool, Some(VaultRoot::new(1, [2; 32]))));
         let app = Arc::new(App {
+            relay: crate::road::relay::Relay::new(
+                core.pool.clone(),
+                None,
+                "http://127.0.0.1/road/",
+            )
+            .unwrap(),
+            computers: Default::default(),
             keys: crate::keys::KeyRing::new(core.root.as_ref()),
             home: Default::default(),
             help: Default::default(),

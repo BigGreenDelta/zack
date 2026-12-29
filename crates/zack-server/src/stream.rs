@@ -43,6 +43,8 @@ pub fn routes() -> Router<Arc<App>> {
 
 pub(crate) enum Step {
     Change(Hint),
+    /// The list of computers changed. See `road.rs`.
+    Computers,
     KeepAlive,
     Closed,
 }
@@ -52,6 +54,7 @@ pub(crate) struct Feed {
     app: Arc<App>,
     caller: Caller,
     hints: Receiver<Hint>,
+    computers: tokio::sync::watch::Receiver<u64>,
     last: Option<(i64, i64)>,
     tick: Instant,
     changes: bool,
@@ -64,6 +67,7 @@ impl Feed {
     pub fn new(app: Arc<App>, caller: Caller, since: Option<Seq>, changes: bool) -> Self {
         Self {
             hints: app.core.subscribe_hints(),
+            computers: app.computers.subscribe(),
             stopping: app.config.stopping.clone(),
             last: since.map(|seq| (seq.get(), caller.epoch)),
             app,
@@ -124,6 +128,7 @@ impl Feed {
                     self.hints = self.hints.resubscribe();
                     self.stale = true;
                 }
+                Ok(()) = self.computers.changed(), if self.changes => return Step::Computers,
                 _ = tokio::time::sleep_until(self.tick) => {
                     self.tick = Instant::now() + KEEPALIVE;
                     // The next turn checks access and the head. That also catches
@@ -163,6 +168,7 @@ impl<T> Service<T> for Blocks {
             self.turn = None;
             self.block = Some(match step {
                 Step::Change(hint) => sse_change(&hint).into(),
+                Step::Computers => Bytes::from_static(b"event: computers\ndata: {}\n\n"),
                 Step::KeepAlive => Bytes::from_static(b": keepalive\n\n"),
                 Step::Closed => Bytes::from_static(b": closed\n\n"),
             });
@@ -276,6 +282,8 @@ async fn push(mut socket: WebSocket, mut feed: Feed) {
         let message = tokio::select! {
             step = feed.next() => match step {
                 Step::Change(hint) => Message::Text(serde_json::to_string(&hint).expect("hint serialization").into()),
+                // The app asks for the list when somebody looks at it.
+                Step::Computers => continue,
                 Step::KeepAlive => Message::Ping(Bytes::new()),
                 Step::Closed => {
                     let _ = socket.send(Message::Close(None)).await;

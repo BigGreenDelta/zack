@@ -31,13 +31,17 @@ ring = "0.17"
 sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
-zeroize = { version = "1", features = ["derive"] }
+zeroize = { version = "1", features = ["derive", "serde"] }
 rusqlite = { version = "0.32.1", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 rand = "0.8"
+# The way between two computers, see docs/ROAD.md. Never below 1.6: three advisories were fixed there.
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+iroh-base = { version = "1.7", default-features = false }
+iroh-relay = { version = "1.7", default-features = false, features = ["tls-ring"] }
 hex = "0.4"
 toml = "1"
 yaml-rust2 = { version = "0.13", default-features = false }

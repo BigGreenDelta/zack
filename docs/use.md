@@ -115,6 +115,24 @@ Choose **Help a customer** on a contact, or anywhere with Cmd K. Your browser op
 
 Your agent may look too, if you tick that and the customer allows it on their page. Its pictures go to its AI provider. An owner or admin sets the company name that customers read. [What can go wrong](HELP.md) is on its own page.
 
+## Your computers reach each other
+
+On a computer that is connected to Zack, open a terminal and run:
+
+```sh
+zack computer add
+```
+
+Paste the line that it prints into a terminal on the other computer. Both show the same number. If it is the same, press Enter on both. The new one also asks whether your agents may work there. To change that later, run `zack computer agents on` or `off` on that computer. From then on this works, wherever the two are:
+
+```sh
+ssh web-2.zack
+```
+
+Your agents use the same way with `zack on web-2 -- <command>`. Nothing has to be opened in a router or firewall: everything goes through your Zack server, which cannot read it.
+
+The new computer does not reach your others, unless you press `b` instead of Enter or run `zack computer allow <name>` on the one that it should reach. `zack computer list` shows all of them and who is on this one now. `zack computer close` lets nobody in any more, and only somebody at that computer can open it again. If one is lost, remove it with `zack computer remove <name>` or on the page `/computers` of your server.
+
 ## The wiki
 
 What you know is in the wiki, and agents search it too. Every fact says where it came from. When a newer fact replaces it, the old one stays in the timeline.

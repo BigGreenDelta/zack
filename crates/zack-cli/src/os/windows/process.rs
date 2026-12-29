@@ -35,14 +35,14 @@ use windows_sys::{
                 AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob,
                 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-                SetInformationJobObject,
+                SetInformationJobObject, TerminateJobObject,
             },
             Threading::{
                 CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
                 CREATE_SUSPENDED, GetCurrentProcess, GetProcessTimes, OpenProcess, OpenThread,
-                PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-                PROCESS_TERMINATE, PROCESS_VM_READ, ResumeThread, THREAD_SUSPEND_RESUME,
-                TerminateProcess, WaitForSingleObject,
+                PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+                PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ, ResumeThread,
+                THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
             },
         },
         UI::Shell::CommandLineToArgvW,
@@ -328,6 +328,20 @@ impl Job {
             _ => Ok(()),
         }
     }
+    /// Takes a process that somebody else started.
+    pub fn take_pid(&self, pid: u32) -> io::Result<()> {
+        let process = open(pid, PROCESS_SET_QUOTA | PROCESS_TERMINATE)?;
+        // SAFETY: both handles are open.
+        match unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process.as_raw_handle()) } {
+            0 => Err(io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+    /// Ends all that is in it.
+    pub fn end(&self) {
+        // SAFETY: the job is open.
+        unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+    }
     /// From now on nobody ends with it any more.
     pub fn release(&self) -> io::Result<()> {
         self.limit(0)
@@ -406,7 +420,7 @@ pub async fn end(pid: u32, hard: bool) {
         let _ = tokio::task::spawn_blocking(move || end_tree(pid)).await;
     }
 }
-fn end_tree(pid: u32) {
+pub(super) fn end_tree(pid: u32) {
     let mut open = vec![pid];
     let mut seen = HashSet::from([std::process::id()]);
     let all = all().unwrap_or_default();

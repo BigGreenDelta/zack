@@ -1,0 +1,143 @@
+//! The computers of a person that reach each other, for a phone or any browser. This page can only take
+//! away: one is added and opened at the computers themselves. See docs/ROAD.md.
+use super::*;
+use crate::road;
+use zack_proto::road::{Computer, Stop};
+
+const PATH: &str = "/computers";
+
+fn sign_in(parts: &Parts) -> SignIn<'_> {
+    SignIn {
+        path: parts.uri.path_and_query().map_or(PATH, |p| p.as_str()),
+        intro: Words(|| format!("<h1>{}</h1>", t!("road.sign_in"))),
+        front: false,
+        kept: String::new(),
+    }
+}
+/// What is true now, and what was only asked for.
+fn state(computer: &Computer) -> &'static str {
+    match (computer.stop, computer.removed) {
+        (Stop::Asked, false) => t!("road.asked_to_close"),
+        (Stop::Asked, true) => t!("road.removed"),
+        _ if computer.closed => t!("road.closed_long"),
+        _ if computer.online => t!("road.on"),
+        _ => t!("road.off"),
+    }
+}
+fn row(token: &str, computer: &Computer) -> String {
+    let name = esc(&computer.name);
+    let system = esc(&computer.system);
+    let system = match computer.root {
+        true => t!("road.as_administrator", system = system),
+        false => system,
+    };
+    let button = |action: &str, class: &str, text: &str| {
+        format!(
+            "<form class=\"bar\" method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\"><input type=\"hidden\" name=\"computer\" value=\"{}\"><button name=\"action\" value=\"{action}\"{class}>{text}</button></form>",
+            computer.id
+        )
+    };
+    let agents = match (computer.agents_allowed, computer.agents_asked) {
+        _ if computer.removed => "",
+        (false, _) => t!("road.no_agents"),
+        (true, 0) => t!("road.agents_may"),
+        (true, _) => t!("road.agents_asked"),
+    };
+    let mut row = format!(
+        "<li><p><b>{name}</b><small>{system}</small><small>{}</small><small>{agents}</small></p>",
+        state(computer)
+    );
+    if !computer.removed {
+        if computer.agents_allowed && computer.agents_asked == 0 {
+            row += &button("agents", "", t!("road.no_agents"));
+        }
+        if !computer.closed && computer.stop != Stop::Asked {
+            row += &button("close", "", t!("road.close"));
+        }
+        let _ = write!(
+            row,
+            "<details><summary>{}</summary><p>{}</p>{}</details>",
+            t!("road.remove_more"),
+            t!("road.gone_text", name = name),
+            button("remove", "", t!("road.remove"))
+        );
+    }
+    row + "</li>"
+}
+
+pub(super) async fn show(State(app): AppRef, request: Request) -> Response {
+    let run = async {
+        let (parts, _) = request.into_parts();
+        match person(&app, &parts).await? {
+            Some(caller) => page(&app, &caller).await,
+            None => Ok(sign_in(&parts).show(&app, &parts, 200, None)),
+        }
+    };
+    run.await.unwrap_or_else(failed)
+}
+async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let asker = road::Asker::of(&mut tx, p, true).await?;
+    let all = road::computers(app, &mut tx, &asker).await?.computers;
+    drop(tx);
+    let token = csrf(app, &holder(caller), PATH);
+    // One that is gone and knows it is of no interest any more.
+    let shown = all.iter().filter(|c| !c.removed || c.stop == Stop::Asked);
+    let mut list = Bounded::new(24_000);
+    let mut none = true;
+    for computer in shown {
+        none = false;
+        list.push(&row(&token, computer));
+    }
+    let code = |text: &str| format!("<code>{text}</code>");
+    let add = code("zack computer add");
+    let list = match none {
+        true => format!(
+            "<p>{}</p>",
+            t!("road.none_web", command = add, ssh = code("ssh"))
+        ),
+        false => {
+            let more = t!("road.more", command = code("zack computer list"));
+            let more = format!("<p>{more}</p>");
+            let agents = code("zack computer agents on");
+            format!(
+                "<ul class=\"rows\">{}</ul>{}<p class=\"fine\">{}</p>",
+                list.html,
+                if list.full { &*more } else { "" },
+                t!("road.note_web", add = add, agents = agents)
+            )
+        }
+    };
+    let title = t!("road.computers");
+    let main = format!(
+        "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div><section class=\"card\"><h1>{title}</h1>{list}</section>",
+        t!("agents.back_to_home")
+    );
+    Ok(layout(200, title, " class=\"wide\"", &main))
+}
+
+pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
+    let run = async {
+        let (parts, form) = submitted(&app, request).await?;
+        let Some(caller) = person(&app, &parts).await? else {
+            return Ok(sign_in(&parts).post(&app, &parts, &form).await);
+        };
+        if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
+            return Err(ErrorCode::Forbidden);
+        }
+        let id = form.computer.ok_or(ErrorCode::InvalidInput)?;
+        let p = caller.principal;
+        let mut tx = app.scoped(p.workspace, p.actor).await?;
+        let asker = road::Asker::of(&mut tx, p, true).await?;
+        drop(tx);
+        match form.action.as_str() {
+            "close" => road::ask_to_close(&app, &asker, id).await?,
+            "agents" => road::ask_agents_out(&app, &asker, id).await?,
+            "remove" => road::take_out(&app, &asker, id).await?,
+            _ => return Err(ErrorCode::InvalidInput),
+        }
+        Ok(redirect(PATH))
+    };
+    run.await.unwrap_or_else(failed)
+}

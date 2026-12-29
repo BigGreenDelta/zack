@@ -5,7 +5,8 @@
 # and the app asks for one.
 # Nothing is installed unless the checksum list carries a valid signature of the pinned key.
 # It needs no administrator and works in Windows PowerShell 5.1 and in PowerShell 7.
-param([switch]$Uninstall)
+# `Key` is the half of a line that this server never gets. With it this computer becomes one of a person.
+param([string]$Key, [switch]$Uninstall)
 
 # In a scope of its own, because `iex` runs this in the window of the person. Half a download does
 # nothing, because the last sign closes this block.
@@ -16,6 +17,7 @@ param([switch]$Uninstall)
   $Base = '@BASE@'
   $SshKey = '@SSH_KEY@'
   $Origin = '@ORIGIN@'
+  $Code = '@CODE@'
   $Entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\io.github.duozokker.zack'
   $Setup = 'Zack-windows-x64-setup.exe'
 
@@ -83,6 +85,7 @@ param([switch]$Uninstall)
   }
 
   function Install-Zack {
+    if ($Code -and -not $Key) { throw 'this line is not complete. Copy all of it, up to its last letter' }
     if (-not ($Base -and $SshKey)) { throw "this server has no signed release yet. See $Origin/setup.md" }
     if ($env:OS -ne 'Windows_NT') { throw 'this command is for Windows' }
     if (-not [Environment]::Is64BitOperatingSystem) { throw 'there is no build for 32-bit Windows' }
@@ -99,7 +102,9 @@ param([switch]$Uninstall)
     }
     # Only for people who install for somebody else, and for tests.
     if ($env:ZACK_NO_CONNECT) { return }
-    $connected = if ($Origin) { Invoke-Program "$at\zack.exe" "connect --url $Origin" }
+    if ($Code) { $env:ZACK_COMPUTER_LINE = "$Code $Key" }
+    try { $connected = if ($Origin) { Invoke-Program "$at\zack.exe" "connect --url $Origin" } }
+    finally { $env:ZACK_COMPUTER_LINE = $null }
     # Over SSH nobody sees a window.
     if (-not $env:SSH_CONNECTION) { Start-Process "$at\zack-app.exe" -WorkingDirectory $env:USERPROFILE }
     if ($connected.Failed) { throw 'Zack is installed, but this computer is not connected yet. See above, then run this again' }

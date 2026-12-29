@@ -21,8 +21,9 @@ mod registry;
 pub(crate) mod security;
 pub mod service;
 mod terminal;
+mod visit;
 pub use channel::{
-    Line, Listener, accept, answers, bind, connect, finish, listener_at, same_user, unbind,
+    Line, Listener, accept, answers, bind, caller, connect, finish, listener_at, same_user, unbind,
 };
 pub use click::double_click;
 pub use clients::{SHOWS_CHANGES, WRAPPERS, lived, machine_id, program_in};
@@ -31,7 +32,8 @@ pub use process::{
     GATE, Paused, Tied, born, end, end_all, group, is_bound, is_left, own_group, parent, parent_id,
     process, started, tie,
 };
-pub use terminal::Terminal;
+pub use terminal::{Terminal, has_terminal, person};
+pub use visit::{Held, end_session, hold, own_session, session_of, shell, shell_line};
 
 use super::Stop;
 
@@ -123,6 +125,14 @@ pub fn mode(_: &Metadata) -> u32 {
 /// Only for what is in a folder that `Dir` has checked, because no other user can put a file there.
 pub fn is_mine(_: &Metadata) -> bool {
     true
+}
+/// Whoever works here does it as the administrator.
+pub fn is_root() -> bool {
+    security::is_elevated()
+}
+/// A folder in the home of the user has its access list already.
+pub fn only_mine(_: &Path) -> Result<()> {
+    Ok(())
 }
 pub fn runnable(file: &Path) -> bool {
     let ends = |end: &str| {
