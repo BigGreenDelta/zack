@@ -204,6 +204,20 @@ async fn interrupted_disconnect_can_finish_without_revoking_twice() {
 }
 
 #[tokio::test]
+async fn disconnect_skips_a_damaged_profile() {
+    let bench = Bench::new();
+    let mock = server().await;
+    bench.sign_in(&mock.origin, 900);
+    let broken = bench.store.lock("aa-00000000").await.unwrap();
+    door::own::write(broken.dir(), "profile.json", b"{}").unwrap();
+    drop(broken);
+    let gone = bench.zack(&["disconnect"], "").await;
+    assert!(gone.status.success(), "{}{}", out(&gone), err(&gone));
+    assert_eq!(mock.to("/oauth/revoke").len(), 1);
+    assert_eq!(bench.store.list().unwrap(), ["aa-00000000"]);
+}
+
+#[tokio::test]
 #[ignore = "scripts/test-keyring.sh"]
 async fn locked_keyring_keeps_the_reference_and_fails_closed() {
     let bench = isolated();
@@ -242,9 +256,24 @@ async fn locked_keyring_keeps_the_reference_and_fails_closed() {
         .unwrap();
     assert!(err(&result).contains("keyring"), "{}", err(&result));
     assert_ne!(result.status.code(), Some(77));
+    bench.sign_in(&mock.origin, 900);
     let gone = bench.zack(&["disconnect"], "").await;
+    assert!(!gone.status.success());
     assert!(err(&gone).contains("keyring"));
-    assert!(mock.to("/oauth/revoke").is_empty());
+    assert_eq!(mock.to("/oauth/revoke").len(), 1);
+    assert!(
+        !bench
+            .store
+            .dir(PROFILE)
+            .unwrap()
+            .join("profile.json")
+            .exists()
+    );
+    assert!(!out(&gone).contains("This computer is signed out"));
+    assert_eq!(
+        fs::read_to_string(bench.store.root().join("default-profile")).unwrap(),
+        id
+    );
     let new = isolated().zack(&args, "").await;
     assert!(err(&new).contains("--store file"));
     assert_eq!(before, metadata(&path));

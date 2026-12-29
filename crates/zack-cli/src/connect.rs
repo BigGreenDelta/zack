@@ -435,7 +435,7 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
     let receipt = Receipt::of(store)?;
     let left = leave(store, homes, &receipt).await?;
     // A listener that is still set up is found by its profile the next time.
-    let swept = !left.listener && sweep(store.home())?;
+    let swept = !left.listener && sweep_except(store.home(), &left.profiles)?;
     receipt.close()?;
     if left.stays || !swept {
         return Err(Error::invalid(
@@ -451,6 +451,8 @@ pub struct Left {
     pub stays: bool,
     /// A listener is part of that.
     pub listener: bool,
+    /// A retry still needs these profiles, including their locks and keyring references.
+    profiles: BTreeSet<String>,
 }
 /// Everything but Zack's own folder. Callers hold the `lock_clients` lock.
 pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Result<Left> {
@@ -464,10 +466,8 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
     ids.extend(listed.filter_map(|(path, _)| service::service_id(path)));
     for id in ids {
         for text in end_listener(store, receipt, &id, homes).await? {
-            left = Left {
-                stays: true,
-                listener: true,
-            };
+            left.stays = true;
+            left.listener = true;
             commands::print_line(&text)?;
         }
     }
@@ -478,22 +478,11 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
         profiles.push(APP_DIR.into());
     }
     for id in profiles {
-        let (lock, profile) = if id == APP_DIR {
-            let lock = store.app_lock().await?;
-            let profile = lock.load_app()?;
-            (lock, profile)
-        } else {
-            let lock = store.lock(&id).await?;
-            let profile = lock.load_for_setup()?;
-            (lock, profile)
-        };
-        if let Err(e) = revoke(&profile).await {
-            commands::print_line(&format!(
-                "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
-                profile.origin
-            ))?;
+        if let Err(e) = leave_profile(store, &id, left.listener).await {
+            eprintln!("{id}: {e}");
+            left.stays = true;
+            left.profiles.insert(id);
         }
-        lock.forget(profile, left.listener)?;
     }
     for gone in adapters::remove_clients(receipt)? {
         left.stays |= gone.stays;
@@ -522,8 +511,34 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
             place.display()
         ))?;
     }
-    commands::print_line("This computer is signed out of Zack.")?;
+    if left.profiles.is_empty() {
+        commands::print_line("This computer is signed out of Zack.")?;
+    }
     Ok(left)
+}
+
+async fn leave_profile(store: &Store, id: &str, listener: bool) -> Result<()> {
+    let (lock, profile) = if id == APP_DIR {
+        let lock = store.app_lock().await?;
+        let profile = lock.load_app();
+        (lock, profile)
+    } else {
+        let lock = store.lock(id).await?;
+        let profile = lock.load_for_setup();
+        (lock, profile)
+    };
+    // Like sweep, leave files that are not Zack profiles alone.
+    if profile.is_err() && !crate::profile::is_profile(&lock.dir().read_private("profile.json")?) {
+        return Ok(());
+    }
+    let profile = profile?;
+    if let Err(e) = revoke(&profile).await {
+        commands::print_line(&format!(
+            "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
+            profile.origin
+        ))?;
+    }
+    lock.forget(profile, listener)
 }
 /// What a file that Zack writes for itself holds. These files change all the time, so the receipt
 /// has no digest of them.
@@ -627,7 +642,10 @@ impl Holds {
 }
 /// Empties Zack's private folder of what Zack wrote there. `false`: something of it is left.
 pub fn sweep(home: &Dir) -> Result<bool> {
-    fn below(home: &Dir, dir: &Dir, above: &str) -> Result<bool> {
+    sweep_except(home, &BTreeSet::new())
+}
+fn sweep_except(home: &Dir, keep: &BTreeSet<String>) -> Result<bool> {
+    fn below(home: &Dir, dir: &Dir, above: &str, keep: &BTreeSet<String>) -> Result<bool> {
         let mut all = true;
         let mut names = dir.names()?;
         // Files first. `default-profile` counts as long as its profile is there.
@@ -638,6 +656,15 @@ pub fn sweep(home: &Dir) -> Result<bool> {
             };
             let at = dir.path().join(name);
             let path = format!("{above}{name}");
+            if ((above == "profiles/" || path == APP_DIR) && keep.contains(name))
+                || (path == "default-profile"
+                    && !keep.is_empty()
+                    && dir.read_private(name).is_ok_and(|bytes| {
+                        std::str::from_utf8(&bytes).is_ok_and(|id| keep.contains(id))
+                    }))
+            {
+                continue;
+            }
             let gone = if meta.is_dir() {
                 let ours = |form: &str| {
                     let mut ends = form.match_indices('/');
@@ -646,7 +673,7 @@ pub fn sweep(home: &Dir) -> Result<bool> {
                 if !OWN.iter().any(|(form, _)| ours(form)) {
                     continue;
                 }
-                all &= below(home, &dir.child(name)?, &format!("{path}/"))?;
+                all &= below(home, &dir.child(name)?, &format!("{path}/"), keep)?;
                 take(&at, Ours::Empty)
             } else if let Some((_, holds)) = OWN.iter().find(|(form, _)| fits(form, &path)) {
                 match holds {
@@ -670,7 +697,7 @@ pub fn sweep(home: &Dir) -> Result<bool> {
         }
         Ok(all)
     }
-    below(home, home, "")
+    below(home, home, "", keep)
 }
 /// Sets the listener up, unless somebody else has a file in its place.
 async fn start_listener(store: &Store, id: &str, options: &Options) -> Result<(), String> {
