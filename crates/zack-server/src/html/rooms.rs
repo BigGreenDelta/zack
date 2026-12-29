@@ -43,10 +43,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         )
         .route(
             "/ask/{token}",
-            // What is typed counts here as it is encoded, up to three bytes for one.
-            routing::get(guest::show)
-                .post(guest::answer)
-                .layer(DefaultBodyLimit::max(256 << 10)),
+            routing::get(guest::show).post(guest::answer),
         )
         .route("/ask/{token}/files/{file}", routing::get(guest::file))
 }
