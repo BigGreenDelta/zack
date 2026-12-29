@@ -199,11 +199,11 @@ pub fn access() -> Access {
                 vec![own(100), way(120, person(3, "Jonas"), Look, end(95))],
             ),
             computer(
-                101,
+                110,
                 t!("demo.mac_studio"),
                 "macOS",
                 Stands::On,
-                vec![own(101), agents(101)],
+                vec![own(110), agents(110)],
             ),
             computer(
                 102,

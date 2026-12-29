@@ -2581,12 +2581,16 @@ fn connected_agents_are_ticks_and_names_in_the_middle() {
 /// Taking access away is a button like "Approve", with an edge and in the grey of a quiet word.
 #[test]
 fn revoke_is_a_quiet_button_with_an_edge() {
-    for name in ["vault-dark", "agents-connect"] {
+    let all = [
+        ("access-dark", "end-", "End"),
+        ("agents-connect", "revoke-", "Revoke"),
+    ];
+    for (name, keys, says) in all {
         let ui = scene(name);
         let (all, t) = (ui.0.elements(), &ui.s().t);
         let buttons = all.iter().filter(|e| {
             let key = e.key.as_deref().unwrap_or_default();
-            key.starts_with("revoke-")
+            key.starts_with(keys)
         });
         let buttons: Vec<_> = buttons.collect();
         assert!(!buttons.is_empty(), "{name}");
@@ -2598,7 +2602,7 @@ fn revoke_is_a_quiet_button_with_an_edge() {
             );
             let word = all
                 .iter()
-                .find(|e| e.path.starts_with(&b.path) && e.text.as_deref() == Some("Revoke"));
+                .find(|e| e.path.starts_with(&b.path) && e.text.as_deref() == Some(says));
             assert_eq!(word.unwrap().text_color, Some(t.ink2), "{name}");
         }
     }
