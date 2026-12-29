@@ -1301,7 +1301,10 @@ impl Mapper<'_> {
             let reference = text(e, "source_ref");
             let source = reference.or(label).and_then(|r| sources.get(r.trim()));
             let origin: Vec<String> = [
-                ("Reference", reference.filter(|_| source.is_none() && reference != label)),
+                (
+                    "Reference",
+                    reference.filter(|_| source.is_none() && reference != label),
+                ),
                 ("Said by", text(e, "said_by")),
             ]
             .into_iter()

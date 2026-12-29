@@ -3516,10 +3516,13 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                 let day = |v: &Value| v.as_str().and_then(date).map(short);
                 let reference = s(&f.data["source_ref"]);
                 let author = person(&f.data["author"]);
-                let source = f.data["source"].as_str().or_else(|| {
-                    let page = reference.strip_prefix("page:")?;
-                    all("page").find(|r| r.id == page)?.data["title"].as_str()
-                }).or_else(|| db.person(&author).map(|p| p.name.as_str()));
+                let source = f.data["source"]
+                    .as_str()
+                    .or_else(|| {
+                        let page = reference.strip_prefix("page:")?;
+                        all("page").find(|r| r.id == page)?.data["title"].as_str()
+                    })
+                    .or_else(|| db.person(&author).map(|p| p.name.as_str()));
                 let fact = Fact {
                     date: day(&f.data["valid_from"]).unwrap_or_default(),
                     text: s(&f.data["text"]),

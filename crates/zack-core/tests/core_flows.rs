@@ -5335,7 +5335,12 @@ async fn reviewing_a_page_keeps_only_current_suggestions_approvable() {
         let stale = suggest("1").await;
         w.page(w.ada, &page, "1", "New guide", "workspace").await;
         let current = suggest("2").await;
-        w.ok(w.ada, "page.review", json!({"id":page,"expected":"2","action":action})).await;
+        w.ok(
+            w.ada,
+            "page.review",
+            json!({"id":page,"expected":"2","action":action}),
+        )
+        .await;
         assert_eq!(w.err(w.ada, "proposal.resolve", stale).await, StaleRevision);
         let approved = w.ok(w.ada, "proposal.resolve", current).await;
         assert_eq!(approved["proposal"]["state"], "accepted");
@@ -5348,7 +5353,12 @@ async fn undo_after_a_check_restores_the_words_but_does_not_certify_them() {
     let page = id();
     w.page(w.ada, &page, "0", "Guide", "workspace").await;
     let check = async |expected: &str| {
-        w.ok(w.bob, "page.review", json!({"id":page,"expected":expected,"action":"check"})).await
+        w.ok(
+            w.bob,
+            "page.review",
+            json!({"id":page,"expected":expected,"action":"check"}),
+        )
+        .await
     };
     check("1").await;
     w.page(w.ada, &page, "1", "New guide", "workspace").await;

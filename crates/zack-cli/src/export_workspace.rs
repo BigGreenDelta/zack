@@ -652,7 +652,9 @@ impl Book {
             }
             let (at, by) = (minute(&version.at), self.person(version.author));
             text.push_str(&format!("\n### {at} · {by} · {}\n", plain(&version.title)));
-            if version.rev != page.rev && let Some(review) = &version.review {
+            if version.rev != page.rev
+                && let Some(review) = &version.review
+            {
                 text.push_str(&format!("\n{}\n", self.review(review)));
             }
             text.extend(version.evidence.as_ref().map(|p| self.evidence(from, p)));

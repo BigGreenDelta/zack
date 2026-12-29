@@ -397,7 +397,11 @@ async fn undo_page(
     // The version is one of the changes, so any later text edit already conflicts here.
     // A save can mark a checked page due. Undo saves the earlier text under
     // today's review policy, even if someone has since checked the edit.
-    let text_changes: Vec<_> = changes.iter().filter(|c| c.field != "review").cloned().collect();
+    let text_changes: Vec<_> = changes
+        .iter()
+        .filter(|c| c.field != "review")
+        .cloned()
+        .collect();
     let old = reverted(current.clone(), &text_changes)?;
     if !viewer.human {
         return Err(Forbidden);
