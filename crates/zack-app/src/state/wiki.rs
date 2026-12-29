@@ -1395,13 +1395,6 @@ impl State {
             return;
         }
         let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
-        let who = |id: &Value| {
-            let p = self.db.who.iter().find(|w| {
-                let r = w.remote.as_ref().map(|r| r.id.as_str());
-                r == id.as_str()
-            });
-            p.map_or_else(|| "Someone".into(), |w| w.name.clone())
-        };
         let list: Vec<Version> = found
             .as_ref()
             .ok()
@@ -1412,7 +1405,7 @@ impl State {
                 rev: s(&v["rev"]),
                 title: s(&v["title"]),
                 md: s(&v["markdown"]),
-                who: who(&v["author"]),
+                who: self.db.page_author(&s(&v["author"])),
                 at: sync::ago(v["at"].as_str().unwrap_or_default()),
                 what: String::new(),
             })

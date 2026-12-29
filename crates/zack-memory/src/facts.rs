@@ -125,7 +125,7 @@ pub async fn record(
         return Err(ErrorCode::InvalidInput);
     }
     let viewer = &Viewer::load(tx, auth).await?;
-    scope::caller(tx, viewer).await?;
+    let caller = scope::caller(tx, viewer).await?;
     let page = scope::resolve(tx, viewer, &object_ref("page", input.page)).await?;
     let source = scope::resolve(tx, viewer, &input.source_ref).await?;
     // A shared page must not republish what a private source says.
@@ -133,7 +133,9 @@ pub async fn record(
     if !private && scope::is_private(tx, viewer.workspace, &source).await? {
         return Err(ErrorCode::Forbidden);
     }
-    viewer.may_change(private)?;
+    if private && !caller.may_change_private(viewer) {
+        return Err(ErrorCode::Forbidden);
+    }
     let taken: Option<bool> = sqlx::query_scalar(&format!(
         "SELECT {}<2 FROM memory_facts f WHERE f.workspace_id=$1 AND f.id=$3",
         scope::standing("'fact'", "f.id", "$2", "$2")

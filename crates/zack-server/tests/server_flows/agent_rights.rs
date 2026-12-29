@@ -1,6 +1,8 @@
 //! What an agent may do that somebody connected like everybody else does: device code, consent
 //! page, no grant from an operator.
 use super::*;
+#[path = "agent_rights/pages.rs"]
+mod pages;
 
 struct Desk {
     lab: Lab,

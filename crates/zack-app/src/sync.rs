@@ -3561,7 +3561,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             private: d["scope"] == "private",
             editor: format!(
                 "{}, {}",
-                db.name(&person(&d["author"])),
+                db.page_author(&s(&d["author"])),
                 ago(d["updated_at"].as_str().unwrap_or_default())
             ),
             md: s(&d["markdown"]),

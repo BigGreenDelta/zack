@@ -103,7 +103,7 @@ What you know is in the wiki, and agents search it too. Every fact says where it
 </picture>
 </p>
 
-A new page by an agent, or its change to a published page, arrives as a suggestion that you accept or decline.
+By default your agent suggests a new page or an edit for review. On `/agents`, choose **Allow changing wiki pages** to let it save new pages and edit yours directly. You can see who wrote each version and undo a save. Private pages and their facts also need private access on that connection. **Require my approval** pauses direct saves.
 
 ## Remove Zack
 

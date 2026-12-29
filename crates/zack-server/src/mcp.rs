@@ -662,10 +662,11 @@ async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> Stri
         json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": error })
             .to_string()
     };
-    let answer = match outcome {
+    let mut answer = match outcome {
         Err(error) => return result(&json!({ "error": error }), true),
         Ok(answer) => answer,
     };
+    zack_proto::card::page_outcome(answer.op, &mut answer.value);
     let inline = result(&answer.value, false);
     if inline.len() <= INLINE_LIMIT {
         return inline;
@@ -675,13 +676,14 @@ async fn wrap(app: &App, peer: &Peer, outcome: Result<Answer, ApiError>) -> Stri
             let rows = rows(&answer.value);
             let mut shown: Vec<Value> = rows.iter().take(20).map(|row| preview(row, 2)).collect();
             loop {
-                let compact = result(
-                    &json!({
-                        "file": format!("{RESULTS}{id}"), "count": rows.len(),
-                        "fields": columns(&rows), "preview_rows": shown,
-                    }),
-                    false,
-                );
+                let mut summary = json!({
+                    "file": format!("{RESULTS}{id}"), "count": rows.len(),
+                    "fields": columns(&rows), "preview_rows": shown,
+                });
+                if let Some(outcome) = answer.value.get("page_save") {
+                    summary["page_save"] = outcome.clone();
+                }
+                let compact = result(&summary, false);
                 if compact.len() <= INLINE_LIMIT || shown.pop().is_none() {
                     return compact;
                 }

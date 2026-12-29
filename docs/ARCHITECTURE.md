@@ -121,7 +121,7 @@ Review-required work passes through in_review and a human finish. Reject start w
 | From | Event and guard | To and effect |
 |---|---|---|
 | absent | draft, agent commitment that its owner restricted, or assignment requiring another person's consent | pending draft with recipient and frozen fields |
-| absent | agent edit of title or body somebody else wrote, of a published page, or of a project or label that belongs to another person, agent cancel of work that is not its own, or new agent page | pending suggestion with base revision, zero for new |
+| absent | agent edit of title or body somebody else wrote, a page save that needs review, an edit of a project or label that belongs to another person, or agent cancel of work that is not its own | pending suggestion with base revision, zero for new |
 | pending | human reviewer approves unchanged base and evidence before expiry | accepted, issue creation or exact patch/page save once |
 | pending | reviewer rejects | rejected |
 | pending | sweep when due | expired |

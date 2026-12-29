@@ -914,12 +914,19 @@ async fn wiki_page(
     let known = fetch(app, caller, Input::FactList(Box::new(input))).await?;
     let known: List<Fact> = serde_json::from_value(known).map_err(|_| ErrorCode::Unavailable)?;
 
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    let (name, tool) = actor(&mut tx, p.workspace, page.author).await?;
+    drop(tx);
     let mut text = Bounded::new(room(18_000));
     markdown(&page.markdown, &mut text);
     let mut main = format!(
-        "<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {}</span></div><h1>{}</h1>{}{}</article>",
+        "<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {} by {}{}{}</span></div><h1>{}</h1>{}{}</article>",
         cut(&page.slug, 120),
         page.updated_at.format("%b %-d, %Y"),
+        logo(tool.as_deref()),
+        cut(&name, 80),
+        if tool.is_some() { " (agent)" } else { "" },
         cut(&page.title, 180),
         text.html,
         if text.full { part(full) } else { "" }
