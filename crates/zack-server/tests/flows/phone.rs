@@ -243,6 +243,9 @@ async fn the_start_page_lists_what_is_on_its_way() {
     let (noor, email) = lab.human("noor", "member").await;
     let theirs = lab.sign_in(&email).await;
     let agent = lab.connect(&theirs, "build-01", "zack-cli").await;
+    // Noor lets this agent read what is private to her.
+    let sql = "UPDATE connections SET scopes=array_append(scopes,'private') WHERE workspace_id=$1 AND actor_id=$2";
+    lab.exec_with(sql, agent.id("actor_id")).await;
     let road = async |cookie: &str| {
         let page = lab.get("/", cookie).await.is(200).body;
         let (_, road) = page.split_once("id=\"road\"").expect("a section");

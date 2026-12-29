@@ -476,9 +476,11 @@ impl Draw<'_> {
                 let wide = |l: &str, style| rune::text::measure(l, &[], style, None).0;
                 let words = wide(&p.name, style) + wide(&p.at, META);
                 let room = self.plan.x.lp - self.plan.x.l0 - size_of_face(dense) - 32.0;
-                Some(p.at.clone())
-                    .filter(|_| words <= room)
-                    .unwrap_or_default()
+                if words <= room {
+                    p.at.clone()
+                } else {
+                    String::new()
+                }
             }
         };
         let mut e = e
