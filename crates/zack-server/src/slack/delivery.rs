@@ -398,6 +398,23 @@ async fn reserve(
     Ok(())
 }
 
+// A dropped SQLx transaction only queues its rollback. Even a skipped delivery
+// must release the workspace before the next claim uses SKIP LOCKED.
+async fn prepare<T>(
+    mut tx: Tx<'_>,
+    ws: Id,
+    build: impl AsyncFnOnce(&mut Tx<'_>) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    super::lock(&mut tx, ws).await?;
+    let result = build(&mut tx).await;
+    if result.is_ok() {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    result
+}
+
 // The source row identifies the original DM even after a remap. A static
 // replacement discloses nothing and cannot post a new message.
 async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Failure> {
@@ -432,23 +449,25 @@ async fn redact(app: &App, j: &Job, rev: i64, bot: &Secret) -> Result<String, Fa
         .await?
         .ok_or(Skip("no_message"))?,
     };
-    let mut tx = app.scoped(j.ws, j.person).await?;
-    super::lock(&mut tx, j.ws).await?;
-    let mut message = if open_decision(&mut tx, j).await? {
-        let id = j.item.trim_start_matches("request:");
-        card(
-            app,
-            j,
-            "A private question needs your answer.",
-            &format!("approve/{id}"),
-            "Zack question",
-            vec![],
-        )
-    } else {
-        json!({"text":"This item is now private.","blocks":[]})
-    };
-    reserve(&mut tx, j, rev, dm, false).await?;
-    tx.commit().await?;
+    let tx = app.scoped(j.ws, j.person).await?;
+    let mut message = prepare(tx, j.ws, async |tx| {
+        let message = if open_decision(tx, j).await? {
+            let id = j.item.trim_start_matches("request:");
+            card(
+                app,
+                j,
+                "A private question needs your answer.",
+                &format!("approve/{id}"),
+                "Zack question",
+                vec![],
+            )
+        } else {
+            json!({"text":"This item is now private.","blocks":[]})
+        };
+        reserve(tx, j, rev, dm, false).await?;
+        Ok(message)
+    })
+    .await?;
     message["channel"] = json!(dm);
     message["ts"] = json!(ts);
     app.slack.call(bot, "chat.update", message).await?;
@@ -695,65 +714,67 @@ async fn send(app: &App, j: &Job, installation: &PgRow, bot: &Secret) -> Result<
     if j.event == "edit" {
         pictures::ready(app, j, bot).await?;
     }
-    let mut tx = app.scoped(j.ws, j.person).await?;
     // Serialize the visibility read and the receipt update with a competing
     // privacy transition. Release the workspace before contacting Slack.
-    super::lock(&mut tx, j.ws).await?;
-    let previous: Option<String> = if j.event == "edit" {
-        Some(sqlx::query_scalar("SELECT provider_receipt FROM notification_outbox
-            WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4 AND dm=$5 AND status='sent'
-            AND template_args->>'event'<>'edit' AND provider_receipt IS NOT NULL
-            ORDER BY commit_seq DESC LIMIT 1")
-            .bind(j.ws).bind(j.connector).bind(&j.item).bind(j.person).bind(channel)
-            .fetch_optional(&mut *tx).await?.ok_or(Skip("no_message"))?)
-    } else {
-        let newer:bool=sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM notification_outbox o JOIN notification_outbox n
-             ON n.workspace_id=o.workspace_id AND n.connector_id=o.connector_id AND n.recipient=o.recipient
-               AND n.item=o.item AND n.template_args->>'event'=o.template_args->>'event'
-               AND n.commit_seq>o.commit_seq AND n.status IN ('pending','claimed')
-             WHERE o.workspace_id=$1 AND o.id=$2)")
-            .bind(j.ws).bind(j.id).fetch_one(&mut *tx).await?;
-        if newer {
-            return Err(Skip("superseded"));
-        }
-        None
-    };
-    let mut message = crate::lang::follow(
-        locale.as_deref(),
-        render(app, &mut tx, j, previous.is_some()),
-    )
-    .await?;
-    let shown = match previous.is_some() {
-        true => pictures::shown(&mut tx, j).await?,
-        false => vec![],
-    };
-    if let Some(ts) = &previous {
-        // An ordinary update can expose a previously redacted title. Record
-        // this before the network call so a crash cannot hide the receipt.
-        sqlx::query(
-            "UPDATE notification_outbox SET slack_redacted=false
-            WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4
-              AND dm=$5 AND provider_receipt=$6 AND slack_redacted",
+    let tx = app.scoped(j.ws, j.person).await?;
+    let (mut message, previous, shown) = prepare(tx, j.ws, async |tx| {
+        let previous: Option<String> = if j.event == "edit" {
+            Some(sqlx::query_scalar("SELECT provider_receipt FROM notification_outbox
+                WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4 AND dm=$5 AND status='sent'
+                AND template_args->>'event'<>'edit' AND provider_receipt IS NOT NULL
+                ORDER BY commit_seq DESC LIMIT 1")
+                .bind(j.ws).bind(j.connector).bind(&j.item).bind(j.person).bind(channel)
+                .fetch_optional(&mut **tx).await?.ok_or(Skip("no_message"))?)
+        } else {
+            let newer:bool=sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM notification_outbox o JOIN notification_outbox n
+                 ON n.workspace_id=o.workspace_id AND n.connector_id=o.connector_id AND n.recipient=o.recipient
+                   AND n.item=o.item AND n.template_args->>'event'=o.template_args->>'event'
+                   AND n.commit_seq>o.commit_seq AND n.status IN ('pending','claimed')
+                 WHERE o.workspace_id=$1 AND o.id=$2)")
+                .bind(j.ws).bind(j.id).fetch_one(&mut **tx).await?;
+            if newer {
+                return Err(Skip("superseded"));
+            }
+            None
+        };
+        let message = crate::lang::follow(
+            locale.as_deref(),
+            render(app, tx, j, previous.is_some()),
         )
-        .bind(j.ws)
-        .bind(j.connector)
-        .bind(&j.item)
-        .bind(j.person)
-        .bind(channel)
-        .bind(ts)
-        .execute(&mut *tx)
         .await?;
-    }
-    reserve(
-        &mut tx,
-        j,
-        installation.get("rev"),
-        channel,
-        previous.is_none(),
-    )
+        let shown = match previous.is_some() {
+            true => pictures::shown(tx, j).await?,
+            false => vec![],
+        };
+        if let Some(ts) = &previous {
+            // An ordinary update can expose a previously redacted title. Record
+            // this before the network call so a crash cannot hide the receipt.
+            sqlx::query(
+                "UPDATE notification_outbox SET slack_redacted=false
+                WHERE workspace_id=$1 AND connector_id=$2 AND item=$3 AND recipient=$4
+                  AND dm=$5 AND provider_receipt=$6 AND slack_redacted",
+            )
+            .bind(j.ws)
+            .bind(j.connector)
+            .bind(&j.item)
+            .bind(j.person)
+            .bind(channel)
+            .bind(ts)
+            .execute(&mut **tx)
+            .await?;
+        }
+        reserve(
+            tx,
+            j,
+            installation.get("rev"),
+            channel,
+            previous.is_none(),
+        )
+        .await?;
+        Ok((message, previous, shown))
+    })
     .await?;
-    tx.commit().await?;
     message["channel"] = json!(channel);
     if let Some(ts) = previous {
         message["ts"] = json!(ts);
