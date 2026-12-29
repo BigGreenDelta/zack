@@ -977,8 +977,7 @@ async fn one_yes_opens_all_that_was_asked_for() {
         .is(303);
     let project = json!({ "id": Id::new_v4(), "expected": "0", "name": "Infra", "slug": "infra",
         "tier": "firma", "health": "unknown", "archived": false });
-    let project =
-        data(lab.browser_op(&hub.cookie, "project.save", &project).await)["value"].clone();
+    data(lab.browser_op(&hub.cookie, "project.save", &project).await);
     let issue = json!({ "id": Id::new_v4(), "mode": "commit",
         "fields": { "title": "Look at the logs", "project": project["id"], "scope": "workspace" } });
     let issue = data(lab.browser_op(&hub.cookie, "issue.create", &issue).await)["value"].clone();
