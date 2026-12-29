@@ -405,7 +405,9 @@ fn webm(bytes: &[u8], to: &mut Into) -> Result<(), Fail> {
     }
     let mut dec = match track.codec {
         EbmlCodec::Opus => Dec::Opus(Box::new(OpusDecoder::from_opus_head(private).map_err(bad)?)),
-        EbmlCodec::Aac => Dec::Aac(Box::new(AacDecoder::from_asc(private).map_err(bad)?)),
+        _ if track.codec_id == "A_AAC" => {
+            Dec::Aac(Box::new(AacDecoder::from_asc(private).map_err(bad)?))
+        }
         EbmlCodec::Vorbis => {
             let heads = parse_xiph_laced_headers(private).map_err(bad)?;
             let [ident, comment, setup] = heads[..] else {
