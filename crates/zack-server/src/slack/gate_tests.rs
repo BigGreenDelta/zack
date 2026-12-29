@@ -362,7 +362,7 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
             json!({"id":id,"expected":"0","slug":"shop","purpose":"The shop","visible_to":[],"writers":[],"approvers":[]}),
         ),
         ("event.undo", json!({"event_id":id})),
-        ("tool.call", json!({"name":"notion.search","arguments":{}})),
+        ("tool.call", json!({"name":"notion/search","arguments":{}})),
         (
             "request.handoff",
             json!({"id":id,"domain":"code","need":"Review","reason":"Imports","success":"A verdict","form":"text",
@@ -467,7 +467,10 @@ async fn every_kind_of_yes_is_refused_there_and_counts_elsewhere() {
     }
     // No operation of the registry, and only this address takes it. The other one is a door.
     let call = json!({"ref":"shop/TOKEN","method":"GET","url":"/orders"});
-    assert_eq!(l.sends(&here, "key.call", &call).await, [false, true]);
+    assert_eq!(
+        l.sends(&here, zack_proto::calls::KEY_CALL, &call).await,
+        [false, true]
+    );
     assert_eq!(l.state(question).await, "pending");
     for (op, input) in &no {
         check("here", op, input, l.sends(&here, op, input).await, false);
