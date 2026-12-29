@@ -446,7 +446,7 @@ mod tests {
         switch(&mut s, vec![]);
         assert_eq!(s.db.contact(&c.id).unwrap().phone, "+49 30 1234567");
         assert_eq!(s.drafts()["fields"], json!([]), "once");
-        s.apply(Act::Contact(ContactAct::Open(c.id)));
+        s.apply(Act::Contact(ContactAct::Open(c.id.clone())));
         assert_eq!(s.contacts.phone.text, "+49 30 1234567");
     }
     #[test]
