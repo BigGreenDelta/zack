@@ -849,7 +849,7 @@ impl State {
                 self.ov = None;
                 return;
             }
-            let (was, now) = (self.plan.stood.clone(), self.stands(&sheet));
+            let (was, now) = (self.plan.stood.clone(), self.said_now(&sheet));
             let new = self.plan.text.text.trim().to_string();
             if self.asks(&was, &now, &new) {
                 self.plan.stood = now;
@@ -1107,7 +1107,7 @@ impl State {
         let end = self.plan.text.text.len();
         self.plan.text.set_selection(0, end);
         self.plan.first = [&self.plan.text, &self.plan.days].map(|e| e.text.clone());
-        self.plan.stood = self.stands(&sheet);
+        self.plan.stood = self.said_now(&sheet);
         self.ov = Some(Overlay::Plan(sheet));
     }
     fn here(&self, project: &str) -> String {
@@ -1142,7 +1142,7 @@ impl State {
         Some(Overlay::Plan(x))
     }
     /// What the thing in the form is called now, or its day. Empty for a new one.
-    fn stands(&self, x: &Sheet) -> String {
+    fn said_now(&self, x: &Sheet) -> String {
         let date = |d| self.db.timeline.date(d);
         match x {
             Sheet::Milestone { id, part } => match (self.milestone(id), part) {
@@ -1274,7 +1274,7 @@ impl State {
             Do::EditMilestone(id, part) => {
                 if self.milestone(&id).is_some() {
                     let x = Sheet::Milestone { id, part };
-                    self.plan_sheet(x.clone(), self.stands(&x));
+                    self.plan_sheet(x.clone(), self.said_now(&x));
                 }
             }
             Do::ArchiveMilestone(id) => {
@@ -1334,7 +1334,7 @@ impl State {
             Do::EditCycle(id, part) => {
                 if self.cycle(&id).is_some() {
                     let x = Sheet::Cycle { id, part };
-                    self.plan_sheet(x.clone(), self.stands(&x));
+                    self.plan_sheet(x.clone(), self.said_now(&x));
                 }
             }
             Do::ArchiveCycle(id) => {

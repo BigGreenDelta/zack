@@ -275,12 +275,12 @@ fn enter_takes_the_next_two_weeks_as_a_cycle() {
 fn what_is_typed_in_a_form_outlives_whatever_opens_over_it() {
     let mut ui = Ui::page("infra");
     ui.click("new-milestone");
-    ui.write("Launch friday");
+    ui.write("Launch on friday");
     ui.run(Act::Palette);
     assert!(matches!(ui.s().ov, Some(Overlay::Palette { .. })));
     ui.run(Act::CloseOverlay);
     ui.click("new-milestone");
-    assert_eq!(ui.s().plan.text.text, "Launch friday");
+    assert_eq!(ui.s().plan.text.text, "Launch on friday");
     ui.key(Key::Enter);
     assert!(ui.s().ov.is_none());
     let new = ui.project("infra").milestones();
