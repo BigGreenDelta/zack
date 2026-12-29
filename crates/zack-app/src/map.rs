@@ -359,7 +359,7 @@ impl Way for Given<'_> {
         }
         let on = way.issue.map(|n| format!("Z-{n}")).unwrap_or_default();
         let (issue, _, bead) = work(l.db, &on);
-        let person = l.people.get(from).is_some_and(|w| w.human);
+        let person = l.people.get(&**from).is_some_and(|w| w.human);
         let (kind, what) = place(thing);
         Some(Road {
             id: format!("way:{}:{from}", way.id),

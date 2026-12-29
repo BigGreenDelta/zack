@@ -221,7 +221,16 @@ fn what(s: &State, thing: &Thing) -> El {
         _ => el().size(8.0, 8.0).radius(4.0).border(1.5, t.idle),
     };
     let name = match &thing.page {
-        Some(page) => link(t, thing.title(), t.ink, Act::Thing(page.clone())),
+        Some(page) => focusable(
+            row()
+                .radius(4.0)
+                .hover_fill(t.hover)
+                .child(cut(thing.title(), MEDIUM, t.ink))
+                .role("button")
+                .label(format!("Open {}", thing.title()))
+                .on_press(on(Act::Thing(page.clone()))),
+            t,
+        ),
         None => row().child(cut(thing.title(), MEDIUM, t.ink)),
     };
     // A state that is not what one would expect says so. The rest is what the thing is.
