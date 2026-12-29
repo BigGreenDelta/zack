@@ -1,9 +1,11 @@
 //! Wiki & Memory: page tree, the page you write in, its facts and backlinks, its versions.
+use super::adding;
 use super::widgets::*;
 use crate::actions::{self, On};
 use crate::document;
 use crate::icons;
 use crate::model::*;
+use crate::state::adding::Add;
 use crate::state::wiki::{Choice, Do, History, Pop, TITLE, field_key, row_key};
 use crate::state::{Act, State};
 use crate::sync::{Kept, Text};
@@ -79,8 +81,11 @@ impl Fit {
     }
 }
 
-/// `width` is what the panel has.
+/// `width` is what the panel has. Documents can be dropped anywhere on it.
 pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
+    adding::target(s, screen(s, cx, width), None)
+}
+fn screen(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let t = &s.t;
     let fit = Fit::new(s, width);
     if let Some(k) = s.lost() {
@@ -455,7 +460,7 @@ fn tree(s: &State, width: f32) -> El {
             });
         focusable(e, t)
     });
-    let new = |icon, text, private| {
+    let new = |icon, text, press| {
         let e = row()
             .h(30.0)
             .px(8.0)
@@ -467,7 +472,7 @@ fn tree(s: &State, width: f32) -> El {
             .child(cut(text, BODY, t.ink3))
             .role("button")
             .label(text)
-            .on_press(on(act(Do::New(None, private))));
+            .on_press(on(press));
         focusable(e.key(text), t)
     };
     // What is dropped below the list goes to the top level.
@@ -539,8 +544,17 @@ fn tree(s: &State, width: f32) -> El {
         .role("tree")
         .label("Pages")
         .children(list)
-        .child(new(&icons::PLUS, "New page", false))
-        .child(new(&icons::LOCK, "New private page", true))
+        .child(new(&icons::PLUS, "New page", act(Do::New(None, false))))
+        .child(new(
+            &icons::LOCK,
+            "New private page",
+            act(Do::New(None, true)),
+        ))
+        .child(new(
+            &icons::FOLDER,
+            "Add documents",
+            Act::Adding(Add::Open(None)),
+        ))
         .child(rest)
 }
 

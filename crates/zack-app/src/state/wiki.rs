@@ -6,6 +6,7 @@ use crate::document::edit::{Caret, Editor, Pick, Source, Spot, fresh};
 use crate::document::{self, Doc, Kind, inline};
 use crate::sync::{Kept, PageCmd, Text, united};
 use rune::{ClipboardContent, InputPress, Key, KeyEvent};
+use zack_proto::{Id, original};
 
 const GONE: &str = "This page is no longer there";
 /// Seconds after the last letter until a page is saved.
@@ -111,6 +112,8 @@ pub struct History {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Did {
     Made(String),
+    /// Pages made from documents, and what was in them.
+    Added(Vec<(String, Text)>),
     /// From one address to another. The pages below went along.
     Moved {
         page: String,
@@ -609,7 +612,7 @@ impl State {
         });
         // Until the server has the page, nothing else says who may see it.
         let scope = p.private.then_some("private");
-        let remote = p.remote.clone();
+        let (remote, project) = (p.remote.clone(), p.project.clone());
         let renamed = p.name != text.title;
         (p.name, p.md) = (text.title.clone(), text.md.clone());
         p.editor = "you, now".into();
@@ -620,6 +623,9 @@ impl State {
             && i.rev == "0"
         {
             input["purpose"] = json!("knowledge");
+            if let Some(project) = &project {
+                input["project"] = self.project_id(project);
+            }
         }
         if let Some(k) = self.wiki.from.take() {
             input["from"] = json!({"page": k.page, "key": k.key});
@@ -792,7 +798,7 @@ impl State {
 
     // ── The page as a whole ────────────────────────────────────────────────
 
-    fn page_step(&mut self, did: Did, text: String) {
+    pub(super) fn page_step(&mut self, did: Did, text: String) {
         if !self.awaiting_proof.is_empty() {
             return;
         }
@@ -832,6 +838,21 @@ impl State {
                     return Err(format!("{} is in use now and stays", p.name));
                 }
                 self.drop_page(&p.id);
+            }
+            Did::Added(pages) => {
+                let mut stays = None;
+                // The ones below go first.
+                for (key, text) in pages.into_iter().rev() {
+                    let p = find(self, &key)?;
+                    if (&p.name, &p.md) != (&text.title, &text.md) {
+                        stays = Some(format!("{} is in use now and stays", p.name));
+                        continue;
+                    }
+                    self.drop_page(&p.id);
+                }
+                if let Some(why) = stays {
+                    return Err(why);
+                }
             }
             Did::Moved { page, from, to } => {
                 let p = find(self, &page)?;
@@ -1004,10 +1025,22 @@ impl State {
         }
     }
     fn new_page(&mut self, parent: Option<&str>, title: &str, md: String, private: bool) -> String {
+        self.page_from(Id::new_v4(), parent, title, md, private, None)
+    }
+    /// The same under an ID that is known already, because the server has the file of the page.
+    pub(super) fn page_from(
+        &mut self,
+        id: Id,
+        parent: Option<&str>,
+        title: &str,
+        md: String,
+        private: bool,
+        project: Option<&str>,
+    ) -> String {
         let slug = self.free_slug(parent, if title.is_empty() { "untitled" } else { title });
         let title = if title.is_empty() { "Untitled" } else { title };
         let remote = self.live.is_some().then(|| Remote {
-            id: uuid::Uuid::new_v4().to_string(),
+            id: id.to_string(),
             rev: "0".into(),
         });
         self.db.pages.push(Arc::new(Page {
@@ -1020,6 +1053,7 @@ impl State {
             facts: vec![],
             back: vec![],
             remote,
+            project: project.map(Into::into),
             ..Page::default()
         }));
         self.db.sort_pages();
@@ -1589,6 +1623,10 @@ impl State {
             inline::Style::Issue(i) if self.db.issue(&i).is_some() => self.run(Act::Open(i), tx),
             inline::Style::Link(u) if u.starts_with("http") || u.starts_with("mailto:") => {
                 self.run(Act::OpenUrl(u), tx);
+            }
+            inline::Style::Link(u) if original::page(&u).is_some() => {
+                let page = original::page(&u).unwrap_or_default();
+                self.run(Act::Adding(Add::Original(page)), tx);
             }
             _ => return false,
         }

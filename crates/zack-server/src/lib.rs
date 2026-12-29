@@ -10,6 +10,7 @@ mod mail;
 pub mod mcp;
 pub mod meaning;
 pub mod oauth;
+mod originals;
 pub mod people;
 pub mod pool;
 pub mod private;
@@ -339,12 +340,21 @@ impl IntoResponse for Problem {
 }
 
 pub(crate) async fn read(request: Request) -> Result<(Parts, Bytes), Problem> {
+    open_body(request, BODY_LIMIT, Duration::from_secs(20))
+        .await?
+        .ok_or_else(|| Problem::new(ErrorCode::TooLarge, "The request body exceeds 4 MiB."))
+}
+/// The whole body, or nothing when it is larger than `most` bytes.
+pub(crate) async fn open_body(
+    request: Request,
+    most: usize,
+    patience: Duration,
+) -> Result<Option<(Parts, Bytes)>, ErrorCode> {
     let (parts, body) = request.into_parts();
-    let bytes = tokio::time::timeout(Duration::from_secs(20), to_bytes(body, BODY_LIMIT))
+    let bytes = tokio::time::timeout(patience, to_bytes(body, most))
         .await
-        .map_err(|_| ErrorCode::Unavailable)?
-        .map_err(|_| Problem::new(ErrorCode::TooLarge, "The request body exceeds 4 MiB."))?;
-    Ok((parts, bytes))
+        .map_err(|_| ErrorCode::Unavailable)?;
+    Ok(bytes.ok().map(|b| (parts, b)))
 }
 /// A page of another site can send text without asking first, and text reads as JSON.
 pub(crate) fn is_json(headers: &HeaderMap) -> bool {
@@ -408,6 +418,7 @@ pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
         .merge(auth::routes())
         .merge(calls::routes())
         .merge(oauth::routes())
+        .merge(originals::routes())
         .merge(health::routes())
         .merge(html::routes())
         .merge(mcp::routes())

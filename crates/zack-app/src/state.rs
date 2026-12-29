@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::card::Card;
 
+pub mod adding;
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
@@ -20,6 +21,7 @@ pub mod lists;
 mod shown;
 mod target;
 pub mod wiki;
+use adding::{Add, Adding};
 use contacts::{ContactAct, Contacts};
 pub(crate) use drafts::Unsent;
 use lists::{By, Group};
@@ -250,6 +252,8 @@ pub enum Overlay {
     NewIssue,
     NewProject,
     Keys,
+    /// Documents on their way into the wiki.
+    Adding,
     /// How to get from the sample data to a real workspace.
     Connect,
     /// A card was dropped on Needs you: which question?
@@ -554,6 +558,7 @@ pub struct State {
     pub page: String,
     pub facts: bool,
     pub wiki: wiki::Wiki,
+    pub adding: Adding,
     pub vault_tab: bool,
     pub vault_unavailable: bool,
     pub cols: HashSet<String>,
@@ -2263,6 +2268,7 @@ impl State {
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
+            Act::Adding(add) => self.add_with(add, tx),
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2430,6 +2436,7 @@ impl State {
         }
         changed |= self.window(tx.window_visible());
         changed |= self.hear_sign_in(tx);
+        changed |= self.hear_files(tx);
         let caret = self.before_caret();
         let news = self.drain();
         let heard = self.receive(news, now);
@@ -2543,6 +2550,7 @@ impl State {
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Drafts(d) => self.bring_back(d),
+                sync::News::File(page, moved) => self.file_moved(page, moved),
                 sync::News::Link {
                     offline,
                     queued,
@@ -3031,7 +3039,10 @@ impl State {
                 | Act::Theme(_)
                 | Act::Accent(_)
                 | Act::Mini
-        ) || matches!((&act, &self.ov), (Act::SignIn, Some(Overlay::Connect)));
+        ) || matches!(
+            (&act, &self.ov),
+            (Act::SignIn, Some(Overlay::Connect)) | (Act::Adding(_), Some(Overlay::Adding))
+        );
         let same = match (&act, self.dialog()) {
             (Act::New(title), Some(Overlay::NewIssue)) => title.is_empty(),
             (Act::NewProject, Some(Overlay::NewProject)) => true,
@@ -4069,6 +4080,7 @@ impl State {
             }
             Act::OpenUrl(_) => {}
             Act::Contact(a) => self.contact(a),
+            Act::Adding(a) => self.add(a),
         }
         let vault = self.screen == Screen::Agents && self.vault_tab;
         if was_vault != vault

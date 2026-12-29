@@ -7,7 +7,9 @@ pub mod icons;
 pub mod keys;
 pub mod look;
 pub mod marks;
+pub mod meetings;
 pub mod model;
+pub mod papers;
 pub mod platform;
 #[cfg(any(debug_assertions, feature = "tooling"))]
 pub mod scenes;

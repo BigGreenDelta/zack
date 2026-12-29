@@ -7,6 +7,7 @@ pub mod fsm;
 pub mod loopback;
 pub mod mark;
 pub mod origin;
+pub mod original;
 pub mod place;
 pub mod proof;
 pub mod registry;

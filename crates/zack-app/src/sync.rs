@@ -16,7 +16,9 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 use tokio::sync::{Notify, mpsc as chan, watch};
+mod files;
 mod pages;
+pub use files::Moved;
 pub(crate) use pages::united;
 pub use pages::{Kept, PageCmd, Text};
 pub use zack_proto::origin::canonical as canonical_origin;
@@ -82,6 +84,8 @@ pub enum News {
     Proof(String, Option<Option<Proof>>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
+    /// A file on its way to the server or back, by its page.
+    File(Id, Moved),
     /// Text the last window of this login left behind, right after the first list.
     Drafts(Option<Value>),
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
@@ -185,6 +189,7 @@ pub struct Handle {
     tx: chan::UnboundedSender<Cmd>,
     /// The text of the open search. Only the latest matters, and it never causes a pull.
     query: watch::Sender<String>,
+    files: chan::UnboundedSender<files::Ask>,
     /// Tells the worker, which may be waiting for an answer, that there is something for the disk.
     hurry: Arc<Notify>,
     rx: mpsc::Receiver<(u64, News, Frame)>,
@@ -205,6 +210,7 @@ impl Handle {
             agents: None,
             tx,
             query: watch::channel(String::new()).0,
+            files: chan::unbounded_channel().0,
             hurry: Arc::new(Notify::new()),
             rx: mpsc::channel().1,
             sent: 0,
@@ -680,6 +686,7 @@ pub fn start(
     let (tx, cmds) = chan::unbounded_channel();
     let (out, rx) = mpsc::channel();
     let (query, queries) = watch::channel(String::new());
+    let (files, asks) = chan::unbounded_channel();
     let wake = Arc::new(Mutex::new(wake));
     let origin = login.origin.clone();
     let hurry = Arc::new(Notify::new());
@@ -691,16 +698,22 @@ pub fn start(
     std::thread::Builder::new()
         .name("zack-sync".into())
         .spawn(move || {
-            let (found, woken) = (out.clone(), wake.clone());
+            let news = |out: &mpsc::Sender<(u64, News, Frame)>| {
+                let (out, wake) = (out.clone(), wake.clone());
+                move |n| {
+                    if out.send((0, n, Frame::default())).is_ok() {
+                        (wake.lock().unwrap_or_else(|e| e.into_inner()))();
+                    }
+                }
+            };
+            let (found, moved) = (news(&out), news(&out));
             let wake = move || (wake.lock().unwrap_or_else(|e| e.into_inner()))();
             let mut w = Worker::new(login, http, store, out, Box::new(wake), cmds, hurried);
-            let find = find(w.logins.subscribe(), w.http.clone(), queries, move |n| {
-                if found.send((0, n, Frame::default())).is_ok() {
-                    (woken.lock().unwrap_or_else(|e| e.into_inner()))();
-                }
-            });
+            let find = find(w.logins.subscribe(), w.http.clone(), queries, found);
+            let files = files::run(w.logins.subscribe(), w.http.clone(), asks, moved);
             rt.block_on(async {
                 tokio::spawn(find);
+                tokio::spawn(files);
                 w.run().await;
             });
             w.store.close();
@@ -712,6 +725,7 @@ pub fn start(
         agents,
         tx,
         query,
+        files,
         hurry,
         rx,
         sent: 0,
@@ -3688,6 +3702,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
             facts: facts.into_iter().map(|f| f.1).collect(),
             back,
             remote: remote(r),
+            project: d["project"].as_str().and_then(|p| projects.get(p)).cloned(),
         }));
     }
     db.place_pages();
