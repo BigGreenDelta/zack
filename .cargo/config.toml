@@ -5,7 +5,8 @@
 HTTPS_PROXY = "http://127.0.0.1:9"
 # The speech engine is C++ and would else use every instruction of the machine that builds it.
 # Without this a release starts on no older computer. What it needs instead: `zack_speech::runs`.
-TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF"
+# The second one is for Windows, where C++ has to bring its library along like Rust does below.
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded"
 
 # A new Windows has no vcruntime140.dll. Programs that need it do not start there.
 [target.x86_64-pc-windows-msvc]
