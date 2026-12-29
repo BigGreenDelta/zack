@@ -335,7 +335,7 @@ async fn found_among(
                     FROM (SELECT title,left(body,100000) AS body FROM (SELECT {FOLDED}) x) x WHERE k.rev IS NULL OFFSET 0
             ) f ON true
             WHERE o.id=ANY(ARRAY(SELECT id FROM known)) AND (k.rev IS NOT NULL OR $8='' OR NOT f.ts @@ q.excluded)
-            AND NOT o.archived AND ($3::uuid IS NULL OR o.project_id=$3) AND ($4::text[] IS NULL OR o.kind=ANY($4))
+            AND NOT o.archived AND ($4::text[] IS NULL OR o.kind=ANY($4))
             AND (o.valid_from IS NULL OR o.valid_from<=$5) AND (o.valid_until IS NULL OR o.valid_until>$5)
             AND {open}
          ), spelled AS (
