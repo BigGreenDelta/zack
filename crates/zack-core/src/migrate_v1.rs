@@ -678,7 +678,7 @@ impl Mapper<'_> {
             let creator = uuid(t, "creator_id").ok_or("a task has no creator")?;
             let assignee = uuid(t, "assignee_id").filter(|a| self.owners.contains_key(a));
             let project = uuid(t, "project_id");
-            let full = if self.chats.intake_title(t) {
+            let full = if self.chats.intake_chat(t).is_some() {
                 self.report
                     .note("private intake titles replaced with the issue number");
                 ""

@@ -396,29 +396,36 @@ pub(super) struct References {
     pub(super) ids: HashSet<Id>,
     origins: HashMap<Id, Id>,
     labels: HashSet<String>,
-    tasks: HashSet<Id>,
-    intake: HashSet<i64>,
+    intake: HashMap<i64, Id>,
     extractors: HashSet<Id>,
 }
 
-fn references(row: &Value) -> impl Iterator<Item = Id> + '_ {
-    [
-        "source_ref",
-        "sourceRef",
-        "source",
-        "ref",
-        "source_id",
-        "sourceId",
-        "import_id",
-        "importId",
-    ]
-    .into_iter()
-    .filter_map(|field| text(row, field))
-    .flat_map(|label| label.split(|c: char| !c.is_ascii_hexdigit() && c != '-'))
-    .filter_map(|token| token.parse().ok())
+fn ids_in(value: &str) -> impl Iterator<Item = Id> + '_ {
+    value
+        .split(|c: char| !c.is_ascii_hexdigit() && c != '-')
+        .filter_map(|token| token.parse().ok())
 }
 
 impl References {
+    fn references<'a>(&'a self, row: &'a Value) -> impl Iterator<Item = Id> + 'a {
+        [
+            "source_ref",
+            "sourceRef",
+            "source",
+            "ref",
+            "source_id",
+            "sourceId",
+            "import_id",
+            "importId",
+        ]
+        .into_iter()
+        .filter_map(|field| text(row, field))
+        .flat_map(|label| {
+            let task = label.strip_prefix("Z-").and_then(|n| n.parse::<i64>().ok());
+            ids_in(label).chain(task.and_then(|n| self.intake.get(&n).copied()))
+        })
+    }
+
     fn new(source: &Source, saved: &[Item]) -> Self {
         let mut refs = Self::default();
         for item in saved {
@@ -440,13 +447,29 @@ impl References {
             }
         }
         let mut children: HashMap<Id, Vec<Id>> = HashMap::new();
+        for task in source.rows("task") {
+            if let Some(chat) = refs.intake_chat(task)
+                && let Some(n) = task["num"].as_i64()
+            {
+                refs.intake.insert(n, chat);
+            }
+        }
+        // A later source check can cite the extraction comment itself.
+        for comment in source.rows("comment") {
+            if uuid(comment, "author_id").is_some_and(|id| refs.extractors.contains(&id))
+                && let (Some(task), Some(id)) = (uuid(comment, "task_id"), uuid(comment, "id"))
+            {
+                children.entry(task).or_default().push(id);
+            }
+        }
         let rows = source
             .rows("memory_import")
             .iter()
-            .chain(source.rows("doc_entry"));
+            .chain(source.rows("doc_entry"))
+            .chain(source.rows("task"));
         for row in rows {
             if let Some(id) = uuid(row, "id") {
-                for parent in references(row) {
+                for parent in refs.references(row) {
                     children.entry(parent).or_default().push(id);
                 }
             }
@@ -469,31 +492,15 @@ impl References {
                 refs.labels.insert(label.to_owned());
             }
         }
-        for task in source.rows("task") {
-            if refs.citation(task).is_some()
-                && let Some(id) = uuid(task, "id")
-            {
-                refs.tasks.insert(id);
-            }
-            if refs.intake_title(task)
-                && let Some(n) = task["num"].as_i64()
-            {
-                refs.intake.insert(n);
-            }
-        }
         refs
     }
 
     // The older intake task only has the source id in its command. On
     // extraction failure the handoff carries a source id as well.
-    pub(super) fn intake_title(&self, task: &Value) -> bool {
-        text(task, "body").is_some_and(|body| {
-            (body.contains("source.get ") || body.contains("zack source get "))
-                && body
-                    .split(|c: char| !c.is_ascii_hexdigit() && c != '-')
-                    .filter_map(|s| s.parse::<Id>().ok())
-                    .any(|id| self.ids.contains(&id))
-        })
+    pub(super) fn intake_chat(&self, task: &Value) -> Option<Id> {
+        let body = text(task, "body")?;
+        (body.contains("source.get ") || body.contains("zack source get "))
+            .then(|| ids_in(body).find(|id| self.ids.contains(id)))?
     }
 
     // The extraction job puts a verbatim passage in a comment, even on a
@@ -504,13 +511,21 @@ impl References {
             .is_some_and(|id| self.extractors.contains(&id))
             && uuid(comment, "task_id")
                 .or_else(|| uuid(comment, "taskId"))
-                .is_some_and(|id| self.tasks.contains(&id))
+                .is_some_and(|id| self.origins.contains_key(&id))
     }
 
     pub(super) fn hidden(&self, kind: &str, row: &Value) -> &'static [&'static str] {
         match kind {
-            "task" if self.intake_title(row) => &["title"],
+            "task" if self.intake_chat(row).is_some() => &["title"],
             "comment" if self.evidence(row) => &["body", "patch"],
+            // A failed source check keeps a reason but no source id. The page
+            // still carries its due flag. The digest repeats the same words.
+            "doc"
+                if !self.ids.is_empty()
+                    && (text(row, "fact_flag").is_some() || text(row, "factFlag").is_some()) =>
+            {
+                &["fact_flag", "factFlag"]
+            }
             "doc_entry" if self.citation(row).is_some() => {
                 if row["kind"] == "correction" {
                     &["source", "source_ref", "sourceRef", "quote", "text"]
@@ -528,7 +543,8 @@ impl References {
     }
 
     pub(super) fn citation(&self, row: &Value) -> Option<Id> {
-        references(row).find_map(|id| self.origins.get(&id).copied())
+        self.references(row)
+            .find_map(|id| self.origins.get(&id).copied())
     }
 
     // doc.remember can propose just an edit to agent notes. Then only the
@@ -536,6 +552,12 @@ impl References {
     fn private_suggestion(&self, row: &Value) -> bool {
         self.citation(&row["correction"]).is_some()
             || self.citation(row).is_some()
+            || [row, &row["base"]].into_iter().any(|part| {
+                list(part, "stand_sources")
+                    .chain(list(part, "standSources"))
+                    .flat_map(ids_in)
+                    .any(|id| self.origins.contains_key(&id))
+            })
             || text(row, "reason").is_some_and(|reason| {
                 reason
                     .match_indices(": ")
@@ -618,17 +640,22 @@ pub(super) fn strip(kind: &str, row: &mut Value, chats: &References) -> bool {
             {
                 let private_pair = line["data"]["pairs"].as_array().is_some_and(|pairs| {
                     pairs.iter().any(|pair| {
-                        ["a", "b"]
-                            .iter()
-                            .any(|k| pair[k].as_i64().is_some_and(|n| chats.intake.contains(&n)))
+                        ["a", "b"].iter().any(|k| {
+                            pair[k]
+                                .as_i64()
+                                .is_some_and(|n| chats.intake.contains_key(&n))
+                        })
                     })
                 });
                 if line["data"]["kind"] == "doc_correction"
+                    || line["data"]["kind"] == "fact_flag"
+                    || line["kind"] == "fact_flag"
                     || !line["correction"].is_null()
                     || private_pair
                 {
                     if let Some(data) = line["data"].as_object_mut() {
                         data.remove("source");
+                        data.remove("flag");
                         if private_pair {
                             data.remove("pairs");
                         }

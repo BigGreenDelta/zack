@@ -2648,3 +2648,31 @@ async fn private_chat_evidence_stays_out_of_extraction_results() {
         assert_eq!(count(&w.v2, "SELECT count(*) FROM pages WHERE markdown LIKE '%About the draft%'").await, 1);
     }).await;
 }
+
+#[tokio::test]
+async fn private_chat_check_reasons_leave_the_page_due_for_review() {
+    between_databases(async |w: World| {
+        run(&w.v1, CHAT).await;
+        run(&w.v1, &format!(r#"
+            UPDATE doc_entry SET source='source:'||md5('1')::uuid WHERE text='Port is 1';
+            UPDATE task SET source_id=md5('1')::uuid WHERE num=1;
+            UPDATE task SET title='File source: Zebra diary',body='source.get '||md5('1')::uuid||' --text true' WHERE num=2;
+            INSERT INTO actor(id,kind,handle,name) VALUES(gen_random_uuid(),'agent','zack-ai','Zack AI');
+            INSERT INTO comment(id,task_id,author_id,body) SELECT md5('evidence')::uuid,t.id,a.id,'Quokka passage' FROM task t,actor a WHERE t.num=1 AND a.handle='zack-ai';
+            UPDATE doc_entry SET source_ref='comment:'||md5('evidence')::uuid,quote='Quokka passage' WHERE text='Port is 2';
+            INSERT INTO doc_entry(doc_id,at,text,source,source_ref,quote,actor_id)
+               VALUES('{HANDBUCH}',now(),'A note','Z-2','Z-2','Zebra diary','{ADA}');
+            UPDATE doc SET fact_flag='Quokka reason' WHERE id='{HANDBUCH}';
+            ALTER TABLE doc_suggestion ADD COLUMN stand_sources text[];
+            UPDATE doc_suggestion SET reason='Zebra diary says so',stand_sources=ARRAY['42000000-0000-4000-8000-000000000001']
+              WHERE doc_id='{HANDBUCH}';
+            CREATE TABLE memory_digest AS SELECT gen_random_uuid() id,'{ADA}'::uuid actor_id,
+              '[{{"kind":"fact_flag","ref":"handbuch","label":"Quokka","data":{{"kind":"fact_flag","flag":"Quokka reason"}}}}]'::jsonb lines,
+              'Quokka reason' summary_text"#)).await;
+        told(&w.v1, "doc", HANDBUCH, "Checked", json!([
+            {"entity":"doc","id":HANDBUCH,"after":{"id":HANDBUCH,"factFlag":"Quokka reason","title":"Handbuch"}}
+        ])).await;
+        no_chat_copies(&w).await;
+        assert_eq!(count(&w.v2, "SELECT count(*) FROM pages WHERE slug='handbuch' AND review->>'due'='true'").await, 1);
+    }).await;
+}
