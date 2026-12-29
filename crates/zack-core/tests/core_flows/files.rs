@@ -254,3 +254,70 @@ async fn files_in_a_draft_wait_for_the_reviewer() {
     .await;
     w.ok(w.bob, "file.get", get).await;
 }
+
+#[tokio::test]
+async fn the_documented_report_lists_only_completed_files_without_a_current_link() {
+    let report = include_str!("../../../../docs/API_CONTRACT.md")
+        .split_once("### Files without a current link")
+        .unwrap()
+        .1
+        .split_once("```sql\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap()
+        .0
+        .trim_end_matches(';');
+    let w = World::new().await;
+    let unused = async || {
+        sqlx::query_as::<_, (Id, i32, Time)>(&format!(
+            "SELECT id,bytes,created_at FROM ({report}) report WHERE workspace_id=$1"
+        ))
+        .bind(w.ws)
+        .fetch_all(&w.admin)
+        .await
+        .unwrap()
+    };
+    let part =
+        json!({"name":"large","last":false,"data":STANDARD.encode(vec![7; FILE_PART as usize])});
+    let first = w.ok(w.ada, "file.add", part).await;
+    assert!(unused().await.is_empty());
+    let file = w
+        .ok(
+            w.ada,
+            "file.add",
+            json!({"id":first["id"],"offset":first["offset"],"last":true,"data":"AQ=="}),
+        )
+        .await;
+    let rows = unused().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(json!(rows[0].0), file["id"]);
+    assert_eq!(rows[0].1, FILE_PART as i32 + 1);
+    let page = id();
+    let save = |rev: &str, body: &str| text(&page, rev, "notes", body, "private");
+    w.ok(w.ada, "page.save", save("0", s(&file["markdown"])))
+        .await;
+    let draft = w.ok(w.ada, "file.add", small()).await;
+    let proposed = w
+        .ok(
+            w.ada,
+            "issue.create",
+            json!({"id":id(),"mode":"draft","fields":{"title":"Draft","body":draft["markdown"]}}),
+        )
+        .await;
+    assert_eq!(proposed["type"], "proposal");
+    assert!(unused().await.is_empty());
+    w.ok(w.ada, "page.save", save("1", "Removed")).await;
+    assert_eq!(unused().await, rows);
+    w.ok(w.ada, "page.save", save("2", s(&file["markdown"])))
+        .await;
+    w.ok(
+        w.ada,
+        "proposal.resolve",
+        json!({"id":proposed["value"]["id"],"expected":"1","decision":"reject"}),
+    )
+    .await;
+    let rows = unused().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(json!(rows[0].0), draft["id"]);
+}

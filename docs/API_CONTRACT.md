@@ -99,6 +99,37 @@ WHERE upload_connection IS NOT NULL AND NOT complete AND parents='{}'
   AND created_at < now() - interval '7 days';
 ```
 
+### Files without a current link
+
+Run this as the database administrator to list completed attachments without a link on any of their original records or pending suggestions. It shows the full size in bytes and the upload date. It reads private records too. A file may still be waiting for its first save or come back with an undo. This query deletes nothing.
+
+```sql
+SELECT f.workspace_id, f.id, f.name, coalesce(f.received, f.size) AS bytes, f.created_at
+FROM files f
+WHERE f.complete AND f.deleted_at IS NULL AND NOT f.owner_only
+  AND NOT EXISTS (
+    SELECT FROM unnest(f.parents) parent
+    CROSS JOIN LATERAL (SELECT split_part(parent, ':', 2)::uuid AS id) r
+    WHERE strpos(CASE split_part(parent, ':', 1)
+      WHEN 'issue' THEN (SELECT body FROM issues
+        WHERE workspace_id=f.workspace_id AND id=r.id AND archived_at IS NULL)
+      WHEN 'comment' THEN (SELECT c.body FROM comments c JOIN issues i
+        ON i.workspace_id=c.workspace_id AND i.id=c.issue_id
+        WHERE c.workspace_id=f.workspace_id AND c.id=r.id
+          AND c.archived_at IS NULL AND i.archived_at IS NULL)
+      WHEN 'page' THEN (SELECT markdown FROM pages
+        WHERE workspace_id=f.workspace_id AND id=r.id AND archived_at IS NULL)
+      WHEN 'proposal' THEN (SELECT CASE op
+          WHEN 'issue.create' THEN frozen_input#>>'{fields,body}'
+          WHEN 'issue.update' THEN frozen_input#>>'{patch,body}'
+          WHEN 'page.save' THEN frozen_input->>'markdown'
+        END FROM proposals WHERE workspace_id=f.workspace_id AND id=r.id
+          AND archived_at IS NULL AND state='pending' AND expires_at>now())
+    END, '/api/v1/files/' || f.id) > 0
+  )
+ORDER BY f.created_at, f.workspace_id, f.id;
+```
+
 ## Shared records
 
 The notation `+ X` flattens X into the record. JSON denotes a JSON value, JSONSchema denotes an object describing a registry type, and number denotes a finite JSON number. A tagged union `a(fields) | b` encodes `{"type":"a",...}` or `{"type":"b"}`. State enums and guards are exhaustive in [Architecture](ARCHITECTURE.md). Bound plain text to 4,000 Unicode scalars unless specified. Titles, names and short codes are nonblank and at most 180. All schema objects below are closed except JSON Schema documents and the documented variable-key maps.
