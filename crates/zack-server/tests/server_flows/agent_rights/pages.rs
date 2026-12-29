@@ -369,6 +369,22 @@ async fn every_agents_switch_fits_on_the_phone() {
         check_page("agents", &page);
         let count = page.body.matches(">Allow changing wiki pages<").count();
         assert!(count > 0);
+        if seen > 0 {
+            let back = desk
+                .lab
+                .submit(
+                    &path,
+                    &desk.cookie,
+                    &[
+                        ("csrf", &page.hidden("csrf")),
+                        ("agent", &page.hidden("agent")),
+                        ("connection", &page.hidden("connection")),
+                        ("action", "pages"),
+                    ],
+                )
+                .await;
+            assert_eq!(back.is(303).header("location"), path);
+        }
         seen += count;
         assert_eq!(
             page.body.contains(&format!("href=\"?start={seen}\"")),

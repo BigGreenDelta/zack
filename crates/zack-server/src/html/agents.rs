@@ -305,7 +305,8 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
             web.end_of(agent);
         }
         tracing::info!(target: "security", workspace = %p.workspace, actor = %p.actor, %agent, op, "agent rights");
-        Ok(redirect(PATH))
+        let here = parts.uri.path_and_query().map_or(PATH, |p| p.as_str());
+        Ok(redirect(here))
     };
     run.await.unwrap_or_else(failed)
 }
