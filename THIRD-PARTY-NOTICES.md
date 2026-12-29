@@ -7,8 +7,9 @@ colour of the text beside it. A file ending in `-color` is the owner's version i
 The licenses below cover the drawings, not the trademarks.
 
 Changes to the files: titles, comments, editor data, inline styles and the root element's size were
-removed, and in one-colour marks every colour became the colour of the text. `context7`, `factory`,
-`ohmypi` and `t3code` stand without their plate, so their `viewBox` was cut to the drawing.
+removed, and in one-colour marks every colour became the colour of the text. `context7`,
+`ohmypi` and `t3code` stand without their plate, so their `viewBox` was cut to the drawing. That of
+`factory` was cut to the drawing too.
 `hermesagent-color` is the drawing of `hermesagent` on the white plate of the owner's app icon.
 Paths are as published.
 
