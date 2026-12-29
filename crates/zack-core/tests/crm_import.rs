@@ -661,6 +661,69 @@ async fn a_run_stops_and_goes_on() {
         AND c.domain=split_part(k.email,'@',2) WHERE k.workspace_id=$1").await, 620);
 }
 
+/// When the sign-in ends the run stops between two steps, and nothing is lost of it. The person behind
+/// an agent goes on with it.
+#[tokio::test]
+async fn a_run_stops_with_the_sign_in_of_an_agent_and_its_person_goes_on() {
+    let w = World::new().await;
+    let bot: Id = sqlx::query_scalar(
+        "INSERT INTO actors(workspace_id,kind,name,handle,owner_id) VALUES($1,'agent','Codex','codex',$2) RETURNING id",
+    )
+    .bind(w.ada.workspace)
+    .bind(w.ada.actor)
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    let connection: Id = sqlx::query_scalar(
+        "INSERT INTO connections(workspace_id,actor_id,device_label,client_id,proof_public_key) VALUES($1,$2,'box','test','') RETURNING id",
+    )
+    .bind(w.ada.workspace)
+    .bind(bot)
+    .fetch_one(&w.admin)
+    .await
+    .unwrap();
+    let codex = Principal {
+        actor: bot,
+        connection,
+        ..w.ada
+    };
+    let mut text = "Name|Email".to_owned();
+    for n in 0..620 {
+        text += &format!("\nPerson {n}|p{n}@firm.example");
+    }
+    let look = w.files(codex, json!({}), &[("contact", &text)]).await;
+    let id = look["id"].as_str().unwrap();
+    w.step(codex, id, "write").await;
+    import::advance(&w.core, w.ada.workspace, id.parse().unwrap())
+        .await
+        .unwrap();
+    let made = "SELECT count(*) FROM contacts WHERE workspace_id=$1";
+    let some = w.count(made).await;
+    assert!((1..620).contains(&some), "{some}");
+    // Another person has nothing to say about it.
+    let peek = json!({"run": {"id": id, "step": "write"}});
+    assert_eq!(w.call(w.bob, "crm.import", peek).await, Err(NotFound));
+
+    w.sql("UPDATE connections SET revoked_at=now() WHERE workspace_id=$1 AND device_label='box'")
+        .await;
+    w.drive(id).await;
+    let stands = w.step(w.ada, id, "look").await;
+    assert_eq!(
+        (&stands["state"], &stands["waits"]["why"]),
+        (&json!("stopped"), &json!("signed_out"))
+    );
+    assert_eq!(w.count(made).await, some);
+
+    let done = w.write(w.ada, &look).await;
+    assert_eq!(done["counts"], look["counts"]);
+    assert_eq!(done["by"], json!(w.ada.actor));
+    assert_eq!(w.count(made).await, 620);
+    w.undo(w.ada, &done).await;
+    let left =
+        w.count("SELECT count(*) FROM contacts WHERE workspace_id=$1 AND archived_at IS NULL");
+    assert_eq!(left.await, 0);
+}
+
 #[tokio::test]
 async fn who_may_bring_what() {
     let w = World::new().await;

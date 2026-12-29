@@ -159,7 +159,7 @@ impl Run {
             self.counts.iter().map(|(of, c)| (wire(of), c)).collect();
         sqlx::query(
             "UPDATE crm_imports SET account=$3,state=$4,was_state=$5,waits=$6,place=$7,counts=$8,people=$9,columns=$10,
-               problems=$11,problems_count=$12,ended_at=$13,key=$14,connection_id=$15,private=$16,updated_at=clock_timestamp()
+               problems=$11,problems_count=$12,ended_at=$13,key=$14,connection_id=$15,private=$16,actor_id=$17,updated_at=clock_timestamp()
              WHERE workspace_id=$1 AND id=$2",
         )
         .bind(self.auth.workspace)
@@ -178,6 +178,7 @@ impl Run {
         .bind(self.key.as_ref().map(json).transpose()?)
         .bind(self.auth.connection)
         .bind(self.auth.private)
+        .bind(self.auth.actor)
         .execute(&mut **tx)
         .await
         .map_err(db)?;
@@ -580,6 +581,15 @@ async fn step(
         // Every person that was found or named stays, so only the rest is worked out again.
         run.state = Reading;
     }
+    // Whoever began it may be signed out for good, like an agent of theirs. Then it goes on in the name
+    // of whoever says so, and with their rights.
+    let goes = matches!(input.step, ImportStep::Write | ImportStep::Undo);
+    let taken = goes
+        && run.auth.actor != call.auth.actor
+        && matches!(signed_in(tx, &run).await, Err(Unauthenticated));
+    if taken {
+        run.owner = viewer.owner;
+    }
     match (input.step, run.state) {
         (ImportStep::Look, _) => {
             if !changed {
@@ -587,12 +597,17 @@ async fn step(
             }
         }
         (ImportStep::Write, _) if changed => return Err(InvalidTransition),
+        // Somebody else may do more or less, so they see first what it comes to.
+        (ImportStep::Write, Ready) if taken => {
+            run.state = Reading;
+            run.replan();
+        }
         (ImportStep::Write, Ready) => {
             run.state = Writing;
             run.replan();
             run.place.settled = true;
         }
-        // It goes on where it was, in the name of whoever says so.
+        // It goes on where it was.
         (ImportStep::Write, Stopped | Failed) => {
             run.state = run.was.take().ok_or(Unavailable)?;
         }
@@ -609,9 +624,9 @@ async fn step(
         },
         _ => return Err(InvalidTransition),
     }
-    if input.step == ImportStep::Write || input.step == ImportStep::Undo {
+    if goes {
         run.waits = None;
-        if run.auth.actor == call.auth.actor {
+        if taken || run.auth.actor == call.auth.actor {
             run.auth = call.auth;
         }
     }

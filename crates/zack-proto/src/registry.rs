@@ -309,24 +309,39 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
             .collect();
         return Some(json!({ "names": names, "next": LOOK_FIRST }));
     };
-    let part = name.strip_prefix("crm.save.");
-    let name = if part.is_some() { "crm.save" } else { name };
+    // Two operations take one of several things, and all of them at once are too much to read.
+    let split = |op: &'static str| Some((op, name.strip_prefix(op)?.strip_prefix('.')?));
+    let part = split("crm.save").or_else(|| split("crm.import"));
+    let (name, part) = match part {
+        Some((op, part)) => (op, Some(part)),
+        None => (&**name, None),
+    };
     let op = offered(web).find(|op| op.name == name && op.tool().is_some())?;
     if !parts::has(op.name, off) {
         return None;
     }
     let output = input.output == Some(true);
-    if op.name != "crm.save" {
+    if !["crm.save", "crm.import"].contains(&op.name) {
         return Some(op.told(true, output));
     }
     // Only the agent's guide is split. The operation and its wire format stay the same.
     let Some(part) = part else {
+        if op.name == "crm.import" {
+            return Some(json!({
+                "name": op.name, "kind": op.kind,
+                "parts": ["crm.import.start", "crm.import.rows", "crm.import.run"],
+                "next": "Read ops with one of these names. Write crm.import with exactly that field, or with none to see the runs so far. The easier way is zack crm import FILE..."
+            }));
+        }
         return Some(json!({
             "name": op.name, "kind": op.kind,
             "parts": ["crm.save.view", "crm.save.field", "crm.save.pipeline", "crm.save.settings"],
             "next": "Read ops with one of these names. Write crm.save with exactly that field. Only views can be saved without admin rights."
         }));
     };
+    if op.name == "crm.import" {
+        return import_part(op, part, output);
+    }
     let mut field = match (part, output) {
         ("view", false) => schema::<CrmViewEdit>(),
         ("field", false) => schema::<FieldEdit>(),
@@ -344,7 +359,7 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
     if let Some(mut defs) = defs {
         // Keep the instructions on stages and moved, and the constraints of every nested type.
         if part == "pipeline" {
-            compact_pipeline_types(&mut defs);
+            compact(&mut defs);
         }
         shape["$defs"] = defs;
     }
@@ -352,9 +367,59 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
     Some(json!({"name":op.name, "kind":op.kind, (side):shape}))
 }
 
-fn compact_pipeline_types(value: &mut Value) {
+/// Every part of an import answers with the runs.
+fn import_part(op: &Operation, part: &str, output: bool) -> Option<Value> {
+    let mut field = match part {
+        "start" => schema::<ImportStart>(),
+        "rows" => schema::<ImportRows>(),
+        "run" => schema::<ImportRunStep>(),
+        _ => return None,
+    };
+    if output {
+        let mut shape = Value::Object(schema::<CrmImportOutput>());
+        compact(&mut shape);
+        shorter(&mut shape);
+        return Some(json!({"name":op.name, "kind":op.kind, "output":shape}));
+    }
+    let defs = field.remove("$defs");
+    let mut shape = json!({"type":"object", "properties":{(part):field},
+        "required":[part], "additionalProperties":false});
+    if let Some(defs) = defs {
+        shape["$defs"] = defs;
+    }
+    Some(json!({"name":op.name, "kind":op.kind, "input":shape}))
+}
+
+/// Whoever reads an answer needs no limits of its numbers, and the words of a list in one piece.
+fn shorter(value: &mut Value) {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(compact_pipeline_types),
+        Value::Array(items) => items.iter_mut().for_each(shorter),
+        Value::Object(fields) => {
+            let number = fields.get("type").and_then(Value::as_str) == Some("integer");
+            fields.retain(|name, held| match &**name {
+                "minimum" | "maximum" => !number,
+                "additionalProperties" => *held != Value::Bool(false),
+                _ => true,
+            });
+            let words = |one: &Value| match (one.get("const"), one.get("enum")) {
+                (Some(word), _) => Some(vec![word.clone()]),
+                (None, Some(Value::Array(words))) => Some(words.clone()),
+                _ => None,
+            };
+            let all = fields.get("oneOf").and_then(Value::as_array);
+            let all: Option<Vec<_>> = all.and_then(|all| all.iter().map(words).collect());
+            if let Some(all) = all {
+                fields.remove("oneOf");
+                fields.insert("enum".into(), all.concat().into());
+            }
+            fields.values_mut().for_each(shorter);
+        }
+        _ => {}
+    }
+}
+fn compact(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(compact),
         Value::Object(fields) => {
             fields.remove("description");
             if matches!(
@@ -363,7 +428,7 @@ fn compact_pipeline_types(value: &mut Value) {
             ) {
                 fields.remove("format");
             }
-            fields.values_mut().for_each(compact_pipeline_types);
+            fields.values_mut().for_each(compact);
         }
         _ => {}
     }

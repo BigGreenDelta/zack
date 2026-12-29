@@ -26,3 +26,21 @@ fn crm_save_fits_one_read_per_part() {
     }
     assert!(ask("crm.save.unknown", false, &[]).is_none());
 }
+
+#[test]
+fn an_import_is_read_in_parts_that_stay_small() {
+    let root = ask("crm.import", false, &[]).unwrap();
+    for part in ["start", "rows", "run"] {
+        let read = format!("crm.import.{part}");
+        assert!(root["parts"].as_array().unwrap().contains(&json!(read)));
+        assert!(ask(&read, false, &[Part::Contacts]).is_none());
+        let input = ask(&read, false, &[]).unwrap();
+        assert_eq!(input["input"]["required"], json!([part]));
+        for item in [input, ask(&read, true, &[]).unwrap()] {
+            assert_eq!(item["name"], "crm.import");
+            let long = item.to_string().len();
+            assert!(long < 2900, "{read} {long} {item}");
+        }
+    }
+    assert!(ask("crm.import.undo", false, &[]).is_none());
+}
