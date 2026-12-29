@@ -897,7 +897,8 @@ async fn nothing_comes_into_a_settled_day() {
 #[tokio::test]
 async fn an_edited_timer_still_ends_where_the_next_one_begins() {
     let w = World::new().await;
-    let m = |minutes: i64| ago(1440 - minutes);
+    let began = ago(1440);
+    let m = |minutes: i64| began + chrono::Duration::minutes(minutes);
     let timer = async |from: i64, to: i64| {
         let one = save(&w, w.bob, new(json!({"start":m(from),"zone":"UTC"}))).await;
         save(&w, w.bob, again(&one, json!({"end":m(to)}))).await
