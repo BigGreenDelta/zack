@@ -22,7 +22,7 @@ async fn told(lab: &Lab, person: Id) -> Vec<(Id, String)> {
     .unwrap()
 }
 /// The version of a request that a device has.
-async fn rev(lab: &Lab, request: Id) -> String {
+async fn rev_of(lab: &Lab, request: Id) -> String {
     sqlx::query_scalar("SELECT rev::text FROM requests WHERE workspace_id=$1 AND id=$2")
         .bind(lab.ws)
         .bind(request)
@@ -98,7 +98,7 @@ async fn a_mention_reaches_the_person_it_names() {
     let (ines, email) = lab.human("ines", "member").await;
     let ines_cookie = lab.sign_in(&email).await;
     let other = lab.connect(&ines_cookie, "Zack for Mac", "zack-app").await;
-    let end = json!({ "id": one, "expected": rev(&lab, one).await, "reason": "Seen" });
+    let end = json!({ "id": one, "expected": rev_of(&lab, one).await, "reason": "Seen" });
     let refused = op(&lab, &other, "request.stop", end.clone()).await;
     assert!(refused.status.is_client_error(), "{}", refused.body);
     assert_eq!(told(&lab, mara).await.len(), 1);
@@ -111,7 +111,7 @@ async fn a_mention_reaches_the_person_it_names() {
         let soon = chrono::Utc::now() + chrono::Duration::hours(1);
         let ask = json!({ "id": id, "to": mara, "question": "Look at your laptop", "notice": notice, "deadline": soon });
         op(&lab, &member, "request.ask", ask).await.is(200);
-        let end = json!({ "id": id, "expected": rev(&lab, id).await, "reason": "Seen" });
+        let end = json!({ "id": id, "expected": rev_of(&lab, id).await, "reason": "Seen" });
         let ended = op(&lab, &owner, "request.stop", end).await;
         assert_eq!(ended.status.is_success(), notice, "{}", ended.body);
         assert!(notice || ended.body.contains("forbidden"), "{}", ended.body);
