@@ -103,6 +103,10 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 75 | room_files | Copies of files, deleted when the room ends |
 | 76 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
 | 77 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 78 | project_prefixes | Each current or former prefix belongs to one project in the workspace |
+| 79 | issue_keys | One number per issue and project. Moving an issue or removing a project never frees a number |
+
+An issue keeps its workspace number (`Z-12`). Its project may also give it a name like `MAR-1`. The `issue_aliases` view pairs every prefix a project has used with every number it has assigned. Resolve names to IDs before checking visibility. Search, wiki links, bookmarks and GitHub use the same names. The runner uses the current name for new branches and keeps existing folders.
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 
