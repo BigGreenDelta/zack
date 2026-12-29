@@ -629,9 +629,10 @@ async fn undo_save(
         }
     }
     fields.insert("expected".into(), rev);
-    // A save keeps the color it does not name, and without the flag a record is there.
+    // A save keeps the color and prefix it does not name, and without the flag a record is there.
     if kind == "project" {
         fields.entry("color").or_insert(serde_json::Value::Null);
+        fields.entry("prefix").or_insert(serde_json::Value::Null);
     }
     if kind == "saved_view" {
         for field in ["icon", "display"] {

@@ -401,6 +401,7 @@ const ISSUE: Fields = &[
 ];
 const MOVE: Fields = &[("status", "Status", Text)];
 const PROJECT: Fields = &[
+    ("prefix", "Issue prefix", Text),
     ("name", "Name", Text),
     ("slug", "Slug", Text),
     ("tier", "Tier", Text),
@@ -481,6 +482,13 @@ fn leaves(v: &Value, at: &mut Path, out: &mut BTreeMap<Path, Value>) {
     }
 }
 
+pub fn issue_key(row: &Value) -> Option<String> {
+    row["key"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| row["number"].as_u64().map(|n| format!("Z-{n}")))
+}
+
 /// Which record this is about, in a way that no second one shares: names and titles repeat.
 fn which(op: &str, input: &Value, now: &Value) -> Line {
     let id = input["id"].as_str().unwrap_or_default();
@@ -494,7 +502,7 @@ fn which(op: &str, input: &Value, now: &Value) -> Line {
             ("Page", slug.map(path))
         }
         "label.save" => ("Label", None),
-        _ => ("Issue", now["number"].as_u64().map(|n| format!("Z-{n}"))),
+        _ => ("Issue", issue_key(now)),
     };
     let after = drawn(&handle.unwrap_or_else(|| id.into()));
     Line::new(field.into(), None, after)
@@ -532,7 +540,10 @@ pub fn suggestion(
     }
     // Left out of a patch means unchanged.
     for (k, v) in now.and_then(Value::as_object).into_iter().flatten() {
-        if !framed(k) && (sent.contains_key(k) || whole && !KEPT.contains(&k.as_str())) {
+        if !framed(k)
+            && (sent.contains_key(k)
+                || whole && !KEPT.contains(&k.as_str()) && !(op == "project.save" && k == "prefix"))
+        {
             leaves(v, &mut vec![k.clone()], &mut old);
         }
     }

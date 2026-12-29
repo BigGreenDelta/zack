@@ -13,8 +13,8 @@ pub struct Said {
     /// "since 9": it still goes on.
     pub since: bool,
     pub billable: Option<bool>,
-    /// The number of an issue.
-    pub issue: Option<u32>,
+    /// A workspace or project issue key.
+    pub issue: Option<String>,
     /// The short name of a project.
     pub project: Option<String>,
     pub note: String,
@@ -343,10 +343,9 @@ fn take(said: &mut Said, words: &[&str], today: Date) -> Result<usize, Unclear> 
     let first = words[0];
     let wrong = |n: usize| Unclear::Word(words[..n].join(" "));
     if said.issue.is_none()
-        && let Some(n) = first.strip_prefix('z')
-        && let Ok(n) = n.strip_prefix('-').unwrap_or(n).parse::<u32>()
+        && let Some(n) = crate::Ref::typed_key(first)
     {
-        said.issue = Some(n);
+        said.issue = Some(n.to_string());
         return Ok(1);
     }
     if said.project.is_none()
@@ -504,7 +503,7 @@ impl Said {
 pub fn write<Z: TimeZone>(
     zone: &Z,
     (start, end): (Time, Option<Time>),
-    issue: Option<u32>,
+    issue: Option<&str>,
     project: Option<&str>,
     note: &str,
 ) -> String {
@@ -516,7 +515,7 @@ pub fn write<Z: TimeZone>(
         Some(end) => format!("{}-{}", at(start), at(end)),
         None => format!("since {}", at(start)),
     };
-    let issue_name = issue.map(|n| format!("Z-{n}"));
+    let issue_name = issue.map(str::to_owned);
     // An issue brings its project along.
     let project = project.filter(|_| issue.is_none()).map(|p| format!("#{p}"));
     let words = [
@@ -551,7 +550,12 @@ mod tests {
         let one = said("1:30 yesterday Z-12 call with the customer");
         assert_eq!(
             (one.minutes, one.day, one.issue, &*one.note),
-            (Some(90), on(12, 26), Some(12), "call with the customer")
+            (
+                Some(90),
+                on(12, 26),
+                Some("Z-12".into()),
+                "call with the customer"
+            )
         );
         for (text, minutes) in [
             ("2h Angebot", 120),
@@ -688,7 +692,7 @@ mod tests {
         let text = write(
             &zone,
             (utc(25, 8, 0), Some(utc(25, 9, 30))),
-            Some(12),
+            Some("Z-12"),
             Some("checkout"),
             "Call",
         );

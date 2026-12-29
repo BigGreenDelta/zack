@@ -338,9 +338,9 @@ async fn make(
         if hint.is_some() {
             zack_core::announce_made(&mut tx, person.ws, id, person.actor).await?;
         }
-        let number = saved["value"]["number"].as_u64().ok_or(Unavailable)?;
+        let number = zack_proto::card::issue_key(&saved["value"]).ok_or(Unavailable)?;
         (
-            words::made(number, names[0].as_deref(), names[1].as_deref()),
+            words::made(&number, names[0].as_deref(), names[1].as_deref()),
             format!("{}/issues/{id}", app.core.public_origin),
         )
     };

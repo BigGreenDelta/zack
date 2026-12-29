@@ -217,7 +217,7 @@ pub(super) fn chosen(text: &str) -> Option<PassTo> {
 fn ends(shown: &Shown, pass: &Given) -> String {
     let issue = pass.issue.and_then(|id| shown.issues.get(&id));
     match (issue, pass.until) {
-        (Some(number), _) => t!("hub.ends_with", issue = format!("Z-{number}")),
+        (Some(number), _) => t!("hub.ends_with", issue = number),
         (None, Some(at)) => t!(
             "hub.ends_at",
             when = format!(

@@ -361,7 +361,7 @@ fn has_key(text: impl IntoIterator<Item = u8>) -> bool {
 }
 /// Puts the commit on `origin`, on top of what is there and never over it. Returns its branch. A
 /// second time there is nothing to do.
-pub async fn send(dir: &Path, commit: &str, number: i64, run: &str) -> Result<String> {
+pub async fn send(dir: &Path, commit: &str, key: &str, run: &str) -> Result<String> {
     let fetch = ["fetch", "--quiet", "--recurse-submodules=no", "origin"];
     let _ = git(dir, &fetch).await;
     let new = [commit, "--not", "--remotes=origin"];
@@ -375,7 +375,7 @@ pub async fn send(dir: &Path, commit: &str, number: i64, run: &str) -> Result<St
     if has_key(said) {
         return no("the text of a commit has something that looks like a key");
     }
-    let branch = format!("zack/z-{number}");
+    let branch = format!("zack/{}", key.to_ascii_lowercase());
     let Err(why) = push(dir, commit, &branch).await else {
         return Ok(branch);
     };
@@ -459,7 +459,7 @@ pub async fn is_still(dir: &Path, repo: &Path, branch: &str, commit: Option<&str
 }
 /// The folder and the branch for an issue. What this agent had goes on where it is. What comes from
 /// somebody else gets a new folder, unless the last one is exactly that.
-pub async fn place(repo: &Path, number: i64, handed: Option<&Handed>) -> Result<(PathBuf, String)> {
+pub async fn place(repo: &Path, key: &str, handed: Option<&Handed>) -> Result<(PathBuf, String)> {
     let fetch = ["fetch", "--quiet", "--recurse-submodules=no", "origin"];
     let _ = git(repo, &fetch).await;
     let find = async |name: &str| {
@@ -493,8 +493,8 @@ pub async fn place(repo: &Path, number: i64, handed: Option<&Handed>) -> Result<
     };
     git(repo, &["worktree", "prune"]).await?;
     let name = |n: u32| match n {
-        0 | 1 => format!("z-{number}"),
-        n => format!("z-{number}-{n}"),
+        0 | 1 => key.to_ascii_lowercase(),
+        n => format!("{}-{n}", key.to_ascii_lowercase()),
     };
     let folders = repo.file_name().unwrap_or_default().to_string_lossy();
     let folders = repo.with_file_name(format!("{folders}.zack"));
@@ -628,7 +628,7 @@ mod tests {
             let before = (state(&self.old).await, run(&self.old, "branch -v").await);
             let made = snapshot(&self.old).await;
             let sent = match &made {
-                Ok(made) => send(&self.old, &made.commit, 7, "run").await.map(drop),
+                Ok(made) => send(&self.old, &made.commit, "Z-7", "run").await.map(drop),
                 Err(_) => Ok(()),
             };
             let after = (state(&self.old).await, run(&self.old, "branch -v").await);
@@ -671,7 +671,7 @@ mod tests {
         }
     }
     async fn arrive(repo: &Path, commit: &str) -> Result<PathBuf> {
-        let place = place(repo, 7, Some(&handed(Some(commit)))).await;
+        let place = place(repo, "Z-7", Some(&handed(Some(commit)))).await;
         place.map(|(dir, _)| dir)
     }
     /// git as the person has it, with all that is set on this computer.
@@ -783,7 +783,7 @@ mod tests {
                 assert_eq!(lines.matches("1\t1\t").count(), 5, "{said}: {lines}");
                 let after: Vec<_> = kinds.iter().map(|(name, _)| read(&old, name)).collect();
                 assert_eq!(after, before, "{said}");
-                send(&old, &made.commit, 7, "run").await.unwrap();
+                send(&old, &made.commit, "Z-7", "run").await.unwrap();
                 let there = arrive(&new, &made.commit).await.unwrap();
                 for (name, text) in kinds {
                     let text = text.replace("more", "changed");
@@ -802,7 +802,7 @@ mod tests {
                 fs::write(there.join("fresh.raw"), "a\r\nb\n").unwrap();
                 let back = snapshot(&there).await.unwrap();
                 assert!(back.lost.is_empty(), "{said}: {:?}", back.lost);
-                send(&there, &back.commit, 7, "run").await.unwrap();
+                send(&there, &back.commit, "Z-7", "run").await.unwrap();
                 let home = arrive(&old, &back.commit).await.unwrap();
                 for (name, text) in kinds {
                     let text = text.replace("more", "changed").replace("last", "end");
@@ -857,7 +857,7 @@ mod tests {
     #[tokio::test]
     async fn whoever_gets_it_back_keeps_what_never_travelled() {
         let two = Two::new().await;
-        let (old, _) = place(&two.old, 7, None).await.unwrap();
+        let (old, _) = place(&two.old, "Z-7", None).await.unwrap();
         // A version that is only staged, and a file that git ignores.
         fs::write(old.join("changed"), "staged only").unwrap();
         run(&old, "add changed").await;
@@ -866,14 +866,14 @@ mod tests {
         fs::write(old.join("kept"), "two").unwrap();
         let made = snapshot(&old).await.unwrap();
         assert_eq!(made.lost, ["the staged version of changed"]);
-        send(&old, &made.commit, 7, "run").await.unwrap();
+        send(&old, &made.commit, "Z-7", "run").await.unwrap();
         // The other one changes the same files, and adds the ignored one by force.
         let new = arrive(&two.new, &made.commit).await.unwrap();
         fs::write(new.join("changed"), "three").unwrap();
         fs::write(new.join("my.private"), "theirs").unwrap();
         run(&new, "add -f my.private").await;
         let back = snapshot(&new).await.unwrap().commit;
-        send(&new, &back, 7, "run").await.unwrap();
+        send(&new, &back, "Z-7", "run").await.unwrap();
         let before = state(&old).await;
         let fresh = arrive(&two.old, &back).await.unwrap();
         assert!(fresh.ends_with("old.zack/z-7-2"), "{}", fresh.display());
@@ -884,7 +884,7 @@ mod tests {
         // A second look changes nothing, and its own work goes on in the newest one.
         assert_eq!(arrive(&two.old, &back).await.unwrap(), fresh);
         fs::write(fresh.join("changed"), "four").unwrap();
-        let (own, branch) = place(&two.old, 7, None).await.unwrap();
+        let (own, branch) = place(&two.old, "Z-7", None).await.unwrap();
         assert_eq!((own, &*branch), (fresh.clone(), "zack/z-7-2"));
         // It is not what was handed over any more, on its branch or on another one.
         assert!(
@@ -895,7 +895,7 @@ mod tests {
         assert!(is_still(&fresh, &two.old, &branch, None).await.is_ok());
         run(&fresh, "checkout -q -b look").await;
         assert!(is_still(&fresh, &two.old, &branch, None).await.is_err());
-        assert!(place(&two.old, 7, None).await.is_err());
+        assert!(place(&two.old, "Z-7", None).await.is_err());
     }
 
     #[tokio::test]
@@ -1061,7 +1061,7 @@ mod tests {
         assert!(!mark.exists());
 
         // Settings that only this folder has.
-        let (dir, branch) = place(&two.old, 7, None).await.unwrap();
+        let (dir, branch) = place(&two.old, "Z-7", None).await.unwrap();
         assert!(belongs(&dir, &two.old).await.is_ok());
         run(&two.old, "config extensions.worktreeConfig true").await;
         run(&dir, "config --worktree user.name B").await;
@@ -1071,7 +1071,7 @@ mod tests {
         git(&dir, &set).await.unwrap();
         assert!(belongs(&dir, &two.old).await.is_err());
         assert!(settle(&dir, &two.old, &branch, true).await.is_err());
-        assert!(place(&two.old, 7, None).await.is_err());
+        assert!(place(&two.old, "Z-7", None).await.is_err());
         // Another repository altogether.
         assert!(belongs(&two.new, &two.old).await.is_err());
         assert!(!mark.exists());
@@ -1087,12 +1087,12 @@ mod tests {
             let name = format!("filter.evil.{name}");
             git(&two.old, &["config", &name, &runs]).await.unwrap();
         }
-        let (dir, branch) = place(&two.old, 7, None).await.unwrap();
+        let (dir, branch) = place(&two.old, "Z-7", None).await.unwrap();
         fs::write(dir.join("a.dat"), "x").unwrap();
         run(&dir, "add .").await;
         run(&dir, "commit -q -m Data").await;
         settle(&dir, &two.old, &branch, false).await.unwrap();
-        place(&two.old, 7, None).await.unwrap();
+        place(&two.old, "Z-7", None).await.unwrap();
         fs::write(dir.join(".gitattributes"), "*.dat filter=evil\n").unwrap();
         run(&dir, "add .gitattributes").await;
         run(&dir, "commit -q -m Rules").await;
@@ -1102,12 +1102,12 @@ mod tests {
         )
         .await;
         let _ = fs::remove_file(&mark);
-        assert!(place(&two.old, 7, None).await.is_err());
+        assert!(place(&two.old, "Z-7", None).await.is_err());
         assert!(!mark.exists() && !dir.exists());
         // The same rules as on `origin`: that is how this repository is.
         run(&two.old, &format!("push -q origin {branch}:main")).await;
         run(&two.old, "remote set-head origin main").await;
-        place(&two.old, 7, None).await.unwrap();
+        place(&two.old, "Z-7", None).await.unwrap();
         assert!(dir.join("a.dat").exists());
 
         // A rule that is only on this computer counts for what comes from somebody else.
@@ -1170,7 +1170,7 @@ mod tests {
         for flag in ["skip-worktree", "assume-unchanged"] {
             let two = Two::new().await;
             // Handed in with nothing else changed.
-            let (dir, branch) = place(&two.old, 7, None).await.unwrap();
+            let (dir, branch) = place(&two.old, "Z-7", None).await.unwrap();
             run(&dir, &format!("update-index --{flag} kept")).await;
             fs::write(dir.join("kept"), "only here").unwrap();
             assert_eq!(run(&dir, "status --porcelain").await, "");
@@ -1217,7 +1217,7 @@ mod tests {
         two.write("mine", "x");
         let made = snapshot(&two.old).await.unwrap().commit;
         for _ in 0..2 {
-            let branch = send(&two.old, &made, 7, "ab12").await.unwrap();
+            let branch = send(&two.old, &made, "Z-7", "ab12").await.unwrap();
             assert_eq!(branch, "zack/z-7-from-ab12");
         }
         let there = run(&two.root.join("o"), "rev-parse zack/z-7").await;
@@ -1231,8 +1231,11 @@ mod tests {
         let dir = arrive(&two.new, &made).await.unwrap();
         fs::write(dir.join("mine"), "y").unwrap();
         let next = snapshot(&dir).await.unwrap().commit;
-        send(&dir, &next, 7, "run").await.unwrap();
-        assert_eq!(send(&two.old, &made, 7, "run").await.unwrap(), "zack/z-7");
+        send(&dir, &next, "Z-7", "run").await.unwrap();
+        assert_eq!(
+            send(&two.old, &made, "Z-7", "run").await.unwrap(),
+            "zack/z-7"
+        );
         // No remote at all.
         run(&two.old, "remote remove origin").await;
         assert!(two.moves().await.is_err());
@@ -1241,7 +1244,7 @@ mod tests {
     #[tokio::test]
     async fn a_folder_goes_only_when_its_branch_has_everything() {
         let two = Two::new().await;
-        let (dir, branch) = place(&two.old, 7, None).await.unwrap();
+        let (dir, branch) = place(&two.old, "Z-7", None).await.unwrap();
         fs::write(dir.join("changed"), "two").unwrap();
         // Whoever can commit left this open.
         assert!(settle(&dir, &two.old, &branch, false).await.is_err());
@@ -1273,7 +1276,7 @@ mod tests {
             "two"
         );
         // Sent back: the same branch in the same folder.
-        let again = place(&two.old, 7, None).await.unwrap();
+        let again = place(&two.old, "Z-7", None).await.unwrap();
         assert_eq!(again, (dir.clone(), branch));
         assert_eq!(fs::read(dir.join("changed")).unwrap(), b"two");
     }

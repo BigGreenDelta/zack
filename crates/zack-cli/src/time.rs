@@ -99,11 +99,15 @@ async fn save(client: &Client, text: &str, add: bool) -> Result<()> {
 }
 /// Issue and project of the phrase, and how they are called.
 async fn place(client: &Client, said: &Said, entry: &mut Value) -> Result<String> {
-    if let Some(n) = said.issue {
-        let input = json!({"ref": format!("Z-{n}"), "limit": 1});
+    if let Some(n) = &said.issue {
+        let input = json!({"ref": n, "limit": 1});
         let issue: IssueDetail = client.call_op("issue.get", &input, None).await?.parse()?;
         entry["issue"] = json!(issue.id);
-        return Ok(format!(", Z-{n} {}", issue.title));
+        return Ok(format!(
+            ", {} {}",
+            issue.key.as_ref().unwrap_or(n),
+            issue.title
+        ));
     }
     let Some(name) = &said.project else {
         return Ok(String::new());
