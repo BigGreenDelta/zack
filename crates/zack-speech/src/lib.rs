@@ -40,6 +40,8 @@ pub enum Fail {
     Silent,
     /// Longer than [`audio::LONGEST`].
     Long,
+    /// It would not fit into the memory.
+    Large,
     /// The file is gone or may not be read.
     Gone,
     Other(String),
@@ -52,6 +54,7 @@ impl std::fmt::Display for Fail {
             Self::Sound => "Zack cannot read the sound in this file",
             Self::Silent => "Nobody speaks in it",
             Self::Long => "Longer than six hours",
+            Self::Large => "Too large in this format. Save it as M4A or MP3.",
             Self::Gone => "This file cannot be opened",
             Self::Other(why) => why,
         })

@@ -39,14 +39,22 @@ pub enum Stage {
     /// A recording is being written down, and how far that is, 0 to 1.
     Hearing(f32),
     Ready(Box<Paper>),
-    /// On its way to the server, for the page with this ID.
-    Going(Id, Box<Paper>),
+    /// On its way to the server, for whom it was when somebody said so.
+    Going(To, Box<Paper>),
     /// Not a page, and why. Adding again tries it again when there is a paper.
     Failed(String, Option<Box<Paper>>),
+}
+/// Where the pages of a document go. Whatever is switched afterwards is for the next one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct To {
+    pub private: bool,
+    pub project: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct Item {
     pub id: u64,
+    /// The page it becomes. Another try sends the same file for the same page.
+    pub page: Id,
     pub name: String,
     pub stage: Stage,
     /// Ends the work on it.
@@ -73,8 +81,11 @@ pub struct Adding {
     pub private: bool,
     /// Something is dragged over the place that would take it.
     pub over: bool,
-    /// Pages of this round that are saved, by their key.
+    /// Pages of this round that are saved, by their key, and whether the team sees one of them.
     done: Vec<(String, Text)>,
+    team: bool,
+    /// Something is finished or went wrong that nobody has seen yet.
+    news: bool,
     tell: mpsc::Sender<(u64, Heard)>,
     heard: mpsc::Receiver<(u64, Heard)>,
     /// A file that was asked for and is here now.
@@ -89,6 +100,8 @@ impl Default for Adding {
             private: true,
             over: false,
             done: vec![],
+            team: false,
+            news: false,
             tell,
             heard,
             fetched: None,
@@ -100,6 +113,11 @@ impl Adding {
         let ready = |i: &&Item| matches!(i.stage, Stage::Ready(_) | Stage::Failed(_, Some(_)));
         self.items.iter().filter(ready).count()
     }
+    /// What a reader found, for tests.
+    #[cfg(test)]
+    pub fn finish(&self, id: u64, paper: Paper) {
+        self.tell.send((id, Heard::Read(Ok(paper)))).unwrap();
+    }
     /// Recordings that nobody can write down yet.
     pub fn waits(&self) -> bool {
         let waits = |i: &Item| matches!(i.stage, Stage::Waits(_));
@@ -109,6 +127,14 @@ impl Adding {
     fn busy(&self) -> bool {
         let hears = |i: &Item| matches!(i.stage, Stage::Hearing(_));
         self.going() || self.waits() || self.items.iter().any(hears)
+    }
+    /// Recordings that are written down and in no page yet. That took long, so nothing but a person
+    /// throws them away.
+    pub(super) fn written(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().filter(|i| match &i.stage {
+            Stage::Ready(p) | Stage::Failed(_, Some(p)) => p.bytes.is_none(),
+            _ => false,
+        })
     }
     pub fn going(&self) -> bool {
         let going = |i: &Item| matches!(i.stage, Stage::Going(..));
@@ -231,12 +257,26 @@ impl State {
             self.warn(t!("voice.only_a_person"), ToastAct::None);
             return false;
         }
-        if !matches!(self.ov, Some(Overlay::Adding)) {
-            if !self.adding.busy() {
-                self.adding = Adding::default();
-                self.adding.project = project;
-            }
-            self.ov = Some(Overlay::Adding);
+        if matches!(self.ov, Some(Overlay::Adding)) {
+            return true;
+        }
+        self.ov = Some(Overlay::Adding);
+        if !self.adding.busy() && self.adding.written().next().is_none() {
+            self.adding = Adding::default();
+            self.adding.project = project;
+        } else if self.adding.project != project {
+            // One list has one place. The person sees which one it is.
+            let first = self
+                .adding
+                .project
+                .as_deref()
+                .and_then(|p| self.db.project(p));
+            let why = match first {
+                Some(p) => t!("voice.first_finish", name = p.name),
+                None => t!("voice.first_finish_the_wiki").to_owned(),
+            };
+            self.warn(why, ToastAct::None);
+            return false;
         }
         true
     }
@@ -254,6 +294,7 @@ impl State {
             let name = path.file_name().unwrap_or_default();
             self.adding.items.push(Item {
                 id: self.ids,
+                page: Id::new_v4(),
                 name: name.to_string_lossy().into_owned(),
                 stage: Stage::Reading,
                 stop: Stop::new(),
@@ -326,11 +367,18 @@ impl State {
     fn add_save(&mut self) {
         let Some(live) = &self.live else {
             // The sample has no server. The page is there, its file is not.
+            let to = self.add_to();
             let items = std::mem::take(&mut self.adding.items);
-            for i in items {
-                if let Stage::Ready(mut paper) = i.stage {
-                    paper.bytes = None;
-                    self.add_page(Id::new_v4(), &paper);
+            for mut i in items {
+                match i.stage {
+                    Stage::Ready(mut paper) => {
+                        paper.bytes = None;
+                        self.add_page(i.page, &paper, &to);
+                    }
+                    stage => {
+                        i.stage = stage;
+                        self.adding.items.push(i);
+                    }
                 }
             }
             return self.add_done();
@@ -339,20 +387,20 @@ impl State {
             let why = t!("voice.offline_add");
             return self.warn(why, ToastAct::None);
         }
+        let to = self.add_to();
         for i in &mut self.adding.items {
             let paper = match &i.stage {
                 Stage::Ready(p) | Stage::Failed(_, Some(p)) => p.clone(),
                 _ => continue,
             };
-            let page = Id::new_v4();
             if let Some(bytes) = &paper.bytes {
-                live.keep_file(page, paper.name.clone(), bytes.clone());
+                live.keep_file(i.page, paper.name.clone(), bytes.clone());
             }
-            i.stage = Stage::Going(page, paper);
+            i.stage = Stage::Going(to.clone(), paper);
         }
         // What has no file to send is a page at once.
         let bare = |i: &Item| match &i.stage {
-            Stage::Going(page, p) if p.bytes.is_none() => Some(*page),
+            Stage::Going(_, p) if p.bytes.is_none() => Some(i.page),
             _ => None,
         };
         let bare: Vec<Id> = self.adding.items.iter().filter_map(bare).collect();
@@ -369,33 +417,37 @@ impl State {
             // Those belong to a question.
             Moved::Hung(_) | Moved::Seen(_) => return,
         };
-        let here = |i: &Item| matches!(&i.stage, Stage::Going(id, _) if *id == page);
+        let here = |i: &Item| i.page == page && matches!(i.stage, Stage::Going(..));
         let Some(at) = self.adding.items.iter().position(here) else {
             return;
         };
-        let Stage::Going(_, paper) = self.adding.items[at].stage.clone() else {
+        let Stage::Going(to, paper) = self.adding.items[at].stage.clone() else {
             return;
         };
         match kept {
             Ok(()) => {
                 self.adding.items.remove(at);
-                self.add_page(page, &paper);
+                self.add_page(page, &paper, &to);
             }
             Err(why) => {
                 self.adding.items[at].stage = Stage::Failed(why, Some(paper));
-                // The dialog was closed in the meantime.
-                if !matches!(self.dialog(), Some(Overlay::Adding)) && self.free() {
-                    self.ov = Some(Overlay::Adding);
-                }
+                self.adding.news = true;
             }
         }
         if !self.adding.going() {
             self.add_done();
         }
     }
-    fn add_page(&mut self, page: Id, paper: &Paper) {
+    /// What the dialog says right now.
+    fn add_to(&self) -> To {
+        To {
+            private: self.adding.private,
+            project: self.adding.project.clone(),
+        }
+    }
+    fn add_page(&mut self, page: Id, paper: &Paper, to: &To) {
         let mut parts = paper.pages(page).into_iter();
-        let (private, project) = (self.adding.private, self.adding.project.clone());
+        self.adding.team |= !to.private;
         let mut above: Option<String> = None;
         for (n, md) in parts.by_ref().enumerate() {
             let title = match n {
@@ -403,8 +455,8 @@ impl State {
                 n => format!("{}, {}", paper.title, n + 1),
             };
             let id = if n == 0 { page } else { Id::new_v4() };
-            let project = project.as_deref();
-            let slug = self.page_from(id, above.as_deref(), &title, md.clone(), private, project);
+            let (above_it, project) = (above.as_deref(), to.project.as_deref());
+            let slug = self.page_from(id, above_it, &title, md.clone(), to.private, project);
             let key = self.db.page(&slug).map(|p| p.key().to_string());
             self.adding
                 .done
@@ -430,9 +482,9 @@ impl State {
         };
         self.page_step(
             Did::Added(done),
-            match self.adding.private {
-                true => t!("voice.added_private", what = what),
-                false => t!("voice.added_team", what = what),
+            match std::mem::take(&mut self.adding.team) {
+                false => t!("voice.added_private", what = what),
+                true => t!("voice.added_team", what = what),
             },
         );
         if !self.adding.items.is_empty() {
@@ -455,12 +507,13 @@ impl State {
     }
     /// What the readers found since the last look.
     pub(super) fn hear_files(&mut self, tx: &mut Tx) -> bool {
-        let (mut heard, mut done) = (false, false);
+        let mut heard = false;
         while let Ok((id, said)) = self.adding.heard.try_recv() {
             heard = true;
             // It may have been taken off the list while it was read.
             if let Some(i) = self.adding.items.iter_mut().find(|i| i.id == id) {
-                done |= matches!(i.stage, Stage::Hearing(_)) && matches!(said, Heard::Read(_));
+                self.adding.news |=
+                    matches!(i.stage, Stage::Hearing(_)) && matches!(said, Heard::Read(_));
                 i.stage = match said {
                     Heard::Far(x) => Stage::Hearing(x),
                     Heard::Waits(path) => Stage::Waits(path),
@@ -469,9 +522,14 @@ impl State {
                 };
             }
         }
-        // Somebody closed the dialog and went on working while a recording was written down.
-        if done && self.free() && !matches!(self.dialog(), Some(Overlay::Adding)) {
-            self.ov = Some(Overlay::Adding);
+        // Somebody closed the dialog and went on working. It comes back when nothing is in its way.
+        let shown = matches!(self.dialog(), Some(Overlay::Adding));
+        if self.adding.news && (shown || self.free()) {
+            self.adding.news = false;
+            if !shown && !self.adding.items.is_empty() {
+                self.ov = Some(Overlay::Adding);
+                heard = true;
+            }
         }
         if let Some(path) = self.adding.fetched.take() {
             heard = true;

@@ -143,8 +143,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .size(size.0, size.1)
         .pt(f.down)
         .font(BODY)
-        .color(t.ink)
-        .on_key_up(|s: &mut State, _, tx| s.voice_key_up(tx));
+        .color(t.ink);
     root = match t.ground {
         Some([top, bottom]) => root.gradient(top, bottom),
         None => root.fill(t.canvas),

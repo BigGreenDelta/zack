@@ -226,7 +226,7 @@ pub fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     let asked = notify::rehearse(s, now, tx);
     notify::poll(s);
     tray::poll(s);
-    let ended = leave::poll(s);
+    let ended = leave::finish(s, tx) | leave::poll(s);
     let offered = moving::poll(s);
     dressed | linked | updated | asked | ended | offered
 }

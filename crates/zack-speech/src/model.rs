@@ -77,7 +77,7 @@ impl Model {
             tell(have);
             if have < self.size {
                 let ask = http.get(url).header("range", format!("bytes={have}-"));
-                let mut got = ask.send().await.map_err(net)?;
+                let mut got = unless(stop, ask.send()).await?;
                 let status = got.status().as_u16();
                 // A server that does not know ranges sends everything again.
                 if status == 200 && have > 0 {
@@ -87,10 +87,7 @@ impl Model {
                     let why = format!("The model did not come. The server says {status}.");
                     return Err(Fail::Other(why));
                 }
-                while let Some(bytes) = got.chunk().await.map_err(net)? {
-                    if stop.is_cancelled() {
-                        return Err(Fail::Stopped);
-                    }
+                while let Some(bytes) = unless(stop, got.chunk()).await? {
                     have += bytes.len() as u64;
                     if have > self.size {
                         break;
@@ -114,6 +111,19 @@ impl Model {
             return Err(Fail::Other(why.into()));
         }
         fs::rename(&part, self.path(dir)).map_err(disk)
+    }
+}
+/// Waits for the network, but no longer than until somebody stops it.
+async fn unless<T>(stop: &Stop, work: impl Future<Output = reqwest::Result<T>>) -> Result<T, Fail> {
+    let mut work = std::pin::pin!(work);
+    loop {
+        if stop.is_cancelled() {
+            return Err(Fail::Stopped);
+        }
+        let look = tokio::time::timeout(Duration::from_millis(100), &mut work);
+        if let Ok(done) = look.await {
+            return done.map_err(net);
+        }
     }
 }
 /// Reads what an earlier try left, so that the end is checked with it.
@@ -272,13 +282,34 @@ mod tests {
         assert!(!m.is_here(&d.0) && !m.part(&d.0).exists());
     }
     #[test]
-    fn a_stop_keeps_what_is_here_and_remove_takes_all() {
+    fn a_stop_ends_a_download_that_hangs_and_remove_takes_all() {
         let d = Dir::new("model-stop");
-        let (url, server) = server(vec![(true, 99)]);
-        let stop = Stop::new();
-        stop.cancel();
-        let m = small(RIGHT);
-        assert_eq!(m.fetch_from(&url, &d.0, &stop, &|_| {}), Err(Fail::Stopped));
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/m", l.local_addr().unwrap());
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        // Five bytes, and then nothing for as long as anybody waits.
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let all = BODY.len();
+            write!(s, "HTTP/1.1 206 Partial\r\ncontent-length: {all}\r\n\r\n").unwrap();
+            s.write_all(&BODY[..5]).unwrap();
+            let _ = wait.recv();
+        });
+        let (stop, m) = (Stop::new(), small(RIGHT));
+        let start = std::time::Instant::now();
+        let tell = |have| {
+            if have == 5 {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(300));
+                    stop.cancel();
+                });
+            }
+        };
+        assert_eq!(m.fetch_from(&url, &d.0, &stop, &tell), Err(Fail::Stopped));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert_eq!(fs::read(m.part(&d.0)).unwrap(), &BODY[..5]);
+        drop(go);
         server.join().unwrap();
         fs::write(WORDS.part(&d.0), b"half").unwrap();
         assert_eq!(space(&d.0), 4);

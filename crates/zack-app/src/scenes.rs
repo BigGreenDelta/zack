@@ -98,6 +98,7 @@ fn adding(s: &mut State, items: Vec<(&str, Stage)>) {
     at(s, [Act::Go(Screen::Wiki), Act::Adding(Add::Open(None))]);
     let item = |(id, (name, stage)): (usize, (&str, Stage))| Item {
         id: id as u64,
+        page: zack_proto::Id::from_u128(id as u128),
         name: name.into(),
         stage,
         stop: Default::default(),

@@ -902,7 +902,7 @@ impl State {
                 for (key, text) in pages.into_iter().rev() {
                     let p = find(self, &key)?;
                     if (&p.name, &p.md) != (&text.title, &text.md) {
-                        stays = Some(t!("voice.is_in_use_now", name = p.name));
+                        stays = Some(t!("voice.page_stays", name = p.name));
                         continue;
                     }
                     self.drop_page(&p.id);

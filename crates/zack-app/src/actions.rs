@@ -98,7 +98,7 @@ pub fn rows(s: &State, on: &On) -> Vec<Row> {
                 keep,
             ));
             out.push(Row {
-                also: t!("voice.files_also"),
+                also: t!("voice.words_for_documents"),
                 ..row(
                     &icons::PAGE,
                     t!("voice.add_documents"),
@@ -492,7 +492,7 @@ fn app(s: &State) -> Vec<Row> {
             )
         },
         Row {
-            also: t!("voice.files_also"),
+            also: t!("voice.words_for_documents"),
             ..c(
                 &icons::PAGE,
                 t!("voice.add_documents_to_the_wiki"),
@@ -628,7 +628,7 @@ fn app(s: &State) -> Vec<Row> {
     if s.speech.space > 0 {
         let name = t!("voice.remove_the_speech_model", size = mb(s.speech.space));
         v.push(Row {
-            also: "microphone dictation voice",
+            also: t!("voice.words_for_speech"),
             ..c(&icons::MIC, &name, "", Act::Voice(Voice::Remove))
         });
     }

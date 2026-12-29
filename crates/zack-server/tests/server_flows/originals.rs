@@ -95,6 +95,23 @@ async fn only_the_owner_of_a_page_adds_its_original_and_only_once() {
         WORDS
     );
 
+    // A file whose page never came goes after a day, and the one with a page stays.
+    keep(&lab, &app, Id::new_v4(), "lost.pdf", WORDS)
+        .await
+        .is(200);
+    let files = "SELECT count(*) FROM files WHERE workspace_id=$1";
+    assert_eq!(lab.count(files).await, 2);
+    sqlx::query(
+        "UPDATE files SET created_at=created_at - interval '48 hours',
+            deleted_at=deleted_at - interval '48 hours' WHERE workspace_id=$1",
+    )
+    .bind(lab.ws)
+    .execute(&lab.pool)
+    .await
+    .unwrap();
+    keep(&lab, &app, page, "a.pdf", WORDS).await.is(200);
+    assert_eq!(lab.count(files).await, 1);
+
     // A copied sign-in has no key to sign with, and a browser does not send files.
     let target = format!("{}?name=b.pdf", original::path(Id::new_v4()));
     let bare = Request::put(&target).header(header::AUTHORIZATION, app.bearer());
@@ -108,6 +125,5 @@ async fn only_the_owner_of_a_page_adds_its_original_and_only_once() {
     keep(&lab, &app, Id::new_v4(), "b.pdf", &large)
         .await
         .is(413);
-    let files = "SELECT count(*) FROM files WHERE workspace_id=$1";
     assert_eq!(lab.count(files).await, 1);
 }

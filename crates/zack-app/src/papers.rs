@@ -154,7 +154,15 @@ fn paper(name: String, bytes: Vec<u8>) -> Result<Paper, Why> {
                 without = look.map_err(pdf)?.pages_needing_ocr;
             }
             pictures = (without, read.page_count);
-            read.markdown.unwrap_or_default()
+            match read.markdown.filter(|m| !m.trim().is_empty()) {
+                Some(md) => md,
+                // Beside scanned pages it may give up on all of them. Page by page it does not.
+                None => {
+                    let all = pdf_inspector::extract_pages_markdown_mem(&bytes, None);
+                    let all = all.map_err(pdf)?.pages.into_iter().map(|p| p.markdown);
+                    all.collect::<Vec<_>>().join("\n\n")
+                }
+            }
         }
         "md" | "markdown" => {
             let text = words(&bytes).replace("\r\n", "\n");
@@ -239,10 +247,10 @@ fn named(html: &str) -> Option<String> {
 pub fn size(bytes: u64) -> String {
     let kb = bytes.div_ceil(1024);
     match kb {
-        0..1024 => t!("voice.kb", n = kb),
+        0..1024 => format!("{kb} KB"),
         _ => {
-            let tenths = (bytes as f64 / (1024.0 * 1024.0) * 10.0).round() as u64;
-            t!("voice.mb_tenths", whole = tenths / 10, tenth = tenths % 10)
+            let mb = format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0));
+            mb.replace('.', t!("voice.decimal_point"))
         }
     }
 }

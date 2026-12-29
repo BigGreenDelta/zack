@@ -18,6 +18,9 @@ pub(crate) struct Leave {
     warning: Option<Warning>,
     /// The message that said why the window stays.
     said: Option<u64>,
+    /// Zack ends once the spoken words are written: the way out, none for a signal, and the message
+    /// that says so.
+    waits: Option<(Option<QuitReason>, u64)>,
     /// Held shared by every window process of this device. An update needs it alone, because the
     /// updater ends the others. Without it Zack runs, but does not update itself.
     here: Option<Arc<Held>>,
@@ -241,6 +244,22 @@ pub(super) fn poll(s: &mut State) -> bool {
 
 /// `App::on_quit_request_with_reason`. Also when the system logs out: it asks, and takes a no.
 pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitResponse {
+    if s.voice_ends() {
+        let before = s.shell.leave.waits.take();
+        let shown = s.toast.as_ref().map(|t| t.id);
+        // An update starts Zack again and can wait. Whoever asks a second time does not want to.
+        let again = before.is_some_and(|w| w.0 == Some(reason) && Some(w.1) == shown);
+        if !again || reason.is_update() {
+            let why = match reason.is_update() {
+                true => t!("voice.restart_waits"),
+                false => t!("voice.quit_waits"),
+            };
+            s.shell.leave.waits = stay(s, why.into(), tx).map(|id| (Some(reason), id));
+            return QuitResponse::Defer;
+        }
+        s.voice_forget();
+    }
+    s.shell.leave.waits = None;
     // Ends a warning that is about something else by now.
     poll(s);
     let before = s.shell.leave.warning.take();
@@ -276,9 +295,40 @@ pub(crate) fn quit(s: &mut State, reason: QuitReason, tx: &mut Tx) -> QuitRespon
     QuitResponse::Defer
 }
 
+/// Goes on with the end that waited for spoken words. They are in their field now, or in a draft.
+pub(crate) fn finish(s: &mut State, tx: &mut Tx) -> bool {
+    if s.shell.leave.waits.is_none() || s.voice_writes() {
+        return false;
+    }
+    // Somebody speaks again, so they stay.
+    if s.speech.at().is_some() && s.shell.leave.waits.is_some_and(|w| w.0.is_some()) {
+        s.shell.leave.waits = None;
+        return false;
+    }
+    let Some((way, _)) = s.shell.leave.waits.take() else {
+        return false;
+    };
+    let failed = s.voice_failed();
+    match way {
+        None => {
+            let _ = save(s);
+            tx.quit();
+        }
+        // The updater asks anew, and a person has to read why their words did not come.
+        Some(way) if failed || way.is_update() => {}
+        Some(way) => {
+            if quit(s, way, tx) == QuitResponse::Quit {
+                tx.quit();
+            }
+        }
+    }
+    true
+}
+
 /// The red button on macOS. The window only hides, so text in dialogs is safe. Edits still go to the
 /// disk: nobody expects a hidden window to hold anything back.
-pub(super) fn hide(s: &mut State, tx: &mut Tx) -> CloseResponse {
+pub(crate) fn hide(s: &mut State, tx: &mut Tx) -> CloseResponse {
+    s.voice_hidden();
     match save(s) {
         Err(e) if !s.live.as_ref().is_some_and(|l| l.gone()) => {
             stay(s, e, tx);
@@ -303,6 +353,10 @@ pub(super) fn on_signal(app: AppHandle<State>) {
             };
             end.recv().await;
             app.update(|s: &mut State, tx: &mut Tx| {
+                if s.voice_ends() {
+                    s.shell.leave.waits = Some((None, 0));
+                    return;
+                }
                 let _ = save(s);
                 tx.quit();
             });

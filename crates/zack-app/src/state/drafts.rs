@@ -258,6 +258,12 @@ impl State {
                 }
             }
         }
+        // They are only in this window. The recording is still there, but writing it down took long.
+        for i in self.adding.written() {
+            if let adding::Stage::Ready(p) | adding::Stage::Failed(_, Some(p)) = &i.stage {
+                all.add(t!("voice.transcript"), &[&i.name, &p.md]);
+            }
+        }
         for (page, t) in &self.wiki.stranded {
             all.add(t!("drafts.page"), &[page, &t.title, &t.md]);
         }

@@ -1912,6 +1912,10 @@ fn message(s: &State, x: &Toast, words: El) -> El {
             e.pr(6.0)
                 .child(quiet(t!("contacts.edit"), "", Act::EditComment(id.clone())))
         }
+        ToastAct::Copy(words) => {
+            let act = Act::Voice(crate::state::voice::Voice::Copy(words.clone()));
+            e.pr(6.0).child(quiet(t!("voice.copy"), "", act))
+        }
         ToastAct::Retry(k) => {
             e.pr(6.0)
                 .child(quiet(t!("overlays.retry"), "", Act::Retry(k.clone())))
