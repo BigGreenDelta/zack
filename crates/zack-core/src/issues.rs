@@ -1378,7 +1378,9 @@ pub async fn issue_create(
     )?;
     let saved = insert(tx, &viewer, &issue, input.evidence.as_ref()).await?;
     record(tx, call, "issue.create", None, &saved).await?;
-    Ok(IssueOrProposal::Issue { value: saved.issue })
+    Ok(IssueOrProposal::Issue {
+        value: saved.issue.into(),
+    })
 }
 
 /// The issue after a partial change. An explicit null clears, an absent field stays.
@@ -1570,7 +1572,9 @@ pub async fn issue_update(
         return Err(wrong("evidence"));
     }
     record(tx, call, "issue.update", Some(&old), &saved).await?;
-    Ok(IssueOrProposal::Issue { value: saved.issue })
+    Ok(IssueOrProposal::Issue {
+        value: saved.issue.into(),
+    })
 }
 
 pub async fn issue_transition(
