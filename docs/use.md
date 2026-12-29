@@ -67,6 +67,18 @@ On Windows, Zack works with Claude Code, Codex and OpenCode installed for Window
 
 On a phone, open your server in the browser. There you can read and decide.
 
+## Settings
+
+**Settings** in the sidebar, or <kbd>G</kbd> <kbd>S</kbd>, has everything that you set once: your account, the team, the look and the icon, notifications, the morning mail, and which parts of Zack your company uses. An owner or an admin turns off a part that nobody needs. It then leaves the sidebar, <kbd>⌘K</kbd> and the search of the agents. Nothing in it is deleted, and turning it on brings all of it back.
+
+**LeStack** is a set of skills that make agents better at planning, checking and finishing. Zack asks once whether to take it along. `zack lestack on` and `zack lestack off` do the same. Zack fetches it from its public repository at one fixed version and checks every file. A skill of yours with the same name stays as it is.
+
+**The morning mail** lists what waits for you, what is due, and what your agents finished. It comes on workdays, only if you turn it on, and not on a morning with nothing to say.
+
+## Report a bug
+
+`zack report` prints what a bug report needs: versions, system, whether the server answers, and which agents are connected. It has no names, addresses or keys. Read it, then paste it into a new issue. Zack sends nothing by itself.
+
 ## Give agents a key
 
 1. Open **Keys** in the browser, at `/keys` on your server, and make a collection, which is a group of keys. Tick who may ask for its keys and who may release them. At first only you may release them.

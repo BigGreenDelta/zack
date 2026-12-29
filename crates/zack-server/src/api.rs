@@ -23,7 +23,7 @@ use zack_core::{
 };
 use zack_proto::{
     ApiError, ApiReply, Card, ErrorCode, Id, Input, KNOWS, Kind, OpChannel, Operation, OpsInput,
-    Proposal, Rev, Seq, leave_out, operation, ops_for_agents,
+    Proposal, Rev, Seq, leave_out, operation, ops_for_agents, parts,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -110,6 +110,12 @@ pub(crate) async fn run(
     if !caller.permits(op) || !caller.may_send(&input) {
         return Err(ErrorCode::Forbidden);
     }
+    let mut input = input;
+    let off = match &input {
+        Input::Search(_) | Input::Ops(_) => hidden(app, caller).await?,
+        _ => vec![],
+    };
+    let nothing_left = matches!(&mut input, Input::Search(v) if !parts::narrow(v, &off));
     let read = op.kind == Kind::Read;
     // Taken before a read, so the data is at least as new as its sequence.
     let before = if read {
@@ -119,13 +125,20 @@ pub(crate) async fn run(
     };
     if let Input::Ops(input) = &input {
         let told = if mcp {
-            ops_for_agents(input).ok_or(ErrorCode::NotFound)?
+            ops_for_agents(input, &off).ok_or(ErrorCode::NotFound)?
         } else {
             let page = sync::ops(caller.principal, input)?;
             serde_json::to_value(page).map_err(|_| ErrorCode::Unavailable)?
         };
         return Ok(Reply {
             data: Output::Public(told),
+            seq: before.unwrap_or_default(),
+            event: None,
+        });
+    }
+    if nothing_left {
+        return Ok(Reply {
+            data: Output::Public(serde_json::json!({ "items": [], "total_count": 0 })),
             seq: before.unwrap_or_default(),
             event: None,
         });
@@ -148,6 +161,12 @@ pub(crate) async fn run(
             event: None,
         }),
     }
+}
+/// The parts that this company does not use.
+async fn hidden(app: &App, caller: &Caller) -> Result<Vec<parts::Part>, ErrorCode> {
+    let p = caller.principal;
+    let mut tx = app.scoped(p.workspace, p.actor).await?;
+    zack_core::parts::off(&mut tx, p.workspace).await
 }
 /// The answer to a committed write, with the sequence and event its receipt keeps.
 async fn written(app: &App, caller: &Caller, data: Output, key: &str) -> Result<Reply, ErrorCode> {

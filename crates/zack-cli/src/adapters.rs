@@ -568,26 +568,26 @@ fn install_client(
     Ok(outcome)
 }
 
+/// Where the agents that are installed here look for skills.
+pub fn skill_folders(homes: &Homes) -> Vec<(&'static str, PathBuf)> {
+    let gemini = homes.home.join(".gemini");
+    let opencode = homes.config.join("opencode");
+    let all = [
+        ("Claude Code", &homes.claude, homes.claude.join("skills")),
+        ("Codex", &homes.codex, homes.codex.join("skills")),
+        ("Antigravity", &gemini, gemini.join("config/skills")),
+        ("OpenCode", &opencode, opencode.join("skills")),
+    ];
+    let here = all.into_iter().filter(|(_, marker, _)| marker.is_dir());
+    here.map(|(name, _, root)| (name, root)).collect()
+}
+
 /// Installs the base skill once per distinct root. A file with other content stays as it is
 /// unless an earlier `zack connect` wrote exactly that content.
 pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
-    let gemini = homes.home.join(".gemini");
-    let opencode = homes.config.join("opencode");
     let mut seen = BTreeSet::new();
     let mut reports = vec![];
-    for (name, marker, root) in [
-        (
-            "Claude Code skill",
-            &homes.claude,
-            homes.claude.join("skills"),
-        ),
-        ("Codex skill", &homes.codex, homes.codex.join("skills")),
-        ("Antigravity skill", &gemini, gemini.join("config/skills")),
-        ("OpenCode skill", &opencode, opencode.join("skills")),
-    ] {
-        if !marker.is_dir() {
-            continue;
-        }
+    for (name, root) in skill_folders(homes) {
         let dir = root.join("zack");
         let result = receipt.folder(&dir).and_then(|()| {
             let path = os::canonicalize(&dir).at("cannot open")?.join("SKILL.md");
@@ -686,8 +686,22 @@ pub fn remove_clients(receipt: &Receipt) -> Result<Vec<Gone>> {
         forget()?;
     }
     receipt.take(What::Skill, &mut say)?;
+    receipt.take(What::LeStack, &mut say)?;
     receipt.settle(&mut say)?;
     Ok(gone)
+}
+/// The clients on this computer, and whether Zack has put its entry there.
+pub fn connected(homes: &Homes, receipt: &Receipt) -> Vec<(&'static str, bool)> {
+    let mut all: Vec<(&'static str, bool)> = vec![];
+    for target in targets(homes, receipt) {
+        let spot = Spot::of(&target.path);
+        let has = spot.is_ok_and(|spot| listed(receipt, spot.place()).is_some());
+        match all.iter_mut().find(|(name, _)| *name == target.name) {
+            Some((_, yes)) => *yes |= has,
+            None => all.push((target.name, has)),
+        }
+    }
+    all
 }
 /// Entries that start Zack although nothing on the list says so. Only looks, and into every file
 /// that a client may read.

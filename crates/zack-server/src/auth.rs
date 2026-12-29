@@ -8,7 +8,7 @@
 use crate::{
     App, AppRef, Problem, db, fields, is_json, is_loopback, json,
     keys::{b64, random, same, sha256, unb64},
-    mail::{self, Mail},
+    mail::{self, Body, Mail},
     nearest, not_json, peer_ip,
     private::Owner,
     read, text,
@@ -770,10 +770,12 @@ pub(crate) async fn start_login(
     }
     let code_mail = Mail {
         subject: &format!("{code} is your Zack code"),
-        title: &code,
-        line: "Your code for Zack. It works once, for 10 minutes. Not you? Ignore this mail.",
+        title: "Your code for Zack",
+        line: "Type it on the page that asked for it, or press the button on this device.",
+        body: Body::Code(&code),
         button: link.as_ref().map_or("Open Zack", |_| "Sign in"),
         link: link.as_deref().unwrap_or(&app.core.public_origin),
+        foot: "The code works once, for 10 minutes. You did not ask for it? Then ignore this mail.",
     };
     mail::send(app, id, &email, &code_mail);
     Ok(id)

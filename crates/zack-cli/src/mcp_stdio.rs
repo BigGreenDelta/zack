@@ -94,6 +94,19 @@ impl Server {
         slot.clone()
     }
 
+    /// The parts of Zack that this company does not use. Nobody waits long for it.
+    async fn hidden(&self) -> Vec<zack_proto::parts::Part> {
+        let Ok(client) = self.client() else {
+            return vec![];
+        };
+        let ask = client.route(reqwest::Method::GET, "/api/v1/settings");
+        let told = tokio::time::timeout(std::time::Duration::from_secs(3), ask).await;
+        let told = told.ok().and_then(Result::ok).unwrap_or_default();
+        let off = told["off"].as_array().or(told["data"]["off"].as_array());
+        let names = off.into_iter().flatten().filter_map(Value::as_str);
+        names.filter_map(zack_proto::parts::Part::parse).collect()
+    }
+
     /// Removes expired results of the profile this process opened, if any.
     fn sweep(&self) {
         let slot = self.client.lock().unwrap_or_else(PoisonError::into_inner);
@@ -313,7 +326,12 @@ impl Server {
         if op.name == "ops" {
             let input: OpsInput = serde_json::from_value(input)
                 .map_err(|_| Error::invalid("ops takes name, kind and output."))?;
-            let told = ops_for_agents(&input)
+            // Offline it names everything, which costs an agent a few words and nothing else.
+            let off = match input.name {
+                None => self.hidden().await,
+                Some(_) => vec![],
+            };
+            let told = ops_for_agents(&input, &off)
                 .ok_or_else(|| Error::invalid("Unknown operation. ops with {} names all."))?;
             return Ok(json!({ "data": told }));
         }

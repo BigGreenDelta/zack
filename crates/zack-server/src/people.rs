@@ -11,7 +11,7 @@ use crate::{
     auth::{self, Caller},
     db,
     keys::{b64, random, sha256},
-    mail::{self, Mail},
+    mail::{self, Body, Mail},
     oauth, set_scope,
 };
 use axum::http::{HeaderValue, request::Parts};
@@ -456,9 +456,11 @@ impl Team {
             let invitation = Mail {
                 subject: &format!("{me} invited you to Zack"),
                 title: &format!("{me} invited you"),
-                line: "This link is only for you. It works once, for 7 days.",
+                line: "Zack is where your team and its agents work on the same issues.",
+                body: Body::Nothing,
                 button: "Join Zack",
                 link: &link,
+                foot: "This link is only for you. It works once, for 7 days.",
             };
             mail::send(app, Id::new_v4(), email, &invitation);
         }

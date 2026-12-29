@@ -1310,7 +1310,7 @@ fn a_link_to_a_missing_file_stops_only_its_own_client() {
     let codex = fs::read_to_string(home.0.join(".codex/config.toml")).unwrap();
     assert!(codex.contains(PROFILE), "the others go on");
     let skills = install_skills(&homes, &bench.store);
-    assert_eq!(why(&skills, "Codex skill"), text);
+    assert_eq!(why(&skills, "Codex"), text);
     for link in [&cursor, &opencode.join("opencode.jsonc"), &skill] {
         assert_eq!(fs::read_link(link).unwrap(), missing);
     }

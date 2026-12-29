@@ -1273,6 +1273,7 @@ const KINDS: &[(&str, &str)] = &[
     ("memory_edge", "memory_edges"),
     ("key_collection", "key_collections"),
     ("connector", "connectors"),
+    ("workspace_parts", "workspace_parts"),
 ];
 
 /// Project records as this viewer sees them now. Hidden and missing ids are simply absent.
@@ -1351,6 +1352,10 @@ async fn rows(
         "connector" => each!(
             crate::connectors::readable(tx, viewer.workspace, ids).await?,
             Connector
+        ),
+        "workspace_parts" => each!(
+            crate::parts::rows(tx, viewer.workspace, ids).await?,
+            WorkspaceParts
         ),
         "page" => each!(
             zack_memory::pages::current(tx, auth_of(viewer), ids).await?,
@@ -1746,6 +1751,11 @@ async fn versions(
         "connector" => each!(
             crate::connectors::readable(tx, workspace, ids).await?,
             Connector,
+            |_: &_| everyone()
+        ),
+        "workspace_parts" => each!(
+            crate::parts::rows(tx, workspace, ids).await?,
+            WorkspaceParts,
             |_: &_| everyone()
         ),
         "saved_view" => each!(

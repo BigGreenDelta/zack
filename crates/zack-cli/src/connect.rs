@@ -201,6 +201,9 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         )?;
     }
     let mut problems = vec![];
+    // An agent that is new here gets the skills too, and after an update all get the newer ones.
+    let lestack = crate::lestack::follow(store, &options.homes).await;
+    problems.extend(lestack.err().map(|e| e.to_string()));
     match runner {
         None => {}
         Some(Ok(text)) => say(json!({"event":"cleaned","text":text}), text)?,
@@ -403,8 +406,7 @@ fn summary(reports: &[Report], cleaned: &[Cleaned], skills: &[Report]) -> Vec<Li
                 false => format!(", {removed}"),
             };
             let mut text = parts.join(", ") + &removed;
-            let skill = format!("{name} skill");
-            let own = skills.iter().filter(|r| r.name == skill && !r.ok());
+            let own = skills.iter().filter(|r| r.name == name && !r.ok());
             let useful = connected && old.is_empty();
             for note in old
                 .into_iter()

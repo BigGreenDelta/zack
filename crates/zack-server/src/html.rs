@@ -1,6 +1,7 @@
 //! The phone companion: plain forms without script, each page far below 50 kB.
 //! GET only displays. POST checks origin, CSRF, identity, revision and expiry.
 mod agents;
+pub(crate) mod digest;
 mod home;
 mod keys;
 pub(crate) mod mark;

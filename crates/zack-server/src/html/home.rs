@@ -515,6 +515,19 @@ pub(super) fn chip(kind: &str) -> &'static str {
         _ => "Proposal",
     }
 }
+/// What a row of `needs` asks, in one sentence.
+pub(super) fn question(row: &PgRow) -> String {
+    let text = |name: &str| row.get::<Option<String>, _>(name).unwrap_or_default();
+    let (receiver, title) = (text("receiver"), text("title"));
+    let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
+    match row.get("kind") {
+        "key" => key_question(&receiver, keys),
+        "handoff" => release_question(&receiver),
+        "ask" | "review" => title,
+        "approval" => APPROVAL_QUESTION.into(),
+        op => proposal_question(op, &title, Some(&title), row.get("replaces")),
+    }
+}
 async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode> {
     let rows = needs(tx, viewer, ROWS).await?;
     let empty = "All clear. Nothing waiting on you.";
@@ -522,17 +535,8 @@ async fn needs_you(tx: &mut Tx<'_>, viewer: &Viewer) -> Result<String, ErrorCode
     let more = "And # more in the Zack app.";
     Ok(list(&rows, total, 8_000, empty, more, |row| {
         let text = |name: &str| row.get::<Option<String>, _>(name);
-        let receiver = text("receiver").unwrap_or_default();
-        let title = text("title").unwrap_or_default();
-        let keys = usize::try_from(row.get::<i32, _>("keys")).unwrap_or_default();
         let kind = row.get("kind");
-        let title = match kind {
-            "key" => key_question(&receiver, keys),
-            "handoff" => release_question(&receiver),
-            "ask" | "review" => title,
-            "approval" => APPROVAL_QUESTION.into(),
-            op => proposal_question(op, &title, Some(&title), row.get("replaces")),
-        };
+        let title = question(row);
         let number = row.get::<Option<i64>, _>("number");
         Item {
             href: place(row),

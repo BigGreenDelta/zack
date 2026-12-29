@@ -319,6 +319,11 @@ async fn status(store: &Store, id: &str, socket: &Path) -> Result<Listener> {
         Ok(Listener::Outdated)
     }
 }
+/// Whether the listener of this profile answers.
+pub async fn runs(store: &Store, id: &str) -> bool {
+    let found = status(store, id, &store.socket(id)).await;
+    matches!(found, Ok(Listener::Ready(_)))
+}
 async fn wait_ready(store: &Store, id: &str, socket: &Path) -> Option<Value> {
     for _ in 0..50 {
         if let Ok(Listener::Ready(status)) = status(store, id, socket).await {
