@@ -91,7 +91,7 @@ pub fn read(text: &str, known: impl Fn(&Task) -> bool) -> Result<Found, &'static
     let mut rows = rows(text).into_iter();
     // Some lines about the file stand above its columns.
     let head = rows.find(|r| r.iter().any(|c| c == "Title") && r.iter().any(|c| c == "List Name"));
-    let head = head.ok_or("This is not a TickTick backup.")?;
+    let head = head.ok_or(t!("linear-edit.this_is_not_a_ticktick_backup"))?;
     let at: HashMap<&str, usize> = head.iter().map(|c| c.trim()).zip(0..).collect();
     let mut found = Found::default();
     let mut tasks = vec![];
@@ -209,7 +209,7 @@ impl State {
     /// Shows what a file holds. Nothing is made yet.
     pub fn look_into(&mut self, path: &Path) {
         let read_all = || match std::fs::metadata(path) {
-            Ok(m) if m.len() > SIZE => Err("This file is too large for a TickTick backup.".into()),
+            Ok(m) if m.len() > SIZE => Err(t!("linear-edit.this_file_is_too_large_for").into()),
             Ok(_) => std::fs::read(path).map_err(|e| e.to_string()),
             Err(e) => Err(e.to_string()),
         };
@@ -294,8 +294,8 @@ impl State {
             inputs.push(json!({"id": new, "mode": zack_proto::Mode::Commit, "fields": fields}));
         }
         let told = match issues.len() {
-            1 => "1 private issue added".to_string(),
-            n => format!("{n} private issues added"),
+            1 => t!("linear-edit.1_private_issue_added").to_string(),
+            n => t!("linear-edit.private_issues_added", n = n),
         };
         self.change(told, |db| {
             for i in issues {
@@ -312,7 +312,7 @@ impl State {
     }
     pub(super) fn import_dialog(&self, tx: &mut Tx) {
         let options = rune::FileDialogOptions {
-            title: "Choose a TickTick backup".into(),
+            title: t!("linear-edit.choose_a_ticktick_backup").into(),
             ..Default::default()
         };
         tx.open_files(options, |s: &mut Self, found, _| match found {

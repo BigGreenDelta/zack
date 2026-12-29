@@ -527,13 +527,8 @@ impl Legacy {
     pub fn notice(&self) -> String {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         match self.unsent {
-            Some(n) => format!(
-                "{n} unsent offline edit{} found in legacy cache {name} — export or inspect before discarding",
-                if n == 1 { "" } else { "s" }
-            ),
-            None => format!(
-                "Legacy cache {name} cannot be read and may hold unsent offline edits — inspect before discarding"
-            ),
+            Some(n) => tn!("store.unsent_in_legacy_cache", n, name = name),
+            None => t!("store.legacy_cache_cannot_be_read", name = name),
         }
     }
 }

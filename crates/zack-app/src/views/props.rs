@@ -8,6 +8,7 @@ use crate::state::props::{Choice, Do, Has, Kind, Link, Mark, Sheet};
 use crate::state::{Act, Overlay, Prop, State};
 use crate::theme::Tokens;
 use rune::{Align, El, Icon, ScrollSpec, Side as Edge, col, el, row, text_input};
+use zack_i18n::worded;
 
 fn open(kind: Kind, i: &Issue) -> Act {
     Act::Props(Do::Open(kind, vec![i.id.clone()]))
@@ -28,7 +29,7 @@ pub fn chips(s: &State, i: &Issue) -> El {
         prop_chip(s, format!("prop-{key}"), name, g, l, open(kind, i))
     };
     let st = if i.canceled() {
-        "Canceled"
+        t!("state.canceled")
     } else {
         i.st.name()
     };
@@ -37,7 +38,7 @@ pub fn chips(s: &State, i: &Issue) -> El {
         .gap(6.0)
         .child(menu(Prop::Status, issue_ring(t, i), st));
     if i.prio > 0 {
-        let name = PRIORITY[usize::from(i.prio.min(4))];
+        let name = &worded(PRIORITY[usize::from(i.prio.min(4))]);
         e = e.child(menu(Prop::Priority, prio(t, i.prio), name));
     }
     if !i.who.is_empty() {
@@ -47,30 +48,54 @@ pub fn chips(s: &State, i: &Issue) -> El {
         e = e.child(menu(Prop::Project, bead(t, p.bead), &p.name));
     }
     if let Some(d) = &i.planned {
-        let text = format!("Starts {}", d.label);
+        let text = t!("linear-edit.starts_3", a = worded(&d.label));
         let g = small(&icons::CLOCK);
-        e = e.child(sheet("Planned", "Start date", g, &text, Kind::Planned));
+        e = e.child(sheet(
+            t!("linear-edit.planned"),
+            t!("overlays.start_date"),
+            g,
+            &text,
+            Kind::Planned,
+        ));
     }
     if let Some(d) = &i.due {
         let late = d.day < s.db.timeline.today && i.st != St::Done;
         let ink = if late { t.needs.ink } else { t.ink3 };
         let g = ic(&icons::CALENDAR, 14.0, ink);
-        e = e.child(menu(Prop::Due, g, &d.label));
+        e = e.child(menu(Prop::Due, g, &worded(&d.label)));
     }
     if !i.labels.is_empty() {
         let names = i.labels.join(", ");
         let g = small(&icons::TAG);
-        e = e.child(sheet("Labels", "Labels", g, &names, Kind::Labels));
+        e = e.child(sheet(
+            t!("linear-edit.labels"),
+            t!("linear-edit.labels"),
+            g,
+            &names,
+            Kind::Labels,
+        ));
     }
     let project = s.db.project(&i.project);
     let milestone = project.and_then(|p| p.milestones().find(|m| m.id == i.milestone));
     if let Some(m) = milestone {
         let g = small(&icons::MILESTONE);
-        e = e.child(sheet("Milestone", "Milestone", g, &m.name, Kind::Milestone));
+        e = e.child(sheet(
+            t!("linear-edit.milestone"),
+            t!("linear-edit.milestone"),
+            g,
+            &m.name,
+            Kind::Milestone,
+        ));
     }
     if let Some(c) = s.db.cycles.iter().find(|c| c.id == i.cycle) {
         let g = small(&icons::CYCLE);
-        e = e.child(sheet("Cycle", "Cycle", g, &c.name, Kind::Cycle));
+        e = e.child(sheet(
+            t!("linear-edit.cycle"),
+            t!("linear-edit.cycle"),
+            g,
+            &c.name,
+            Kind::Cycle,
+        ));
     }
     if !i.draft {
         let plus = el()
@@ -83,8 +108,8 @@ pub fn chips(s: &State, i: &Issue) -> El {
             .child(ic(&icons::PLUS, 14.0, t.ink3))
             .key("prop-more")
             .role("button")
-            .label("All properties");
-        let plus = tip(plus, "All properties").on_press(on(open(Kind::All, i)));
+            .label(t!("linear-edit.all_properties"));
+        let plus = tip(plus, t!("linear-edit.all_properties")).on_press(on(open(Kind::All, i)));
         e = e.child(focusable(plus, t));
     }
     col().mt(14.0).gap(8.0).child(e).children(runs_out(s, i))
@@ -94,9 +119,9 @@ pub fn chips(s: &State, i: &Issue) -> El {
 fn runs_out(s: &State, i: &Issue) -> Option<El> {
     let t = &s.t;
     let text = match s.runs_out(i)? {
-        0 => "Canceled today".to_string(),
-        1 => "Canceled tomorrow".into(),
-        n => format!("Canceled in {n} days"),
+        0 => t!("linear-edit.canceled_today").to_string(),
+        1 => t!("linear-edit.canceled_tomorrow").into(),
+        n => t!("linear-edit.canceled_in_days", n = n),
     };
     let e = row()
         .key("runs-out")
@@ -106,7 +131,7 @@ fn runs_out(s: &State, i: &Issue) -> Option<El> {
         .child(txt(text, num(BODY), t.ink2));
     Some(if s.keeps_alive(i) {
         let act = Act::Props(Do::Keep(vec![i.id.clone()]));
-        e.child(ghost(t, "Keep 7 days", t.ink, act).key("keep-issue"))
+        e.child(ghost(t, t!("linear-edit.keep_7_days"), t.ink, act).key("keep-issue"))
     } else {
         e
     })
@@ -126,7 +151,7 @@ pub fn children(s: &State, i: &Issue) -> Option<El> {
     let done = subs.iter().filter(|x| x.st == St::Done).count();
     let note = match subs.len() {
         0 => String::new(),
-        n => format!("{done} of {n}"),
+        n => t!("linear-edit.of", done = done, n = n),
     };
     // With a key each, the field below keeps the focus when a line comes in above it.
     let rows = subs.iter().map(|x| {
@@ -138,7 +163,7 @@ pub fn children(s: &State, i: &Issue) -> Option<El> {
             .child(gap())
             .children((!x.who.is_empty()).then(|| badge(s, &x.who)))
     });
-    let e = section(s, "Sub-issues", &note)
+    let e = section(s, t!("inspector.sub_issues"), &note)
         .key("children")
         .children(rows);
     if i.draft {
@@ -149,8 +174,8 @@ pub fn children(s: &State, i: &Issue) -> Option<El> {
         let left = id.clone();
         let input = text_input(&s.props.sub, BODY)
             .key("sub-title")
-            .label("New sub-issue")
-            .placeholder("Title, Enter adds it", t.ink3)
+            .label(t!("linear-edit.new_sub_issue"))
+            .placeholder(t!("linear-edit.title_enter_adds_it"), t.ink3)
             .color(t.ink)
             .on_edit(|s: &mut State| &mut s.props.sub)
             .on_input_change(|s: &mut State, _| s.keep_begun())
@@ -181,13 +206,15 @@ pub fn children(s: &State, i: &Issue) -> Option<El> {
         // A title somebody began here waits where it was typed.
         let e = match begun {
             Some(title) => e
-                .label(format!("Go on with {title}, not added yet"))
+                .label(t!("linear-edit.go_on_with_not_added_yet", title = title))
                 .child(cut(title, BODY, t.ink2))
                 .child(gap())
-                .child(txt("Not added yet", META, t.ink3)),
-            None => e
-                .label("Add sub-issue")
-                .child(txt("Add sub-issue", BODY, t.ink3)),
+                .child(txt(t!("linear-edit.not_added_yet"), META, t.ink3)),
+            None => e.label(t!("linear-edit.add_sub_issue")).child(txt(
+                t!("linear-edit.add_sub_issue"),
+                BODY,
+                t.ink3,
+            )),
         };
         focusable(e.on_press(on(Act::Props(Do::Adding(id)))), t)
     }))
@@ -214,33 +241,33 @@ pub fn relations(s: &State, i: &Issue) -> Option<El> {
     let mut all: Vec<(&'static Icon, &str, &Issue, Do)> = vec![];
     if let Some(x) = s.db.issue(&i.parent) {
         let act = Do::Parent(me(), String::new());
-        all.push((&icons::SUB, "Part of", x, act));
+        all.push((&icons::SUB, t!("linear-edit.part_of"), x, act));
     }
     for x in s.db.blockers(&i.id) {
         let act = link(Link::Blocks, vec![x.id.clone()], me());
-        all.push((&icons::BLOCK, "Blocked by", x, act));
+        all.push((&icons::BLOCK, t!("inspector.blocked_by"), x, act));
     }
     for x in all_of(&i.blocks) {
         let act = link(Link::Blocks, me(), vec![x.id.clone()]);
-        all.push((&icons::RIGHT, "Blocks", x, act));
+        all.push((&icons::RIGHT, t!("inspector.blocks"), x, act));
     }
     for x in all_of(&i.relates) {
         let act = link(Link::Relates, me(), vec![x.id.clone()]);
-        all.push((&icons::LINK, "Relates to", x, act));
+        all.push((&icons::LINK, t!("linear-edit.relates_to_2"), x, act));
     }
     if let Some(x) = s.db.issue(&i.duplicate) {
         let act = link(Link::Duplicate, me(), vec![x.id.clone()]);
-        all.push((&icons::COPY, "Duplicate of", x, act));
+        all.push((&icons::COPY, t!("linear-edit.duplicate_of_2"), x, act));
     }
     for x in s.db.issues.iter().filter(|x| x.duplicate == i.id) {
         let act = link(Link::Duplicate, vec![x.id.clone()], me());
-        all.push((&icons::COPY, "Duplicate", x, act));
+        all.push((&icons::COPY, t!("wiki.duplicate"), x, act));
     }
     if all.is_empty() {
         return None;
     }
     let rows = all.into_iter().map(|(g, word, x, act)| {
-        let name = format!("Remove “{word} {}”", x.called());
+        let name = t!("linear-edit.remove", word = word, a = x.called());
         let e = line(s, &x.id)
             .pr(2.0)
             .hover_group()
@@ -262,7 +289,11 @@ pub fn relations(s: &State, i: &Issue) -> Option<El> {
         let away = icon_button(t, &icons::X, &name, Act::Props(act));
         e.child(away.group_opacity(0.0, 1.0))
     });
-    Some(section(s, "Relations", "").key("relations").children(rows))
+    Some(
+        section(s, t!("inspector.relations"), "")
+            .key("relations")
+            .children(rows),
+    )
 }
 
 // ── The window ─────────────────────────────────────────────────────────────
@@ -364,11 +395,11 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
 fn nothing(s: &State, x: &Sheet) -> &'static str {
     let typed = !s.props.find.text.trim().is_empty();
     match x.kind {
-        Kind::Planned => "No day in that. Try friday or 9 jan",
-        Kind::Labels => "No labels yet. Type a name to create one",
-        Kind::Rename(_) => "Type the new name",
-        _ if typed => "No issue like that",
-        _ => "Nothing to choose",
+        Kind::Planned => t!("linear-edit.no_day_in_that_try_friday"),
+        Kind::Labels => t!("linear-edit.no_labels_yet_type_a_name"),
+        Kind::Rename(_) => t!("linear-edit.type_the_new_name"),
+        _ if typed => t!("linear-edit.no_issue_like_that"),
+        _ => t!("linear-edit.nothing_to_choose"),
     }
 }
 
@@ -420,7 +451,12 @@ fn choice(s: &State, x: &Sheet, c: &Choice, sel: bool, digit: Option<usize>) -> 
     }
     if ticks {
         let act = Act::Props(Do::Open(Kind::Rename(c.id.clone()), x.ids.clone()));
-        let more = icon_button(t, &icons::MORE, &format!("Rename {}, F2", c.text), act);
+        let more = icon_button(
+            t,
+            &icons::MORE,
+            &t!("linear-edit.rename_f2", a = c.text),
+            act,
+        );
         e = e.pr(2.0).hover_group().child(more.group_opacity(0.0, 1.0));
     }
     let label = match c.note.is_empty() {

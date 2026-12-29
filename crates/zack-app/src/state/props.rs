@@ -9,6 +9,7 @@ use crate::actions::Row;
 use chrono::{Datelike, Days, NaiveDate};
 use rune::{Key, KeyEvent};
 use std::collections::BTreeMap;
+use zack_i18n::worded;
 use zack_proto::when;
 
 /// A question the window can ask.
@@ -149,24 +150,24 @@ impl Sheet {
     }
     pub fn title(&self) -> &'static str {
         match self.kind {
-            Kind::All => "Properties",
-            Kind::Labels => "Labels",
-            Kind::Rename(_) => "Rename label",
-            Kind::Milestone => "Milestone",
-            Kind::Cycle => "Cycle",
-            Kind::Planned => "Start date",
-            Kind::Parent => "Sub-issue of",
+            Kind::All => t!("linear-edit.properties"),
+            Kind::Labels => t!("linear-edit.labels"),
+            Kind::Rename(_) => t!("linear-edit.rename_label"),
+            Kind::Milestone => t!("linear-edit.milestone"),
+            Kind::Cycle => t!("linear-edit.cycle"),
+            Kind::Planned => t!("overlays.start_date"),
+            Kind::Parent => t!("linear-edit.sub_issue_of_2"),
             Kind::BlockedBy => "Blocked by",
             Kind::Blocks => "Blocks",
-            Kind::Relates => "Relates to",
-            Kind::Duplicate => "Duplicate of",
+            Kind::Relates => t!("linear-edit.relates_to_2"),
+            Kind::Duplicate => t!("linear-edit.duplicate_of_2"),
         }
     }
     /// Stands in the empty field.
     pub fn hint(&self) -> &'static str {
         match self.kind {
-            Kind::Planned => "Monday, 9 Jan, in 3 days",
-            Kind::Labels => "Find or create a label",
+            Kind::Planned => t!("linear-edit.monday_9_jan_in_3_days"),
+            Kind::Labels => t!("linear-edit.find_or_create_a_label"),
             _ => self.title(),
         }
     }
@@ -331,63 +332,115 @@ pub fn rows(s: &State, ids: &[String]) -> Vec<Row> {
         act: Act::Props(act),
     };
     let ask = |kind| Do::Open(kind, ids.to_vec());
-    let day = "begin planned geplant beginn";
+    let day = t!("linear-edit.begin_planned_geplant_beginn");
     let mut out = vec![
         row(
             &icons::MORE,
-            "All properties",
+            t!("linear-edit.all_properties"),
             "",
             "edit eigenschaften",
             ask(Kind::All),
         ),
-        row(&icons::TAG, "Labels", "L", "tag", ask(Kind::Labels)),
-        row(&icons::CLOCK, "Start date", "", day, ask(Kind::Planned)),
+        row(
+            &icons::TAG,
+            t!("linear-edit.labels"),
+            "L",
+            "tag",
+            ask(Kind::Labels),
+        ),
+        row(
+            &icons::CLOCK,
+            t!("overlays.start_date"),
+            "",
+            day,
+            ask(Kind::Planned),
+        ),
     ];
     if !s.milestones_of(ids).is_empty() {
         let act = ask(Kind::Milestone);
-        out.push(row(&icons::MILESTONE, "Milestone", "", "meilenstein", act));
+        out.push(row(
+            &icons::MILESTONE,
+            t!("linear-edit.milestone"),
+            "",
+            "meilenstein",
+            act,
+        ));
     }
     if !s.cycles_of(ids).is_empty() {
         let act = ask(Kind::Cycle);
-        out.push(row(&icons::CYCLE, "Cycle", "", "sprint zyklus", act));
+        out.push(row(
+            &icons::CYCLE,
+            t!("linear-edit.cycle"),
+            "",
+            t!("linear-edit.sprint_zyklus"),
+            act,
+        ));
     }
     let private = !list.iter().all(|i| i.private);
     if list.iter().all(|i| s.owns(i)) && s.not_private(ids, private).is_none() {
         let name = if private {
-            "Make private"
+            t!("actions.make_private")
         } else {
-            "Share with everyone"
+            t!("actions.share_with_everyone")
         };
         let act = Do::Private(ids.to_vec(), private);
-        out.push(row(&icons::LOCK, name, "", "only me privat sichtbar", act));
+        out.push(row(
+            &icons::LOCK,
+            name,
+            "",
+            t!("linear-edit.only_me_privat_sichtbar"),
+            act,
+        ));
     }
     if s.expiring(ids) {
         let act = Do::Keep(ids.to_vec());
-        out.push(row(&icons::CLOCK, "Keep 7 days", "", "renew behalten", act));
+        out.push(row(
+            &icons::CLOCK,
+            t!("linear-edit.keep_7_days"),
+            "",
+            "renew behalten",
+            act,
+        ));
     }
     if let [id] = ids {
         let act = Do::Adding(id.clone());
-        out.push(row(&icons::SUB, "Add sub-issue", "", "child unter", act));
+        out.push(row(
+            &icons::SUB,
+            t!("linear-edit.add_sub_issue"),
+            "",
+            "child unter",
+            act,
+        ));
     }
     for (kind, i, name, also) in [
         (
             Kind::Parent,
             &icons::SUB,
-            "Make sub-issue of…",
+            t!("linear-edit.make_sub_issue_of"),
             "parent above",
         ),
         (
             Kind::BlockedBy,
             &icons::BLOCK,
-            "Blocked by…",
+            t!("linear-edit.blocked_by_2"),
             "waits for blockiert",
         ),
-        (Kind::Blocks, &icons::RIGHT, "Blocks…", "blockiert"),
-        (Kind::Relates, &icons::LINK, "Relates to…", "verwandt"),
+        (
+            Kind::Blocks,
+            &icons::RIGHT,
+            t!("linear-edit.blocks"),
+            "blockiert",
+        ),
+        (
+            Kind::Relates,
+            &icons::LINK,
+            t!("linear-edit.relates_to"),
+            "verwandt",
+        ),
         (
             Kind::Duplicate,
             &icons::COPY,
-            "Duplicate of…",
+            t!("linear-edit.duplicate_of"),
             "same doppelt",
         ),
     ] {
@@ -405,7 +458,7 @@ impl State {
     pub fn what(&self, ids: &[String]) -> String {
         match ids {
             [one] => self.db.called(one),
-            many => format!("{} issues", many.len()),
+            many => t!("linear-edit.issues", a = many.len()),
         }
     }
     /// The issues of `ids` that have properties. A draft waits for a yes or a no first.
@@ -436,18 +489,21 @@ impl State {
         self.settable(ids).into_iter().find_map(|i| {
             let shared = |x: &String| self.db.issue(x).is_some_and(|i| !i.private);
             if !self.owns(i) {
-                Some("Only who created it can change that".into())
+                Some(t!("linear-edit.only_who_created_it_can_change").into())
             } else if private && !i.who.is_empty() && !self.db.is_mine(&i.who) {
                 let them = verb(ids, "it", "them");
-                Some(format!("Assign {them} to yourself or your agent first"))
+                Some(t!(
+                    "linear-edit.assign_to_yourself_or_your_agent",
+                    them = them
+                ))
             } else if private && i.subs.iter().any(|x| shared(x) && !ids.contains(x)) {
-                Some("Make its sub-issues private first".into())
+                Some(t!("linear-edit.make_its_sub_issues_private_first").into())
             } else if !private
                 && !i.parent.is_empty()
                 && !shared(&i.parent)
                 && !ids.contains(&i.parent)
             {
-                Some(format!("Share {} first", self.db.called(&i.parent)))
+                Some(t!("linear-edit.share_first", a = self.db.called(&i.parent)))
             } else {
                 None
             }
@@ -579,7 +635,7 @@ impl State {
                     .collect();
                 if !find.is_empty() && !self.taken(find, "") {
                     let act = Do::NewLabel(ids.to_vec(), find.into());
-                    let text = format!("New label “{find}”");
+                    let text = t!("linear-edit.new_label", find = find);
                     out.push(Choice::new("new", icon(&icons::PLUS), text, act));
                 }
                 out
@@ -590,10 +646,10 @@ impl State {
                     return vec![];
                 }
                 let act = Do::Rename(id.clone(), find.into());
-                let text = format!("Rename to “{find}”");
+                let text = t!("linear-edit.rename_to", find = find);
                 let c = Choice::new("rename", icon(&icons::TAG), text, act);
                 vec![match self.taken(find, id) {
-                    true => c.off("Exists already"),
+                    true => c.off(t!("linear-edit.exists_already")),
                     false => c,
                 }]
             }
@@ -603,13 +659,15 @@ impl State {
                     .map(|m| {
                         let act = Do::Milestone(ids.to_vec(), m.id.clone());
                         Choice::new(&m.id, icon(&icons::MILESTONE), &m.name, act)
-                            .note(&m.date)
+                            .note(worded(&m.date))
                             .on(all(&|i| i.milestone == m.id))
                     })
                     .collect();
                 if list.iter().any(|i| !i.milestone.is_empty()) {
                     let act = Do::Milestone(ids.to_vec(), String::new());
-                    out.push(Choice::new("", Mark::None, "No milestone", act).line());
+                    out.push(
+                        Choice::new("", Mark::None, t!("linear-edit.no_milestone"), act).line(),
+                    );
                 }
                 out
             }
@@ -625,7 +683,7 @@ impl State {
                     .collect();
                 if list.iter().any(|i| !i.cycle.is_empty()) {
                     let act = Do::Cycle(ids.to_vec(), String::new());
-                    out.push(Choice::new("", Mark::None, "No cycle", act).line());
+                    out.push(Choice::new("", Mark::None, t!("linear-edit.no_cycle"), act).line());
                 }
                 out
             }
@@ -686,16 +744,20 @@ impl State {
         }
         let monday = 7 - u64::from(today.weekday().num_days_from_monday());
         let mut out = vec![
-            day("today", "Today", today),
-            day("tomorrow", "Tomorrow", today + Days::new(1)),
+            day("today", t!("contacts.today"), today),
+            day("tomorrow", t!("lists.tomorrow"), today + Days::new(1)),
         ];
         // On a Sunday that is tomorrow.
         if monday > 1 {
-            out.push(day("week", "Next week", today + Days::new(monday)));
+            out.push(day(
+                "week",
+                t!("linear-edit.next_week"),
+                today + Days::new(monday),
+            ));
         }
         if list.iter().any(|i| i.planned.is_some()) {
             let act = Do::Planned(ids.to_vec(), None);
-            out.push(Choice::new("none", Mark::None, "No start date", act).line());
+            out.push(Choice::new("none", Mark::None, t!("linear-edit.no_start_date"), act).line());
         }
         out
     }
@@ -706,10 +768,13 @@ impl State {
             let first = f(list[0]);
             match list.iter().all(|i| f(i) == first) {
                 true => first,
-                false => "Mixed".into(),
+                false => t!("linear-edit.mixed").into(),
             }
         };
-        let day = |d: &Option<Due>| d.as_ref().map(|d| d.label.clone()).unwrap_or_default();
+        let day = |d: &Option<Due>| {
+            let day = d.as_ref().map(|d| worded(&d.label).into_owned());
+            day.unwrap_or_default()
+        };
         let ask = |kind| Do::Open(kind, ids.to_vec());
         let menu = |p| Act::PropMenu(p, ids.to_vec());
         let first = list[0];
@@ -718,47 +783,54 @@ impl State {
             row(
                 "status",
                 Mark::Glyph(Glyph::Ring(first.st)),
-                "Status",
+                t!("actions.status"),
                 menu(Prop::Status),
             )
             .note(says(&|i| i.st.name().into())),
             row(
                 "priority",
                 Mark::Glyph(Glyph::Prio(first.prio)),
-                "Priority",
+                t!("actions.priority"),
                 menu(Prop::Priority),
             )
-            .note(says(&|i| PRIORITY[usize::from(i.prio.min(4))].into())),
+            .note(says(&|i| {
+                worded(PRIORITY[usize::from(i.prio.min(4))]).into()
+            })),
             row(
                 "who",
                 Mark::Glyph(Glyph::Badge(first.who.clone())),
-                "Assign to",
+                t!("actions.assign_to"),
                 menu(Prop::Who),
             )
             .note(says(&|i| self.db.name(&i.who).into())),
             row(
                 "project",
                 icon(&icons::PROJECT),
-                "Project",
+                t!("actions.project"),
                 menu(Prop::Project),
             )
             .note(says(&|i| {
                 let p = self.db.project(&i.project);
                 p.map(|p| p.name.clone()).unwrap_or_default()
             })),
-            row("due", icon(&icons::CALENDAR), "Due date", menu(Prop::Due))
-                .note(says(&|i| day(&i.due))),
+            row(
+                "due",
+                icon(&icons::CALENDAR),
+                t!("actions.due_date"),
+                menu(Prop::Due),
+            )
+            .note(says(&|i| day(&i.due))),
             row(
                 "planned",
                 icon(&icons::CLOCK),
-                "Start date",
+                t!("overlays.start_date"),
                 ask(Kind::Planned).into(),
             )
             .note(says(&|i| day(&i.planned))),
             row(
                 "labels",
                 icon(&icons::TAG),
-                "Labels",
+                t!("linear-edit.labels"),
                 ask(Kind::Labels).into(),
             )
             .note(says(&|i| i.labels.join(", "))),
@@ -767,22 +839,27 @@ impl State {
         let milestone = Choice::new(
             "milestone",
             icon(&icons::MILESTONE),
-            "Milestone",
+            t!("linear-edit.milestone"),
             ask(Kind::Milestone),
         );
         out.push(match self.common(ids) {
-            None => milestone.off("Different projects"),
-            Some("") => milestone.off("Needs a project"),
-            _ if milestones.is_empty() => milestone.off("None in this project"),
+            None => milestone.off(t!("linear-edit.different_projects")),
+            Some("") => milestone.off(t!("linear-edit.needs_a_project")),
+            _ if milestones.is_empty() => milestone.off(t!("linear-edit.none_in_this_project")),
             _ => milestone.note(says(&|i| {
                 let found = milestones.iter().find(|m| m.id == i.milestone);
                 found.map(|m| m.name.clone()).unwrap_or_default()
             })),
         });
         let cycles = self.cycles_of(ids);
-        let cycle = Choice::new("cycle", icon(&icons::CYCLE), "Cycle", ask(Kind::Cycle));
+        let cycle = Choice::new(
+            "cycle",
+            icon(&icons::CYCLE),
+            t!("linear-edit.cycle"),
+            ask(Kind::Cycle),
+        );
         out.push(match cycles.is_empty() {
-            true => cycle.off("None is planned"),
+            true => cycle.off(t!("linear-edit.none_is_planned")),
             false => cycle.note(says(&|i| {
                 let found = cycles.iter().find(|c| c.id == i.cycle);
                 found.map(|c| c.name.clone()).unwrap_or_default()
@@ -790,7 +867,12 @@ impl State {
         });
         let private = list.iter().all(|i| i.private);
         let act = Do::Private(ids.to_vec(), !private);
-        let c = Choice::new("private", icon(&icons::LOCK), "Only you see it", act);
+        let c = Choice::new(
+            "private",
+            icon(&icons::LOCK),
+            t!("linear-edit.only_you_see_it"),
+            act,
+        );
         out.push(match self.not_private(ids, !private) {
             Some(why) => c.off(why),
             None => c.on(private),
@@ -802,14 +884,44 @@ impl State {
         };
         if let [id] = ids {
             let act = Do::Adding(id.clone());
-            add(Choice::new("sub", icon(&icons::SUB), "Add sub-issue", act));
+            add(Choice::new(
+                "sub",
+                icon(&icons::SUB),
+                t!("linear-edit.add_sub_issue"),
+                act,
+            ));
         }
         for (id, i, text, kind) in [
-            ("parent", &icons::SUB, "Sub-issue of…", Kind::Parent),
-            ("blocked_by", &icons::BLOCK, "Blocked by…", Kind::BlockedBy),
-            ("blocks", &icons::RIGHT, "Blocks…", Kind::Blocks),
-            ("relates", &icons::LINK, "Relates to…", Kind::Relates),
-            ("duplicate", &icons::COPY, "Duplicate of…", Kind::Duplicate),
+            (
+                "parent",
+                &icons::SUB,
+                t!("linear-edit.sub_issue_of"),
+                Kind::Parent,
+            ),
+            (
+                "blocked_by",
+                &icons::BLOCK,
+                t!("linear-edit.blocked_by_2"),
+                Kind::BlockedBy,
+            ),
+            (
+                "blocks",
+                &icons::RIGHT,
+                t!("linear-edit.blocks"),
+                Kind::Blocks,
+            ),
+            (
+                "relates",
+                &icons::LINK,
+                t!("linear-edit.relates_to"),
+                Kind::Relates,
+            ),
+            (
+                "duplicate",
+                &icons::COPY,
+                t!("linear-edit.duplicate_of"),
+                Kind::Duplicate,
+            ),
         ] {
             if self.may_link(ids, &kind).next().is_some() {
                 add(Choice::new(id, icon(i), text, ask(kind)));
@@ -876,12 +988,16 @@ impl State {
                 let ids = self.those(ids, |i| on(&i.planned) != on(&to));
                 let (told, note) = match &to {
                     Some(d) => (
-                        format!("{} starts {}", self.what(&ids), d.label),
-                        format!("set the start date to {}", d.label),
+                        t!(
+                            "linear-edit.starts_2",
+                            a = self.what(&ids),
+                            b = worded(&d.label)
+                        ),
+                        t!("linear-edit.set_the_start_date_to", a = worded(&d.label)),
                     ),
                     None => (
-                        format!("Start date of {} cleared", self.what(&ids)),
-                        "removed the start date".into(),
+                        t!("linear-edit.start_date_of_cleared", a = self.what(&ids)),
+                        t!("linear-edit.removed_the_start_date").into(),
                     ),
                 };
                 let patch = |_: &Issue| json!({ "planned_on": day });
@@ -891,11 +1007,17 @@ impl State {
             Do::Keep(ids) => {
                 let ids = self.those(ids, |i| self.runs_out(i).is_some() && self.keeps_alive(i));
                 let until = self.due_on(self.today() + Days::new(KEEP));
-                let told = format!("{} kept for 7 days", self.what(&ids));
+                let told = t!("linear-edit.kept_for_7_days", a = self.what(&ids));
                 let patch = |_: &Issue| json!({"renew_backlog": true});
-                self.edit(&ids, told, "kept it for 7 days", patch, |i| {
-                    i.expires = Some(until.clone());
-                });
+                self.edit(
+                    &ids,
+                    told,
+                    t!("linear-edit.kept_it_for_7_days"),
+                    patch,
+                    |i| {
+                        i.expires = Some(until.clone());
+                    },
+                );
             }
             Do::Relate {
                 link,
@@ -1046,12 +1168,16 @@ impl State {
         }
         let what = self.what(ids);
         let (told, note) = match &name {
-            Some(n) => (format!("{what} added to {n}"), format!("added it to {n}")),
+            Some(n) => (
+                t!("linear-edit.added_to", what = what, n = n),
+                t!("linear-edit.added_it_to", n = n),
+            ),
             None => {
-                let field = format!("{}{}", field[..1].to_uppercase(), &field[1..]);
+                let named = format!("{}{}", field[..1].to_uppercase(), &field[1..]);
+                let named = worded(&named);
                 (
-                    format!("{field} of {what} cleared"),
-                    format!("removed the {}", field.to_lowercase()),
+                    t!("linear-edit.of_cleared", field = named, what = what),
+                    t!("linear-edit.removed_the", a = zack_i18n::lower(&named)),
                 )
             }
         };
@@ -1084,12 +1210,12 @@ impl State {
         let what = self.what(&ids);
         let (told, note) = match add {
             true => (
-                format!("{what} labeled {name}"),
-                format!("added the label {name}"),
+                t!("linear-edit.labeled_2", what = what, name = name),
+                t!("linear-edit.added_the_label", name = name),
             ),
             false => (
-                format!("{name} removed from {what}"),
-                format!("removed the label {name}"),
+                t!("linear-edit.removed_from", name = name, what = what),
+                t!("linear-edit.removed_the_label", name = name),
             ),
         };
         let patch = |i: &Issue| writes[&i.id].clone();
@@ -1104,7 +1230,11 @@ impl State {
     fn fits(&mut self, name: &str, what: &str) -> bool {
         let long = name.chars().count() > NAME;
         if long {
-            let why = format!("{what} has at most {NAME} characters");
+            let why = t!(
+                "linear-edit.has_at_most_characters",
+                what = what,
+                name = NAME
+            );
             self.warn(why, ToastAct::None);
         }
         !long && !name.is_empty()
@@ -1125,16 +1255,19 @@ impl State {
             }),
         };
         let me = self.db.me.clone();
-        self.change(format!("{} labeled {name}", self.what(&ids)), |db| {
-            db.labels.push(label);
-            db.labels.sort_by_key(|l| l.name.to_lowercase());
-            for x in &ids {
-                if let Some(i) = db.issue_mut(x) {
-                    i.labels.push(name.clone());
-                    log(i, &me, &format!("added the label {name}"));
+        self.change(
+            t!("linear-edit.labeled", a = self.what(&ids), name = name),
+            |db| {
+                db.labels.push(label);
+                db.labels.sort_by_key(|l| l.name.to_lowercase());
+                for x in &ids {
+                    if let Some(i) = db.issue_mut(x) {
+                        i.labels.push(name.clone());
+                        log(i, &me, &t!("linear-edit.added_the_label", name = name));
+                    }
                 }
-            }
-        });
+            },
+        );
         // The label first: the server knows no label that is on its way.
         let input = json!({"id": id, "expected": "0", "name": name, "color": "gray"});
         self.send("label.save", None, input);
@@ -1157,19 +1290,22 @@ impl State {
         if !self.fits(&name, "A label") || self.taken(&name, id) {
             return;
         }
-        self.change(format!("{} renamed to {name}", old.name), |db| {
-            for l in db.labels.iter_mut().filter(|l| l.id == id) {
-                l.name.clone_from(&name);
-            }
-            db.labels.sort_by_key(|l| l.name.to_lowercase());
-            for i in db.issues.iter_mut() {
-                if i.labels.contains(&old.name) {
-                    let all = Arc::make_mut(i).labels.iter_mut();
-                    all.filter(|l| **l == old.name)
-                        .for_each(|l| l.clone_from(&name));
+        self.change(
+            t!("linear-edit.renamed_to", a = old.name, name = name),
+            |db| {
+                for l in db.labels.iter_mut().filter(|l| l.id == id) {
+                    l.name.clone_from(&name);
                 }
-            }
-        });
+                db.labels.sort_by_key(|l| l.name.to_lowercase());
+                for i in db.issues.iter_mut() {
+                    if i.labels.contains(&old.name) {
+                        let all = Arc::make_mut(i).labels.iter_mut();
+                        all.filter(|l| **l == old.name)
+                            .for_each(|l| l.clone_from(&name));
+                    }
+                }
+            },
+        );
         self.send("label.save", old.remote, json!({ "name": name }));
         // Back to the list it was opened from.
         if let Some(Overlay::Props(x)) = &self.ov {
@@ -1194,14 +1330,18 @@ impl State {
         let what = self.what(&ids);
         let (told, note) = match to {
             "" => (
-                format!("{what} {} on its own now", verb(&ids, "stands", "stand")),
-                "took it out of the issue above".into(),
+                t!(
+                    "linear-edit.on_its_own_now",
+                    what = what,
+                    a = verb(&ids, "stands", "stand")
+                ),
+                t!("linear-edit.took_it_out_of_the_issue").into(),
             ),
             to => {
                 let to = self.db.called(to);
                 (
-                    format!("{what} moved under {to}"),
-                    format!("made it a sub-issue of {to}"),
+                    t!("linear-edit.moved_under", what = what, to = to),
+                    t!("linear-edit.made_it_a_sub_issue_of", to = to),
                 )
             }
         };
@@ -1242,10 +1382,13 @@ impl State {
         let scope = if private { "private" } else { "workspace" };
         let what = self.what(&ids);
         let (told, note) = match private {
-            true => (format!("Only you can see {what} now"), "made it private"),
+            true => (
+                t!("linear-edit.only_you_can_see_now", what = what),
+                t!("linear-edit.made_it_private"),
+            ),
             false => (
-                format!("Everyone in the workspace can see {what}"),
-                "shared it with everyone",
+                t!("linear-edit.everyone_in_the_workspace_can_see", what = what),
+                t!("linear-edit.shared_it_with_everyone"),
             ),
         };
         let patch = |_: &Issue| json!({ "scope": scope });
@@ -1273,29 +1416,48 @@ impl State {
         let (a, b) = (self.what(&from), self.what(&to));
         let text = match (link, remove) {
             (Link::Blocks, false) if from.len() == 1 && to.len() == 1 => {
-                format!("{b} is blocked by {a}")
+                t!("linear-edit.is_blocked_by", b = b, a = a)
             }
-            (Link::Blocks, false) => format!("{a} {} {b}", verb(&from, "blocks", "block")),
+            (Link::Blocks, false) => t!(
+                "linear-edit.blocks_many",
+                a = a,
+                c = verb(&from, "blocks", "block"),
+                b = b
+            ),
             (Link::Blocks, true) => {
-                format!("{a} no longer {} {b}", verb(&from, "blocks", "block"))
+                t!(
+                    "linear-edit.no_longer",
+                    a = a,
+                    c = verb(&from, "blocks", "block"),
+                    b = b
+                )
             }
-            (Link::Relates, false) => format!("{a} and {b} belong together"),
-            (Link::Relates, true) => format!("{a} and {b} no longer belong together"),
-            (Link::Duplicate, false) => format!("{a} marked as duplicate of {b}"),
-            (Link::Duplicate, true) => format!("{a} no longer a duplicate of {b}"),
+            (Link::Relates, false) => t!("linear-edit.and_belong_together", a = a, b = b),
+            (Link::Relates, true) => t!("linear-edit.and_no_longer_belong_together", a = a, b = b),
+            (Link::Duplicate, false) => t!("linear-edit.marked_as_duplicate_of", a = a, b = b),
+            (Link::Duplicate, true) => t!("linear-edit.no_longer_a_duplicate_of", a = a, b = b),
         };
         let me = self.db.me.clone();
         self.change(text, |db| {
             for (a, b) in &pairs {
                 let (na, nb) = (db.called(a), db.called(b));
                 let said = |what: &str, of: &str| match remove {
-                    true => format!("removed “{what} {of}”"),
-                    false => format!("marked it as {what} {of}"),
+                    true => t!("linear-edit.removed", what = what, of = of),
+                    false => t!("linear-edit.marked_it_as", what = what, of = of),
                 };
                 let (mine, theirs) = match link {
-                    Link::Blocks => (said("blocking", &nb), said("blocked by", &na)),
-                    Link::Relates => (said("related to", &nb), said("related to", &na)),
-                    Link::Duplicate => (said("a duplicate of", &nb), said("the same as", &na)),
+                    Link::Blocks => (
+                        said(t!("linear-edit.blocking"), &nb),
+                        said(t!("linear-edit.blocked_by"), &na),
+                    ),
+                    Link::Relates => (
+                        said(t!("linear-edit.related_to"), &nb),
+                        said(t!("linear-edit.related_to"), &na),
+                    ),
+                    Link::Duplicate => (
+                        said(t!("linear-edit.a_duplicate_of"), &nb),
+                        said(t!("linear-edit.the_same_as"), &na),
+                    ),
                 };
                 let put = |list: &mut Vec<String>, x: &String| match remove {
                     true => list.retain(|y| y != x),
@@ -1320,7 +1482,7 @@ impl State {
         });
         for (a, b) in pairs {
             if let (Some(a), Some(b)) = (self.remote(&a), self.remote(&b)) {
-                let input = json!({"to": b.id, "relation": link.wire(), "remove": remove});
+                let input = json!({t!("html.to"): b.id, "relation": link.wire(), "remove": remove});
                 self.send("issue.relate", Some(a), input);
             }
         }
@@ -1371,12 +1533,16 @@ impl State {
             ..Issue::new(&new, title, Stored::Triage)
         };
         let me = self.db.me.clone();
-        let told = format!("Sub-issue added to {}", above.called());
+        let told = t!("linear-edit.sub_issue_added_to", a = above.called());
         self.change(told, |db| {
             db.issues.push(Arc::new(issue));
             if let Some(i) = db.issue_mut(&above.id) {
                 i.subs.push(new);
-                log(i, &me, &format!("added the sub-issue {title}"));
+                log(
+                    i,
+                    &me,
+                    &t!("linear-edit.added_the_sub_issue", title = title),
+                );
             }
         });
         let mut fields = json!({

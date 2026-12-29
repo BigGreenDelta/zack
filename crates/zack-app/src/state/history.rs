@@ -147,7 +147,7 @@ impl State {
     pub(super) fn undo_event(&mut self, id: Id) {
         if self.past.events.iter().any(|e| e.id == id && e.undoable) && self.past.undone.insert(id)
         {
-            self.say("Undo requested", ToastAct::None);
+            self.say(t!("state.undo_requested"), ToastAct::None);
             self.send("event.undo", None, json!({ "event_id": id }));
         }
     }

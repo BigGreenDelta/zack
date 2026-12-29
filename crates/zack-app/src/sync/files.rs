@@ -12,7 +12,9 @@ use zack_proto::Id;
 
 /// The most that the server takes for one file.
 pub const MOST: u64 = 25 * 1024 * 1024;
-const OFFLINE: &str = "There is no connection right now. Try again once it is back.";
+fn offline() -> &'static str {
+    t!("linear-edit.there_is_no_connection_right_now")
+}
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct File {
@@ -94,17 +96,17 @@ pub fn load(from: &Source) -> Result<Arc<[u8]>, String> {
         Source::Disk(path) => {
             let about = std::fs::metadata(path).map_err(|e| e.to_string())?;
             if !about.is_file() {
-                return Err("A folder cannot be added. Add its files.".into());
+                return Err(t!("linear-edit.a_folder_cannot_be_added_add").into());
             }
             if about.len() > MOST {
-                return Err("It is larger than 25 MB.".into());
+                return Err(t!("linear-edit.it_is_larger_than_25_mb").into());
             }
             std::fs::read(path).map_err(|e| e.to_string())?.into()
         }
     };
     match bytes.len() as u64 {
-        0 => Err("It is empty.".into()),
-        n if n > MOST => Err("It is larger than 25 MB.".into()),
+        0 => Err(t!("linear-edit.it_is_empty").into()),
+        n if n > MOST => Err(t!("linear-edit.it_is_larger_than_25_mb").into()),
         _ => Ok(bytes),
     }
 }
@@ -124,7 +126,7 @@ impl Login {
         let r = http.request(method.clone(), self.url(target)?);
         let r = self.sign(r, method.as_str(), target, &body);
         let r = r.timeout(std::time::Duration::from_secs(150)).body(body);
-        let reply = r.send().await.map_err(|_| OFFLINE.to_string())?;
+        let reply = r.send().await.map_err(|_| offline().to_string())?;
         if reply.status().is_success() {
             return Ok(reply);
         }
@@ -134,14 +136,14 @@ impl Login {
         let words = words.and_then(|v| Some(v["error"]["message"].as_str()?.to_owned()));
         Err(match words {
             Some(words) => words,
-            None if missing => "This server keeps no files yet. Update it first.".into(),
-            None => "The server did not take it. Try again.".into(),
+            None if missing => t!("linear-edit.this_server_keeps_no_files_yet").into(),
+            None => t!("linear-edit.the_server_did_not_take_it").into(),
         })
     }
 }
 
 async fn answer(login: Option<Login>, http: reqwest::Client, ask: Ask) -> Told {
-    let offline = || OFFLINE.to_string();
+    let offline = || offline().to_string();
     match ask {
         Ask::List { issue } => {
             let Some(login) = login else {
@@ -179,9 +181,7 @@ async fn answer(login: Option<Login>, http: reqwest::Client, ask: Ask) -> Told {
                 let target = format!("/attachments/{file}?{}", place.query().unwrap_or_default());
                 let reply = login.send(&http, Method::PUT, &target, bytes.to_vec());
                 let reply = reply.await?.json::<File>().await;
-                reply.map_err(|_| {
-                    "The server answered in a way that this version cannot read.".into()
-                })
+                reply.map_err(|_| t!("linear-edit.the_server_answered_in_a_way").into())
             };
             let sent = sent.await;
             Told::Added(issue, file, sent)

@@ -8,6 +8,7 @@ use crate::model::*;
 use crate::state::plan::{Do, End, Part, Said, Sheet, Typing, brief};
 use crate::state::{Act, State};
 use rune::{Align, El, Side as Edge, TextEdit, TextStyle, col, el, row, text_input};
+use zack_i18n::worded;
 
 /// Text that can be pressed to change it. Its fill reaches 6 past the words on both sides.
 fn press(s: &State, e: El, key: &str, name: String, act: Do) -> El {
@@ -43,20 +44,38 @@ pub fn title(s: &State, p: &Project) -> El {
     let typing = s.plan.typing.as_ref();
     let now = |x| typing.is_some_and(|(id, what)| *id == p.id && *what == x);
     let name = if now(Typing::Name) {
-        typed(s, "plan-name", "Name", "Name", TITLE, t.ink)
+        typed(
+            s,
+            "plan-name",
+            t!("contacts.name_2"),
+            t!("contacts.name_2"),
+            TITLE,
+            t.ink,
+        )
     } else {
         let e = para(&p.name, TITLE, t.ink).shrink().min_w(0.0);
         let e = row().child(e.role("heading"));
-        let label = format!("Name: {}", p.name);
+        let label = t!("linear-edit.name", a = p.name);
         press(s, e, "plan-name-text", label, Do::Name(p.id.clone()))
     };
     const HINT: &str = "What is true when it is done?";
     let goal = if now(Typing::Goal) {
-        typed(s, "plan-goal", "Goal", HINT, CONTEXT, t.ink2)
+        typed(
+            s,
+            "plan-goal",
+            t!("inspector.goal"),
+            &worded(HINT),
+            CONTEXT,
+            t.ink2,
+        )
     } else {
         let (text, ink, label) = match p.goal.as_str() {
-            "" => ("Add a goal", t.ink3, "Add a goal".to_string()),
-            g => (g, t.ink2, format!("Goal: {g}")),
+            "" => (
+                t!("linear-edit.add_a_goal"),
+                t.ink3,
+                t!("linear-edit.add_a_goal").to_string(),
+            ),
+            g => (g, t.ink2, t!("linear-edit.goal", g = g)),
         };
         let e = row().child(para(text, CONTEXT, ink).shrink().min_w(0.0));
         press(s, e, "plan-goal-text", label, Do::Goal(p.id.clone())).self_start()
@@ -70,9 +89,9 @@ pub fn title(s: &State, p: &Project) -> El {
         .child(bead(t, p.bead))
         .key("plan-color")
         .role("button")
-        .label(format!("Color: {:?}", p.bead))
+        .label(format!("{}: {:?}", t!("linear-edit.color"), p.bead))
         .on_press(on(Do::ColorMenu(p.id.clone()).into()));
-    let color = tip(focusable(color, t), "Color");
+    let color = tip(focusable(color, t), t!("linear-edit.color"));
     let line = row()
         .gap(8.0)
         .ml(-8.0)
@@ -91,11 +110,11 @@ pub fn facts(s: &State, p: &Project) -> [El; 3] {
     let kind = fact(
         row().child(txt(kind, BODY, t.ink)),
         "plan-kind",
-        format!("Kind: {kind}"),
+        t!("linear-edit.kind", kind = kind),
         Do::KindMenu(p.id.clone()),
     );
     let (who, ink) = match p.lead.as_str() {
-        "" => ("No lead", t.ink3),
+        "" => (t!("linear-edit.no_lead"), t.ink3),
         id => (s.db.name(id), t.ink),
     };
     let lead = row()
@@ -106,7 +125,7 @@ pub fn facts(s: &State, p: &Project) -> [El; 3] {
     let lead = fact(
         lead,
         "plan-lead",
-        format!("Lead: {who}"),
+        t!("linear-edit.lead_2", who = who),
         Do::LeadMenu(p.id.clone()),
     );
     let (start, target) = s.ends(p);
@@ -122,13 +141,19 @@ pub fn facts(s: &State, p: &Project) -> [El; 3] {
         .gap(8.0)
         .items_center()
         .child(ic(&icons::CALENDAR, 14.0, t.ink2))
-        .child(end(start, "No start", "plan-start", "Start", End::Start))
-        .child(txt("to", BODY, t.ink3).mx(4.0))
+        .child(end(
+            start,
+            t!("linear-edit.no_start"),
+            "plan-start",
+            t!("people.start"),
+            End::Start,
+        ))
+        .child(txt(t!("html.to"), BODY, t.ink3).mx(4.0))
         .child(end(
             target,
-            "No target",
+            t!("linear-edit.no_target"),
             "plan-target",
-            "Target",
+            t!("projects.target_2"),
             End::Target,
         ));
     [kind, lead, days]
@@ -153,16 +178,20 @@ pub fn milestones(s: &State, p: &Project) -> El {
     let today = s.db.timeline.today;
     let mut e = col().mt(24.0);
     if p.milestones().next().is_some() {
-        e = e.child(txt("Milestones", BOLD, t.ink).mb(8.0).role("heading"));
+        e = e.child(
+            txt(t!("projects.milestones"), BOLD, t.ink)
+                .mb(8.0)
+                .role("heading"),
+        );
     }
     for m in p.milestones() {
         let dated = !m.date.is_empty();
         let past = dated && m.day < today;
         let late = past && p.health == Health::Off;
         let date = match (dated, today - m.day) {
-            (false, _) => "No day".to_string(),
-            (_, 1) if late => format!("{}, 1 day late", m.date),
-            (_, n) if late => format!("{}, {n} days late", m.date),
+            (false, _) => t!("linear-edit.no_day").to_string(),
+            (_, 1) if late => t!("linear-edit.1_day_late", a = worded(&m.date)),
+            (_, n) if late => t!("linear-edit.days_late", a = worded(&m.date), n = n),
             _ => s.say_day(s.db.timeline.date(m.day)),
         };
         let ink = if past && !late { t.ink3 } else { t.ink };
@@ -188,7 +217,12 @@ pub fn milestones(s: &State, p: &Project) -> El {
         e = e.child(actions::menu(line, On::Milestone(m.id.clone())));
     }
     let new = Do::NewMilestone(p.id.clone());
-    e.child(add(s, "new-milestone", "New milestone", new))
+    e.child(add(
+        s,
+        "new-milestone",
+        t!("linear-edit.new_milestone"),
+        new,
+    ))
 }
 /// The cycles that belong to one project. Those of the workspace stand once, with all projects.
 pub fn own_cycles(s: &State, p: &Project) -> El {
@@ -200,28 +234,35 @@ pub fn own_cycles(s: &State, p: &Project) -> El {
     let over: Vec<&Cycle> = over.into_iter().filter(|c| c.project == p.id).collect();
     let mut e = col().mt(16.0);
     if !open.is_empty() || !over.is_empty() {
-        let head = txt("Cycles", BOLD, s.t.ink).mb(8.0).role("heading");
+        let head = txt(t!("projects.cycles"), BOLD, s.t.ink)
+            .mb(8.0)
+            .role("heading");
         let rows = open.into_iter().map(|c| cycle_row(s, c, false, 6.0));
         let rows = rows.chain(earlier(s, over, false, 6.0));
         e = e.child(head).child(col().mx(-6.0).children(rows));
     }
-    e.child(add(s, "own-cycle", "New cycle", Do::NewCycle(p.id.clone())))
+    e.child(add(
+        s,
+        "own-cycle",
+        t!("linear-edit.new_cycle"),
+        Do::NewCycle(p.id.clone()),
+    ))
 }
 
 // ── Cycles ─────────────────────────────────────────────────────────────────
 
 fn done_of((done, all): (usize, usize)) -> String {
     match all {
-        0 => "No issues".into(),
-        n => format!("{done} of {n} done"),
+        0 => t!("linear-edit.no_issues").into(),
+        n => t!("linear-edit.of_done", done = done, n = n),
     }
 }
 /// "1 day left", "7 days left", "last day".
 pub fn days_left(n: i32) -> String {
     match n {
-        ..=0 => "last day".into(),
-        1 => "1 day left".into(),
-        n => format!("{n} days left"),
+        ..=0 => t!("linear-edit.last_day").into(),
+        1 => t!("linear-edit.1_day_left").into(),
+        n => t!("linear-edit.days_left", n = n),
     }
 }
 /// What opens the actions of a cycle, on its row or its title.
@@ -255,8 +296,8 @@ fn cycle_row(s: &State, c: &Cycle, project: bool, pad: f32) -> El {
     let when = match (c.from - today, c.to - today) {
         (_, left) if left < 0 => String::new(),
         (from, left) if from <= 0 => days_left(left),
-        (1, _) => "starts tomorrow".into(),
-        (n, _) => format!("starts in {n} days"),
+        (1, _) => t!("linear-edit.starts_tomorrow").into(),
+        (n, _) => t!("linear-edit.starts_in_days", n = n),
     };
     let count = done_of(s.db.cycle_progress(&c.id));
     let e = e
@@ -285,7 +326,7 @@ fn earlier(s: &State, over: Vec<&Cycle>, project: bool, pad: f32) -> Option<El> 
         .items_center()
         .radius(6.0)
         .hover_fill(t.hover)
-        .child(txt("Earlier", MEDIUM, t.ink2))
+        .child(txt(t!("projects.earlier"), MEDIUM, t.ink2))
         .child(txt(over.len().to_string(), num(BODY), t.ink3))
         .child(gap())
         .child(ic(
@@ -296,7 +337,7 @@ fn earlier(s: &State, over: Vec<&Cycle>, project: bool, pad: f32) -> Option<El> 
     let head = focusable(
         head.key("cycles-earlier")
             .role("button")
-            .label(format!("Earlier, {}", over.len()))
+            .label(t!("linear-edit.earlier", a = over.len()))
             .expanded(open)
             .on_press(on(Do::Earlier.into())),
         t,
@@ -326,8 +367,8 @@ pub fn other_cycles(s: &State) -> El {
     col()
         .px(8.0)
         .mt(8.0)
-        .children(part("Also running", now))
-        .children(part("Ahead", ahead))
+        .children(part(t!("linear-edit.also_running"), now))
+        .children(part(t!("linear-edit.ahead"), ahead))
         .children(earlier(s, s.db.earlier(), true, 8.0))
 }
 
@@ -356,22 +397,28 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
     let project = |id: &str| s.db.project(id).map(|p| p.name.clone()).unwrap_or_default();
     let (title, hint) = match x {
         Sheet::Day { end, .. } => match end {
-            End::Start => ("Start", "friday"),
-            End::Target => ("Target", "jan 30"),
+            End::Start => (t!("people.start"), "friday"),
+            End::Target => (t!("projects.target_2"), "jan 30"),
         },
-        Sheet::NewMilestone { .. } => ("New milestone", "Beta friday"),
+        Sheet::NewMilestone { .. } => (
+            t!("linear-edit.new_milestone"),
+            t!("linear-edit.beta_friday"),
+        ),
         Sheet::Milestone { part, .. } => match part {
-            Part::Name => ("Rename milestone", "Name"),
-            Part::Day => ("Day of the milestone", "friday"),
+            Part::Name => (t!("linear-edit.rename_milestone"), t!("contacts.name_2")),
+            Part::Day => (t!("linear-edit.day_of_the_milestone"), "friday"),
         },
-        Sheet::NewCycle { .. } => ("New cycle", "Name"),
+        Sheet::NewCycle { .. } => (t!("linear-edit.new_cycle"), t!("contacts.name_2")),
         Sheet::Cycle { part, .. } => match part {
-            Part::Name => ("Rename cycle", "Name"),
-            Part::Day => ("Days of the cycle", "jan 4 to jan 17"),
+            Part::Name => (t!("linear-edit.rename_cycle"), t!("contacts.name_2")),
+            Part::Day => (
+                t!("linear-edit.days_of_the_cycle"),
+                t!("linear-edit.jan_4_to_jan_17"),
+            ),
         },
-        Sheet::Sides { .. } => ("Change kind", ""),
+        Sheet::Sides { .. } => (t!("linear-edit.change_kind"), ""),
     };
-    let long = |d: chrono::NaiveDate| format!("{}, {}", d.format("%a"), s.say_day(d));
+    let long = |d: chrono::NaiveDate| s.say_weekday(d);
     let sides = matches!(x, Sheet::Sides { .. });
     let said = s.said(x);
     let (line, ok) = match (&said, x) {
@@ -379,11 +426,16 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
         (Said::No(why), _) => (why.clone(), false),
         (Said::Day(d), _) => (long(*d), true),
         (Said::Named(name, Some(d)), _) => (format!("{}, {}", brief(name), long(*d)), true),
-        (Said::Named(..), Sheet::NewMilestone { .. }) => ("No day yet".into(), true),
+        (Said::Named(..), Sheet::NewMilestone { .. }) => {
+            (t!("linear-edit.no_day_yet").into(), true)
+        }
         (Said::Named(..) | Said::Nothing, _) => (String::new(), true),
         (Said::Span(_, a, b), _) => {
             let n = (*b - *a).num_days() + 1;
-            (format!("{} to {}, {n} days", long(*a), long(*b)), true)
+            (
+                t!("linear-edit.to_days", a = long(*a), b = long(*b), n = n),
+                true,
+            )
         }
     };
     let wide = 320.0_f32.min(size.0 - 16.0);
@@ -395,7 +447,10 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
         }));
     }
     if let Sheet::NewCycle { project: id, own } = x {
-        let (name, hint) = ("First and last day", "jan 4 to jan 17");
+        let (name, hint) = (
+            t!("linear-edit.first_and_last_day"),
+            t!("linear-edit.jan_4_to_jan_17"),
+        );
         e = e.child(input(s, "plan-days", name, hint, &s.plan.days, |s| {
             &mut s.plan.days
         }));
@@ -405,8 +460,11 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
             if name.len() < project(id).len() {
                 name = format!("{}…", name.trim_end());
             }
-            let parts = vec![part(name, true), part("Whole workspace".into(), false)];
-            e = e.child(row().child(segment(t, "Belongs to", parts)));
+            let parts = vec![
+                part(name, true),
+                part(t!("linear-edit.whole_workspace").into(), false),
+            ];
+            e = e.child(row().child(segment(t, t!("linear-edit.belongs_to"), parts)));
         }
     }
     let renames = matches!(
@@ -442,17 +500,31 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
         _ => false,
     };
     let none = set.then(|| {
-        let e = button(t, Kind::Quiet, None, "No day", "", Do::NoDay.into());
+        let e = button(
+            t,
+            Kind::Quiet,
+            None,
+            t!("linear-edit.no_day"),
+            "",
+            Do::NoDay.into(),
+        );
         e.key("plan-none")
     });
     let cancel = sides.then(|| {
-        let e = button(t, Kind::Quiet, None, "Cancel", "", Act::CloseOverlay);
+        let e = button(
+            t,
+            Kind::Quiet,
+            None,
+            t!("overlays.cancel"),
+            "",
+            Act::CloseOverlay,
+        );
         e.key("plan-cancel")
     });
     let word = match x {
-        Sheet::NewMilestone { .. } | Sheet::NewCycle { .. } => "Add",
-        Sheet::Sides { .. } => "Clear and change",
-        _ => "Save",
+        Sheet::NewMilestone { .. } | Sheet::NewCycle { .. } => t!("linear-edit.add"),
+        Sheet::Sides { .. } => t!("linear-edit.clear_and_change"),
+        _ => t!("phone.save"),
     };
     let mut save = button(t, Kind::Primary, None, word, "ret", Do::Save.into()).key("plan-save");
     if !ok {
@@ -474,7 +546,7 @@ pub fn sheet(s: &State, size: (f32, f32), x: &Sheet) -> El {
 }
 fn sided(s: &State, project: &str) -> String {
     match s.sided(project).len() {
-        1 => "1 issue is marked Sales or Product. Clear it?".into(),
-        n => format!("{n} issues are marked Sales or Product. Clear them?"),
+        1 => t!("linear-edit.1_issue_is_marked_sales_or").into(),
+        n => t!("linear-edit.issues_are_marked_sales_or_product", n = n),
     }
 }

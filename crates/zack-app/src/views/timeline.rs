@@ -8,6 +8,7 @@ use crate::state::plan::{Bar, Do, Drag, Scale};
 use crate::state::{Act, State};
 use chrono::{Datelike, NaiveDate, Weekday};
 use rune::{El, Phase, col, el, row};
+use zack_i18n::worded;
 
 const ROW_H: f32 = 52.0;
 const BAR_H: f32 = 24.0;
@@ -45,7 +46,7 @@ fn mark(d: NaiveDate, day_w: f32) -> Option<String> {
         w if w * 90.0 >= 40.0 => (d.day() == 1 && d.month0().is_multiple_of(3), "Q%q"),
         _ => (false, ""),
     };
-    here.then(|| d.format(name).to_string())
+    here.then(|| worded(&d.format(name).to_string()).into_owned())
 }
 
 /// Stretches of a project from today on in which nothing is due.
@@ -71,22 +72,23 @@ fn next_milestone(s: &State, p: &Project, next: Option<&Milestone>) -> El {
     let e = col().w(NEXT_W).pr(12.0);
     let Some(m) = next else {
         let words = match p.target.as_str() {
-            "" => "No target date".to_string(),
-            d => format!("Target {d}"),
+            "" => t!("projects.no_target_date").to_string(),
+            d => t!("projects.target", d = worded(d)),
         };
         return e.child(cut(words, BODY, t.ink3));
     };
-    let mut date = row().gap(6.0).child(txt(&m.date, num(META), t.ink3));
+    let mut date = row()
+        .gap(6.0)
+        .child(txt(worded(&m.date), num(META), t.ink3));
     let late = s.db.timeline.today - m.day;
     if late > 0 {
-        let days = if late == 1 { "day" } else { "days" };
-        date = date.child(txt(format!("{late} {days} late"), num(META_M), t.needs.ink));
+        date = date.child(txt(tn!("projects.late", late), num(META_M), t.needs.ink));
     }
     e.child(cut(&m.name, BODY, t.ink)).child(date)
 }
 
 fn share(done: usize, all: usize) -> String {
-    format!("{done} of {all} done")
+    t!("linear-edit.of_done_2", done = done, all = all)
 }
 /// One row of the timeline.
 enum Line<'a> {
@@ -160,16 +162,27 @@ fn tools(s: &State) -> El {
     let t = &s.t;
     let now = Scale::of(s.span);
     let part = |x: Scale| (None, x.name().to_string(), now == x, Do::Scale(x).into());
-    let today = button(t, Kind::Quiet, None, "Today", "T", Do::Today.into());
+    let today = button(
+        t,
+        Kind::Quiet,
+        None,
+        t!("contacts.today"),
+        "T",
+        Do::Today.into(),
+    );
     row()
         .h(44.0)
         .px(16.0)
         .gap(8.0)
         .items_center()
-        .child(segment(t, "Time shown", Scale::ALL.map(part).to_vec()))
+        .child(segment(
+            t,
+            t!("linear-edit.time_shown"),
+            Scale::ALL.map(part).to_vec(),
+        ))
         .child(today.key("timeline-today"))
         .child(gap())
-        .child(cut("Drag a bar or its ends to move the days", META, t.ink3))
+        .child(cut(t!("linear-edit.drag_a_bar_or_its_ends"), META, t.ink3))
 }
 
 pub fn roadmap(s: &State, width: f32) -> El {
@@ -177,7 +190,7 @@ pub fn roadmap(s: &State, width: f32) -> El {
     let tl = &s.db.timeline;
     let span = s.span;
     let x = move |d: i32| (d as f32 - span.from) / span.days;
-    let short = |d: i32| tl.date(d).format("%b %-d").to_string();
+    let short = |d: i32| worded(&tl.date(d).format("%b %-d").to_string()).into_owned();
     let hit = |p: &Project, m: &Milestone| m.day < tl.today && p.health != Health::Off;
     let lines = lines(s);
 
@@ -188,9 +201,9 @@ pub fn roadmap(s: &State, width: f32) -> El {
                 .h(32.0)
                 .pt(6.0)
                 .items_start()
-                .child(title(PROJECT_W, "Project"))
-                .child(title(HEALTH_W, "Health"))
-                .child(title(NEXT_W, "Next milestone")),
+                .child(title(PROJECT_W, t!("actions.project")))
+                .child(title(HEALTH_W, t!("projects.health")))
+                .child(title(NEXT_W, t!("projects.next_milestone"))),
         )
         .children(lines.iter().map(|l| match l {
             Line::Project(p) => {
@@ -200,12 +213,13 @@ pub fn roadmap(s: &State, width: f32) -> El {
             Line::Issue(i) => issue_name(s, i),
             Line::More(p, n) => {
                 let e = row().h(ISSUE_H).pl(24.0).items_center();
-                let e = e.child(txt(format!("{n} more"), BODY, t.ink3).group_color(t.ink));
+                let e =
+                    e.child(txt(t!("linear-edit.more", n = n), BODY, t.ink3).group_color(t.ink));
                 focusable(
                     e.key(format!("more-{}", p.id))
                         .hover_group()
                         .role("button")
-                        .label(format!("{n} more in {}", p.name))
+                        .label(t!("linear-edit.more_in", n = n, a = p.name))
                         .on_press(on(Act::OpenProject(p.id.clone()))),
                     t,
                 )
@@ -371,13 +385,14 @@ pub fn roadmap(s: &State, width: f32) -> El {
             });
             let widest: Vec<(i32, i32)> = widest.copied().collect();
             let holes = holes.into_iter().map(|(a, b)| {
-                let words = format!("Nothing due, {} to {}", short(a), short(b));
+                let words = t!("projects.nothing_due_to", a = short(a), b = short(b));
                 let (seen, room) = sight((a, b));
-                let need = rune::text::measure("Nothing due", &[], META, None).0 + 2.0 * MARK;
+                let need =
+                    rune::text::measure(t!("projects.nothing_due"), &[], META, None).0 + 2.0 * MARK;
                 let says = (need <= room && widest.contains(&(a, b))).then(|| {
                     let e = row().pin(Some(seen - x(a) * wide), Some(0.0), None, Some(0.0));
                     let e = e.w(room).items_center().justify_center();
-                    e.child(txt("Nothing due", META, t.ink3))
+                    e.child(txt(t!("projects.nothing_due"), META, t.ink3))
                 });
                 el().key(format!("gap-{a}"))
                     .pin(None, Some(1.0), None, Some(1.0))
@@ -454,7 +469,7 @@ pub fn roadmap(s: &State, width: f32) -> El {
                 .left_frac(x(day))
                 .ml(-MARK / 2.0)
                 .cursor(rune::Cursor::ResizeEw);
-            let name = format!("{}, {}", m.name, m.date);
+            let name = format!("{}, {}", m.name, worded(&m.date));
             let e = e
                 .role("button")
                 .label(&*name)
@@ -483,14 +498,14 @@ pub fn roadmap(s: &State, width: f32) -> El {
             let end = group.last().map_or(d, |o| o.0);
             let mut name = short(d);
             if end > d {
-                name = format!("{name} to {}", short(end));
+                name = t!("linear-edit.to_2", name = name, a = short(end));
             }
             let (w, act) = if group.len() == 1 {
                 name = format!("{}, {}, {name}", one.number(), one.title);
                 (6.0, Act::Open(one.id.clone()))
             } else {
                 let ids = group.iter().map(|o| o.1.lasting().into()).collect();
-                name = format!("{} issues, {name}", group.len());
+                name = t!("linear-edit.issues_2", a = group.len(), name = name);
                 (12.0, Act::DueMenu(name.clone(), key.clone(), ids))
             };
             let late = d < tl.today;
@@ -578,7 +593,7 @@ fn project_name(s: &State, p: &Project, next: Option<&Milestone>) -> El {
         chevron
             .key(format!("unfold-{}", p.id))
             .role("button")
-            .label(format!("Issues of {}", p.name))
+            .label(t!("linear-edit.issues_of", a = p.name))
             .expanded(open)
             .on_press(on(Do::Unfold(p.id.clone()).into())),
         t,
@@ -693,9 +708,9 @@ fn issue_bar(s: &State, i: &Issue, top: f32, day_w: f32, x: impl Fn(i32) -> f32)
     let long = ((to - from + 1) as f32 * day_w).max(ISSUE_BAR);
     let key = i.lasting().to_string();
     let words = match (planned, due) {
-        (Some(a), Some(b)) => format!("{} to {}", s.said_on(a), s.said_on(b)),
-        (Some(a), None) => format!("starts {}", s.said_on(a)),
-        _ => format!("due {}", s.said_on(b)),
+        (Some(a), Some(b)) => t!("linear-edit.to", a = s.said_on(a), b = s.said_on(b)),
+        (Some(a), None) => t!("linear-edit.starts", a = s.said_on(a)),
+        _ => t!("linear-edit.due", a = s.said_on(b)),
     };
     let name = format!("{}, {}, {words}", i.called(), i.title);
     let e = strip(s, i, x(from), long, top)

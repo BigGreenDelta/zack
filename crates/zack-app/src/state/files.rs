@@ -96,8 +96,8 @@ pub fn in_text(text: &str) -> (String, Vec<Id>) {
 pub fn size(bytes: u64) -> String {
     match bytes {
         0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{} KB", bytes / 1_000),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+        1_000..1_000_000 => t!("linear-edit.kb", a = bytes / 1_000),
+        _ => t!("linear-edit.mb", n = format!("{:.1}", bytes as f64 / 1e6)),
     }
 }
 
@@ -227,9 +227,13 @@ impl State {
                     }
                     (Ok(_), None) => {}
                     (Err(why), at) => {
-                        let name = at.map_or("The file".into(), |x| x.file.name.clone());
+                        let name =
+                            at.map_or(t!("linear-edit.the_file").into(), |x| x.file.name.clone());
                         self.forget_file(&on, id);
-                        self.warn(format!("{name} was not added. {why}"), ToastAct::None);
+                        self.warn(
+                            t!("linear-edit.was_not_added", name = name, why = why),
+                            ToastAct::None,
+                        );
                     }
                 }
             }
@@ -239,17 +243,17 @@ impl State {
             Told::Saved(Ok(to)) => {
                 let name = to.file_name().map(|n| n.to_string_lossy().into_owned());
                 self.say(
-                    format!("Saved {}", name.unwrap_or_default()),
+                    t!("linear-edit.saved", a = name.unwrap_or_default()),
                     ToastAct::None,
                 );
             }
-            Told::Saved(Err(why)) => self.warn(format!("Not saved. {why}"), ToastAct::None),
+            Told::Saved(Err(why)) => self.warn(t!("wiki.not_saved_3", why = why), ToastAct::None),
             Told::Removed(issue, id, gone) => match gone {
                 Ok(()) => {
                     let on = self.filed_under(&issue).unwrap_or_default();
                     self.forget_file(&on, id);
                 }
-                Err(why) => self.warn(format!("Not removed. {why}"), ToastAct::None),
+                Err(why) => self.warn(t!("linear-edit.not_removed", why = why), ToastAct::None),
             },
         }
     }
@@ -272,7 +276,7 @@ impl State {
         let (on, remote) = (i.lasting().to_string(), i.remote.clone());
         let known = remote.filter(|r| !i.draft && r.rev != "0");
         if self.live.is_some() && known.is_none() {
-            let words = "The issue is not on the server yet. Add files in a moment.";
+            let words = t!("linear-edit.the_issue_is_not_on_the");
             return self.warn(words, ToastAct::None);
         }
         let me = self.db.who.iter().find(|w| w.id == self.db.me);
@@ -304,7 +308,10 @@ impl State {
                         }
                     }
                     Err(why) => {
-                        self.warn(format!("{name} was not added. {why}"), ToastAct::None);
+                        self.warn(
+                            t!("linear-edit.was_not_added", name = name, why = why),
+                            ToastAct::None,
+                        );
                         continue;
                     }
                 }
@@ -323,10 +330,7 @@ impl State {
         let mut out = text.to_string();
         for x in self.files_with() {
             if x.sending {
-                return Err(format!(
-                    "{} is still on its way. Send the comment in a moment.",
-                    x.file.name
-                ));
+                return Err(t!("linear-edit.is_still_on_its_way_send", a = x.file.name));
             }
             if !out.is_empty() {
                 out.push('\n');
@@ -393,7 +397,7 @@ impl State {
         match act {
             Act::PickFiles => {
                 let options = rune::FileDialogOptions {
-                    title: "Add files".into(),
+                    title: t!("linear-edit.add_files").into(),
                     ..Default::default()
                 };
                 tx.open_files(options, |s: &mut Self, found, tx| match found {
@@ -409,7 +413,7 @@ impl State {
                     return;
                 };
                 let options = rune::FileDialogOptions {
-                    title: "Save file".into(),
+                    title: t!("linear-edit.save_file").into(),
                     file_name: Some(x.file.name.clone()),
                     ..Default::default()
                 };

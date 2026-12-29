@@ -15,7 +15,7 @@ pub fn view(s: &State, room: (f32, f32)) -> El {
         .size((wide * share).round(), (high * share).round())
         .cursor(rune::Cursor::Crosshair)
         .role("image")
-        .label("Drawing")
+        .label(t!("linear-edit.drawing"))
         .on_drag(|s: &mut State, d, tx| {
             tx.instant();
             s.pad.draw(d);
@@ -37,7 +37,7 @@ pub fn view(s: &State, room: (f32, f32)) -> El {
         t,
         Kind::Primary,
         None,
-        "Add to issue",
+        t!("linear-edit.add_to_issue"),
         "cmd ret",
         Do::Add.into(),
     );
@@ -47,15 +47,22 @@ pub fn view(s: &State, room: (f32, f32)) -> El {
         .gap(4.0)
         .items_center()
         .border_sides([1.0, 0.0, 0.0, 0.0], t.line)
-        .child(word("Undo", "Z", Do::Back).key("pad-back"))
-        .child(word("Clear", "", Do::Clear).key("pad-clear"))
+        .child(word(t!("actions.undo"), "Z", Do::Back).key("pad-back"))
+        .child(word(t!("linear-edit.clear"), "", Do::Clear).key("pad-clear"))
         .child(gap())
-        .child(button(t, Kind::Quiet, None, "Close", "", Act::CloseOverlay))
+        .child(button(
+            t,
+            Kind::Quiet,
+            None,
+            t!("overlays.close"),
+            "",
+            Act::CloseOverlay,
+        ))
         .child(off(add).key("pad-add"));
     let body = col()
         .key("dialog")
         .role("dialog")
-        .label("Draw")
+        .label(t!("linear-edit.draw"))
         .child(col().clip_rounded(12.0).child(paper).child(bar))
         .modal_tx(true, close);
     let scrim = col()

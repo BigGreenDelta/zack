@@ -55,13 +55,9 @@ impl More {
     }
     /// "Adds 3 sub-issues".
     pub fn says(&self) -> String {
-        let n = |n: usize, one: &str| match n {
-            1 => format!("one {one}"),
-            n => format!("{n} {one}s"),
-        };
         match (self.subs.len(), self.stones.len()) {
-            (0, m) => format!("Adds {}", n(m, "milestone")),
-            (s, _) => format!("Adds {}", n(s, "sub-issue")),
+            (0, m) => tn!("linear-edit.adds_milestones", m),
+            (s, _) => tn!("linear-edit.adds_sub_issues", s),
         }
     }
 }
@@ -109,7 +105,12 @@ impl State {
                     act: Act::Template(Do::Use(of, p.key().into())),
                 };
                 let items = self.templates(of).iter().map(one).collect();
-                self.menu(About::Nothing, "Template", "new-template", items);
+                self.menu(
+                    About::Nothing,
+                    t!("linear-edit.template"),
+                    "new-template",
+                    items,
+                );
             }
             Do::Use(of, key) => {
                 let found = self.templates(of).into_iter().find(|p| p.key() == key);
@@ -164,12 +165,12 @@ impl State {
     /// A page for it, below the two pages that hold all templates.
     fn keep_template(&mut self, of: Of, name: &str, private: bool, md: String) {
         for (at, title) in [
-            ("templates", "Templates"),
+            ("templates", t!("linear-edit.templates")),
             (
                 of.folder(),
                 match of {
-                    Of::Issue => "Issues",
-                    Of::Project => "Projects",
+                    Of::Issue => t!("state.issues"),
+                    Of::Project => t!("actions.projects"),
                 },
             ),
         ] {
@@ -179,7 +180,10 @@ impl State {
             }
         }
         self.new_page(Some(of.folder()), name, md, private);
-        self.say(format!("Saved as a template: {name}"), ToastAct::None);
+        self.say(
+            t!("linear-edit.saved_as_a_template", name = name),
+            ToastAct::None,
+        );
     }
     fn save_issue_template(&mut self, id: &str) {
         let Some(i) = self.db.issue(id) else { return };
