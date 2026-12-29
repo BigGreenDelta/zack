@@ -224,11 +224,8 @@ impl Computer {
         let (cli, mut joining, log) = join(stack, &line.both()).await;
         let number = line.number().await;
         // Both screens show the same number and the same name.
-        seen(&log, "the question", |log| {
-            let same = log.contains(&number) && log.contains(&format!("as {name}."));
-            (same && log.contains("n and Enter: no.")).then_some(())
-        })
-        .await;
+        assert_eq!(seen(&log, "the question", self::number).await, number);
+        assert!(held(&log).contains(&format!("as {name}.")));
         line.shows(&format!("as {name}.")).await;
         line.adding.press(if both { "b\r" } else { "\r" });
         line.shows(&format!("Now press Enter on {name} too.")).await;
@@ -249,11 +246,9 @@ impl Computer {
         joining.press(if agents { "y\r" } else { "\r" });
         let done = joining.success().await;
         assert!(done, "{}", held(&log));
-        assert!(
-            held(&log).contains(&format!("ssh {name}.zack")),
-            "{}",
-            held(&log)
-        );
+        // Windows may still paint the last line when the program has ended.
+        let way = format!("ssh {name}.zack");
+        seen(&log, &way, |log| log.contains(&way).then_some(())).await;
         let (listener, log) = listen(stack, &cli).await;
         line.shows(&format!("{name} is ready.")).await;
         line.shows(&format!("ssh {name}.zack")).await;
@@ -579,10 +574,12 @@ async fn nobody_gets_in_without_a_signature_or_with_an_old_line() {
     assert!(!line.adding.success().await);
     // The same at the new one, also when the first one said yes already.
     let mut line = a.line("b").await;
-    let (_home, mut joining, _log) = join(&stack, &line.both()).await;
+    let (_home, mut joining, log) = join(&stack, &line.both()).await;
     line.number().await;
     line.adding.press("\r");
     line.shows("Now press Enter on b too.").await;
+    // What is typed before the question answers nothing.
+    seen(&log, "the question", number).await;
     joining.press("n\r");
     assert!(!joining.success().await);
     line.shows("The person at the new computer said no.").await;
