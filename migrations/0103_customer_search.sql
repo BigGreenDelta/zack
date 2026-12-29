@@ -10,7 +10,7 @@ ALTER TABLE memory_entities
 
 -- Use the same text for the mention index and the live search projection.
 CREATE FUNCTION zack_customer_text(k contacts) RETURNS text LANGUAGE sql STABLE AS $$
-    SELECT concat_ws(E'\n',k.company,k.email,k.phone,k.role,k.website,k.next_step,array_to_string(k.emails,' '),
+    SELECT concat_ws(E'\n',k.company,k.email,k.phone,k.role,k.website,array_to_string(k.emails,' '),
         k.mobile,k.linkedin,k.address,k.zip,k.city,k.country,k.fields::text)
 $$;
 CREATE FUNCTION zack_customer_text(k companies) RETURNS text LANGUAGE sql STABLE AS $$

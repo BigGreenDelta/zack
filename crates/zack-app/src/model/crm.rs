@@ -502,9 +502,7 @@ impl Contact {
             phone: some(&self.phone),
             role: some(&self.role),
             website: some(&self.website),
-            // Only programs of 1.0 look at these four.
-            next_step: None,
-            next_on: None,
+            // Only programs of 1.0 look at these two.
             stage: Default::default(),
             next: None,
             owner: one(db.lasting_person(&self.owner)),

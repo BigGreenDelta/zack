@@ -31,8 +31,6 @@ fn contact(row: &PgRow) -> Result<Contact, ErrorCode> {
         phone: row.get("phone"),
         role: row.get("role"),
         website: row.get("website"),
-        next_step: row.get("next_step"),
-        next_on: row.get("next_on"),
         stage: row.code("stage")?,
         owner: row.get("owner_id"),
         next: row.get("next_id"),
@@ -375,8 +373,6 @@ fn blank(id: Id, creator: Id) -> Contact {
         phone: None,
         role: None,
         website: None,
-        next_step: None,
-        next_on: None,
         stage: Stage::Lead,
         owner: None,
         next: None,
@@ -540,10 +536,6 @@ pub async fn contact_save(
     text(&mut c.phone, input.phone);
     text(&mut c.role, input.role);
     text(&mut c.website, input.website);
-    text(&mut c.next_step, input.next_step);
-    c.next_on = input
-        .next_on
-        .unwrap_or(c.next_on.filter(|_| c.next_step.is_some()));
     c.stage = input.stage.unwrap_or(c.stage);
     if let Some(owner) = input.owner {
         // What an agent looks after belongs to its person.
@@ -651,16 +643,9 @@ pub async fn contact_save(
         Some(next) => concealed(tx, &viewer, &object("issue", next)).await?,
         None => false,
     };
-    // Whoever may not know the next step reads none, so their null does not clear it. What they
-    // write instead of it does, and so does a project where it cannot be: a refusal would tell of it.
+    // Whoever may not know the next step reads none, so their null does not clear it. A project where
+    // it cannot be does: a refusal would tell of it.
     c.next = input.next.unwrap_or(held).or(held.filter(|_| hidden));
-    if hidden && c.next == held && c.next_step.is_some() {
-        c.next = None;
-        derived.push("next");
-    }
-    if c.next_step.is_some() && c.next.is_some() || c.next_step.is_none() && c.next_on.is_some() {
-        return Err(InvalidInput);
-    }
     if let Some(next) = c.next {
         let new = held != Some(next);
         if new && !visible(tx, &viewer, "issue", next).await? {
@@ -692,13 +677,13 @@ pub async fn contact_save(
     let who = ("contact", c.id);
     let by_hand = hand::by_hand(tx, &viewer, who, (&first, &c), told, &derived).await?;
     let row = sqlx::query(
-        "INSERT INTO contacts(workspace_id,id,project_id,creator_id,name,company,email,phone,stage,owner_id,next_id,scope,archived_at,role,website,next_step,next_on,
+        "INSERT INTO contacts(workspace_id,id,project_id,creator_id,name,company,email,phone,stage,owner_id,next_id,scope,archived_at,role,website,
            emails,mobile,companies,labels,linkedin,address,zip,city,country,no_mail,fields,by_hand)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END,$14,$15,$16,$17,
-           $18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,CASE WHEN $13 THEN now() END,$14,$15,
+           $16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
          ON CONFLICT(workspace_id,id) DO UPDATE SET project_id=excluded.project_id,name=excluded.name,company=excluded.company,
            email=excluded.email,phone=excluded.phone,stage=excluded.stage,owner_id=excluded.owner_id,next_id=excluded.next_id,
-           role=excluded.role,website=excluded.website,next_step=excluded.next_step,next_on=excluded.next_on,
+           role=excluded.role,website=excluded.website,
            emails=excluded.emails,mobile=excluded.mobile,companies=excluded.companies,labels=excluded.labels,linkedin=excluded.linkedin,
            address=excluded.address,zip=excluded.zip,city=excluded.city,country=excluded.country,
            no_mail=excluded.no_mail,fields=excluded.fields,by_hand=excluded.by_hand,
@@ -720,8 +705,6 @@ pub async fn contact_save(
     .bind(c.archived)
     .bind(&c.role)
     .bind(&c.website)
-    .bind(&c.next_step)
-    .bind(c.next_on)
     .bind(c.emails.unwrap_or_default())
     .bind(&c.mobile)
     .bind(c.companies.unwrap_or_default())

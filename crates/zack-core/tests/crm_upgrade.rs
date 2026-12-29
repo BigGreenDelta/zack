@@ -1280,12 +1280,6 @@ async fn a_customer_stands_where_the_furthest_of_its_people_does() {
     let done = t.old(t.bob_agent, "Fay", json!({"company":"Elm"})).await;
     assert_eq!(done, Err(ErrorCode::Forbidden));
     assert_eq!(t.customer("Fay").await["firm"], Value::Null);
-
-    // 1.0 has no next step in words, so one leads nowhere.
-    let before = t.customer("Eli").await;
-    let step = json!({"next_step":"Call","next_on":"2027-01-15"});
-    t.old(bob, "Eli", step).await.unwrap();
-    assert_eq!(t.customer("Eli").await, before);
     t.end().await;
 }
 

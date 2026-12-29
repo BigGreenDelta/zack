@@ -1444,7 +1444,7 @@ async fn what_went_private_is_named_nowhere() {
     assert_eq!(made["about"], json!({"contacts":[jo["id"]]}));
 }
 
-/// A next step that somebody cannot see any more is replaced by the one they write.
+/// A next step that somebody cannot see any more is replaced by the one they choose.
 #[tokio::test]
 async fn a_hidden_next_step_gives_way() {
     let w = World::new().await;
@@ -1460,14 +1460,10 @@ async fn a_hidden_next_step_gives_way() {
             .save(who, "contact.save", Some(&jo), json!({"next":null}))
             .await;
         assert_eq!(w.get(w.ada, "contact", &jo).await["next"], task["id"]);
-        let new = json!({"next_step":"Call"});
-        let new = w.save(who, "contact.save", Some(&kept), new).await;
-        assert_eq!(new["next_step"], "Call");
-        let own = w.get(w.ada, "contact", &jo).await;
-        assert_eq!(
-            (&own["next"], &own["next_step"]),
-            (&Value::Null, &json!("Call"))
-        );
+        let call = w.issue(w.bob, json!({"title":"Call"})).await.unwrap();
+        let new = json!({"next":call["id"]});
+        w.save(who, "contact.save", Some(&kept), new).await;
+        assert_eq!(w.get(w.ada, "contact", &jo).await["next"], call["id"]);
     }
 }
 

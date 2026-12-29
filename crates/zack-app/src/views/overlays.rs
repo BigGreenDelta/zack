@@ -1136,10 +1136,9 @@ fn comparison(
         "start_date" => t!("overlays.start_date"),
         "target_date" => t!("state.target_date"),
         "archived" => t!("overlays.archived"),
-        // A person has these four only in what version 1.0 left in the queue.
+        // A person has these two only in what version 1.0 left in the queue.
         "stage" => t!("actions.stage"),
-        "next_on" => t!("overlays.date"),
-        "next" | "next_step" => t!("contacts.next_step"),
+        "next" => t!("contacts.next_step"),
         "email" => t!("contacts.email"),
         "phone" => t!("contacts.phone"),
         "role" => t!("contacts.role"),

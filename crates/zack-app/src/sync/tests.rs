@@ -1345,10 +1345,7 @@ impl Fake {
             }
         }
         if op == "contact.save" {
-            for field in crate::store::CONTACT_FIELDS
-                .into_iter()
-                .chain(["next_step"])
-            {
+            for field in crate::store::CONTACT_FIELDS {
                 if let Some(text) = row[field].as_str().map(str::trim) {
                     row[field] = json!((!text.is_empty()).then_some(text));
                 }

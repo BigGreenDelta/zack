@@ -193,8 +193,6 @@ const CONTACT: &[Builtin] = &[
     LAST,
     CONTACTED,
     NEXT_TASK,
-    f("next_step", "crm_rules.next_step", Holds::Text, ALL),
-    f("next_on", "crm_rules.next_on", Holds::Date, ALL),
     LABELS,
     PROJECT,
     WEBSITE,
@@ -481,7 +479,7 @@ mod tests {
         let all = schema.get("properties").unwrap().as_object().unwrap();
         // The schema does not tell agents of these.
         let old: &[&str] = match of {
-            CrmKind::Contact => &["stage", "next", "next_step", "next_on"],
+            CrmKind::Contact => &["stage", "next"],
             CrmKind::Deal => &["next"],
             _ => &[],
         };

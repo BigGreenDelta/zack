@@ -436,11 +436,7 @@ impl Pending {
             | "crm.pipeline" => vec![&v["name"]],
             "company.save" => vec![&v["name"], &v["about"]],
             "deal.save" => vec![&v["name"], &v["about"], &v["reason"]],
-            "contact.save" => CONTACT_FIELDS
-                .into_iter()
-                .chain(["next_step"])
-                .map(|k| &v[k])
-                .collect(),
+            "contact.save" => CONTACT_FIELDS.into_iter().map(|k| &v[k]).collect(),
             "note.save" => vec![&v["title"], &v["text"]],
             "time.save" => vec![&v["note"]],
             "request.ask" => vec![&v["question"]],

@@ -942,11 +942,7 @@ async fn a_rule_finds_what_it_says() {
             "2026-03-29T22:00:00Z",
         ),
         ("a_b", json!({"owner":null}), ""),
-        (
-            "aXb",
-            json!({"owner":w.ada.actor,"next_step":"Call","next_on":"2026-03-29"}),
-            "",
-        ),
+        ("aXb", json!({"owner":w.ada.actor}), ""),
     ];
     for (name, more, at) in people {
         let new = with(json!({"id":id(),"expected":"0","name":name}), more);
@@ -1018,7 +1014,6 @@ async fn a_rule_finds_what_it_says() {
         (vec![r("last", "is", day.clone())], &["100% Bio", "Müller"]),
         (vec![r("last", "after", day.clone())], &["100 Bio"]),
         (vec![r("last", "is_not", day.clone())], &["100 Bio"]),
-        (vec![r("next_on", "is", day.clone())], &["aXb"]),
     ] {
         let list = w.ok(w.ada, "contact.list", json!({ "rules": rules })).await;
         let mut names: Vec<_> = list["items"]
