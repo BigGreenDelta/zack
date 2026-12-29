@@ -258,6 +258,8 @@ async fn the_wiki_opens_the_original_as_text_and_keeps_other_wiki_paths() {
             "Still readable",
         )
         .await;
+    let expired = lab.get("/wiki/saved?cursor=old", &cookie).await.is(410);
+    assert!(expired.body.contains("This link expired"));
     let wiki = lab.get("/find?show=wiki", &cookie).await.is(200);
     assert!(wiki.body.contains(r#"href="/wiki/saved">Saved chats"#));
     assert!(wiki.body.contains(&format!("/wiki/{clash}")));

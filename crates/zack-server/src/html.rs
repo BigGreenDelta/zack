@@ -299,6 +299,7 @@ pub(crate) fn redirect(to: &str) -> Response {
 }
 fn failed(code: ErrorCode) -> Response {
     let (title, body) = match code {
+        ErrorCode::CursorExpired => ("This link expired", "Return to the list for a fresh link."),
         ErrorCode::RateLimited => ("Too many attempts", "Wait a few minutes, then try again."),
         ErrorCode::InvalidInput => (
             "This form is incomplete",
