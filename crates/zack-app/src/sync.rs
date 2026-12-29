@@ -1270,10 +1270,14 @@ impl Worker {
                 let found = if ok { self.proof(&issue).await } else { None };
                 self.tell(News::Proof(issue, found));
             }
-            if let Some(about) = self.places.clone().filter(|_| ok)
-                && let Some(found) = self.find_places(&about).await
-            {
-                self.tell(News::Places(about, found));
+            if let Some(about) = self.places.clone() {
+                let found = if ok {
+                    self.find_places(&about).await
+                } else {
+                    None
+                };
+                // What nobody can say now is not shown any more.
+                self.tell(News::Places(about, found.unwrap_or_default()));
             }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {

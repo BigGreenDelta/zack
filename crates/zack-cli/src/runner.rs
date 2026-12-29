@@ -23,11 +23,14 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Stdio,
-    sync::{Arc, atomic::Ordering::Relaxed},
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
 };
 use tokio::sync::{Notify, watch};
 use zack_proto::{
@@ -55,11 +58,26 @@ const SAID: &str = "said.jsonl";
 /// How often a client at work is looked at, and the server when no hint came.
 const LOOK: Duration = Duration::from_secs(5);
 const IDLE: Duration = Duration::from_secs(60);
+const NOT_HERE: &str = "you did not allow this folder here";
+/// The mark of the run whose client `guard` ended.
+const QUIET: &str = "quiet";
+/// When the server heard last that this computer is there, in the folder of the profile.
+pub(crate) const LEASE: &str = "alive";
+/// A client ends when its listener gave no sign for this long. The server gives its work to nobody
+/// before four minutes are over, see `orphan` in `zack-core/src/runner.rs`, and ending one takes 20
+/// seconds at most.
+const SILENCE: i64 = 180;
+/// A client that runs for so long has begun, also if it writes nothing down.
+const BEGUN: i64 = 10;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Consent {
     /// The folder of each project.
     folders: BTreeMap<Id, PathBuf>,
+    /// Other clones that the person named later. Each of them counts from the moment the person
+    /// allowed it in the browser, and until then work goes on in the one from before.
+    #[serde(default)]
+    more: BTreeSet<(Id, PathBuf)>,
     /// Where this person's shell finds the client, and the folder that the client uses.
     path: Option<String>,
     config: Option<PathBuf>,
@@ -68,10 +86,23 @@ struct Consent {
     client: Option<Host>,
 }
 impl Consent {
-    /// The person allowed the same folder for this project here and on the server.
-    fn gives(&self, left: &Leaving) -> bool {
-        let here = left.project.and_then(|project| self.folders.get(&project));
-        here.is_some() && here.map(PathBuf::as_path) == left.folder.as_deref().map(Path::new)
+    fn all(&self) -> impl Iterator<Item = (&Id, &PathBuf)> {
+        let more = self.more.iter().map(|(project, folder)| (project, folder));
+        self.folders.iter().chain(more)
+    }
+    /// The folder that the server names for this project, if the person named the same one here.
+    fn here(&self, project: Id, folder: &str) -> Option<&PathBuf> {
+        let mut all = self.all().filter(|(of, _)| **of == project);
+        all.find_map(|(_, here)| (here == Path::new(folder)).then_some(here))
+    }
+    /// Whatever the server names now stays as it is until the person allows this one there.
+    fn names(&mut self, project: Id, folder: PathBuf) {
+        if *self.folders.entry(project).or_insert(folder.clone()) != folder {
+            self.more.insert((project, folder));
+        }
+    }
+    fn gives(&self, left: &Leaving) -> Option<&PathBuf> {
+        self.here(left.project?, left.folder.as_deref()?)
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -97,7 +128,10 @@ pub(crate) struct Run {
     claim: Option<String>,
     #[serde(default)]
     branch: Option<String>,
-    /// Its client got its first message, and the server knows that.
+    /// When its client was started.
+    #[serde(default)]
+    since: Option<Time>,
+    /// Its client gave a first sign, and the server knows that.
     #[serde(default)]
     open: bool,
     #[serde(default)]
@@ -111,9 +145,6 @@ pub(crate) struct Run {
     /// How often that was since a person said something.
     #[serde(default)]
     again: u32,
-    /// When it went on for the last time. What its record said before that is over.
-    #[serde(default)]
-    turn: Option<Time>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Rest {
@@ -178,8 +209,9 @@ pub struct Runner {
     waker: Arc<Waker>,
     dir: Dir,
     place: Dir,
-    /// The client ended.
+    /// The client ended, and whether it said that all went well.
     ended: Arc<Notify>,
+    fine: Arc<AtomicBool>,
 }
 impl Runner {
     pub fn new(client: Arc<Client>, waker: Arc<Waker>) -> Result<Self> {
@@ -190,6 +222,7 @@ impl Runner {
             client,
             waker,
             ended: Default::default(),
+            fine: Default::default(),
         })
     }
     /// For the command line, beside the listener.
@@ -233,9 +266,14 @@ impl Runner {
     }
 
     pub async fn run(self: Arc<Self>, mut hints: watch::Receiver<u64>) -> Error {
-        let mut news = true;
+        let (mut news, mut asked) = (true, Instant::now());
         loop {
             hints.borrow_and_update();
+            // A hint can get lost, and whoever has the issue now does not wait for one.
+            news |= asked.elapsed() >= IDLE;
+            if news {
+                asked = Instant::now();
+            }
             let wait = match self.round(news).await {
                 Ok(wait) => wait,
                 Err(e) if e.is_final() => return e,
@@ -315,10 +353,7 @@ impl Runner {
 
     /// Takes the most urgent issue whose folder both sides know by the same name.
     async fn next(&self, consent: &Consent, work: &Work) -> Result<Duration> {
-        let folder = |task: &Task| {
-            let folder = consent.folders.get(&task.project)?;
-            (Path::new(&task.folder) == folder).then(|| folder.clone())
-        };
+        let folder = |task: &Task| consent.here(task.project, &task.folder).cloned();
         let found = work.issues.iter().find_map(|t| Some((t, folder(t)?)));
         let Some((task, repo)) = found else {
             return Ok(IDLE);
@@ -354,12 +389,12 @@ impl Runner {
             handed: task.handed.clone(),
             claim: work.hands_over.then(|| claim.clone()),
             branch: None,
+            since: None,
             open: false,
             told: false,
             failed: None,
             rest: None,
             again: 0,
-            turn: None,
         };
         self.save(&run)?;
         // Of two computers one gets it. If the answer is lost, the next look at it says who.
@@ -393,9 +428,15 @@ impl Runner {
             }
             Presence::Idle if fresh => return self.start(run).await,
             _ if run.rest.is_some() => return self.rest(run).await,
+            Presence::Idle if self.was_quiet(&run) => {
+                "This computer had no connection for some minutes, so its client was ended.".into()
+            }
+            Presence::Idle if !run.open => {
+                "It did not start: its client ended before it began.".into()
+            }
             Presence::Idle if !known.asked => {
                 let ending = ending::of(&run.seat).await.flatten();
-                let new = |e: &Ending| run.turn.is_none_or(|turn| e.at >= turn);
+                let new = |e: &Ending| run.since.is_none_or(|since| e.at >= since);
                 match ending.filter(new) {
                     None => "It ended without handing in.".into(),
                     Some(e) if e.why == Why::Refused => format!("It ended: {}", e.said),
@@ -407,6 +448,10 @@ impl Runner {
         end(self.client.store(), &run).await?;
         self.tell(&run, &why).await?;
         self.over()
+    }
+    fn was_quiet(&self, run: &Run) -> bool {
+        let of = self.dir.read_private(QUIET);
+        of.is_ok_and(|of| **of == *run.mark().as_bytes())
     }
     /// The result is on its branch and nothing else is in the folder, or the person hears that it stays.
     async fn settle(&self, run: &Run) -> Result<()> {
@@ -425,6 +470,7 @@ impl Runner {
     }
     /// First the worktree and then, after another look at the issue, the client.
     async fn start(&self, mut run: Run) -> Result<Duration> {
+        self.waker.sign().await?;
         let begun = match (&run.failed, run.prepared) {
             (Some(why), _) => Err(Error::invalid(why)),
             (None, true) => self.launch(&mut run).await,
@@ -443,7 +489,7 @@ impl Runner {
             return self.over();
         }
         self.save(&run)?;
-        if !run.open {
+        if run.client.is_none() {
             return Ok(Duration::ZERO);
         }
         // Whoever comes after it has to know what it wrote down.
@@ -453,10 +499,16 @@ impl Runner {
         asks.change(run.issue, |ask| ask.known = true)?;
         Ok(LOOK)
     }
-    /// The issue says what the client started from, once it did.
+    /// The issue says what the client started from, once it did. A program that is broken gets its
+    /// order too, and then it only ends.
     async fn arrived(&self, run: &mut Run) -> Result<()> {
-        // This process can have ended right after the start.
-        let begun = |client: &String| seat::runs(client) || run.seat.mark().is_some();
+        let begun = |client: &String| {
+            let old = run.since.map(|at| (crate::now() - at).num_seconds());
+            let runs = seat::runs(client);
+            run.seat.mark().is_some()
+                || runs && old.is_none_or(|old| old >= BEGUN)
+                || !runs && self.fine.load(Relaxed)
+        };
         run.open |= run.client.as_ref().is_some_and(begun);
         let Some(claim) = run.claim.as_ref().filter(|_| run.open && !run.told) else {
             return Ok(());
@@ -500,18 +552,23 @@ impl Runner {
         };
         args.extend(allowed.args().iter().map(String::as_str));
         args.extend(["--", &prompt]);
-        let ended = self.ended.clone();
-        let ended = move || ended.notify_one();
+        let (ended, fine) = (self.ended.clone(), self.fine.clone());
+        fine.store(false, Relaxed);
+        let ended = move |well: bool| {
+            fine.store(well, Relaxed);
+            ended.notify_one();
+        };
         let note = |client: String| {
             // OpenCode's server ends together with it.
             run.seat.server = Some(client.clone());
-            run.client = Some(client);
+            (run.client, run.since) = (Some(client), Some(crate::now()));
             self.save(run)?;
             Ok(!self.stopped())
         };
-        let client = wake::launch(Some(&mark), &allowed, &args, out, ended, note);
-        run.open = matches!(client.await?, Posted::Done | Posted::Unknown);
-        match run.open || self.stopped() {
+        let guard = Some((&*mark, lease(&self.client)?));
+        let client = wake::launch(guard, &allowed, &args, out, ended, note);
+        let went = matches!(client.await?, Posted::Done | Posted::Unknown);
+        match went || self.stopped() {
             true => Ok(()),
             false => Err(Error::invalid("the client ended at once")),
         }
@@ -627,16 +684,21 @@ impl Runner {
         let mark = run.mark().to_owned();
         let seat = run.seat.clone();
         let args = wake::again(&seat, &allowed, &text);
-        let ended = self.ended.clone();
-        let ended = move || ended.notify_one();
+        let (ended, fine) = (self.ended.clone(), self.fine.clone());
+        fine.store(false, Relaxed);
+        let ended = move |well: bool| {
+            fine.store(well, Relaxed);
+            ended.notify_one();
+        };
         let note = |client: String| {
             run.seat.server = Some(client.clone());
-            run.client = Some(client);
-            (run.rest, run.turn) = (None, Some(crate::now()));
+            (run.client, run.since) = (Some(client), Some(crate::now()));
+            run.rest = None;
             self.save(run)?;
             Ok(!self.stopped())
         };
-        let client = wake::launch(Some(&mark), &allowed, &args, Stdio::null(), ended, note);
+        let guard = Some((&*mark, lease(&self.client)?));
+        let client = wake::launch(guard, &allowed, &args, Stdio::null(), ended, note);
         match client.await? {
             Posted::Done | Posted::Unknown => Ok(()),
             _ if self.stopped() => Ok(()),
@@ -691,6 +753,8 @@ impl Runner {
             let leaves = asks.get(left.id)?.and_then(|ask| ask.leaves);
             if let Some(run) = ours {
                 let new = leaves.is_none();
+                // One that runs may have done something, also if nobody saw a sign of it yet.
+                let began = run.open || run.client.as_deref().is_some_and(seat::runs);
                 if new || leaves.is_some_and(|leaves| leaves.out.is_some()) {
                     end(self.client.store(), run).await?;
                 }
@@ -702,12 +766,12 @@ impl Runner {
                     asks.change(left.id, |ask| {
                         // It was in the middle of something.
                         (ask.stand, ask.seat) = (false, named.seat);
-                        ask.bare = !run.open;
+                        ask.bare = !began;
                     })?;
                 }
             }
             // The server says so too. If this computer allows less, nothing starts and no file goes.
-            let may = work.on && !self.stopped() && consent.gives(left);
+            let may = work.on && !self.stopped() && consent.gives(left).is_some();
             let bare = asks.get(left.id)?.is_some_and(|ask| ask.bare);
             let waits = !bare && (may || left.gone);
             if waits && !self.waker.leaves(left.id, left.gone)? {
@@ -745,9 +809,8 @@ impl Runner {
             ))
         };
         let packed = async || {
-            let folder = consent.and_then(|all| all.folders.get(&left.project?));
-            let folder =
-                folder.ok_or_else(|| Error::invalid("you did not allow this folder here"))?;
+            let folder = consent.and_then(|all| all.gives(left));
+            let folder = folder.ok_or_else(|| Error::invalid(NOT_HERE))?;
             handover::belongs(dir, folder).await?;
             handover::snapshot(dir).await
         };
@@ -778,7 +841,12 @@ impl Runner {
             // Before the push, so that a second try sends the same.
             save(&out)?;
             let run = left.run.simple().to_string();
-            match handover::send(dir, commit, number, &run[..8]).await {
+            // The yes from before the crash does not count any more.
+            let sent = match consent {
+                Some(_) => handover::send(dir, commit, number, &run[..8]).await,
+                None => Err(Error::invalid(NOT_HERE)),
+            };
+            match sent {
                 Ok(branch) => out.branch = Some(branch),
                 Err(why) => (out.commit, out.words) = (None, notes(why)),
             }
@@ -789,10 +857,17 @@ impl Runner {
             self.card(&name, left.id, &format!("Z-{number} went on {words}"))
                 .await?;
         }
-        // An agent finds the files by itself.
-        if let (Some(_), Some(branch)) = (&left.person, &out.branch) {
+        // An agent finds the files by itself, but not that some are missing.
+        if let (Some(commit), Some(branch)) = (&out.commit, &out.branch)
+            && (left.person.is_some() || out.words.is_some())
+        {
             let id = seat::digest(&format!("files:{}", left.run));
-            let body = format!("All files are on the branch {branch}.");
+            let body = match &out.words {
+                None => format!("All files are on the branch {branch}."),
+                Some(_) => format!(
+                    "Part of the files is on the branch {branch}, commit {commit}. The rest is still on the computer where this was worked on."
+                ),
+            };
             let input = json!({"id":id,"issue":left.id,"body":body});
             told(self.client.call_op("issue.comment", &input, None).await)?;
         }
@@ -850,11 +925,60 @@ pub(crate) async fn gives(client: &Client, issue: Id) -> Result<bool> {
     let consent: Consent = load(&dir, CONSENT)?.unwrap_or_default();
     let work = ask(client, None, &[issue]).await?;
     let mut leaving = work.leaving.iter();
-    Ok(work.on && leaving.any(|left| left.id == issue && !left.gone && consent.gives(left)))
+    Ok(work.on
+        && leaving.any(|left| left.id == issue && !left.gone && consent.gives(left).is_some()))
 }
 fn is_stopped(dir: &Dir) -> bool {
     // Whoever cannot tell does not start.
     !matches!(dir.entry(STOP), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+/// Where the last sign of this computer is.
+pub(crate) fn lease(client: &Client) -> Result<Dir> {
+    let dir = client.store().profile_dir(client.id())?;
+    dir.private_child("runner")
+}
+/// Starts `guard` for this client, as a process that nobody ends together with the listener.
+pub(crate) fn guarded(client: &str, mark: &str, lease: &Dir) -> Result<()> {
+    let _ = own::remove(lease, QUIET);
+    // An update may have taken the file away from under this process.
+    let me = Path::new("/proc/self/exe");
+    let me = match me.exists() {
+        true => me.to_owned(),
+        false => std::env::current_exe().at("zack")?,
+    };
+    let mut guard = std::process::Command::new(me);
+    guard.args(["runner", "guard", "--", client, mark]);
+    guard.arg(lease.path().join(LEASE));
+    guard.stdin(Stdio::null()).stdout(Stdio::null());
+    guard.stderr(Stdio::null()).env_remove(os::MARK);
+    os::own_group(&mut guard);
+    let mut guard = tokio::process::Command::from(guard);
+    let mut guard = guard.spawn().at("the guard of the client")?;
+    tokio::spawn(async move { guard.wait().await });
+    Ok(())
+}
+/// Ends this client and all it started when nobody could tell the server for `SILENCE` that this
+/// computer is there. Somebody else may have its issue after that. A new listener goes on with the
+/// client that an earlier one started, so the end of a listener alone is no reason.
+pub async fn guard(client: &str, mark: &str, lease: &Path) {
+    let silent = || {
+        let at = std::fs::read_to_string(lease).ok();
+        let at = at.and_then(|at| at.trim().parse::<i64>().ok());
+        // A clock can be put back.
+        at.is_none_or(|at| (crate::now().timestamp() - at).abs() > SILENCE)
+    };
+    while seat::runs(client) || os::is_left(client, mark) {
+        if silent() {
+            // For the card, if somebody comes back to read it. It may look at once.
+            if let Some(Ok(dir)) = lease.parent().map(Dir::open) {
+                let _ = own::write(&dir, QUIET, mark.as_bytes());
+            }
+            if os::end_all(&[client.to_owned()], mark).await {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 /// The folder that all profiles of this computer share.
 fn place(store: &Store) -> Result<Dir> {
@@ -1067,7 +1191,7 @@ impl Runner {
     pub async fn on(&self, project: &str, client: Option<Host>) -> Result<String> {
         let top = git(Path::new("."), &["rev-parse", "--show-toplevel"]).await?;
         let folder = std::fs::canonicalize(&top).at(top)?;
-        self.only_here(&folder)?;
+        self.only_here(&folder).await?;
         let id = self.project(project).await?;
         if self.stopped() {
             self.off().await?;
@@ -1088,7 +1212,7 @@ impl Runner {
         consent.config = host.config_var().and_then(std::env::var_os).map(Into::into);
         consent.client = Some(host);
         let shown = folder.to_string_lossy().into_owned();
-        consent.folders.insert(id, folder);
+        consent.names(id, folder);
         save(&self.dir, CONSENT, &consent)?;
         let profile = self.client.profile();
         let fields = [
@@ -1108,16 +1232,22 @@ impl Runner {
         ))
     }
     /// The branches and worktrees have the number of the issue, and each workspace counts from 1.
-    fn only_here(&self, folder: &Path) -> Result<()> {
+    /// Worktrees of one clone share its branches.
+    async fn only_here(&self, folder: &Path) -> Result<()> {
         let store = self.client.store();
+        let clone = handover::clone_of(folder).await;
         for id in store.list()?.iter().filter(|id| *id != self.client.id()) {
             let theirs = || {
-                let signed_in = store.load(id).ok()?.signed_in();
                 let dir = store.profile_dir(id).ok()?.child("runner").ok()?;
-                let consent: Consent = load(&dir, CONSENT).ok()??;
-                Some(signed_in && consent.folders.values().any(|own| own == folder))
+                let consent: Option<Consent> = load(&dir, CONSENT).ok()?;
+                consent.filter(|_| store.load(id).is_ok_and(|p| p.signed_in()))
             };
-            if theirs() == Some(true) {
+            let theirs = theirs().unwrap_or_default();
+            let mut same = false;
+            for (_, own) in theirs.all() {
+                same |= own == folder || clone.is_some() && handover::clone_of(own).await == clone;
+            }
+            if same {
                 return Err(Error::invalid(format!(
                     "{} already works for {id} on this computer. Use another clone of it here.",
                     folder.display()
@@ -1263,12 +1393,12 @@ mod tests {
             handed: None,
             claim: None,
             branch: None,
+            since: None,
             open: true,
             told: true,
             failed: None,
             rest: None,
             again: 0,
-            turn: None,
         }
     }
 
@@ -1295,18 +1425,54 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    #[test]
-    fn a_folder_belongs_to_one_workspace() {
+    #[tokio::test]
+    async fn a_folder_belongs_to_one_workspace() {
         let (home, store, [one, two]) = computer();
-        assert!(one.only_here(Path::new("/other")).is_ok());
-        let said = two.only_here(Path::new("/work")).unwrap_err().to_string();
-        assert!(said.contains(PROFILES[0]), "{said}");
+        assert!(one.only_here(Path::new("/other")).await.is_ok());
+        let said = two.only_here(Path::new("/work")).await.unwrap_err();
+        assert!(said.to_string().contains(PROFILES[0]), "{said}");
+        // Another folder of the same clone has the same branches.
+        let (repo, beside) = (home.join("repo"), home.join("beside"));
+        for args in [
+            "init -q repo",
+            "-C repo -c user.name=A -c user.email=a@example.test commit -q --allow-empty -m Begin",
+            "-C repo worktree add -q ../beside",
+            "clone -q repo clone",
+        ] {
+            let args: Vec<&str> = args.split(' ').collect();
+            git(&home, &args).await.unwrap();
+        }
+        let mut consent = Consent::default();
+        consent.names(Id::from_u128(4), repo);
+        save(&one.dir, CONSENT, &consent).unwrap();
+        assert!(two.only_here(&beside).await.is_err());
+        assert!(two.only_here(&home.join("clone")).await.is_ok());
+        save(&one.dir, CONSENT, &Consent::default()).unwrap();
         // Its own folder once more, and one of a profile that is signed out.
         let mut gone = store.load(PROFILES[1]).unwrap();
         gone.clear_credentials();
         store.save(&gone).unwrap();
-        assert!(one.only_here(Path::new("/work")).is_ok());
+        assert!(one.only_here(Path::new("/work")).await.is_ok());
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// The server still has the first clone while the page in the browser is open. A label there
+    /// that says "ready" is true for it.
+    #[test]
+    fn a_second_clone_counts_once_the_server_names_it() {
+        let (project, mut consent) = (Id::from_u128(4), Consent::default());
+        for folder in ["/one", "/two", "/three", "/two"] {
+            consent.names(project, folder.into());
+        }
+        for folder in ["/one", "/two", "/three"] {
+            assert_eq!(consent.here(project, folder), Some(&folder.into()));
+            assert!(consent.here(Id::from_u128(5), folder).is_none());
+        }
+        assert!(consent.here(project, "/four").is_none());
+        // What an earlier version wrote.
+        let old = json!({"folders":{project.to_string():"/one"},"path":null,"config":null});
+        let old: Consent = serde_json::from_value(old).unwrap();
+        assert!(old.here(project, "/one").is_some() && old.here(project, "/two").is_none());
     }
 
     #[tokio::test]

@@ -321,7 +321,10 @@ async fn a_session_that_stops_again_is_not_forgotten() {
         let seat = shop.desk.seat(1);
         let record = format!("claude/projects/p/{}.jsonl", seat.session);
         let limit = ended("limit", soon(8));
-        shop.desk.bench.home.write(&record, &format!("{HELLO}\n{limit}\n"));
+        shop.desk
+            .bench
+            .home
+            .write(&record, &format!("{HELLO}\n{limit}\n"));
         let (mut child, socket) = listener(&shop.desk.bench).await;
         let window = Window::open(&shop.desk, &socket, 1).await;
         until("the question", || !shop.accounts().is_empty()).await;
