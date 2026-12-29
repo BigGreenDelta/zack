@@ -26,6 +26,7 @@ use iroh_relay::{
         client::Config, clients::Clients, streams::RelayedStream,
     },
 };
+use sqlx::PgPool;
 use std::{
     collections::HashMap,
     pin::Pin,
@@ -34,7 +35,7 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::Notify, time::timeout};
-use zack_core::{Core, Tx, machines};
+use zack_core::{Tx, machines};
 use zack_proto::{ErrorCode, Id, road::Key};
 
 /// How often the relay asks whether those inside may still be there.
@@ -47,12 +48,12 @@ const EACH: usize = 4;
 type Rooms = HashMap<Key, Id>;
 /// Where it is written which computer may be in which room.
 struct Book {
-    core: Arc<Core>,
+    pool: PgPool,
     home: Option<Id>,
 }
 impl Book {
     async fn open(&self) -> Result<(Tx<'static>, Id), ErrorCode> {
-        let mut tx = self.core.pool.begin().await.map_err(crate::db)?;
+        let mut tx = self.pool.begin().await.map_err(crate::db)?;
         let home = match self.home {
             Some(home) => home,
             None => sqlx::query_scalar("SELECT id FROM workspaces ORDER BY created_at,id LIMIT 1")
@@ -93,12 +94,12 @@ impl std::fmt::Debug for Relay {
 impl Relay {
     /// `address` is where computers reach it, for example `https://zack.example.com/road/`. The
     /// handshake is bound to it, so a relay in the middle cannot pass one on.
-    pub fn new(core: Arc<Core>, home: Option<Id>, address: &str) -> Result<Arc<Self>, String> {
+    pub fn new(pool: PgPool, home: Option<Id>, address: &str) -> Result<Arc<Self>, String> {
         let url: RelayUrl = address
             .parse()
             .map_err(|_| format!("{address} is no address for a relay"))?;
         let relay = Arc::new(Self {
-            book: Book { core, home },
+            book: Book { pool, home },
             urls: RelayUrls::new([url]).map_err(|error| error.to_string())?,
             cache: KeyCache::new(1024),
             metrics: Arc::default(),

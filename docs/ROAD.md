@@ -78,8 +78,10 @@ reads the one before it.
 
 ## Limits of this version
 
-- All traffic goes through the server. No files (`sftp`, new `scp`), no address of a page over there.
-- An update of Zack restarts the listener, and that ends open shells.
+- All traffic goes through the server. `scp` and `sftp` need the program `sftp-server` over there. `ssh -L`
+  reaches only that computer itself. There is no address for a page over there.
+- An update of Zack restarts the listener, and that ends open shells. `zack computer update web-2` goes on by itself
+  over there. If the new listener is not back at the server within a minute, the old program returns.
 - After a restart Linux needs lingering, which the join switches on or says why not. Mac and Windows need
   somebody to sign in. On Windows a visit gets PowerShell.
 - A proxy is used if `HTTPS_PROXY` names it. The settings of the system are not read.

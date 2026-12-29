@@ -172,7 +172,9 @@ fn computers(s: &State) -> Option<El> {
         true => {
             "Your computers can reach each other with ssh. Run zack computer add in a terminal on this one."
         }
-        false => "They reach each other through your Zack server, which cannot read it.",
+        false => {
+            "They reach each other through your Zack server, which cannot read it. To add one, paste this command into a terminal here."
+        }
     };
     let copy = button(
         t,

@@ -35,6 +35,7 @@ CREATE UNIQUE INDEX machines_name ON machines(workspace_id,person_id,name) WHERE
 CREATE UNIQUE INDEX machines_connection ON machines(workspace_id,connection_id) WHERE removed_at IS NULL;
 
 -- The line that adds a computer has a code, which lives like the other one-time codes.
+-- squawk-ignore ban-drop-constraint -- the wider one takes its place in the same step
 ALTER TABLE auth_challenges DROP CONSTRAINT auth_challenges_kind_check;
 ALTER TABLE auth_challenges ADD CONSTRAINT auth_challenges_kind_check
     CHECK (kind IN ('otp','magic_link','device','nonce','oauth_state','csrf','computer')) NOT VALID;

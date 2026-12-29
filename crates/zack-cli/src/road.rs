@@ -24,7 +24,7 @@ use crate::{
 use join::{Entered, Joined};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{io::IsTerminal, path::Path, process::Stdio};
+use std::{convert::Infallible, io::IsTerminal, path::Path, process::Stdio};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use trust::{Own, new_secret, public};
 use zack_proto::road::{Key, LINE_KEY, is_code};
@@ -110,6 +110,9 @@ pub async fn enter(
             ];
             let http = http_client(origin)?;
             match post_oauth::<Grant>(&http, origin, "/oauth/token", &pairs, &key, "").await? {
+                Posted::Refused(e) if e.code == "expired_token" => {
+                    return Err(Error::invalid("This line was used already or is too old."));
+                }
                 Posted::Refused(e) => return Err(Error::invalid(e.reason())),
                 Posted::Ok(Grant { token, computer }) => {
                     let label = label.clone();
@@ -436,7 +439,7 @@ fn ready(done: &Value) -> String {
 // ---- Going there ----
 
 /// What `ssh` runs to get to a computer. It speaks with `ssh` on its input and output.
-pub async fn to(store: &Store, id: &str, exe: &Path, name: &str) -> Result<()> {
+pub async fn to(store: &Store, id: &str, exe: &Path, name: &str) -> Result<Infallible> {
     let name = name.strip_suffix(".zack").unwrap_or(name);
     let socket = listener(store, id, exe).await?;
     let line = os::connect(&socket).await;
@@ -465,14 +468,14 @@ pub async fn to(store: &Store, id: &str, exe: &Path, name: &str) -> Result<()> {
         let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut write).await;
         let _ = write.shutdown().await;
     });
-    // The other side ends it. `ssh` ends this process anyway.
     let mut part = vec![0; 64 * 1024];
     while let Ok(n @ 1..) = read.read(&mut part).await {
         if out.write_all(&part[..n]).await.is_err() || out.flush().await.is_err() {
             break;
         }
     }
-    Ok(())
+    // `ssh` waits for the end of this process, which would wait for one more word from `ssh`.
+    std::process::exit(0)
 }
 /// `zack on web-2 -- command`: the same as `ssh`, for agents and scripts, also without the entry in the
 /// settings of `ssh`.

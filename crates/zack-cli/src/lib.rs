@@ -654,7 +654,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             let id = store.select(profile.as_deref())?;
             let exe = exe(&store)?;
             match action {
-                RoadAction::To { name } => road::to(&store, &id, &exe, &name).await?,
+                RoadAction::To { name } => match road::to(&store, &id, &exe, &name).await? {},
                 RoadAction::Renew { seconds } => {
                     let homes = adapters::Homes::from_env()?;
                     road::renew::run(&store, &id, &exe, &homes, seconds).await?;
@@ -903,9 +903,11 @@ mod tests {
             "computer add root@web-2.example.com --name web-2",
             "computer close",
             "computer close web-2",
+            "computer update web-2",
             "on web-2 -- ls -la",
             "on web-2",
             "road to web-2.zack",
+            "road renew --seconds 5",
             "ops --names",
             "ops --name issue.update --output",
             "issue update Z-1 --expected 2 --title x",

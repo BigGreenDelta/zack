@@ -392,7 +392,7 @@ pub(crate) fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 
 pub fn build_router_with(core: Arc<Core>, config: ServerConfig) -> Router {
     let address = format!("{}/{}", core.public_origin, zack_proto::road::RELAY);
-    let relay = road::relay::Relay::new(core.clone(), config.workspace, &address)
+    let relay = road::relay::Relay::new(core.pool.clone(), config.workspace, &address)
         .expect("a public origin is an address");
     let app = Arc::new(App {
         relay: relay.clone(),

@@ -932,7 +932,12 @@ impl Ways for Dial<'_> {
             return Some(first);
         }
         let out = |reason| matches!(reason, ConnectionError::ApplicationClosed(why) if why.error_code == OUT.into());
-        if self.last.take().and_then(|last| last.close_reason()).is_some_and(out) {
+        if self
+            .last
+            .take()
+            .and_then(|last| last.close_reason())
+            .is_some_and(out)
+        {
             return None;
         }
         let until = Instant::now() + PATIENCE;

@@ -64,11 +64,7 @@ impl Computer {
     async fn first(stack: &Stack) -> Self {
         let cli = stack.cli("a").await;
         let (listener, log) = listen(stack, &cli).await;
-        let it = Self {
-            cli,
-            listener,
-            log,
-        };
+        let it = Self { cli, listener, log };
         it.is_up().await;
         it
     }
@@ -164,7 +160,8 @@ impl Computer {
             .arg(config)
             .args(["-o", "BatchMode=yes"])
             .args(options);
-        ssh.arg(format!("{}.zack", to.name())).arg(line);
+        ssh.arg(format!("{}.zack", to.name()));
+        ssh.args((!line.is_empty()).then_some(line));
         ssh.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -315,6 +312,49 @@ async fn a_line_opens_a_computer_for_ssh() {
         began.elapsed() - half
     );
 
+    // `scp`, where the program for it is installed.
+    if Path::new("/usr/lib/openssh/sftp-server").exists() {
+        let config = a.cli.home.0.join(".ssh/config");
+        let copy = Command::new("scp")
+            .env_clear()
+            .envs(
+                a.cli
+                    .command(&[])
+                    .await
+                    .as_std()
+                    .get_envs()
+                    .filter_map(|(k, v)| Some((k, v?))),
+            )
+            .arg("-F")
+            .arg(config)
+            .args(["-o", "BatchMode=yes"])
+            .arg(format!("b.zack:{}", there.display()))
+            .arg(a.cli.home.0.join("copied"))
+            .output()
+            .await
+            .unwrap();
+        assert!(copy.status.success(), "{}", show(&copy.stderr));
+        assert!(fs::read(a.cli.home.0.join("copied")).unwrap() == much);
+    }
+
+    // A port of that computer, and none of the network around it.
+    let page = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = page.local_addr().unwrap().port();
+    let served = std::thread::spawn(move || {
+        use std::io::Write;
+        page.accept().unwrap().0.write_all(b"page").unwrap();
+    });
+    let way = format!("127.0.0.1:{port}");
+    let page = a.ssh(&["-W", &way], &b, "").await.output().await.unwrap();
+    assert_eq!(show(&page.stdout), "page", "{}", show(&page.stderr));
+    served.join().unwrap();
+    let other = std::net::TcpListener::bind("127.0.0.2:0").unwrap();
+    other.set_nonblocking(true).unwrap();
+    let way = other.local_addr().unwrap().to_string();
+    let no = a.ssh(&["-W", &way], &b, "").await.output().await.unwrap();
+    assert!(!no.status.success(), "{}", show(&no.stderr));
+    assert!(other.accept().is_err(), "it got around that computer");
+
     // One way: the new one does not come to the first, until somebody there lets it.
     b.refused(&a, "does not let b in").await;
     let no = a.cli.run(&["computer", "allow", "b"], "").await;
@@ -338,7 +378,8 @@ async fn a_line_opens_a_computer_for_ssh() {
 
     // The list, the page and the diary say the same.
     let list = a.says(&["computer", "list"]).await;
-    assert!(list.contains("b  on, Linux"), "{list}");
+    let row = list.lines().find(|row| row.starts_with("b "));
+    assert!(row.is_some_and(|row| row.ends_with(" on, Linux")), "{list}");
     let page = stack.get("/computers").await.is(200).body;
     assert!(
         page.contains("<b>b</b>") && page.contains("zack computer add"),
@@ -680,4 +721,88 @@ async fn nobody_else_is_ever_asked() {
     // Nobody went through the proxy that all of them were told about.
     let knocked = stack.proxy.accept().map(|_| ()).unwrap_err();
     assert_eq!(knocked.kind(), std::io::ErrorKind::WouldBlock);
+}
+
+/// Ends what runs from this folder, also the listeners that nobody started here.
+struct Ends(PathBuf);
+impl Drop for Ends {
+    fn drop(&mut self) {
+        for entry in fs::read_dir("/proc").unwrap().flatten() {
+            if fs::read_link(entry.path().join("exe")).is_ok_and(|exe| exe.starts_with(&self.0)) {
+                let _ = std::process::Command::new("kill")
+                    .arg(entry.file_name())
+                    .status();
+            }
+        }
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_update_that_loses_the_server_goes_back() {
+    let stack = Stack::new().await;
+    let a = Computer::first(&stack).await;
+    let mut b = a.add(&stack, "b", false).await;
+    let home = b.cli.home.0.clone();
+    let (bin, next) = (home.join("bin"), home.join("next"));
+    let _ends = Ends(bin.clone());
+    fs::create_dir(&bin).unwrap();
+    // What the server gives out here: it puts `next` in its place, as the installer does.
+    let install = format!(
+        "\"$ZACK_BIN_DIR/zack\" setup install {} --bin \"$ZACK_BIN_DIR\" --apps {1}/apps --shell {1}/.profile",
+        next.display(),
+        home.display()
+    );
+    let curl = bin.join("curl");
+    fs::write(&curl, format!("#!/bin/sh\ncat <<'END'\n{install}\nEND\n")).unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
+    let zack = async |program: &Path, args: &[&str]| {
+        let shape = b.cli.command(args).await;
+        let mut command = Command::new(program);
+        command.args(args).env_clear();
+        for (name, value) in shape.as_std().get_envs() {
+            command.env(name, value.unwrap_or_default());
+        }
+        // No other `zack` of whoever runs the tests.
+        let run = command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        let run = run.stdin(Stdio::null()).output().await.unwrap();
+        assert!(run.status.success(), "{args:?}: {}", show(&run.stderr));
+        show(&run.stdout)
+    };
+    let first = zack_binary().await;
+    let (to, apps, shell) = (
+        bin.to_str().unwrap(),
+        home.join("apps"),
+        home.join(".profile"),
+    );
+    let places = ["--bin", to, "--apps", apps.to_str().unwrap()];
+    let mut args = vec!["setup", "install", first.to_str().unwrap()];
+    args.extend(places);
+    args.extend(["--shell", shell.to_str().unwrap()]);
+    zack(first, &args).await;
+    let program = bin.join("zack");
+    let old = fs::read(&program).unwrap();
+
+    let update = async |new: &[u8], said: &str| {
+        fs::write(&next, new).unwrap();
+        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
+        zack(&program, &["computer", "update"]).await;
+        let until = Instant::now() + Duration::from_secs(120);
+        loop {
+            let diary = zack(first, &["computer", "log"]).await;
+            if diary.contains(said) {
+                return;
+            }
+            assert!(Instant::now() < until, "{diary}");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    let good = [&old[..], b"\n"].concat();
+    update(&good, "the new version runs").await;
+    assert!(fs::read(&program).unwrap() == good);
+    assert_eq!(show(&a.runs(&b, "echo in").await.stdout), "in\n");
+
+    update(b"#!/bin/sh\nexit 1\n", "The old one runs again").await;
+    assert!(fs::read(&program).unwrap() == good);
+    assert_eq!(show(&a.runs(&b, "echo in").await.stdout), "in\n");
+    // The first listener made room.
+    assert!(b.listener.wait().await.is_ok());
 }
