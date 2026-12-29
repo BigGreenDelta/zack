@@ -1127,6 +1127,7 @@ fn pages() -> Vec<Page> {
             id: s("webhooks"),
             name: s("Stripe webhooks"),
             parent: Some(s("payments")),
+            part_of: Some(s("payments")),
             editor: s("claude-macbook, 4m ago"),
             md: s(r#"Stripe calls `POST /hooks/stripe`. We check the `Stripe-Signature` header against the raw body and answer within 2 seconds.
 
@@ -1158,6 +1159,7 @@ The work happens in {Z-42}. Background: [[payments]].
             id: s("refunds"),
             name: s("Refund policy"),
             parent: Some(s("payments")),
+            part_of: Some(s("payments")),
             editor: s("Jonas, 6d ago"),
             md: s(r#"Full refunds within 14 days, no questions. After that the shop decides.
 
