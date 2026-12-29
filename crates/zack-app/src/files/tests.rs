@@ -592,3 +592,29 @@ async fn only_a_refused_save_removes_the_preview() {
     assert_eq!(std::fs::read(&path).unwrap(), b"original");
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn a_file_lost_while_choosing_a_path_reports_that_nothing_was_saved() {
+    let mut s = State::mock();
+    s.apply(Act::Open(s.db.issues[0].id.clone()));
+    let id = Id::new_v4();
+    s.desc_edit = TextEdit::new(format!("[Notes](/api/v1/files/{id})"));
+    s.files.previews.insert(
+        id,
+        Preview {
+            name: "Notes".into(),
+            size: 3,
+            picture: None,
+            note: None,
+        },
+    );
+    let mut rt = window(s);
+    rt.click_by_role("button", "Save Notes");
+    rt.frame(0.6);
+    rt.state.files.invalidate();
+    rt.resolve_file_dialog(Some(std::env::temp_dir().join(id.to_string())))
+        .unwrap();
+    rt.frame(0.7);
+    assert!(rt.state.files.save.is_none());
+    assert!(rt.state.toast.as_ref().unwrap().text.contains("not saved"));
+}

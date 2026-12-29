@@ -132,8 +132,9 @@ fn save(s: &State, id: Id, tx: &mut Tx) {
             s.files.save = Some((id, path));
             crate::app::wake();
         }
+        Ok(Some(_)) => s.warn("File not saved. It is no longer available.", ToastAct::None),
         Err(_) => s.warn("Could not open the save dialog.", ToastAct::None),
-        _ => {}
+        Ok(None) => {}
     });
 }
 
