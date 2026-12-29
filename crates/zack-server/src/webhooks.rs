@@ -1127,7 +1127,7 @@ async fn callback(State(app): AppRef, request: Request) -> Response {
             t!("webhooks.start_again_from_zack_while"),
         ),
     };
-    let mut reply = html::notice(status, title, body);
+    let mut reply = html::notice_of("Slack", status, title, body);
     reply.headers_mut().insert(
         header::SET_COOKIE,
         auth::set_cookie(&app, STATE_COOKIE, "", 0),

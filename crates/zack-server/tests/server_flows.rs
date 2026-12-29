@@ -2082,7 +2082,7 @@ async fn one_approval_connects_the_app_and_the_agents() {
         check_page("connect, app and agents", &page);
         for text in [
             "Acts as you",
-            "Act as Mara&#39;s MacBook, your agent",
+            "Act as <i class=\"mk mk-agent\" aria-hidden=\"true\"></i>Mara&#39;s MacBook, your agent",
             "Approve connection",
         ] {
             assert!(page.body.contains(text), "{text}");
@@ -3997,7 +3997,7 @@ async fn a_key_is_released_from_the_approval_page() {
     let page = lab.get(&path, &p.cookie).await.is(200);
     check_page("approve, key card", &page);
     for text in [
-        "For <b>Codex</b> (@codex), your agent on Codex.",
+        "For <b>Codex</b> (@codex), your agent on <i class=\"mk mk-codex\" aria-hidden=\"true\"></i>Codex.",
         "mk-stripe\" aria-hidden=\"true\"></i>STRIPE_RESTRICTED_KEY</code><small>Codex receives the key.</small>",
         "Z-42",
         "Refund webhook",

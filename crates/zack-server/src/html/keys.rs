@@ -427,7 +427,8 @@ pub(super) async fn get(State(app): AppRef, request: Request) -> Response {
                     && version(&app, &caller, &key).await?.is_some()
                 {
                     let body = format!(
-                        "<h1>{w0}</h1><p><code>{key}</code> {w1}</p><p><a href=\"{PATH}?collection={}\">{w2}</a></p>{BACK}",
+                        "<h1>{w0}</h1><p><code>{}{key}</code> {w1}</p><p><a href=\"{PATH}?collection={}\">{w2}</a></p>{BACK}",
+                        super::mark::known(key.parts().1),
                         key.parts().0,
                         w0 = t!("keys.key_saved"),
                         w1 = t!("keys.is_in_the_vault_agents"),
