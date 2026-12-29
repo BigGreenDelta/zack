@@ -202,14 +202,21 @@ fn card(b: &Batch, requester: Id, recipient: Id) -> Card {
     }
 }
 
-/// What approving allows, one sentence for each of `refs`. A version never changes its host, so
-/// the words stay true for as long as the batch exists.
+/// What approving allows `target`, one sentence for each of `refs`. A version never changes its host,
+/// so the words stay true for as long as the batch exists.
 pub async fn says(
     tx: &mut Tx<'_>,
     workspace: Id,
+    target: Id,
     refs: &[KeyRef],
     show: bool,
 ) -> Result<Vec<String>, ErrorCode> {
+    let who: String = sqlx::query_scalar("SELECT name FROM actors WHERE workspace_id=$1 AND id=$2")
+        .bind(workspace)
+        .bind(target)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
     let hosts: Vec<Option<String>> = sqlx::query_scalar(
         "SELECT v.use_host FROM jsonb_array_elements($2) WITH ORDINALITY AS k(key,n)
         LEFT JOIN key_collections c ON c.workspace_id=$1 AND c.slug=split_part(k.key->>'ref','/',1)
@@ -228,7 +235,7 @@ pub async fn says(
     // An unknown host counts as none, so the card never promises too much.
     let hosts = hosts.iter().map(|host| host.as_deref()?.parse().ok());
     Ok(hosts
-        .map(|host| release_says(host.as_ref().filter(|_| !show)))
+        .map(|host| release_says(&who, host.as_ref().filter(|_| !show)))
         .collect())
 }
 
@@ -316,7 +323,7 @@ async fn load_batch(tx: &mut Tx<'_>, workspace: Id, id: Id) -> Result<ReviewRow,
         show: row.get("show"),
         says: vec![],
     };
-    batch.says = says(tx, workspace, &batch.refs, batch.show).await?;
+    batch.says = says(tx, workspace, batch.target.actor, &batch.refs, batch.show).await?;
     if batch.state == BatchState::Pending {
         batch.card = Some(card(
             &batch,

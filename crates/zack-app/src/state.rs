@@ -1602,6 +1602,17 @@ impl State {
         if p == Prop::Who && ids.iter().any(hidden) {
             self.only_me(&mut items);
         }
+        if p == Prop::Status {
+            // What every one of them has already or can become.
+            let all = |to| {
+                let mut found = ids.iter().filter_map(|id| self.db.issue(id));
+                found.all(|i| i.stored == to || self.db.takes(i, to))
+            };
+            items.retain(|m| match &m.act {
+                Act::Status(_, st) => st.writes().is_some_and(all),
+                _ => true,
+            });
+        }
         (title, items)
     }
     /// The actions of a thing for a menu of its own, from this group on.
@@ -2372,6 +2383,9 @@ impl State {
         }
         if self.look_at_map() {
             crate::views::motion::unasked(tx);
+        }
+        if rows != self.layout() {
+            tx.scroll_into_view("tab-on");
         }
         self.arm(tx);
         crate::platform::links::poll(self, tx);
@@ -3946,11 +3960,7 @@ impl State {
                 self.brought = false;
                 self.draft = draft();
                 self.draft.title = TextEdit::new(title);
-                self.draft.project = self
-                    .proj
-                    .clone()
-                    .or_else(|| self.db.projects.first().map(|p| p.id.clone()))
-                    .unwrap_or_default();
+                self.draft.project = self.proj.clone().unwrap_or_default();
                 self.draft.who = self.db.me.clone();
                 self.ov = Some(Overlay::NewIssue);
             }
@@ -4473,6 +4483,14 @@ impl State {
             keys: "",
             act: Act::Due(ids, Some(d)),
         })
+    }
+    /// Whether there is glass to turn: the system can draw it and the look on screen has some.
+    pub fn can_glass(&self) -> bool {
+        let own = match &self.t.file {
+            Some(look) => look.sheet.glass > 0,
+            None => self.t.theme == Theme::Glass,
+        };
+        self.shell.glass.can() && (own || self.t.glass > 0)
     }
     /// The text of the palette changed. The rows we know come at once, the server's follow.
     pub fn palette_typed(&mut self) {

@@ -630,27 +630,22 @@ async fn a_key_card_says_who_may_use_the_keys() {
         (
             &other,
             &two,
-            "<b>deploy-bot</b> (@deploy-bot-2), bob's agent on deploy-bot, may use these keys.",
+            "For <b>deploy-bot</b> (@deploy-bot-2), bob's agent on deploy-bot.",
             Some("agent"),
         ),
         (
             &own,
             &one,
-            "<b>deploy-bot</b> (@deploy-bot), your agent on studio, may use this key.",
+            "For <b>deploy-bot</b> (@deploy-bot), your agent on studio.",
             Some("agent"),
         ),
         (
             &lone,
             &one,
-            "<b>Codex</b> (@codex), bob's agent on Codex, may use this key.",
+            "For <b>Codex</b> (@codex), bob's agent on Codex.",
             None,
         ),
-        (
-            &like,
-            &one,
-            "bob's agent on Claude, may use this key.",
-            Some("person"),
-        ),
+        (&like, &one, "bob's agent on Claude.", Some("person")),
     ] {
         let path = wants(&lab, agent, keys).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
@@ -1234,7 +1229,8 @@ async fn a_handoff_that_is_cut_is_not_released() {
             .map(|i| format!("{}_{i:03}", "K".repeat(len)))
             .collect()
     };
-    let (some, many) = (names(100, 80), names(100, 300));
+    // Every key names the agent again, here with 566 bytes, so the page has room for about 20 of them.
+    let (some, many) = (names(20, 60), names(100, 300));
     for (slug, names) in [("fits", &some), ("wide", &many)] {
         let id = lab.shared(&mara, slug, &sees, &[mara.id]).await;
         lab.named(id, names).await;
@@ -1302,7 +1298,7 @@ async fn a_handoff_that_is_cut_is_not_released() {
     }
     // One that fits is not cut and sends nobody anywhere.
     for text in ["short".to_owned(), "x".repeat(1_500)] {
-        let path = ask("fits", &some[..20], &text).await;
+        let path = ask("fits", &some, &text).await;
         let page = lab.get(&path, &mara.cookie).await.is(200);
         check_page("approve, a handoff that fits", &page);
         let last = format!("Finished when: SUCCESS {text}</p>");

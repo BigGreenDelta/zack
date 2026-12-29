@@ -3433,7 +3433,7 @@ fn project_rows(
                 name: name.into(),
                 right: match access["says"][n].as_str() {
                     Some(says) => says.into(),
-                    None => zack_proto::release_says(None),
+                    None => zack_proto::release_says(&to, None),
                 },
                 on: true,
             });
@@ -3469,7 +3469,7 @@ fn project_rows(
             ),
             AskKind::Keys => (
                 s(&card["summary"]),
-                format!("{to} {}.", zack_proto::may_use(refs().count())),
+                String::new(),
                 vec![
                     opt("Approve".into(), ""),
                     opt("Decline".into(), "The issue stays blocked"),
@@ -3776,6 +3776,25 @@ fn project_rows(
         };
         slugs.insert(&r.id, name);
     }
+    // Which page is part of which. Of several links the oldest that leads somewhere counts.
+    let key = |v: &Value| Some(v.as_str()?.strip_prefix("page:")?.to_string());
+    let mut links: Vec<&Row> = all("memory_edge")
+        .filter(|r| r.data["removed"] != true)
+        .filter(|r| {
+            r.data["predicate"]
+                .as_str()
+                .is_some_and(|p| p.eq_ignore_ascii_case("part of"))
+        })
+        .collect();
+    links.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut part_of: HashMap<String, String> = HashMap::new();
+    for r in links {
+        if let (Some(from), Some(to)) = (key(&r.data["from"]), key(&r.data["to"]))
+            && slugs.contains_key(&*to)
+        {
+            part_of.entry(from).or_insert(to);
+        }
+    }
     for r in all("page") {
         let d = &r.data;
         let mut facts: Vec<(String, Fact)> = all("fact")
@@ -3815,10 +3834,9 @@ fn project_rows(
             .filter(|b| slugs.values().any(|x| x == b))
             .collect();
         db.pages.push(Arc::new(Page {
-            parent: slug
-                .rsplit_once('/')
-                .map(|p| p.0.to_string())
-                .filter(|p| slugs.values().any(|x| x == p)),
+            // [`Db::place_pages`] knows it once all pages are there.
+            parent: None,
+            part_of: part_of.remove(&r.id),
             id: slug,
             name: s(&d["title"]),
             private: d["scope"] == "private",
@@ -3833,6 +3851,7 @@ fn project_rows(
             remote: remote(r),
         }));
     }
+    db.place_pages();
     for r in all("saved_view") {
         let f = &r.data["filter"];
         let list = |k: &str| f[k].as_array().cloned().unwrap_or_default();
