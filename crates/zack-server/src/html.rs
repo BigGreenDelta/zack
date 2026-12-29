@@ -2850,8 +2850,8 @@ async fn line(State(app): AppRef, Path(code): Path<String>, request: Request) ->
     if browser {
         return notice(
             200,
-            "This line belongs in a terminal",
-            "Paste all of it into a terminal on the computer that you want to add.",
+            t!("road.belongs_in_a_terminal"),
+            t!("road.paste_all_of_it"),
         );
     }
     let open = match crate::road::is_open(&app, &code).await {

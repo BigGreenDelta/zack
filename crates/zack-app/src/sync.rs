@@ -1912,9 +1912,7 @@ impl Worker {
                 .receiving(login.computers(&http, route, Some(id)))
                 .await;
             if done.is_err() {
-                self.tell(News::Warn(
-                    "That did not work, so nothing changed. Try it again.".into(),
-                ));
+                self.tell(News::Warn(t!("road.nothing_changed").into()));
             }
         }
         if !self.computers_open {
