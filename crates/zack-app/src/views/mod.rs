@@ -722,7 +722,7 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
     );
     let more = access.into_iter().chain([agents, set, presence(s, mini)]);
     let timer = time::timer(s, mini);
-    let low = height < if timer.is_some() { 620.0 } else { 520.0 };
+    let low = height < if timer.is_some() { 660.0 } else { 620.0 };
     let mut dock = vec![];
     if low {
         places = places.child(el().h(12.0)).children(more);
