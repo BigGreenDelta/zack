@@ -223,6 +223,7 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
         }
     }
     let pages = pages(source);
+    let start = mapper.items.len();
     for row in source.rows("source") {
         match chat(row, &people, &jobs, &pages) {
             Ok(saved) => {
@@ -247,6 +248,8 @@ pub(super) fn map(mapper: &mut Mapper<'_>) {
             }
         }
     }
+    // Reconciliation keeps the first identical upload. Prefer its filed copy and pages.
+    mapper.items[start..].sort_by_key(|item| item.row["state"] != "filed");
     mapper.report.saved_chats = Some(report);
 }
 

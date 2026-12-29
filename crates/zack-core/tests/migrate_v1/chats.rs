@@ -222,3 +222,24 @@ async fn repeated_chat_alias_keeps_its_original_target_after_filing() {
         assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats WHERE state='waiting'").await,1);
     }).await;
 }
+
+#[tokio::test]
+async fn filed_chat_wins_over_an_earlier_failed_upload() {
+    between_databases(|source,target| async move {
+        let (v1,v2) = seeded(&source,&target).await;
+        sqlx::raw_sql(include_str!("../fixtures/v1_chats.sql")).execute(&v1).await.unwrap();
+        sqlx::raw_sql("DELETE FROM source WHERE title <> 'Save 1';
+            INSERT INTO source(id,created_by,kind,title,text,meta)
+            SELECT '00000000-0000-4000-8000-000000000001',created_by,kind,title,text,meta FROM source;
+            INSERT INTO ours_chore(subject,state)
+            SELECT jsonb_build_object('kind','file','source','00000000-0000-4000-8000-000000000001','person',id),'failed'
+            FROM actor WHERE handle='ada'").execute(&v1).await.unwrap();
+        for _ in 0..2 {
+            let result=migrate_v1(&source,Some(&v2),false,Some(KEK),None).await.unwrap();
+            assert!(result.applied,"{:?}",result.blockers);
+            assert_eq!(result.saved_chats.unwrap().duplicate_addresses,1);
+            assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats WHERE id=md5('1')::uuid AND state='filed' AND cardinality(page_ids)=2").await,1);
+            assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats").await,1);
+        }
+    }).await;
+}
