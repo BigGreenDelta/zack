@@ -66,98 +66,34 @@ fn dressed(
     reply
 }
 
-// Two languages
+// What both sides read
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Tongue {
-    De,
-    En,
+/// The only thing that both sides are promised about their pictures, and what it does not cover.
+fn kept() -> &'static str {
+    t!("visit.zack_does_not_save_screen_pictures")
 }
-impl Tongue {
-    /// The first language of the browser that we speak.
-    fn of(parts: &Parts) -> Self {
-        let wanted = text(&parts.headers, "accept-language").unwrap_or_default();
-        let known = wanted.split(',').find_map(|one| {
-            match one.trim().get(..2)?.to_ascii_lowercase().as_str() {
-                "de" => Some(Self::De),
-                "en" => Some(Self::En),
-                _ => None,
-            }
-        });
-        known.unwrap_or(Self::En)
-    }
-    fn say<'a>(self, german: &'a str, english: &'a str) -> &'a str {
-        match self {
-            Self::De => german,
-            Self::En => english,
-        }
-    }
-    /// With `name`, which is escaped already, in place of `#`.
-    fn named(self, name: &str, german: &str, english: &str) -> String {
-        self.say(german, english).replace('#', name)
-    }
-    /// What the body element says about itself.
-    fn body(self, class: &str) -> String {
-        format!(" lang=\"{}\" class=\"{class}\"", self.say("de", "en"))
-    }
-    /// The only thing that both sides are promised about their pictures, and what it does not cover.
-    fn kept(self) -> &'static str {
-        match self {
-            Self::De => "Zack speichert keine Bildschirmbilder.",
-            Self::En => "Zack does not save screen pictures.",
-        }
-    }
-    fn given(self) -> &'static str {
-        match self {
-            Self::De => {
-                "Bilder, die der KI-Assistent bekommen hat, können bei ihm und bei dessen Anbieter bleiben."
-            }
-            Self::En => {
-                "Pictures that the AI assistant received may stay with it, and they may stay with its provider."
-            }
-        }
-    }
-    /// How a stored end reads.
-    fn ending(self, by: &str) -> &'static str {
-        let (german, english) = match by {
-            "customer" => ("der Kunde hat es beendet", "the customer ended it"),
-            "helper" => ("wir haben es beendet", "we ended it"),
-            "time" => ("die Zeit war um", "the time was over"),
-            "lost" => ("die Verbindung brach ab", "the connection broke off"),
-            "blank" => (
-                "der Browser des Kunden gab kein Bild",
-                "the browser of the customer gave no picture",
-            ),
-            _ => ("der Server startete neu", "the server restarted"),
-        };
-        match self {
-            Self::De => german,
-            Self::En => english,
-        }
-    }
-    fn ago(self, at: Time) -> String {
-        let minutes = (Utc::now() - at).num_minutes();
-        let (n, one, many) = match minutes {
-            _ if self == Self::En => return home::ago(at),
-            ..=0 => return "gerade eben".into(),
-            1..=59 => (minutes, "Minute", "Minuten"),
-            60..=1439 => (minutes / 60, "Stunde", "Stunden"),
-            _ => (minutes / 1440, "Tag", "Tagen"),
-        };
-        format!("vor {n} {}", if n == 1 { one } else { many })
+fn given() -> &'static str {
+    t!("visit.pictures_that_the_ai_assistant_received")
+}
+/// How a stored end reads.
+fn ending(by: &str) -> &'static str {
+    match by {
+        "customer" => t!("visit.the_customer_ended_it"),
+        "helper" => t!("visit.we_ended_it"),
+        "time" => t!("visit.the_time_was_over"),
+        "lost" => t!("visit.the_connection_was_lost"),
+        "blank" => t!("visit.the_browser_gave_no_picture"),
+        _ => t!("visit.the_server_restarted"),
     }
 }
 
 // The person outside
 
-fn gone(t: Tongue) -> String {
+fn gone() -> String {
     format!(
         "<h1>{}</h1><p>{}</p>",
-        t.say("Dieser Link gilt nicht mehr", "This link no longer works"),
-        t.say(
-            "Er gilt 15 Minuten und für einen Computer. Bitten Sie um einen neuen.",
-            "It works for 15 minutes and for one computer. Ask for a new one."
-        )
+        t!("visit.this_link_no_longer_works"),
+        t!("visit.it_works_for_15_minutes_and")
     )
 }
 /// Only shows. Mail scanners and chat previews open every link they see, and a second press on it
@@ -171,75 +107,43 @@ async fn open(State(app): AppRef, Path(code): Path<String>, request: Request) ->
         return unknown(request).await;
     };
     let (parts, _) = request.into_parts();
-    let t = Tongue::of(&parts);
     if auth::throttle(&app, &parts, "code", 120).is_err() {
         return failed(ErrorCode::RateLimited);
     }
-    let title = t.say("Bildschirm zeigen", "Show your screen");
+    let title = t!("visit.show_your_screen");
     if let Some(visit) = app.help.invited(&code)
         && desk::still_ours(&app, &visit).await
     {
-        let main = guest(&app, &visit, t);
-        return dressed(&app, 200, title, &t.body("guest"), &main, Some(GUEST));
+        let main = guest(&app, &visit);
+        return dressed(&app, 200, title, " class=\"guest\"", &main, Some(GUEST));
     }
-    let main = format!("<article class=\"card\">{}</article>", gone(t));
-    dressed(&app, 404, title, &t.body("guest"), &main, None)
+    let main = format!("<article class=\"card\">{}</article>", gone());
+    dressed(&app, 404, title, " class=\"guest\"", &main, None)
 }
-fn guest(app: &App, visit: &Visit, t: Tongue) -> String {
+fn guest(app: &App, visit: &Visit) -> String {
     let name = cut(visit.helper(), 80);
-    let named = |german, english| t.named(&name, german, english);
     let address = format!("{}/{}", esc(host(app)), visit.code);
     let mut out = format!(
         "<article class=\"card\" data-code=\"{}\" data-socket=\"{}/api/v1/help/show\" data-many=\"{}\" data-one=\"{}\" data-gave=\"{}\">",
         visit.code,
         sockets(app),
-        t.say("noch # Minuten", "# minutes left"),
-        t.say("noch 1 Minute", "1 minute left"),
-        t.say(
-            "Bild an den KI-Assistenten gesendet, #",
-            "Picture sent to the AI assistant, #"
-        )
+        t!("visit.minutes_left"),
+        t!("visit.1_minute_left"),
+        t!("visit.picture_sent_to_the_ai_assistant")
     );
     // Before anything is shown.
     let agents = |field: &str| {
-        let text = t.say(
-            "Ein KI-Assistent darf mitschauen. Was er sieht, geht an einen KI-Anbieter.",
-            "An AI assistant may look too. What it sees goes to an AI provider.",
-        );
+        let text = t!("visit.an_ai_assistant_may_look_too");
         let label = format!(
             "<label class=\"c\"><input type=\"checkbox\" autocomplete=\"off\" data-{field}><span>{text}</span></label>"
         );
         if visit.asks { label } else { String::new() }
     };
     let hints = [
-        (
-            "none",
-            t.say(
-                "Es wurde nichts gezeigt. Versuchen Sie es noch einmal.",
-                "Nothing was shown. Try again.",
-            ),
-        ),
-        (
-            "mac",
-            t.say(
-                "Ihr Mac erlaubt es diesem Browser noch nicht. Öffnen Sie Systemeinstellungen, Datenschutz & Sicherheit, Bildschirmaufnahme. Schalten Sie den Browser ein und versuchen Sie es noch einmal.",
-                "Your Mac does not allow this browser yet. Open System Settings, Privacy & Security, Screen Recording. Turn the browser on and try again.",
-            ),
-        ),
-        (
-            "failed",
-            t.say(
-                "Es wurde nichts gezeigt, die Verbindung kam nicht zustande. Versuchen Sie es noch einmal. Manche Firmennetze sperren solche Verbindungen, dann hilft ein anderes Netz.",
-                "Nothing was shown, the connection did not work. Try again. Some company networks block such connections, then another network helps.",
-            ),
-        ),
-        (
-            "full",
-            t.say(
-                "Gerade zeigen zu viele Menschen ihren Bildschirm. Es wurde nichts gezeigt. Versuchen Sie es in ein paar Minuten noch einmal.",
-                "Too many people are showing their screens right now. Nothing was shown. Try again in a few minutes.",
-            ),
-        ),
+        ("none", t!("visit.nothing_was_shown_try_again")),
+        ("mac", t!("visit.your_mac_does_not_allow_this")),
+        ("failed", t!("visit.nothing_was_shown_the_connection_did")),
+        ("full", t!("visit.too_many_people_are_showing_their")),
     ];
     let hints = hints.map(|(name, text)| {
         format!("<div class=\"note\" role=\"alert\" data-hint=\"{name}\" hidden>{text}</div>")
@@ -248,7 +152,7 @@ fn guest(app: &App, visit: &Visit, t: Tongue) -> String {
     let company = visit.company.as_ref().map_or(String::new(), |company| {
         format!(
             "<dt>{}</dt><dd><b>{}</b></dd>",
-            named("Firma, nach Angabe von #", "Company, as # states it"),
+            t!("visit.company_as_states_it", name = name),
             cut(company, 80)
         )
     });
@@ -256,45 +160,27 @@ fn guest(app: &App, visit: &Visit, t: Tongue) -> String {
         out,
         "<section data-view=\"ask\" hidden>{}<h1>{}</h1><dl>{company}<dt>{}</dt><dd><b>{}</b></dd></dl><p>{}</p>{}<button class=\"p\" data-minutes=\"{}\">{}</button><button data-minutes=\"{}\">{}</button><p class=\"warn\">{}</p></section>",
         hints.concat(),
-        named(
-            "# möchte Ihren Bildschirm sehen",
-            "# would like to see your screen"
-        ),
-        t.say("Echte Adresse dieser Seite", "Real address of this page"),
+        t!("visit.would_like_to_see_your_screen", name = name),
+        t!("visit.real_address_of_this_page"),
         esc(host(app)),
-        t.say(
-            "Nur ansehen: Niemand kann bei Ihnen klicken oder etwas ändern. Schließen Sie vorher, was niemand sehen soll.",
-            "Only looking: nobody can click or change anything on your computer. First close what nobody should see."
-        ),
+        t!("visit.only_looking_nobody_can_click_or"),
         agents("agents"),
         MINUTES[0],
-        t.say(
-            "Bildschirm zeigen, 30 Minuten",
-            "Show my screen, 30 minutes"
-        ),
+        t!("visit.show_my_screen_30_minutes"),
         MINUTES[1],
-        t.say("Bildschirm zeigen, 1 Stunde", "Show my screen, 1 hour"),
-        t.say(
-            "Gehört diese Adresse nicht zu der Firma, mit der Sie sprechen? Oder hat jemand Fremdes Sie angerufen? Dann schließen Sie diese Seite.",
-            "Does this address not belong to the company you are talking to? Or did a stranger call you? Close this page."
-        ),
+        t!("visit.show_my_screen_1_hour"),
+        t!("visit.does_this_address_not_belong_to"),
     );
     for (view, title, text) in [
         (
             "choose",
-            t.say("Wählen Sie, was Sie zeigen", "Choose what to show"),
-            t.say(
-                "Ihr Browser fragt jetzt. Wählen Sie das Fenster Ihrer Praxissoftware und klicken Sie auf „Teilen“.",
-                "Your browser asks now. Choose your practice window, then “Share”.",
-            ),
+            t!("visit.choose_what_to_show"),
+            t!("visit.your_browser_asks_now_choose_your"),
         ),
         (
             "joining",
-            t.say("Einen Moment", "One moment"),
-            t.say(
-                "Die Verbindung wird aufgebaut.",
-                "The connection is being made.",
-            ),
+            t!("visit.one_moment"),
+            t!("visit.the_connection_is_being_made"),
         ),
     ] {
         let _ = write!(
@@ -305,85 +191,50 @@ fn guest(app: &App, visit: &Visit, t: Tongue) -> String {
     let _ = write!(
         out,
         "<section data-view=\"live\" hidden><div class=\"live\" role=\"status\"><h1 data-seen hidden><i></i>{}</h1><h1 data-linked hidden>{}</h1><h1 data-unseen>{}</h1><b data-left></b></div><div class=\"note\" data-away hidden>{}</div><p>{}</p>{}<p class=\"ok\" data-looks role=\"status\" hidden></p><button class=\"p\" data-end>{}</button><button data-longer>{}</button></section>",
-        named("# sieht Ihren Bildschirm", "# sees your screen"),
-        t.say("Verbunden", "Connected"),
-        t.say("Gerade schaut niemand", "Nobody is looking right now"),
-        t.say(
-            "Die Verbindung ist unterbrochen. Zack versucht es noch 20 Sekunden.",
-            "The connection broke off. Zack keeps trying for 20 seconds."
-        ),
-        t.say(
-            "Wechseln Sie jetzt in Ihr Programm und lassen Sie diese Seite offen. Wenn Sie sie schließen, ist es zu Ende. Ist es das falsche Fenster? Beenden Sie es und bitten Sie um einen neuen Link.",
-            "Now go to your program and leave this page open. Closing it ends everything. Is it the wrong window? End it and ask for a new link."
-        ),
+        t!("visit.sees_your_screen", name = name),
+        t!("visit.connected"),
+        t!("visit.nobody_is_looking_right_now"),
+        t!("visit.the_connection_broke_off_zack_keeps"),
+        t!("visit.now_go_to_your_program_and"),
         agents("still"),
-        t.say("Beenden", "End"),
-        t.say("30 Minuten länger", "30 minutes longer"),
+        t!("visit.end"),
+        t!("visit.30_minutes_longer"),
     );
-    let broken = t.say(
-        "Die Verbindung ist abgebrochen.",
-        "The connection broke off.",
-    );
+    let broken = t!("visit.the_connection_broke_off");
     let reasons = [
-        (By::Helper, named("# hat es beendet.", "# ended it.")),
-        (
-            By::Time,
-            t.say("Die Zeit ist abgelaufen.", "The time is over.")
-                .into(),
-        ),
+        (By::Helper, t!("visit.ended_it", name = name)),
+        (By::Time, t!("visit.the_time_is_over").into()),
         (By::Lost, broken.into()),
         (By::Server, broken.into()),
         (
             By::Blank,
-            t.say(
-                "Ihr Browser hat kein Bild geliefert. Bitten Sie um einen neuen Link und nehmen Sie einen anderen Browser.",
-                "Your browser gave no picture. Ask for a new link and use another browser.",
-            )
-            .into(),
+            t!("visit.your_browser_gave_no_picture_ask").into(),
         ),
     ];
     let reasons = reasons.map(|(by, why)| format!("<p data-by=\"{}\" hidden>{why}</p>", by.word()));
     let _ = write!(
         out,
         "<section data-view=\"ended\" hidden><h1 role=\"status\">{}</h1>{}<p>{} {}</p><p data-given hidden>{}</p></section><section data-view=\"gone\" hidden>{}</section>",
-        t.say(
-            "Beendet. Niemand sieht mehr Ihren Bildschirm.",
-            "It is over. Nobody sees your screen any more."
-        ),
+        t!("visit.it_is_over_nobody_sees_your"),
         reasons.concat(),
-        t.kept(),
-        t.say(
-            "Sie können diese Seite schließen.",
-            "You can close this page."
-        ),
-        t.given(),
-        gone(t)
+        kept(),
+        t!("visit.you_can_close_this_page"),
+        given(),
+        gone()
     );
     // The last one stands there from the start. A browser that is too old to read the script shows it.
     for (view, hidden, title, text) in [
         (
             "phone",
             " hidden",
-            t.say(
-                "Öffnen Sie das am Computer",
-                "Open this on the computer",
-            ),
-            t.say(
-                "Ein Telefon oder Tablet kann seinen Bildschirm nicht im Browser zeigen. Geben Sie am Computer diese Adresse ein:",
-                "A phone or tablet cannot show its screen in the browser. Type this address on the computer:"
-            ),
+            t!("visit.open_this_on_the_computer"),
+            t!("visit.a_phone_or_tablet_cannot_show"),
         ),
         (
             "browser",
             "",
-            t.say(
-                "Mit diesem Browser geht es nicht",
-                "It does not work in this browser",
-            ),
-            t.say(
-                "Öffnen Sie diese Adresse in einem neuen Chrome, Edge oder Firefox, mit JavaScript. Mit Safari geht es nicht.",
-                "Open this address in an up-to-date Chrome, Edge or Firefox, with JavaScript. It does not work in Safari."
-            ),
+            t!("visit.it_does_not_work_in_this"),
+            t!("visit.open_this_address_in_an_up"),
         ),
     ] {
         let _ = write!(
@@ -407,13 +258,9 @@ fn path_for(contact: Option<Id>) -> String {
     contact.map_or(PATH.into(), |id| format!("{PATH}?contact={id}"))
 }
 fn sign_in(parts: &Parts) -> SignIn<'_> {
-    let intro = match Tongue::of(parts) {
-        Tongue::De => "<h1>Anmelden, um einem Kunden zu helfen</h1>",
-        Tongue::En => "<h1>Sign in to help a customer</h1>",
-    };
     SignIn {
         path: parts.uri.path_and_query().map_or(PATH, |p| p.as_str()),
-        intro,
+        intro: Words(|| format!("<h1>{}</h1>", t!("visit.sign_in_to_help_a_customer"))),
         front: false,
         kept: String::new(),
     }
@@ -425,14 +272,13 @@ async fn start(State(app): AppRef, request: Request) -> Response {
             return Ok(sign_in(&parts).show(&app, &parts, 200, None));
         };
         let Query(asked) = Query::<For>::try_from_uri(&parts.uri).unwrap_or_default();
-        first_page(&app, &caller, Tongue::of(&parts), asked.contact, 200, None).await
+        first_page(&app, &caller, asked.contact, 200, None).await
     };
     run.await.unwrap_or_else(failed)
 }
 async fn first_page(
     app: &App,
     caller: &Caller,
-    t: Tongue,
     contact: Option<Id>,
     status: u16,
     message: Option<&str>,
@@ -453,22 +299,17 @@ async fn first_page(
     );
     let field = format!(
         "<label class=\"f\">{}<input class=\"t\" name=\"name\" value=\"{}\" autocomplete=\"organization\" required maxlength=\"80\"></label>",
-        t.say(
-            "Ihre Firma, so wie der Kunde sie liest",
-            "Your company, as the customer reads it"
-        ),
+        t!("visit.your_company_as_the_customer_reads"),
         cut(company.as_deref().unwrap_or_default(), 80)
     );
     let read = match &company {
-        Some(company) => t.named(
-            &format!("{}, {}", cut(&caller.name, 80), cut(company, 80)),
-            "Der Kunde liest: #",
-            "The customer reads: #",
+        Some(company) => t!(
+            "visit.the_customer_reads",
+            name = format!("{}, {}", cut(&caller.name, 80), cut(company, 80))
         ),
-        None => t.named(
-            &cut(&caller.name, 80),
-            "Der Kunde liest: #. Den Namen Ihrer Firma trägt ein Owner oder Admin hier ein.",
-            "The customer reads: #. An owner or admin adds the name of your company here.",
+        None => t!(
+            "visit.the_customer_reads_an_owner_or",
+            name = cut(&caller.name, 80)
         ),
     };
     // The first link of an owner asks for the company. After that it has a form of its own, so that no
@@ -479,35 +320,29 @@ async fn first_page(
             String::new(),
             format!(
                 "<details><summary>{read}</summary>{form}{field}<button name=\"action\" value=\"company\">{}</button></form></details>",
-                t.say("Für alle ändern", "Change it for everybody")
+                t!("visit.change_it_for_everybody")
             ),
         ),
         (_, false) => (String::new(), format!("<p class=\"fine\">{read}</p>")),
     };
     let whom = contact.map_or(String::new(), |(_, name)| {
         let name = format!("<b>{}</b>", cut(&name, 180));
-        format!("<p>{}</p>", t.named(&name, "Für #", "For #"))
+        format!("<p>{}</p>", t!("visit.for", name = name))
     });
-    let title = t.say("Einem Kunden helfen", "Help a customer");
+    let title = t!("visit.help_a_customer");
     let mut main = format!(
         "<div class=\"bar\"><p><a href=\"/\">← {}</a></p></div><section class=\"card\">{}<h1>{title}</h1>{whom}<p>{}</p>{form}{ask}<label class=\"c\"><input type=\"checkbox\" name=\"told\" value=\"agents\"><span>{}</span></label><button class=\"p\" name=\"action\" value=\"make\">{}</button></form>{change}</section>",
-        t.say("Zur Startseite", "Back to home"),
+        t!("visit.back_to_home"),
         note(message),
-        t.say(
-            "Er öffnet einen Link und zeigt Ihnen seinen Bildschirm im Browser. Sie sehen nur zu, und er installiert nichts.",
-            "They open a link and show you their screen in the browser. You only look, and they install nothing."
-        ),
-        t.say(
-            "Meine KI-Agenten dürfen mitschauen, wenn der Kunde es erlaubt",
-            "My AI agents may look too, if the customer allows it"
-        ),
-        t.say("Link erstellen", "Create link")
+        t!("visit.they_open_a_link_and_show"),
+        t!("visit.my_ai_agents_may_look_too"),
+        t!("visit.create_link")
     );
     let mut open = String::new();
     for visit in app.help.of(p) {
         let what = match visit.state().stage {
-            Stage::Invited => t.say("Wartet auf den Kunden", "Waits for the customer"),
-            Stage::Live => t.say("Zeigt gerade den Bildschirm", "Shows the screen now"),
+            Stage::Invited => t!("visit.waits_for_the_customer"),
+            Stage::Live => t!("visit.shows_the_screen_now"),
             Stage::Ended(_) => continue,
         };
         let name = visit
@@ -519,14 +354,14 @@ async fn first_page(
             "<li><div><a href=\"{PATH}/{}\"><span><b>{}</b><small>{what}</small></span></a><button name=\"action\" value=\"end:{0}\">{}</button></div></li>",
             visit.id,
             cut(name, 120),
-            t.say("Beenden", "End")
+            t!("visit.end")
         );
     }
     if !open.is_empty() {
         let _ = write!(
             main,
             "<section class=\"card\"><h2>{}</h2><form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><ul class=\"rows ends\">{open}</ul></form></section>",
-            t.say("Jetzt offen", "Open now"),
+            t!("visit.open_now"),
             csrf(app, &holder(caller), PATH)
         );
     }
@@ -550,28 +385,28 @@ async fn first_page(
     for row in &rows {
         let name: Option<&str> = row.get("contact");
         let agents = if row.get("agents") {
-            t.say(", ein KI-Agent durfte zusehen", ", an AI agent was allowed")
+            t!("visit.an_ai_agent_was_allowed")
         } else {
             ""
         };
-        let nobody = t.say("Ohne Kontakt", "Without a contact");
+        let nobody = t!("visit.without_a_contact");
         past.push(&format!(
             "<li><div><span><b>{}</b><small>{}, {} min, {}{agents}</small></span></div></li>",
             cut(name.unwrap_or(nobody), 120),
-            t.ago(row.get("created_at")),
+            home::ago(row.get("created_at")),
             row.get::<i32, _>("minutes").max(1),
-            t.ending(row.get("ended_by"))
+            ending(row.get("ended_by"))
         ));
     }
     if !rows.is_empty() {
         let _ = write!(
             main,
             "<section class=\"card\"><h2>{}</h2><ul class=\"rows\">{}</ul></section>",
-            t.say("Früher", "Before"),
+            t!("visit.before"),
             past.html
         );
     }
-    Ok(layout(status, title, &t.body("wide"), &main))
+    Ok(layout(status, title, " class=\"wide\"", &main))
 }
 async fn make(State(app): AppRef, request: Request) -> Response {
     let run = async {
@@ -590,9 +425,9 @@ async fn make(State(app): AppRef, request: Request) -> Response {
             }
             return Ok(redirect(PATH));
         }
-        let (t, contact) = (Tongue::of(&parts), form.key.parse().ok());
+        let contact = form.key.parse().ok();
         let again =
-            async |status, text| first_page(&app, &caller, t, contact, status, Some(text)).await;
+            async |status, text| first_page(&app, &caller, contact, status, Some(text)).await;
         let change = form.action == "company";
         if change && !caller.admin {
             return Err(ErrorCode::Forbidden);
@@ -601,10 +436,7 @@ async fn make(State(app): AppRef, request: Request) -> Response {
         if change || first {
             let company = form.name.trim();
             if company.is_empty() || company.chars().count() > 80 || crate::deceives(company) {
-                let text = t.say(
-                    "Schreiben Sie den Namen Ihrer Firma in höchstens 80 Zeichen.",
-                    "Write the name of your company in up to 80 characters.",
-                );
+                let text = t!("visit.write_the_name_of_your_company");
                 return again(400, text).await;
             }
             desk::call_us(&app, &caller, company, !change).await?;
@@ -613,27 +445,18 @@ async fn make(State(app): AppRef, request: Request) -> Response {
             return Ok(redirect(&path_for(contact)));
         }
         if auth::throttle(&app, &parts, "help-make", 60).is_err() {
-            let text = t.say(
-                "Das waren viele Links in kurzer Zeit. Versuchen Sie es in zehn Minuten noch einmal.",
-                "These were many links in a short time. Try again in ten minutes.",
-            );
+            let text = t!("visit.these_were_many_links_in_a");
             return again(429, text).await;
         }
         let asks = form.told.as_deref() == Some("agents");
         match desk::invite(&app, &caller, contact, asks).await {
             Ok(visit) => Ok(redirect(&format!("{PATH}/{}", visit.id))),
             Err(ErrorCode::RateLimited) => {
-                let text = t.say(
-                    "Zehn Links sind offen. Beenden Sie zuerst einen davon.",
-                    "Ten links are open. End one of them first.",
-                );
+                let text = t!("visit.ten_links_are_open_end_one");
                 again(429, text).await
             }
             Err(ErrorCode::TooLarge) => {
-                let text = t.say(
-                    "Auf diesem Server sind zu viele Links offen. Versuchen Sie es in ein paar Minuten noch einmal.",
-                    "Too many links are open on this server. Try again in a few minutes.",
-                );
+                let text = t!("visit.too_many_links_are_open_on");
                 again(503, text).await
             }
             Err(code) => Err(code),
@@ -661,20 +484,19 @@ fn qr(link: &str, label: &str) -> String {
 async fn ours(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let run = async {
-        let t = Tongue::of(&parts);
-        let title = t.say("Einem Kunden helfen", "Help a customer");
+        let title = t!("visit.help_a_customer");
         let Some(caller) = person(&app, &parts).await? else {
             return Ok(sign_in(&parts).show(&app, &parts, 200, None));
         };
         let Some(visit) = app.help.one(caller.principal, id) else {
-            let over = t.say("Das ist vorbei", "This is over");
+            let over = t!("visit.this_is_over");
             let main = format!(
                 "<article class=\"card\"><h1>{over}</h1><p class=\"more\"><a href=\"{PATH}\">{title}</a></p></article>"
             );
-            return Ok(layout(404, over, &t.body(""), &main));
+            return Ok(layout(404, over, "", &main));
         };
         let whom = visit.contact.as_ref().map_or_else(
-            || t.say("Der Kunde", "The customer").into(),
+            || t!("visit.the_customer").into(),
             |(_, name)| cut(name, 120),
         );
         let link = format!("{}/{}", app.core.public_origin, visit.code);
@@ -687,123 +509,67 @@ async fn ours(State(app): AppRef, Path(id): Path<Id>, request: Request) -> Respo
             By::Server,
         ];
         let ends = all.map(|by| {
-            let why = t.ending(by.word());
-            let why = t.named(why, "Grund: #.", "Because #.");
+            let why = ending(by.word());
+            let why = t!("visit.because", name = why);
             format!("<p data-by=\"{}\" hidden>{why}</p>", by.word())
         });
         let again = path_for(visit.contact.as_ref().map(|c| c.0));
-        let again = format!(
-            "<a href=\"{again}\">{}</a>",
-            t.say("Neuer Link", "New link")
-        );
-        let end = t.say("Beenden", "End");
+        let again = format!("<a href=\"{again}\">{}</a>", t!("visit.new_link"));
+        let end = t!("visit.end");
         let mut main = format!(
             "<article class=\"card\" data-socket=\"{}/api/v1/help/{}/watch\" data-copied=\"{}\" data-rest=\"{}\" data-real=\"{}\" data-fit=\"{}\"><div class=\"note\" role=\"status\" data-away hidden>{}</div>",
             sockets(&app),
             visit.id,
-            t.say("Link kopiert", "Link copied"),
-            t.say("noch # min", "# min left"),
-            t.say("Volle Größe", "Actual size"),
-            t.say("Einpassen", "Fit"),
-            t.say("Die Verbindung wird neu aufgebaut", "Connecting again")
+            t!("visit.link_copied"),
+            t!("visit.min_left"),
+            t!("visit.actual_size"),
+            t!("visit.fit"),
+            t!("visit.connecting_again")
         );
         let _ = write!(
             main,
             "<section data-view=\"invited\"><h1>{}</h1><p>{}</p><pre class=\"line\" data-link>{}</pre><button class=\"p\" data-copy hidden>{}</button><p class=\"fine\" data-keys hidden>{}</p><div class=\"say\"><p>{}</p><p class=\"code\">{}/{}</p></div>{}<p class=\"fine\">{} <span data-left></span></p></section>",
-            t.say("Schicken Sie diesen Link", "Send this link"),
-            t.named(
-                &whom,
-                "# öffnet ihn an einem Computer und drückt „Bildschirm zeigen“. Hier sehen Sie ihn dann.",
-                "# opens it on a computer and presses “Show my screen”. You see it here."
-            ),
+            t!("visit.send_this_link"),
+            t!("visit.opens_it_on_a_computer_and", name = whom),
             esc(&link),
-            t.say("Link kopieren", "Copy link"),
-            t.say(
-                "Ihr Browser erlaubt das Kopieren nicht. Der Link ist markiert: Strg+C, am Mac Cmd+C.",
-                "Your browser does not allow copying. The link is selected: Ctrl+C, on a Mac Cmd+C."
-            ),
-            t.say(
-                "Am Telefon? „Diese ganze Adresse im Browser eintippen:“",
-                "On a call? “Type this whole address in your browser:”"
-            ),
+            t!("visit.copy_link"),
+            t!("visit.your_browser_does_not_allow_copying"),
+            t!("visit.on_a_call_type_this_whole"),
             esc(host(&app)),
             visit.code,
-            qr(
-                &link,
-                t.say("Der Link als QR-Code", "The link as a QR code")
-            ),
-            t.say("Gilt für einen Computer,", "Works on one computer,")
+            qr(&link, t!("visit.the_link_as_a_qr_code")),
+            t!("visit.works_on_one_computer")
         );
         let _ = write!(
             main,
             "<section data-view=\"live\" hidden><div class=\"bar\"><p><b>{whom}</b> <span data-left></span> <span class=\"chip\" data-agents hidden>{}</span></p><button data-size hidden>{}</button><button data-end>{end}</button></div><p data-gap role=\"status\" hidden>{}</p><p data-wait role=\"status\">{}</p><p data-late role=\"status\" hidden>{} {again}</p><div class=\"seen\"><canvas hidden width=\"1\" height=\"1\" aria-label=\"{}\"></canvas></div></section>",
-            t.say("KI-Agenten dürfen mitschauen", "AI agents may look"),
-            t.say("Volle Größe", "Actual size"),
-            t.say(
-                "Die Verbindung zum Kunden ist unterbrochen. Zack wartet 20 Sekunden.",
-                "The connection to the customer broke off. Zack waits for 20 seconds."
-            ),
-            t.say("Das Bild kommt gleich", "The picture is on its way"),
-            t.say(
-                "Es kommt kein Bild. Laden Sie diese Seite neu, oder schicken Sie einen neuen Link.",
-                "No picture comes. Reload this page, or send a new link."
-            ),
-            t.say("Der Bildschirm des Kunden", "The screen of the customer")
+            t!("visit.ai_agents_may_look"),
+            t!("visit.actual_size"),
+            t!("visit.the_connection_to_the_customer_broke"),
+            t!("visit.the_picture_is_on_its_way"),
+            t!("visit.no_picture_comes_reload_this_page"),
+            t!("visit.the_screen_of_the_customer")
         );
         let _ = write!(
             main,
             "<section data-view=\"ended\" hidden><h1 role=\"status\">{}</h1>{}<p>{}</p><p data-given hidden>{}</p><p class=\"more\">{again}</p></section>",
-            t.say("Beendet", "It is over"),
+            t!("visit.it_is_over"),
             ends.concat(),
-            t.kept(),
-            t.given()
+            kept(),
+            given()
         );
         let _ = write!(
             main,
             "<section data-view=\"failed\" hidden><h1 role=\"status\">{}</h1><p>{}</p><form method=\"post\" action=\"{PATH}\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button type=\"button\" class=\"p\" data-again>{}</button><button name=\"action\" value=\"end:{}\" data-stop>{end}</button></form></section><section data-view=\"full\" hidden><h1 role=\"status\">{}</h1><p>{}</p></section></article><script>{OURS}</script>",
-            t.say("Keine Verbindung zu Zack", "No connection to Zack"),
-            t.say(
-                "Diese Seite hat es sechsmal versucht. Manche Firmennetze sperren solche Verbindungen.",
-                "This page tried six times. Some company networks block such connections."
-            ),
+            t!("visit.no_connection_to_zack"),
+            t!("visit.this_page_tried_six_times_some"),
             csrf(&app, &holder(&caller), PATH),
-            t.say("Noch einmal versuchen", "Try again"),
+            t!("visit.try_again"),
             visit.id,
-            t.say(
-                "Vier Fenster zeigen das schon",
-                "Four windows show this already"
-            ),
-            t.say(
-                "Schließen Sie eines davon und laden Sie diese Seite neu.",
-                "Close one of them, then reload this page."
-            )
+            t!("visit.four_windows_show_this_already"),
+            t!("visit.close_one_of_them_then_reload")
         );
-        Ok(dressed(&app, 200, title, &t.body(""), &main, Some(OURS)))
+        Ok(dressed(&app, 200, title, "", &main, Some(OURS)))
     };
     run.await.unwrap_or_else(failed)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_browser_chooses_between_two_languages() {
-        let tongue = |wanted: &str| {
-            let request = Request::get("/").header("accept-language", wanted);
-            let request = request.body(axum::body::Body::empty()).unwrap();
-            Tongue::of(&request.into_parts().0)
-        };
-        for german in [
-            "de",
-            "de-AT,de;q=0.9,en;q=0.8",
-            "fr-FR,fr;q=0.9,de;q=0.5",
-            "DE-ch",
-        ] {
-            assert_eq!(tongue(german), Tongue::De, "{german}");
-        }
-        for english in ["en-GB,en;q=0.9,de;q=0.8", "fr", "", "*", "d"] {
-            assert_eq!(tongue(english), Tongue::En, "{english}");
-        }
-    }
 }

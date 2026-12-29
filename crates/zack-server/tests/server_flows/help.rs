@@ -880,7 +880,7 @@ async fn our_pages_speak_the_language_of_the_helper() {
         (
             "de-AT,de;q=0.9",
             "<h1>Einem Kunden helfen</h1>",
-            "<h1>Schicken Sie diesen Link</h1>",
+            "<h1>Schick diesen Link</h1>",
             "Diese ganze Adresse im Browser eintippen",
         ),
         (
