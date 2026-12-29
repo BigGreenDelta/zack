@@ -867,6 +867,16 @@ async fn withdrawn_pages_take_everything_along() {
     }
 }
 
+#[test]
+fn dispatch_keeps_the_callers_future_small() {
+    // Measure the return type without opening a database or polling the future.
+    fn bytes<F: Future>(_: impl FnOnce(&'static Core, Principal, Envelope, Instant) -> F) -> usize {
+        size_of::<F>()
+    }
+    let size = bytes(Core::dispatch);
+    assert!(size <= 1024, "dispatch future takes {size} bytes");
+}
+
 // ---- Audit ----
 
 #[tokio::test]
