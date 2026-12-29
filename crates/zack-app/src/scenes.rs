@@ -436,6 +436,24 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::Open("Z-40".into()), Act::Props(sub)]);
     }),
     ("issue-files", files),
+    ("issue-files-light", |s| {
+        files(s);
+        at(s, [Act::Theme(Theme::Light)]);
+    }),
+    ("project-page-light", |s| {
+        let light = Act::Theme(Theme::Light);
+        at(s, [light, Act::OpenProject("checkout".into())]);
+    }),
+    ("timeline-weeks-light", |s| {
+        scaled(s, plan::Scale::Weeks);
+        at(s, [Act::Theme(Theme::Light)]);
+    }),
+    ("issue-properties-light", |s| {
+        issues(s);
+        let all = props::Do::Open(props::Kind::All, vec!["Z-40".into()]);
+        let light = Act::Theme(Theme::Light);
+        at(s, [light, Act::Open("Z-40".into()), Act::Props(all)]);
+    }),
     ("issue-history", history),
     ("issue-draw", pad),
     ("capture", |s| {
