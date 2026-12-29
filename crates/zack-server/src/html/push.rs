@@ -99,18 +99,28 @@ async fn settings(
     );
     let switch = if on {
         format!(
-            "<p class=\"ok\" role=\"status\">On for this device</p><form method=\"post\" {form}<button name=\"action\" value=\"off\">Turn off</button></form>"
+            "<p class=\"ok\" role=\"status\">{w0}</p><form method=\"post\" {form}<button name=\"action\" value=\"off\">{w1}</button></form>",
+            w0 = t!("push.on_for_this_device"),
+            w1 = t!("push.turn_off")
         )
     } else {
         format!(
-            "<p id=\"why\" role=\"status\">This needs JavaScript.</p><form method=\"post\" hidden data-push=\"{public}\" {form}<input type=\"hidden\" name=\"action\" value=\"on\"><input type=\"hidden\" name=\"endpoint\"><input type=\"hidden\" name=\"key\"><input type=\"hidden\" name=\"secret\"><button class=\"p\">Turn on</button></form><script>{SCRIPT}</script>"
+            "<p id=\"why\" role=\"status\">{w0}</p><form method=\"post\" hidden data-push=\"{public}\" {form}<input type=\"hidden\" name=\"action\" value=\"on\"><input type=\"hidden\" name=\"endpoint\"><input type=\"hidden\" name=\"key\"><input type=\"hidden\" name=\"secret\"><button class=\"p\">{w1}</button></form><script data-home=\"{w2}\" data-cannot=\"{w3}\" data-blocked=\"{w4}\" data-failed=\"{w5}\">{SCRIPT}</script>",
+            w0 = t!("push.this_needs_javascript"),
+            w1 = t!("push.turn_on"),
+            w2 = t!("push.home_screen"),
+            w3 = t!("push.cannot"),
+            w4 = t!("push.blocked"),
+            w5 = t!("push.failed")
         )
     };
     let main = format!(
-        "<article class=\"card\">{}<h1>Notifications</h1><p>When something waits for your decision.</p>{switch}</article>",
-        note(message)
+        "<article class=\"card\">{}<h1>{w0}</h1><p>{w1}</p>{switch}</article>",
+        note(message),
+        w0 = t!("home.notifications"),
+        w1 = t!("push.when_something_waits_for_your")
     );
-    let mut page = phone::shell(status, "Notifications", "", 0, &main);
+    let mut page = phone::shell(status, t!("home.notifications"), "", 0, &main);
     page.headers_mut()
         .insert(header::CONTENT_SECURITY_POLICY, WITH_SCRIPT.clone());
     Ok(page)
@@ -122,7 +132,7 @@ async fn switch(State(app): AppRef, request: Request) -> Response {
             return Ok(front(PATH).post(&app, &parts, &form).await);
         };
         if !csrf_valid(&app, &holder(&caller), PATH, &form.csrf) {
-            let text = "This page was open too long. Try again.";
+            let text = t!("push.this_page_was_open_too");
             return settings(&app, &caller, 403, Some(text)).await;
         }
         let p = caller.principal;
@@ -163,16 +173,19 @@ async fn on(app: &App, p: Principal, form: &Form) -> Result<Option<&'static str>
         secret: bytes(&form.secret),
     };
     if !address.usable() {
-        return Ok(Some("Zack does not know how to reach this browser."));
+        return Ok(Some(t!("push.zack_does_not_know_how")));
     }
     let tries = format!("push {}", p.actor);
     if app.limiter.hit(tries, 1, Duration::from_secs(10)).is_err() {
-        return Ok(Some("Wait ten seconds, then try again."));
+        return Ok(Some(t!("push.wait_ten_seconds_then_try")));
     }
     let who = identity(app, p.workspace).await?;
-    let hello = ("Notifications are on", "Zack rings here when it needs you.");
+    let hello = (
+        t!("push.notifications_are_on"),
+        t!("push.zack_rings_here_when_it"),
+    );
     if send(app, &who, &address, hello, PATH).await.is_err() {
-        return Ok(Some("The first message did not get through. Try again."));
+        return Ok(Some(t!("push.the_first_message_did_not")));
     }
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     forget(&mut tx, p, &address.endpoint).await?;
@@ -322,15 +335,15 @@ async fn ring(app: &App, workspace: Id, device: &PgRow) -> Result<(), ErrorCode>
     // Who and how many, and never what about: anybody can read a lock screen.
     let count = rows.len();
     let (title, body, path) = if more {
-        let title = format!("{count} decisions wait for you");
+        let title = t!("push.decisions_wait_for_you", count = count);
         (title, String::new(), "/".into())
     } else {
         let mut body = chip(first.get("kind")).to_owned();
         if count > 1 {
-            let _ = write!(body, " · {count} waiting");
+            let _ = write!(body, "{}", t!("push.waiting", count = count));
         }
         let name = short(&crate::spelled(first.get("requester")), 80);
-        (format!("{name} needs you"), body, place(first))
+        (t!("push.needs_you", name = name), body, place(first))
     };
     let who = identity(app, workspace).await?;
     let sent = send(app, &who, &to, (&title, &body), &path).await;

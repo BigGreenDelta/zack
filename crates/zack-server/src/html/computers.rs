@@ -9,27 +9,27 @@ const PATH: &str = "/computers";
 fn sign_in(parts: &Parts) -> SignIn<'_> {
     SignIn {
         path: parts.uri.path_and_query().map_or(PATH, |p| p.as_str()),
-        intro: "<h1>Sign in to see your computers</h1>",
+        intro: Words(|| format!("<h1>{}</h1>", t!("road.sign_in"))),
         front: false,
         kept: String::new(),
     }
 }
 /// What is true now, and what was only asked for.
-fn state(computer: &Computer) -> &'static str {
+fn state(computer: &Computer) -> String {
     match (computer.stop, computer.removed) {
-        (Stop::Asked, false) => "Asked to close. It has not looked since.",
-        (Stop::Asked, true) => "Removed. It has not looked since.",
-        _ if computer.closed => "Closed. Only somebody at this computer can open it again.",
-        _ if computer.online => "On",
-        _ => "Off",
+        (Stop::Asked, false) => t!("road.asked_to_close"),
+        (Stop::Asked, true) => t!("road.removed"),
+        _ if computer.closed => t!("road.closed_long"),
+        _ if computer.online => t!("road.on"),
+        _ => t!("road.off"),
     }
 }
 fn row(token: &str, computer: &Computer) -> String {
     let name = esc(&computer.name);
-    let admin = if computer.root {
-        " · as administrator"
-    } else {
-        ""
+    let system = esc(&computer.system);
+    let system = match computer.root {
+        true => t!("road.as_administrator", system = system),
+        false => system,
     };
     let button = |action: &str, class: &str, text: &str| {
         format!(
@@ -37,19 +37,29 @@ fn row(token: &str, computer: &Computer) -> String {
             computer.id
         )
     };
+    let agents = match (computer.agents_allowed, computer.agents_asked) {
+        _ if computer.removed => String::new(),
+        (false, _) => t!("road.no_agents"),
+        (true, 0) => t!("road.agents_may"),
+        (true, _) => t!("road.agents_asked"),
+    };
     let mut row = format!(
-        "<li><p><b>{name}</b><small>{}{admin}</small><small>{}</small></p>",
-        esc(&computer.system),
+        "<li><p><b>{name}</b><small>{system}</small><small>{}</small><small>{agents}</small></p>",
         state(computer)
     );
     if !computer.removed {
+        if computer.agents_allowed && computer.agents_asked == 0 {
+            row += &button("agents", "", &t!("road.no_agents"));
+        }
         if !computer.closed && computer.stop != Stop::Asked {
-            row += &button("close", "", "Close");
+            row += &button("close", "", &t!("road.close"));
         }
         let _ = write!(
             row,
-            "<details><summary>Remove…</summary><p>{name} is signed out and no longer reaches your others. To have it back, add it again.</p>{}</details>",
-            button("remove", "", "Remove")
+            "<details><summary>{}</summary><p>{}</p>{}</details>",
+            t!("road.remove_more"),
+            t!("road.gone_text", name = name),
+            button("remove", "", &t!("road.remove"))
         );
     }
     row + "</li>"
@@ -80,18 +90,31 @@ async fn page(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         none = false;
         list.push(&row(&token, computer));
     }
+    let code = |text: &str| format!("<code>{text}</code>");
+    let add = code("zack computer add");
     let list = match none {
-        true => "<p>None yet. In a terminal on a computer that is signed in, run <code>zack computer add</code>. From then on your computers reach each other with <code>ssh</code>, through this server.</p>".into(),
-        false => format!(
-            "<ul class=\"rows\">{}</ul>{}<p class=\"fine\">Everything between them goes through this server, which cannot read it. To add one, run <code>zack computer add</code> in a terminal on one of them.</p>",
-            list.html,
-            if list.full { "<p>There are more. <code>zack computer list</code> shows all.</p>" } else { "" }
+        true => format!(
+            "<p>{}</p>",
+            t!("road.none_web", command = add, ssh = code("ssh"))
         ),
+        false => {
+            let more = t!("road.more", command = code("zack computer list"));
+            let more = format!("<p>{more}</p>");
+            let agents = code("zack computer agents on");
+            format!(
+                "<ul class=\"rows\">{}</ul>{}<p class=\"fine\">{}</p>",
+                list.html,
+                if list.full { &*more } else { "" },
+                t!("road.note_web", add = add, agents = agents)
+            )
+        }
     };
+    let title = t!("road.computers");
     let main = format!(
-        "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div><section class=\"card\"><h1>Computers</h1>{list}</section>"
+        "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div><section class=\"card\"><h1>{title}</h1>{list}</section>",
+        t!("agents.back_to_home")
     );
-    Ok(layout(200, "Computers", " class=\"wide\"", &main))
+    Ok(layout(200, &title, " class=\"wide\"", &main))
 }
 
 pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
@@ -110,6 +133,7 @@ pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
         drop(tx);
         match form.action.as_str() {
             "close" => road::ask_to_close(&app, &asker, id).await?,
+            "agents" => road::ask_agents_out(&app, &asker, id).await?,
             "remove" => road::take_out(&app, &asker, id).await?,
             _ => return Err(ErrorCode::InvalidInput),
         }
