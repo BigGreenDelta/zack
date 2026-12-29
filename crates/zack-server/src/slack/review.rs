@@ -854,9 +854,9 @@ async fn old_button_is_silent_after_delivery_stops() {
     Arc::get_mut(&mut l.app).unwrap().config.slack_delivery = None;
     start(&l.app).await.unwrap();
     let calls = l.fake.lock().unwrap().calls;
-    let (status, _) = l.press(&msg, "UA", "1").await;
+    let told = l.press(&msg, "UA", "1").await;
     assert_eq!(l.fake.lock().unwrap().calls, calls);
-    assert_eq!(status, 403);
+    assert_eq!(told, (StatusCode::SERVICE_UNAVAILABLE, Value::Null));
     assert_eq!(l.count("template_args->>'event'='edit'").await, 0);
 }
 

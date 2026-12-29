@@ -83,13 +83,13 @@ pub(super) async fn who(app: &App, team: &str, uid: &str) -> Said<Person> {
 }
 
 /// Who gets messages from Zack in Slack also works from there. For everybody else it is not on yet.
-fn listed(app: &App, person: &Person) -> Said<()> {
+pub(super) fn listed(app: &App, person: &Person) -> Said<()> {
     enabled_for(app, person.actor)
         .then_some(())
         .ok_or(words::not_on())
 }
 /// While nothing may be sent, nothing is made or changed either. Slack says that it did not work.
-fn off() -> Response {
+pub(crate) fn off() -> Response {
     reply(503, "")
 }
 
@@ -406,8 +406,8 @@ async fn ordered(app: &App, sent: &Command) -> Value {
         Err(no) => return whisper(no),
     };
     let done = async {
-        // Who may end something always can.
-        if order != Order::Stop
+        // Who may end something always can, and tying a channel asks this itself.
+        if !matches!(order, Order::Stop | Order::Belongs(_))
             && let Err(no) = listed(app, &person)
         {
             return whisper(no);
@@ -417,22 +417,18 @@ async fn ordered(app: &App, sent: &Command) -> Value {
     lang::follow(person.language.as_deref(), done).await
 }
 async fn obeyed(app: &App, person: &Person, sent: &Command, order: Order) -> Value {
+    let at = channels::Sent {
+        channel: &sent.channel_id,
+        called: &sent.channel_name,
+        press: &sent.trigger_id,
+    };
     let done = match order {
         Order::Help => Ok(words::help().into()),
         Order::Belongs(name) => {
             let place = place(&sent.team_domain, &sent.channel_id);
-            channels::tie(
-                app,
-                person,
-                &sent.channel_id,
-                &sent.channel_name,
-                place,
-                &name,
-                &sent.trigger_id,
-            )
-            .await
+            channels::tie(app, person, at, place, &name).await
         }
-        Order::Stop => channels::stop(app, person, &sent.channel_id, &sent.trigger_id).await,
+        Order::Stop => channels::stop(app, person, at).await,
         Order::Issue {
             title,
             project,
@@ -520,7 +516,7 @@ fn fields(
 }
 
 /// Undoes what Slack does to text: `&lt;`, `<https://x|label>`, `<@U1|anna>`. Names that are not in
-/// the text itself stay as their ID.
+/// the text itself stay as their ID, and an empty one is left out.
 pub(super) fn plain(text: &str) -> String {
     named(text, &Default::default())
 }
@@ -542,8 +538,11 @@ pub(super) fn named(text: &str, names: &std::collections::HashMap<String, String
         match chars.next() {
             Some('@') => {
                 let id = chars.as_str();
-                out.push('@');
-                out += label.or(names.get(id).map(String::as_str)).unwrap_or(id);
+                let name = label.or(names.get(id).map(String::as_str)).unwrap_or(id);
+                if !name.is_empty() {
+                    out.push('@');
+                    out += name;
+                }
             }
             Some('#') => {
                 out.push('#');
@@ -644,9 +643,6 @@ async fn form(app: &App, person: &Person, payload: &Value) -> Result<Value, Erro
 }
 /// *Make an issue* on a message. Slack gets its empty answer, the window opens beside it.
 pub(crate) async fn pressed(app: &Arc<App>, payload: Value) -> Response {
-    if !app.slack.sends() {
-        return off();
-    }
     let app = app.clone();
     let open = tokio::spawn(async move {
         let sent = |path: &Value| path.as_str().unwrap_or_default().to_owned();
@@ -679,9 +675,6 @@ pub(crate) async fn pressed(app: &Arc<App>, payload: Value) -> Response {
 }
 /// The window came back.
 pub(crate) async fn submitted(app: &Arc<App>, payload: Value) -> Response {
-    if !app.slack.sends() {
-        return off();
-    }
     let app = app.clone();
     let task = tokio::spawn(async move { filled(&app, &payload).await });
     let done = match tokio::time::timeout(PATIENCE, task).await {
