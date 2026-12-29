@@ -101,11 +101,6 @@ impl Holds {
             }
         }
     }
-    /// Whether the words of a search look in here.
-    pub fn searched(self) -> bool {
-        use Holds::*;
-        matches!(self, Text | Long | Mail | Phone | Link | Texts)
-    }
 }
 
 const COLUMN: u8 = 1;
@@ -483,6 +478,13 @@ impl<'a> Known<'a> {
             },
         }
     }
+    /// Whether the words of a search look in here. Everything that came from an import has the same
+    /// source, and nobody looks for EUR.
+    pub fn searched(&self) -> bool {
+        use Holds::*;
+        let text = matches!(self.holds(), Text | Long | Mail | Phone | Link | Texts);
+        text && !matches!(self, Self::Builtin(b) if matches!(b.name, "source" | "currency" | "due_time"))
+    }
     pub fn column(&self) -> bool {
         self.can(COLUMN)
     }
@@ -601,12 +603,15 @@ pub fn accept(field: &Field, value: &FieldValue) -> Result<Option<FieldValue>, (
         (Holds::Yesno, Yesno(_)) => Ok(Some(value.clone())),
         (Holds::Money, Number(n)) if n.fract() == 0.0 && n.abs() < 9e15 => Ok(Some(value.clone())),
         (Holds::Number | Holds::Percent, Number(n)) if n.is_finite() => Ok(Some(value.clone())),
-        (Holds::Date, Text(t)) => text(day(t).ok_or(())?),
+        (Holds::Date, Text(t)) => day(t).map(|_| Some(value.clone())).ok_or(()),
         (Holds::Moment, Text(t)) => {
             let at = chrono::DateTime::parse_from_rfc3339(t).map_err(|_| ())?;
-            text(crate::rules::moment(at.with_timezone(&chrono::Utc))).and_then(|v| {
-                let Some(Text(t)) = &v else { return Err(()) };
-                (t.len() == 20).then_some(v).ok_or(())
+            // Whole seconds, and no leap one.
+            let at = crate::Time::from_timestamp(at.timestamp(), 0).ok_or(())?;
+            text(at.format("%Y-%m-%dT%H:%M:%SZ").to_string()).and_then(|v| {
+                moment(v.as_ref().and_then(written).unwrap_or_default())
+                    .map(|_| v)
+                    .ok_or(())
             })
         }
         (Holds::Choice, Text(t)) if option(t) => Ok(Some(value.clone())),
@@ -617,10 +622,29 @@ pub fn accept(field: &Field, value: &FieldValue) -> Result<Option<FieldValue>, (
         _ => Err(()),
     }
 }
-fn day(text: &str) -> Option<String> {
-    let day: crate::Date = text.parse().ok()?;
-    let day = day.format("%Y-%m-%d").to_string();
-    (day.len() == 10).then_some(day)
+fn written(value: &FieldValue) -> Option<&str> {
+    match value {
+        FieldValue::Text(t) => Some(t),
+        _ => None,
+    }
+}
+fn shaped(text: &str, shape: &str) -> bool {
+    text.len() == shape.len()
+        && text.bytes().zip(shape.bytes()).all(|(t, s)| match s {
+            b'0' => t.is_ascii_digit(),
+            s => t == s,
+        })
+}
+/// The day that is written like `2026-12-29`, and in no other way.
+pub(crate) fn day(text: &str) -> Option<crate::Date> {
+    let there = shaped(text, "0000-00-00") && !text.starts_with("0000");
+    there.then(|| text.parse().ok()).flatten()
+}
+/// The moment of an own field, like `2026-12-29T14:00:00Z`.
+pub(crate) fn moment(text: &str) -> Option<crate::Time> {
+    let there = shaped(text, "0000-00-00T00:00:00Z") && !text.starts_with("0000");
+    let at: crate::Time = there.then(|| text.parse().ok()).flatten()?;
+    (!text.ends_with(":60Z")).then_some(at)
 }
 
 #[cfg(test)]

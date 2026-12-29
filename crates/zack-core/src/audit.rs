@@ -371,8 +371,9 @@ async fn undo_one(
             crate::requests::unmention(tx, call, id).await?;
         }
         "page" => undo_page(tx, call, viewer, id, changes, created("version")).await?,
-        "contact_note" | "contact" | "company" | "deal" | "crm_view" | "crm_field"
-        | "crm_pipeline" | "crm_settings" => {
+        "deal" => crate::crm::deals::undo(tx, call, viewer, id, changes).await?,
+        "contact_note" | "contact" | "company" | "crm_view" | "crm_field" | "crm_pipeline"
+        | "crm_settings" => {
             undo_customer(tx, call, viewer, kind, id, changes).await?;
         }
         "time_entry" => crate::time::undo(tx, call, viewer, original).await?,
@@ -541,9 +542,6 @@ async fn undo_customer(
         }
         "company" => {
             crm::companies::company_save(tx, call, unjson(save)?).await?;
-        }
-        "deal" => {
-            crm::deals::deal_save(tx, call, unjson(save)?).await?;
         }
         _ => {
             let part = kind.strip_prefix("crm_").ok_or(InvalidTransition)?;

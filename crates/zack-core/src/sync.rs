@@ -1480,69 +1480,6 @@ const KINDS: &[(&str, &str)] = &[
     ("workspace_parts", "workspace_parts"),
 ];
 
-/// None is for a sealed commit, before any viewer looks at it.
-async fn deal_rows(
-    tx: &mut Tx<'_>,
-    workspace: Id,
-    viewer: Option<&Viewer>,
-    ids: &[Id],
-) -> Result<Vec<Deal>, ErrorCode> {
-    use crate::{
-        access::Get,
-        contacts::{maybe, some, values},
-    };
-    let rows = sqlx::query(concat!(
-        "SELECT d.* FROM deals d WHERE d.workspace_id=$1 AND d.id=ANY($5) AND ($6 OR ",
-        crate::deal_visible!(),
-        ") ORDER BY d.id"
-    ))
-    .bind(workspace)
-    .bind(viewer.map(|v| v.actor))
-    .bind(viewer.map(|v| v.owner))
-    .bind(viewer.is_some_and(|v| v.delegated))
-    .bind(ids)
-    .bind(viewer.is_none())
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    rows.iter()
-        .map(|r| {
-            Ok(Deal {
-                id: r.get("id"),
-                rev: r.rev_of("rev")?,
-                name: r.get("name"),
-                cents: r.get("cents"),
-                currency: r.get("currency"),
-                pipeline: r.get("pipeline_id"),
-                stage: r.get("stage_id"),
-                close_on: r.get("close_on"),
-                owner: r.get("owner_id"),
-                companies: some(r.get("companies")),
-                contacts: some(r.get("contacts")),
-                priority: maybe(r, "priority")?,
-                kind: maybe(r, "kind")?,
-                probability: r.get::<Option<i16>, _>("probability").map(|v| v as u8),
-                next: r.get("next"),
-                about: r.get("about"),
-                reason: r.get("reason"),
-                project: r.get("project_id"),
-                labels: some(r.get("labels")),
-                fields: values(r)?,
-                source: r.get("source"),
-                position: r.get("position"),
-                stage_since: r.get("stage_since"),
-                closed: r.get("closed_at"),
-                last: r.get("last_at"),
-                contacted: r.get("contacted_at"),
-                scope: r.code("scope")?,
-                creator: r.get("creator_id"),
-                created: r.get("created_at"),
-                archived: r.get::<Option<Time>, _>("archived_at").is_some(),
-            })
-        })
-        .collect()
-}
-
 /// Project records as this viewer sees them now. Hidden and missing ids are simply absent.
 pub(crate) async fn rows(
     tx: &mut Tx<'_>,
@@ -1606,10 +1543,7 @@ pub(crate) async fn rows(
             crate::crm::companies::companies(tx, viewer, ids).await?,
             Company
         ),
-        "deal" => each!(
-            deal_rows(tx, viewer.workspace, Some(viewer), ids).await?,
-            Deal
-        ),
+        "deal" => each!(crate::crm::deals::deals(tx, viewer, ids).await?, Deal),
         "crm_view" => each!(
             crate::crm::setup::views(tx, viewer, Some(ids), None).await?,
             CrmView
@@ -2091,7 +2025,7 @@ async fn versions(
             |v: &Company| own(v.id)
         ),
         "deal" => each!(
-            deal_rows(tx, workspace, None, ids).await?,
+            crate::crm::deals::stored(tx, workspace, ids).await?,
             Deal,
             |v: &Deal| own(v.id)
         ),

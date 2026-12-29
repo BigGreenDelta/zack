@@ -92,7 +92,12 @@ pub(crate) async fn by_hand<T: serde::Serialize>(
     if told || replaced.is_empty() || undoing(tx).await? {
         return Ok(held);
     }
-    let old = spoken(tx, viewer.workspace, &object(kind, id), &replaced).await?;
+    // Deals always had `by_hand`. What only followed from a save is in their history as well, and it
+    // is nobody's word.
+    let old = match kind {
+        "deal" => vec![],
+        _ => spoken(tx, viewer.workspace, &object(kind, id), &replaced).await?,
+    };
     let theirs: Vec<&str> = replaced
         .iter()
         .filter(|name| held.contains(name) || old.contains(name))
