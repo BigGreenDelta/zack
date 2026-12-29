@@ -1023,7 +1023,12 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
                 None => decided(origin, &app, Duration::ZERO, options.second).await?,
             };
             let profile = profile(origin, &app, token, APP_DIR.into())?;
-            store.app_lock().await?.save(&profile)
+            let lock = store.app_lock().await?;
+            if lock.dir().entry("profile.json").is_ok() {
+                // Even an explicit switch must not overwrite an inaccessible sign-in.
+                lock.load_app()?;
+            }
+            lock.save(&profile)
         };
         if let Err(e) = kept.await {
             commands::print_line(&format!("The app will ask you to sign in. {e}"))?;

@@ -1,13 +1,13 @@
 //! End-to-end flows against a local HTTP server that checks every installation proof.
 //! Homes and stores are temporary. Nothing here reads or writes the real user configuration.
 #![allow(clippy::disallowed_methods)]
+#[cfg(target_os = "linux")]
+#[path = "common/keyring.rs"]
+mod keyring;
 #[cfg(unix)]
 #[path = "common/script.rs"]
 mod script;
 // `way_out` needs some more of it.
-#[cfg(target_os = "linux")]
-#[path = "common/keyring.rs"]
-mod keyring;
 #[allow(dead_code)]
 #[cfg_attr(unix, path = "common/unix.rs")]
 #[cfg_attr(windows, path = "common/windows.rs")]

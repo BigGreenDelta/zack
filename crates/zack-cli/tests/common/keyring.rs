@@ -175,12 +175,21 @@ async fn doctor_names_each_store_and_disconnect_removes_the_entry() {
     let id = bench.store.select(None).unwrap();
     let path = bench.store.dir(&id).unwrap().join("profile.json");
     let mut saved = metadata(&path);
+    let mut person = json!(bench.store.load(&id).unwrap());
+    person["profile_id"] = "app".into();
+    person.as_object_mut().unwrap().remove("credential_store");
+    let mut desktop = zack_credentials::seal(person, false).unwrap();
+    let app = bench.store.home().private_child("app").unwrap();
+    door::own::write(&app, "profile.json", desktop.to_string().as_bytes()).unwrap();
+    assert_ne!(saved["credential_store"], desktop["credential_store"]);
     bench.sign_in(&mock.origin, 900);
     let doctor = bench.zack(&["doctor"], "").await;
     assert!(out(&doctor).contains(&format!("{id} sign-in: system keyring")));
     assert!(out(&doctor).contains(&format!("{PROFILE} sign-in: file")));
+    assert!(out(&doctor).contains("app sign-in: system keyring"));
     let gone = bench.zack(&["disconnect"], "").await;
     assert!(gone.status.success(), "{} {}", out(&gone), err(&gone));
     assert!(!path.exists());
     assert!(zack_credentials::open(&mut saved).is_err());
+    assert!(zack_credentials::open(&mut desktop).is_err());
 }
