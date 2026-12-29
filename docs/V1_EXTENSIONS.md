@@ -30,6 +30,12 @@ just to get past this check.
   projects. The report lists this separately, even for agents with edit access
   everywhere. Requiring approval still lets an agent comment.
 
+On a repeat or contacts import, preview with the target. For projects receiving
+new rows, the importer also checks people enabled only in v2. They get Everyone's
+v1 grant, even if they had a group before being disabled. Agents follow their
+person. V2 owners and their agents already have full workspace access.
+An exact repeat adds no rows to expose.
+
 If everyone enabled can already edit, a restriction on Everyone gives a warning
 in `notes`. People invited later will be able to see and edit those projects.
 Review the warnings before inviting anyone. For events tied to a deleted restricted

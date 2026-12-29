@@ -1580,7 +1580,7 @@ async fn run(
             scope_tx(&mut tx, workspace, None)
                 .await
                 .map_err(code(what))?;
-            compare(&mut tx, &mut report, items, contacts_only).await?;
+            compare(&mut tx, &mut report, items, contacts_only, &plan).await?;
         }
         None => {
             for item in items.iter().filter(|i| !i.table.is_empty()) {
@@ -1678,7 +1678,7 @@ fn map<'a>(
         mapper.keys(workspace, keys)?;
     }
     mapper.contacts()?;
-    extensions::check_access(&mut mapper)?;
+    let actors = extensions::check_access(&mut mapper)?;
     if !contacts_only {
         extensions::map(&mut mapper)?;
     }
@@ -1693,6 +1693,7 @@ fn map<'a>(
         lead: mapper.lead,
         items: mapper.items,
         plan: rest::Plan {
+            actors,
             extras: mapper.extras,
             archive,
         },
@@ -1719,6 +1720,7 @@ async fn compare(
     report: &mut MigrationReport,
     items: Vec<Item>,
     contacts_only: bool,
+    plan: &rest::Plan<'_>,
 ) -> Result<(Vec<Item>, Vec<Rotation>), String> {
     let known: Vec<(String, String, Vec<u8>)> = sqlx::query_as(
         "SELECT source_table,source_id,digest FROM migration_map WHERE workspace_id=$1 AND source_instance=$2",
@@ -1777,6 +1779,7 @@ async fn compare(
     if contacts_only {
         fit(tx, report, &mut fresh).await?;
     }
+    extensions::check_target(tx, report, plan, &fresh).await?;
     Ok((fresh, rotations))
 }
 
@@ -1974,7 +1977,7 @@ async fn apply(
     .await
     .map_err(begin)?;
 
-    let (items, rotations) = compare(&mut tx, report, items, contacts_only).await?;
+    let (items, rotations) = compare(&mut tx, report, items, contacts_only, &plan).await?;
     if let Some(copy) = &report.rest.copy {
         let other = rest::another_copy(&mut tx, workspace, copy, &[rest::REPAIR]).await?;
         report.blockers.extend(other);

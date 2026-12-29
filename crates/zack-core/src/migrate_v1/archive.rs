@@ -539,7 +539,7 @@ struct Record {
 }
 
 pub(super) struct Plan<'a> {
-    source: &'a Source,
+    pub(super) source: &'a Source,
     /// The accountable human behind each actor.
     owners: HashMap<Id, Id>,
     /// The humans whose private pages, drafts, meetings and so on these are, in v1 or in v2.

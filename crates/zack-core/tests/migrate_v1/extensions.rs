@@ -269,3 +269,73 @@ async fn blockers_count_records_once_per_project() {
     })
     .await;
 }
+
+async fn invite_after_import(source: &str, target: &str) -> (PgPool, PgPool) {
+    let (v1, v2) = seeded(source, target).await;
+    setup(&v1).await;
+    sqlx::raw_sql("UPDATE actor SET disabled_at=now() WHERE handle IN ('bob','eve');
+        DELETE FROM ours_agent_set;
+        UPDATE ours_group_project SET level='edit' WHERE group_id IN (SELECT id FROM ours_group WHERE name='Readers')")
+        .execute(&v1).await.unwrap();
+    let first = migrate_v1(source, Some(&v2), false, Some(KEK), None)
+        .await
+        .unwrap();
+    assert!(first.applied, "{:?}", first.blockers);
+    sqlx::raw_sql("UPDATE actors SET enabled=true WHERE handle='bob';
+        INSERT INTO actors(workspace_id,id,name,handle,kind,role,enabled)
+        SELECT id,'10000000-0000-4000-8000-000000000077','Fay','fay','human','member',true FROM workspaces;
+        INSERT INTO actors(workspace_id,id,name,handle,kind,owner_id)
+        SELECT workspace_id,'10000000-0000-4000-8000-000000000078','Helper','helper','agent',id FROM actors WHERE handle='fay';
+        INSERT INTO actors(workspace_id,id,name,handle,kind,role)
+        SELECT id,'10000000-0000-4000-8000-000000000079','Lee','lee','human','owner' FROM workspaces;
+        INSERT INTO actors(workspace_id,id,name,handle,kind,owner_id)
+        SELECT workspace_id,'10000000-0000-4000-8000-000000000080','Assistant','assistant','agent',id FROM actors WHERE handle='lee'")
+        .execute(&v2).await.unwrap();
+    (v1, v2)
+}
+
+#[tokio::test]
+async fn repeat_checks_new_project_rows_for_people_enabled_only_in_v2() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = invite_after_import(&source, &target).await;
+        let repeat = migrate_v1(&source, Some(&v2), false, Some(KEK), None).await.unwrap();
+        assert!(repeat.applied, "{:?}", repeat.blockers);
+        sqlx::raw_sql("INSERT INTO project(id,slug,name,tier) VALUES ('20000000-0000-4000-8000-000000000077','closed','Closed plans','firma');
+            INSERT INTO task(id,num,title,body,project_id,priority,status,creator_id)
+            SELECT '30000000-0000-4000-8000-000000000077',77,'Hidden task','','20000000-0000-4000-8000-000000000077','mid','doing',id FROM actor WHERE handle='ada'")
+            .execute(&v1).await.unwrap();
+        for dry in [true, false] {
+            let report = migrate_v1(&source, Some(&v2), dry, Some(KEK), None).await.unwrap();
+            assert!(!report.applied);
+            assert_eq!(report.blockers.len(), 1, "{:?}", report.blockers);
+            let line = &report.blockers[0];
+            assert!(line.contains("project 20000000-0000-4000-8000-000000000077: 1 task"));
+            assert!(line.contains("person 10000000-0000-4000-8000-000000000002 from none to edit"));
+            assert!(line.contains("person 10000000-0000-4000-8000-000000000077 from none to edit"));
+            assert!(line.contains("agent 10000000-0000-4000-8000-000000000078 from none to edit"));
+            assert!(!line.contains("000000000079") && !line.contains("000000000080"));
+        }
+        assert_eq!(count(&v2, "SELECT count(*) FROM issues WHERE number=77").await, 0);
+    }).await;
+}
+
+#[tokio::test]
+async fn contacts_check_people_enabled_only_in_v2_even_with_old_group_membership() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = invite_after_import(&source, &target).await;
+        sqlx::raw_sql("INSERT INTO crm_contact(id,project_id,name,stage) VALUES
+            ('60000000-0000-4000-8000-000000000077','20000000-0000-4000-8000-000000000001','New client','lead')")
+            .execute(&v1).await.unwrap();
+        for dry in [true, false] {
+            let report = migrate_v1_contacts(&source, Some(&v2), dry).await.unwrap();
+            assert!(!report.applied);
+            assert_eq!(report.blockers.len(), 1, "{:?}", report.blockers);
+            assert!(report.blockers[0].contains("person 10000000-0000-4000-8000-000000000002 from none to edit"));
+        }
+        assert_eq!(count(&v2, "SELECT count(*) FROM contacts WHERE name='New client'").await, 0);
+        sqlx::query("INSERT INTO ours_group_project SELECT id,'20000000-0000-4000-8000-000000000001','edit' FROM ours_group WHERE name='Everyone'")
+            .execute(&v1).await.unwrap();
+        let allowed = migrate_v1_contacts(&source, Some(&v2), false).await.unwrap();
+        assert!(allowed.applied, "{:?}", allowed.blockers);
+    }).await;
+}

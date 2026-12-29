@@ -254,7 +254,7 @@ pub(super) fn restricted_history(source: &Source) -> HashSet<Id> {
     deleted
 }
 
-struct Actor {
+pub(super) struct Actor {
     id: Id,
     agent: bool,
     owner: bool,
@@ -382,10 +382,10 @@ fn project_counts(source: &Source) -> Result<HashMap<Id, Counts>, String> {
 
 /// V2 shares projects with every enabled actor. Even agents that need approval
 /// to commit work can comment. Check even when importing contacts alone.
-pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<(), String> {
+pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<Vec<Actor>, String> {
     let source = mapper.source;
     if !source.tables.iter().any(|t| known(t)) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let actors = actors(mapper);
     let report = &mut *mapper.report;
@@ -411,9 +411,22 @@ pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<(), String> {
             .blockers
             .push(format!("outside projects: {}", outside.join(", ")));
     }
+    check_projects(source, report, &actors, None)?;
+    Ok(actors)
+}
+
+fn check_projects(
+    source: &Source,
+    report: &mut MigrationReport,
+    actors: &[Actor],
+    touched: Option<&HashSet<Id>>,
+) -> Result<(), String> {
     let mut counts = project_counts(source)?;
     for project in source.rows("project") {
         let id = key(project)?;
+        if touched.is_some_and(|projects| !projects.contains(&id)) {
+            continue;
+        }
         let chain = chain(source, id);
         let settings = grants(source, &chain);
         let gains: Vec<_> = actors
@@ -421,19 +434,107 @@ pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<(), String> {
             .filter_map(|a| a.gain(a.access(&settings, &chain)))
             .collect();
         let summary = counts.remove(&id).unwrap_or_default().summary();
+        let warning = format!(
+            "project {id}: {summary}. People invited later will be able to see and edit this project"
+        );
         if !gains.is_empty() {
+            report.notes.remove(&warning);
+            let prefix = format!("project {id}: {summary}. ");
+            if let Some(line) = report
+                .blockers
+                .iter_mut()
+                .find(|line| line.starts_with(&prefix))
+            {
+                line.push_str(&format!(", {}", gains.join(", ")));
+                continue;
+            }
             report.block(
                 "project",
                 &id.to_string(),
                 &format!("{summary}. {}", gains.join(", ")),
             );
-        } else if settings.get(&EVERYONE) != Some(&Level::Edit) {
-            report.note(&format!(
-                "project {id}: {summary}. People invited later will be able to see and edit this project"
-            ));
+        } else if touched.is_none() && settings.get(&EVERYONE) != Some(&Level::Edit) {
+            report.note(&warning);
         }
     }
     Ok(())
+}
+
+// Only new rows expose more content. Follow comments and notes back to their
+// source project even when their issue or contact was imported on an earlier run.
+fn new_projects(source: &Source, fresh: &[super::Item]) -> HashSet<Id> {
+    let mut projects = HashSet::new();
+    let mut parents = HashSet::new();
+    for item in fresh.iter().filter(|i| !i.table.is_empty()) {
+        let row = &item.row;
+        if item.table == "projects" {
+            projects.extend(uuid(row, "id"));
+        }
+        projects.extend(uuid(row, "project_id"));
+        projects.extend(uuid(&row["frozen_input"]["fields"], "project"));
+        for (table, field) in [
+            ("task", "issue_id"),
+            ("doc", "page_id"),
+            ("crm_contact", "contact_id"),
+        ] {
+            parents.extend(uuid(row, field).map(|id| (table, id)));
+        }
+        if item.table == "issue_relations" {
+            for field in ["from_id", "to_id"] {
+                parents.extend(uuid(row, field).map(|id| ("task", id)));
+            }
+        }
+    }
+    for table in ["task", "doc", "crm_contact"] {
+        for row in source.rows(table) {
+            if uuid(row, "id").is_some_and(|id| parents.contains(&(table, id))) {
+                projects.extend(uuid(row, "project_id"));
+            }
+        }
+    }
+    projects
+}
+
+pub(super) async fn check_target(
+    tx: &mut crate::Tx<'_>,
+    report: &mut MigrationReport,
+    plan: &super::rest::Plan<'_>,
+    fresh: &[super::Item],
+) -> Result<(), String> {
+    let source = plan.archive.source;
+    if !source.tables.iter().any(|t| known(t)) {
+        return Ok(());
+    }
+    let target: Vec<(Id, Id, bool)> = sqlx::query_as(
+        "SELECT a.id,p.id,p.role='owner' FROM actors a JOIN actors p
+         ON p.workspace_id=a.workspace_id AND p.id=coalesce(a.owner_id,a.id)
+         WHERE a.workspace_id=$1 AND a.enabled AND a.archived_at IS NULL ORDER BY a.id",
+    )
+    .bind(report.workspace)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| fail("reading enabled workspace actors", &e))?;
+    let mut extra = Vec::new();
+    for (id, person, owner) in target {
+        if owner || plan.actors.iter().any(|a| a.id == id) {
+            continue;
+        }
+        // A disabled v1 person has no active memberships. New agents follow
+        // their person, including any groups that person still has in v1.
+        let human = plan.actors.iter().find(|a| a.id == person);
+        extra.push(Actor {
+            id,
+            agent: id != person,
+            owner: human.is_some_and(|a| a.owner),
+            groups: human.map_or_else(|| vec![EVERYONE], |a| a.groups.clone()),
+            limits: None,
+        });
+    }
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let touched = new_projects(source, fresh);
+    check_projects(source, report, &extra, Some(&touched))
 }
 
 pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
