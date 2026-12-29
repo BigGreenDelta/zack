@@ -78,7 +78,12 @@ fn mode(path: &Path) -> u32 {
 struct Temp(PathBuf);
 impl Temp {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("zack-e2e-{}", Id::new_v4().simple()));
+        // The path of a socket has to fit into 104 bytes, and a Mac has a long one for this folder.
+        let temp = match cfg!(target_os = "macos") {
+            true => "/private/tmp".into(),
+            false => std::env::temp_dir(),
+        };
+        let path = temp.join(format!("zack-e2e-{}", Id::new_v4().simple()));
         fs::create_dir(&path).unwrap();
         chmod(&path, 0o700);
         Self(path)
@@ -154,10 +159,28 @@ struct Stack {
     /// What the server was started with, for the next start.
     env: Vec<(&'static str, String)>,
 }
+/// Without these no program starts on Windows, or it gets no network.
+fn needs(command: &mut Command) {
+    if cfg!(windows) {
+        for name in [
+            "SystemRoot",
+            "SystemDrive",
+            "ComSpec",
+            "PATHEXT",
+            "TEMP",
+            "TMP",
+            "ProgramData",
+            "ProgramFiles",
+        ] {
+            command.env(name, std::env::var_os(name).unwrap_or_default());
+        }
+    }
+}
 /// Starts the server and waits until it says where it listens.
 async fn serve(env: &[(&'static str, String)]) -> (Child, Log, String) {
-    let mut server = Command::new(env!("CARGO_BIN_EXE_zack-server"))
-        .env_clear()
+    let mut server = Command::new(env!("CARGO_BIN_EXE_zack-server"));
+    needs(server.env_clear());
+    let mut server = server
         .envs(env.iter().map(|(name, value)| (name, value)))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -482,20 +505,8 @@ impl Cli {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // Without these no program starts on Windows.
+        needs(&mut command);
         if cfg!(windows) {
-            for name in [
-                "SystemRoot",
-                "SystemDrive",
-                "ComSpec",
-                "PATHEXT",
-                "TEMP",
-                "TMP",
-                "ProgramData",
-                "ProgramFiles",
-            ] {
-                command.env(name, std::env::var_os(name).unwrap_or_default());
-            }
             command.env("USERPROFILE", &self.home.0);
             command.env("LOCALAPPDATA", self.home.0.join("local"));
             command.env("APPDATA", self.home.0.join("roaming"));

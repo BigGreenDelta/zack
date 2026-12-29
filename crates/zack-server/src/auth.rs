@@ -177,6 +177,10 @@ impl Caller {
     pub fn reads(&self) -> bool {
         self.via != Via::Bearer || self.scopes.iter().any(|s| s == "read")
     }
+    /// It may change something. The same scope as for an operation that does.
+    pub fn writes(&self) -> bool {
+        self.via != Via::Bearer || self.scopes.iter().any(|s| s == "write")
+    }
     /// Scopes narrow a connection. They never add to the actor's own rights.
     pub fn permits(&self, op: &Operation) -> bool {
         let has = |scope: &str| self.scopes.iter().any(|s| s == scope);

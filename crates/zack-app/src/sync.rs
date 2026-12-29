@@ -99,6 +99,8 @@ pub enum News {
 pub enum Take {
     Close,
     Remove,
+    /// No agents there any more.
+    Agents,
 }
 enum Cmd {
     Vault(bool),
@@ -1898,6 +1900,7 @@ impl Worker {
             let route = match what {
                 Take::Close => "/close",
                 Take::Remove => "/remove",
+                Take::Agents => "/agents",
             };
             let login = self.login.clone();
             let done = self

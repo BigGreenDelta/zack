@@ -15,6 +15,17 @@ pub fn person() -> Option<std::fs::File> {
     (unsafe { tcflush(tty.as_raw_fd(), typed) } == 0).then_some(tty)
 }
 
+/// Whether a process has a terminal, where a person could sit. `None`: this system does not tell.
+pub fn has_terminal(pid: u32) -> Option<bool> {
+    if cfg!(target_os = "macos") {
+        let mut ps = std::process::Command::new("/bin/ps");
+        let ps = ps.args(["-o", "tty=", "-p", &pid.to_string()]).output();
+        let name = String::from_utf8_lossy(&ps.ok()?.stdout).trim().to_owned();
+        return Some(!name.is_empty() && !name.starts_with('?'));
+    }
+    Some(super::process::stat(pid)?.get(4)? != "0")
+}
+
 /// Shows it again when it is dropped.
 pub struct Terminal {
     tty: std::fs::File,
