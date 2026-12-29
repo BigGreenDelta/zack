@@ -17,7 +17,7 @@ LOG, PORTFILE = sys.argv[1], sys.argv[2]
 LOCK = threading.Lock()
 WAKE = re.compile(r"Zack: requests? ([0-9a-f-]{36})")
 RUN = re.compile(r"Zack: a person gave you issue Z-\d+ \(issue:([0-9a-f-]{36})\)")
-PART = re.compile(r"Zack: a person gave issue ([0-9a-f-]{36}) to another agent\. Save")
+PART = re.compile(r"Zack: a person gave issue ([0-9a-f-]{36}) to somebody else\. Save")
 MULTI = re.compile(r"Zack: requests ([0-9a-f-]{36}(?:,\s*[0-9a-f-]{36})+)")
 ALL = re.compile(r"Zack: \d+ requests changed")
 SHELLS = ("Bash", "bash", "shell", "exec_command", "shell_command")
@@ -131,10 +131,11 @@ def parting(seen):
         return {"name": "zack_read", "arguments": {"op": "issue.get", "input": {"ref": f"issue:{issue}"}}}
     if len(heard) > 1:
         return {}
-    rev = re.search(r'\\*"rev\\*":\s*\\*"(\d+)', heard[0])
+    # Its comments have one too, and theirs stays small.
+    rev = max(re.findall(r'\\*"rev\\*":\s*\\*"(\d+)', heard[0]), key=int, default=None)
     stand = {"goal": "Round up", "done": "Half of it", "next": "The other half", "where": "In price", "open": f"Mind the cents {uuid.uuid4()}"}
     return {"name": "zack_write", "arguments": {"op": "issue.update", "idempotency_key": f"stand-{uuid.uuid4()}",
-                                                "input": {"id": issue, "expected": rev and rev[1], "patch": {"stand": stand}}}}
+                                                "input": {"id": issue, "expected": rev, "patch": {"stand": stand}}}}
 
 
 def plan(body):

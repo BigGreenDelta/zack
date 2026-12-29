@@ -187,8 +187,9 @@ async fn a_crash_after_the_push_changes_nothing_about_what_goes_over() {
     shop.says(json!({"leaving":shop.leaving()}));
     let tries = shop.left().len();
     let (mut child, _) = listener(&shop.desk.bench).await;
-    until("another try", || shop.left().len() > tries).await;
+    until("the end", || shop.desk.asks().get(ISSUE).unwrap().is_none()).await;
     child.kill().await.unwrap();
+    assert!(shop.left().len() > tries);
     let left = shop.left();
     let commit = left[0]["commit"].as_str().unwrap();
     assert!(left.iter().all(|one| one == &left[0]), "{left:?}");
@@ -198,7 +199,6 @@ async fn a_crash_after_the_push_changes_nothing_about_what_goes_over() {
     assert_eq!(git(&shop.repo, &format!("show {commit}:file")), "two");
     let there = git(&shop.repo, "ls-remote origin refs/heads/zack/z-5");
     assert!(there.starts_with(commit), "{there}");
-    assert!(shop.desk.asks().get(ISSUE).unwrap().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
