@@ -1,24 +1,109 @@
 //! Rows that can tell what a change did to them, so an undo step keeps those rows and not the whole
 //! workspace.
+use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// What a row is called. Never what it shows.
 pub trait Row: Clone {
     fn id(&self) -> &str;
+    /// Another ID that names it as well, see [`Table::by_id`].
+    fn alias(&self) -> Option<String> {
+        None
+    }
 }
 impl<T: Row> Row for Arc<T> {
     fn id(&self) -> &str {
         (**self).id()
     }
+    fn alias(&self) -> Option<String> {
+        (**self).alias()
+    }
 }
 
 /// Reads like a `Vec`. [`Table::row`], `push`, `insert`, `remove`, `retain` and `extend` note the rows
 /// they touch while somebody watches. Every other way to write keeps a copy of all rows of this table.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Table<T> {
     rows: Vec<T>,
     watch: Option<Past<T>>,
+    turn: u64,
+    /// Where each row stands. Made when somebody asks, gone with the next change.
+    places: OnceLock<Arc<HashMap<String, usize>>>,
+}
+impl<T: PartialEq> PartialEq for Table<T> {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.rows, &self.watch) == (&other.rows, &other.watch)
+    }
+}
+/// Something that was worked out from tables, kept until one of them is another one.
+#[derive(Debug)]
+pub struct Memo<T>(Mutex<Option<(Vec<u64>, Arc<T>)>>);
+impl<T> Memo<T> {
+    /// What `make` says about tables with these [`Table::turn`]s.
+    pub fn get<const N: usize>(&self, of: [u64; N], make: impl FnOnce() -> T) -> Arc<T> {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((from, made)) = &*kept
+            && *from == of
+        {
+            return made.clone();
+        }
+        let made = Arc::new(make());
+        *kept = Some((of.into(), made.clone()));
+        made
+    }
+}
+impl<T> Default for Memo<T> {
+    fn default() -> Self {
+        Self(Mutex::new(None))
+    }
+}
+impl<T> Clone for Memo<T> {
+    fn clone(&self) -> Self {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        Self(Mutex::new(kept.clone()))
+    }
+}
+/// A number that no table had before.
+fn turn() -> u64 {
+    static TURN: AtomicU64 = AtomicU64::new(1);
+    TURN.fetch_add(1, Ordering::Relaxed)
+}
+impl<T> Table<T> {
+    /// The same number means the same rows. It is another one after every change, so whoever sorts or
+    /// filters a long table does it once for each number.
+    pub fn turn(&self) -> u64 {
+        self.turn
+    }
+    fn touched(&mut self) {
+        self.turn = turn();
+        self.places.take();
+    }
+}
+impl<T: Row> Table<T> {
+    /// The row with this ID, or with this alias. As fast in a long table as in a short one.
+    pub fn by_id(&self, id: &str) -> Option<&T> {
+        let places = self.places.get_or_init(|| {
+            let mut places = HashMap::with_capacity(self.rows.len());
+            // The first of two rows with one ID counts, as in every other look at a table.
+            for (n, row) in self.rows.iter().enumerate().rev() {
+                places.extend(row.alias().map(|id| (id, n)));
+                places.insert(row.id().to_owned(), n);
+            }
+            places.into()
+        });
+        self.rows.get(*places.get(id)?)
+    }
+}
+impl<T> Table<Arc<T>> {
+    /// Keeps the number of a table that holds the very same rows.
+    pub fn follow(&mut self, old: &Self) {
+        let same = |(a, b): (&Arc<T>, &Arc<T>)| Arc::ptr_eq(a, b);
+        if self.rows.len() == old.rows.len() && self.rows.iter().zip(&old.rows).all(same) {
+            (self.turn, self.places) = (old.turn, old.places.clone());
+        }
+    }
 }
 /// The rows a change touched, as they were before.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +136,9 @@ impl<T: Row> Table<T> {
     }
     /// Put the touched rows back. Everything else stays as it is now.
     pub fn rewind(&mut self, past: Past<T>) {
+        if past.marks.whole || !past.marks.list.is_empty() {
+            self.touched();
+        }
         if past.marks.whole {
             self.rows = past.rows;
             return;
@@ -90,6 +178,7 @@ impl<T: Row> Table<T> {
     pub fn row(&mut self, is: impl Fn(&T) -> bool) -> Option<&mut T> {
         let at = self.rows.iter().position(is)?;
         self.was(at);
+        self.touched();
         self.rows.get_mut(at)
     }
     pub fn push(&mut self, row: T) {
@@ -97,13 +186,16 @@ impl<T: Row> Table<T> {
     }
     pub fn insert(&mut self, at: usize, row: T) {
         self.added(row.id());
+        self.touched();
         self.rows.insert(at, row);
     }
     pub fn remove(&mut self, at: usize) -> T {
         self.was(at);
+        self.touched();
         self.rows.remove(at)
     }
     pub fn retain(&mut self, keep: impl Fn(&T) -> bool) {
+        self.touched();
         if self.watch.is_none() {
             return self.rows.retain(keep);
         }
@@ -135,7 +227,12 @@ impl<T> FromIterator<T> for Table<T> {
 }
 impl<T> From<Vec<T>> for Table<T> {
     fn from(rows: Vec<T>) -> Self {
-        Self { rows, watch: None }
+        Self {
+            rows,
+            watch: None,
+            turn: turn(),
+            places: OnceLock::new(),
+        }
     }
 }
 impl<'a, T> IntoIterator for &'a Table<T> {
@@ -171,6 +268,7 @@ impl<T: Row> DerefMut for Table<T> {
                 rows: all.rows,
             });
         }
+        self.touched();
         &mut self.rows
     }
 }
@@ -245,6 +343,36 @@ mod tests {
             t.rewind(past);
             assert_eq!(t, table(100), "{what}");
         }
+    }
+
+    #[test]
+    fn a_row_is_found_by_its_id_after_every_change() {
+        let mut t = table(100);
+        let first = t.turn();
+        assert_eq!(t.by_id("r42").map(|r| r.1), Some(42));
+        assert_eq!((t.by_id("nobody"), t.turn()), (None, first));
+        t.remove(3);
+        assert_eq!(t.by_id("r42").map(|r| r.1), Some(42));
+        assert_ne!(t.turn(), first);
+        t.insert(0, R("new".into(), 7));
+        t.row(|r| r.0 == "r42").unwrap().1 = 9;
+        assert_eq!(t.by_id("r42").map(|r| r.1), Some(9));
+        assert_eq!(t.by_id("new").map(|r| r.1), Some(7));
+        t.sort_by_key(|r| r.1);
+        t.retain(|r| r.0 != "new");
+        assert_eq!(
+            (t.by_id("new"), t.by_id("r5").map(|r| r.1)),
+            (None, Some(5))
+        );
+
+        let rows: Vec<_> = (0..3).map(|n| Arc::new(R(format!("r{n}"), n))).collect();
+        let old = Table::from(rows.clone());
+        let mut same = Table::from(rows.clone());
+        same.follow(&old);
+        assert_eq!(same.turn(), old.turn());
+        let mut other = Table::from(rows[1..].to_vec());
+        other.follow(&old);
+        assert_ne!(other.turn(), old.turn());
     }
 
     #[test]

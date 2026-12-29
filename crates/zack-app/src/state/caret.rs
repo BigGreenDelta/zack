@@ -140,6 +140,7 @@ impl State {
             }
             _ => {}
         }
+        all.extend(self.crm_fields());
         all
     }
     /// Where the caret is, below any dialog.
@@ -171,6 +172,7 @@ impl State {
             Some(Overlay::Props(_)) => any(&[&self.props.find]),
             Some(Overlay::Plan(_)) => any(&[&self.plan.text, &self.plan.days]),
             Some(Overlay::ViewForm) => any(&[&self.lists.form.name]),
+            Some(Overlay::Crm(sheet)) => self.sheet_writes(sheet),
             Some(_) => false,
             None => self.place_below().is_some(),
         }
@@ -281,7 +283,8 @@ impl State {
         if over && (!letter || paused) {
             return false;
         }
-        let list = self.is_list() || self.on_contacts() || self.screen == Screen::Inbox;
+        let list = self.is_list() || self.on_contacts() || self.on_crm();
+        let list = list || self.screen == Screen::Inbox;
         let fresh = !tx.key_repeat();
         // The first arrow after a dialog closed by itself was still meant for the dialog.
         let arrow = step && !letter && !self.menu_lost;

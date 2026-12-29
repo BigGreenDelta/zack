@@ -1,7 +1,7 @@
 //! Contacts of the open project: what is typed there, and every action on them.
 use super::*;
 use crate::store::CONTACT_FIELDS as WIRE;
-use chrono::{Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
+use chrono::{DateTime, Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
 
 #[derive(Clone, Debug)]
 pub enum ContactAct {
@@ -532,7 +532,7 @@ fn first(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 /// The name in a message. It leaves room for what happened.
-fn brief(name: &str) -> String {
+pub(super) fn brief(name: &str) -> String {
     match first(name, 32) {
         s if s == name => s,
         s => format!("{}…", s.trim_end()),
@@ -550,6 +550,20 @@ pub fn step_title<'a>(c: &Contact, title: &'a str) -> &'a str {
 impl State {
     pub fn on_contacts(&self) -> bool {
         self.screen == Screen::Projects && self.proj.is_some() && self.contacts.on
+    }
+    /// How long ago that was, as short as "4m" or "3d". Empty for something that never was.
+    pub fn since(&self, at: Option<DateTime<Utc>>) -> String {
+        at.map_or_else(String::new, |at| sync::ago_from(at, self.now()))
+    }
+    /// The day of that, "Dec 22", with the year if it is another one.
+    pub fn day_of(&self, at: DateTime<Utc>) -> String {
+        let (day, today) = (at.with_timezone(&Local).date_naive(), self.today());
+        let words = if day.year() == today.year() {
+            "%b %-d"
+        } else {
+            "%b %-d, %Y"
+        };
+        day.format(words).to_string()
     }
     /// The demo stands still on its own day.
     pub fn today(&self) -> NaiveDate {
@@ -719,7 +733,7 @@ impl State {
             return;
         };
         let text = self.contacts.words.text.trim().to_string();
-        let Some((on, note)) = self.note(&id) else {
+        let Some(note) = self.note(&id) else {
             return;
         };
         if text.is_empty() || text == note.text.trim() {
@@ -731,18 +745,17 @@ impl State {
         }
         let patch = json!({ "text": text });
         self.change(t!("contacts.note_edited"), |db| {
-            let notes = db.contact_mut(&on).map(|c| &mut c.notes);
-            if let Some(n) = notes.and_then(|l| l.iter_mut().find(|n| n.id == id)) {
-                n.text = text;
+            if let Some(n) = db.notes.row(|n| n.id == id) {
+                Arc::make_mut(n).text = text;
             }
         });
         self.patch_note(&note, patch);
     }
-    /// A note of the open contact, with the ID of that contact.
-    pub(super) fn note(&self, id: &str) -> Option<(String, Note)> {
-        let c = self.db.contact(self.contacts.open.as_ref()?)?;
-        let n = c.notes.iter().find(|n| n.id == id)?;
-        Some((c.id.clone(), n.clone()))
+    /// A note of the open contact.
+    pub(super) fn note(&self, id: &str) -> Option<Note> {
+        let on = self.contacts.open.as_ref()?;
+        let n = self.db.notes.by_id(id).filter(|n| n.is_about(on))?;
+        Some((**n).clone())
     }
     /// Drop references to contacts that no longer exist.
     pub(super) fn repair_contacts(&mut self) {
@@ -752,7 +765,10 @@ impl State {
                 self.contacts.follow(c, latest);
                 let fix = self.contacts.fix.take();
                 let gone = fix.is_some();
-                self.contacts.fix = fix.filter(|id| c.notes.iter().any(|n| n.id == *id));
+                self.contacts.fix = fix.filter(|id| {
+                    let note = self.db.notes.by_id(id);
+                    note.is_some_and(|n| n.is_about(&c.id))
+                });
                 // Somebody removed the note while this person corrected it. The words become a new one.
                 if gone && self.contacts.fix.is_none() {
                     let new = [&self.contacts.note, &self.contacts.words].map(|e| e.text.trim());
@@ -766,7 +782,7 @@ impl State {
                 }
                 // Nobody typed in it yet: it shows what the note says now.
                 let on = self.contacts.fix.as_ref();
-                if let Some(n) = on.and_then(|id| c.notes.iter().find(|n| n.id == *id))
+                if let Some(n) = on.and_then(|id| self.db.notes.by_id(id))
                     && n.text != self.contacts.words_was
                     && !caret::busy(&self.contacts.words, &self.contacts.words_was)
                 {
@@ -823,22 +839,20 @@ impl State {
             .and_then(|_| self.contacts.note_seen.take());
         self.send_seen("note.save", Some(known), patch, seen);
     }
-    fn new_note(&self, at: String, text: String) -> Note {
+    /// Something that happens now with this contact.
+    fn new_note(&self, contact: &str, text: String) -> Note {
         Note {
-            id: uuid::Uuid::new_v4().to_string(),
-            rev: "0".into(),
-            meeting: false,
-            at,
             text,
-            with: vec![],
             who: self.db.me.clone(),
+            about: vec![RecordId::new(CrmKind::Contact, contact)],
+            ..Note::blank(&uuid::Uuid::new_v4().to_string(), self.now())
         }
     }
-    fn send_note(&mut self, contact: &str, n: &Note, at: Option<String>) {
+    fn send_note(&mut self, contact: &str, n: &Note, at: Option<DateTime<Utc>>) {
         let mut input = json!({"id": n.id, "expected": "0", "contact": contact, "text": n.text,
-            "kind": if n.meeting { "meeting" } else { "note" }, "attendees": n.with, "archived": false});
+            "kind": n.kind, "attendees": n.with, "archived": false});
         if let Some(at) = at {
-            input["at"] = json!(at);
+            input["at"] = json!(at.to_rfc3339());
         }
         self.send("note.save", None, input);
     }
@@ -885,36 +899,23 @@ impl State {
             .filter(|c| c.project == project && !c.email.is_empty())
             .map(|c| (mail(&c.email), (c.id.clone(), c.name.clone())))
             .collect();
-        let (mut new, mut known) = (vec![], vec![]);
+        let (mut new, mut notes, mut known) = (vec![], vec![], vec![]);
         for line in lines {
             if let Some(old) = here.get(&mail(&line.email)) {
                 known.push(old.clone());
                 continue;
             }
-            let mut c = Contact {
-                id: uuid::Uuid::new_v4().to_string(),
+            let c = Contact {
                 project: project.clone(),
-                name: line.name,
                 company: line.company,
                 email: line.email,
                 phone: line.phone,
-                role: String::new(),
-                website: String::new(),
-                next_step: String::new(),
-                next_on: None,
-                stage: Stage::Lead,
                 owner: self.db.me.clone(),
                 creator: self.db.me.clone(),
-                next: String::new(),
-                private: false,
-                notes: vec![],
-                up: String::new(),
-                remote: None,
+                ..Contact::new(&uuid::Uuid::new_v4().to_string(), &line.name)
             };
             if !line.rest.is_empty() {
-                let today = self.day_label(self.today());
-                c.notes.push(self.new_note(today, line.rest.join(", ")));
-                c.up = "now".into();
+                notes.push((c.id.clone(), self.new_note(&c.id, line.rest.join(", "))));
             }
             if !c.email.is_empty() {
                 here.insert(mail(&c.email), (c.id.clone(), c.name.clone()));
@@ -942,7 +943,11 @@ impl State {
             msg = format!("{msg}, {skipped}");
         }
         let all = new.clone();
-        self.change(msg, |db| db.contacts.extend(all.into_iter().map(Arc::new)));
+        let said: Vec<_> = notes.iter().map(|n| Arc::new(n.1.clone())).collect();
+        self.change(msg, |db| {
+            db.contacts.extend(all.into_iter().map(Arc::new));
+            db.notes.extend(said);
+        });
         for c in &new {
             let mut input = json!({"project": self.project_id(&project), "stage": "lead",
                 "scope": "workspace", "archived": false, "owner": self.person_id(&c.owner)});
@@ -950,7 +955,7 @@ impl State {
                 input[*key] = json!(text);
             }
             self.send_contact(c, input);
-            for n in &c.notes {
+            for (_, n) in notes.iter().filter(|n| n.0 == c.id) {
                 self.send_note(&c.id, n, None);
             }
         }
@@ -1081,8 +1086,19 @@ impl State {
         let meeting = self.contacts.meeting;
         let ago = if meeting { self.contacts.day } else { 0 };
         let day = self.today() - Days::new(ago.into());
+        let at = (ago > 0).then(|| {
+            let noon = day.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default());
+            let at = Local.from_local_datetime(&noon).earliest();
+            at.unwrap_or_else(Local::now).to_utc()
+        });
+        let new = self.new_note(&c.id, text);
         let note = Note {
-            meeting,
+            kind: if meeting {
+                NoteKind::Meeting
+            } else {
+                NoteKind::Note
+            },
+            at: at.unwrap_or(new.at),
             with: self
                 .contacts
                 .with
@@ -1092,31 +1108,14 @@ impl State {
                 .filter(|p| meeting && !p.is_empty())
                 .take(50)
                 .collect(),
-            ..self.new_note(self.day_label(day), text)
+            ..new
         };
-        let at = (ago > 0).then(|| {
-            let noon = day.and_time(NaiveTime::from_hms_opt(12, 0, 0).unwrap_or_default());
-            let at = Local.from_local_datetime(&noon).earliest();
-            at.unwrap_or_else(Local::now).to_utc().to_rfc3339()
-        });
         self.contacts.note.clear();
         self.contacts.with.clear();
         (self.contacts.meeting, self.contacts.day) = (false, 0);
-        let (on, new) = (c.id.clone(), note.clone());
-        self.change("", |db| {
-            if let Some(c) = db.contact_mut(&on) {
-                c.up = if ago == 0 {
-                    "now".into()
-                } else {
-                    format!("{ago}d")
-                };
-                c.notes.insert(0, new);
-            }
-        });
+        let new = Arc::new(note.clone());
+        self.change("", |db| db.notes.push(new));
         self.send_note(&c.id, &note, at);
-    }
-    fn day_label(&self, d: NaiveDate) -> String {
-        d.format("%b %-d").to_string()
     }
 
     // ── Actions ────────────────────────────────────────────────────────────
@@ -1175,6 +1174,10 @@ impl State {
                 let Some(c) = self.db.contact(&id).cloned() else {
                     return;
                 };
+                if c.project.is_empty() {
+                    let on = RecordId::new(CrmKind::Contact, id);
+                    return self.apply(Act::Crm(crm::CrmAct::Open(on)));
+                }
                 if self.proj.as_ref() != Some(&c.project) || self.screen != Screen::Projects {
                     self.apply(Act::OpenProject(c.project.clone()));
                 }
@@ -1331,7 +1334,7 @@ impl State {
             Day(n) => self.contacts.day = n,
             SaveNote => self.add_note(),
             NoteMenu(id) => {
-                let Some((_, n)) = self.note(&id) else {
+                let Some(n) = self.note(&id) else {
                     return;
                 };
                 let mut items = vec![];
@@ -1356,7 +1359,7 @@ impl State {
             }
             FixNote(id) => {
                 self.commit_contact();
-                let Some((_, n)) = self.note(&id) else {
+                let Some(n) = self.note(&id) else {
                     return;
                 };
                 self.contacts.note_seen = self.live.as_ref().map(|h| h.seen("note.save", &id));
@@ -1366,15 +1369,13 @@ impl State {
                 self.contacts.focus = Some("contact-fix");
             }
             RemoveNote(id) => {
-                let Some((on, n)) = self.note(&id) else {
+                let Some(n) = self.note(&id) else {
                     return;
                 };
                 // The correction of another note goes on.
                 self.contacts.fix = self.contacts.fix.take().filter(|n| *n != id);
                 self.change(t!("contacts.note_removed"), |db| {
-                    if let Some(c) = db.contact_mut(&on) {
-                        c.notes.retain(|n| n.id != id);
-                    }
+                    db.notes.retain(|n| n.id != id);
                 });
                 self.patch_note(&n, json!({"archived": true}));
             }

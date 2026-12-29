@@ -572,7 +572,8 @@ fn the_marks_of_all_rows_stand_in_straight_columns() {
         issues.next().unwrap().project.clear();
         let mut contacts = s.db.contacts.iter_mut().map(Arc::make_mut);
         contacts.next().unwrap().name = long.repeat(4);
-        contacts.next().unwrap().up.clear();
+        let silent = contacts.next().unwrap().id.clone();
+        s.db.notes.retain(|n| !n.is_about(&silent));
     });
     let projects: Vec<_> = ui.s().db.projects.iter().map(|p| p.name.clone()).collect();
     let check = |ui: &Ui, prefix: &str, marks: usize| {
