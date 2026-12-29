@@ -271,7 +271,7 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
     drop(tx);
     let main = format!(
         "<section class=\"card\"><h1>{w0}</h1>{needs}</section>
-<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/folders\">{w8}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
+<div class=\"bar\"><p>{w1} <b>{}</b></p><a href=\"/notifications\">{w2}</a><a href=\"/people\">{w3}</a><a href=\"/agents\">{w4}</a><a href=\"/folders\">{w8}</a><a href=\"/computers\">{w9}</a><a href=\"/runner\">{w7}</a><a href=\"/slack\">{}Slack</a><form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"csrf\" value=\"{}\"><button>{w5}</button></form></div>
 <section class=\"card\" id=\"computers\"><h2>{w6}</h2>{computers}</section>
 {GET_ZACK}",
         cut(&caller.name, 80),
@@ -285,7 +285,8 @@ async fn overview(app: &App, caller: &Caller) -> Result<Response, ErrorCode> {
         w5 = t!("home.sign_out"),
         w6 = t!("home.signed_in_as_you"),
         w8 = t!("files.title"),
-        w7 = t!("runner.automatic_start")
+        w7 = t!("runner.automatic_start"),
+        w9 = t!("road.computers")
     );
     Ok(phone::shell(200, t!("actions.inbox"), "/", 0, &main))
 }

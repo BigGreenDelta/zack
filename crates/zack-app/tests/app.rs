@@ -720,6 +720,18 @@ impl Ui {
 }
 
 #[test]
+fn a_computer_is_removed_with_the_second_press_only() {
+    let mut ui = scene("agents-computers");
+    ui.words("Asked to close, has not looked since");
+    ui.words("Removed, has not looked since");
+    let id = ui.s().computers.as_ref().unwrap()[1].id;
+    ui.click(&format!("remove-{id}"));
+    assert_eq!(ui.s().sure, Some(format!("c:{id}")));
+    ui.click("keep");
+    assert_eq!(ui.s().sure, None);
+}
+
+#[test]
 fn the_handoff_says_what_enter_will_do() {
     let mut ui = scene("inbox-dark");
     ui.words("Live · webhooks and charges · read only");

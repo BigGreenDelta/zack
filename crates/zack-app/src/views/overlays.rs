@@ -693,7 +693,7 @@ fn new_issue(s: &State, size: (f32, f32)) -> El {
             "new-Project".into(),
             t!("overlays.project_none").into(),
             ic(&icons::PROJECT, 14.0, t.ink3),
-            "Project",
+            t!("actions.project"),
             Act::DraftMenu(Prop::Project),
         ),
         found => prop(

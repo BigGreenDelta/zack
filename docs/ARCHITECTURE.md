@@ -91,6 +91,7 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 63 | shelf_meetings | The page that a meeting became, its revision as Zack wrote it, and the files it was made of |
 | 64 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
 | 65 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 66 | machines | The computers of a person, see [ROAD.md](ROAD.md): person_id, connection_id, key unique, name, who signed it, reaches, closed, removed_at, asked_at, looked_at. Unique name and connection among those not removed. A row stays, because others follow its signature |
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 

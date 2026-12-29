@@ -17,6 +17,7 @@ pub mod moving;
 pub mod notify;
 mod owned;
 pub(crate) mod shares;
+pub mod terminal;
 mod tidy;
 pub mod update;
 pub mod window;

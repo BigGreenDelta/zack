@@ -121,6 +121,24 @@ The agent runs as you, with your own Claude Code settings and without a sandbox.
 
 To stop one issue, move it out of **In progress** or take the assignment away. To stop everything on a computer, run `zack runner stop` there. To allow or stop a project or a computer, open `/runner` on your server. A computer without a network stops when it is online again.
 
+## Your computers reach each other
+
+On a computer that is connected to Zack, open a terminal and run:
+
+```sh
+zack computer add
+```
+
+Paste the line that it prints into a terminal on the other computer. Both show the same number. If it is the same, press Enter on both. The new one also asks whether your agents may work there. To change that later, run `zack computer agents on` or `off` on that computer. From then on this works, wherever the two are:
+
+```sh
+ssh web-2.zack
+```
+
+Your agents use the same way with `zack on web-2 -- <command>`. Nothing has to be opened in a router or firewall: everything goes through your Zack server, which cannot read it.
+
+The new computer does not reach your others, unless you press `b` instead of Enter or run `zack computer allow <name>` on the one that it should reach. `zack computer list` shows all of them and who is on this one now. `zack computer close` lets nobody in any more, and only somebody at that computer can open it again. If one is lost, remove it with `zack computer remove <name>` or on the page `/computers` of your server.
+
 ## The wiki
 
 What you know is in the wiki, and agents search it too. Every fact says where it came from. When a newer fact replaces it, the old one stays in the timeline.

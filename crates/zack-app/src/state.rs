@@ -330,6 +330,10 @@ pub enum Act {
     CopyPrompt,
     Sure(Option<String>),
     RevokeAgent(String),
+    Take(sync::Take, String),
+    AddComputer,
+    /// A shell on the computer with this name.
+    VisitComputer(String),
     Revoke(String),
     AddKey,
     Services,
@@ -564,6 +568,8 @@ pub struct State {
     pub wiki: wiki::Wiki,
     pub vault_tab: bool,
     pub vault_unavailable: bool,
+    /// None before the first answer and without one.
+    pub computers: Option<Vec<zack_proto::road::Computer>>,
     pub cols: HashSet<String>,
     pub ov: Option<Overlay>,
     pub team: bool,
@@ -778,6 +784,7 @@ impl State {
             wiki: wiki::Wiki::default(),
             vault_tab: false,
             vault_unavailable: false,
+            computers: None,
             ov: None,
             team: false,
             mini: false,
@@ -2306,6 +2313,20 @@ impl State {
         if let Act::OpenUrl(u) = &act {
             self.open_page(u, tx);
         }
+        let visit = match &act {
+            Act::AddComputer => Some(vec!["computer", "add"]),
+            // The name comes from the server, and nothing else of it may get into a command.
+            Act::VisitComputer(name) if zack_proto::road::is_name(name) => Some(vec!["on", name]),
+            _ => None,
+        };
+        if let Some(args) = visit {
+            use crate::platform::terminal;
+            let zack = self.live.is_some().then(crate::signin::cli).flatten();
+            if !zack.is_some_and(|zack| terminal::open(&zack, &args)) {
+                tx.copy(format!("zack {}", args.join(" ")));
+                self.say(t!("road.copied_terminal"), ToastAct::None);
+            }
+        }
         if let Act::CopyAddress(u) = &act {
             tx.copy(u.clone());
         }
@@ -2548,12 +2569,15 @@ impl State {
     fn take_in(&mut self, news: Vec<sync::News>) -> bool {
         let before = self.before_news();
         let mut closed = false;
-        // Every round tells these two, and mostly nothing new.
-        let quiet = |n: &_| matches!(n, sync::News::Link { .. } | sync::News::VaultUnavailable(_));
+        // Every round tells these, and mostly nothing new.
+        let quiet = |n: &_| {
+            use sync::News::{Computers, Link, VaultUnavailable};
+            matches!(n, Link { .. } | VaultUnavailable(_) | Computers(_))
+        };
         let told = |s: &Self| {
             let failed = matches!(s.proof, Some((_, Looked::Failed)));
             let link = (s.offline, s.queued, s.unconfirmed, s.current);
-            (link, s.vault_unavailable, failed)
+            (link, s.vault_unavailable, s.computers.clone(), failed)
         };
         let (was, changed) = (told(self), !news.iter().all(quiet));
         for n in news {
@@ -2564,6 +2588,7 @@ impl State {
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
+                sync::News::Computers(found) => self.computers = found,
                 sync::News::Locked(text) => closed |= self.close(text),
                 sync::News::Drafts(d) => self.bring_back(d),
                 sync::News::Link {
@@ -3066,7 +3091,10 @@ impl State {
         }
         let place = self.place();
         if self.sure.is_some()
-            && !matches!(act, Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_))
+            && !matches!(
+                act,
+                Act::Sure(_) | Act::Revoke(_) | Act::RevokeAgent(_) | Act::Take(..)
+            )
         {
             self.sure = None;
         }
@@ -3078,6 +3106,7 @@ impl State {
     }
     fn act(&mut self, act: Act) {
         let was_vault = self.screen == Screen::Agents && self.vault_tab;
+        let were_computers = self.screen == Screen::Agents && !self.vault_tab;
         match act {
             Act::Go(v) => {
                 self.commit_inspector();
@@ -3808,6 +3837,14 @@ impl State {
                 });
                 self.say(t!("state.no_longer_has_access", id = id), ToastAct::None);
             }
+            Act::Take(what, id) => {
+                self.sure = None;
+                if let (Some(live), Ok(id)) = (&mut self.live, id.parse()) {
+                    live.take(what, id);
+                }
+            }
+            // In a terminal, see `run`.
+            Act::AddComputer | Act::VisitComputer(_) => {}
             Act::Revoke(id) => {
                 let Some(l) = self.db.leases.iter().find(|l| l.id == id).cloned() else {
                     return;
@@ -4151,6 +4188,12 @@ impl State {
             && let Some(live) = &mut self.live
         {
             live.vault(vault);
+        }
+        let computers = self.screen == Screen::Agents && !self.vault_tab;
+        if were_computers != computers
+            && let Some(live) = &mut self.live
+        {
+            live.computers(computers);
         }
         if !self.awaiting_proof.is_empty() {
             self.ov = Some(Overlay::Evidence);

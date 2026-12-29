@@ -759,7 +759,7 @@ impl Client {
         Ok(self.fetch(&request).await?.1)
     }
     /// One signed POST to a route that is no operation, with bytes that are no JSON.
-    pub async fn post(&self, target: &str, body: &[u8]) -> Result<()> {
+    pub async fn post_bytes(&self, target: &str, body: &[u8]) -> Result<()> {
         let request = Request {
             method: Method::POST,
             target,
@@ -798,6 +798,20 @@ impl Client {
             method,
             target,
             body: b"",
+            headers: vec![],
+            timeout: Some(TIMEOUT),
+        };
+        let (_, bytes) = self.fetch(&request).await?;
+        serde_json::from_slice(&bytes)
+            .map_err(|_| Error::Network("The server sent an unreadable reply.".into()))
+    }
+    /// A route that is no operation and takes an object.
+    pub async fn post(&self, target: &str, input: &impl serde::Serialize) -> Result<Value> {
+        let body = serde_json::to_vec(input).map_err(|_| Error::invalid("invalid input"))?;
+        let request = Request {
+            method: Method::POST,
+            target,
+            body: &body,
             headers: vec![],
             timeout: Some(TIMEOUT),
         };

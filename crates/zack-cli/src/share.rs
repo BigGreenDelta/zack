@@ -13,6 +13,7 @@ use crate::{
     error::{Context, Error, Result},
     os,
     profile::var,
+    road::trust::Own,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -295,7 +296,8 @@ pub async fn run(client: Arc<Client>) -> Error {
             Ok(Some(job)) => {
                 attempt = 0;
                 // Read again: a stop or the end may have come while the question was open.
-                let refused = refusal(&job, &shares());
+                let profile = client.store().profile_dir(client.id());
+                let refused = refusal(&job, &shares(), lets_agents(profile));
                 if refused.is_none() && job.elsewhere {
                     sign(&client, &job.root, &mut said);
                 }
@@ -326,8 +328,22 @@ fn drop_stopped(client: &Client, before: &Shares, shared: &[String]) {
     }
 }
 /// What this computer itself says against it.
-fn refusal(job: &Job, shares: &Shares) -> Option<Outcome> {
+fn refusal(job: &Job, shares: &Shares, agents: bool) -> Option<Outcome> {
+    if job.elsewhere && !agents {
+        return Some(Outcome::NoAgents);
+    }
     (!shares.has(&job.root)).then_some(Outcome::Unshared)
+}
+/// The switch "agents may use this computer". Read for each question, so an off counts at once.
+/// Without one, or when it cannot be read, it is off.
+fn lets_agents(profile: Result<Dir>) -> bool {
+    match profile.and_then(|dir| Own::load(&dir)) {
+        Ok(own) => own.is_some_and(|own| own.agents_allowed),
+        Err(e) => {
+            eprintln!("Computers: {e}");
+            false
+        }
+    }
 }
 /// Says on this computer that somebody elsewhere reads in the folder.
 fn sign(client: &Client, folder: &str, said: &mut HashMap<String, Instant>) {
@@ -394,7 +410,7 @@ async fn answer(client: Arc<Client>, job: Job, refused: Option<Outcome>) {
         Err(_) => ("gone", vec![]),
     };
     let target = format!("{ANSWER}?job={id}&outcome={outcome}");
-    if let Err(e) = client.post(&target, &body).await {
+    if let Err(e) = client.post_bytes(&target, &body).await {
         eprintln!("Folders: {e}");
     }
 }
@@ -582,6 +598,7 @@ fn small_text(dir: &Dir, name: &OsStr) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::road::trust::{FILE, new_secret};
     use zack_proto::Id;
 
     /// A folder of its own for each test, with one file outside of what is shared.
@@ -612,7 +629,7 @@ mod tests {
             elsewhere: false,
             want,
         };
-        match refusal(&job, &shares(list, 60)) {
+        match refusal(&job, &shares(list, 60), false) {
             Some(why) => Err(why),
             None => work(&job),
         }
@@ -632,6 +649,45 @@ mod tests {
     fn names(body: Done<Vec<u8>>) -> Vec<String> {
         let listing: Listing = serde_json::from_slice(&body.unwrap()).unwrap();
         listing.entries.into_iter().map(|one| one.path).collect()
+    }
+
+    /// The switch of this computer as the listener finds it on the disk.
+    #[test]
+    fn agents_of_other_computers_need_the_switch() {
+        let (top, shared) = folder("switch");
+        let root = shown(&shared).unwrap();
+        let list = shares(std::slice::from_ref(&root), 60);
+        let served = |elsewhere: bool| {
+            let path = "Harbor.md".into();
+            let job = Job {
+                id: Id::nil(),
+                root: root.clone(),
+                elsewhere,
+                want: Want::Read { path },
+            };
+            match refusal(&job, &list, lets_agents(Dir::open(&top))) {
+                Some(why) => Err(why),
+                None => work(&job),
+            }
+        };
+        let rent = || Ok(b"The rent is 900.".to_vec());
+        let both = |elsewhere| assert_eq!((served(true), served(false)), (elsewhere, rent()));
+        // Nobody ever set it.
+        both(Err(Outcome::NoAgents));
+        let dir = Dir::open(&top).unwrap();
+        let mut own = Own::new(&new_secret(), Id::nil(), String::new());
+        own.save(&dir).unwrap();
+        both(Err(Outcome::NoAgents));
+        own.agents_allowed = true;
+        own.save(&dir).unwrap();
+        both(rent());
+        own.agents_allowed = false;
+        own.save(&dir).unwrap();
+        both(Err(Outcome::NoAgents));
+        // It cannot be read.
+        own::write(&dir, FILE, b"{").unwrap();
+        both(Err(Outcome::NoAgents));
+        std::fs::remove_dir_all(top).unwrap();
     }
 
     #[test]
