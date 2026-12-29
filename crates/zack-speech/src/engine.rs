@@ -29,9 +29,16 @@ pub struct Engine {
 }
 
 fn threads() -> i32 {
+    #[cfg(test)]
+    if let Some(n) = std::env::var("ZACK_SPEECH_THREADS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+    {
+        return n;
+    }
     let all = std::thread::available_parallelism().map_or(4, |n| n.get());
-    // The rest is for the person who goes on working meanwhile.
-    (all / 2).clamp(2, 8) as i32
+    // They wait for each other without sleeping. On a busy computer more of them are slower, not faster.
+    (all / 2).clamp(2, 4) as i32
 }
 fn load(file: &Path) -> Result<Model, Fail> {
     transcribe_cpp::disable_logging();
