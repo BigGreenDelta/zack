@@ -203,3 +203,22 @@ async fn original_single_saves_and_duplicate_addresses_survive_a_repeat() {
         }
     }).await;
 }
+
+#[tokio::test]
+async fn repeated_chat_alias_keeps_its_original_target_after_filing() {
+    between_databases(|source,target| async move {
+        let (v1,v2) = seeded(&source,&target).await;
+        sqlx::raw_sql(r#"CREATE TABLE source(id uuid PRIMARY KEY,created_at timestamptz DEFAULT '2025-02-01Z',
+                created_by uuid, kind text, title text, text text, meta jsonb);
+            INSERT INTO source(id,created_by,kind,title,text,meta)
+            SELECT md5(n::text)::uuid, id, 'transcript', 'A chat', 'Only one copy','{"origin":"fast-save","session":"retry","part":2,"awaitingIntake":true}'::jsonb
+            FROM generate_series(1,2) n CROSS JOIN actor WHERE handle='ada';"#).execute(&v1).await.unwrap();
+        let first=migrate_v1(&source,Some(&v2),false,Some(KEK),None).await.unwrap();
+        assert!(first.applied);
+        sqlx::raw_sql("UPDATE source SET meta=meta-'awaitingIntake'").execute(&v1).await.unwrap();
+        let again=migrate_v1(&source,Some(&v2),false,Some(KEK),None).await.unwrap();
+        assert!(again.applied,"{:?}",again.blockers);
+        assert_eq!(again.tables["source"].unchanged,2);
+        assert_eq!(count(&v2,"SELECT count(*) FROM saved_chats WHERE state='waiting'").await,1);
+    }).await;
+}

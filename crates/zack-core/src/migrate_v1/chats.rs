@@ -297,8 +297,23 @@ pub(super) async fn reconcile(
             "SELECT id,owner_id,session,part,encode(digest,'hex') FROM saved_chats WHERE workspace_id=$1"
         ).bind(report.workspace).fetch_all(&mut **tx).await.map_err(problem)?;
         for (id, owner, session, part, hash) in rows {
-            ids.insert(id, owner);
+            ids.insert(id, (owner, false));
             parts.insert((owner, session, part, hash), id);
+        }
+        // A second address still names the same live chat after v1 edits its metadata.
+        let aliases: Vec<(Id, Id)> = sqlx::query_as(
+            "SELECT m.source_id::uuid,c.owner_id FROM migration_map m
+             JOIN saved_chats c ON c.workspace_id=m.workspace_id AND m.target_ref='saved:'||c.id
+             WHERE m.workspace_id=$1 AND m.source_instance=$2 AND m.source_table='source'
+             AND m.source_id<>c.id::text",
+        )
+        .bind(report.workspace)
+        .bind(&report.source_instance)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(problem)?;
+        for (id, owner) in aliases {
+            ids.entry(id).or_insert((owner, true));
         }
     }
     items.retain_mut(|item| {
@@ -314,14 +329,17 @@ pub(super) async fn reconcile(
             report.skip("source", "session deleted in v2");
             return false;
         }
-        if let Some(existing) = ids.get(&id) {
-            if owner != *existing {
+        if let Some(&(existing, alias)) = ids.get(&id) {
+            if owner != existing {
                 report.block(
                     "source",
                     &item.id,
                     "saved id already belongs to another person",
                 );
             } else {
+                if alias {
+                    report.saved_chats.as_mut().unwrap().duplicate_addresses += 1;
+                }
                 report.tables.entry("source".into()).or_default().unchanged += 1;
             }
             return false;
