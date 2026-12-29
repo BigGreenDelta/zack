@@ -5240,6 +5240,7 @@ dependencies = [
  "tokio",
  "tracing",
  "transcribe-cpp",
+ "zack-proto",
 ]
 
 [[package]]

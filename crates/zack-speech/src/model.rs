@@ -69,7 +69,7 @@ impl Model {
         let run = tokio::runtime::Builder::new_current_thread();
         let run = { run }.enable_all().build().map_err(other)?;
         run.block_on(async {
-            let http = reqwest::Client::builder()
+            let http = zack_proto::http::builder()
                 .connect_timeout(Duration::from_secs(20))
                 .read_timeout(Duration::from_secs(60))
                 .build()

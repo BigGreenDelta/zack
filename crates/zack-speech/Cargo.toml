@@ -10,6 +10,7 @@ sha2.workspace = true
 hex.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+zack-proto = { workspace = true, features = ["http"] }
 # Reads MP3, M4A, MP4, WebM, Ogg, FLAC and WAV without anything of the system.
 rune-audio    = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 # The microphone. On Linux it looks for the sound server when it is opened and links to nothing.
