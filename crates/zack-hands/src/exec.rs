@@ -293,6 +293,18 @@ pub fn run(
     control: &Control,
     groups: &Groups,
 ) -> Result<Value, Failure> {
+    run_with(id, request, output, control, groups, EXIT_STDIO_GRACE)
+}
+
+/// `grace`: how long the output must be silent after the process exited until nobody waits for more of it.
+fn run_with(
+    id: u32,
+    request: ExecRequest,
+    output: &Arc<Output>,
+    control: &Control,
+    groups: &Groups,
+    grace: Duration,
+) -> Result<Value, Failure> {
     let (sender, receiver) = mpsc::channel();
     control.attach(sender.clone());
     if control.aborted.load(Ordering::SeqCst) {
@@ -391,7 +403,7 @@ pub fn run(
         if idle_until.is_some_and(|idle| now >= idle) {
             // Silence while the link holds a reader up is not the end of the output: the pipe may hold more.
             if gate.held() {
-                idle_until = Some(now + EXIT_STDIO_GRACE);
+                idle_until = Some(now + grace);
             } else {
                 // A descendant may hold the pipes open after the process exited; stop waiting for it.
                 break;
@@ -409,7 +421,7 @@ pub fn run(
                 emit(stream, decoders[stream].decode(&bytes, false));
                 gate.queued(bytes.len());
                 if status.is_some() {
-                    idle_until = Some(Instant::now() + EXIT_STDIO_GRACE);
+                    idle_until = Some(Instant::now() + grace);
                 }
             }
             Ok(Message::Eof(stream)) => ended[stream] = true,
@@ -418,7 +430,7 @@ pub fn run(
                     exited_before_interruption = Some(started.elapsed());
                 }
                 status = Some(Ok(exit));
-                idle_until = Some(Instant::now() + EXIT_STDIO_GRACE);
+                idle_until = Some(Instant::now() + grace);
             }
             Ok(Message::WaitFailed(error)) => {
                 status = Some(Err(error));
@@ -489,6 +501,17 @@ mod tests {
         timeout: Option<Duration>,
         control: &Control,
     ) -> (Result<Value, Failure>, String) {
+        exec_with(groups, argv, cwd, timeout, control, EXIT_STDIO_GRACE)
+    }
+
+    fn exec_with(
+        groups: &Groups,
+        argv: &[&str],
+        cwd: &str,
+        timeout: Option<Duration>,
+        control: &Control,
+        grace: Duration,
+    ) -> (Result<Value, Failure>, String) {
         let output = Arc::new(Output::default());
         let writer = {
             let output = output.clone();
@@ -506,7 +529,7 @@ mod tests {
             inherit_env: true,
             timeout,
         };
-        let result = run(1, request, &output, control, groups);
+        let result = run_with(1, request, &output, control, groups, grace);
         output.close();
         let bytes = writer.join().unwrap();
         let mut frames = bytes.as_slice();
@@ -536,19 +559,22 @@ mod tests {
     #[test]
     fn a_timeout_after_the_process_exited_reports_its_exit_code_and_run_time() {
         let script = "(while :; do echo tick; sleep 0.02; done) & sleep 0.2; exit 3";
-        let timeout = Some(Duration::from_secs(1));
-        let (result, _) = exec(
+        let timeout = Some(Duration::from_secs(3));
+        // Never silent: a busy machine can keep the writer waiting for longer than the real grace.
+        let (result, _) = exec_with(
+            &Groups::default(),
             &["sh", "-c", script],
             &sys::tmpdir(),
             timeout,
             &Control::default(),
+            Duration::from_secs(3600),
         );
         let failure = result.unwrap_err().to_json();
         assert_eq!(failure["code"], "timeout");
         assert_eq!(failure["exitCode"], 3);
         let after = failure["exitedAfterMs"].as_u64().unwrap();
         // From 100: the shell already runs while `spawn` returns, and the clock starts after that.
-        assert!((100..1000).contains(&after), "exited after {after} ms");
+        assert!((100..3000).contains(&after), "exited after {after} ms");
     }
 
     #[cfg(unix)]
