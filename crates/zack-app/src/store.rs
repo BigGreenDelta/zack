@@ -903,7 +903,7 @@ impl Store {
         self.db
             .query_row(
                 "SELECT seq,epoch FROM checkpoint WHERE workspace=?1 AND kinds=?2",
-                [ws, REPLICA_KINDS],
+                params![ws, replica_format()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
@@ -1831,6 +1831,10 @@ fn json(s: String) -> Value {
 pub(crate) fn known_kind(kind: &str) -> bool {
     REPLICA_KINDS.split_ascii_whitespace().any(|k| k == kind)
 }
+/// A new kind or a field left out for an older app needs a fresh snapshot.
+fn replica_format() -> String {
+    format!("{REPLICA_KINDS}:{}", zack_proto::knows())
+}
 fn put(tx: &Connection, r: &Row) -> Result<()> {
     if !known_kind(&r.kind) {
         return Ok(());
@@ -1859,7 +1863,7 @@ fn checkpoint(
     tx.execute(
         "INSERT INTO checkpoint(workspace,seq,epoch,kinds,restores) VALUES(?1,?2,?3,?4,?5)
          ON CONFLICT(workspace) DO UPDATE SET seq=excluded.seq,epoch=excluded.epoch,kinds=excluded.kinds,restores=excluded.restores",
-        params![ws, seq, epoch, REPLICA_KINDS,restores],
+        params![ws, seq, epoch, replica_format(), restores],
     )?;
     Ok(())
 }
@@ -2416,6 +2420,10 @@ mod tests {
         s.apply(MAIN, &[Delta::Upsert(future)], "2", "1").unwrap();
         assert_eq!(s.rows().unwrap(), [Arc::new(row(B, "1"))]);
         assert_eq!(s.checkpoint(MAIN).unwrap(), Some(("2".into(), "1".into())));
+        // The same kinds, before clients recorded which fields they could read.
+        s.db.execute("UPDATE checkpoint SET kinds=?1", [REPLICA_KINDS])
+            .unwrap();
+        assert_eq!(s.checkpoint(MAIN).unwrap(), None);
         s.db.execute("UPDATE checkpoint SET kinds='older app'", [])
             .unwrap();
         assert_eq!(s.checkpoint(MAIN).unwrap(), None);

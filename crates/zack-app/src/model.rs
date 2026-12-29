@@ -1298,8 +1298,10 @@ pub struct Db {
     pub clock: Clock,
     /// Parts of Zack that the team has turned off.
     pub off: Vec<zack_proto::parts::Part>,
-    /// The server is older than this app and lacks what came with it.
+    /// The server lacks the parts that came with 1.0.0.
     pub older: bool,
+    /// Additions the server named on the last pull.
+    pub additions: String,
 }
 /// What the server's clock said, and when. The one of this computer may be wrong. It is no part of
 /// what the workspace says, so two workspaces never differ in it.
@@ -1408,6 +1410,7 @@ impl Db {
             clock: Clock::default(),
             off: vec![],
             older: false,
+            additions: String::new(),
         }
     }
     /// Change rows and keep how they were. The timeline comes from the server alone, so no change
