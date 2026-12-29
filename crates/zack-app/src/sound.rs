@@ -1,4 +1,5 @@
-//! Five quiet sounds, for things that happen while you look elsewhere. Made with earshot, no
+//! Five quiet sounds, for things that happen while you look elsewhere, and a click for buttons that
+//! stays off until somebody wants it. Made with earshot, no
 //! recordings. The system's own mute and volume apply, and no device stays open while nothing sounds.
 use rune::{AudioClip, AudioClipPlayer};
 use std::sync::OnceLock;
@@ -17,14 +18,17 @@ pub enum Sound {
     Connected,
     /// The server refused a change.
     Refused,
+    /// A button did what it says. Only for who turned it on.
+    Click,
 }
 impl Sound {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Answer,
         Self::Waiting,
         Self::Drop,
         Self::Connected,
         Self::Refused,
+        Self::Click,
     ];
     pub fn wav(self) -> &'static [u8] {
         match self {
@@ -33,6 +37,7 @@ impl Sound {
             Self::Drop => include_bytes!("../assets/sounds/drop.wav"),
             Self::Connected => include_bytes!("../assets/sounds/connected.wav"),
             Self::Refused => include_bytes!("../assets/sounds/refused.wav"),
+            Self::Click => include_bytes!("../assets/sounds/click.wav"),
         }
     }
 }

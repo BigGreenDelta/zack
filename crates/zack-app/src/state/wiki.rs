@@ -6,6 +6,7 @@ use crate::document::edit::{Caret, Editor, Pick, Source, Spot, fresh};
 use crate::document::{self, Doc, Kind, inline};
 use crate::sync::{Kept, PageCmd, Text, united};
 use rune::{ClipboardContent, InputPress, Key, KeyEvent};
+use std::ops::Range;
 
 const GONE: &str = "This page is no longer there";
 /// Seconds after the last letter until a page is saved.
@@ -50,6 +51,10 @@ pub enum Do {
     Source(u64, bool),
     BlockMenu(u64),
     Turn(Kind),
+    /// Marks around the selected words, or away again: `**`, `*` or a backtick.
+    Mark(&'static str),
+    /// The selected words become a link, and the caret waits where its address goes.
+    Link,
     Language(u64),
     SetLanguage(u64, String),
     Duplicate,
@@ -183,6 +188,29 @@ pub struct Wiki {
     back: Option<String>,
     /// The address somebody pressed that only the server may know.
     finding: Option<String>,
+}
+/// Without the spaces at its ends: marks beside a space are only stars.
+fn inked(text: &str, words: Range<usize>) -> Range<usize> {
+    let said = &text[words.clone()];
+    if said.trim().is_empty() {
+        return words.start..words.start;
+    }
+    let from = words.start + said.len() - said.trim_start().len();
+    from..from + said.trim().len()
+}
+/// Two stars are bold, one is italic, three are both.
+fn marked(text: &str, words: &Range<usize>, mark: &str) -> bool {
+    let Some(c) = mark.chars().next() else {
+        return false;
+    };
+    let before = text[..words.start].chars().rev();
+    let before = before.take_while(|x| *x == c).count();
+    let after = text[words.end..].chars().take_while(|x| *x == c).count();
+    let n = before.min(after);
+    match mark {
+        "*" => n % 2 == 1,
+        _ => n >= mark.len(),
+    }
 }
 const NO_PAGE: &str = "This page is not in your workspace";
 
@@ -1290,6 +1318,16 @@ impl State {
                 }
                 self.wiki_changed();
             }
+            Do::Mark(mark) => {
+                if let Some(spot) = self.wiki.ed.focus {
+                    self.wrap(spot, mark);
+                }
+            }
+            Do::Link => {
+                if let Some(spot) = self.wiki.ed.focus {
+                    self.link(spot);
+                }
+            }
             Do::Language(id) => {
                 const LANGUAGES: &[&str] = &[
                     "",
@@ -2087,13 +2125,47 @@ impl State {
         let at = self.wiki.ed.newest();
         at.is_some_and(|at| at >= self.undo.len()) || self.undo.is_empty()
     }
+    /// The place whose words are selected with the caret in it, and those words.
+    pub fn wiki_selected(&self) -> Option<(Spot, Range<usize>)> {
+        let spot = self.wiki.ed.focus?;
+        let b = self.wiki.ed.block(spot.block)?;
+        let f = self.wiki.ed.fields.get(&spot)?;
+        let words = inked(&f.text, f.anchor.min(f.focus)..f.anchor.max(f.focus));
+        (!words.is_empty() && (b.is_prose() || spot.cell.is_some())).then_some((spot, words))
+    }
+    /// Whether these marks stand around the words.
+    pub fn wiki_marked(&self, spot: Spot, words: &Range<usize>, mark: &str) -> bool {
+        let f = self.wiki.ed.fields.get(&spot);
+        f.is_some_and(|f| marked(&f.text, words, mark))
+    }
+    /// The selected words become the name of a link. An address becomes the link itself.
+    fn link(&mut self, spot: Spot) {
+        let Some(f) = self.wiki.ed.field(spot) else {
+            return;
+        };
+        let words = inked(&f.text, f.anchor.min(f.focus)..f.anchor.max(f.focus));
+        let said = f.text[words.clone()].to_string();
+        let to = if said.starts_with("http") && !said.contains(char::is_whitespace) {
+            said.clone()
+        } else {
+            "https://".into()
+        };
+        f.text
+            .replace_range(words.clone(), &format!("[{said}]({to})"));
+        f.set_caret(words.start + said.len() + 3 + to.len());
+        self.wiki.ed.pause();
+        self.wiki.ed.typed(spot);
+        self.wiki.ed.pause();
+        self.wiki_changed();
+    }
     /// Put marks around the selected words, or take them away.
     fn wrap(&mut self, spot: Spot, mark: &str) {
         let Some(f) = self.wiki.ed.field(spot) else {
             return;
         };
-        let (a, b) = (f.anchor.min(f.focus), f.anchor.max(f.focus));
-        let on = f.text[..a].ends_with(mark) && f.text[b..].starts_with(mark);
+        let words = inked(&f.text, f.anchor.min(f.focus)..f.anchor.max(f.focus));
+        let on = marked(&f.text, &words, mark);
+        let (a, b) = (words.start, words.end);
         let len = mark.len();
         if on {
             f.text.replace_range(b..b + len, "");

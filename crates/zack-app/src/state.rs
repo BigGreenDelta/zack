@@ -355,6 +355,8 @@ pub enum Act {
     /// The folder with a person's looks.
     LookFolder,
     Sounds,
+    /// The click of buttons, on or off.
+    Clicks,
     Team,
     Mini,
     Undo {
@@ -671,6 +673,10 @@ pub struct State {
     prefs: Option<std::path::PathBuf>,
     /// The switch in the theme popover.
     pub sounds: bool,
+    /// Whether a button is heard too. Off at first: a hundred clicks a day are a lot.
+    pub clicks: bool,
+    /// How often something sounded, so a button is silent when its answer is heard.
+    sounded: std::cell::Cell<u32>,
     /// Where a sound goes. Nowhere, unless this is the app itself.
     pub play: fn(Sound),
     /// When the workspace came up, and when a waiting agent was last heard.
@@ -838,6 +844,8 @@ impl State {
             chord: None,
             prefs: None,
             sounds: true,
+            clicks: false,
+            sounded: Default::default(),
             play: |_| {},
             loaded: None,
             rang: None,
@@ -900,6 +908,7 @@ impl State {
             for w in text.split_whitespace().skip(1) {
                 match w.split_once(':').unwrap_or((w, "")) {
                     ("silent", _) => self.sounds = false,
+                    ("clicks", _) => self.clicks = true,
                     ("board", _) => self.board = true,
                     ("group", name) => self.group = by(name).unwrap_or(self.group),
                     ("sort", name) => self.sort = by(name).unwrap_or(self.sort),
@@ -2163,7 +2172,8 @@ impl State {
         self.t = old.t.clone();
         self.prefs = old.prefs.take();
         self.shell = std::mem::take(&mut old.shell);
-        (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
+        (self.sounds, self.clicks) = (old.sounds, old.clicks);
+        (self.play, self.mini) = (old.play, old.mini);
         (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
         // Nobody signs in there, so the address is for the copy in Applications.
         if self.shell.away.is_some() {
@@ -2205,6 +2215,7 @@ impl State {
             }
         };
         word(!self.sounds, "silent".into());
+        word(self.clicks, "clicks".into());
         word(self.board, "board".into());
         word(self.group != By::Status, format!("group:{:?}", self.group));
         word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
@@ -2220,7 +2231,16 @@ impl State {
 
     pub fn sound(&self, sound: Sound) {
         if self.sounds {
+            self.sounded.set(self.sounded.get().wrapping_add(1));
             (self.play)(sound);
+        }
+    }
+    /// What a button does, and its click unless something else is heard.
+    pub fn press(&mut self, act: impl FnOnce(&mut Self)) {
+        let before = self.sounded.get();
+        act(self);
+        if self.clicks && self.sounded.get() == before {
+            self.sound(Sound::Click);
         }
     }
     /// Where an option leads that opens a question on the server's own page.
@@ -3900,6 +3920,15 @@ impl State {
                 self.save_prefs();
                 // Turning it on says what it sounds like.
                 self.sound(Sound::Answer);
+            }
+            Act::Clicks => {
+                self.clicks = !self.clicks;
+                // Who wants to hear the buttons wants to hear something.
+                self.sounds |= self.clicks;
+                self.save_prefs();
+                if self.clicks {
+                    self.sound(Sound::Click);
+                }
             }
             Act::Accent(a) => self.set_look(self.t.with_accent(a)),
             Act::Glass(to) => self.set_look(self.t.with_glass(to)),

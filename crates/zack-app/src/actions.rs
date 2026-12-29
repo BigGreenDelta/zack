@@ -241,6 +241,10 @@ fn app(s: &State) -> Vec<Row> {
     }
     let theme = Act::ThemePicker;
     let sounds = format!("Turn sounds {}", if s.sounds { "off" } else { "on" });
+    let clicks = format!(
+        "Turn clicks of buttons {}",
+        if s.clicks { "off" } else { "on" }
+    );
     if s.shell.away.is_none() {
         v.push(c(&icons::COPY, "Copy connect prompt", "", Act::CopyPrompt));
     }
@@ -250,6 +254,7 @@ fn app(s: &State) -> Vec<Row> {
             ..c(&icons::PALETTE, "Theme and accent", "Shift V", theme)
         },
         c(&icons::PALETTE, &sounds, "", Act::Sounds),
+        c(&icons::PALETTE, &clicks, "", Act::Clicks),
     ]);
     if s.demo {
         v.push(c(&icons::PLUG, "Sign in", "", Act::SignIn));

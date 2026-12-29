@@ -417,6 +417,7 @@ fn overlay(s: &mut State, ov: Overlay, k: &K, e: &KeyEvent, tx: &mut Tx) -> bool
                 }
                 K::Char("V") if e.mods.shift => go(s, Act::CloseOverlay),
                 K::Char("s") => go(s, Act::Sounds),
+                K::Char("k") => go(s, Act::Clicks),
                 _ => true,
             }
         }

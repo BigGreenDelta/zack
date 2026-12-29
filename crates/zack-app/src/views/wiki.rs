@@ -190,7 +190,7 @@ pub fn view(s: &State, cx: &mut Cx<State>, width: f32) -> El {
         body = body.child(history(s, h, fit));
     }
     let mut e = col().grow(1.0).min_h(0.0).child(top).child(body);
-    if let Some(menu) = popup(s, cx) {
+    if let Some(menu) = popup(s, cx).or_else(|| marks(s, cx)) {
         e = e.child(menu);
     }
     e
@@ -889,6 +889,48 @@ fn version_page(s: &State, fit: Fit) -> El {
         .child(rows)
         .pb(80.0);
     col().min_h(0.0).child(bar).child(list)
+}
+
+/// What a mouse can do with the selected words, above them.
+fn marks(s: &State, cx: &mut Cx<State>) -> Option<El> {
+    let t = &s.t;
+    let (spot, words) = s.wiki_selected()?;
+    let at = cx.caret(&field_key(spot))?;
+    let one = |icon, name: &str, on_: bool, d: Do| {
+        let e = icon_button(t, icon, name, act(d)).checked(on_);
+        let e = if on_ { e.fill(t.selected) } else { e };
+        e.key(format!("mark-{}", name.split(',').next().unwrap_or(name)))
+            .preserve_focus_on_press(true)
+    };
+    let mark = |icon, name, mark| {
+        let on_ = s.wiki_marked(spot, &words, mark);
+        one(icon, name, on_, Do::Mark(mark))
+    };
+    let mut bar = row()
+        .key("marks")
+        .padding(4.0)
+        .gap(2.0)
+        .role("toolbar")
+        .label("Selected words")
+        .child(mark(&icons::BOLD, "Bold, cmd B", "**"))
+        .child(mark(&icons::ITALIC, "Italic, cmd I", "*"))
+        .child(mark(&icons::CODE, "Code, cmd E", "`"))
+        .child(one(&icons::LINK, "Link", false, Do::Link));
+    if spot.cell.is_none() {
+        let b = s.wiki.ed.block(spot.block)?;
+        let head = matches!(b.kind, document::Kind::Heading(_));
+        let to = if head {
+            document::Kind::Text
+        } else {
+            document::Kind::Heading(2)
+        };
+        bar = bar.child(one(&icons::HEADING, "Heading", head, Do::Turn(to)));
+    }
+    Some(
+        overlay(t, bar)
+            .anchored_rect(at, Side::Top, rune::Align::Center, 8.0)
+            .paint_order(30),
+    )
 }
 
 /// The menu at the caret for `/` and `[[`.
