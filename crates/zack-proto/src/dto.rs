@@ -557,9 +557,13 @@ record! {
         pub timer: bool,
         /// It ended because the next one began.
         pub cut: bool,
+        /// It still ran when its day was settled. No settled sum has it.
+        pub late: bool,
         pub billable: bool,
-        /// Cents an hour. Only for admins.
+        /// Cents an hour as they were when this was saved, and of which currency. Only for admins.
+        /// Without a rate it has no price, whatever the project costs today.
         pub rate_cents: Option<u32>,
+        pub currency: Option<String>,
         /// The day is settled, so it cannot change.
         pub locked: bool,
         pub archived: bool,
@@ -1924,10 +1928,13 @@ record! {
         pub sums: Vec<TimeSum>,
         pub locks: Vec<TimeLock>,
     }
+    /// One for each person, project and currency.
     pub struct TimeSum {
         pub person: Id,
         pub project: Option<Id>,
         pub agent: bool,
+        /// Hours that came after their day was settled.
+        pub late: bool,
         pub seconds: u32,
         pub billable_seconds: u32,
         /// Only for admins, and only where there is a rate.
@@ -1995,13 +2002,17 @@ record! {
     }
     /// Finished entries from another program. Sent again they change nothing.
     pub struct TimeImport {
+        /// Counts what would happen and writes nothing.
         pub dry_run: bool,
+        /// Where these people were.
         pub zone: String,
+        /// Start and end are what a clock there showed, not UTC.
+        pub clock: Option<bool>,
         #[schemars(length(min = 1, max = 250))]
         pub rows: Vec<TimeRow>,
     }
     pub struct TimeRow {
-        /// What the other program calls it.
+        /// What the other program calls it. `clockify-csv:` begins the name of a line without an ID.
         pub external_ref: String,
         /// Yourself, if it is left out.
         pub person: Option<Id>,
@@ -2017,7 +2028,11 @@ record! {
         pub start: Time,
         pub end: Time,
         pub billable: bool,
+        /// A rate always says of which currency it is.
         pub rate_cents: Option<u32>,
+        pub currency: Option<String>,
+        /// Where this person was, if it is another place than the one of the import.
+        pub zone: Option<String>,
     }
     /// The one that was sent.
     pub struct TimeSaveOutput {

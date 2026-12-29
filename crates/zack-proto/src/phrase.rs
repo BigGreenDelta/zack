@@ -124,6 +124,10 @@ pub fn between(start: Time, end: Time) -> i64 {
     let at = |t: Time| t.timestamp().div_euclid(60);
     (at(end) - at(start)).max(0)
 }
+/// What these minutes cost, in cents. Half a cent counts as one.
+pub fn worth(minutes: i64, rate: u32) -> i64 {
+    (minutes * i64::from(rate) + 30) / 60
+}
 /// The time zone of this computer, by its name in the time zone database.
 pub fn zone() -> String {
     iana_time_zone::get_timezone().unwrap_or_else(|_| "UTC".into())
@@ -291,6 +295,12 @@ fn weekday(w: &str, today: Date, last: bool) -> Option<Date> {
 
 /// Reads a phrase. Every word that says nothing about time is part of the note.
 pub fn read(text: &str, today: Date) -> Result<Said, Unclear> {
+    reread(text, today, "")
+}
+/// The same for an entry that is there and was written out with [`write`]. The words of its note are
+/// words, also where one of them is a day or a number: only what stands before them was a time.
+pub fn reread(text: &str, today: Date, note: &str) -> Result<Said, Unclear> {
+    let known: Vec<&str> = note.split_whitespace().collect();
     let typed: Vec<&str> = text.split_whitespace().collect();
     let low: Vec<String> = typed
         .iter()
@@ -301,6 +311,11 @@ pub fn read(text: &str, today: Date) -> Result<Said, Unclear> {
     let mut note: Vec<&str> = vec![];
     let mut at = 0;
     while at < low.len() {
+        if at > 0 && known.contains(&typed[at]) {
+            note.push(typed[at]);
+            at += 1;
+            continue;
+        }
         let rest = &low[at..];
         let used = take(&mut said, rest, today)?;
         if used == 0 {
@@ -310,13 +325,16 @@ pub fn read(text: &str, today: Date) -> Result<Said, Unclear> {
         if used > 0
             && note
                 .last()
-                .is_some_and(|w| LOOSE.contains(&&*w.to_lowercase()))
+                .is_some_and(|w| LOOSE.contains(&&*w.to_lowercase()) && !known.contains(w))
         {
             note.pop();
         }
         at += used.max(1);
     }
-    while note.len() > 1 && LOOSE.contains(&&*note[0].to_lowercase()) {
+    while note.len() > 1
+        && LOOSE.contains(&&*note[0].to_lowercase())
+        && !known.contains(&note[0])
+    {
         note.remove(0);
     }
     let note = note.join(" ");
@@ -420,6 +438,17 @@ pub fn local<Z: TimeZone>(zone: &Z, day: Date, time: NaiveTime) -> Time {
     let found = found.or_else(later).map(|t| t.with_timezone(&Utc));
     found.unwrap_or_else(|| there.and_utc())
 }
+/// The next time after `start` at which a clock there shows this: "22-1" ends on the next day, and an
+/// hour that comes twice counts the second time, if it began in the first.
+pub fn until<Z: TimeZone>(zone: &Z, start: Time, end: NaiveTime) -> Time {
+    let there = start.with_timezone(zone);
+    let day = there.date_naive();
+    let again = zone.from_local_datetime(&day.and_time(end)).latest();
+    let today = [Some(local(zone, day, end)), again.map(|t| t.to_utc())];
+    let found = today.into_iter().flatten().find(|t| *t > start);
+    // The clocks skip the hour of the end. Then there is no such time that day.
+    found.unwrap_or_else(|| local(zone, day + Days::new(1), end))
+}
 impl Said {
     /// Whether it names a time at all. Without one it is what somebody begins with now.
     pub fn timed(&self) -> bool {
@@ -441,13 +470,13 @@ impl Said {
         let long = |m: u32| Duration::minutes(m.into());
         let (start, end) = match (self.start, self.end, self.minutes) {
             (Some(start), Some(end), _) => {
-                // "22-1" ends on the next day.
-                let last = if end <= start {
-                    day + Days::new(1)
-                } else {
-                    day
-                };
-                (local(&zone, day, start), Some(local(&zone, last, end)))
+                let from = local(&zone, day, start);
+                let to = until(&zone, from, end);
+                // The clocks skipped what was named.
+                if end > start && to.with_timezone(&zone).date_naive() != day {
+                    return Err(Unclear::HowLong);
+                }
+                (from, Some(to))
             }
             (Some(start), None, Some(m)) => {
                 let start = local(&zone, day, start);
@@ -672,6 +701,26 @@ mod tests {
             write(&zone, (utc(25, 8, 0), None), None, Some("checkout"), ""),
             "since 09:00 #checkout"
         );
+    }
+
+    /// A note keeps its words when somebody changes the rest, whatever they would say in a phrase.
+    #[test]
+    fn the_words_of_a_note_stay_words() {
+        let note = "for Friday: 2h billable, see Z-12";
+        let text = format!("09:00-10:30 {note}");
+        let said = reread(&text, today(), note).unwrap();
+        assert_eq!(
+            said,
+            Said {
+                start: at(9, 0),
+                end: at(10, 30),
+                note: note.into(),
+                ..Said::default()
+            }
+        );
+        let said = reread(&text.replace("10:30", "11 yesterday"), today(), note).unwrap();
+        assert_eq!((said.end, said.day), (at(11, 0), on(12, 26)));
+        assert_eq!(said.note, note);
     }
 
     #[test]

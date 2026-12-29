@@ -329,7 +329,7 @@ pub async fn event_undo(
         }
         "page" => undo_page(tx, call, &viewer, id, changes, created("version")).await?,
         "contact_note" => undo_save(tx, call, &viewer, kind, id, changes, created("text")).await?,
-        "time_entry" => undo_time(tx, call, id, changes).await?,
+        "time_entry" => crate::time::undo(tx, call, &viewer, &original).await?,
         "time_project" => undo_worth(tx, call, &viewer, id, changes).await?,
         _ => undo_save(tx, call, &viewer, kind, id, changes, created("name")).await?,
     }
@@ -631,19 +631,6 @@ async fn undo_save(
     Ok(())
 }
 
-/// A save of time names only what it changes, so its undo does the same.
-async fn undo_time(
-    tx: &mut Tx<'_>,
-    call: Call<'_>,
-    id: Id,
-    changes: &[Change],
-) -> Result<(), ErrorCode> {
-    let now = crate::time::stored(tx, call.auth.workspace, &[id]).await?;
-    let now = now.first().ok_or(StaleRevision)?;
-    reverted(json(now)?, changes)?;
-    let input = crate::time::undoes(id, now.rev, changes)?;
-    crate::time::time_save(tx, call, input).await.map(drop)
-}
 async fn undo_worth(
     tx: &mut Tx<'_>,
     call: Call<'_>,

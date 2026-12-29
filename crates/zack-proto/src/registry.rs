@@ -334,6 +334,7 @@ impl TimeSaveInput {
                     .all(|c| c.is_ascii_alphanumeric() || b"_+-/".contains(&c))
         }
         const MOST: u32 = 100_000_000;
+        let money = |c: &str| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase());
         let given = [
             self.entry.is_some(),
             self.project.is_some(),
@@ -350,9 +351,7 @@ impl TimeSaveInput {
                 short(p.rate_cents)
                     && short(p.budget_minutes)
                     && p.budget_minutes != Some(Some(0))
-                    && p.currency
-                        .as_ref()
-                        .is_none_or(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase()))
+                    && p.currency.as_deref().is_none_or(money)
             })
             && self
                 .lock
@@ -365,6 +364,9 @@ impl TimeSaveInput {
                         (1..=200).contains(&r.external_ref.chars().count())
                             && r.end >= r.start
                             && r.rate_cents.is_none_or(|c| c <= MOST)
+                            && r.rate_cents.is_some() == r.currency.is_some()
+                            && r.currency.as_deref().is_none_or(money)
+                            && r.zone.as_deref().is_none_or(zone)
                     })
             })
     }
