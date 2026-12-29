@@ -5,7 +5,8 @@ use std::collections::HashMap;
 
 const PATH: &str = "/github";
 /// Rows and their project menus. The rest of the page is far below what is left.
-const LIST: usize = 36_000;
+const STYLE: &str = include_str!("github.css");
+const LIST: usize = CARD - STYLE.len() - 3_600;
 
 const ADMINS: &str = "Only an admin can connect GitHub. Ask one of them.";
 const UNREACHED: &str = "GitHub did not answer. Nothing was changed. Try again in a moment.";
@@ -120,11 +121,23 @@ async fn overview(
         }
         Some(row) => connected(app, caller, look, &row, &mut tx).await?,
     };
-    let body = format!("{}{body}{BACK}", note(message));
-    let mut reply = page(status, "GitHub", &body);
+    let body = format!(
+        r#"<article class="card">{}{body}{BACK}</article>"#,
+        note(message)
+    );
+    // Keep the extra CSS off every other page. They each have a fixed byte budget.
+    let mut reply = document(
+        status,
+        "GitHub",
+        "",
+        &format!("<style>{STYLE}</style>"),
+        &body,
+    );
+    let hash = STANDARD.encode(sha256(STYLE.as_bytes()));
     // The one form that leaves this server goes to GitHub.
     let policy = text(reply.headers(), "content-security-policy")
         .unwrap_or_default()
+        .replace("style-src ", &format!("style-src 'sha256-{hash}' "))
         .replace(
             "form-action 'self'",
             &format!("form-action 'self' {}", github::web(app)),
