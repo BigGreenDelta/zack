@@ -5171,6 +5171,32 @@ fn an_agent_that_says_nothing_is_quiet_and_not_working() {
     assert_eq!(quiet(6).as_deref(), Some("Quiet for 6 min"));
     assert_eq!(quiet(130).as_deref(), Some("Quiet for 2 h"));
 }
+/// What the computer said about its account goes before everything else, until its time is over.
+#[test]
+fn an_agent_whose_account_cannot_work_says_so() {
+    let shown = |halted: serde_json::Value| {
+        let mut all = rows();
+        let actor = all.iter_mut().find(|r| r.id == A1).unwrap();
+        actor.data["targets"][0]["halted"] = halted;
+        let mut both = vec![];
+        // With a session on it, and without one.
+        for sessions in [true, false] {
+            all.retain(|r| sessions || r.kind != "agent_session");
+            let db = project(all.clone(), today(), None);
+            both.push(db.agents[0].quiet(&db));
+        }
+        assert_eq!(both[0], both[1]);
+        both.remove(0)
+    };
+    let at = Utc::now() + Duration::seconds(90);
+    let until = format!("Limited until {}", super::moment(at));
+    assert_eq!(shown(json!({"limited_until":at})), Some(until));
+    assert_eq!(shown(json!("signed_out")).as_deref(), Some("Signed out"));
+    let past = Utc::now() - Duration::seconds(1);
+    for free in [json!({"limited_until":past}), json!(null), json!("later")] {
+        assert_eq!(shown(free), None);
+    }
+}
 /// The clock of this computer is an hour behind the one of the server.
 #[test]
 fn quiet_is_measured_with_the_clock_of_the_server() {
