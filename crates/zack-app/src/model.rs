@@ -926,10 +926,21 @@ pub struct KeptView {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum FactLink {
+    Page(String),
+    Issue(String),
+    Project(String),
+    Contact(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fact {
     pub date: String,
     pub text: String,
     pub source: String,
+    pub link: Option<FactLink>,
+    pub quote: Option<String>,
+    pub byline: String,
     pub superseded: Option<String>,
 }
 
@@ -947,6 +958,7 @@ pub struct Page {
     /// The exact Markdown. What nobody edits is saved back byte for byte.
     pub md: String,
     pub facts: Vec<Fact>,
+    pub review: Option<zack_proto::PageReview>,
     pub back: Vec<String>,
     pub remote: Option<Remote>,
     /// The project it belongs to.
@@ -1568,6 +1580,14 @@ impl Db {
     }
     pub fn is_human(&self, id: &str) -> bool {
         self.person(id).is_some_and(|w| w.human)
+    }
+    /// Page versions name their writer by actor ID, never by handle.
+    pub(crate) fn page_author(&self, id: &str) -> String {
+        match self.who.iter().find(|w| is(w.remote.as_ref(), id)) {
+            Some(w) if w.human => w.name.clone(),
+            Some(w) => t!("widgets.agent", name = w.name),
+            None => t!("wiki.someone").into(),
+        }
     }
     pub fn page(&self, id: &str) -> Option<&Page> {
         self.pages.iter().map(|p| &**p).find(|p| p.id == id)

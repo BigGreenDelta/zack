@@ -6295,3 +6295,36 @@ fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
     // Delivered is done, even while the receiver goes on with something else there.
     assert!(all("delivered", true).handed.is_empty());
 }
+
+#[test]
+fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
+    let row = |kind: &str, id: &str, data| Row {
+        kind: kind.into(),
+        id: id.into(),
+        rev: "1".into(),
+        data,
+    };
+    let rows = vec![
+        row("page", "one", json!({"slug":"notes","title":"Notes"})),
+        row("page", "two", json!({"slug":"plan","title":"Plan"})),
+        row("fact", "old", json!({"page":"one","source_ref":"page:two"})),
+        row(
+            "fact",
+            "three",
+            json!({"page":"one","source_ref":"page:two","source":"The plan",
+            "kind":"decision","quote":"Open in April","valid_from":"2026-03-01T00:00:00Z",
+                "valid_until":"2099-03-01T00:00:00Z"}),
+        ),
+    ];
+    let db = project(rows, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(), None);
+    let fact = &db.page("notes").unwrap().facts[0];
+    let old = &db.page("notes").unwrap().facts[1];
+    assert_eq!(old.source, "Plan");
+    assert_eq!(old.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.superseded, None);
+    assert_eq!(fact.source, "The plan");
+    assert_eq!(fact.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.quote.as_deref(), Some("Open in April"));
+    assert!(fact.byline.contains("Decision"));
+    assert!(fact.byline.contains("2026-03-01"));
+}
