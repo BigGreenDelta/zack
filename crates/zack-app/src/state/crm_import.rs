@@ -288,6 +288,7 @@ pub(super) fn act(s: &mut State, act: Do) {
         }
         Do::Over(over) => here.over = over,
         Do::Add(paths) => add(s, paths),
+        Do::Hubspot if here.busy() => {}
         Do::Hubspot => look(s, ImportSource::Hubspot),
         Do::How => here.how = !here.how,
         Do::Step(id, what) => step(s, id, what, Value::Null),
@@ -552,9 +553,6 @@ fn keys(s: &mut State) {
 }
 /// Starts a run. It reads and counts, and writes nothing until somebody says so.
 fn look(s: &mut State, source: ImportSource) {
-    if s.crm.import.busy() {
-        return;
-    }
     let id = uuid::Uuid::new_v4();
     let here = &mut s.crm.import;
     (here.on, here.failed) = (None, None);

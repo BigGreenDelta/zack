@@ -118,7 +118,7 @@ fn what_is_done_offline_reaches_the_server_whole_and_in_order() {
         let mut note = Note::blank("", s.now());
         (note.kind, note.text) = (NoteKind::Call, "Wants two terminals".into());
         note.about = vec![made[0].clone(), on(CrmKind::Contact, C1)];
-        s.new_activity("Saved", note, None);
+        s.new_activity("Saved", note);
         let mut task = crate::model::Issue::new("", "Send the offer", Stored::Todo);
         task.about = vec![made[1].clone()];
         s.new_task("Added", task);
@@ -271,7 +271,7 @@ fn the_past_of_an_import_comes_in_pages() {
     let texts = |s: &State| -> Vec<String> {
         let c = s.db.customer_at(C1).unwrap();
         let all = s.timeline(&c).into_iter();
-        let all = all.filter(|n| n.source == "import");
+        let all = all.filter(|n| n.text.starts_with("Came"));
         all.map(|n| n.text.clone()).collect()
     };
     ui.update(|s, tx| s.run(Act::Crm(CrmAct::Open(r.clone())), tx));
@@ -448,4 +448,29 @@ fn today_is_the_day_of_the_profile() {
         round_now(&mut ui);
         assert_eq!(closes(&ui.state), Some(far(hours)), "{zone}");
     }
+}
+
+/// A stage goes while there is no connection: its deals stand elsewhere at once, also after a restart,
+/// and the server is told where they went.
+#[test]
+fn a_stage_that_goes_offline_takes_its_deals_along() {
+    use crate::state::crm_lists::Do;
+    let (fake, device, mut ui) = open();
+    let id = |x: &str| x.parse::<Id>().unwrap();
+    fake.lock().unwrap().down = true;
+    let gone = Do::Drop(id(FIRST), Some(id(SECOND)));
+    ui.update(|s, tx| s.run(Act::Crm(CrmAct::Lists(gone)), tx));
+    wait(&mut ui, "queued", |s| s.queued == 1);
+    let moved = |s: &State| {
+        let stages = s.db.pipelines.first().map_or(0, |p| p.stages.len());
+        s.db.deal(DEAL).is_some_and(|d| d.stage == id(SECOND)) && stages == 3
+    };
+    assert!(moved(&ui.state));
+    let mut ui = super::kept::died_offline(&device, ui);
+    wait(&mut ui, "the same after a restart", moved);
+    fake.lock().unwrap().down = false;
+    round_now(&mut ui);
+    wait(&mut ui, "sent", |s| s.queued == 0);
+    let sent = bodies(&fake, "crm.pipeline").pop().unwrap();
+    assert_eq!(sent["moved"], json!({ FIRST: SECOND }));
 }

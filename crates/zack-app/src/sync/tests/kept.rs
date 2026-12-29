@@ -101,7 +101,7 @@ fn lands(device: &Device, what: &str, f: impl Fn(&str) -> bool) {
     }
 }
 /// The same without a connection: the list is the one from the disk.
-fn died_offline(device: &Device, ui: Window) -> Window {
+pub(super) fn died_offline(device: &Device, ui: Window) -> Window {
     drop(ui);
     let mut ui = window(device);
     ui.hooks.on_key_capture = Some(crate::keys::capture);

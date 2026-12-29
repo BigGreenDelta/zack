@@ -506,3 +506,292 @@ fn a_change_shows_at_once_and_goes_back_as_one_step() {
     s.apply(Act::Undo { sure: false });
     assert_eq!(s.db.deals, before.deals);
 }
+
+// ── What narrows the list, and what a team changes in it ───────────────────
+
+impl Ui {
+    /// Chooses the entry with these words in the open menu.
+    fn pick(&mut self, words: &str) {
+        let Some(Overlay::Menu(menu)) = &self.s().ov else {
+            panic!("no menu for {words}")
+        };
+        let n = menu.items.iter().position(|i| i.text == words);
+        self.run(Act::MenuRun(
+            n.unwrap_or_else(|| panic!("no {words} in {:?}", menu.title)),
+        ));
+    }
+    /// How many rows the list has.
+    fn rows(&self) -> usize {
+        self.s().groups().iter().map(|g| g.1.len()).sum()
+    }
+    fn names(&self) -> Vec<String> {
+        let all = self.s().db.pipelines[0].stages.iter();
+        all.map(|x| x.name.to_string()).collect()
+    }
+}
+
+#[test]
+fn a_filter_narrows_the_list_and_every_part_goes_away_alone() {
+    let mut ui = Ui::customers(false);
+    let all = ui.rows();
+    // The same button and the same menu as for issues, down to the values.
+    ui.click("filter");
+    ui.pick("Stage");
+    ui.pick("Offer");
+    let offers = ui.rows();
+    assert!(offers > 0 && offers < all);
+    assert!(ui.has("chips"));
+    ui.click("filter");
+    ui.pick("Next step");
+    ui.pick("No next step");
+    assert!(ui.rows() < offers);
+    let parts = ui.s().filter_parts();
+    let named: Vec<_> = parts.iter().map(|p| &*p.name).collect();
+    assert_eq!(named, ["Stage: Offer", "No next step"]);
+    ui.run(Act::SetFilter(parts[1].rest.clone()));
+    assert_eq!(ui.rows(), offers);
+    ui.run(Act::ClearFilter);
+    assert_eq!((ui.rows(), ui.has("chips")), (all, false));
+    // The filter of the issues is another one.
+    ui.run(Act::FilterBy(0));
+    ui.pick("Offer");
+    ui.run(Act::Go(Screen::Issues));
+    assert!(ui.s().filter_parts().is_empty());
+}
+
+#[test]
+fn an_own_field_is_a_part_of_the_filter() {
+    let mut ui = Ui::customers(false);
+    let own = ui.s().db.own_fields(CrmKind::Deal).next();
+    let own = own.or(ui.s().db.own_fields(CrmKind::Company).next());
+    let name = own.unwrap().name.to_string();
+    let all = ui.rows();
+    ui.click("filter");
+    ui.pick(&name);
+    let Some(Overlay::Menu(menu)) = &ui.s().ov else {
+        panic!("no values")
+    };
+    let first = menu.items[0].text.clone();
+    ui.pick(&first);
+    assert!(ui.rows() > 0 && ui.rows() < all, "{name}: {first}");
+}
+
+#[test]
+fn a_view_of_customers_is_saved_with_its_tab_and_its_look() {
+    use zack_app::state::lists::Do as Views;
+    let mut ui = Ui::customers(false);
+    ui.lists(Do::Tab(Tab::Mine));
+    ui.run(Act::FilterBy(0));
+    ui.pick("Offer");
+    let mine = ui.rows();
+    ui.run(Act::Board(true));
+    ui.click("save-view");
+    ui.0.update(|s, _| s.lists.form.name = rune::TextEdit::new("My offers"));
+    ui.key(Key::Enter);
+    let v = ui.s().saved().unwrap().clone();
+    let list = v.filter.list.as_ref().unwrap();
+    assert!(list.owners.is_some(), "the tab is a part of it: {list:?}");
+    assert_eq!((v.name.as_str(), ui.rows()), ("My offers", mine));
+
+    // Another tab, and back to it as it was.
+    ui.run(Act::Board(false));
+    ui.lists(Do::Tab(Tab::All));
+    assert!(ui.rows() > mine && ui.s().saved().is_none());
+    ui.run(Act::View(v.id.clone()));
+    assert!(ui.s().is_board() && ui.s().on_customers());
+    assert_eq!(ui.rows(), mine);
+    // A change stays here until somebody saves it.
+    let parts = ui.s().filter_parts();
+    ui.run(Act::SetFilter(parts[0].rest.clone()));
+    assert!(ui.s().strayed() && ui.has("update-view"));
+    ui.run(Views::Reset(v.id.clone()).into());
+    assert!(!ui.s().strayed() && ui.rows() == mine);
+    ui.run(Views::Drop(v.id.clone()).into());
+    assert!(ui.s().saved().is_none() && ui.s().on_customers());
+    ui.run(Act::Undo { sure: false });
+    assert!(ui.s().db.views.iter().any(|x| x.id == v.id));
+}
+
+#[test]
+fn a_stage_changes_where_it_stands() {
+    let mut ui = Ui::customers(false);
+    let first = ui.s().db.pipelines[0].stages[0].clone();
+    // Another name, typed in the head of the group.
+    assert!(ui.has(&format!("stage-more-{}", first.id)));
+    let rows = ui.s().stage_rows(&first.id.to_string());
+    assert_eq!((rows.len(), &*rows[0].text), (4, "Rename"));
+    ui.run(rows[0].act.clone());
+    assert!(ui.has("crm-stage"));
+    ui.0.update(|s, _| {
+        let edit = s.crm.lists.naming.as_mut().unwrap();
+        edit.1 = rune::TextEdit::new("New ones");
+    });
+    ui.key(Key::Enter);
+    assert_eq!(ui.names()[0], "New ones");
+    ui.run(Act::Undo { sure: false });
+    assert_eq!(ui.names()[0], "Lead");
+    // Escape leaves everything as it was.
+    ui.lists(Do::Name(first.id));
+    ui.key(Key::Escape);
+    assert!(!ui.has("crm-stage") && ui.names()[0] == "Lead");
+
+    ui.lists(Do::Stage(first.id, 1));
+    assert!(ui.has("crm-stage"), "its name can be typed at once");
+    ui.0.update(|s, _| {
+        let edit = s.crm.lists.naming.as_mut().unwrap();
+        edit.1 = rune::TextEdit::new("Demo");
+    });
+    ui.key(Key::Enter);
+    assert_eq!(ui.names()[..3], ["Lead", "Demo", "Talking"]);
+    let demo = ui.s().db.pipelines[0].stages[1].id;
+    let head = format!("group-{}", stage(demo).key());
+    assert!(ui.has(&head), "it stands there before anybody is in it");
+    ui.lists(Do::Tab(Tab::Mine));
+    assert!(!ui.has(&head));
+    // Nobody is in it, so nothing is asked.
+    ui.lists(Do::Drop(demo, None));
+    assert_eq!(ui.names().len(), 5);
+}
+
+#[test]
+fn a_stage_that_goes_asks_where_its_customers_go() {
+    for board in [false, true] {
+        let mut ui = Ui::customers(board);
+        let before = ui.s().db.clone();
+        let stages = before.pipelines[0].stages.clone();
+        let (offer, talking) = (stages[2].id, stages[1].id);
+        let there: Vec<_> = before.deals.iter().filter(|d| d.stage == offer).collect();
+        assert!(!there.is_empty());
+        ui.lists(Do::Drop(offer, None));
+        assert_eq!(ui.names().len(), 5, "first it asks");
+        ui.pick("Talking");
+        assert_eq!(ui.names().len(), 4);
+        assert!(there.iter().all(|d| ui.deal(&d.id).stage == talking));
+        ui.run(Act::Undo { sure: false });
+        assert_eq!(ui.s().db.pipelines, before.pipelines);
+        assert_eq!(ui.s().db.deals, before.deals);
+        // There is always one that is won and one that is lost.
+        let won = ui.stage(StageKind::Won).to_string();
+        let rows = ui.s().stage_rows(&won);
+        assert_eq!(rows.len(), 1, "it can only be called otherwise");
+    }
+}
+
+#[test]
+fn only_who_may_sees_what_changes_a_stage() {
+    let mut s = State::mock();
+    let me = s.db.me.clone();
+    s.db.who.iter_mut().find(|w| w.id == me).unwrap().admin = false;
+    let first = s.db.pipelines[0].stages[0].id;
+    let mut ui = Ui::new(s);
+    ui.run(Act::Go(Screen::Customers));
+    assert!(!ui.has(&format!("stage-more-{first}")));
+}
+
+#[test]
+fn a_second_pipeline_stands_beside_the_title() {
+    let mut ui = Ui::customers(false);
+    assert!(!ui.has("crm-pipeline"), "one needs no choice");
+    ui.0.update(|s, _| {
+        let mut more = Rec::clone(&s.db.pipelines[0]);
+        more.id = Id::from_u128(77).to_string();
+        more.is.id = Id::from_u128(77);
+        more.is.name = "Service".into();
+        for (n, x) in more.is.stages.iter_mut().enumerate() {
+            x.id = Id::from_u128(80 + n as u128);
+        }
+        s.db.pipelines.push(more);
+    });
+    ui.settle();
+    let first = ui.ids(0)[0].clone();
+    ui.click("crm-pipeline");
+    ui.pick("Service");
+    assert!(ui.rows() < 40, "only who has no deal stands in it");
+    // Whoever is looked for is seen, whatever the list shows.
+    ui.run(Act::Crm(CrmAct::Open(RecordId::new(
+        CrmKind::Deal,
+        &*first,
+    ))));
+    assert_eq!(ui.s().cur, first);
+    assert!(ui.has(&format!("row-{first}")));
+}
+
+#[test]
+fn opening_from_elsewhere_brings_the_row_into_view() {
+    let mut ui = Ui::customers(false);
+    let won = ui.ids(3)[0].clone();
+    ui.lists(Do::Tab(Tab::Unplanned));
+    assert!(!ui.has(&format!("row-{won}")));
+    // From an issue, from the search or from a link: it is the same way.
+    ui.run(Act::Go(Screen::Issues));
+    ui.run(Act::Go(Screen::Customers));
+    ui.run(Act::Crm(CrmAct::Open(RecordId::new(CrmKind::Deal, &*won))));
+    assert_eq!((&ui.s().cur, ui.s().crm_tab()), (&won, Tab::All));
+    assert!(ui.has(&format!("row-{won}")) && ui.panel());
+}
+
+#[test]
+fn who_is_archived_comes_back_whole() {
+    let mut ui = Ui::customers(false);
+    let before = ui.s().db.clone();
+    // The only deal of its firm: all of the customer goes.
+    let only = |id: &&String| {
+        let c = before.customer_at(id).unwrap();
+        c.firm.is_some_and(|f| before.deals_of(&f.id).len() == 1)
+    };
+    let id = ui.ids(0).iter().find(only).unwrap().clone();
+    let name = before.customer_at(&id).unwrap().name().to_owned();
+    ui.run(Act::Crm(CrmAct::Archive(vec![id.clone()])));
+    assert!(ui.s().db.customer_at(&id).is_none());
+    ui.click("crm-more");
+    ui.pick("Archive");
+    let away = ui.s().customers_away();
+    assert_eq!(away.len(), 1);
+    assert_eq!(away[0].1, name);
+    ui.click(&format!("back-{}", away[0].0.id));
+    ui.lists(Do::Tab(Tab::All));
+    let (now, old) = (ui.s().db.customer_at(&id), before.customer_at(&id));
+    let (now, old) = (now.unwrap(), old.unwrap());
+    assert_eq!(
+        (now.name(), now.people.len()),
+        (old.name(), old.people.len())
+    );
+    assert!(ui.s().customers_away().is_empty());
+}
+
+#[test]
+fn a_new_field_can_be_filled_in_at_once() {
+    use zack_app::state::crm_record::{Adding, Do as Record};
+    let mut ui = Ui::customers(false);
+    let id = ui.ids(0)[0].clone();
+    ui.run(Act::Open(id));
+    let add = |ui: &mut Ui, line: &str| {
+        ui.run(Record::New(Adding::Fact).into());
+        ui.0.update(|s, _| s.crm.record.line = rune::TextEdit::new(line));
+        ui.run(Record::Added.into());
+    };
+    let fields = ui.s().db.fields.len();
+    add(&mut ui, "Till system");
+    ui.pick("Text");
+    assert_eq!(ui.s().db.fields.len(), fields + 1);
+    assert!(ui.has("record-field"), "it asks for the first value");
+    // What there is to choose stands behind the name.
+    add(&mut ui, "Mood: good, bad");
+    let made = ui
+        .s()
+        .db
+        .fields
+        .iter()
+        .find(|f| &*f.name == "Mood")
+        .unwrap();
+    let names: Vec<_> = made
+        .options
+        .iter()
+        .flatten()
+        .map(|o| o.name.to_string())
+        .collect();
+    assert_eq!(names, ["good", "bad"]);
+    add(&mut ui, "Mood");
+    ui.pick("Number");
+    assert_eq!(ui.s().db.fields.len(), fields + 2, "the name is taken");
+}

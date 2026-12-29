@@ -304,9 +304,6 @@ fn many<T>(all: Vec<T>) -> Option<Vec<T>> {
 fn known<T: DeserializeOwned>(v: &Value) -> Option<T> {
     T::deserialize(v).ok()
 }
-fn number<T: TryFrom<u64>>(v: &Value) -> Option<T> {
-    v.as_u64()?.try_into().ok()
-}
 /// How the window calls the person, the project and the issue with this ID of the server.
 #[derive(Clone, Copy)]
 pub struct Names<'a> {
@@ -328,14 +325,8 @@ pub struct Note {
     /// How it ended, by its key like `no_answer`.
     pub outcome: String,
     pub direction: Option<Direction>,
-    pub minutes: Option<u32>,
     /// Of a mail.
     pub from: String,
-    pub to: Vec<String>,
-    pub pinned: bool,
-    /// Where an import brought it from.
-    pub source: String,
-    pub with: Vec<String>,
     pub who: String,
     /// Everybody and everything it is about, people first.
     pub about: Vec<RecordId>,
@@ -360,12 +351,7 @@ impl Note {
             text: text(&d["text"]),
             outcome: text(&d["outcome"]),
             direction: known(&d["direction"]),
-            minutes: number(&d["minutes"]),
             from: text(&d["from"]),
-            to: texts(&d["to"]),
-            pinned: d["pinned"] == true,
-            source: text(&d["source"]),
-            with: texts(&d["attendees"]),
             who: (names.person)(&d["author"]),
             about,
         }
@@ -755,43 +741,28 @@ impl Db {
     }
     /// The customer whose row has this ID: one of a deal, else of a company, else of a person.
     pub fn customer_at(&self, id: &str) -> Option<Customer<'_>> {
-        let (stage, people) = (None, vec![]);
-        if let Some(d) = self.deal(id) {
-            let all = d.companies.iter().flatten();
-            let firm = all.filter_map(|c| self.company(&c.to_string())).next();
-            let all = d.contacts.iter().flatten();
-            let mut people: Vec<&Contact> =
-                all.filter_map(|c| self.contact(&c.to_string())).collect();
-            for c in firm.map(|c| self.people_of(&c.id)).unwrap_or_default() {
-                if !people.iter().any(|x| x.id == c.id) {
-                    people.push(c);
-                }
+        let deal = self.deal(id);
+        let firm = match deal {
+            Some(d) => {
+                let mut all = d.companies.iter().flatten();
+                all.find_map(|c| self.company(&c.to_string()))
             }
-            let stage = self.deal_stage(d);
-            let stage = stage.filter(|x| self.stage(&x.id.to_string()).is_some());
-            let deal = Some(d);
-            return Some(Customer {
-                deal,
-                stage,
-                firm,
-                people,
-            });
+            None => self.company(id),
+        };
+        let own = deal.and_then(|d| d.contacts.as_ref()).into_iter().flatten();
+        let mut people: Vec<&Contact> = own.filter_map(|c| self.contact(&c.to_string())).collect();
+        for c in firm.map(|c| self.people_of(&c.id)).unwrap_or_default() {
+            if !people.iter().any(|x| x.id == c.id) {
+                people.push(c);
+            }
         }
-        let deal = None;
-        if let Some(c) = self.company(id) {
-            let (firm, people) = (Some(c), self.people_of(id));
-            return Some(Customer {
-                deal,
-                stage,
-                firm,
-                people,
-            });
+        if deal.is_none() && firm.is_none() {
+            people.push(self.contact(id)?);
         }
-        let people = [people, vec![self.contact(id)?]].concat();
-        let firm = None;
+        let stage = deal.and_then(|d| self.deal_stage(d));
         Some(Customer {
             deal,
-            stage,
+            stage: stage.filter(|x| self.stage(&x.id.to_string()).is_some()),
             firm,
             people,
         })

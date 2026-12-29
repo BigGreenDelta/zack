@@ -135,7 +135,10 @@ fn a_key_leads_through_what_comes_in_to_the_import_and_back() {
     assert!(ui.says("crm.objects.deals.read") && ui.says("api.hubapi.com"));
     assert_eq!(ui.asked().len(), 1, "no key yet, so nothing starts");
     ui.hears(key_list());
-    eprintln!("KEY {:?} {}", ui.s().crm.import.key, ui.s().crm.import.how);
+    // It fades away.
+    for _ in 0..60 {
+        ui.0.frame(1.0 / 60.0);
+    }
     assert!(!ui.says("crm.objects.deals.read"));
     ui.click("bring-hubspot");
     let start = ui.last_asked()["start"].clone();

@@ -278,7 +278,8 @@ pub fn groups(s: &State, cx: &mut Cx<State>, width: f32) -> El {
     let (mut lines, mut heads, mut of) = (vec![], vec![], 0);
     let mut names: Vec<Name> = vec![];
     let mut sums = vec![];
-    for (g, list) in groups.into_iter().filter(|(_, list)| !list.is_empty()) {
+    let there = |(g, list): &(Group, Vec<usize>)| !list.is_empty() || s.stays_empty(g);
+    for (g, list) in groups.into_iter().filter(there) {
         let at = names.len();
         if !lines.is_empty() {
             lines.push(Line::Space(at));

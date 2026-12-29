@@ -5738,10 +5738,7 @@ impl State {
                 plain(Glyph::Icon(&icons::PAGE), &p.name, act)
             })
             .collect();
-        let mut contacts = self.contact_results(&q, &hit);
-        if self.off(Part::Contacts) {
-            contacts.clear();
-        }
+        let [mut contacts, firms, deals] = self.crm_results(&q, &hit);
         let named = |items: &[PalItem]| {
             items
                 .first()
@@ -5763,9 +5760,8 @@ impl State {
             group(app, cmds);
         }
         group(t!("state.contacts"), contacts);
-        for (title, items) in self.crm_results(&q, &hit) {
-            group(title, items);
-        }
+        group(t!("crm_app.companies"), firms);
+        group(t!("crm_app.deals"), deals);
         group(t!("state.drafts"), laid);
         let mut projects: Vec<_> = self.db.projects.iter().filter(|p| hit(&p.name)).collect();
         projects.sort_by_key(|p| !whole(&p.name));

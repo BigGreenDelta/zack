@@ -292,31 +292,23 @@ pub(super) fn act(s: &mut State, act: Do) {
             }
         }
         Do::Plus(on) => {
-            let own = s.record_fields(on.kind);
-            let empty = s.facts(&on, &own, false).into_iter();
-            let empty = empty.map(|f| {
-                MenuItem::new(
-                    field_icon(&f.name()),
-                    field::name(&f),
-                    Do::Edit(on.clone(), f.name().into_owned()),
-                )
-            });
-            let mut items: Vec<_> = empty.collect();
+            let empty = |on: &RecordId| -> Vec<MenuItem> {
+                let own = s.record_fields(on.kind);
+                let all = s.facts(on, &own, false).into_iter();
+                let item = |f: Known| {
+                    let act = Do::Edit(on.clone(), f.name().into_owned());
+                    MenuItem::new(field_icon(&f.name()), field::name(&f), act)
+                };
+                all.map(item).collect()
+            };
+            let mut items = empty(&on);
             if on != r && on.kind == CrmKind::Contact {
                 return s.menu(About::Nothing, "", "person-more", items);
             }
             // A company has fields of its own beside those of its deal.
             let named = s.db.customer_at(&r.id).and_then(|c| c.named());
             if let Some(firm) = named.filter(|n| *n != on && n.kind == CrmKind::Company) {
-                let own = s.record_fields(firm.kind);
-                let empty = s.facts(&firm, &own, false).into_iter();
-                items.extend(empty.map(|f| {
-                    MenuItem::new(
-                        field_icon(&f.name()),
-                        field::name(&f),
-                        Do::Edit(firm.clone(), f.name().into_owned()),
-                    )
-                }));
+                items.extend(empty(&firm));
             }
             for (field, icon) in [("project", &icons::PROJECT), ("labels", &icons::TAG)] {
                 let ask = crm_lists::Do::Ask(field, vec![r.id.clone()]);
@@ -738,7 +730,7 @@ pub(super) fn write_down(s: &mut State) {
     });
     s.one_step(|s| {
         if let Some(note) = note {
-            s.new_activity(t!("crm_app.written_down"), note, None);
+            s.new_activity(t!("crm_app.written_down"), note);
         }
         if !then.is_empty() {
             s.plan_step(&r.id, &then);

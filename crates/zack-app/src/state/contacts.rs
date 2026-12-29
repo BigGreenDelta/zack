@@ -94,39 +94,6 @@ impl State {
         }
         NaiveDate::from_ymd_opt(2026, 12, 27).unwrap_or_default()
     }
-    /// Contacts that match, the ones called `q` first.
-    pub(super) fn contact_results(&self, q: &str, hit: &dyn Fn(&str) -> bool) -> Vec<PalItem> {
-        let mut found: Vec<&Contact> = self
-            .db
-            .contacts
-            .iter()
-            .map(|c| &**c)
-            .filter(|c| {
-                hit(&format!(
-                    "{} {} {} {} {} {}",
-                    c.name, c.company, c.email, c.role, c.website, c.next_step
-                ))
-            })
-            .collect();
-        found.sort_by_key(|c| !c.name.to_lowercase().starts_with(q));
-        found
-            .into_iter()
-            .take(6)
-            .map(|c| PalItem {
-                glyph: Glyph::Icon(&icons::USER),
-                text: if c.company.is_empty() {
-                    c.name.clone()
-                } else {
-                    format!("{}, {}", c.name, c.company)
-                },
-                number: String::new(),
-                draft: false,
-                keys: "",
-                act: Act::Crm(crm::CrmAct::Open(RecordId::new(CrmKind::Contact, &*c.id))),
-            })
-            .collect()
-    }
-
     pub(super) fn contact(&mut self, act: ContactAct) {
         match act {
             ContactAct::ProjectMenu => {

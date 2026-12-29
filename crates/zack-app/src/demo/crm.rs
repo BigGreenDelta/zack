@@ -1,6 +1,6 @@
 //! The customers of the sample workspace: forty companies, the people in them, one pipeline of deals,
 //! and what was said. Everybody is invented, and every address ends in a domain that belongs to nobody.
-use super::{issue, key_id, list, s};
+use super::{issue, key_id, s};
 use crate::model::*;
 use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeDelta, Utc};
 use serde_json::{Value, json};
@@ -308,26 +308,11 @@ fn said(db: &mut Db) {
                     true => Direction::Out,
                     false => Direction::In,
                 }),
-                minutes: match kind {
-                    NoteKind::Call if outcome == "connected" => Some(4 + dice(n + k, 20) as u32),
-                    NoteKind::Meeting => Some(45),
-                    _ => None,
-                },
                 from: match mail {
                     true if out => ours.clone(),
                     true => s(theirs),
                     false => String::new(),
                 },
-                to: match mail {
-                    true if out => vec![s(theirs)],
-                    true => vec![ours],
-                    false => vec![],
-                },
-                with: match (kind, person) {
-                    (NoteKind::Meeting, Some(c)) => list(&[&c.name, db.name(&who)]),
-                    _ => vec![],
-                },
-                pinned: n == 11 && k == 0,
                 who,
                 about: about.clone(),
                 ..Note::blank(&id("said", n * 10 + k), at)
@@ -487,14 +472,13 @@ fn last(db: &mut Db) {
 
 /// What was said with the contacts of the pilot. Their list comes with their project.
 pub(super) fn pilot() -> Vec<Note> {
-    let one = |on: &str, who: &str, days, meeting: bool, with: &[&str], text: &str| Note {
+    let one = |on: &str, who: &str, days, meeting: bool, text: &str| Note {
         kind: if meeting {
             NoteKind::Meeting
         } else {
             NoteKind::Note
         },
         text: s(text),
-        with: list(with),
         who: s(who),
         about: vec![RecordId::new(CrmKind::Contact, on)],
         ..Note::blank(
@@ -505,14 +489,12 @@ pub(super) fn pilot() -> Vec<Note> {
             ago(days, 11, 0),
         )
     };
-    let (lena, tom) = (t!("demo.lena_vogt"), t!("demo.tom_keller"));
     vec![
         one(
             "lena",
             "claude-mara",
             5,
             true,
-            &[lena, t!("demo.mara")],
             t!("demo.takes_cards_at_the_counter"),
         ),
         one(
@@ -520,7 +502,6 @@ pub(super) fn pilot() -> Vec<Note> {
             "mara",
             18,
             false,
-            &[],
             t!("demo.found_us_through_the_trade"),
         ),
         one(
@@ -528,23 +509,14 @@ pub(super) fn pilot() -> Vec<Note> {
             "jonas",
             9,
             true,
-            &[tom, t!("demo.jonas")],
             t!("demo.asked_for_yearly_prices_the"),
         ),
-        one(
-            "paul",
-            "leo",
-            20,
-            false,
-            &[],
-            t!("demo.signed_for_the_pilot"),
-        ),
+        one("paul", "leo", 20, false, t!("demo.signed_for_the_pilot")),
         one(
             "nina",
             "mara",
             31,
             false,
-            &[],
             t!("demo.stays_with_the_old_terminal"),
         ),
     ]

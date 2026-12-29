@@ -294,6 +294,16 @@ impl State {
             .or_else(|| all().find(chosen))
             .or_else(|| all().next())
     }
+    /// A stage without customers still stands in the whole list: somebody just made it, or wants to
+    /// put the first one there.
+    pub fn stays_empty(&self, g: &Group) -> bool {
+        let Group::Stage(id) = g else { return false };
+        let whole = self.crm_tab() == Tab::All && self.asked().is_empty();
+        let named = self.crm.lists.naming.as_ref();
+        let stage = self.db.stage(id).filter(|_| self.crm_project().is_none());
+        named.is_some_and(|(x, _)| x.to_string() == *id)
+            || whole && stage.is_some_and(|x| x.kind == StageKind::Open)
+    }
     /// What can be changed about a stage, for the head of its group.
     pub fn stage_rows(&self, stage: &str) -> Vec<MenuItem> {
         let line = |p: &&Rec<Pipeline>| p.stages.iter().any(|x| x.id.to_string() == stage);

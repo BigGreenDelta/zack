@@ -4,7 +4,8 @@ use super::*;
 use crate::model::{Db, Id, StageKind, wire_id};
 use chrono::{DateTime, Local, NaiveDate, NaiveTime, Utc};
 use zack_i18n::number as count;
-use zack_proto::crm_fields::{self, Holds, Known, Points};
+pub use zack_proto::crm_fields::find;
+use zack_proto::crm_fields::{Holds, Known, Points};
 use zack_proto::when;
 
 /// The name of a field in the language of the person.
@@ -22,15 +23,6 @@ pub fn word(key: &str) -> &'static str {
             zack_i18n::Key::named(zack_i18n::KEYS, key),
         ),
         Err(_) => "",
-    }
-}
-/// "Contact", for one of them.
-pub fn kind_name(kind: CrmKind) -> &'static str {
-    match kind {
-        CrmKind::Contact => t!("contacts.contact_2"),
-        CrmKind::Company => t!("crm_rules.company"),
-        CrmKind::Deal => t!("crm_app.deal"),
-        CrmKind::Task => t!("crm_app.task"),
     }
 }
 pub fn kind_icon(kind: CrmKind) -> &'static rune::Icon {
@@ -229,10 +221,6 @@ pub enum Unfit {
     Currency,
     /// A record without a name cannot be found again.
     Name,
-    /// Nothing of what was offered was picked.
-    Pick,
-    /// The stage of a deal asks for it.
-    Needed,
     Long(usize),
 }
 impl Unfit {
@@ -244,8 +232,6 @@ impl Unfit {
             Unfit::Percent => t!("crm_app.no_percent").into(),
             Unfit::Currency => t!("crm_app.no_currency").into(),
             Unfit::Name => t!("crm_app.no_name").into(),
-            Unfit::Pick => t!("crm_table.pick_one").into(),
-            Unfit::Needed => t!("crm_table.is_needed").into(),
             Unfit::Long(most) => t!("crm_app.too_long", most = most),
         }
     }
@@ -349,10 +335,7 @@ impl State {
     pub fn field_said(&self, field: &Known, v: &Value, data: &Value) -> String {
         let own = matches!(field, Known::Own(_));
         let currency = data["currency"].as_str().filter(|_| !own);
-        self.said_with(field, v, currency.unwrap_or(self.db.currency()))
-    }
-    /// The same with the currency of its amount.
-    pub fn said_with(&self, field: &Known, v: &Value, currency: &str) -> String {
+        let currency = currency.unwrap_or(self.db.currency());
         let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         if is_empty(v) {
             return String::new();
@@ -475,7 +458,6 @@ impl State {
             glyph,
             text,
             value,
-            new: false,
         };
         let clears = match &*field.name() {
             "scope" | "stage" | "pipeline" => false,
@@ -489,17 +471,8 @@ impl State {
             ],
             Holds::Choice | Holds::Choices => {
                 let keys = field.options().into_iter();
-                keys.map(|key| {
-                    let glyph = match (&*field.name(), key) {
-                        ("priority", "urgent") => Glyph::Prio(4),
-                        ("priority", "high") => Glyph::Prio(3),
-                        ("priority", "medium") => Glyph::Prio(2),
-                        ("priority", "low") => Glyph::Prio(1),
-                        _ => Glyph::None,
-                    };
-                    one(glyph, option(field, key), json!(key))
-                })
-                .collect()
+                keys.map(|key| one(Glyph::None, option(field, key), json!(key)))
+                    .collect()
             }
             Holds::One(Points::Person) | Holds::Many(Points::Person) => {
                 let who = self.db.who.iter();
@@ -560,8 +533,6 @@ pub struct Choice {
     pub on: bool,
     /// Null takes away what is there.
     pub value: Value,
-    /// Does not exist yet and is made when it is picked.
-    pub new: bool,
 }
 /// The name of what a field points at.
 pub fn points_at(db: &Db, what: Points, id: Id) -> Option<String> {
@@ -588,11 +559,6 @@ pub fn points_at(db: &Db, what: Points, id: Id) -> Option<String> {
             all.find(|s| s.id == id)?.name.to_string()
         }
     })
-}
-
-/// The field with this name, also one of the team.
-pub fn find<'a>(of: CrmKind, name: &str, own: &'a [crate::model::Field]) -> Option<Known<'a>> {
-    crm_fields::find(of, name, own)
 }
 
 #[cfg(test)]

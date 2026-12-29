@@ -10,8 +10,33 @@ use zack_proto::Rev;
 const FOUND: usize = 6;
 /// Legal forms, which two spellings of a company differ by.
 const FORMS: [&str; 27] = [
-    "ag", "bv", "co", "company", "corp", "corporation", "eg", "ev", "gbr", "gmbh", "inc", "kg", "kgaa",
-    "limited", "llc", "llp", "ltd", "mbh", "ohg", "oy", "plc", "sa", "sarl", "se", "srl", "ug", "und",
+    "ag",
+    "bv",
+    "co",
+    "company",
+    "corp",
+    "corporation",
+    "eg",
+    "ev",
+    "gbr",
+    "gmbh",
+    "inc",
+    "kg",
+    "kgaa",
+    "limited",
+    "llc",
+    "llp",
+    "ltd",
+    "mbh",
+    "ohg",
+    "oy",
+    "plc",
+    "sa",
+    "sarl",
+    "se",
+    "srl",
+    "ug",
+    "und",
 ];
 
 #[derive(Clone, Debug)]
