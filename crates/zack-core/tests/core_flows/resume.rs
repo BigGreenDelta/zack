@@ -72,10 +72,7 @@ async fn everybody_sees_how_the_account_of_an_agent_is() {
     };
     assert_eq!(seen().await.0.state, Readiness::Ready);
     let at = later(60);
-    for (halted, words) in [
-        (Halted::LimitedUntil(at), "limited until then"),
-        (Halted::SignedOut, "signed out"),
-    ] {
+    for halted in [Halted::LimitedUntil(at), Halted::SignedOut] {
         // The same once more is no news.
         for _ in 0..2 {
             shop.stops(other, Some(halted), None, None).await.unwrap();
@@ -83,7 +80,6 @@ async fn everybody_sees_how_the_account_of_an_agent_is() {
         let (place, listed) = seen().await;
         assert_eq!(place.state, Readiness::Working);
         assert_eq!(place.halted, Some(halted));
-        assert!(place.words(|_| "then".into()).ends_with(words));
         assert_eq!(listed, json!(halted));
     }
     let told = "SELECT count(*) FROM audit_events WHERE workspace_id=$1 AND op='agent.account'";

@@ -110,14 +110,7 @@ pub enum Halted {
     /// Its client needs a person who signs in.
     SignedOut,
 }
-/// `clock` says a time the way the person reads it.
 impl Halted {
-    pub fn words(self, clock: impl Fn(Time) -> String) -> String {
-        match self {
-            Self::LimitedUntil(at) => format!("limited until {}", clock(at)),
-            Self::SignedOut => "signed out".into(),
-        }
-    }
     /// The server may have said this a while ago.
     pub fn holds(self, now: Time) -> bool {
         !matches!(self, Self::LimitedUntil(at) if at <= now)
@@ -178,20 +171,15 @@ pub enum Readiness {
     ByHand,
     Offline,
 }
-impl Place {
-    /// The words behind the name of the agent.
-    pub fn words(&self, clock: impl Fn(Time) -> String) -> String {
-        let computers = self.computers.join(", ");
-        if let Some(halted) = self.halted {
-            return format!("{computers} · {}", halted.words(clock));
+impl Readiness {
+    /// Its name in English. Whoever shows it looks up the words of the reader.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Working => "working",
+            Self::Old => "Zack needs an update",
+            Self::ByHand => "starts by hand",
+            Self::Offline => "offline",
         }
-        let state = match self.state {
-            Readiness::Ready => "ready",
-            Readiness::Working => "working",
-            Readiness::Old => "Zack needs an update",
-            Readiness::ByHand => "starts by hand",
-            Readiness::Offline => "offline",
-        };
-        format!("{computers} · {state}")
     }
 }

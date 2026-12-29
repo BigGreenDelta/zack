@@ -11,7 +11,7 @@ const MINE: &str = "FROM connections c JOIN actors a ON a.workspace_id=c.workspa
 fn sign_in(parts: &Parts) -> SignIn<'_> {
     SignIn {
         path: parts.uri.path_and_query().map_or(PATH, |p| p.as_str()),
-        intro: "<h1>Sign in to decide this</h1>",
+        intro: Words(|| format!("<h1>{}</h1>", t!("html.sign_in_to_decide"))),
         front: false,
         kept: String::new(),
     }
@@ -46,8 +46,11 @@ fn button(token: &str, text: &str, fields: &[(&str, &str)], button: &str) -> Str
     form + "<button name=\"action\" " + button + "</button></form>"
 }
 fn switch(token: &str, text: &str, field: (&str, &str), on: bool) -> String {
-    let buttons = ["value=\"on\">Turn on", "value=\"off\">Turn off"];
-    let form = button(token, text, &[field], buttons[usize::from(on)]);
+    let press = match on {
+        false => format!("value=\"on\">{}", t!("push.turn_on")),
+        true => format!("value=\"off\">{}", t!("push.turn_off")),
+    };
+    let form = button(token, text, &[field], &press);
     format!("<li>{form}</li>")
 }
 
@@ -69,7 +72,10 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let token = csrf(app, &holder(caller), PATH);
-    let mut main = "<div class=\"bar\"><p><a href=\"/\">← Back to home</a></p></div>".to_owned();
+    let mut main = format!(
+        "<div class=\"bar\"><p><a href=\"/\">{}</a></p></div>",
+        t!("agents.back_to_home")
+    );
     if let Some(asked) = asked.filter(|a| readable(&a.folder)) {
         let row = sqlx::query(&format!(
             "SELECT m.*,q.name AS project FROM (SELECT a.name AS agent,a.policy->>'work_from'='anyone' AS open,coalesce(c.host,c.device_label) AS computer {MINE} AND c.id=$3) m
@@ -85,28 +91,36 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         .ok_or(ErrorCode::NotFound)?;
         let agent = cut(row.get("agent"), 80);
         let open = row.get::<Option<bool>, _>("open") == Some(true);
-        let who = if open { "anybody here" } else { "you" };
+        let starts = match open {
+            true => t!("runner.starts_for_anybody", agent = agent),
+            false => t!("runner.starts_for_you", agent = agent),
+        };
         let ids = [asked.connection.to_string(), asked.project.to_string()];
         let fields = [
             ("connection", &*ids[0]),
             ("project", &ids[1]),
             ("folder", &asked.folder),
         ];
+        let project = format!("<b>{}</b>", cut(row.get("project"), 180));
+        let computer = format!("<b>{}</b>", cut(row.get("computer"), 80));
+        let allow = format!("class=\"p\" value=\"allow\">{}", t!("runner.allow"));
         let _ = write!(
             main,
-            "<section class=\"card\"><h1>Let {agent} start work by itself?</h1><p><b>{}</b> on <b>{}</b></p><p><code>{}</code></p><p>An issue of this project starts there when {who} assigned it to {agent} and moved it to Todo. {agent} works in its own copy, runs as you and hands everything in. It is told not to merge, push or release.</p><p>This turns the project on for everybody, also on other computers that were allowed for it before.</p>{}</section>",
-            cut(row.get("project"), 180),
-            cut(row.get("computer"), 80),
+            "<section class=\"card\"><h1>{w0}</h1><p>{w1}</p><p><code>{}</code></p><p>{starts} {w2}</p><p>{w3}</p>{}</section>",
             tagless(&asked.folder),
-            button(&token, "", &fields, "class=\"p\" value=\"allow\">Allow")
+            button(&token, "", &fields, &allow),
+            w0 = t!("runner.let_start_work", agent = agent),
+            w1 = t!("runner.on", project = project, computer = computer),
+            w2 = t!("runner.works_in_its_own_copy", agent = agent),
+            w3 = t!("runner.this_turns_the_project_on")
         );
     }
     let rows = sqlx::query(&format!(
         "SELECT m.*,f.folder,q.id AS project_id,q.name AS project,q.starts_work AS project_on
-         FROM (SELECT c.id,c.starts_work,c.passes_on,a.name||' on '||coalesce(c.host,c.device_label) AS title {MINE}) m
+         FROM (SELECT c.id,c.starts_work,c.passes_on,a.name AS agent,coalesce(c.host,c.device_label) AS computer {MINE}) m
          JOIN work_folders f ON f.workspace_id=$1 AND f.connection_id=m.id
          JOIN projects q ON q.workspace_id=$1 AND q.id=f.project_id AND q.archived_at IS NULL
-         ORDER BY m.title,m.id,q.name,q.id LIMIT 100"
+         ORDER BY m.agent,m.computer,m.id,q.name,q.id LIMIT 100"
     ))
     .bind(p.workspace)
     .bind(p.actor)
@@ -119,29 +133,35 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
         let id: Id = row.get("id");
         if last.replace(id) != Some(id) {
             let (connection, on) = (id.to_string(), row.get("starts_work"));
-            let title = format!("<p><b>{}</b></p>", cut(row.get("title"), 160));
+            let title = t!(
+                "runner.on",
+                project = cut(row.get("agent"), 80),
+                computer = cut(row.get("computer"), 80)
+            );
+            let title = format!("<p><b>{title}</b></p>");
             list.push(&switch(&token, &title, ("connection", &connection), on));
             if on {
                 let passes: bool = row.get("passes_on");
                 let text = match passes {
-                    true => "At a usage limit another ready agent of yours goes on",
-                    false => "At a usage limit it waits and goes on by itself",
+                    true => t!("resume.another_goes_on"),
+                    false => t!("resume.it_waits"),
                 };
                 let ways = [
-                    "value=\"pass\">Let another go on",
-                    "value=\"wait\">Let it wait",
+                    format!("value=\"pass\">{}", t!("resume.let_another_go_on")),
+                    format!("value=\"wait\">{}", t!("resume.let_it_wait")),
                 ];
                 let text = format!("<p><small>{text}</small></p>");
                 let fields = [("connection", &*connection)];
-                let form = button(&token, &text, &fields, ways[usize::from(passes)]);
+                let form = button(&token, &text, &fields, &ways[usize::from(passes)]);
                 list.push(&format!("<li>{form}</li>"));
             }
         }
         let project = row.get::<Id, _>("project_id").to_string();
         let name = format!(
-            "<p>{}<small>{} · For everybody</small></p>",
+            "<p>{}<small>{} · {}</small></p>",
             cut(row.get("project"), 120),
-            tagless(row.get("folder"))
+            tagless(row.get("folder")),
+            t!("runner.for_everybody")
         );
         let on = row.get("project_on");
         list.push(&switch(&token, &name, ("project", &project), on));
@@ -162,20 +182,28 @@ async fn page(app: &App, caller: &Caller, asked: Option<&Asked>) -> Result<Respo
     for row in &others {
         let project = row.get::<Id, _>("id").to_string();
         let name = format!(
-            "<p>{}<small>On a computer of somebody else · For everybody</small></p>",
-            cut(row.get("name"), 120)
+            "<p>{}<small>{} · {}</small></p>",
+            cut(row.get("name"), 120),
+            t!("runner.on_a_computer_of_somebody"),
+            t!("runner.for_everybody")
         );
         list.push(&switch(&token, &name, ("project", &project), true));
     }
     let list = match rows.is_empty() && others.is_empty() {
-        true => "<p>Run <code>zack runner on</code> in the folder of a project.</p>".into(),
+        true => format!("<p>{}</p>", t!("runner.run_in_the_folder")),
         false => format!("<ul class=\"rows\">{}</ul>", list.html),
     };
     let _ = write!(
         main,
-        "<section class=\"card\"><h2>Work that starts by itself</h2>{list}</section>"
+        "<section class=\"card\"><h2>{}</h2>{list}</section>",
+        t!("runner.work_that_starts_by_itself")
     );
-    Ok(layout(200, "Automatic start", " class=\"wide\"", &main))
+    Ok(layout(
+        200,
+        t!("runner.automatic_start"),
+        " class=\"wide\"",
+        &main,
+    ))
 }
 
 pub(super) async fn save(State(app): AppRef, request: Request) -> Response {
