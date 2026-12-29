@@ -790,6 +790,8 @@ impl State {
             side: Side::Product,
             facts: true,
             wiki: wiki::Wiki::default(),
+            adding: Adding::default(),
+            clips: clips::Clips::default(),
             house: house::Form::default(),
             vault_tab: false,
             vault_unavailable: false,
