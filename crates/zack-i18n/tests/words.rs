@@ -46,6 +46,7 @@ const NAMES: &[&str] = &[
     "Cmd",
     "Slack",
     "GitHub",
+    "Google",
     "Set-Cookie",
     "Shift ",
     "Alt ",
