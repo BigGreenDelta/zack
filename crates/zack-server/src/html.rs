@@ -170,6 +170,7 @@ pub fn routes() -> Router<Arc<App>> {
         )
         .route("/download", routing::get(download))
         .route("/setup.md", routing::get(setup))
+        .route("/install", routing::get(install))
         .route("/install.sh", routing::get(install))
         .route("/install.ps1", routing::get(install_windows))
         .layer(axum::middleware::from_fn(crate::lang::speak))

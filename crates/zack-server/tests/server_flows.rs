@@ -3632,6 +3632,9 @@ async fn every_page_is_small_and_scriptless() {
     assert!(setup.body.contains("zack connect --url"));
     check_page("setup.md", &setup);
     let script = lab.get("/install.sh", "").await.is(200);
+    let short = lab.get("/install", "").await.is(200);
+    assert_eq!(short.body, script.body);
+    assert_eq!(short.header("content-type"), script.header("content-type"));
     assert!(script.body.starts_with("#!/bin/sh\n"));
     assert!(!script.body.contains('@') || !script.body.contains("@BASE@"));
     check_page("install.sh", &script);
