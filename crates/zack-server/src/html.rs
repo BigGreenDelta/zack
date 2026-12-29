@@ -1520,6 +1520,17 @@ async fn decision(app: &App, caller: &Caller, id: Id) -> Result<Option<Decision>
         Kind::Ask => {
             found.question = field("question").unwrap_or_default();
             found.context.extend(field("detail"));
+            if !found.withheld {
+                let on = zack_core::attachments::Subject::Request(id);
+                let files = zack_core::attachments::of(&mut tx, workspace, on).await?;
+                let names: Vec<&str> = files.iter().map(|f| &*f.name).collect();
+                if !names.is_empty() {
+                    let names = names.join(", ");
+                    found
+                        .context
+                        .push(format!("Files: {names}. They open in the app."));
+                }
+            }
             found.options = body["options"]
                 .as_array()
                 .into_iter()

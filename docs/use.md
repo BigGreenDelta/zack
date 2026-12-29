@@ -40,7 +40,7 @@ What somebody waits for stands first in the Inbox, suggestions and notices below
 
 While something waits for you, Zack has an icon in the menu bar of a Mac or in the tray. It shows the newest question, and one press answers it. A question that does not fit there opens in the app. On GNOME, the tray needs an extension.
 
-An agent can put pictures and files on its question. A picture stands on the card, everything else opens with a press. To send a file with your answer, press the paperclip beside the field, drop the file on the card, or paste a picture. Up to 10 files of 25 MB each. The answer goes out once all of them are there. On the phone page and in Slack you do not see them yet.
+An agent can put pictures and files on its question. A picture stands on the card, everything else opens with a press. To send a file with your answer, press the paperclip beside the field, drop the file on the card, or paste a picture. Up to 10 files of 25 MB each. The answer goes out once all of them are there. The phone page names them. Slack does not show them yet.
 
 If you answer in your own words instead of picking an option, or send work back, press **Always so** in the message at the bottom. Zack puts your words into **How we work** for your agents. It counts once you save it.
 
