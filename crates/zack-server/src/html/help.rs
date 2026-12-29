@@ -405,6 +405,10 @@ async fn make(State(app): AppRef, request: Request) -> Response {
         let again =
             async |status, text| first_page(&app, &caller, contact, status, Some(text)).await;
         let change = form.action == "company";
+        // Any other button is not a wish for a link.
+        if !change && form.action != "make" {
+            return Err(ErrorCode::InvalidInput);
+        }
         if change && !caller.admin {
             return Err(ErrorCode::Forbidden);
         }
