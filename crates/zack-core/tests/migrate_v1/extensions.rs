@@ -31,14 +31,7 @@ async fn a_child_override_and_an_agents_own_limits_each_stop_the_whole_import() 
         for dry in [true, false] {
             let report = migrate_v1(&source, Some(&v2), dry, Some(KEK), None).await.unwrap();
             assert!(!report.applied);
-            for (kind, id) in [
-                ("project", "20000000-0000-4000-8000-000000000001"),
-                ("task", "30000000-0000-4000-8000-000000000001"),
-                ("comment", "32000000-0000-4000-8000-000000000001"),
-                ("doc", "40000000-0000-4000-8000-000000000001"),
-            ] {
-                assert!(report.blockers.iter().any(|s| s.starts_with(&format!("{kind} {id}:"))));
-            }
+            assert!(!report.blockers.iter().any(|s| s.contains("restricted project audience")));
             let child = report.blockers.iter().find(|s| s.starts_with("project 20000000-0000-4000-8000-000000000001:")).unwrap();
             assert!(child.contains("person 10000000-0000-4000-8000-000000000002 from view to edit"), "{child}");
             assert!(child.contains("person 10000000-0000-4000-8000-000000000005 from none to edit"), "{child}");
@@ -92,7 +85,7 @@ async fn restricted_projects_warn_when_every_enabled_actor_already_can_edit() {
         let report = migrate_v1(&source, Some(&v2), true, Some(KEK), None).await.unwrap();
         assert!(report.blockers.is_empty(), "{:?}", report.blockers);
         for suffix in ["1", "2"] {
-            assert!(report.notes.keys().any(|s| s.contains(&format!("project 20000000-0000-4000-8000-00000000000{suffix}")) && s.contains("people invited later")));
+            assert!(report.notes.keys().any(|s| s.contains(&format!("project 20000000-0000-4000-8000-00000000000{suffix}")) && s.contains("People invited later")));
         }
 
         // Bob's agent inherits the best of his groups, capped by his own rights.
@@ -251,4 +244,26 @@ async fn omitted_drafts_name_their_targets_without_the_text() {
             assert!(!format!("{report:?}").contains("unpublished words"));
         }
     }).await;
+}
+
+#[tokio::test]
+async fn blockers_count_records_once_per_project() {
+    between_databases(|source, target| async move {
+        let (v1, v2) = seeded(&source, &target).await;
+        setup(&v1).await;
+        sqlx::raw_sql(
+            "DELETE FROM ours_agent_set;
+            UPDATE task SET project_id='20000000-0000-4000-8000-000000000001' WHERE num IN (2,7)",
+        )
+        .execute(&v1)
+        .await
+        .unwrap();
+        let report = migrate_v1(&source, Some(&v2), true, Some(KEK), None)
+            .await
+            .unwrap();
+        assert_eq!(report.blockers.len(), 2, "{:?}", report.blockers);
+        assert!(report.blockers[0].contains("3 tasks, 1 page, 2 comments"));
+        assert!(report.blockers[1].contains("0 tasks, 0 pages, 0 comments"));
+    })
+    .await;
 }

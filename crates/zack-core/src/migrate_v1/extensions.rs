@@ -339,6 +339,47 @@ fn actors(mapper: &Mapper<'_>) -> Vec<Actor> {
     actors
 }
 
+#[derive(Default)]
+struct Counts {
+    tasks: usize,
+    pages: usize,
+    comments: usize,
+}
+
+impl Counts {
+    fn summary(&self) -> String {
+        let count = |n, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
+        format!(
+            "{}, {}, {}",
+            count(self.tasks, "task"),
+            count(self.pages, "page"),
+            count(self.comments, "comment")
+        )
+    }
+}
+
+fn project_counts(source: &Source) -> Result<HashMap<Id, Counts>, String> {
+    let mut counts: HashMap<Id, Counts> = HashMap::new();
+    let mut projects = HashMap::new();
+    for task in source.rows("task") {
+        if let Some(p) = uuid(task, "project_id") {
+            counts.entry(p).or_default().tasks += 1;
+            projects.insert(key(task)?, p);
+        }
+    }
+    for doc in source.rows("doc") {
+        if let Some(p) = uuid(doc, "project_id") {
+            counts.entry(p).or_default().pages += 1;
+        }
+    }
+    for comment in source.rows("comment") {
+        if let Some(&p) = uuid(comment, "task_id").and_then(|t| projects.get(&t)) {
+            counts.entry(p).or_default().comments += 1;
+        }
+    }
+    Ok(counts)
+}
+
 /// V2 shares projects with every enabled actor. Even agents that need approval
 /// to commit work can comment. Check even when importing contacts alone.
 pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<(), String> {
@@ -370,7 +411,7 @@ pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<(), String> {
             .blockers
             .push(format!("outside projects: {}", outside.join(", ")));
     }
-    let mut open = HashSet::new();
+    let mut counts = project_counts(source)?;
     for project in source.rows("project") {
         let id = key(project)?;
         let chain = chain(source, id);
@@ -379,32 +420,17 @@ pub(super) fn check_access(mapper: &mut Mapper<'_>) -> Result<(), String> {
             .iter()
             .filter_map(|a| a.gain(a.access(&settings, &chain)))
             .collect();
-        if gains.is_empty() {
-            open.insert(id);
-            if settings.get(&EVERYONE) != Some(&Level::Edit) {
-                report.note(&format!(
-                    "project {id}: people invited later will be able to see and edit this project"
-                ));
-            }
-        } else {
-            report.block("project", &id.to_string(), &gains.join(", "));
-        }
-    }
-    let mut hidden = HashSet::<Id>::new();
-    for table in ["doc", "task", "comment"] {
-        for row in source.rows(table) {
-            let restricted = if table == "comment" {
-                uuid(row, "task_id").is_some_and(|t| hidden.contains(&t))
-            } else {
-                uuid(row, "project_id").is_some_and(|p| !open.contains(&p))
-            };
-            if restricted {
-                let id = key(row)?;
-                if table == "task" {
-                    hidden.insert(id);
-                }
-                report.block(table, &id.to_string(), "restricted project audience");
-            }
+        let summary = counts.remove(&id).unwrap_or_default().summary();
+        if !gains.is_empty() {
+            report.block(
+                "project",
+                &id.to_string(),
+                &format!("{summary}. {}", gains.join(", ")),
+            );
+        } else if settings.get(&EVERYONE) != Some(&Level::Edit) {
+            report.note(&format!(
+                "project {id}: {summary}. People invited later will be able to see and edit this project"
+            ));
         }
     }
     Ok(())
