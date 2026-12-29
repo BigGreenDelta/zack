@@ -432,10 +432,12 @@ mod tests {
         assert_eq!(t!("today.planned"), "Planned for today");
         assert_eq!(t!("edit.comment"), "Edit comment");
         assert_eq!(t!("edit.edited", at = "09:00"), "Edited 09:00");
+        assert!(t!("edit.withdrawn").contains("withdrawn"));
         speak(1);
         assert_eq!(t!("today.planned"), "Für heute geplant");
         assert_eq!(t!("edit.comment"), "Kommentar bearbeiten");
         assert_eq!(t!("edit.edited", at = "09:00"), "Bearbeitet 09:00");
+        assert!(t!("edit.withdrawn").contains("zurückgezogen"));
     }
 
     #[test]

@@ -21,6 +21,21 @@ impl State {
             .find(|a| a.comment.as_ref().is_some_and(|c| c.id == id))
     }
 
+    pub(super) fn follow_comments(&mut self, db: &Db) {
+        if !self.revisions.is_empty()
+            && let Some(issue) = self.open.as_ref().and_then(|id| db.issue(id))
+            && self.revisions.keys().any(|id| {
+                self.own_comment(id).is_some()
+                    && !issue
+                        .act
+                        .iter()
+                        .any(|a| a.comment.as_ref().is_some_and(|c| c.id == *id))
+            })
+        {
+            self.warn(t!("edit.withdrawn"), ToastAct::None);
+        }
+    }
+
     pub(super) fn revise(&mut self, id: String) {
         if !self.can_edit_comments() {
             return;

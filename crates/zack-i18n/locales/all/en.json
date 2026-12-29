@@ -746,6 +746,7 @@
   "edit.save_issue": "Save issue",
   "edit.task": "Edit handover and links",
   "edit.title": "Edit Z-{{number}}",
+  "edit.withdrawn": "This comment was withdrawn. Your correction was not sent.",
   "edit.yours": "Your text",
   "fault.consumed": "This one-use value was already consumed.",
   "fault.cursor_expired": "This cursor is no longer valid.",

@@ -746,6 +746,7 @@
   "edit.save_issue": "Aufgabe speichern",
   "edit.task": "Übergabe und Verknüpfungen bearbeiten",
   "edit.title": "Z-{{number}} bearbeiten",
+  "edit.withdrawn": "Dieser Kommentar wurde zurückgezogen. Deine Korrektur wurde nicht gesendet.",
   "edit.yours": "Dein Text",
   "fault.consumed": "Das galt nur einmal und wurde schon benutzt.",
   "fault.cursor_expired": "Dieser Stand ist veraltet.",

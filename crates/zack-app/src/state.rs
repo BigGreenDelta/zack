@@ -2613,6 +2613,7 @@ impl State {
             self.commit_inspector();
         }
         self.follow_page(&db);
+        self.follow_comments(&db);
         let old = std::mem::replace(&mut self.db, db);
         self.map.forget();
         self.settle_lives();

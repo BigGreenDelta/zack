@@ -4305,6 +4305,23 @@ fn a_released_server_does_not_offer_comment_edits() {
 }
 
 #[test]
+fn withdrawing_a_comment_elsewhere_warns_its_editor_and_keeps_the_draft() {
+    let (_fake, _device, mut ui) = comment_window(false);
+    ui.update(|s, tx| {
+        s.run(Act::Revise(C1.into()), tx);
+        s.revisions.get_mut(C1).unwrap().text = rune::TextEdit::new("My correction");
+        let mut db = s.db.clone();
+        db.issue_mut("Z-42")
+            .unwrap()
+            .act
+            .retain(|a| a.comment.is_none());
+        s.replace_db(db);
+        assert!(toasted(s, "This comment was withdrawn."));
+        assert_eq!(s.revisions[C1].text.text, "My correction");
+    });
+}
+
+#[test]
 fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
     let (fake, _device, mut ui) = comment_window(false);
     ui.update(|s, tx| {
