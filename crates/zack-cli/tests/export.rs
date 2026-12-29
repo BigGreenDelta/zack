@@ -109,6 +109,7 @@ impl Person {
             .request(method, format!("{}{path}", self.origin))
             .header("cookie", &self.cookie)
             .header("origin", &self.origin)
+            .header(zack_proto::KNOWS, zack_proto::knows())
     }
     async fn op(&self, name: &str, input: Value) -> Value {
         let reply = self

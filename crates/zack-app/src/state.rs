@@ -3876,6 +3876,12 @@ impl State {
                 self.ov = None;
                 self.say(t!("company.wiki_is_off"), ToastAct::None);
             }
+            Act::Go(Screen::Access | Screen::Time) | Act::Time(_)
+                if self.db.older && self.running().is_none() =>
+            {
+                self.ov = None;
+                self.say(t!("company.server_is_older"), ToastAct::None);
+            }
             // Whatever still runs can be stopped.
             Act::Go(Screen::Time) | Act::Time(_)
                 if self.off(Part::Time) && self.running().is_none() =>

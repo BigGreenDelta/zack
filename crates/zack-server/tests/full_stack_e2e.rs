@@ -301,6 +301,7 @@ impl Stack {
             .request(method, format!("{}{path}", self.origin))
             .header("cookie", &self.cookie)
             .header("origin", &self.origin)
+            .header(zack_proto::KNOWS, zack_proto::knows())
     }
     async fn get(&self, path: &str) -> Res {
         self.send(self.browser(Method::GET, path)).await

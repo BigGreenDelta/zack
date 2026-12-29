@@ -12,7 +12,7 @@ use crate::{
     error::{Context, Error, Result},
 };
 use pulldown_cmark::{Event, Options, Parser, Tag};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap, HashSet, btree_map::Entry},
@@ -23,9 +23,9 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 use zack_proto::{
-    Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List, Milestone,
-    Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody, Scope,
-    Status, Time, TimeEntry, Vouched, sheet,
+    Answer, Comment, Contact, ContactNote, Cycle, Edge, Fact, Id, Issue, IssueDetail, List,
+    Milestone, Page, PageVersion, Project, Proof, REPLICA_KINDS, Relation, Request, RequestBody,
+    Scope, Status, Time, TimeEntry, Vouched, read_reply, sheet,
 };
 
 #[derive(clap::Args)]
@@ -111,9 +111,9 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
 }
 
 /// The answer of a read operation.
-async fn read<T: DeserializeOwned>(client: &Client, op: &str, input: &Value) -> Result<T> {
+async fn read<T: Answer>(client: &Client, op: &str, input: &Value) -> Result<T> {
     let data = client.call_op(op, input, None).await?.body["data"].take();
-    serde_json::from_value(data).map_err(|_| unreadable())
+    read_reply(&data).map_err(|_| unreadable())
 }
 
 /// Every version of a page that may be read, newest first. They go into `data/` on the way.
@@ -123,7 +123,7 @@ async fn versions(client: &Client, data: &mut Data, page: Id) -> Result<Vec<Page
         let list: List<Value> = read(client, "page.history", &input).await?;
         for item in &list.items {
             data.append("page_version", item)?;
-            all.push(PageVersion::deserialize(item).map_err(|_| unreadable())?);
+            all.push(read_reply(item).map_err(|_| unreadable())?);
         }
         let Some(cursor) = list.cursor else {
             return Ok(all);
@@ -212,7 +212,7 @@ impl Data {
         }
         Ok(())
     }
-    fn get<T: DeserializeOwned>(&self, kind: &str, id: Id) -> Result<T> {
+    fn get<T: Answer>(&self, kind: &str, id: Id) -> Result<T> {
         let kind = &self.kinds[kind];
         let (at, len) = kind.rows[&id];
         let mut line = vec![0; len];
@@ -223,9 +223,9 @@ impl Data {
             .and_then(|()| file.seek(SeekFrom::End(0)))
             .at("data")?;
         let row: Value = serde_json::from_slice(&line).map_err(|_| unreadable())?;
-        T::deserialize(&row["data"]).map_err(|_| unreadable())
+        read_reply(&row["data"]).map_err(|_| unreadable())
     }
-    fn each<'a, T: DeserializeOwned + 'a>(
+    fn each<'a, T: Answer + 'a>(
         &'a self,
         kind: &'a str,
     ) -> impl Iterator<Item = Result<(Id, T)>> + 'a {

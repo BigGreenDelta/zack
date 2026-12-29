@@ -337,6 +337,7 @@ pub fn db() -> Db {
     let mut db = Db {
         archived: vec![].into(),
         off: vec![],
+        older: false,
         work: vec![].into(),
         worth: vec![].into(),
         closed: vec![].into(),

@@ -14,6 +14,7 @@ pub mod house;
 pub mod http;
 pub mod loopback;
 pub mod mark;
+pub mod newer;
 pub mod now;
 pub mod nudge;
 pub mod offer;
@@ -41,6 +42,7 @@ pub use dto::*;
 pub use fixtures::*;
 pub use help::*;
 pub use house::*;
+pub use newer::{Answer, read_reply};
 pub use pass::*;
 pub use registry::{
     Input, OPERATIONS, Operation, callable, described, offered, operation, ops_for_agents,

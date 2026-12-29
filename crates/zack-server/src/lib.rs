@@ -363,10 +363,14 @@ pub(crate) fn problem(code: ErrorCode, message: Option<String>) -> ApiError {
     error
 }
 pub(crate) fn json(status: u16, body: impl Into<Body>) -> Response {
+    static KNOWS: OnceLock<HeaderValue> = OnceLock::new();
+    let knows = KNOWS.get_or_init(|| zack_proto::knows().parse().expect("static names"));
     Response::builder()
         .status(status)
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::CACHE_CONTROL, "no-store")
+        // So a newer window finds out what it can send here.
+        .header(zack_proto::KNOWS, knows.clone())
         .body(body.into())
         .expect("static headers")
 }

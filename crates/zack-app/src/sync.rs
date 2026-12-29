@@ -797,7 +797,7 @@ impl Login {
         if let Some(restores) = restores {
             r = r.header("If-Zack-Restore", restores);
         }
-        response(r.body(body), Some(op), &mut None).await
+        response(r.body(body), Some(op), &mut Stamp::default()).await
     }
     async fn settings(&self, http: &reqwest::Client, change: Option<Value>) -> Res<Value> {
         const TARGET: &str = "/api/v1/settings";
@@ -811,7 +811,7 @@ impl Login {
             }
         };
         let r = r.timeout(std::time::Duration::from_secs(30));
-        response(r, None, &mut None).await
+        response(r, None, &mut Stamp::default()).await
     }
     /// These are routes of the server and no operations. `id` for the one that something happens to.
     async fn computers(&self, http: &reqwest::Client, route: &str, id: Option<Id>) -> Res<Value> {
@@ -855,7 +855,9 @@ impl Login {
         target: &str,
         body: &[u8],
     ) -> reqwest::RequestBuilder {
-        let r = r.bearer_auth(&self.token);
+        let r = r
+            .bearer_auth(&self.token)
+            .header(zack_proto::KNOWS, zack_proto::knows());
         let Some(key) = &self.key else { return r };
         let (at, nonce) = (
             Utc::now().timestamp().to_string(),
@@ -1060,6 +1062,10 @@ struct Worker {
     uncertain: HashSet<String>,
     /// See [`Db::clock`].
     clock: Option<(DateTime<Utc>, Instant)>,
+    /// Whether the server is older than this version. Nobody knows before its first answer.
+    older: Option<bool>,
+    /// The window heard that something waits for a newer server.
+    older_told: bool,
     // A second command can arrive while the first is already in flight.
     own_revs: HashMap<(String, String), Own>,
     // Live metadata from key.list. Never persisted in the replica.
@@ -1182,6 +1188,8 @@ impl Worker {
             done: HashMap::new(),
             uncertain: HashSet::new(),
             clock: None,
+            older: None,
+            older_told: false,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
             cards: vec![],
@@ -1490,6 +1498,17 @@ impl Worker {
         let clock = Clock(self.clock);
         let mut db = project_rows(&rows, today, self.actor, &mut self.built, clock.now());
         (db.clock, db.leases_read) = (clock, self.leases_read);
+        if self.older == Some(true) {
+            db.older = true;
+            // It answers nothing about these, so they are not offered.
+            db.off = vec![
+                zack_proto::parts::Part::Time,
+                zack_proto::parts::Part::Services,
+            ];
+            if !rows.iter().any(|r| r.kind == "contact") {
+                db.off.push(zack_proto::parts::Part::Contacts);
+            }
+        }
         // Never report a queued, optimistic answer as the server's decision.
         let waiting: HashSet<_> = pending.iter().map(Pending::subject).collect();
         rows.retain(|r| {
@@ -2084,7 +2103,8 @@ impl Worker {
         // A receipt can atomically enqueue an inverse. Drain it now, even
         // when there is no stream hint to wake another round.
         // Timers wait as long as nobody said when they began. That holds nothing else back.
-        let mut blocked = unknown.clone();
+        let mut blocked = unknown;
+        let mut unsure = false;
         // A command taken during a request can lock the window. Then nothing more is sent.
         while self.proven
             && let Some(store::Delivery {
@@ -2196,6 +2216,25 @@ impl Worker {
                 }
                 // Not about this write. It stays queued until somebody signs in again.
                 Err(Fail::No(e)) if e["code"] == "unauthenticated" => return Err(Fail::No(e)),
+                // Nothing is wrong with it, so it waits here until the server is newer.
+                Err(Fail::No(e)) if too_new(p.wire().0, &e) => {
+                    let (op, mut input) = p.wire();
+                    let less = for_older(op, &mut input);
+                    if self.older.replace(true) != Some(true) && less {
+                        continue;
+                    }
+                    blocked.insert(p.subject().to_owned());
+                    if let Some(id) = p.input["id"].as_str() {
+                        blocked.insert(id.into());
+                    }
+                    if new {
+                        self.unsent.insert(p.key.clone());
+                        self.join_next(&p);
+                    }
+                    if !std::mem::replace(&mut self.older_told, true) {
+                        self.tell(News::Warn(t!("sync.server_older").into()));
+                    }
+                }
                 Err(Fail::No(mut e)) => {
                     if e["code"] == "forbidden"
                         && let Err(lost) = self.recheck().await
@@ -2299,6 +2338,7 @@ impl Worker {
                     }
                 }
                 Err(Fail::Uncertain) => {
+                    unsure = true;
                     blocked.insert(p.subject().to_owned());
                     if let Some(id) = p.input["id"].as_str() {
                         blocked.insert(id.into());
@@ -2314,11 +2354,7 @@ impl Worker {
                 }
             }
         }
-        if blocked == unknown {
-            Ok(())
-        } else {
-            Err(Fail::Uncertain)
-        }
+        if unsure { Err(Fail::Uncertain) } else { Ok(()) }
     }
 
     async fn proof(&mut self, issue: &str) -> Option<Option<Proof>> {
@@ -2638,7 +2674,10 @@ impl Worker {
     }
 
     async fn call(&mut self, p: &Pending, attempt: &str, restores: Option<&str>) -> Res<Value> {
-        let (op, input) = p.wire();
+        let (op, mut input) = p.wire();
+        if self.older == Some(true) {
+            for_older(op, &mut input);
+        }
         let body = input.to_string().into_bytes();
         // Check the final bytes after completion and rebasing, including old offline edits.
         if !zack_proto::operation(op).is_some_and(|op| op.parse(&body, false).is_ok()) {
@@ -2722,10 +2761,14 @@ impl Worker {
                 .login
                 .sign(r, "GET", &target, b"")
                 .timeout(std::time::Duration::from_secs(60));
-            let mut clock = None;
-            let v = self.receiving(response(r, None, &mut clock)).await;
+            let mut heard = Stamp::default();
+            let v = self.receiving(response(r, None, &mut heard)).await;
+            if v.is_ok() && self.older != Some(heard.older) {
+                (self.older, self.stale) = (Some(heard.older), true);
+                self.older_told &= heard.older;
+            }
             // The header has whole seconds, so only more than that is news.
-            let news = clock.filter(|(at, now)| {
+            let news = heard.clock.filter(|(at, now)| {
                 let old = self.clock.map(|(at, then)| at + (*now - then));
                 old.is_none_or(|old| (*at - old).num_seconds().abs() > 1)
             });
@@ -2920,13 +2963,50 @@ impl SyncPage {
 
 /// The status decides first. A proxy may refuse us with an empty body or a page of its own.
 async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
-    response(r, None, &mut None).await
+    response(r, None, &mut Stamp::default()).await
 }
-async fn response(
-    r: reqwest::RequestBuilder,
-    op: Option<&str>,
-    clock: &mut Option<(DateTime<Utc>, Instant)>,
-) -> Res<Value> {
+/// What an answer says about the server, whatever else is in it.
+#[derive(Default)]
+struct Stamp {
+    clock: Option<(DateTime<Utc>, Instant)>,
+    /// It does not name what came with this version.
+    older: bool,
+}
+/// Whether an older server stopped at something that it does not know yet. This app checks each
+/// write against its own contract first, so the write itself is right. Those servers only have words
+/// for it.
+fn too_new(op: &str, refusal: &Value) -> bool {
+    let said = refusal["message"].as_str().unwrap_or_default();
+    refusal["older"] == true
+        && refusal["code"] == "invalid_input"
+        && (said == format!("{op} is not an operation.")
+            || said.starts_with(&format!("A field of {op} has the wrong type"))
+            || [
+                "has no field",
+                "needs the field",
+                "does not accept this value",
+            ]
+            .iter()
+            .any(|why| said.starts_with(&format!("{op} {why} "))))
+}
+/// A write as an older server takes it, without what says nothing there. True when that is less.
+fn for_older(op: &str, input: &mut Value) -> bool {
+    let Some(fields) = input.as_object_mut() else {
+        return false;
+    };
+    let before = fields.len();
+    match op {
+        // It asks for no such word, so nobody misses it.
+        "request.answer" => drop(fields.remove("told")),
+        // Nothing to clear where nothing can be set.
+        "project.save" | "view.save" => {
+            fields.retain(|k, v| !v.is_null() || !["color", "icon", "display"].contains(&&**k));
+        }
+        _ => {}
+    }
+    fields.len() < before
+}
+async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stamp) -> Res<Value> {
     let res = r.send().await.map_err(|e| {
         if op.is_some() && !e.is_connect() {
             Fail::Uncertain
@@ -2936,7 +3016,10 @@ async fn response(
     })?;
     let date = res.headers().get("date").and_then(|d| d.to_str().ok());
     let date = date.and_then(|d| DateTime::parse_from_rfc2822(d).ok());
-    *clock = date.map(|d| (d.to_utc(), Instant::now()));
+    heard.clock = date.map(|d| (d.to_utc(), Instant::now()));
+    let knows = res.headers().get(zack_proto::KNOWS);
+    let knows = knows.and_then(|k| k.to_str().ok()).unwrap_or_default();
+    heard.older = !zack_proto::names(knows, zack_proto::NEWEST);
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -3008,7 +3091,11 @@ async fn response(
             None => Err(Fail::No(refused(status, None))),
         };
     }
-    Err(Fail::No(refused(status, body.ok())))
+    let mut why = refused(status, body.ok());
+    if heard.older && op.is_some() {
+        why["older"] = json!(true);
+    }
+    Err(Fail::No(why))
 }
 /// The error of a refusal, with or without a readable one in its body. For 401 and 403 the status
 /// has the last word on the code.
@@ -3117,7 +3204,12 @@ async fn now(
             && let Ok(url) = login.url(TARGET)
         {
             let ask = login.sign(http.get(url), "GET", TARGET, b"");
-            let answer = response(ask.timeout(Duration::from_secs(10)), None, &mut None).await;
+            let answer = response(
+                ask.timeout(Duration::from_secs(10)),
+                None,
+                &mut Stamp::default(),
+            )
+            .await;
             // The login may have been refused while the answer was on its way.
             let same = |l: &Login| l.same_credentials(&login);
             match answer.map(serde_json::from_value::<Now>) {
@@ -3440,9 +3532,8 @@ pub fn view_input(v: &SavedView, db: &Db) -> Value {
         "layout": if v.shape.board { "board" } else { "list" },
         "visibility": if v.private { "private" } else { "workspace" },
         "display": v.shape.wire()});
-    if !v.icon.is_empty() {
-        input["icon"] = json!(v.icon);
-    }
+    // Null takes it away. Left out the server keeps it.
+    input["icon"] = json!(Some(&v.icon).filter(|i| !i.is_empty()));
     if let Some(k) = &v.kept {
         if k.read.0 == v.filter {
             input["filter"] = k.filter.clone();

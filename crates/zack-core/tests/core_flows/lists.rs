@@ -83,8 +83,9 @@ async fn a_view_keeps_its_picture_and_its_look_until_it_is_put_away() {
     let made = save("0", json!({"icon":"bolt","display":look}));
     let made = w.ok(w.ada, "view.save", made).await;
     assert_eq!((&made["icon"], &made["display"]), (&json!("bolt"), &look));
-    // A save is the whole view, and anybody may tune a shared one.
-    let plain = w.ok(w.bob, "view.save", save("1", json!({}))).await;
+    // Anybody may tune a shared one.
+    let plain = json!({"icon": null, "display": null});
+    let plain = w.ok(w.bob, "view.save", save("1", plain)).await;
     assert!(plain.get("icon").is_none() && plain.get("display").is_none());
     assert_eq!(
         w.err(w.ada, "view.save", save("2", json!({"icon": ""})))
@@ -106,8 +107,126 @@ async fn a_view_keeps_its_picture_and_its_look_until_it_is_put_away() {
     for who in [w.ada, w.bob] {
         assert_eq!(w.err(who, "issue.list", list.clone()).await, NotFound);
     }
-    let back = w.ok(w.ada, "view.save", save("3", json!({}))).await;
+    let back = save("3", json!({"archived": false}));
+    let back = w.ok(w.ada, "view.save", back).await;
     assert!(back.get("archived").is_none());
     let seen = w.ok(w.bob, "issue.list", list).await;
     assert_eq!(seen["items"].as_array().unwrap().len(), 1);
+}
+
+/// Whoever saves from a program that is older than a field leaves it out, and must not empty it.
+/// The released inputs are in `old_clients.json`. A field that came later needs a line here.
+#[tokio::test]
+async fn a_save_that_does_not_name_a_newer_field_keeps_it() {
+    let w = World::new().await;
+    let project = id();
+    let base = json!({"id": project, "expected": "0", "name": "Kept", "slug": format!("kept-{project}"),
+        "tier": "firma", "health": "unknown", "archived": false});
+    w.ok(w.ada, "project.save", base.clone()).await;
+    let view = json!({"id": id(), "expected": "0", "name": "Mine", "filter": {}, "layout": "list",
+        "visibility": "workspace"});
+    let made = w.issue(w.ada, "Placed").await;
+    let issue = json!({"id": made["id"], "expected": made["rev"], "patch": {"title": "Placed"}});
+    let milestone = json!({"id": id(), "expected": "0", "project": project, "name": "Beta"});
+    let cycle = json!({"id": id(), "expected": "0", "name": "Week", "start": "2026-01-05",
+        "end": "2026-01-11"});
+    // The operation, an input as the released program sends it, the newer field and a value for it.
+    let table = [
+        ("project.save", &base, "color", json!("rose")),
+        ("view.save", &view, "icon", json!("bolt")),
+        ("view.save", &view, "display", json!({"group": "project"})),
+        ("view.save", &view, "archived", json!(true)),
+        ("issue.update", &issue, "patch.position", json!(1.5)),
+        ("milestone.save", &milestone, "archived", json!(true)),
+        ("cycle.save", &cycle, "archived", json!(true)),
+    ];
+    for (op, input, field, value) in &table {
+        let mut input = (*input).clone();
+        // Each on a record of its own.
+        if *op != "issue.update" {
+            input["id"] = json!(id());
+            if *op == "project.save" {
+                input["slug"] = json!(format!("p-{}", input["id"].as_str().unwrap()));
+            }
+            let first = w.ok(w.ada, op, input.clone()).await;
+            input["expected"] = first.get("value").unwrap_or(&first)["rev"].clone();
+        }
+        let place = format!("/{}", field.replace('.', "/"));
+        let mut named = input.clone();
+        match field.split_once('.') {
+            Some((of, field)) => named[of][field] = value.clone(),
+            None => named[*field] = value.clone(),
+        }
+        let saved = w.ok(w.ada, op, named).await;
+        let saved = saved.get("value").unwrap_or(&saved).clone();
+        let shown = |saved: &Value| saved[place.rsplit('/').next().unwrap()].clone();
+        assert_eq!(shown(&saved), *value, "{op} {field}");
+        input["expected"] = saved["rev"].clone();
+        // A closed milestone or cycle is not there for whoever does not say that it is back.
+        if matches!(*op, "milestone.save" | "cycle.save") {
+            assert_eq!(w.err(w.ada, op, input).await, NotFound, "{op}");
+            continue;
+        }
+        let kept = w.ok(w.ada, op, input).await;
+        let kept = kept.get("value").unwrap_or(&kept).clone();
+        assert_eq!(shown(&kept), *value, "{op} loses {field}");
+    }
+    // Null clears.
+    let id = id();
+    let mut clear = view.clone();
+    clear["id"] = json!(id);
+    clear["icon"] = json!("bolt");
+    clear["display"] = json!({"group": "project"});
+    w.ok(w.ada, "view.save", clear.clone()).await;
+    (clear["icon"], clear["display"], clear["expected"]) = (Value::Null, Value::Null, json!("1"));
+    let cleared = w.ok(w.ada, "view.save", clear).await;
+    assert!(cleared.get("icon").is_none() && cleared.get("display").is_none());
+
+    let elsewhere = [
+        // Not kept with the record: why, and with what proof.
+        ("project.save", "evidence"),
+        ("label.save", "evidence"),
+        // `issue.update` and `page.save` change only what they name.
+        ("issue.update", "patch.archived"),
+        ("page.save", "archived"),
+        // `the_filter_of_an_older_client_keeps_what_it_cannot_say` in the server.
+        ("view.save", "filter.projects"),
+        ("view.save", "filter.assignees"),
+        ("view.save", "filter.due"),
+        ("view.save", "filter.ready"),
+        // A new version keeps the use, and a collection its two people, see `zack-vault`.
+        ("key.set", "use"),
+        ("key.collection", "two_yeses"),
+    ];
+    let old = include_str!("../../../zack-proto/tests/old_clients.json");
+    let old: Value = serde_json::from_str(old).unwrap();
+    for (place, known) in old[""].as_object().unwrap() {
+        let Some(op) = place.strip_prefix("> ") else {
+            continue;
+        };
+        let known = known.as_str().unwrap();
+        let input = zack_proto::operation(op).unwrap().input(false);
+        let root = Value::Object(input);
+        for (name, field) in root["properties"].as_object().unwrap() {
+            let inside = field["$ref"]
+                .as_str()
+                .filter(|_| matches!(&**name, "patch" | "filter"));
+            let fields: Vec<String> = match inside {
+                Some(at) => {
+                    let all = root.pointer(&at[1..]).unwrap()["properties"].as_object();
+                    all.unwrap().keys().map(|k| format!("{name}.{k}")).collect()
+                }
+                None => vec![name.clone()],
+            };
+            for field in fields {
+                let word = field.rsplit('.').next().unwrap();
+                let there = known.split([' ', '(', ')']).any(|k| k == word);
+                let here = table.iter().any(|(o, _, f, _)| (*o, *f) == (op, &*field));
+                assert!(
+                    there || here || elsewhere.contains(&(op, &*field)),
+                    "{op} got {field}. Does a save without it keep it?"
+                );
+            }
+        }
+    }
 }

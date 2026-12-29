@@ -359,38 +359,173 @@ pub fn release_says(who: &str, host: Option<&Host>) -> String {
     }
 }
 
-/// The header with which a client names the additions it knows.
+/// The header with which a client names the additions it knows, and a server the ones it has.
 pub const KNOWS: &str = "x-zack-knows";
-/// Fields that came after the first release: their name, how the operations begin that answer
-/// with them, and the fields. Older clients refuse a field they do not know.
-const ADDITIONS: &[(&str, &[&str], &[&str])] = &[(
-    "key-call",
-    // The outcome of a request carries its keys.
-    &["key.", "request."],
-    &["use", "show", "calls", "says"],
-)];
+/// The newest addition. A server that does not name it is older than this version.
+pub const NEWEST: &str = "2026-12";
+/// Where fields are left out: how the operations begin that answer with them, or `row.` and a kind
+/// of record. A field is its name, or `parent.name` where the name alone means something else too.
+type Fields = (&'static [&'static str], &'static [&'static str]);
+/// Fields that came after the first release, by the version that brought them. Older clients refuse
+/// a field they do not know. `old_clients.rs` turns red for a new field that is not here.
+const ADDITIONS: &[(&str, &[Fields])] = &[
+    (
+        "key-call",
+        &[
+            // The outcome of a request carries its keys.
+            (
+                &["key.", "request.", "row.key_collection", "row.request"],
+                &[
+                    "use", "show", "calls", "says", "waiting", "late_at", "notice", "several",
+                ],
+            ),
+            (
+                &["directory", "session.", "row.actor", "row.agent_session"],
+                &["client", "receipts", "undecided", "since"],
+            ),
+            (
+                &["issue.", "row.issue"],
+                &["archived", "blocked", "ready", "proof"],
+            ),
+            (
+                &["page.save", "proposal.", "row.proposal"],
+                &["patch.archived"],
+            ),
+            (&["view.", "row.saved_view"], &["filter.ready"]),
+            (&["inbox."], &["items.waiting"]),
+            (&["prime"], &["lines"]),
+            (&["search"], &["hint", "found_by"]),
+        ],
+    ),
+    (
+        NEWEST,
+        &[
+            (
+                &["directory", "session.", "row.actor", "row.agent_session"],
+                &["admin", "t3", "halted"],
+            ),
+            (&["prime"], &["rules"]),
+            (
+                &["project.", "row.project"],
+                &["color", "sources", "milestones.archived", "cycles.archived"],
+            ),
+            (
+                &["milestone.", "cycle.", "row.milestone", "row.cycle"],
+                &["archived"],
+            ),
+            (
+                &["view.", "row.saved_view"],
+                &[
+                    "icon",
+                    "display",
+                    "archived",
+                    "projects",
+                    "assignees",
+                    "due",
+                ],
+            ),
+            (
+                &[
+                    "issue.",
+                    "page.save",
+                    "proposal.",
+                    "row.issue",
+                    "row.proposal",
+                ],
+                &["position"],
+            ),
+            (&["issue.get"], &["files"]),
+            (
+                &["issue.get"],
+                &["prs.issue", "prs.draft", "prs.checks", "prs.review"],
+            ),
+            (&["row.pr_link"], &["issue", "draft", "checks", "review"]),
+            (
+                &["key.", "request.", "row.key_collection", "row.request"],
+                &[
+                    "two_yeses",
+                    "yeses",
+                    "ending",
+                    "files",
+                    "body.detail",
+                    "body.open",
+                    "body.call",
+                    "body.mention",
+                    "body.at_least",
+                    "body.at_most",
+                ],
+            ),
+        ],
+    ),
+];
 /// What this version knows, for that header.
 pub fn knows() -> String {
     let names: Vec<_> = ADDITIONS.iter().map(|(name, ..)| *name).collect();
     names.join(",")
 }
-/// Leaves out of an answer what its reader did not name.
-pub fn leave_out(op: &str, known: &str, answer: &mut serde_json::Value) {
-    fn strip(value: &mut serde_json::Value, fields: &[&str]) {
+/// Whether that header names this addition.
+pub fn names(known: &str, addition: &str) -> bool {
+    known.split(',').any(|known| known.trim() == addition)
+}
+/// The fields that somebody who knows only this much does not get from this place.
+pub fn unknown_fields(place: &str, known: &str) -> Vec<&'static str> {
+    let fits = |start: &&str| match start.strip_prefix("row.") {
+        // `issue` is not `issue_relation`.
+        Some(_) => place == *start,
+        None => place.starts_with(start),
+    };
+    ADDITIONS
+        .iter()
+        .filter(|(name, _)| !names(known, name))
+        .flat_map(|(_, all)| *all)
+        .filter(|(places, _)| places.iter().any(fits))
+        .flat_map(|(_, fields)| fields.iter().copied())
+        .collect()
+}
+/// Whether such a field is the one with this name in the record that `parent` holds.
+pub fn is_field(field: &str, parent: &str, name: &str) -> bool {
+    match field.split_once('.') {
+        Some((of, field)) => (of, field) == (parent, name),
+        None => field == name,
+    }
+}
+/// Leaves out of an answer what its reader did not name. `place` is the operation, or `row.` and
+/// the kind of the record.
+pub fn leave_out(place: &str, known: &str, answer: &mut serde_json::Value) {
+    fn strip(value: &mut serde_json::Value, parent: &str, fields: &[&str]) {
         match value {
             serde_json::Value::Object(all) => {
-                all.retain(|name, _| !fields.contains(&name.as_str()));
-                all.values_mut().for_each(|v| strip(v, fields));
+                all.retain(|name, _| !fields.iter().any(|f| is_field(f, parent, name)));
+                all.iter_mut().for_each(|(name, v)| strip(v, name, fields));
             }
-            serde_json::Value::Array(all) => all.iter_mut().for_each(|v| strip(v, fields)),
+            serde_json::Value::Array(all) => {
+                all.iter_mut().for_each(|v| strip(v, parent, fields));
+            }
             _ => {}
         }
     }
-    for (name, ops, fields) in ADDITIONS {
-        if ops.iter().any(|o| op.starts_with(o))
-            && !known.split(',').any(|known| known.trim() == *name)
-        {
-            strip(answer, fields);
+    let fields = unknown_fields(place, known);
+    if !fields.is_empty() {
+        strip(answer, "", &fields);
+    }
+}
+/// The same for every record of a sync page.
+pub fn leave_out_of_page(known: &str, page: &mut serde_json::Value) {
+    use serde_json::Value;
+    let row = |row: &mut Value| {
+        let place = format!("row.{}", row["kind"].as_str().unwrap_or_default());
+        if let Some(data) = row.get_mut("data") {
+            leave_out(&place, known, data);
+        }
+    };
+    if let Some(all) = page.get_mut("objects").and_then(Value::as_array_mut) {
+        all.iter_mut().for_each(row);
+    }
+    let frames = page.get_mut("frames").and_then(Value::as_array_mut);
+    for frame in frames.into_iter().flatten() {
+        let changes = frame.get_mut("changes").and_then(Value::as_array_mut);
+        for change in changes.into_iter().flatten() {
+            change.get_mut("row").into_iter().for_each(row);
         }
     }
 }
