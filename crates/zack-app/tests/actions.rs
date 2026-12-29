@@ -3,7 +3,7 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use zack_app::actions::{self, On};
 use zack_app::model::*;
 use zack_app::state::lists::{By, Group, When};
-use zack_app::state::{Act, Overlay, Screen, State};
+use zack_app::state::{Act, Glyph, Overlay, Screen, State};
 use zack_app::{keys, views};
 
 struct Ui(Runtime<State>);
