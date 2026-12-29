@@ -1089,6 +1089,8 @@ POST /api/slack/actions: 503 503 503 503 503
 POST /api/slack/commands: 503 503 503 503 503
 POST /api/github/webhook: 503 503 503 503 503
 POST /api/github/hook/{workspace}: 401 401 401 401 401
+POST /hooks/mail: 503 503 503 503 503
+POST /hooks/mail/resend: 503 503 503 503 503
 GET /: 200 200 200 200 200
 GET /login: 200 200 200 200 200
 GET /now: 200 200 200 200 200
@@ -1563,6 +1565,8 @@ fn ways(w: &World) -> Vec<Way> {
         "/api/slack/actions",
         "/api/slack/commands",
         "/api/github/webhook",
+        "/hooks/mail",
+        "/hooks/mail/resend",
     ] {
         add("POST", route, App, "", at(route), at("{}"));
     }

@@ -141,6 +141,9 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("GET", "/api/slack/callback", Yes),
     ("POST", "/api/github/webhook", NOBODY),
     ("POST", "/api/github/hook/{workspace}", NOBODY),
+    // A mail that arrives: the signature of Resend or the secret of one's own mail server.
+    ("POST", "/hooks/mail", NOBODY),
+    ("POST", "/hooks/mail/resend", NOBODY),
 ];
 
 /// What this request is. Whatever nobody named is a yes.

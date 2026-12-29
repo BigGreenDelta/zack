@@ -567,6 +567,8 @@ record! {
         pub expected: Rev,
         pub currency: Option<Short<3>>,
         pub company_by_mail: Option<bool>,
+        /// Another address for mail. What is sent to the old one is dropped from then on.
+        pub new_mail: Option<bool>,
     }
 
     /// Two records of the same kind become one. `keep` stays, gets what it has not, and everything
