@@ -448,8 +448,9 @@ impl Login {
     /// which belongs to the CLI and is only read here.
     pub fn from_profile(path: &std::path::Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let v: Value =
+        let mut v: Value =
             serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        zack_credentials::open(&mut v)?;
         let field = |k: &str| {
             v[k].as_str()
                 .map(str::to_string)
@@ -510,7 +511,13 @@ impl Login {
         let file = self.profile.as_ref().map(|p| Self::from_profile(&p.path));
         let new = match file {
             Some(Ok(new)) => new,
-            Some(Err(e)) if strict => return Err(Fail::Later(e)),
+            Some(Err(e))
+                if strict
+                    || e == zack_credentials::UNAVAILABLE
+                    || e == zack_credentials::MISSING =>
+            {
+                return Err(Fail::Later(e));
+            }
             _ => self.clone(),
         };
         Ok((new.identity() == self.identity() && new.token_fits()).then_some(new))
@@ -3544,6 +3551,7 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
         let (kind, id) = source.split_once(':')?;
         let parent = |field: &str| all(kind).find(|r| r.id == id)?.data[field].as_str();
         Some(match kind {
+            "saved" => FactLink::Saved(id.parse().ok()?),
             "page" => FactLink::Page(slugs.get(id)?.clone()),
             "fact" => FactLink::Page(slugs.get(parent("page")?)?.clone()),
             "issue" => FactLink::Issue(numbered(ids.get(id)?)),
@@ -3573,7 +3581,11 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
                     date: day(&f.data["valid_from"]).unwrap_or_default(),
                     text: s(&f.data["text"]),
                     source: source.unwrap_or("Source").into(),
-                    link: fact_link(&reference),
+                    link: fact_link(&reference).filter(|link| {
+                        let here =
+                            matches!(link, FactLink::Page(page) if page == &slugs[r.id.as_str()]);
+                        !(here && source.is_some_and(|s| s.starts_with("Saved chat, ")))
+                    }),
                     quote: f.data["quote"].as_str().map(String::from),
                     byline: format!(
                         "{} · {} · {}",

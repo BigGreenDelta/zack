@@ -308,7 +308,10 @@ async fn chain(
             .fetch_optional(&mut **tx)
             .await
             .map_err(db)?;
-            next = on.map(|r| r.parse()).transpose()?;
+            next = on
+                .filter(|r| !r.starts_with("saved:"))
+                .map(|r| r.parse())
+                .transpose()?;
         }
         found.push(link);
     }
@@ -645,7 +648,8 @@ pub async fn twin(
     // The page text can be long and decides nothing here, so it stays in the database.
     let rows = sqlx::query(
         "SELECT id,frozen_input-'markdown' AS input,evidence->>'source_ref' AS source FROM proposals
-         WHERE workspace_id=$1 AND author_id=$2 AND op=$3 AND state='pending' AND expires_at>clock_timestamp()
+         WHERE workspace_id=$1 AND author_id=$2 AND op=$3 AND state='pending'
+           AND (expires_at IS NULL OR expires_at>clock_timestamp())
            AND base_rev=$5 AND ($4::uuid IS NULL OR target_id=$4) ORDER BY created_at,id",
     )
     .bind(viewer.workspace)

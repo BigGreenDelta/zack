@@ -7,6 +7,8 @@ use crate::{
 use std::collections::HashMap;
 use zack_proto::*;
 
+mod list;
+pub use list::list;
 mod review;
 pub use review::{due, review};
 
@@ -183,6 +185,20 @@ impl Stored {
     }
 }
 
+/// Publishing a sentence from a private chat requires the same permission as a direct edit.
+pub(crate) async fn direct(
+    tx: &mut Tx<'_>,
+    viewer: &Viewer,
+    caller: &scope::Caller,
+    id: Id,
+) -> Result<(), ErrorCode> {
+    let page = lock(tx, viewer, id).await?.ok_or(ErrorCode::NotFound)?;
+    if !caller.may_change_private(viewer) || page.fixed || Some(page.owner) != caller.owner {
+        return Err(ErrorCode::Forbidden);
+    }
+    Ok(())
+}
+
 pub async fn save(
     tx: &mut Tx<'_>,
     auth: AuthContext,
@@ -252,6 +268,21 @@ pub async fn save(
         viewer.actor
     };
     let evidence = match &input.evidence {
+        Some(
+            evidence @ Proof {
+                source_ref: Ref::Object { kind, id },
+                ..
+            },
+        ) if kind == "saved" => {
+            nonblank(&evidence.note)?;
+            let (source_ref, _, quote) =
+                crate::saved::verify(tx, viewer, *id, evidence.quote.as_deref()).await?;
+            Some(Proof {
+                source_ref,
+                quote,
+                ..evidence.clone()
+            })
+        }
         Some(evidence) => Some(verify(tx, viewer, evidence, input.scope == Scope::Private).await?),
         None => None,
     };
@@ -294,15 +325,21 @@ async fn as_put_away(
     viewer: &Viewer,
     input: PageSaveInput,
 ) -> Result<PageSaveInput, ErrorCode> {
-    type Row = (String, String, String, Option<Id>, String, String);
-    let (slug, title, markdown, project, purpose, scope): Row = sqlx::query_as(
-        "SELECT slug,title,markdown,project_id,purpose,scope FROM pages WHERE workspace_id=$1 AND id=$2",
+    type Row = (String, String, String, Option<Id>, String, String, bool);
+    let (slug, title, markdown, project, purpose, scope, large_history): Row = sqlx::query_as(
+        "SELECT slug,title,markdown,project_id,purpose,scope,
+            EXISTS(SELECT FROM page_versions WHERE workspace_id=$1 AND page_id=$2 AND octet_length(markdown)>$3)
+         FROM pages WHERE workspace_id=$1 AND id=$2",
     )
     .bind(viewer.workspace)
     .bind(input.id)
+    .bind(MAX_MARKDOWN as i32)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
+    if markdown.len() > MAX_MARKDOWN || large_history {
+        return Err(ErrorCode::TooLarge);
+    }
     Ok(PageSaveInput {
         slug,
         title,
@@ -547,7 +584,8 @@ pub async fn history(
     // Older forms of a reference the migration could not resolve name no record, so they stay out.
     let rows: Vec<Row> = sqlx::query_as(&format!(
         "SELECT v.rev,v.title,v.slug,v.markdown,v.author_id,v.created_at,
-            CASE WHEN v.evidence IS NULL THEN NULL WHEN {} THEN v.evidence END,v.review
+            CASE WHEN v.evidence IS NULL THEN NULL
+                 WHEN v.evidence->>'source_ref' LIKE 'saved:%' OR {} THEN v.evidence END,v.review
          FROM page_versions v WHERE v.workspace_id=$1 AND v.page_id=$3 AND (v.scope='workspace' OR v.owner_id=$2)
             AND ($4::bigint IS NULL OR v.rev<$4)
          ORDER BY v.rev DESC LIMIT $5",
@@ -562,7 +600,7 @@ pub async fn history(
     .await
     .map_err(db)?;
     let more = rows.len() > size;
-    let items = rows
+    let mut items = rows
         .into_iter()
         .take(size)
         .map(
@@ -581,6 +619,9 @@ pub async fn history(
             },
         )
         .collect::<Result<Vec<_>, ErrorCode>>()?;
+    for version in &mut items {
+        crate::saved::proof(tx, viewer, version).await?;
+    }
     Ok(List {
         cursor: items
             .last()

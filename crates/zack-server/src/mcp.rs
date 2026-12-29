@@ -74,6 +74,7 @@ struct Offload {
     text: String,
     sources: Vec<Source>,
     saved_ids: Vec<Id>,
+    since: zack_proto::Seq,
 }
 /// A record that a stored result rests on, and how much of it was open to the caller then.
 type Source = (String, Id, Standing);
@@ -472,6 +473,7 @@ struct Answer {
 /// `rows`, while the others are only mentioned.
 #[derive(Default)]
 struct Named {
+    chats: BTreeSet<Id>,
     rows: BTreeSet<Ref>,
     others: BTreeSet<Ref>,
 }
@@ -492,7 +494,7 @@ impl Named {
             "contact.list" | "contact.save" => Some("contact"),
             "note.save" => Some("contact_note"),
             "proposal.list" | "proposal.resolve" => Some("proposal"),
-            "page.get" | "page.save" | "page.review" | "page.due" => Some("page"),
+            "page.get" | "page.save" | "page.review" | "page.list" | "page.due" => Some("page"),
             "fact.list" | "fact.record" => Some("fact"),
             "key.list" | "key.collection" => Some("key_collection"),
             name if name.starts_with("request.") => Some("request"),
@@ -512,6 +514,7 @@ impl Named {
                         ("page", _) => self.rows.insert(access::object("page", id)),
                         // A note quotes what was said to its contact.
                         ("contact", _) => self.rows.insert(access::object("contact", id)),
+                        ("parent", Some("page")) => self.others.insert(access::object("page", id)),
                         // Relations carry bare issue IDs, and so does the next step of a contact.
                         ("issue" | "next" | "children" | "parent" | "from" | "to", _) => {
                             self.others.insert(access::object("issue", id))
@@ -519,7 +522,14 @@ impl Named {
                         _ => false,
                     };
                 } else if let Ok(found) = text.parse() {
-                    self.others.insert(found);
+                    if field == "source_ref"
+                        && let Ref::Object { kind, id } = &found
+                        && kind == "saved"
+                    {
+                        self.chats.insert(*id);
+                    } else {
+                        self.others.insert(found);
+                    }
                 }
             }
             Value::Array(items) => {
@@ -550,6 +560,7 @@ impl Named {
                     let row = match name.as_str() {
                         "items" | "id" | "current" | "outcome" => row,
                         "issue" if row == Some("issue") => row,
+                        "parent" if row == Some("page") => row,
                         // `issue.create` and `page.save` answer with either kind.
                         "value" if proposal => Some("proposal"),
                         "value" | "proposal" | "contact" => row,
@@ -612,7 +623,8 @@ async fn viewer(app: &App, caller: &Caller) -> Result<(Tx<'static>, Viewer), Err
 async fn readable(app: &App, caller: &Caller, offload: &Offload) -> Result<bool, ErrorCode> {
     let (mut tx, viewer) = viewer(app, caller).await?;
     if !offload.saved_ids.is_empty()
-        && !zack_core::saved::still_visible(&mut tx, &viewer, &offload.saved_ids).await?
+        && !zack_core::saved::still_visible(&mut tx, &viewer, &offload.saved_ids, offload.since)
+            .await?
     {
         return Ok(false);
     }
@@ -646,6 +658,7 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
             .and_then(|s| s.parse().ok())
             .ok_or(ErrorCode::NotFound)
     };
+    let mut named = Named::from(answer);
     let saved_ids = match answer.op {
         "saved.get" => vec![chat_id(&answer.value["data"]["chat"])?],
         "saved.list" => answer.value["data"]["items"]
@@ -654,9 +667,9 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
             .iter()
             .map(chat_id)
             .collect::<Result<_, _>>()?,
-        _ => vec![],
+        _ => std::mem::take(&mut named.chats).into_iter().collect(),
     };
-    let sources = Named::from(answer).sources(&mut tx, &viewer).await?;
+    let sources = named.sources(&mut tx, &viewer).await?;
     drop(tx);
     let sources = sources.ok_or_else(|| {
         let mut error = problem(
@@ -677,6 +690,8 @@ async fn store(app: &App, peer: &Peer, answer: &Answer) -> Result<Id, ApiError> 
                 text,
                 sources,
                 saved_ids,
+                since: serde_json::from_value(answer.value["seq"].clone())
+                    .unwrap_or(zack_proto::Seq::ZERO),
             },
             bytes,
         )
@@ -901,6 +916,16 @@ fn entry(reply: Reply) -> Result<Value, ErrorCode> {
         return Err(ErrorCode::Forbidden);
     };
     let mut out = json!({ "data": data, "seq": reply.seq });
+    if let Some(items) = out.pointer_mut("/data/items").and_then(Value::as_array_mut) {
+        let marker = json!(zack_proto::NO_DEADLINE);
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            if item.get("expires_at") == Some(&marker)
+                && item.get("kind").is_some_and(|k| k == "draft")
+            {
+                item.remove("expires_at");
+            }
+        }
+    }
     if let Some(event) = reply.event {
         out["event_id"] = json!(event);
     }

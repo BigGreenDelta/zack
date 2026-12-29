@@ -56,6 +56,10 @@ impl Writer<'_> {
 }
 /// The common part of Markdown. All text is escaped, so stored HTML stays text.
 fn markdown(text: &str, out: &mut Bounded) {
+    linked_markdown(text, out, &saved::Links::default());
+}
+fn linked_markdown(text: &str, out: &mut Bounded, links: &saved::Links) {
+    let inline = |s: &str| inline(s, links);
     let mut w = Writer { out, open: None };
     let mut fence = None;
     for line in text.lines() {
@@ -135,19 +139,19 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
     let digits = number.len() <= 9 && number.bytes().all(|b| b.is_ascii_digit());
     Some((number.parse().ok().filter(|_| digits)?, item))
 }
-fn inline(text: &str) -> String {
+fn inline(text: &str, links: &saved::Links) -> String {
     let (mut out, mut rest) = (String::new(), text);
     while let Some(at) = rest.find(['`', '*', '[', '{', '!']) {
-        out.push_str(&prose(&rest[..at]));
+        out.push_str(&links.prose(prose(&rest[..at])));
         rest = &rest[at..];
-        let (html, used) = span(rest).unwrap_or_else(|| (rest[..1].into(), 1));
+        let (html, used) = span(rest, links).unwrap_or_else(|| (rest[..1].into(), 1));
         out.push_str(&html);
         rest = &rest[used..];
     }
-    out + &prose(rest)
+    out + &links.prose(prose(rest))
 }
 /// The span that starts here, and how many bytes of the text it takes.
-fn span(text: &str) -> Option<(String, usize)> {
+fn span(text: &str, links: &saved::Links) -> Option<(String, usize)> {
     let between = |open: &str, close: &str| {
         let (inner, _) = text.strip_prefix(open)?.split_once(close)?;
         (!inner.is_empty()).then_some((inner, open.len() + inner.len() + close.len()))
@@ -160,7 +164,9 @@ fn span(text: &str) -> Option<(String, usize)> {
     }
     if let Some((link, used)) = between("[[", "]]") {
         let (slug, label) = link.split_once('|').unwrap_or((link, link));
-        let path = if Ref::is_issue_key(slug) {
+        let path = if let Some(path) = links.path(slug) {
+            path
+        } else if Ref::is_issue_key(slug) {
             issue_path(slug)?
         } else {
             wiki_path(slug)?
@@ -211,6 +217,14 @@ fn span(text: &str) -> Option<(String, usize)> {
     }
     let (label, _) = between("[", "](")?;
     let (url, _) = text[label.len() + 3..].split_once(')')?;
+    if !label.contains(['[', ']'])
+        && let Some(path) = links.path(url)
+    {
+        return Some((
+            format!(r#"<a href="{path}">{}</a>"#, prose(label)),
+            label.len() + url.len() + 4,
+        ));
+    }
     let web = url.starts_with("https://") || url.starts_with("http://");
     (web && !label.contains(['[', ']']) && !url.contains(char::is_whitespace)).then(|| {
         (
@@ -247,16 +261,21 @@ pub(super) async fn enter(app: &Arc<App>, path: &str, request: Request) -> Respo
 }
 
 pub(super) async fn home(State(app): AppRef, request: Request) -> Response {
-    if let Some(n) = request
+    if let Some(key) = request
         .uri()
         .query()
         .into_iter()
         .flat_map(|query| query.split('&'))
         .find_map(|pair| pair.strip_prefix("t="))
-        .and_then(|n| n.parse::<u32>().ok())
-        .filter(|n| *n > 0)
+        .and_then(|s| {
+            s.parse::<u32>()
+                .ok()
+                .filter(|n| *n > 0)
+                .map(Ref::Issue)
+                .or_else(|| Ref::typed_key(s))
+        })
     {
-        return issue(State(app), Path(format!("Z-{n}")), request).await;
+        return issue(State(app), Path(key.to_string()), request).await;
     }
     let (parts, _) = request.into_parts();
     let run = async {
@@ -531,7 +550,7 @@ pub(super) async fn needs(
            JOIN actors who ON who.workspace_id=p.workspace_id AND who.id=p.author_id
            LEFT JOIN issues i ON i.workspace_id=p.workspace_id AND i.id=p.target_id AND p.op IN ('issue.update','issue.transition') AND {known}
              WHERE p.workspace_id=$1 AND p.reviewer_id=$2 AND p.archived_at IS NULL
-             AND p.state='pending' AND p.expires_at>now()
+             AND p.state='pending' AND (p.expires_at IS NULL OR p.expires_at>now())
          ) waiting ORDER BY at DESC,id LIMIT $5",
         // What was asked about an issue outlives it. Only an issue that is not for them closes it.
         known = format!("{}<2", standing_sql("'issue'", "i.id"))
@@ -725,6 +744,39 @@ pub(super) async fn wiki_post(
     run.await.unwrap_or_else(unread)
 }
 
+// A draft has no live issue number. Its old number still names the proposal
+// after approval, when the new issue may have a different number and audience.
+async fn draft_bookmark(tx: &mut Tx<'_>, viewer: &Viewer, key: Ref) -> Result<Response, ErrorCode> {
+    let (table, name) = match key {
+        Ref::Issue(n) => ("task#number", n.to_string()),
+        Ref::IssueKey(name) => ("task#key", name),
+        _ => return Err(ErrorCode::NotFound),
+    };
+    let row: Option<(Id, Id, bool)> = sqlx::query_as(
+        "SELECT p.id,p.target_id,p.state='accepted' FROM migration_map m
+         JOIN proposals p ON p.workspace_id=m.workspace_id AND m.target_ref='proposal:'||p.id
+         WHERE m.workspace_id=$1 AND m.source_table=$2 AND m.source_id=$3
+           AND p.kind='draft' AND p.op='issue.create' AND p.archived_at IS NULL
+           AND (p.state='accepted' OR (p.state='pending' AND p.reviewer_id=$4
+                AND (p.expires_at IS NULL OR p.expires_at>now())))",
+    )
+    .bind(viewer.workspace)
+    .bind(table)
+    .bind(name)
+    .bind(viewer.actor)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let (proposal, issue, accepted) = row.ok_or(ErrorCode::NotFound)?;
+    if !accepted {
+        return Ok(redirect(&format!("/approve/{proposal}")));
+    }
+    if !zack_core::access::visible(tx, viewer, "issue", issue).await? {
+        return Err(ErrorCode::NotFound);
+    }
+    Ok(redirect(&format!("/issues/{issue}")))
+}
+
 pub(super) async fn issue(
     State(app): AppRef,
     Path(id): Path<String>,
@@ -739,8 +791,11 @@ pub(super) async fn issue(
                     let p = caller.principal;
                     let mut tx = app.scoped(p.workspace, p.actor).await?;
                     let viewer = Viewer::load(&mut tx, p).await?;
-                    let (_, id) = zack_core::access::resolve(&mut tx, &viewer, &key).await?;
-                    return Ok(redirect(&format!("/issues/{id}")));
+                    return match zack_core::access::resolve(&mut tx, &viewer, &key).await {
+                        Ok((_, id)) => Ok(redirect(&format!("/issues/{id}"))),
+                        Err(ErrorCode::NotFound) => draft_bookmark(&mut tx, &viewer, key).await,
+                        Err(code) => Err(code),
+                    };
                 }
                 let id = id.parse().map_err(|_| ErrorCode::NotFound)?;
                 issue_page(&app, &caller, id, all(&parts), 200, None, "").await
@@ -985,13 +1040,22 @@ pub(super) async fn issue_page(
 /// Only server paths are links. A supplied label or quote is always plain text.
 fn citation(
     fact: &Fact,
+    links: &saved::Links,
     parents: &std::collections::HashMap<String, Id>,
     fallback: &str,
     full: bool,
 ) -> String {
     let reference = fact.source_ref.to_string();
     let label = cut(fact.source.as_deref().unwrap_or(fallback), 400);
+    let legacy = fact.source.as_deref().and_then(|s| links.path(s.trim()));
     let path = match &fact.source_ref {
+        Ref::Object { kind, id } if kind == "saved" => Some(format!("/wiki/saved/{id}")),
+        _ if legacy.is_some() => legacy,
+        Ref::Object { kind, id }
+            if kind == "page" && *id == fact.page && label.starts_with("Saved chat, ") =>
+        {
+            None
+        }
         Ref::Object { kind, id } if kind == "page" => Some(format!("/wiki/{id}")),
         Ref::Object { kind, id } if kind == "issue" => Some(format!("/issues/{id}")),
         Ref::Object { kind, id } if kind == "actor" => Some(format!("/people/{id}")),
@@ -1074,9 +1138,10 @@ async fn wiki_page(
     let p = caller.principal;
     let mut tx = app.scoped(p.workspace, p.actor).await?;
     let (name, tool) = actor(&mut tx, p.workspace, page.author).await?;
+    let links = saved::Links::load(&mut tx, caller, &page.markdown, &known.items).await?;
     drop(tx);
     let mut text = Bounded::new(room(18_000));
-    markdown(&page.markdown, &mut text);
+    linked_markdown(&page.markdown, &mut text, &links);
     let mut main = format!(
         "<article class=\"card\"><div class=\"top\"><code>{}</code><span>Updated {} by {}{}{}</span></div><h1>{}</h1>{}{}</article>",
         cut(&page.slug, 120),
@@ -1094,7 +1159,12 @@ async fn wiki_page(
         .map(|at| format!("Last checked {}", at.format("%b %-d, %Y")))
         .unwrap_or_else(|| "Not checked".into());
     let (fixed, toggle, label) = if review.is_some_and(|r| r.fixed) {
-        (" · Fixed · Agents can only suggest edits", "unfix", "Unfix")
+        let status = if page.scope == zack_proto::Scope::Private {
+            " · Fixed · Only people can edit this private page"
+        } else {
+            " · Fixed · Agents can only suggest edits"
+        };
+        (status, "unfix", "Unfix")
     } else {
         ("", "fix", "Fix page")
     };
@@ -1134,9 +1204,9 @@ async fn wiki_page(
         let kind = serde_json::to_value(fact.kind).map_err(|_| ErrorCode::Unavailable)?;
         facts.push(&format!(
             "<li><div><span>{}<small>Since {} · {}</small></span><span class=\"chip\">{}</span></div></li>",
-            cut(&fact.text, 800),
+            links.prose(cut(&fact.text, 800)),
             fact.valid_from.format("%b %-d, %Y"),
-            citation(fact, &parents, fallback, full),
+            citation(fact, &links, &parents, fallback, full),
             words(kind.as_str().unwrap_or_default())
         ));
     }
@@ -1175,7 +1245,13 @@ mod tests {
             "author":id,"valid_from":"2026-01-01T00:00:00Z"
         }))
         .unwrap();
-        let html = citation(&fact, &Default::default(), "Guide", false);
+        let html = citation(
+            &fact,
+            &Default::default(),
+            &Default::default(),
+            "Guide",
+            false,
+        );
         assert!(html.contains(&format!("href=\"/wiki/{id}\"")));
         assert!(html.contains("&lt;b&gt;Notes&lt;/b&gt;"));
         assert!(html.contains("A &amp; B"));
@@ -1196,6 +1272,7 @@ mod tests {
     #[test]
     fn markdown_shows_v1_picture_width_and_allows_empty_captions() {
         let url = "/api/v1/files/00000000-0000-4000-8000-000000000001";
+        let inline = |s: &str| inline(s, &Default::default());
         let html = inline(&format!(r#"![a]({url} "=480") ![]({url}) end"#));
         assert_eq!(
             html,

@@ -3,12 +3,13 @@
 //! The source is read in one read-only snapshot. Every v1 row is mapped in memory first, so a dry
 //! run finds the same problems as the real one. Applying writes everything in one transaction and
 //! remembers each source row in `migration_map`, which makes a second run a no-op.
-//! Reports name ids, tables and counts. They never carry a title, an address or a value.
+//! Reports name ids, tables, chat apps and counts. They never carry titles or transcripts.
 //!
 //! What v2 keeps in another shape than v1, and the archive of what it has no place for, is in
 //! [`rest`]. It also completes a workspace that an earlier importer brought over.
 
 mod archive;
+mod chats;
 mod extensions;
 mod files;
 mod issue_keys;
@@ -50,6 +51,8 @@ pub struct MigrationReport {
     /// True only after a commit. Blockers leave the target untouched.
     pub applied: bool,
     pub tables: BTreeMap<String, TableReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_chats: Option<chats::Report>,
     /// Tables that stay behind in v1, with the rows they hold.
     pub excluded: BTreeMap<String, u64>,
     pub next_issue_number: u32,
@@ -297,6 +300,9 @@ async fn read(
     }
     extensions::prepare(&mut values, report)?;
     let tables: HashSet<String> = tables.into_iter().collect();
+    if tables.contains("source") {
+        values.insert("source", chats::read(connection, &tables).await?);
+    }
     let finished = if tables.contains("event") {
         finished(connection).await?
     } else {
@@ -754,7 +760,7 @@ impl Mapper<'_> {
                 let row = json!({
                     "id":proposal,"created_at":t["created_at"],"updated_at":t["updated_at"],"rev":1,"kind":"draft",
                     "target_id":id,"base_rev":0,"op":"issue.create","frozen_input":frozen,"evidence":evidence,
-                    "author_id":creator,"reviewer_id":reviewer,"state":"pending","expires_at":expires,
+                    "author_id":creator,"reviewer_id":reviewer,"state":"pending","expires_at":(!t["expires_at"].is_null()).then_some(expires),
                 });
                 let target = object("proposal", proposal);
                 self.push("task", t, id, "proposals", target, row);
@@ -1118,10 +1124,17 @@ impl Mapper<'_> {
                 let id = v["id"].as_str().map(str::to_owned);
                 (time(v, "at"), time(v, "created_at"), id)
             });
-            if markdown.len() > 256 * 1024 || history.iter().any(|v| compile(v).len() > 256 * 1024)
-            {
-                self.report
-                    .block("doc", &id.to_string(), "its text is larger than 256 KiB");
+            let (limit, size) = if d["archived_at"].is_null() {
+                (256 * 1024, "256 KiB")
+            } else {
+                (1024 * 1024, "1 MiB")
+            };
+            if markdown.len() > limit || history.iter().any(|v| compile(v).len() > limit) {
+                self.report.block(
+                    "doc",
+                    &id.to_string(),
+                    &format!("its text or a version is larger than {size}"),
+                );
                 continue;
             }
             pages.insert(id);
@@ -1638,6 +1651,8 @@ async fn run(
             compare(&mut tx, &mut report, items, contacts_only, &plan).await?;
         }
         None => {
+            let mut items = items;
+            chats::reconcile(None, &mut report, &mut items).await?;
             for item in items.iter().filter(|i| !i.table.is_empty()) {
                 report
                     .tables
@@ -1736,6 +1751,7 @@ fn map<'a>(
     mapper.contacts()?;
     let actors = extensions::check_access(&mut mapper)?;
     if !contacts_only {
+        chats::map(&mut mapper);
         extensions::map(&mut mapper)?;
     }
     let mut archive = archive::plan(&mapper, source);
@@ -1788,6 +1804,8 @@ async fn compare(
     .map_err(|e| fail("reading earlier imports", &e))?;
     let known: HashMap<(String, String), Vec<u8>> =
         known.into_iter().map(|(t, id, d)| ((t, id), d)).collect();
+    let mut items = items;
+    chats::reconcile(Some(tx), report, &mut items).await?;
     let (mut fresh, mut rotations) = (vec![], vec![]);
     for item in items {
         let earlier = known.get(&(item.source.to_owned(), item.id.clone()));
@@ -2098,6 +2116,10 @@ async fn put(
         row["workspace_id"] = json!(workspace);
         if item.table == "files" {
             files::copy(tx, snapshot, row)
+                .await
+                .map_err(|e| fail(&what, &e))?;
+        } else if item.table == "saved_chats" {
+            chats::copy(tx, snapshot, row)
                 .await
                 .map_err(|e| fail(&what, &e))?;
         } else if !item.table.is_empty() && item.table != "migration_map" {

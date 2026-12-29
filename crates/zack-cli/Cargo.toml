@@ -12,6 +12,7 @@ ed25519-dalek.workspace = true
 hex.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
 rand.workspace = true
+regress = { version = "0.12", features = ["utf16"] }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +24,7 @@ unicode-normalization = "0.1"
 uuid.workspace = true
 yaml-rust2.workspace = true
 zack-proto.workspace = true
+zack-credentials.workspace = true
 zeroize.workspace = true
 zack-core = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }

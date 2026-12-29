@@ -2447,3 +2447,146 @@ async fn due_pages_count_only_visible_open_pages_on_every_call() {
     assert_eq!(remaining.items[0].id, b.id);
     w.done().await;
 }
+
+#[tokio::test]
+async fn page_list_resolves_visible_parents_before_filtering_and_paging() {
+    let w = World::new().await;
+    let root = w
+        .save(w.ada, private("book", "Private book", "Hidden"))
+        .await;
+    let child = w
+        .page(w.ada, "book/map", "Map", "Not listed in summaries")
+        .await;
+    let leaf = w.page(w.ada, "book/map/key", "Legend", "Details").await;
+    let draft = w
+        .save(w.ada, private("book/draft", "Draft", "Details"))
+        .await;
+    let gone = w.page(w.ada, "book/old", "Old", "Details").await;
+    w.save(
+        w.ada,
+        PageSaveInput {
+            archived: Some(true),
+            ..edit(&gone)
+        },
+    )
+    .await;
+    write!(
+        w,
+        w.ada,
+        pages::review,
+        PageReviewInput {
+            id: child.id,
+            expected: child.rev,
+            action: PageAction::Check
+        }
+    )
+    .unwrap();
+    let all = PageListInput {
+        parent: None,
+        changed_since: None,
+        cursor: None,
+        limit: None,
+    };
+    let by_parent = |parent| PageListInput {
+        parent: Some(parent),
+        ..all.clone()
+    };
+    for who in [w.bob, w.agent] {
+        let visible = read!(w, who, pages::list, all.clone()).unwrap();
+        assert_eq!(visible.total_count, 2);
+        assert_eq!(
+            visible
+                .items
+                .iter()
+                .find(|p| p.id == child.id)
+                .unwrap()
+                .parent,
+            None
+        );
+        assert_eq!(
+            visible
+                .items
+                .iter()
+                .find(|p| p.id == leaf.id)
+                .unwrap()
+                .parent,
+            Some(child.id)
+        );
+        for parent in [root.id, Uuid::new_v4()] {
+            assert_eq!(
+                read!(w, who, pages::list, by_parent(parent))
+                    .unwrap()
+                    .total_count,
+                0
+            );
+        }
+    }
+    let delegated = w.connect(w.agent, "'private'").await;
+    let listing = read!(w, delegated, pages::list, all.clone()).unwrap();
+    assert_eq!(listing.total_count, 4);
+    let summary = listing.items.iter().find(|p| p.id == draft.id).unwrap();
+    assert_eq!(
+        summary,
+        &PageSummary {
+            id: draft.id,
+            rev: draft.rev,
+            slug: draft.slug.clone(),
+            title: draft.title.clone(),
+            parent: Some(root.id),
+            scope: Scope::Private,
+            updated_at: draft.updated_at
+        }
+    );
+    let query = PageListInput {
+        limit: Some(1),
+        ..by_parent(root.id)
+    };
+    let first = read!(w, delegated, pages::list, query.clone()).unwrap();
+    assert_eq!(first.total_count, 2);
+    assert!(first.cursor.is_some());
+    let next = PageListInput {
+        cursor: first.cursor,
+        ..query
+    };
+    for changed in [
+        PageListInput {
+            parent: None,
+            ..next.clone()
+        },
+        PageListInput {
+            changed_since: Some(child.updated_at),
+            ..next.clone()
+        },
+    ] {
+        assert_eq!(
+            read!(w, delegated, pages::list, changed),
+            Err(ErrorCode::CursorExpired)
+        );
+    }
+    assert_eq!(
+        read!(w, w.ada, pages::list, next.clone()),
+        Err(ErrorCode::CursorExpired)
+    );
+    let second = read!(w, delegated, pages::list, next).unwrap();
+    assert_eq!(second.total_count, 2);
+    assert_eq!(second.cursor, None);
+    assert_eq!(
+        [first.items[0].id, second.items[0].id],
+        [child.id.min(draft.id), child.id.max(draft.id)]
+    );
+    let changed = PageListInput {
+        changed_since: Some(child.updated_at),
+        ..by_parent(root.id)
+    };
+    let newer = read!(w, w.ada, pages::list, changed).unwrap();
+    assert_eq!(newer.total_count, 1);
+    assert_eq!(newer.items[0].id, draft.id);
+    let shared = w.page(w.bob, "book", "Shared book", "Text").await;
+    assert_eq!(
+        read!(w, w.ada, pages::list, by_parent(shared.id))
+            .unwrap()
+            .total_count,
+        2
+    );
+    w.done().await;
+}

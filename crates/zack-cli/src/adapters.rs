@@ -568,14 +568,14 @@ fn install_client(
     Ok(outcome)
 }
 
-/// Installs the base skill once per distinct root. A file with other content stays as it is
+/// Installs each supported skill once per distinct root. A file with other content stays as it is
 /// unless an earlier `zack connect` wrote exactly that content.
 pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
     let gemini = homes.home.join(".gemini");
     let opencode = homes.config.join("opencode");
     let mut seen = BTreeSet::new();
     let mut reports = vec![];
-    for (name, marker, root) in [
+    let clients = [
         (
             "Claude Code skill",
             &homes.claude,
@@ -584,17 +584,37 @@ pub fn install_skills(homes: &Homes, receipt: &Receipt) -> Vec<Report> {
         ("Codex skill", &homes.codex, homes.codex.join("skills")),
         ("Antigravity skill", &gemini, gemini.join("config/skills")),
         ("OpenCode skill", &opencode, opencode.join("skills")),
-    ] {
-        if !marker.is_dir() {
-            continue;
-        }
-        let dir = root.join("zack");
+    ];
+    let skills: &[(&str, &[u8])] = &[
+        ("zack", zack_proto::BASE_SKILL_MD.as_bytes()),
+        (
+            "save",
+            include_bytes!("../../../docs/agents/skills/save/SKILL.md"),
+        ),
+        (
+            "save-asap",
+            include_bytes!("../../../docs/agents/skills/save-asap/SKILL.md"),
+        ),
+    ];
+    for (name, dir, skill) in clients
+        .into_iter()
+        .filter(|(_, marker, _)| marker.is_dir())
+        .flat_map(|(name, marker, root)| {
+            let supported = if marker == &homes.claude || marker == &homes.codex {
+                skills
+            } else {
+                &skills[..1]
+            };
+            supported
+                .iter()
+                .map(move |&(folder, skill)| (name, root.join(folder), skill))
+        })
+    {
         let result = receipt.folder(&dir).and_then(|()| {
             let path = os::canonicalize(&dir).at("cannot open")?.join("SKILL.md");
             if !seen.insert(path.clone()) {
                 return Ok(None);
             }
-            let skill = zack_proto::BASE_SKILL_MD.as_bytes();
             // Somebody else put the same words there.
             let outcome = match fs::read(&path) {
                 Ok(old) if old == skill => Outcome::Unchanged,

@@ -1,6 +1,11 @@
 //! End-to-end flows against a local HTTP server that checks every installation proof.
 //! Homes and stores are temporary. Nothing here reads or writes the real user configuration.
 #![allow(clippy::disallowed_methods)]
+#[cfg(target_os = "linux")]
+#[path = "common/keyring.rs"]
+mod keyring;
+#[path = "cli_flows/save.rs"]
+mod save;
 #[cfg(unix)]
 #[path = "common/script.rs"]
 mod script;
@@ -298,7 +303,8 @@ struct Bench {
 impl Bench {
     fn new() -> Self {
         let home = Temp::new();
-        let store = Store::open(home.0.join("z")).unwrap();
+        let mut store = Store::open(home.0.join("z")).unwrap();
+        store.file_store = true;
         Self {
             home,
             store,
@@ -326,6 +332,7 @@ impl Bench {
                 replica_seq: Seq::ZERO,
                 briefing_seq: Seq::ZERO,
                 signal_seq: Seq::ZERO,
+                credential_store: Some(zack_credentials::Storage::File),
                 refresh_unknown_since: None,
             })
             .unwrap();
@@ -365,6 +372,9 @@ impl Bench {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if self.store.file_store {
+            command.env("ZACK_CREDENTIAL_STORE", "file");
+        }
         system::prepare(&mut command);
         command
     }
@@ -844,6 +854,10 @@ async fn concurrent_refreshes_rotate_once() {
     let bench = Bench::new();
     let mock = bench.mock(rotating()).await;
     bench.sign_in(&mock.origin, 30);
+    check_rotation(&bench, &mock).await;
+}
+
+async fn check_rotation(bench: &Bench, mock: &Mock) {
     // Independent clients stand in for the daemon and MCP, real processes for the CLI.
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..12 {
@@ -1546,7 +1560,7 @@ fn base_skill_is_installed_byte_for_byte() {
             .iter()
             .filter(|r| r.outcome == Outcome::Installed)
             .count(),
-        2
+        6
     );
     assert!(
         reports
@@ -1559,13 +1573,29 @@ fn base_skill_is_installed_byte_for_byte() {
         let bytes = fs::read(path).unwrap();
         assert_eq!(bytes, zack_proto::BASE_SKILL_MD.as_bytes());
     }
+    for name in ["save", "save-asap"] {
+        for client in [".claude", ".codex"] {
+            let path = home
+                .0
+                .join(client)
+                .join("skills")
+                .join(name)
+                .join("SKILL.md");
+            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../docs/agents/skills")
+                .join(name)
+                .join("SKILL.md");
+            assert_eq!(fs::read(path).unwrap(), fs::read(source).unwrap());
+        }
+        assert!(!home.0.join(".gemini/config/skills").join(name).exists());
+    }
     let again = install_skills(&homes, &bench.store);
     assert_eq!(
         again
             .iter()
             .filter(|r| r.outcome == Outcome::Unchanged)
             .count(),
-        2
+        6
     );
     // A copy the user edited after installation is theirs.
     fs::write(&claude, "edited").unwrap();
@@ -2859,6 +2889,26 @@ async fn word_commands_reach_their_operations() {
         mock.op("request.wait")[0].json(),
         json!({"since":"5","seconds":0})
     );
+    let since = "2026-12-01T00:00:00Z";
+    assert!(
+        run(&[
+            "page",
+            "list",
+            "--parent",
+            &id.to_string(),
+            "--changed-since",
+            since,
+            "--limit",
+            "7"
+        ])
+        .await
+        .status
+        .success()
+    );
+    assert_eq!(
+        mock.op("page.list")[0].json(),
+        json!({"parent":id,"changed_since":since,"limit":7})
+    );
     let refused = run(&["issue", "transition", "Z-12", "--status", "todo"]).await;
     assert!(err(&refused).contains("--expected 4"), "{}", err(&refused));
     assert!(mock.op("issue.transition").is_empty());
@@ -3570,6 +3620,7 @@ async fn connect_ends_the_runner_of_version_one_and_keeps_its_files() {
         let mut command = bench.command(args);
         command
             .env_clear()
+            .env("ZACK_CREDENTIAL_STORE", "file")
             .env("HOME", &home.0)
             .env("ZACK_HOME", root)
             .env(

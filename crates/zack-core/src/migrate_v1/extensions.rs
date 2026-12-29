@@ -562,6 +562,12 @@ pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
     if mapper.source.tables.contains("ours_task_number") {
         aliases(mapper)?;
     }
+    let chats: HashSet<_> = mapper
+        .items
+        .iter()
+        .filter(|i| i.table == "saved_chats")
+        .filter_map(|i| uuid(&i.row, "id"))
+        .collect();
     for &(table, fields) in ARCHIVE {
         for row in mapper.source.rows(table) {
             let parts: Vec<_> = fields.iter().map(|f| &row[*f]).collect();
@@ -584,6 +590,15 @@ pub(super) fn map(mapper: &mut Mapper<'_>) -> Result<(), String> {
                 })
                 .transpose()?;
             let mut data = row.clone();
+            // A pending request or answer can copy a private transcript.
+            // Keep only the job details in the workspace archive.
+            if table == "ours_chore"
+                && row["subject"]["kind"] == "file"
+                && uuid(&row["subject"], "source").is_some_and(|id| chats.contains(&id))
+            {
+                data["request"] = Value::Null;
+                data["answer"] = Value::Null;
+            }
             mapper.report.rest.removed_secrets += archive::scrub(&mut data);
             let record = json!({"id":id,"source_table":table,"source_id":name,
                 "at":row["created_at"],"private_to":person,"data":data});
@@ -723,7 +738,7 @@ pub(super) async fn restore_keys(
 ) -> Result<u64, String> {
     let mut changed = 0;
     for (project, keys) in project_keys(source)? {
-        changed += super::import_issue_keys(
+        changed += super::issue_keys::restore(
             tx,
             workspace,
             project,
@@ -732,7 +747,10 @@ pub(super) async fn restore_keys(
             &keys.numbers,
         )
         .await
-        .map_err(super::code("restoring v1 project keys"))?;
+        .map_err(|(code, number)| match number {
+            Some(n) => format!("restoring v1 project {project} number {n}: {code:?}"),
+            None => format!("restoring v1 project {project} keys: {code:?}"),
+        })?;
     }
     Ok(changed)
 }

@@ -925,6 +925,25 @@ record! {
         pub fixed: bool,
         pub due: bool,
     }
+    /// Visible wiki pages in ID order, without their text.
+    pub struct PageListInput {
+        /// Return direct children of this visible page ID.
+        pub parent: Option<Id>,
+        /// Only pages updated after this instant.
+        pub changed_since: Option<Time>,
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    pub struct PageSummary {
+        pub id: Id,
+        pub rev: Rev,
+        pub slug: String,
+        pub title: String,
+        pub parent: Option<Id>,
+        pub scope: Scope,
+        pub updated_at: Time,
+    }
     pub struct PageDueInput {
         #[schemars(range(min = 1, max = 100))]
         pub limit: Option<u32>,
@@ -2064,10 +2083,10 @@ record! {
         #[schemars(length(max = 4000))]
         pub text: String,
         pub source_ref: Ref,
-        /// A short label for the source. Defaults to its title when recorded.
+        /// Defaults to the source title. For saved:<id>, only chat readers see its title.
         #[schemars(length(min = 1, max = 400))]
         pub source: Option<String>,
-        /// Exact words from the source title or text.
+        /// Exact words from the source. For saved:<id>, quote only the transcript.
         #[schemars(length(min = 1, max = 4000))]
         pub quote: Option<String>,
         pub valid_from: Time,

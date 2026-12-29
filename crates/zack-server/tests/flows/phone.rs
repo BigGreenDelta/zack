@@ -18,6 +18,31 @@ impl Lab {
 }
 
 #[tokio::test]
+async fn fixed_pages_explain_when_agents_can_suggest_edits() {
+    let lab = Lab::new().await;
+    let (owner, cookie) = lab.owner().await;
+    for scope in ["private", "workspace"] {
+        let id = lab.put_page(owner, scope, "Plans", scope, "June").await;
+        lab.browser_op(
+            &cookie,
+            "page.review",
+            &json!({"id":id,"expected":"1","action":"fix"}),
+        )
+        .await
+        .is(200);
+        let page = lab.get(&format!("/wiki/{id}"), &cookie).await.is(200);
+        assert_eq!(
+            page.body.contains("Agents can only suggest edits"),
+            scope == "workspace"
+        );
+        assert_eq!(
+            page.body.contains("Only people can edit this private page"),
+            scope == "private"
+        );
+    }
+}
+
+#[tokio::test]
 async fn one_list_finds_issues_and_pages() {
     let lab = Lab::new().await;
     let (mara, cookie) = lab.owner().await;

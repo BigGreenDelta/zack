@@ -1,6 +1,6 @@
 //! Temporal facts with half-open validity `[valid_from, valid_until)`.
 use crate::{
-    Tx, index,
+    Tx, index, saved,
     scope::{self, Viewer, object_ref, open},
     wire::{
         Cursor, count, db, from_micros, instant, micros, nonblank, page_size, rev, unword, word,
@@ -109,11 +109,12 @@ pub async fn list(
     .await
     .map_err(db)?;
     let more = rows.len() > size;
-    let items = rows
+    let mut items = rows
         .into_iter()
         .take(size)
         .map(fact)
         .collect::<Result<Vec<_>, _>>()?;
+    saved::citations(tx, auth, &mut items).await?;
     Ok(List {
         cursor: items.last().filter(|_| more).map(|f| {
             cursor.encode(&[
@@ -134,6 +135,17 @@ pub async fn record(
     auth: AuthContext,
     input: FactRecordInput,
 ) -> Result<FactRecordOutput, ErrorCode> {
+    let mut output = record_for_log(tx, auth, input).await?;
+    saved::citations(tx, auth, std::slice::from_mut(&mut output)).await?;
+    Ok(output)
+}
+
+/// The dispatcher adds any private citation after writing the event and receipt.
+pub async fn record_for_log(
+    tx: &mut Tx<'_>,
+    auth: AuthContext,
+    input: FactRecordInput,
+) -> Result<FactRecordOutput, ErrorCode> {
     nonblank(&input.text)?;
     let (from, until) = (micros(input.valid_from), input.valid_until.map(micros));
     if input.text.chars().count() > 4000 || until.is_some_and(|u| u <= from) {
@@ -142,12 +154,7 @@ pub async fn record(
     let viewer = &Viewer::load(tx, auth).await?;
     let caller = scope::caller(tx, viewer).await?;
     let page = scope::resolve(tx, viewer, &object_ref("page", input.page)).await?;
-    let source = scope::resolve(tx, viewer, &input.source_ref).await?;
-    // A shared page must not republish what a private source says.
     let private = scope::is_private(tx, viewer.workspace, &page).await?;
-    if !private && scope::is_private(tx, viewer.workspace, &source).await? {
-        return Err(ErrorCode::Forbidden);
-    }
     if private && !caller.may_change_private(viewer) {
         return Err(ErrorCode::Forbidden);
     }
@@ -157,14 +164,31 @@ pub async fn record(
             return Err(ErrorCode::InvalidInput);
         }
     }
-    if let Some(quote) = &input.quote {
-        nonblank(quote)?;
-        if quote.chars().count() > 4000
-            || !(source.title.contains(quote) || source.body.contains(quote))
-        {
-            return Err(ErrorCode::InvalidInput);
+    let (reference, label, quote) = if let Some(chat) = saved::id(&input.source_ref) {
+        let verified = saved::verify(tx, viewer, chat, input.quote.as_deref()).await?;
+        if caller.kind == ActorKind::Agent {
+            crate::pages::direct(tx, viewer, &caller, input.page).await?;
         }
-    }
+        verified
+    } else {
+        let source = scope::resolve(tx, viewer, &input.source_ref).await?;
+        if !private && scope::is_private(tx, viewer.workspace, &source).await? {
+            return Err(ErrorCode::Forbidden);
+        }
+        if let Some(quote) = &input.quote {
+            nonblank(quote)?;
+            if quote.chars().count() > 4000
+                || !(source.title.contains(quote) || source.body.contains(quote))
+            {
+                return Err(ErrorCode::InvalidInput);
+            }
+        }
+        (
+            source.canonical(),
+            input.source.unwrap_or(source.title),
+            input.quote,
+        )
+    };
     let taken: Option<bool> = sqlx::query_scalar(&format!(
         "SELECT {}<2 FROM memory_facts f WHERE f.workspace_id=$1 AND f.id=$3",
         scope::standing("'fact'", "f.id", "$2", "$2")
@@ -197,18 +221,20 @@ pub async fn record(
     .bind(viewer.actor)
     .bind(&input.text)
     .bind(word(input.kind))
-    .bind(source.canonical().to_string())
+    .bind(reference.to_string())
     .bind(from)
     .bind(until)
-    .bind(input.source.unwrap_or(source.title))
-    .bind(input.quote)
+    .bind(label)
+    .bind(quote)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
     for id in old.into_iter().chain([id]) {
         index::refresh(tx, viewer.workspace, EntityKind::Fact, id).await?;
     }
-    fact(row)
+    let mut output = fact(row)?;
+    saved::neutral(&mut output);
+    Ok(output)
 }
 
 /// Closes the predecessor at the successor's start. Its text never changes.

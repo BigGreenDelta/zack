@@ -16,6 +16,7 @@ permissions:
   contents: read
 
 env:
+  ZACK_CREDENTIAL_STORE: file
   CARGO_TERM_COLOR: always
   RUSTUP_TOOLCHAIN: "1.100.1"
 
@@ -64,10 +65,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2 # only main writes, so its set is not pushed out
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The two tests of `zack export` need Postgres and a server. The job `test` has both.
+      # The three tests of `zack export` need Postgres and a server. The job `test` has both.
       - run: >-
           cargo test --locked -p zack-cli --no-fail-fast -- --test-threads=4
           --skip a_half_export_never_takes_the_final_name --skip the_folder_reads_without_zack_and_is_complete
+          --skip open_ended_drafts_have_no_deadline_in_the_export_or_list
 
   test:
     runs-on: ubuntu-24.04
@@ -98,7 +100,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev
+            mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev dbus-daemon gnome-keyring libglib2.0-bin
+      - run: scripts/test-keyring.sh
       - uses: actions/cache@v5
         with:
           path: ~/search-model

@@ -37,7 +37,20 @@ pub async fn import_issue_keys(
     previous: &[String],
     numbers: &[(Id, u32)],
 ) -> Result<u64, ErrorCode> {
-    validate_issue_prefixes(current, previous).map_err(|_| ErrorCode::InvalidInput)?;
+    restore(tx, workspace, project, current, previous, numbers)
+        .await
+        .map_err(|(code, _)| code)
+}
+
+pub(super) async fn restore(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    project: Id,
+    current: Option<&str>,
+    previous: &[String],
+    numbers: &[(Id, u32)],
+) -> Result<u64, (ErrorCode, Option<u32>)> {
+    validate_issue_prefixes(current, previous).map_err(|_| (ErrorCode::InvalidInput, None))?;
     let mut changed = 0;
     // Insert exact pairs only. A different issue with this number, or a different
     // number for this issue in the same project, fails the unique constraint.
@@ -53,7 +66,7 @@ pub async fn import_issue_keys(
         .bind(i64::from(number))
         .execute(&mut **tx)
         .await
-        .map_err(db)?
+        .map_err(|e| (db(e), Some(number)))?
         .rows_affected();
     }
     // Choose the current prefix last, so automatic numbering starts above the import.
@@ -71,7 +84,7 @@ pub async fn import_issue_keys(
         .bind(prefix)
         .execute(&mut **tx)
         .await
-        .map_err(db)?
+        .map_err(|e| (db(e), None))?
         .rows_affected();
         changed += added;
         if added > 0 && current == Some(prefix) {
@@ -83,11 +96,13 @@ pub async fn import_issue_keys(
             .bind(prefix)
             .execute(&mut **tx)
             .await
-            .map_err(db)?;
+            .map_err(|e| (db(e), None))?;
         }
     }
     if changed > 0 {
-        zack_memory::index::revisit_project_keys(tx, workspace, project).await?;
+        zack_memory::index::revisit_project_keys(tx, workspace, project)
+            .await
+            .map_err(|e| (e, None))?;
     }
     Ok(changed)
 }

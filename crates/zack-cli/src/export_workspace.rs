@@ -87,9 +87,9 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
     };
     let mut target = "/api/v1/sync?since=0&limit=200".to_owned();
     loop {
-        let page: Listing =
+        let mut page: Listing =
             serde_json::from_slice(&client.get(&target).await?).map_err(|_| unreadable())?;
-        for row in &page.objects {
+        for row in &mut page.objects {
             data.add(row)?;
         }
         if !page.more {
@@ -181,7 +181,13 @@ impl Data {
             }),
         })
     }
-    fn add(&mut self, row: &Value) -> Result<()> {
+    fn add(&mut self, row: &mut Value) -> Result<()> {
+        if row["kind"] == "proposal"
+            && row["data"]["expires_at"] == json!(zack_proto::NO_DEADLINE)
+            && let Some(data) = row["data"].as_object_mut()
+        {
+            data.remove("expires_at");
+        }
         let id = row["id"].as_str().and_then(|id| id.parse().ok());
         let (Some(kind), Some(id)) = (row["kind"].as_str(), id) else {
             return Err(unreadable());
@@ -280,7 +286,11 @@ impl Book {
         for (id, place) in &projects {
             write(root, place, &self.project(data, *id, place)?)?;
         }
-        write(root, "memory/facts.md", &self.facts(data)?)?;
+        write(
+            root,
+            "memory/facts.md",
+            &self.facts(data, &client.profile().origin)?,
+        )?;
         let counts = [
             count(issues.len(), "issue"),
             count(projects.len(), "project"),
@@ -701,7 +711,7 @@ impl Book {
         Ok(text)
     }
 
-    fn facts(&self, data: &Data) -> Result<String> {
+    fn facts(&self, data: &Data, origin: &str) -> Result<String> {
         let mut pages: BTreeMap<Id, Vec<Fact>> = BTreeMap::new();
         for row in data.each::<Fact>("fact") {
             let (_, fact) = row?;
@@ -729,6 +739,17 @@ impl Book {
                 }
                 let reference = fact.source_ref.to_string();
                 let source = match (&fact.source, self.refs.get(&reference)) {
+                    (Some(label), _) if reference.starts_with("saved:") => format!(
+                        "[{}]({origin}/wiki/saved/{})",
+                        plain(label),
+                        &reference[6..]
+                    ),
+                    (Some(label), _)
+                        if label.starts_with("Saved chat, ")
+                            && reference == format!("page:{page}") =>
+                    {
+                        plain(label)
+                    }
                     (Some(label), Some((_, place))) => link(&plain(label), from, place),
                     (Some(label), None) => format!("{} ({})", plain(label), plain(&reference)),
                     (None, _) => self.source(from, &reference),

@@ -322,6 +322,7 @@ impl Cli {
         command
             .args(args)
             .env_clear()
+            .env("ZACK_CREDENTIAL_STORE", "file")
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home.0)
             .env("ZACK_HOME", self.home.0.join("zack"))
@@ -437,6 +438,41 @@ fn beside(home: &Path) -> Vec<String> {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.contains("backup"))
         .collect()
+}
+
+#[tokio::test]
+async fn open_ended_drafts_have_no_deadline_in_the_export_or_list() {
+    let stack = Stack::new().await;
+    let mara = stack.sign_in(OWNER).await;
+    let cli = stack.cli(&mara, "Laptop", true).await;
+    let client = cli.client();
+    let draft = json!({"id":Id::new_v4(),"mode":"draft","fields":{"title":"Review the map"},
+        "evidence":{"note":"Route changed","source_ref":format!("actor:{}", mara.actor)}});
+    let staged = client.call_op("issue.create", &draft, None).await.unwrap();
+    let id: Id = serde_json::from_value(staged.data()["id"].clone()).unwrap();
+    let before = cli.run(&["proposal", "list"]).await;
+    let listed: Value = serde_json::from_slice(&before.stdout).unwrap();
+    assert_eq!(
+        listed["data"]["items"][0]["expires_at"],
+        staged.data()["expires_at"]
+    );
+    sqlx::query("UPDATE proposals SET expires_at=NULL WHERE workspace_id=$1 AND id=$2")
+        .bind(stack.ws)
+        .bind(id)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    cli.export(&["backup"]).await;
+    let rows: Value =
+        serde_json::from_slice(&fs::read(cli.home.0.join("backup/data/proposal.json")).unwrap())
+            .unwrap();
+    let output = cli.run(&["proposal", "list"]).await;
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let list: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for item in [&rows[0]["data"], &list["data"]["items"][0]] {
+        assert_eq!(item["id"], json!(id));
+        assert!(item.get("expires_at").is_none());
+    }
 }
 
 #[tokio::test]
@@ -558,6 +594,11 @@ async fn the_folder_reads_without_zack_and_is_complete() {
             "valid_from": "2027-01-04T09:00:00Z" }),
     )
     .await;
+
+    let chat=mara.op("saved.add",json!({"app":"Editor","session":"launch","part":1,"title":"Hidden meeting","text":"orchard calendar"})).await;
+    let cid = chat["id"].as_str().unwrap();
+    mara.op("fact.record",json!({"id":Id::new_v4(),"page":page,"kind":"decision","text":"Published plan",
+        "source_ref":format!("saved:{cid}"),"quote":"orchard calendar","valid_from":"2026-12-03T00:00:00Z"})).await;
 
     // What only an older version, a proof, an answer or a contact's note still says.
     let policy = mara
@@ -707,6 +748,9 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         assert!(project_readme.contains(line), "{line}\n{project_readme}");
     }
     let (_, facts) = read(&out, "memory/facts.md");
+    assert!(facts.contains("[Hidden meeting]("));
+    assert!(facts.contains(&format!("/wiki/saved/{cid})")));
+    assert!(facts.contains("orchard calendar"));
     for line in [
         "## [Deploy](../wiki/ops/deploy.md)",
         "- **Decision** · ",
@@ -865,6 +909,11 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         .map(|bytes| text(bytes))
         .collect();
     assert!(!without.contains("Mara keeps this"));
+    assert!(without.contains("Published plan"));
+    assert!(without.contains("Saved chat, "));
+    for hidden in [cid, "Hidden meeting", "orchard calendar"] {
+        assert!(!without.contains(hidden));
+    }
     assert!(without.contains("Fix the printer"));
 
     // An issue that changes under the export keeps no proof that may belong to another state.

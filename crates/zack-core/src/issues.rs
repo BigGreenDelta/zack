@@ -488,7 +488,7 @@ const LIST: &str = concat!(
          f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,NULL,NULL,
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x)
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
-       WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
+       WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND (p.expires_at IS NULL OR p.expires_at>clock_timestamp())
          AND ($2 IN (p.author_id,p.reviewer_id) OR ($4 AND $3 IN (p.reviewer_id,", human_of!("p.workspace_id", "p.author_id"), ")))
      ), found AS (
        SELECT *,array_position(ARRAY['urgent','high','medium','low','none'],priority) AS rank,count(*) OVER () AS total
@@ -2030,7 +2030,7 @@ fn proposal(row: &PgRow) -> Result<Proposal, ErrorCode> {
     let op: ProposalOp = row.code("op")?;
     let frozen: serde_json::Value = row.get("frozen_input");
     let mut state: ProposalState = row.code("state")?;
-    if state == ProposalState::Pending && row.get::<bool, _>("due") {
+    if state == ProposalState::Pending && row.get::<Option<bool>, _>("due") == Some(true) {
         state = ProposalState::Expired;
     }
     Ok(Proposal {
@@ -2051,7 +2051,9 @@ fn proposal(row: &PgRow) -> Result<Proposal, ErrorCode> {
             ProposalOp::LabelSave => TypedInput::LabelSave(unjson(frozen)?),
         }),
         evidence: row.document("evidence")?,
-        expires_at: row.get("expires_at"),
+        expires_at: row
+            .get::<Option<Time>, _>("expires_at")
+            .unwrap_or(NO_DEADLINE),
     })
 }
 /// The frozen input repeats the proof of its proposal.

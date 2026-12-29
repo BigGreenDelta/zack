@@ -230,6 +230,8 @@ The commands need `pg_dump` and `pg_restore` 18, for example from the `postgres:
 
 The first released importer gave every old version and name of a page the audience the page has today. In v1 pages could begin as drafts, and nothing in the imported rows proves which of the old ones were ever published. It also left behind contacts and what v2 keeps in another shape. The release with migrations `0009` and `0025` repairs the first, a command the second.
 
+Keep the v1 copy. If `migrate-v1-rest` lists personal chats under `not_possible`, run `migrate-v1` with that copy to import them. Deleted sessions stay deleted.
+
 The commands need the `zack` of the release that is deployed. Its image has the importer built in, other builds of `zack` say that they have no database access. Before the deployment, build that image from the release commit and run it from there. `V2_COPY` is the v1 copy the workspace was imported from, `SCRATCH` and `LIVE` are the owner logins of the two v2 databases, with the passwords in `~/.pgpass`. The helpers need `bash`, `jq` and `psql`. Keep one shell open for all steps:
 
 ```sh

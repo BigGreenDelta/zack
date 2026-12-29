@@ -45,7 +45,7 @@ const COPY: &str = "copy";
 pub(super) const IMPORT: &str = "import";
 pub(super) const REPAIR: &str = "repair";
 /// The migrations this command builds on, in order. Indexing comments also resolves project keys.
-const NEEDED: [(i64, &str); 6] = [
+const NEEDED: [(i64, &str); 7] = [
     (
         9,
         include_str!("../../../../migrations/0009_import_audience.sql"),
@@ -66,6 +66,10 @@ const NEEDED: [(i64, &str); 6] = [
     (
         9001,
         include_str!("../../../../migrations/9001_issue_keys.sql"),
+    ),
+    (
+        9011,
+        include_str!("../../../../migrations/9011_saved_chats.sql"),
     ),
 ];
 
@@ -599,12 +603,24 @@ pub async fn migrate_v1_rest(
         .items
         .into_iter()
         .partition(|i| super::of_contacts(i.source));
-    for item in &items {
+    let mut missing_chats = Vec::new();
+    for item in items {
         match known.remove(&(item.source.to_owned(), item.id.clone())) {
+            None if item.source == "source" => missing_chats.push(item),
             Some(digest) if digest[..] == item.digest => {}
             Some(_) => other += 1,
             None => new += 1,
         }
+    }
+    // Use the full import's deletion and ownership checks under the same lock.
+    super::chats::reconcile(Some(&mut tx), &mut read, &mut missing_chats).await?;
+    report.blockers.append(&mut read.blockers);
+    if !missing_chats.is_empty() {
+        report.impossible(
+            "personal chats need a full import, run migrate-v1",
+            "source",
+            missing_chats.len() as u64,
+        );
     }
     let gone = known.len();
     if other + new > 0 || gone > 0 {

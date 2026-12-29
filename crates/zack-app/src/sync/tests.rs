@@ -5062,3 +5062,39 @@ fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
     assert!(fact.byline.contains("decision"));
     assert!(fact.byline.contains("2026-03-01"));
 }
+
+#[test]
+fn a_saved_citation_only_links_when_the_replica_got_the_chat_reference() {
+    let chat = zack_proto::Id::new_v4();
+    let row = |kind: &str, id: &str, data| Row {
+        kind: kind.into(),
+        id: id.into(),
+        rev: "1".into(),
+        data,
+    };
+    for allowed in [true, false] {
+        let mut data = json!({"page":"one","source_ref":"page:one","source":"Saved chat, 29 Dec 2026","text":"Opening in June"});
+        if allowed {
+            data["source_ref"] = json!(format!("saved:{chat}"));
+            data["source"] = json!("Planning");
+            data["quote"] = json!("Next summer");
+        }
+        let rows = vec![
+            row("page", "one", json!({"slug":"notes","title":"Notes"})),
+            row("fact", "two", data),
+        ];
+        let db = project(rows, NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(), None);
+        let fact = &db.page("notes").unwrap().facts[0];
+        assert_eq!(fact.text, "Opening in June");
+        assert_eq!(fact.link, allowed.then_some(FactLink::Saved(chat)));
+        assert_eq!(fact.quote.as_deref(), allowed.then_some("Next summer"));
+        assert_eq!(
+            fact.source,
+            if allowed {
+                "Planning"
+            } else {
+                "Saved chat, 29 Dec 2026"
+            }
+        );
+    }
+}

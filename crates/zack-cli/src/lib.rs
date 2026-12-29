@@ -25,6 +25,7 @@ pub mod os;
 pub mod profile;
 pub mod proof;
 pub mod receipt;
+mod save;
 pub mod seat;
 pub mod setup;
 pub mod terms;
@@ -70,6 +71,9 @@ pub enum Command {
         /// Server to use. Default: the one this computer is connected to.
         #[arg(long)]
         url: Option<String>,
+        /// Allow plaintext credentials in this profile instead of the system keyring.
+        #[arg(long, value_parser = ["file"])]
+        store: Option<String>,
         /// Sign in with another account.
         #[arg(long)]
         switch: bool,
@@ -113,6 +117,8 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["foreground", "socket"])]
         install_service: bool,
     },
+    /// Save this Claude Code or Codex chat privately. Reads the note from the log.
+    Save(save::Args),
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
     /// Attach or download a file.
@@ -180,7 +186,7 @@ pub enum Command {
     /// list, save.
     #[command(override_help = commands::namespace_help("project"))]
     Project(OpArgs),
-    /// get, save, history.
+    /// list, get, save, history.
     #[command(override_help = commands::namespace_help("page"))]
     Page(OpArgs),
     /// list, record.
@@ -472,6 +478,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
     };
     match cli.command {
         Command::Connect {
+            store: storage,
             url,
             switch,
             json,
@@ -479,7 +486,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             label,
         } => {
             let homes = adapters::Homes::from_env()?;
-            let store = Store::from_env_for_setup(&homes.home)?;
+            let mut store = Store::from_env_for_setup(&homes.home)?;
+            store.file_store |= storage.is_some();
             let options = connect::Options {
                 url,
                 mode: if switch {
@@ -499,6 +507,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Doctor => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
+            store.show_stores()?;
             let id = store.select(profile.as_deref())?;
             let home = homes.home.clone();
             let options = connect::Options {
@@ -554,6 +563,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
             }
         }
         Command::File { action } => files::run(&open()?, action).await?,
+        Command::Save(args) => save::run(args, open).await?,
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
         Command::Prime { since, project } => {
             let since =

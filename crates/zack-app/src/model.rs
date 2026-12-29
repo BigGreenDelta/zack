@@ -603,6 +603,7 @@ pub struct SavedView {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FactLink {
+    Saved(zack_proto::Id),
     Page(String),
     Issue(String),
     Project(String),

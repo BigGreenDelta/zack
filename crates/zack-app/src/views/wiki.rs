@@ -647,7 +647,11 @@ fn title(s: &State) -> El {
             status.push_str(" · Due for review");
         }
         if fixed {
-            status.push_str(" · Fixed · Agents can only suggest edits");
+            status.push_str(if hidden {
+                " · Fixed · Only people can edit this private page"
+            } else {
+                " · Fixed · Agents can only suggest edits"
+            });
         }
         e = e.child(flow(status, META, t.ink2).mt(6.0));
         if !s.needs_proof()
@@ -786,11 +790,18 @@ fn fact(s: &State, f: &Fact) -> El {
         let note = format!("{mark}Superseded {d}");
         middle = middle.child(low20(txt(note, META.lh(20.0), t.ink2)));
     }
-    let open = f.link.as_ref().map(|target| match target {
-        FactLink::Page(id) => Act::OpenPage(id.clone()),
-        FactLink::Issue(id) => Act::Open(id.clone()),
-        FactLink::Project(id) => Act::OpenProject(id.clone()),
-        FactLink::Contact(id) => Act::Contact(crate::state::contacts::ContactAct::Open(id.clone())),
+    let open = f.link.as_ref().and_then(|target| {
+        Some(match target {
+            FactLink::Saved(id) => {
+                Act::OpenUrl(format!("{}/wiki/saved/{id}", s.live.as_ref()?.origin))
+            }
+            FactLink::Page(id) => Act::OpenPage(id.clone()),
+            FactLink::Issue(id) => Act::Open(id.clone()),
+            FactLink::Project(id) => Act::OpenProject(id.clone()),
+            FactLink::Contact(id) => {
+                Act::Contact(crate::state::contacts::ContactAct::Open(id.clone()))
+            }
+        })
     });
     let source = if let Some(action) = open {
         focusable(

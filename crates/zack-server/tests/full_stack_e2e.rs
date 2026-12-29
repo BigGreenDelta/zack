@@ -435,6 +435,7 @@ impl Cli {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home.0)
             .env("ZACK_HOME", self.home.0.join("zack"))
+            .env("ZACK_CREDENTIAL_STORE", "file")
             .env("ZACK_TEST_HOME", &self.home.0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -954,7 +955,7 @@ async fn app_sign_in_by(stack: &Stack, home: &Temp, first: Option<&str>) -> Sign
     // command never sees the files of whoever runs the tests.
     let cli = home.0.join("sealed-zack");
     let script = format!(
-        "#!/bin/sh\n{3}\nexec env -i PATH=/usr/bin:/bin HOME='{0}' ZACK_HOME='{1}' ZACK_TEST_HOME='{0}' '{2}' \"$@\"\n",
+        "#!/bin/sh\n{3}\nexec env -i PATH=/usr/bin:/bin HOME='{0}' ZACK_HOME='{1}' ZACK_TEST_HOME='{0}' ZACK_CREDENTIAL_STORE=file '{2}' \"$@\"\n",
         home.0.display(),
         root.display(),
         zack_binary().await.display(),

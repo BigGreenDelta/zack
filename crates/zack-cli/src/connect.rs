@@ -7,7 +7,7 @@ use crate::{
     },
     commands, daemon,
     dir::Dir,
-    door::{Ours, own, take},
+    door::{Ours, take},
     error::{Context, Error, Result},
     legacy::{self, Cleaned},
     loopback::{self, Back},
@@ -90,7 +90,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
     let origin = normalize_origin(&match &options.url {
         Some(url) => url.clone(),
         None => match store.select(None) {
-            Ok(id) => store.load(&id)?.origin.clone(),
+            Ok(id) => store.load_for_setup(&id)?.origin.clone(),
             Err(_) => home_server(store).ok_or_else(|| {
                 Error::invalid(
                     "Which Zack server? Name its address: zack connect --url https://zack.example.com",
@@ -124,8 +124,7 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         e => e,
     };
     let mut offline = None;
-    let known = match reusable(store, &origin).await {
-        _ if options.mode == Mode::Switch => None,
+    let known = match reusable(store, &origin, options.mode).await {
         // The files on this machine can be repaired without the server.
         Err(Error::Network(why)) if options.mode == Mode::Repair => {
             offline = Some(why);
@@ -143,6 +142,19 @@ async fn set_up(store: &Store, options: Options) -> Result<()> {
         known => known,
     };
     let id = match known {
+        Some(id) if store.file_store && options.mode == Mode::Connect => {
+            let lock = store.lock(&id).await?;
+            let profile = lock.load()?;
+            match profile.credential_store {
+                None => lock.save(&profile)?,
+                Some(zack_credentials::Storage::Keyring(_)) => {
+                    let text = "This sign-in stays in the system keyring. Use zack connect --switch --store file for a new plaintext sign-in.";
+                    say(json!({"event":"cleaned","text":text}), text.into())?;
+                }
+                Some(zack_credentials::Storage::File) => {}
+            }
+            id
+        }
         Some(id) => id,
         None if options.mode == Mode::Repair => return Err(Error::Reconnect(origin)),
         None => sign_in(store, &origin, &options)
@@ -423,7 +435,7 @@ pub async fn disconnect(store: &Store, homes: &Homes) -> Result<()> {
     let receipt = Receipt::of(store)?;
     let left = leave(store, homes, &receipt).await?;
     // A listener that is still set up is found by its profile the next time.
-    let swept = !left.listener && sweep(store.home())?;
+    let swept = !left.listener && sweep_except(store.home(), &left.profiles)?;
     receipt.close()?;
     if left.stays || !swept {
         return Err(Error::invalid(
@@ -439,6 +451,8 @@ pub struct Left {
     pub stays: bool,
     /// A listener is part of that.
     pub listener: bool,
+    /// A retry still needs these profiles, including their locks and keyring references.
+    profiles: BTreeSet<String>,
 }
 /// Everything but Zack's own folder. Callers hold the `lock_clients` lock.
 pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Result<Left> {
@@ -452,33 +466,22 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
     ids.extend(listed.filter_map(|(path, _)| service::service_id(path)));
     for id in ids {
         for text in end_listener(store, receipt, &id, homes).await? {
-            left = Left {
-                stays: true,
-                listener: true,
-            };
+            left.stays = true;
+            left.listener = true;
             commands::print_line(&text)?;
         }
     }
-    let mut profiles: Vec<Profile> = store
-        .list()?
-        .iter()
-        .filter_map(|id| store.load(id).ok())
-        .collect();
-    let app = store.home().child(APP_DIR).ok();
-    let own = app.and_then(|dir| dir.read_private("profile.json").ok());
-    profiles.extend(own.and_then(|bytes| serde_json::from_slice(&bytes).ok()));
-    for profile in &profiles {
-        match revoke(profile).await {
-            Err(e) => commands::print_line(&format!(
-                "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
-                profile.origin
-            ))?,
-            // The profile stays until its listener is gone, but not what it signs in with.
-            Ok(()) if left.listener && store.load(&profile.profile_id).is_ok() => {
-                let id = &profile.profile_id;
-                store.update(id, Profile::clear_credentials).await?;
-            }
-            Ok(()) => {}
+    let mut profiles = store.list()?;
+    if let Ok(app) = store.home().child(APP_DIR)
+        && app.entry("profile.json").is_ok()
+    {
+        profiles.push(APP_DIR.into());
+    }
+    for id in profiles {
+        if let Err(e) = leave_profile(store, &id, left.listener).await {
+            eprintln!("{id}: {e}");
+            left.stays = true;
+            left.profiles.insert(id);
         }
     }
     for gone in adapters::remove_clients(receipt)? {
@@ -508,8 +511,34 @@ pub async fn leave(store: &Store, homes: &Homes, receipt: &Receipt<'_>) -> Resul
             place.display()
         ))?;
     }
-    commands::print_line("This computer is signed out of Zack.")?;
+    if left.profiles.is_empty() {
+        commands::print_line("This computer is signed out of Zack.")?;
+    }
     Ok(left)
+}
+
+async fn leave_profile(store: &Store, id: &str, listener: bool) -> Result<()> {
+    let (lock, profile) = if id == APP_DIR {
+        let lock = store.app_lock().await?;
+        let profile = lock.load_app();
+        (lock, profile)
+    } else {
+        let lock = store.lock(id).await?;
+        let profile = lock.load_for_setup();
+        (lock, profile)
+    };
+    // Like sweep, leave files that are not Zack profiles alone.
+    if profile.is_err() && !crate::profile::is_profile(&lock.dir().read_private("profile.json")?) {
+        return Ok(());
+    }
+    let profile = profile?;
+    if let Err(e) = revoke(&profile).await {
+        commands::print_line(&format!(
+            "{} still lists this computer. Sign it out there, on the start page in the browser. {e}",
+            profile.origin
+        ))?;
+    }
+    lock.forget(profile, listener)
 }
 /// What a file that Zack writes for itself holds. These files change all the time, so the receipt
 /// has no digest of them.
@@ -530,7 +559,7 @@ enum Holds {
     Stays,
 }
 /// Every file of Zack in its private folder. A folder is ours when one of these is below it.
-const OWN: [(&str, Holds); 21] = [
+const OWN: [(&str, Holds); 23] = [
     (RECEIPT, Holds::Stays),
     (SERVER_FILE, Holds::Stays),
     ("clients.lock", Holds::Nothing),
@@ -543,6 +572,8 @@ const OWN: [(&str, Holds); 21] = [
     ("profiles/<profile>/profile.lock", Holds::Nothing),
     ("profiles/<profile>/daemon.lock", Holds::Nothing),
     ("profiles/<profile>/sessions.json", Holds::Object),
+    ("profiles/<profile>/save-<id>.json", Holds::Object),
+    ("profiles/<profile>/save-<id>.lock", Holds::Nothing),
     (
         "profiles/<profile>/journal.jsonl",
         Holds::Lines("session_id"),
@@ -591,7 +622,7 @@ impl Holds {
         };
         match self {
             Self::Nothing => bytes.is_empty(),
-            Self::Profile => serde_json::from_slice::<Profile>(bytes).is_ok(),
+            Self::Profile => crate::profile::is_profile(bytes),
             Self::ProfileId => std::str::from_utf8(bytes).is_ok_and(|id| {
                 let profiles = home.child("profiles").and_then(|all| all.child(id));
                 valid_profile_id(id) && profiles.is_ok()
@@ -613,7 +644,10 @@ impl Holds {
 }
 /// Empties Zack's private folder of what Zack wrote there. `false`: something of it is left.
 pub fn sweep(home: &Dir) -> Result<bool> {
-    fn below(home: &Dir, dir: &Dir, above: &str) -> Result<bool> {
+    sweep_except(home, &BTreeSet::new())
+}
+fn sweep_except(home: &Dir, keep: &BTreeSet<String>) -> Result<bool> {
+    fn below(home: &Dir, dir: &Dir, above: &str, keep: &BTreeSet<String>) -> Result<bool> {
         let mut all = true;
         let mut names = dir.names()?;
         // Files first. `default-profile` counts as long as its profile is there.
@@ -624,6 +658,15 @@ pub fn sweep(home: &Dir) -> Result<bool> {
             };
             let at = dir.path().join(name);
             let path = format!("{above}{name}");
+            if ((above == "profiles/" || path == APP_DIR) && keep.contains(name))
+                || (path == "default-profile"
+                    && !keep.is_empty()
+                    && dir.read_private(name).is_ok_and(|bytes| {
+                        std::str::from_utf8(&bytes).is_ok_and(|id| keep.contains(id))
+                    }))
+            {
+                continue;
+            }
             let gone = if meta.is_dir() {
                 let ours = |form: &str| {
                     let mut ends = form.match_indices('/');
@@ -632,7 +675,7 @@ pub fn sweep(home: &Dir) -> Result<bool> {
                 if !OWN.iter().any(|(form, _)| ours(form)) {
                     continue;
                 }
-                all &= below(home, &dir.child(name)?, &format!("{path}/"))?;
+                all &= below(home, &dir.child(name)?, &format!("{path}/"), keep)?;
                 take(&at, Ours::Empty)
             } else if let Some((_, holds)) = OWN.iter().find(|(form, _)| fits(form, &path)) {
                 match holds {
@@ -656,7 +699,7 @@ pub fn sweep(home: &Dir) -> Result<bool> {
         }
         Ok(all)
     }
-    below(home, home, "")
+    below(home, home, "", keep)
 }
 /// Sets the listener up, unless somebody else has a file in its place.
 async fn start_listener(store: &Store, id: &str, options: &Options) -> Result<(), String> {
@@ -727,11 +770,11 @@ async fn end_listener(
     Ok(stays)
 }
 async fn revoke(profile: &Profile) -> Result<()> {
-    let http = http_client(&profile.origin)?;
-    let key = ProofKey::from_b64(&profile.proof_private_key_b64)?;
     let Some(token) = profile.last_token() else {
         return Ok(());
     };
+    let http = http_client(&profile.origin)?;
+    let key = ProofKey::from_b64(&profile.proof_private_key_b64)?;
     let pairs = [("client_id", CLIENT_ID), ("token", token)];
     match post_oauth::<Value>(&http, &profile.origin, "/oauth/revoke", &pairs, &key, token).await? {
         Posted::Ok(_) => Ok(()),
@@ -743,7 +786,7 @@ async fn revoke(profile: &Profile) -> Result<()> {
 fn signed_in(store: &Store, origin: &str) -> Result<Vec<String>> {
     let mut found = vec![];
     for id in store.list()? {
-        let profile = store.load(&id)?;
+        let profile = store.load_for_setup(&id)?;
         if profile.origin == origin && profile.signed_in() {
             found.push(id);
         }
@@ -751,8 +794,12 @@ fn signed_in(store: &Store, origin: &str) -> Result<Vec<String>> {
     Ok(found)
 }
 /// A profile that still authenticates. Only a definitive sign-out leads to a new sign-in.
-async fn reusable(store: &Store, origin: &str) -> Result<Option<String>> {
+async fn reusable(store: &Store, origin: &str, mode: Mode) -> Result<Option<String>> {
     let mut found = signed_in(store, origin)?;
+    // Check access before asking for approval, even when replacing the sign-in.
+    if mode == Mode::Switch {
+        return Ok(None);
+    }
     // The one that the agents use now comes first.
     let current = store.select(None).ok();
     found.sort_by_key(|id| Some(id) != current.as_ref());
@@ -937,6 +984,7 @@ async fn abandoned() {
     }
 }
 async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<String> {
+    zack_credentials::check(store.file_store).map_err(Error::invalid)?;
     let label = options.label.clone().unwrap_or_else(device_label);
     // The app asks for its own sign-in and waits for the browser itself.
     let back = (!options.json).then(Back::open).flatten();
@@ -1019,10 +1067,13 @@ async fn sign_in(store: &Store, origin: &str, options: &Options) -> Result<Strin
                 Some(token) => token,
                 None => decided(origin, &app, Duration::ZERO, options.second).await?,
             };
-            let profile = profile(origin, &app, token, new_profile_id(origin))?;
-            let bytes = Zeroizing::new(json!(profile).to_string().into_bytes());
-            let dir = store.home().private_child(APP_DIR)?;
-            own::write(&dir, "profile.json", &bytes)
+            let profile = profile(origin, &app, token, APP_DIR.into())?;
+            let lock = store.app_lock().await?;
+            if lock.dir().entry("profile.json").is_ok() {
+                // Even an explicit switch must not overwrite an inaccessible sign-in.
+                lock.load_app()?;
+            }
+            lock.save(&profile)
         };
         if let Err(e) = kept.await {
             commands::print_line(&format!("The app will ask you to sign in. {e}"))?;
@@ -1047,7 +1098,13 @@ fn wants_app(store: &Store, options: &Options) -> bool {
     let signed_in = || {
         let dir = store.home().child(APP_DIR).ok()?;
         let bytes = dir.read_private("profile.json").ok()?;
-        Some(serde_json::from_slice::<Profile>(&bytes).ok()?.signed_in())
+        let mut value: Value = serde_json::from_slice(&bytes).ok()?;
+        Some(
+            zack_credentials::open_for_setup(&mut value).is_err()
+                || value["refresh_token"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty()),
+        )
     };
     beside
         && !options.json
@@ -1093,6 +1150,7 @@ fn profile(
         replica_seq: Seq::ZERO,
         briefing_seq: Seq::ZERO,
         signal_seq: Seq::ZERO,
+        credential_store: None,
         refresh_unknown_since: None,
     })
 }
@@ -1105,7 +1163,7 @@ async fn keep(store: &Store, origin: &str, request: &Request, token: TokenReply)
         .map_or_else(|| new_profile_id(origin), |p| p.profile_id.clone());
     let lock: ProfileLock = store.lock(&new.profile_id).await?;
     // Read again under the lock, because a running listener may just have moved a cursor.
-    let known = known.and_then(|_| lock.load().ok());
+    let known = known.map(|_| lock.load_for_setup()).transpose()?;
     let same = known
         .as_ref()
         .is_some_and(|p| p.connection_id == new.connection_id);
@@ -1127,7 +1185,7 @@ async fn keep(store: &Store, origin: &str, request: &Request, token: TokenReply)
 /// Signing in again keeps the profile id, so client entries and the briefing cursor stay valid.
 fn previous(store: &Store, origin: &str, workspace: Id, actor: Id) -> Result<Option<Profile>> {
     for id in store.list()? {
-        let p = store.load(&id)?;
+        let p = store.load_for_setup(&id)?;
         if p.origin == origin && p.workspace_id == workspace && p.actor_id == actor {
             return Ok(Some(p));
         }
