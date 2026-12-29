@@ -337,21 +337,12 @@ fn nothing_yet(s: &State, of: CrmKind) -> El {
         ),
     };
     let add = button(t, Kind::Primary, None, new_words(of), "N", act_new(of));
-    let bring = Act::Go(Screen::CrmImport);
-    let bring = button(
-        t,
-        Kind::Secondary,
-        None,
-        t!("crm_table.bring_in"),
-        "",
-        bring,
-    );
     let both = row()
         .gap(8.0)
         .flex_wrap()
         .justify_center()
         .child(add.key("crm-empty-add"))
-        .child(bring.key("crm-empty-bring"));
+        .child(super::crm_import::offer(s).key("crm-empty-bring"));
     empty(t, title, body, Some(both))
 }
 fn nothing_fits(s: &State) -> El {

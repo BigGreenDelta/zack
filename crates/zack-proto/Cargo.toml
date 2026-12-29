@@ -22,10 +22,13 @@ unicode-normalization = "0.1"
 reqwest = { workspace = true, optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 webpki-roots = { version = "1", optional = true }
+zip = { version = "9", default-features = false, features = ["deflate"], optional = true }
 
 [features]
 # For the programs that call others.
 http = ["dep:reqwest", "dep:rustls", "dep:webpki-roots"]
+# Tables out of a zip, for the programs that take files from a person.
+files = ["dep:zip"]
 
 [dev-dependencies]
 tear-pbt.workspace = true

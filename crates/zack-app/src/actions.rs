@@ -5,6 +5,7 @@ use crate::platform::context::{self, Entry};
 use crate::state::adding::Add;
 use crate::state::contacts::ContactAct;
 use crate::state::crm::CrmAct;
+use crate::state::crm_merge;
 use crate::state::lists::{self, By, Group};
 use crate::state::map::MapAct;
 use crate::state::time::TimeAct;
@@ -543,6 +544,18 @@ fn records(s: &State, all: &[RecordId]) -> Vec<Row> {
         }
     }
     out.extend(crm_lists::rows(s, all));
+    if let [one] = all
+        && one.kind != CrmKind::Task
+    {
+        let merge = crm_merge::does(crm_merge::Do::With(one.clone()));
+        out.push(row(
+            &icons::COPY,
+            t!("crm_bring.merge_with_row"),
+            "",
+            0,
+            merge,
+        ));
+    }
     let gone = Act::Crm(CrmAct::Archive(all.to_vec()));
     out.push(away(t!("contacts.remove"), gone));
     out

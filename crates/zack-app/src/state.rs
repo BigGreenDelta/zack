@@ -630,6 +630,8 @@ enum Timer {
     Drafts,
     /// Another try to save what is on screen before the workspace closes.
     Close,
+    /// Looks how far an import is.
+    Import,
 }
 
 /// Fields of the New issue and New project dialogs.
@@ -3626,6 +3628,10 @@ impl State {
 
     fn fire(&mut self, t: Timer) -> bool {
         match t {
+            Timer::Import => {
+                crm_import::tick(self);
+                true
+            }
             Timer::Toast(id) => {
                 let hint = self.hint();
                 let over = |x: &Toast| x.id == id && Some(&*x.text) != hint;
