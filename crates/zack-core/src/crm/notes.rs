@@ -209,7 +209,7 @@ pub(crate) async fn looks_after(
 pub(crate) const REACHED: &str = "(n.kind='call' AND COALESCE(n.outcome,'') NOT IN ('no_answer','busy','voicemail','wrong_number')
     OR n.kind='meeting' AND COALESCE(n.outcome,'') NOT IN ('moved','no_show','canceled') OR n.kind='email' AND n.direction='out')";
 /// Whether note `n` is about something that not everybody sees.
-const PRIVATE: &str = "(EXISTS(SELECT FROM contacts x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.contacts) AND x.scope='private')
+pub(super) const PRIVATE: &str = "(EXISTS(SELECT FROM contacts x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.contacts) AND x.scope='private')
     OR EXISTS(SELECT FROM companies x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.companies) AND x.scope='private')
     OR EXISTS(SELECT FROM deals x WHERE x.workspace_id=n.workspace_id AND x.id=ANY(n.deals) AND x.scope='private'))";
 
@@ -266,22 +266,20 @@ pub(crate) async fn recount(
         if ids.is_empty() {
             continue;
         }
-        // The column of a note is called like the table of what it is about.
-        let newest = |which: &str| {
-            format!(
-                "(SELECT n.at FROM contact_notes n WHERE n.workspace_id=$1 AND n.{table} @> ARRAY[r.id] AND n.{table}<>'{{}}'
-                    AND n.archived_at IS NULL AND n.at<=clock_timestamp() {which} AND (r.scope='private' OR NOT {PRIVATE})
-                  ORDER BY n.at DESC LIMIT 1)"
-            )
-        };
+        // The column of a note is called like the table of what it is about. The notes of all records are
+        // looked up at once: after an import each look into their index has a long way.
         let rows = sqlx::query(&format!(
-            "UPDATE {table} r SET last_at=v.last,contacted_at=v.contacted
-             FROM (SELECT r.id,{} AS last,{} AS contacted FROM {table} r WHERE r.workspace_id=$1 AND r.id=ANY($2)
-               AND ($3::timestamptz IS NULL OR r.last_at=$3 OR r.contacted_at=$3)) v
+            "WITH these AS MATERIALIZED (SELECT r.id,r.scope FROM {table} r WHERE r.workspace_id=$1 AND r.id=ANY($2)
+               AND ($3::timestamptz IS NULL OR r.last_at=$3 OR r.contacted_at=$3)),
+             said AS MATERIALIZED (SELECT n.at,n.{table} AS about,{REACHED} AS reached,{PRIVATE} AS private FROM contact_notes n
+               WHERE n.workspace_id=$1 AND n.{table}<>'{{}}' AND n.{table} && ARRAY(SELECT id FROM these)
+                 AND n.archived_at IS NULL AND n.at<=clock_timestamp())
+             UPDATE {table} r SET last_at=v.last,contacted_at=v.contacted
+             FROM (SELECT t.id,max(s.at) AS last,max(s.at) FILTER (WHERE s.reached) AS contacted FROM these t
+               LEFT JOIN (SELECT id,said.* FROM said CROSS JOIN LATERAL unnest(about) id) s ON s.id=t.id AND (t.scope='private' OR NOT s.private)
+               GROUP BY t.id) v
              WHERE r.workspace_id=$1 AND r.id=v.id AND (r.last_at,r.contacted_at) IS DISTINCT FROM (v.last,v.contacted)
-             RETURNING r.id,r.rev,r.scope,r.creator_id",
-            newest(""),
-            newest(&format!("AND {REACHED}"))
+             RETURNING r.id,r.rev,r.scope,r.creator_id"
         ))
         .bind(workspace)
         .bind(ids)

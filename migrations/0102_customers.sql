@@ -15,16 +15,12 @@ CREATE TABLE companies (
     archived_at timestamptz,
     creator_id uuid NOT NULL,
     owner_id uuid,
-    parent_id uuid CHECK (parent_id <> id),
     scope text NOT NULL DEFAULT 'workspace' CHECK (scope IN ('private','workspace')),
     name text NOT NULL CHECK (btrim(name) <> '' AND length(name) <= 180),
     domain text CHECK (length(domain) <= 253 AND domain = lower(domain)),
     domains text[] NOT NULL DEFAULT '{}' CHECK (cardinality(domains) <= 20),
     phone text CHECK (length(phone) <= 60),
     website text CHECK (length(website) <= 500),
-    linkedin text CHECK (length(linkedin) <= 500),
-    industry text CHECK (length(industry) <= 160),
-    size integer CHECK (size >= 0),
     address text CHECK (length(address) <= 300),
     zip text CHECK (length(zip) <= 30),
     city text CHECK (length(city) <= 160),
@@ -39,12 +35,10 @@ CREATE TABLE companies (
     -- The fields that a person wrote. An agent does not replace them without being told.
     by_hand text[] NOT NULL DEFAULT '{}',
     FOREIGN KEY (workspace_id,creator_id) REFERENCES actors(workspace_id,id),
-    FOREIGN KEY (workspace_id,owner_id) REFERENCES actors(workspace_id,id),
-    FOREIGN KEY (workspace_id,parent_id) REFERENCES companies(workspace_id,id)
+    FOREIGN KEY (workspace_id,owner_id) REFERENCES actors(workspace_id,id)
 );
 CREATE INDEX companies_by_name ON companies(workspace_id,lower(name),id);
 CREATE INDEX companies_by_domain ON companies(workspace_id,domain) WHERE domain IS NOT NULL;
-CREATE INDEX companies_by_parent ON companies(workspace_id,parent_id) WHERE parent_id IS NOT NULL;
 
 -- A contact does not need a project any more, and can belong to several companies. `companies[1]` is
 -- the main one. `company` keeps its name for programs that know nothing else.

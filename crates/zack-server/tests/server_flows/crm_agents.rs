@@ -193,7 +193,7 @@ async fn me_is_the_person_wherever_one_is_asked_for() {
         let owner = shape["input"]["properties"]["owner"].to_string();
         assert!(owner.contains("`me`"), "{owner}");
     }
-    let named = json!({"id":desk.firm,"expected":"1","parent":"me"});
+    let named = json!({"id":desk.firm,"expected":"1","labels":["me"]});
     desk.no("company.save", named).await;
     // The same for a person at the REST door.
     let mine = json!({"owner":"me"});

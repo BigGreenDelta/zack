@@ -24,55 +24,159 @@ impl Clock {
     }
 }
 
-/// How the numbers and days of one column are written.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// How the numbers and days of a column are written, for the cells that can be read in two ways. None
+/// if the clear ones contradict each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Way {
-    /// A comma parts the cents, as in 4.321,25.
-    #[serde(default)]
-    pub comma: bool,
+    /// 1,234 is a little more than one.
+    pub comma: Option<bool>,
     /// 03/04/2026 is the third of April.
-    #[serde(default)]
-    pub day_first: bool,
+    pub day_first: Option<bool>,
 }
-impl Way {
-    /// Decides for a whole column. `america` breaks the tie between days and months.
-    pub fn of<'a>(cells: impl Iterator<Item = &'a str>, america: bool) -> Self {
-        let (mut comma, mut point) = (0, 0);
-        let (mut day, mut month) = (false, false);
-        for cell in cells {
-            let cell = cell.trim();
-            match (cell.rfind(','), cell.rfind('.')) {
-                (Some(c), Some(p)) if c > p => comma += 100,
-                (Some(_), Some(_)) => point += 100,
-                // Three digits after it can be thousands, any other count cannot.
-                (Some(c), None)
-                    if cell.matches(',').count() == 1 && digits(&cell[c + 1..]) != 3 =>
-                {
-                    comma += 10
-                }
-                (None, Some(p))
-                    if cell.matches('.').count() == 1 && digits(&cell[p + 1..]) != 3 =>
-                {
-                    point += 10
-                }
-                (Some(_), None) => point += 1,
-                (None, Some(_)) => comma += 1,
-                _ => {}
-            }
-            let mut parts = cell.split('/').map(|p| p.parse::<u32>().unwrap_or(0));
-            if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
-                day |= (13..=31).contains(&a);
-                month |= (13..=31).contains(&b);
-            }
-        }
+impl Default for Way {
+    /// As programs write for each other.
+    fn default() -> Self {
         Self {
-            comma: comma > point,
-            day_first: day || !month && !america,
+            comma: Some(false),
+            day_first: Some(false),
         }
     }
 }
-fn digits(text: &str) -> usize {
-    text.bytes().take_while(u8::is_ascii_digit).count()
+/// What a cell says about the way that numbers are written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Says {
+    Nothing,
+    /// A comma parts the tenths, or a point does.
+    Comma(bool),
+    /// Three digits stand behind the only comma or point, so it can part thousands as well.
+    Either(char),
+}
+fn says(cell: &str) -> Says {
+    let marks: Vec<(usize, char)> = cell
+        .char_indices()
+        .filter(|(_, c)| matches!(c, ',' | '.'))
+        .collect();
+    let Some(&(at, last)) = marks.last() else {
+        return Says::Nothing;
+    };
+    if marks.iter().any(|(_, c)| *c != last) {
+        return Says::Comma(last == ',');
+    }
+    // What stands there more than once parts thousands, and the other one the tenths.
+    if marks.len() > 1 {
+        return Says::Comma(last == '.');
+    }
+    let whole: Vec<u8> = cell[..at].bytes().filter(u8::is_ascii_digit).collect();
+    let after = cell[at + 1..].bytes().take_while(u8::is_ascii_digit);
+    match after.count() == 3 && (1..=3).contains(&whole.len()) && whole[0] != b'0' {
+        true => Says::Either(last),
+        false => Says::Comma(last == ','),
+    }
+}
+
+/// What all cells of a column say together.
+#[derive(Default)]
+pub(super) struct Signs {
+    any: bool,
+    comma: bool,
+    point: bool,
+    /// Something like 1,234 and something like 1.234.
+    either: (bool, bool),
+    day_first: bool,
+    month_first: bool,
+    either_day: bool,
+    not: Not,
+}
+/// What not every cell can be.
+#[derive(Default)]
+struct Not {
+    yesno: bool,
+    number: bool,
+    day: bool,
+    moment: bool,
+    mail: bool,
+    link: bool,
+    short: bool,
+}
+impl Signs {
+    pub fn see(&mut self, cell: &str) {
+        let cell = clean(cell);
+        self.any = true;
+        match says(cell) {
+            Says::Nothing => {}
+            Says::Comma(true) => self.comma = true,
+            Says::Comma(false) => self.point = true,
+            Says::Either(',') => self.either.0 = true,
+            Says::Either(_) => self.either.1 = true,
+        }
+        let mut parts = cell
+            .split('/')
+            .map(|p| p.trim().parse::<u32>().unwrap_or(0));
+        if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
+            match first(a, b) {
+                Some(true) => self.day_first |= a != b,
+                Some(false) => self.month_first = true,
+                None => self.either_day = true,
+            }
+        }
+        // 007 and +49 are names made of digits, no numbers.
+        let digits = cell.bytes().filter(u8::is_ascii_digit).count();
+        let name = cell.starts_with('+')
+            || digits >= 12
+            || cell.len() > 1
+                && cell.starts_with('0')
+                && !matches!(cell.as_bytes()[1], b',' | b'.');
+        let at = Some(cell).filter(|c| c.len() >= 8);
+        let at = at.and_then(|c| read(c, Way::default()));
+        self.not.yesno |= yes(cell).is_none() || cell.parse::<f64>().is_ok();
+        self.not.number |= name || number(cell, Way::default()).is_none();
+        self.not.day |= at.is_none_or(|(_, time, _)| time.is_some());
+        self.not.moment |= at.is_none();
+        self.not.mail |= mail(cell).is_none();
+        self.not.link |= !cell.starts_with("https://") && !cell.starts_with("http://");
+        self.not.short |= cell.contains('\n') || cell.chars().count() > 200;
+    }
+    /// `america` breaks the tie between days and months.
+    pub fn way(&self, america: bool) -> Way {
+        let one = |yes: bool, no: bool, tie: Option<bool>| match (yes, no) {
+            (true, true) => None,
+            (false, false) => tie,
+            _ => Some(yes),
+        };
+        Way {
+            // Where nothing else says it, 1.234 is more than a thousand, and so is 1,234.
+            comma: one(
+                self.comma,
+                self.point,
+                one(self.either.1, self.either.0, Some(false)),
+            ),
+            day_first: one(self.day_first, self.month_first, Some(!america)),
+        }
+    }
+    /// What kind of field fits everything in the column.
+    pub fn fits(&self, way: Way) -> FieldType {
+        let either = self.either.0 || self.either.1;
+        let days = way.day_first.is_some() || !self.either_day;
+        match &self.not {
+            _ if !self.any => FieldType::Text,
+            not if !not.yesno => FieldType::Yesno,
+            not if !not.number && (way.comma.is_some() || !either) => FieldType::Number,
+            not if !not.day && days => FieldType::Date,
+            not if !not.moment && days => FieldType::Moment,
+            not if !not.mail => FieldType::Mail,
+            not if !not.link => FieldType::Link,
+            not if not.short => FieldType::Long,
+            _ => FieldType::Text,
+        }
+    }
+}
+/// Whether the day stands first in 25/04, as far as the two numbers say it.
+fn first(a: u32, b: u32) -> Option<bool> {
+    match (a > 12, b > 12) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => (a == b).then_some(true),
+    }
 }
 
 /// A cell without what a spreadsheet put around it.
@@ -99,7 +203,12 @@ pub(super) fn parts(cell: &str) -> impl Iterator<Item = &str> {
 /// A number as digits with a point, whatever stands around it.
 fn number_text(cell: &str, way: Way) -> Option<String> {
     let mut text = String::new();
-    let (thousand, tenth) = if way.comma { ('.', ',') } else { (',', '.') };
+    let comma = match says(cell) {
+        Says::Nothing => false,
+        Says::Comma(comma) => comma,
+        Says::Either(_) => way.comma?,
+    };
+    let (thousand, tenth) = if comma { ('.', ',') } else { (',', '.') };
     let mut unit = String::new();
     for c in clean(cell).chars() {
         match c {
@@ -160,7 +269,7 @@ fn day(text: &str, way: Way) -> Option<NaiveDate> {
     let n = |t: &str| t.parse::<u32>().ok();
     let (year, month, day) = match (part, a.len()) {
         (_, 4) => (n(a)?, n(b)?, n(c)?),
-        ('/', _) if !way.day_first => (n(c)?, n(a)?, n(b)?),
+        ('/', _) if !first(n(a)?, n(b)?).or(way.day_first)? => (n(c)?, n(a)?, n(b)?),
         _ => (n(c)?, n(b)?, n(a)?),
     };
     let year = if year < 100 { year + 2000 } else { year };
@@ -290,50 +399,23 @@ pub(super) fn own(
         FieldType::Person => None,
     }
 }
-/// What kind of field fits everything in a column.
-pub(super) fn fits(cells: &[&str], way: Way) -> FieldType {
-    let all = |ok: &dyn Fn(&str) -> bool| !cells.is_empty() && cells.iter().all(|c| ok(clean(c)));
-    // 007 and +49 are names made of digits, no numbers.
-    let plain = |c: &str| {
-        !(c.len() > 1 && c.starts_with('0') && !c.starts_with("0,") && !c.starts_with("0."))
-    };
-    let short = |c: &str| {
-        !c.starts_with('+') && plain(c) && c.bytes().filter(u8::is_ascii_digit).count() < 12
-    };
-    if all(&|c| yes(c).is_some() && c.parse::<f64>().is_err()) {
-        FieldType::Yesno
-    } else if all(&|c| short(c) && number(c, way).is_some()) {
-        FieldType::Number
-    } else if all(&|c| c.len() >= 8 && read(c, way).is_some_and(|(_, time, _)| time.is_none())) {
-        FieldType::Date
-    } else if all(&|c| c.len() >= 8 && read(c, way).is_some()) {
-        FieldType::Moment
-    } else if all(&|c| mail(c).is_some()) {
-        FieldType::Mail
-    } else if all(&|c| c.starts_with("https://") || c.starts_with("http://")) {
-        FieldType::Link
-    } else if cells
-        .iter()
-        .any(|c| c.contains('\n') || c.chars().count() > 200)
-    {
-        FieldType::Long
-    } else {
-        FieldType::Text
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const POINT: Way = Way {
-        comma: false,
-        day_first: false,
+        comma: Some(false),
+        day_first: Some(false),
     };
     const COMMA: Way = Way {
-        comma: true,
-        day_first: true,
+        comma: Some(true),
+        day_first: Some(true),
     };
+    fn signs(cells: &[&str]) -> Signs {
+        let mut signs = Signs::default();
+        cells.iter().for_each(|c| signs.see(c));
+        signs
+    }
     fn berlin() -> Clock {
         let at = |t: &str| t.parse::<Time>().unwrap();
         Clock(vec![
@@ -372,16 +454,59 @@ mod tests {
         }
     }
     #[test]
-    fn a_column_decides_how_its_cells_are_read() {
-        let of = |cells: &[&str]| Way::of(cells.iter().copied(), false);
-        assert!(of(&["1.200", "35,50"]).comma);
-        assert!(!of(&["1,200", "35.50"]).comma);
-        assert!(!of(&["1,200", "3,400"]).comma, "thousands");
-        assert!(of(&["1.200", "3.400"]).comma, "thousands");
-        assert!(!of(&["4321.25", "1000.0"]).comma);
-        assert!(!of(&["04/03/2026", "04/25/2026"]).day_first);
-        assert!(of(&["04/03/2026", "25/04/2026"]).day_first);
-        assert!(!Way::of(["04/03/2026"].into_iter(), true).day_first);
+    fn a_cell_that_is_clear_needs_no_column() {
+        for way in [POINT, COMMA] {
+            for (cell, is) in [
+                ("12,34", 1234),
+                ("12.34", 1234),
+                ("1.234,5", 123_450),
+                ("1,234.5", 123_450),
+                ("1.234.567", 123_456_700),
+                ("0,285", 29),
+                ("1234.567", 123_457),
+                ("1 234,567", 123_457),
+                ("1234", 123_400),
+            ] {
+                assert_eq!(cents(cell, way), Some(is), "{cell}");
+            }
+            let day = |cell| date(cell, way, &Clock::default()).map(|d| d.to_string());
+            assert_eq!(day("25/04/2026").as_deref(), Some("2026-04-25"));
+            assert_eq!(day("04/25/2026").as_deref(), Some("2026-04-25"));
+        }
+        assert_eq!(cents("1,234", POINT), Some(123_400));
+        assert_eq!(cents("1,234", COMMA), Some(123));
+        assert_eq!(
+            date("03/04/2026", COMMA, &Clock::default())
+                .unwrap()
+                .to_string(),
+            "2026-04-03"
+        );
+    }
+    #[test]
+    fn a_column_decides_how_its_other_cells_are_read() {
+        let comma = |cells: &[&str]| signs(cells).way(false).comma;
+        assert_eq!(comma(&["1.200", "35,50"]), Some(true));
+        assert_eq!(comma(&["1,200", "35.50"]), Some(false));
+        assert_eq!(comma(&["1,200", "3,400"]), Some(false), "thousands");
+        assert_eq!(comma(&["1.200", "3.400"]), Some(true), "thousands");
+        assert_eq!(comma(&["4321.25", "1000.0"]), Some(false));
+        assert_eq!(comma(&["12", "7"]), Some(false));
+        // Who contradicts themselves says nothing about the rest.
+        assert_eq!(comma(&["1.234,50", "1,234.50"]), None);
+        assert_eq!(comma(&["1.200", "1,200"]), None);
+        let day = |cells: &[&str], america| signs(cells).way(america).day_first;
+        assert_eq!(day(&["04/03/2026", "04/25/2026"], false), Some(false));
+        assert_eq!(day(&["04/03/2026", "25/04/2026"], true), Some(true));
+        assert_eq!(day(&["04/03/2026"], true), Some(false));
+        assert_eq!(day(&["04/03/2026"], false), Some(true));
+        assert_eq!(day(&["25/04/2026", "04/25/2026"], false), None);
+        let none = Way {
+            comma: None,
+            day_first: None,
+        };
+        assert_eq!(cents("1.200", none), None);
+        assert_eq!(cents("35,50", none), Some(3550));
+        assert_eq!(date("04/03/2026", none, &Clock::default()), None);
     }
     #[test]
     fn days_are_never_shifted_and_moments_are() {
@@ -433,7 +558,10 @@ mod tests {
     }
     #[test]
     fn a_column_says_what_kind_of_field_it_is() {
-        let of = |cells: &[&str]| fits(cells, Way::of(cells.iter().copied(), false));
+        let of = |cells: &[&str]| {
+            let signs = signs(cells);
+            signs.fits(signs.way(false))
+        };
         assert_eq!(of(&["12", "3.5"]), FieldType::Number);
         assert_eq!(of(&["007", "12"]), FieldType::Text);
         assert_eq!(of(&["+49 30 1234", "12"]), FieldType::Text);
@@ -447,6 +575,9 @@ mod tests {
         );
         assert_eq!(of(&["one", "two\nlines"]), FieldType::Long);
         assert_eq!(of(&[]), FieldType::Text);
+        assert_eq!(of(&["0,5", "1.200"]), FieldType::Number);
+        assert_eq!(of(&["1.200", "1,200"]), FieldType::Text);
+        assert_eq!(of(&["03/04/2026", "25/04/2026"]), FieldType::Date);
     }
     #[test]
     fn choices_are_found_by_key_and_by_name() {

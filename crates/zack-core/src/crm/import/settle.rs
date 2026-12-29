@@ -1,18 +1,16 @@
 //! What the columns, the people and the names of a run mean, once all of its rows are there.
-use super::values::{self, Way};
-use super::{Outside, Run, keep};
+use super::links;
+use super::values::{self, Signs, Way};
+use super::{Column, Outside, Run, keep};
 use crate::Tx;
 use crate::access::{db, wire};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use zack_proto::crm_columns::{self, Goes, KNOWN};
 use zack_proto::same::{core as bare, mail_domain};
 use zack_proto::*;
-
-/// So many cells of a column decide how its numbers and days are written.
-const LOOKS: i32 = 500;
 
 /// The field as it is kept, if there is one. `-` is nowhere.
 pub(super) fn field(of: ImportKind, name: &str) -> Option<String> {
@@ -29,13 +27,13 @@ pub(super) fn owns(of: ImportKind) -> Option<CrmKind> {
         _ => None,
     }
 }
-pub(super) fn guess(of: ImportKind, name: &str, all: &[String]) -> String {
-    // The second one of a pair says the same or nothing.
-    let twin = name
-        .strip_suffix(" (2)")
-        .is_some_and(|first| all.iter().any(|n| n == first));
+/// The head of `name` without the number that parts it from another one with the same head.
+pub(super) fn twin<'a>(name: &'a str, all: &[String]) -> Option<&'a str> {
+    let (head, n) = name.strip_suffix(')')?.rsplit_once(" (")?;
+    (n.parse::<u32>().is_ok() && all.iter().any(|a| a == head)).then_some(head)
+}
+pub(super) fn guess(of: ImportKind, name: &str) -> String {
     match crm_columns::goes(of, name) {
-        _ if twin => "-".into(),
         Goes::To(field) => field.to_owned(),
         Goes::Own(key) if owns(of).is_some() => format!("fields.{key}"),
         _ => "-".into(),
@@ -69,53 +67,87 @@ pub(super) async fn settle(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCo
     Ok(())
 }
 
-/// What is in the columns. One that is empty everywhere is none.
+/// So many lines are read at once.
+const LINES: i64 = 1000;
+
+/// What is in the columns, in every line of them. One that is empty everywhere is none.
 async fn look(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
-    let rows = sqlx::query(
-        "SELECT r.of,c.key,(array_agg(left(c.value,200) ORDER BY r.place))[1:$3] AS cells
-         FROM import_rows r CROSS JOIN LATERAL jsonb_each_text(r.data) c
-         WHERE r.workspace_id=$1 AND r.run_id=$2 AND r.of IN ('company','contact','deal','note','task') AND left(c.key,1)<>'='
-         GROUP BY r.of,c.key",
-    )
-    .bind(run.auth.workspace)
-    .bind(run.id)
-    .bind(LOOKS)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(db)?;
-    let mut cells: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for row in &rows {
-        cells.insert((row.get("of"), row.get("key")), row.get("cells"));
-    }
-    let america = run.zone.starts_with("America/") || run.zone.starts_with("US/");
-    run.columns.retain_mut(|c| {
-        let Some(all) = cells.get(&(wire(&c.of), c.column.clone())) else {
-            return false;
-        };
-        c.way = Way::of(all.iter().map(String::as_str), america);
-        let mut samples: Vec<String> = vec![];
-        for cell in all {
-            let sample = values::cut(cell, 80).0;
-            if samples.len() < 3 && !samples.contains(&sample) {
-                samples.push(sample);
+    let mut all: HashMap<(ImportKind, String), (Signs, Vec<String>)> = HashMap::new();
+    let mut hubspot = false;
+    let of_lines = |of: &ImportKind| !matches!(of, ImportKind::Field | ImportKind::Pipeline);
+    for of in super::ORDER.into_iter().filter(of_lines) {
+        let mut after = 0;
+        loop {
+            let rows: Vec<(i64, Value)> = sqlx::query_as(
+                "SELECT place,data FROM import_rows WHERE workspace_id=$1 AND run_id=$2 AND of=$3 AND place>$4 ORDER BY place LIMIT $5",
+            )
+            .bind(run.auth.workspace)
+            .bind(run.id)
+            .bind(wire(&of))
+            .bind(after)
+            .bind(LINES)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(db)?;
+            let Some((last, _)) = rows.last() else {
+                break;
+            };
+            after = *last;
+            for (_, data) in rows {
+                let Value::Object(data) = data else {
+                    continue;
+                };
+                for (column, cell) in data {
+                    let Some(cell) = cell.as_str().filter(|_| !column.starts_with('=')) else {
+                        continue;
+                    };
+                    let mut heads = run.columns.iter();
+                    hubspot = hubspot
+                        || heads
+                            .find(|c| c.of == of && c.column == column)
+                            .is_some_and(|c| links::theirs(c, cell));
+                    let (signs, samples) = all.entry((of, column)).or_default();
+                    signs.see(cell);
+                    let sample = values::cut(cell, 80).0;
+                    if samples.len() < 3 && !samples.contains(&sample) {
+                        samples.push(sample);
+                    }
+                }
             }
         }
+    }
+    run.place.hubspot = hubspot;
+    let america = run.zone.starts_with("America/") || run.zone.starts_with("US/");
+    let file = run.source == ImportSource::Csv;
+    run.columns.retain_mut(|c| {
+        let Some((signs, samples)) = all.remove(&(c.of, c.column.clone())) else {
+            return false;
+        };
+        c.way = if file {
+            signs.way(america)
+        } else {
+            Way::default()
+        };
         c.samples = samples;
         if c.r#type.is_none() && c.field.starts_with("fields.") {
-            let all: Vec<&str> = all.iter().map(String::as_str).collect();
-            c.r#type = Some(values::fits(&all, c.way));
+            c.r#type = Some(signs.fits(c.way));
         }
         true
     });
     Ok(())
 }
 
+/// The columns that go somewhere. Of several for one field the first one counts: what somebody said,
+/// then the better name for it, then as they stand.
+pub(super) fn columns(run: &Run, of: ImportKind) -> Vec<&Column> {
+    let mine = run.columns.iter().filter(|c| c.of == of && c.field != "-");
+    let mut mine: Vec<_> = mine.collect();
+    mine.sort_by_key(|c| (c.guessed, crm_columns::rank(of, &c.field, &c.column)));
+    mine
+}
 /// The heads in the data that hold this field, the ones without a column too.
 pub(super) fn heads(run: &Run, of: ImportKind, field: &str) -> Vec<String> {
-    let columns = run
-        .columns
-        .iter()
-        .filter(|c| c.of == of && c.field == field);
+    let columns = columns(run, of).into_iter().filter(|c| c.field == field);
     let columns = columns.map(|c| c.column.clone());
     columns.chain([format!("={field}")]).collect()
 }
@@ -200,8 +232,16 @@ async fn fields(tx: &mut Tx<'_>, run: &mut Run) -> Result<(), ErrorCode> {
             kind
         };
         let data = json!({"of": of, "key": key, "name": c.name.as_ref().unwrap_or(&c.column), "type": kind, "options": c.options});
-        if let Value::Object(data) = data {
-            all.entry(format!("{}:{key}", wire(&of))).or_insert(data);
+        let Value::Object(data) = data else {
+            continue;
+        };
+        match all.entry(format!("{}:{key}", wire(&of))) {
+            Entry::Vacant(free) => drop(free.insert(data)),
+            // Two columns for one field. It has to hold what is in both.
+            Entry::Occupied(mut held) if held.get()["type"] != data["type"] => {
+                held.get_mut().insert("type".into(), json!(FieldType::Text));
+            }
+            Entry::Occupied(_) => {}
         }
     }
     let all = all.into_iter().map(|(id, data)| Outside {

@@ -59,13 +59,11 @@ CREATE TABLE import_rows (
     does text CHECK (does IN ('new','changed','same','left_out')),
     -- What the record looks like after it, as far as the look before the run needs to know.
     plan jsonb CHECK (jsonb_typeof(plan)='object'),
-    written boolean NOT NULL DEFAULT false,
     FOREIGN KEY (workspace_id,run_id) REFERENCES crm_imports(workspace_id,id)
 );
 CREATE INDEX import_rows_in_order ON import_rows(workspace_id,run_id,of,place);
 CREATE INDEX import_rows_by_key ON import_rows USING gin(keys) WHERE keys<>'{}';
 CREATE INDEX import_rows_by_is ON import_rows(workspace_id,run_id,is_id) WHERE is_id IS NOT NULL;
-CREATE INDEX import_rows_left ON import_rows(workspace_id,run_id,of,place) WHERE NOT written;
 
 -- Which record here is which one there. It outlives the run, so the same record never comes twice.
 CREATE TABLE import_links (
@@ -112,7 +110,8 @@ CREATE TABLE import_before (
     PRIMARY KEY (workspace_id,run_id,kind,id),
     was jsonb CHECK (jsonb_typeof(was)='object'),
     wrote jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(wrote)='object'),
-    -- The revision it left behind.
+    -- The revision that it found, and the one it left behind.
+    from_rev bigint NOT NULL,
     rev bigint NOT NULL,
     undone boolean NOT NULL DEFAULT false,
     FOREIGN KEY (workspace_id,run_id) REFERENCES crm_imports(workspace_id,id)
