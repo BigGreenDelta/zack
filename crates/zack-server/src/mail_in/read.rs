@@ -166,10 +166,7 @@ fn day(text: &str, sent: DateTime<FixedOffset>) -> Option<DateTime<FixedOffset>>
             numbers.extend(parts.filter_map(|n| n.parse::<u32>().ok()));
         } else if month.is_none() {
             let of = |names: &&[&str]| names.iter().any(|n| word.starts_with(n));
-            month = MONTHS
-                .iter()
-                .position(|names| of(&names))
-                .map(|n| n as u32 + 1);
+            month = MONTHS.iter().position(of).map(|n| n as u32 + 1);
         }
     }
     let (day, month, year) = match (month, numbers.as_slice()) {

@@ -112,8 +112,17 @@ impl Person {
             .header(zack_proto::KNOWS, zack_proto::knows())
     }
     async fn op(&self, name: &str, input: Value) -> Value {
+        self.op_knowing(name, input, &zack_proto::knows()).await
+    }
+    /// The same from a program that names only this in the header.
+    async fn op_knowing(&self, name: &str, input: Value, known: &str) -> Value {
+        let known: reqwest::header::HeaderMap = [(zack_proto::KNOWS, known)]
+            .into_iter()
+            .map(|(name, value)| (name.parse().unwrap(), value.parse().unwrap()))
+            .collect();
         let reply = self
             .request(reqwest::Method::POST, &format!("/api/v1/op/{name}"))
+            .headers(known)
             .header("content-type", "application/json")
             .header("idempotency-key", format!("test-{}", Id::new_v4()))
             .body(input.to_string())
@@ -598,11 +607,13 @@ async fn the_folder_reads_without_zack_and_is_complete() {
         .await;
     }
     let contact = Id::new_v4().to_string();
-    mara.op(
+    // As 1.0 wrote it, whose next step is still on the contact.
+    mara.op_knowing(
         "contact.save",
         json!({ "id": contact, "expected": "0", "project": project, "name": "Nora Print",
             "company": "Printshop", "stage": "talking", "role": "Buyer", "website": "print.example",
             "next_step": "Send quote", "next_on": "2027-01-08" }),
+        "contact-details",
     )
     .await;
     mara.op(
@@ -632,7 +643,7 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     let said = cli.export(&["zack-backup"]).await;
     let out = home.join("zack-backup");
     assert!(
-        said.starts_with("16 issues, 1 project, 4 pages, 1 contact, 1 activity in zack-backup\n"),
+        said.starts_with("16 issues, 1 project, 4 pages, 1 company, 1 contact, 1 deal, 1 activity in zack-backup\n"),
         "{said}"
     );
     assert!(
@@ -703,7 +714,7 @@ async fn the_folder_reads_without_zack_and_is_complete() {
     }
     let (_, readme) = read(&out, "README.md");
     for line in [
-        "16 issues, 1 project, 4 pages, 1 contact, 1 activity.\n",
+        "16 issues, 1 project, 4 pages, 1 company, 1 contact, 1 deal, 1 activity.\n",
         "[Customers](customers/README.md)",
         "Not in it: the log of changes, key values, linked files, archived issues and pages",
     ] {

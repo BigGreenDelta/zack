@@ -50,14 +50,11 @@ fn a_type_that_is_used_once_stands_where_it_is_used() {
     let read = ask("contact.save", false, &[]).unwrap();
     let fields = &read["input"]["properties"];
     // The words about the field win, the values of the type stay.
-    let stage = &fields["stage"];
-    assert_eq!(
-        stage["description"],
-        "A new contact is a lead that everybody sees."
-    );
-    assert_eq!(
-        stage["enum"],
-        json!(["lead", "talking", "offer", "won", "lost"])
+    let kind = ask("note.save", false, &[]).unwrap()["input"]["properties"]["kind"].clone();
+    assert_eq!(kind["description"], "A new note is a plain one.");
+    assert!(
+        kind["enum"].as_array().unwrap().contains(&json!("call")),
+        "{kind}"
     );
     assert!(fields["expected"]["pattern"].is_string());
     let long = read.to_string().len();

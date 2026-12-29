@@ -1,15 +1,15 @@
-//! What the rules of a list mean. [`Plan`] reads them once: every "this week", `me` and text becomes
+//! What the rules of a list mean. [`Plan`] reads them once: every "last seven days", `me` and text becomes
 //! a plain [`Test`] with its values, which `zack_core::crm::query` writes as SQL.
 //!
 //! - Every rule has to fit.
 //! - What is empty fits only `empty`, also when a rule is negative, unless it has `or_empty`.
 //! - Texts are compared as [`fold`] writes them: "Müller" is "MULLER".
 //! - A field with several values fits if one of them does. A negative rule wants none of them.
-//! - Days are those of whoever looks, weeks begin on Monday, both ends belong to a range.
+//! - Days are those of whoever looks. Two rules on one field make a range.
 //! - Empty comes last, whichever way a list is sorted, and equal ones stand by their id.
 use crate::crm_fields::{self, Holds, Known, Points};
 use crate::*;
-use chrono::{Datelike, Days, Months, TimeDelta, TimeZone};
+use chrono::{Days, TimeZone};
 use unicode_normalization::UnicodeNormalization;
 
 /// The clock of whoever looks. Every time zone of `chrono` is one, `chrono::Local` too.
@@ -104,18 +104,13 @@ pub enum Asks {
         not: bool,
         any: Vec<String>,
     },
-    Contains {
-        not: bool,
-        any: Vec<String>,
-    },
-    Starts(Vec<String>),
+    Contains(Vec<String>),
     Number {
         not: bool,
         any: Vec<f64>,
     },
     More(f64),
     Less(f64),
-    Between(f64, f64),
     Days {
         not: bool,
         days: Range,
@@ -206,42 +201,14 @@ fn test<'a>(of: CrmKind, rule: &Rule, seen: &Seen<'a>) -> Result<Test<'a>, Wrong
         asks: asks.ok_or(wrong(What::Value))?,
     })
 }
-/// A rule with this question says everything without a value.
-fn takes_nothing(is: Is) -> bool {
-    use crate::Is::*;
-    matches!(
-        is,
-        Empty
-            | Filled
-            | Today
-            | ThisWeek
-            | LastWeek
-            | NextWeek
-            | ThisMonth
-            | LastMonth
-            | NextMonth
-            | ThisQuarter
-            | LastQuarter
-            | NextQuarter
-            | ThisYear
-    )
-}
 /// `None` if the value is not one for this field.
 fn asks(field: Known<'_>, is: Is, value: Option<&RuleValue>, seen: &Seen<'_>) -> Option<Asks> {
     let given = value.map(listed).unwrap_or_default();
-    let many = matches!(
-        is,
-        Is::AnyOf | Is::NoneOf | Is::Contains | Is::NotContains | Is::Starts
-    );
-    let count = match is {
-        is if takes_nothing(is) => 0,
-        Is::Between => 2,
-        _ => 1,
-    };
-    if given.len() != count && !(many && !given.is_empty()) {
+    let many = matches!(is, Is::AnyOf | Is::Contains);
+    if given.is_empty() || given.len() > 1 && !many {
         return None;
     }
-    let not = matches!(is, Is::IsNot | Is::NoneOf | Is::NotContains);
+    let not = is == Is::IsNot;
     let number = |v: &RuleValue| match v {
         RuleValue::Number(n) if n.is_finite() => Some(*n),
         _ => None,
@@ -255,8 +222,7 @@ fn asks(field: Known<'_>, is: Is, value: Option<&RuleValue>, seen: &Seen<'_>) ->
             let folded = |v| word(v).map(|t| fold(&t)).filter(|t| !t.is_empty());
             let any = given.iter().map(folded).collect::<Option<Vec<_>>>()?;
             Some(match is {
-                Is::Contains | Is::NotContains => Asks::Contains { not, any },
-                Is::Starts => Asks::Starts(any),
+                Is::Contains => Asks::Contains(any),
                 _ => Asks::Same { not, any },
             })
         }
@@ -265,7 +231,6 @@ fn asks(field: Known<'_>, is: Is, value: Option<&RuleValue>, seen: &Seen<'_>) ->
             Some(match is {
                 Is::More => Asks::More(any[0]),
                 Is::Less => Asks::Less(any[0]),
-                Is::Between => Asks::Between(any[0].min(any[1]), any[0].max(any[1])),
                 _ => Asks::Number { not, any },
             })
         }
@@ -296,7 +261,7 @@ fn asks(field: Known<'_>, is: Is, value: Option<&RuleValue>, seen: &Seen<'_>) ->
 }
 fn days(is: Is, given: &[RuleValue], seen: &Seen<'_>) -> Option<Range> {
     let today = seen.zone.day(seen.now);
-    let day = |n: usize| match given.get(n)? {
+    let day = || match given.first()? {
         RuleValue::Text(t) if **t == *"today" => Some(today),
         RuleValue::Text(t) => crm_fields::day(t),
         _ => None,
@@ -308,48 +273,17 @@ fn days(is: Is, given: &[RuleValue], seen: &Seen<'_>) -> Option<Range> {
         _ => None,
     };
     let next = |d: Date| d.checked_add_days(Days::new(1));
-    // So many months from the first of this one, and `long` of them.
-    let months = |first: u32, by: i32, long: u32| {
-        let first = Date::from_ymd_opt(today.year(), first, 1)?;
-        let first = match by {
-            by if by < 0 => first.checked_sub_months(Months::new(by.unsigned_abs()))?,
-            by => first.checked_add_months(Months::new(by.unsigned_abs()))?,
-        };
-        let end = first.checked_add_months(Months::new(long))?;
-        Some((Some(first), Some(end)))
-    };
-    let week = |by: i64| {
-        let monday = today - TimeDelta::days(today.weekday().num_days_from_monday().into());
-        let monday = monday.checked_add_signed(TimeDelta::days(7 * by))?;
-        Some((Some(monday), Some(monday.checked_add_days(Days::new(7))?)))
-    };
-    let quarter = today.month0() / 3 * 3 + 1;
     let number = matches!(given.first(), Some(RuleValue::Number(_)));
     let (from, to) = match is {
-        Is::Is | Is::IsNot => (Some(day(0)?), Some(next(day(0)?)?)),
+        Is::Is | Is::IsNot => (Some(day()?), Some(next(day()?)?)),
         // A number counts from today: more than so many days ago, or ahead.
         Is::Before if number => (None, Some(today.checked_sub_days(count()?)?)),
         Is::After if number => (Some(next(today.checked_add_days(count()?)?)?), None),
-        Is::Before => (None, Some(day(0)?)),
-        Is::After => (Some(next(day(0)?)?), None),
-        Is::Between => {
-            let (a, b) = (day(0)?, day(1)?);
-            (Some(a.min(b)), Some(next(a.max(b))?))
-        }
+        Is::Before => (None, Some(day()?)),
+        Is::After => (Some(next(day()?)?), None),
         // Today counts too: seven days ago is in the last seven days, in seven days in the next.
         Is::LastDays => (Some(today.checked_sub_days(count()?)?), Some(next(today)?)),
         Is::NextDays => (Some(today), Some(next(today.checked_add_days(count()?)?)?)),
-        Is::Today => (Some(today), Some(next(today)?)),
-        Is::ThisWeek => week(0)?,
-        Is::LastWeek => week(-1)?,
-        Is::NextWeek => week(1)?,
-        Is::ThisMonth => months(today.month(), 0, 1)?,
-        Is::LastMonth => months(today.month(), -1, 1)?,
-        Is::NextMonth => months(today.month(), 1, 1)?,
-        Is::ThisQuarter => months(quarter, 0, 3)?,
-        Is::LastQuarter => months(quarter, -3, 3)?,
-        Is::NextQuarter => months(quarter, 3, 3)?,
-        Is::ThisYear => months(1, 0, 12)?,
         _ => return None,
     };
     Some(Range { from, to })
@@ -407,29 +341,13 @@ mod tests {
             (text(days.from), text(days.to))
         };
         for (is, value, from, to) in [
-            (Is::Today, json!(null), "2026-12-30", "2026-12-31"),
-            (Is::ThisWeek, json!(null), "2026-12-28", "2027-01-04"),
-            (Is::ThisMonth, json!(null), "2026-12-01", "2027-01-01"),
-            (Is::ThisQuarter, json!(null), "2026-10-01", "2027-01-01"),
-            (Is::ThisYear, json!(null), "2026-01-01", "2027-01-01"),
-            (Is::LastWeek, json!(null), "2026-12-21", "2026-12-28"),
-            (Is::NextWeek, json!(null), "2027-01-04", "2027-01-11"),
-            (Is::LastMonth, json!(null), "2026-11-01", "2026-12-01"),
-            (Is::NextMonth, json!(null), "2027-01-01", "2027-02-01"),
-            (Is::LastQuarter, json!(null), "2026-07-01", "2026-10-01"),
-            (Is::NextQuarter, json!(null), "2027-01-01", "2027-04-01"),
             (Is::Before, json!(30), "-", "2026-11-30"),
             (Is::After, json!(30), "2027-01-30", "-"),
             (Is::LastDays, json!(7), "2026-12-23", "2026-12-31"),
             (Is::NextDays, json!(7), "2026-12-30", "2027-01-07"),
             (Is::Before, json!("today"), "-", "2026-12-30"),
             (Is::After, json!("today"), "2026-12-31", "-"),
-            (
-                Is::Between,
-                json!(["2026-12-05", "2026-12-01"]),
-                "2026-12-01",
-                "2026-12-06",
-            ),
+            (Is::Is, json!("today"), "2026-12-30", "2026-12-31"),
             (Is::Is, json!("2028-02-29"), "2028-02-29", "2028-03-01"),
         ] {
             assert_eq!(
@@ -438,7 +356,7 @@ mod tests {
                 "{is:?}"
             );
         }
-        assert_eq!(range(&chrono::Utc, Is::Today, json!(null)).0, "2026-12-29");
+        assert_eq!(range(&chrono::Utc, Is::Is, json!("today")).0, "2026-12-29");
     }
 
     #[test]
@@ -462,7 +380,7 @@ mod tests {
                 What::Value,
             ),
             (
-                json!({"field":"cents","is":"between","value":[1]}),
+                json!({"field":"cents","is":"more","value":[1, 2]}),
                 What::Value,
             ),
             (

@@ -1,20 +1,22 @@
 # Customers
 
-Contacts, companies and deals, with everything that was said and what comes next. It works without a network like the rest of Zack.
+A customer is a firm with its people, or a person without a firm. Zack shows for each one where things stand, what was said and what comes next.
 
-**Add somebody.** Under **Contacts**, press <kbd>N</kbd> and type one line: `Anna Berg, anna@example.com, Example GmbH`. The company comes from the line or from the mail address. If the person is there already, Zack says so before you save.
+**Add one.** Open **Customers** in the sidebar, or press <kbd>G</kbd> <kbd>C</kbd>. Press <kbd>N</kbd> and type one line: `Example GmbH, Anna Berg, anna@example.com`. If somebody with this address is there already, Zack says so.
 
-**Write down what happened.** On the page of a contact, a company or a deal, choose note, call, mail or meeting. For a call, pick how it went and type what comes next, such as `Send the offer on Friday`. That line becomes a task with its day.
+**See where they stand.** Every customer is in a stage: Lead, Talking, Offer, Won or Lost. Drag it to the next one, as a list or as a board. With the "⋯" beside the name of a stage, an admin renames it, adds one or removes it.
 
-**See who is next.** **Tasks** shows what is overdue, for today and for later, by day, by customer or by month. **Work through** takes one after the other, with the customer beside it. In the lists, **No next step** finds everybody who would be forgotten.
+**Write down what was said.** Open a customer and write in the box at the bottom. In front of it, choose whether it was a note, a call, a call that nobody took, or a meeting.
 
-**Move deals.** Drag a card to its next stage, or press <kbd>Alt</kbd> and an arrow key. A team starts with Lead, Talking, Offer, Won and Lost, and an admin renames, adds and removes stages. Amounts in two currencies are never added up.
+**Say what comes next.** Type it into the line that appears below, such as `Send the offer on Friday`. That makes an ordinary [issue](issues.md) with its day, which you also find with your other issues. The tab **Without a next step** shows whom you would forget.
 
-**Make a list your own.** Filter, sort, choose columns, and save it as a view for yourself or for everybody. An admin adds fields of your own under **Settings › Customers**.
+**Private:** a customer is for the whole team or only for you. What everybody sees never points at something private.
 
-**On a phone,** open your server in the browser: search, call or mail with one tap, write down what was said, finish a task.
+**On a phone,** open your server in the browser. You find a customer, call with one tap, and write down what was said and what comes next.
 
-**Private:** a contact, a company or a deal is for the whole team or only for you. What everybody sees never points at something private.
+## Mails
+
+Put the address of your team into the blind copy of a mail, and the mail stands with the customer. [How that works](mail-in.md)
 
 ## Coming from 1.0
 
@@ -24,21 +26,20 @@ A computer that still runs 1.0 goes on showing its contacts with their stages, a
 
 ## Bring in what you have
 
-Under **Contacts**, choose **Import from HubSpot**. Either Zack reads the account with a key that you [keep in Zack](keys.md), or you drop the files of an export: contacts, companies, deals, notes and tasks, as CSV or as a zip, in English or German. Files of other programs work as well, and you say which column is what. Lead status and lifecycle stage stay out, because the stage of a customer is its deal. If you want them, name a field of your own for them.
+On the page **Customers**, choose **⋯ › Import**. Zack reads your HubSpot account with a key that you [keep in Zack](keys.md), or tables from any program as CSV or zip. You say which column is what.
 
-You see first what is new, what changes and what stays out. Nothing that a person wrote in Zack is replaced, the same file twice adds nothing, and an import can be taken back as a whole.
+You see first what is new, what changes and what stays out. Nothing that a person wrote in Zack is replaced, the same file twice adds nothing, and an import can be taken back as a whole. On the command line it is [`zack crm import`](use.md#bring-your-customers-over).
 
-Two entries for one person become one with **Merge**. That can be undone, too.
+Two entries for one customer become one with **⋯ › Merge** on the customer. That can be undone, too.
 
 ## Agents
 
-Agents read and write customers through the same operations as everybody. An agent fills in what is empty. What a person wrote, it replaces only if a person told it to. A contact that an agent creates belongs to the person behind it.
+An agent may do the same. It fills in what is empty, and replaces what a person wrote only if a person told it to. Ask it for example:
 
-```sh
-zack contact list
-zack crm import companies.csv contacts.csv deals.csv
-```
+- Who has not heard from us for two weeks?
+- I just called Anna Berg. Write it down and remind me on Friday.
+- Move Example GmbH to Offer.
 
-[Mails that land on their people](mail-in.md) · [The operations in detail](API_CONTRACT.md)
+Not heard from us means: no call that somebody took, no meeting and no mail of ours.
 
-Whoever does not need this turns **Contacts** off for the whole team under [Settings](use.md#settings).
+Whoever does not need customers turns them off for the whole team under [Settings](use.md#settings).

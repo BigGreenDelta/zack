@@ -296,7 +296,9 @@ const CALLED: Operation = Operation {
     accepts_reply: |_| false,
 };
 /// Stands behind the names, where an agent is about to choose one and guess its fields.
-const LOOK_FIRST: &str = "ops with {\"name\":\"issue.update\"} shows what one takes, so look before its first use. A program gets a key with zack keys run collection/NAME -- command.";
+const LOOK_FIRST: &str = "ops with {\"name\":\"issue.update\"} shows what one takes, so look before its first use. A new record has a UUID from you as its id and expected \"0\". A program gets a key with zack keys run collection/NAME -- command.";
+/// Said where an agent chooses, because it would look for a stage and a next step on the person.
+pub const CUSTOMER: &str = "A customer is a company or a person without one. Its stage is on its deal, its next step is an issue.";
 /// The answer of `ops` to an agent: the names without those of parts that are `off`, or what one
 /// operation takes. One of a part that is off is not there.
 pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> Option<Value> {
@@ -306,7 +308,11 @@ pub fn ops_for_agents(input: &OpsInput, web: WebAccess, off: &[parts::Part]) -> 
             .filter(|op| parts::has(op.name, off))
             .map(|op| op.name)
             .collect();
-        return Some(json!({ "names": names, "next": LOOK_FIRST }));
+        let next = match parts::has("contact.list", off) {
+            true => format!("{LOOK_FIRST} {CUSTOMER}"),
+            false => LOOK_FIRST.into(),
+        };
+        return Some(json!({ "names": names, "next": next }));
     };
     // Two operations take one of several things, and all of them at once are too much to read.
     let split = |op: &'static str| Some((op, name.strip_prefix(op)?.strip_prefix('.')?));

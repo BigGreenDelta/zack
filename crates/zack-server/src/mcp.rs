@@ -1009,7 +1009,7 @@ fn typed(
     let mut input = op
         .parse(input.as_bytes(), false)
         .map_err(|code| match code {
-            ErrorCode::InvalidInput => api::explain(op, input.as_bytes()),
+            ErrorCode::InvalidInput => api::explain(op, input.as_bytes(), true),
             ErrorCode::Forbidden => {
                 let mut error = problem(
                     code,
@@ -1091,6 +1091,11 @@ async fn run(
             "Screens belong to the computers of a person. Only an agent on one of them reaches them, through Zack there: zack connect.",
         ));
     }
+    let named = api::with_me(app, caller, &args.op, raw.as_bytes()).await?;
+    let raw = match &named {
+        Some(named) => std::str::from_utf8(named).map_err(|_| ErrorCode::InvalidInput)?,
+        None => raw,
+    };
     let (op, input) = typed(&args.op, raw, tool, web::Web::access(app.web.as_ref()))?;
     if op.kind != Kind::Read {
         check_key(args.idempotency_key.as_deref())?;
