@@ -24,6 +24,7 @@ use zack_proto::runner::Halted;
 pub mod adding;
 pub(crate) mod caret;
 pub mod clips;
+mod comments;
 pub mod contacts;
 mod drafts;
 pub mod files;
@@ -57,6 +58,7 @@ use zack_i18n::worded;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
     Inbox,
+    Today,
     My,
     Issues,
     Projects,
@@ -381,6 +383,9 @@ pub enum Act {
     /// Reads on from this step.
     TalkFrom(u32),
     EditComment(String),
+    Revise(String),
+    SaveComment(String),
+    CancelComment(String),
     Comment,
     /// Writes the n-th name of [`State::mentions`] into the comment.
     Mention(usize),
@@ -814,6 +819,7 @@ pub struct State {
     /// The suggestion that is shown in full, and what it said then.
     full: Option<(String, Card)>,
     pub comment: TextEdit,
+    pub(crate) revisions: HashMap<String, comments::Revision>,
     /// The marked name under the "@" of a comment.
     pub mention: Option<usize>,
     /// The issue `comment` is about, and unsent comments on others. See [`State::thread`].
@@ -978,6 +984,16 @@ fn draft() -> Draft {
     }
 }
 
+/// The palette and wiki links accept either spelling of Russian names.
+fn search_text(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.contains('ё') {
+        lower.replace('ё', "е")
+    } else {
+        lower
+    }
+}
+
 /// What follows "due " in the palette. Both words count in both languages.
 fn after_due(q: &str) -> Option<&str> {
     ["due ", "fällig "].iter().find_map(|w| q.strip_prefix(w))
@@ -1063,6 +1079,7 @@ impl State {
             reply: HashMap::new(),
             full: None,
             comment: TextEdit::default(),
+            revisions: HashMap::new(),
             mention: Some(0),
             comment_on: String::new(),
             comments: HashMap::new(),
@@ -1209,6 +1226,7 @@ impl State {
     pub fn shows(&self, i: &Issue) -> bool {
         let d = &self.db;
         match (self.screen, &self.proj) {
+            (Screen::Today, _) => self.today_group(i).is_some(),
             (Screen::My, _) => {
                 !d.me.is_empty() && (i.who == d.me || d.inbox.iter().any(|a| a.issue == i.id))
             }
@@ -1260,7 +1278,7 @@ impl State {
         self.span = to;
     }
     pub fn is_list(&self) -> bool {
-        matches!(self.screen, Screen::Issues | Screen::My)
+        matches!(self.screen, Screen::Issues | Screen::My | Screen::Today)
             || (self.screen == Screen::Projects
                 && !self.on_contacts()
                 && (self.proj.is_some() || self.ptab == PTab::Cycles))
@@ -1488,7 +1506,7 @@ impl State {
         let last = ["request.", "key.", "proposal.", "time.lock"];
         // An undo of one line is no part of what was done before it.
         if !page
-            && op != "event.undo"
+            && !matches!(op, "event.undo" | "comment.edit")
             && !last.iter().any(|kind| op.starts_with(kind))
             && let Some(step) = self.undo.last_mut()
         {
@@ -2605,6 +2623,7 @@ impl State {
             self.commit_inspector();
         }
         self.follow_page(&db);
+        self.follow_comments(&db);
         let old = std::mem::replace(&mut self.db, db);
         self.map.forget();
         self.settle_lives();
@@ -3752,6 +3771,7 @@ impl State {
                     return Err(crate::platform::moving::AWAY.into());
                 }
                 let options = signin::Options {
+                    file_store: zack_credentials::file_requested(),
                     origin: origin.clone(),
                     root,
                     cli: signin::cli(),
@@ -4506,6 +4526,11 @@ impl State {
             Act::UndoEvent(id) => self.undo_event(id),
             Act::FoldPast(id) => self.fold_past(id),
             Act::EarlierPast => self.earlier_past(),
+            Act::Revise(id) => self.revise(id),
+            Act::SaveComment(id) => self.save_comment(&id),
+            Act::CancelComment(id) => {
+                self.revisions.remove(&id);
+            }
             Act::EditComment(id) => {
                 self.apply(Act::Open(id));
                 self.toast = None;
@@ -5367,6 +5392,7 @@ impl State {
         };
         let goal = d.desc.text.trim().to_string();
         let project = Project {
+            prefix: None,
             id: id.clone(),
             name: name.clone(),
             bead: Bead::ALL
@@ -5480,12 +5506,12 @@ impl State {
     /// Palette rows: `Err` is a group title.
     pub fn results(&self) -> Vec<PalRow> {
         let raw = self.query.text.trim();
-        let q = raw.to_lowercase();
+        let q = search_text(raw);
         // Of several words each is a whole one, the last may still be typed: "on" is not in
         // "notifications".
         let last = q.split_whitespace().count().saturating_sub(1);
         let hit = |t: &str| {
-            let t = t.to_lowercase();
+            let t = search_text(t);
             let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
             q.split_whitespace().enumerate().all(|(n, w)| {
                 t.match_indices(w).any(|(at, _)| {
@@ -5557,8 +5583,8 @@ impl State {
         here.extend(self.values(&actions::current(self), &hit));
         group(this, here);
         // `z42` and `Z 42` mean the issue as well.
-        let number = zack_proto::Ref::typed_issue(raw).map(|n| format!("Z-{n}"));
-        let numbered = |i: &Issue| number.as_ref() == Some(&i.id);
+        let number = zack_proto::Ref::typed_key(raw).map(|key| key.to_string());
+        let numbered = |i: &Issue| number.as_ref().is_some_and(|key| i.numbered(key));
         let mut issues: Vec<&Issue> = self
             .db
             .issues
@@ -5567,7 +5593,7 @@ impl State {
             .filter(|i| numbered(i) || hit(&format!("{} {}", i.number(), i.title)))
             .collect();
         // The whole name comes before names that contain it, or six of those would hide it.
-        let whole = |name: &str| name.trim().to_lowercase() == q;
+        let whole = |name: &str| search_text(name.trim()) == q;
         issues.sort_by_key(|i| (!numbered(i), !whole(&i.title)));
         let sure = issues.first().is_some_and(|i| numbered(i));
         let issues_named = issues.first().is_some_and(|i| whole(&i.title));
@@ -5600,7 +5626,7 @@ impl State {
         let named = |items: &[PalItem]| {
             items
                 .first()
-                .is_some_and(|c| c.text.to_lowercase().starts_with(&q))
+                .is_some_and(|c| search_text(&c.text).starts_with(&q))
         };
         if named(&cmds) {
             group(app, cmds);
@@ -5873,7 +5899,7 @@ fn answer(
                                 date: "Dec 27".into(),
                                 text: o,
                                 source: t!("state.your_decision_z_38").into(),
-                                superseded: None,
+                                ..Fact::default()
                             },
                         );
                     }
@@ -5946,7 +5972,7 @@ fn answer(
                             date: "Dec 27".into(),
                             text,
                             source: t!("state.your_decision_z_61").into(),
-                            superseded: None,
+                            ..Fact::default()
                         },
                     );
                 }
@@ -6022,6 +6048,7 @@ mod tests {
     fn a_workspace_that_closes_ends_no_sign_in() {
         for running in [true, false] {
             let options = signin::Options {
+                file_store: true,
                 origin: "http://127.0.0.1:9".into(),
                 root: std::env::temp_dir().join("zack-no-such-folder"),
                 cli: None,

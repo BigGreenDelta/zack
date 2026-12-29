@@ -20,7 +20,7 @@ Use `dispatch(Principal, Envelope, Deadline)` with a server-created principal. D
 
 ## Physical inventory
 
-Postgres has **75 application tables** including 68 core domain tables, 3 derived indexes and 4 v1-compat tables (`api_tokens`, `removed_logins`, `files`, `legacy_records`), and two more derived tables with pgvector. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `127.0.0.1:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
+Postgres has **95 application tables** and two more derived tables with pgvector. The table below describes 82 of them. The migration tests check the full count and forced row security. This excludes sqlx migration metadata, extension internals, indexes, views, temporary staging and the separate local SQLite cache. Keep one ordered SQL chain under workspace `migrations/`. Run `sqlx::migrate::Migrator` from disk under the migration lock before readiness. Bundle the directory alongside the server. Local target `localhost:54517` uses pgvector (extension `vector` 1.0.0), `pg_trgm` 1.6 and built-in `tsvector`. Check extension versions at startup. No embedding key is required.
 
 All tenant rows have workspace_id, globally random UUID id and created_at unless a composite key below subsumes id. Mutable domain objects have rev starting at 1, updated_at and optional archived_at. Common fields and matching [wire fields](API_CONTRACT.md) are implicit below. Use composite tenant foreign keys, unique constraints scoped to workspace, timestamptz, bigint counters and checked text enums. Use transaction-local principal settings with forced RLS and a non-owner runtime role. Separate administrative migration credentials.
 
@@ -47,10 +47,10 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 19 | proposals | kind, target_id, base_rev, frozen_input, evidence, reviewer_id, state, expires_at |
 | 20 | requests | kind, requester_id, target_id, claimed_by, parent_id, state, body, sealed_review_digest, outcome metadata, deadline. Index (target_id,state,deadline) |
 | 21 | request_messages | request_id, author_id, reply, evidence, key_ref, sync_seq |
-| 22 | pages | slug unique, project_id, owner_id, scope, purpose, current_rev, title, markdown |
-| 23 | page_versions | unique(page_id,rev), immutable authored snapshot, evidence |
+| 22 | pages | slug unique, project_id, owner_id, scope, purpose, current_rev, title, markdown, review |
+| 23 | page_versions | unique(page_id,rev), immutable authored snapshot, evidence, review |
 | 24 | page_aliases | slug unique, page_id. Reserve current and historical names in one namespace |
-| 25 | memory_facts | page_id, text, kind, source_ref, valid_from, valid_until, superseded_by unique when set, author_id. Index (page_id,valid_from,valid_until) |
+| 25 | memory_facts | page_id, text, kind, source_ref, source, quote, valid_from, valid_until, superseded_by unique when set, author_id. Index (page_id,valid_from,valid_until) |
 | 26 | memory_entities | unique(kind,object_id), display_name, canonical_ref |
 | 27 | memory_edges | unique(from_id,to_id,predicate,source_ref), reverse index (to_id,predicate,from_id), source_rev |
 | 28 | search_documents | unique(entity_id,source_rev), normalized text, tsvector GIN, trigram GIN, model and vector (no longer used), content_digest |
@@ -103,6 +103,15 @@ All tenant rows have workspace_id, globally random UUID id and created_at unless
 | 75 | room_files | Copies of files, deleted when the room ends |
 | 76 | search_passages | Only with pgvector: document ID, ordinal, model, content, embedding, and the digest of the text and titles the model read |
 | 77 | search_unread | Only with pgvector: document ID and since when the server's model has to read it |
+| 78 | saved_chats | Owner, saving actor, session and part, original content digest, transcript, note, filing state and page IDs |
+| 79 | deleted_saved_sessions | Owner and session digest to prevent a retry after deletion |
+| 80 | saved_citations | Fact ID, chat ID and optional position, length and digest of a quotation |
+| 81 | project_prefixes | Each current or former prefix belongs to one project in the workspace |
+| 82 | issue_keys | One number per issue and project. Moving an issue or removing a project never frees a number |
+
+An issue keeps its workspace number (`Z-12`). Its project may also give it a name like `MAR-1`. The `issue_aliases` view pairs every prefix a project has used with every number it has assigned. Resolve names to IDs before checking visibility. Search, wiki links, bookmarks and GitHub use the same names. The runner uses the current name for new branches and keeps existing folders.
+
+Saved chats outlive issue handovers. They never enter shared search, replication or a room. Row policies check the current connection and its live private grant. Receipts and events contain no transcript. A fact stores its page as the public source. The private citation is resolved at read time, after checking access to the fact. A redaction invalidates older downloadable answers that mention saved chats.
 
 Tables 44 to 46 store lookup keys without timestamps. Triggers keep them current within the source transaction. They have the same forced tenant isolation as the source tables. Matching keys confer no permission to read an object.
 
@@ -142,7 +151,7 @@ Review-required work passes through in_review and a human finish. Reject start w
 | From | Event and guard | To and effect |
 |---|---|---|
 | absent | draft, agent commitment that its owner restricted, or assignment requiring another person's consent | pending draft with recipient and frozen fields |
-| absent | agent edit of title or body somebody else wrote, of a published page, or of a project or label that belongs to another person, agent cancel of work that is not its own, or new agent page | pending suggestion with base revision, zero for new |
+| absent | agent edit of title or body somebody else wrote, of a project or label that belongs to another person, agent cancel of work that is not its own, or a page save that needs approval | pending suggestion with base revision, zero for new |
 | pending | human reviewer approves unchanged base and evidence before expiry | accepted, issue creation or exact patch/page save once |
 | pending | reviewer rejects | rejected |
 | pending | sweep when due | expired |
@@ -267,6 +276,8 @@ Use signed generation identifiers and a random refresh secret with keyed digest.
 - Use separate private request/response types without Debug, tracing, tool serialization, persistence to receipts or automatic retries of consumption. Apply allowlists to errors, traces, crash reports, events, history, outbox, search, snapshots and MCP. No plaintext secrets, auth material or raw bodies there. Public references contain only name and version. Trust ends at the server process, OS account and authorized child. Revocation prevents future retrieval and cannot erase a previously delivered copy.
 
 ## Compiled Truth and Temporal Facts
+
+The owner's policy allows a wiki save only for the named agent connection. The general approval switch still wins. A direct edit must preserve the audience, belong to that agent's person and leave fixed pages and house rules alone. A private edit also needs the connection's private grant. A review locks and checks the text revision, changes only review metadata, and publishes the page again at the same revision. Undo restores text under the current review policy.
 
 Each accepted Markdown save checks rev, writes an immutable page_versions snapshot and updates pages in one commit. Preserve old slug aliases for `[[slug]]`, `[[slug|label]]`, `[[project:slug]]` and `[[Z-12]]`. Parse explicit links outside code spans and fenced blocks. Resolve by unique workspace key only, keep unresolved links as text and revisit on alias creation. Bind graph nodes by (kind,object_id), update only edges derived from the changed source, and keep user predicates separate from reserved wikilink edges. Backlinks sort by distinct visible supporting sources descending, latest source revision time descending, then stable ID. Require visible endpoints and source on every traversal.
 

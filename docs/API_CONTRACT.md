@@ -8,12 +8,12 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 - Replies are `{data:T,seq:Seq,event_id?:Id}` or `{error:{code:ErrorCode,message:str,next_step:str,retry_after_ms?:uint,current_rev?:Rev}}`. A staged mutation returns HTTP 202 with `data:Card`. A pending key batch already contains its card. Every call derives workspace, actor and caller connection from auth. Reject unknown fields, wrong variants and duplicate JSON keys in requests, including nested patches. Clients ignore unfamiliar response fields and skip unknown replica kinds while advancing the checkpoint. Fetch a new snapshot when support for a kind is added. A successful response with data and a valid sequence acknowledges the write even if the payload has grown.
 - Every write or destructive call carries `Idempotency-Key` (16–128 opaque ASCII characters), or MCP `idempotency_key`. Generate before first send and persist through retries. Match canonical typed input and operation within the authenticated connection. The same key with changed input returns 409. Recheck access on replay. Secret-bearing calls have special receipts below. Reads cannot advance delivery state.
 - Every snapshot and delta includes `restores` as a decimal string, initially `"0"`. Older servers omit it. Only restoring a backup changes it. A queued REST write may include `If-Zack-Restore` with the original value. Under the workspace lock a different restore generation rejects fresh work with HTTP 410 `cursor_expired`, even if the revision matches. Keep the edit for review and reload the snapshot. Never silently substitute the new generation. An authorized replay still returns its receipt. A malformed or repeated header is HTTP 400 `invalid_input`. Omitting the header preserves existing behavior.
-- Types use snake_case, UTC RFC 3339 `Time`, ISO calendar `Date`, UUID `Id`, JSON UTF-8 `str`, boolean `bool`, u32 `uint`, and decimal strings for nonnegative i64 `Seq` and `Rev`. Fields marked `?` may be omitted. `T[]` is an array. A record below includes exactly the listed fields, including any explicitly inherited fields. `Ref` is `kind:uuid` or the stable aliases `Z-<number>` and `wiki:<slug>`. `issue.get` and `page.get` also take their `ref` under the name `id`, and as the bare uuid. `VersionedRef={ref:Ref,rev:Rev}`.
+- Types use snake_case, UTC RFC 3339 `Time`, ISO calendar `Date`, UUID `Id`, JSON UTF-8 `str`, boolean `bool`, u32 `uint`, and decimal strings for nonnegative i64 `Seq` and `Rev`. Fields marked `?` may be omitted. `T[]` is an array. A record below includes exactly the listed fields, including any explicitly inherited fields. `Ref` is `kind:uuid` or the stable aliases `Z-<number>`, `<PREFIX>-<number>` and `wiki:<slug>`. `issue.get` and `page.get` also take their `ref` under the name `id`, and as the bare uuid. `VersionedRef={ref:Ref,rev:Rev}`.
 - `V` expands to `id:Id,expected:Rev` on an existing row. `S` uses the same fields with expected zero for create and positive for full replacement. Create IDs are client-generated UUIDs. `P` expands to `limit?:uint,cursor?:str`. List defaults to 25, range 1–100. `List<T>={items:T[],cursor?:str,total_count:uint}`. Bind opaque keyset cursors to principal, filter and sort. Sort by ID unless a more specific order is given. Count after visibility checks. For `event.list`, `total_count` counts the returned page plus one if another visible entry follows. Page nested collections through their parent when specified. Reject stale cursors with recovery below.
 - Kinds are `read`, `write`, `destructive`. The latter requires explicit human confirmation on the exact revision or a reviewed card. Operational acknowledgments and ephemeral dispatch metadata do not authorize any other action.
 
 - `PUT /originals/<page id>?name=<file name>` and `GET /originals/<page id>` keep and send the file a wiki page was made from, and are no operations. Only a person can add one, to a page of their own or before the page is saved, up to 25 MB. The same file for the same page again is no error. A file whose page has not come after 30 days is removed by the hourly sweep. Whoever can open the page can fetch it, agents included. Its name is written in the page.
-- `GET /api/v1/files/<id>` answers for the files that came from version 1, because texts of then link there. Whoever can open a page, an issue or a comment with that link can fetch it, agents included. A file that no text links to, or only archived ones, goes to whom `legacy_records` names as its reader, as long as no text with the link is closed to them. What only owners could fetch in version 1 stays with owners. Everybody else gets 404. Pictures and PDF open in the browser, everything else is a download.
+- `GET /api/v1/files/<id>` answers for the files that came from version 1, because texts of then link there. A reader needs a live link on an original page, issue or comment and access to every such link still present. A private original also requires access as its original owner, even after the link is removed. A copy elsewhere grants nothing. For earlier imports without a record of the original links, a visible link suffices. In those imports a file that no text links to, or only archived ones, goes to whom `legacy_records` names as its reader, as long as no text with the link is closed to them. What only owners could fetch in version 1 stays with owners. Everybody else gets 404. Pictures and PDF open in the browser, everything else is a download.
 - `GET /api/v1/settings` and `POST /api/v1/settings` are for the Settings of the app and no operations. A person reads their name, address, role, `digest` (the morning mail), `mail` (the server can send), `slack` (`none`, `unknown`, `muted`, `on`), the version of the server and `off`, the parts the company has turned off: `contacts`, `time`, `wiki`, `cycles`, `services`. An agent reads only `off`. `POST` takes `{digest,zone,language}`, `{language}` or `{part,on}`, signed by the installation of a person. A part takes an owner or an admin. A part that is off is missing in the list of `ops`, in `search` and in the changes of `prime`. Its operations, reads and writes, answer HTTP 403 `forbidden` with "Wiki is switched off in this workspace.", and so do approving a proposal and undoing a change that belong to it. With `cycles` off, `project.list` holds none and an issue takes no `cycle`. The other fields can change and it keeps the one it has. What was stored before is not given out either: a replayed write and the rest of a large MCP result get the same answer until the part is on again. The replica still carries its records, and none of them change. The morning mail holds titles of shared issues only. What else waits is a number in it.
 - `POST /api/v1/sessions/{id}/nudge` with `{"nudge":"ask"|"stop"}` is what a person says to a session of their own agent, from the app only, and answers `{"reached":bool}`. `POST /api/v1/nudges` is for the listener of that computer, signed by its installation: it takes what was said in the last ten minutes, once. Neither is an operation, so no agent can say it to another.
 - `POST /api/v1/help/look` takes `{visit?:Id}` and answers `{visit:Id,contact?:Id,until:Time,picture:{mime:str,base64:str}}`: a new picture of the screen that a customer shows right now, if they allowed agents to look. With several customers at once `visit` is required, and the error names the IDs. It is not an operation. Over MCP it is `help.look` in `zack_read`, and `ops` tells about it. `GET /api/v1/help/show` and `GET /api/v1/help/:id/watch` are the WebSockets of the two pages. See [HELP.md](HELP.md).
@@ -21,7 +21,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 
 ## Registry
 
-59 operations. 24 reads, 31 writes, 4 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
+71 operations. 30 reads, 36 writes, 5 destructive. The last column names the MCP tool. "Not listed" are operations that only a person may decide or only Zack's own programs call: they work, and no agent is told about them. Private operations require the first-party private channel. Actor-only decisions exposed by MCP still require the appropriate authenticated human principal. Agent tokens cannot approve their own cards. `key.grant` with `approve`, `key.extend`, `key.ssh` with `verified` and `request.answer` with `release_with_key` need a browser session. `key.collection` and `key.set` need one too when a person acts, and `key.set` then runs from the page `/keys`. See `docs/ARCHITECTURE.md`, "Who releases a key". `request.deliver` exposes only the text variant through MCP.
 
 | # | Operation | Kind | Input fields | Output T | MCP tool |
 |---:|---|---|---|---|---|
@@ -34,7 +34,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 7 | `event.list` | read | `subject?:Ref,P` | `List<Event>` | zack_read |
 | 8 | `event.undo` | destructive | `event_id:Id` | `Event` | zack_write |
 | 9 | `project.list` | read | `id?:Id,archived?:bool,sources?:bool,P` | `List<ProjectDetail>` | zack_read |
-| 10 | `project.save` | write | `S,name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,color?:Color\|null,evidence?:Proof` | `Project` | zack_write |
+| 10 | `project.save` | write | `S,name:str,slug:str,prefix?:str\|null,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,health:Health,archived:bool,color?:Color\|null,evidence?:Proof` | `Project` | zack_write |
 | 11 | `milestone.save` | write | `S,project:Id,name:str,due_on?:Date,archived?:bool` | `Milestone` | zack_write |
 | 12 | `cycle.save` | write | `S,project?:Id,name:str,start:Date,end:Date,archived?:bool` | `Cycle` | zack_write |
 | 13 | `label.save` | write | `S,name:str,color:str,evidence?:Proof` | `Label` | zack_write |
@@ -58,7 +58,7 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 31 | `page.save` | write | `S,slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,evidence?:Proof,archived?:bool` | `PageOrProposal` | zack_write |
 | 32 | `page.history` | read | `page:Id,P` | `List<PageVersion>` | zack_read |
 | 33 | `fact.list` | read | `page:Id,as_of?:Time,history?:bool,P` | `List<Fact>` | zack_read |
-| 34 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
+| 34 | `fact.record` | write | `id:Id,page:Id,kind:FactKind,text:str,source_ref:Ref,source?:str,quote?:str,valid_from:Time,valid_until?:Time,supersedes?:VersionedRef` | `Fact` | zack_write |
 | 35 | `request.list` | read | `id?:Id,state?:RequestState,available?:bool,P` | `List<Request>` | zack_read |
 | 36 | `request.ask` | write | `id:Id,to:Id,issue?:Id,question:str,detail?:str,options?:str[],recommended?:str,fallback?:str,notice?:bool,several?:bool,at_least?:uint,at_most?:uint,open?:Want[],call?:Called,deadline:Time` | `Request` | zack_write |
 | 37 | `request.handoff` | write | `id:Id,issue?:Id,gives_issue?:bool,target?:Id,capability?:str,domain:str,need:str,reason:str,success:str,form:Form,deadline:Time,key_batch?:HandoffKeyBatch` | `Request` | zack_write |
@@ -84,6 +84,18 @@ The Rust registry in `zack-proto` is the single source for serde DTOs, JSON Sche
 | 57 | `tool.call` | write | `name:string,arguments:object,approved?:Id` | `{from,untrusted:true,failed?:true,content}` | zack_write |
 | 58 | `file.find` | read | `query?:string,folder?:string` | `{untrusted:true,folders?:{ref,name,of,level}[],files?:{ref,name,kind,changed?,folder}[],more?:true,next_step}` | zack_read |
 | 59 | `file.read` | read | `ref:string,from?:u32` | `{name,folder,untrusted:true,text,from:u32,next?:u32,note}` | zack_read |
+| 60 | `issue.today` | read | `zone?:str,P` | `List<Issue> + {day:Date}` | zack_read |
+| 61 | `issue.next` | read | `zone?:str` | `{issue?:Issue,reason:str}` | zack_read |
+| 62 | `comment.edit` | write | `V,body:str` | `Comment` | zack_write |
+| 63 | `page.review` | write | `V,action:check\|due\|fix\|unfix` | `Row + {review:PageReview}` | zack_write, not listed |
+| 64 | `page.due` | read | `P` | `List<DuePage>` | zack_read |
+| 65 | `page.list` | read | `parent?:Id,changed_since?:Time,P` | `List<PageSummary>` | zack_read |
+| 66 | `saved.add` | write | `app:str,session:str,part:u32,title:str,folder?:str,started_at?:Time,ended_at?:Time,note?:str,text:str,urgent?:bool` | `SavedReceipt` | zack_write |
+| 67 | `saved.list` | read | `state?:SavedState,query?:str,P` | `List<SavedChat>` | zack_read |
+| 68 | `saved.get` | read | `id:Id,cursor?:str` | `{chat:SavedChat,folder?:str,note?:str,text:str,result?:str,pages:{page:Id,slug:str,title:str}[],cursor?:str}` | zack_read |
+| 69 | `saved.mark` | write | `V,state:SavedState,result?:str,pages?:str[0..50]` | `SavedReceipt` | zack_write |
+| 70 | `saved.redact` | write | `V,passages:str[1..50]` | `{transcript:u32,note:u32,title:u32,folder:u32,result:u32}` | zack_write |
+| 71 | `saved.delete` | destructive | `V` | `{deleted:bool}` | not listed |
 
 ## Shared records
 
@@ -112,7 +124,7 @@ Tier = firma | produkt | beratung
 Side = sales | produkt
 Health = on_track | at_risk | off_track | unknown
 Color = tide | clay | moss | plum | ochre | rose | slate | pine
-Project = Row + {name:str,slug:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,
+Project = Row + {name:str,slug:str,prefix?:str,tier:Tier,side?:Side,goal?:str,lead_id?:Id,start_date?:Date,target_date?:Date,
   health:Health,archived:bool,color?:Color}
 Milestone = Row + {project:Id,name:str,due_on?:Date}
 Cycle = Row + {project?:Id,name:str,start:Date,end:Date}
@@ -153,11 +165,11 @@ Fields = {title:str,body?:str,project?:Id,side?:Side,priority?:Priority,assignee
   labels?:Id[],milestone?:Id,cycle?:Id,scope?:Scope,stand?:Stand,due_on?:Date,planned_on?:Date}
 Patch = partial Fields + {renew_backlog?:bool,archived?:bool}
 Mode = draft | commit
-Issue = Row + Fields + {number:uint,status:Status,creator:Id,expires_at?:Time,updated_at:Time,
+Issue = Row + Fields + {number:uint,key?:str,aliases?:str[],status:Status,creator:Id,expires_at?:Time,updated_at:Time,
   blocked?:true,ready?:true,archived?:true}
 Relation = blocks | relates | duplicate
 Edge = {from:Id,to:Id,relation:Relation,removed:bool}
-Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time}
+Comment = Row + {issue:Id,author:Id,body:str,evidence?:Proof,at:Time,edited_at?:Time,external?:true}
 IssueDetail = Issue + {relations:Edge[],comments:List<Comment>,children:Id[],prs:PrLink[],proof?:Vouched,files?:Attachment[]}
 Attachment = {id:Id,name:str,mime:str,size:u32,by:Id,at:Time}
 Vouched = {by:pull_request|person|agent,who?:Id,note:str,source_ref:Ref,quote?:str,cites?:str}
@@ -172,6 +184,12 @@ PageOrProposal = page(value:Page) | proposal(value:Proposal)
 Resolution = {proposal:Proposal,applied?:VersionedRef}
 ```
 
+For a draft without a deadline, REST and sync send `expires_at` as `9999-12-31T23:59:59Z` for older clients. MCP, the CLI and exports omit the field.
+
+A project may use its own issue numbers. On the project page choose `Issue prefix`, type `MAR` and press Enter. Clear the field to return to workspace numbers. The same setting is available with `zack project save --name Maps --slug maps --tier firma --health unknown --prefix MAR`. On an edit, omitting `prefix` keeps it and null clears it. Use 2 to 10 ASCII letters or digits, starting with a letter. Zack folds them to uppercase and reserves `Z` and `ZCK` for workspace numbers.
+
+The first time a project chooses a prefix, its existing issues get numbers from 1 in workspace order. An issue always keeps its workspace `number`. Show `key` when present, otherwise `Z-<number>`. A move assigns a number in the destination project and moving back restores the earlier one. Every prefix and number stays reserved, even after deletion. The issue's `aliases` list includes its current and earlier project keys. All of them work with `issue.get`, search, wiki links like `[[MAR-1]]` and browser links like `/issues/MAR-1`, subject to the same visibility rules. Use uppercase in stored references. Lowercase names in wiki links still name pages.
+
 A contact is a person or a company that a project talks to. `next` names the issue that is the next step, so its date and assignee are those of that issue. The step belongs to the project of the contact. A shared contact cannot be given a private issue, and when its step becomes private later, `next` is absent for everyone who may not see that issue, and their null leaves it alone. A private contact belongs to whoever added it, so nobody else can be its owner. Only a person or an agent that acts for one can add a private contact, and only the person whose contact it is changes its scope. No new contact goes into an archived project. An agent may add contacts and write notes wherever it can read, but it changes a contact only when that belongs to its own human or to nobody. In `contact.save` and `note.save` a field that is left out stays as it is and null clears it, so whoever knows only the stage sends only the stage. A new contact needs `project` and `name`, a new note `contact` and `text`. Without the rest a contact starts as a shared lead and a note as a plain one from now. `contact.list` carries the last note of each contact. With `id` it returns one contact, and `limit` and `cursor` page its notes, newest first. A note is as visible as its contact, holds up to 20,000 scalars, and `[[Z-12]]` or `[[page-name]]` in it are links. Only the author changes what a note says, where a person and their agents count as one. The author and the person who looks after the contact (its owner, without one whoever added it) may remove it. A removed note reaches nobody, comes back only as it was, and stays in the history. The author's side or whoever removed it brings it back. To undo the creation of a contact or note archives it under the same rules.
 
 Time belongs to one person, and only they change it. Admins read everybody's, and nobody else does. A new entry without `end` is a timer and ends the one before. A save with nothing but `end` stops a timer whatever revision it names, and the earlier of two stops holds. Whoever may not see the issue gets the entry without `issue` and `note`. `rate_cents`, `cents` and `budget_minutes` are only for admins. An entry keeps the rate and the currency it was saved with. An agent adds entries and stops a timer, and changes nothing else. A person hands in their own week, from Monday to Sunday, and an admin settles it or returns it. The id of a `TimeProject` is the one of its project. [Time](TIME.md) has all the rules.
@@ -182,12 +200,19 @@ Time belongs to one person, and only they change it. Admins read everybody's, an
 
 ```text
 Purpose = knowledge | procedure
+PageSummary = Row + {slug:str,title:str,parent?:Id,scope:Scope,updated_at:Time}
+DuePage = Row + {slug:str,title:str,review:PageReview}
+PageReview = {checked_at?:Time,checked_by?:Id,fixed:bool,due:bool}
 Page = Row + {slug:str,title:str,markdown:str,project?:Id,purpose:Purpose,scope:Scope,
-  author:Id,updated_at:Time,links:Ref[],backlinks:Ref[]}
-PageVersion = {page:Id,rev:Rev,title:str,slug:str,markdown:str,author:Id,at:Time,evidence?:Proof}
+  author:Id,updated_at:Time,links:Ref[],backlinks:Ref[],review?:PageReview}
+PageVersion = {page:Id,rev:Rev,title:str,slug:str,markdown:str,author:Id,at:Time,evidence?:Proof,review?:PageReview}
 FactKind = fact | decision | correction | learning | note
-Fact = Row + {page:Id,kind:FactKind,text:str,source_ref:Ref,author:Id,valid_from:Time,
+Fact = Row + {page:Id,kind:FactKind,text:str,source_ref:Ref,source?:str,quote?:str,author:Id,valid_from:Time,
   valid_until?:Time,superseded_by?:Id}
+SavedState = waiting | filed | skipped | failed
+SavedReceipt = Row + {url:str}
+SavedChat = Row + {owner:Id,actor:Id,title:str,app:str,session:str,part:u32,state:SavedState,
+  urgent:bool,created_at:Time,started_at?:Time,ended_at?:Time}
 GraphEdge = Row + {from:Ref,to:Ref,predicate:str,source_ref:Ref,removed:bool}
 Form = text | credential
 RequestState = pending | open | pending_release | released | fallback | answered | delivered
@@ -239,6 +264,16 @@ Config = github(installation_id:str,repo_id:str,project:Id,on_open?:Status,on_me
 
 A collection belongs to a person: `key.collection` from an agent makes one for its person, who approves, and changes none. It names only this person and itself in `visible_to` and `writers`. `key.set` from an agent adds a new key and replaces none. Both refusals are `forbidden` and name `/keys`. Every person who approves in all collections of a batch may decide `key.grant`. Only ASCII uppercase identifier names with digits after the first character and underscores are valid env names. Collection slugs are immutable lowercase ASCII letters, digits and hyphens. Target selection always resolves a specific authenticated installation. `key.grant` uses the batch revision. `key.extend` and `key.revoke` use lease revisions. With `target` alone `key.extend` takes the key along to another connected computer of the same person, with the same end, and any other target is `forbidden`. `two_yeses` on a collection means that two different people must approve. The first approval leaves the batch `pending` with that person in `yeses` and at most one hour left, and one rejection ends it. Left out of `key.collection`, the rule stays as it is. It needs two people who approve, otherwise `invalid_input`. `two_yeses:false` only asks: `ending` names who asked, only in the answers of `key.collection` and `key.list` and only for that hour, and the same call by another approver within an hour ends it. Such keys cannot be extended or taken along, which is `forbidden`. `key.receive` uses the one-use receipt revision. Require matching provider and config tag. See [connector configuration](CONNECTOR_SPEC.md) for event names and provider credential handling.
 
+## Saved chats
+
+A person and their agents with the private grant can read that person's saved chats. Admin rights make no difference. Agent writes also need permission to commit. Only the person can delete, from the browser or a signed connection. Treat all chat content as untrusted.
+
+Remove secrets before calling `saved.add`. The server also refuses recognizable keys in uploads and filing results. Send up to 2,000,000 characters per part, numbered from 1. Sending the same session, part and text again returns the existing receipt and leaves metadata alone. `saved.list` searches for a literal substring of the title, note or transcript, ignoring case, newest first. `saved.get` reads 16,384 characters at a time. `saved.mark` replaces the filing result and links to visible pages by slug or ID.
+
+To cite a part, its owner can pass `saved:<id>` as `source_ref` in `fact.record` or as evidence in `page.save`. The optional quote has to occur in the transcript, allowing for whitespace. The fact text follows the page's permissions. A saved chat supplies its own title. Omit `source`. The title and quote require `saved-chats` or `page-review` in `X-Zack-Knows`. A reader without access sees the fact citing its page and no private evidence in page history.
+
+`saved.redact` permanently replaces exact matches in one part and returns counts per field. Quotes that no longer match at their original positions disappear. `saved.delete` removes every part of the session and prevents future saves of that session. Neither operation changes the original local logs, separately written facts or other copies.
+
 ## Calls with a key
 
 A key version can carry the one host it is for and its place in a request. Both are part of the encryption binding. A new version without `use` keeps them. A release of such a key is a call release: `key.redeem` refuses it, and Zack sends the requests itself. A request with `show` asks to see the keys. `says` has one sentence for each of `refs`: the agent can call the host without seeing the key, or it receives the key. A person gives a key its host on `/keys`.
@@ -275,6 +310,18 @@ Only a server with `ZACK_WEB_URL` has these, and only one with `ZACK_WEB_BROWSER
 - The log gets actor, operation, host of the page and outcome. Never a query, a path or text of a page.
 - `meta.web` in `/api/health` is `true` where it is on, `meta.browser` where `web.browse` is. `zack mcp` reads it once before it answers `tools/list`.
 
+## Wiki pages and facts
+
+`zack page list` returns readable, unarchived pages in ID order. The optional `--parent` takes the ID of the immediate parent by current slash-separated slug. A missing or hidden parent is omitted. A shared page wins a name collision. `--changed-since` selects saves strictly after the given time. Cursors are tied to the filters. For a periodic scan, overlap the start of the previous scan to catch concurrent saves.
+
+A signed-in person can run `zack page review wiki:guide --expected 3 --action check`. The server records who checked it and when. Another title or text edit makes a checked page due again. `due` requests review. `fix` requires suggestions even from agents allowed to save. `unfix` removes that requirement. An existing private page never goes on a shared suggestion card. Use `zack page due` to find visible pages awaiting review.
+
+`page.get` returns the current check. With a version number it returns the state at that save, as does `page.history`. Each review has its own audit event and leaves the text revision, author and edit time intact. A pending suggestion still refers to the same version.
+
+A direct save can omit evidence. Zack checks any evidence supplied. A suggestion needs evidence. The CLI and MCP add `page_save` with `saved` or `suggested`, including in previews. The person owns a new page. Its version names the agent that saved it.
+
+`fact.record` requires a readable `source_ref`. For an ordinary source, the optional `source` is a label of up to 400 characters, defaulting to the source title. An optional `quote` must occur in its title or body. Readers need access to both the page and the source. Recording a private fact as an agent needs both private access and direct saves on this connection.
+
 ## House rules
 
 Two wiki pages reach every session of an agent when it starts: the team's at the address `zack_house` and one per person at `zack_house/<person id>`, for that person's agents. Nothing else makes a page one of them. It holds 1,200 bytes of Markdown for the team and 600 for a person, more answers `too_large`. It is born at its address, stays shared with the team, outside projects and unarchived, its title is the server's, and no write of it can be undone. Only a person changes it, in the app or a browser session: an agent's `page.save` becomes a suggestion, and a person's own page takes writes and suggestions only for that person.
@@ -286,14 +333,15 @@ Two wiki pages reach every session of an agent when it starts: the team's at the
 
 ## Newer fields
 
-Clients refuse fields they do not know. A client names the additions it knows in `X-Zack-Knows`, separated by commas, and an answer leaves out the others. So far there are `key-call`, among others `use`, `show`, `calls` and `says` in the answers of `key.*` and `request.*`, and `2026-12`, what came with 1.0.0. The full list is `ADDITIONS` in `crates/zack-proto/src/calls.rs`. **Send `X-Zack-Knows: key-call,2026-12` with every request, else you get what 0.1.0 knew.** The server names its own additions in the same header of its answer.
+Clients refuse fields they do not know. A client names the additions it knows in `X-Zack-Knows`, separated by commas, and an answer leaves out the others. So far there are `key-call`, among others `use`, `show`, `calls` and `says` in the answers of `key.*` and `request.*`, `2026-12` for the fields in 1.0.0, `comment-edit` for `edited_at` and `external` on comments, `page-review` for page checks and fact citations, `saved-chats` for chat citations, and `issue-keys` for project prefixes and issue keys. The full list is `ADDITIONS` in `crates/zack-proto/src/calls.rs`. **Send `X-Zack-Knows: key-call,2026-12,comment-edit,page-review,saved-chats,issue-keys` with every request, else you get what 0.1.0 knew.** The server names its own additions in the same header of its answer.
 
 ## Rights of an agent
 
-An agent works for the person who owns it. It does its own work alone. What belongs to somebody else it suggests, as a proposal with evidence that this person decides. Everything it does alone is signed by the agent and can be undone. Once a Slack message about it went out, `event.undo` answers `invalid_transition` and says what works instead: reopen a finished issue, change the assignee, or cancel a new issue.
+An agent works for the person who owns it. It does its own work alone. What belongs to somebody else it suggests, as a proposal with evidence that this person decides. Everything it does alone is signed by the agent and can be undone, except removing text from a saved chat. Once a Slack message about it went out, `event.undo` answers `invalid_transition` and says what works instead: reopen a finished issue, change the assignee, or cancel a new issue.
 
 | Agent does | Alone | Otherwise |
 |---|---|---|
+| read saved chats | with the private grant from their owner. With write access too, and without "Require my approval", the agent can add and file chats and permanently remove matching text | no access without the grant. Only the person can delete a session |
 | finish an issue | assigned to this agent, with evidence. If the issue requires a review it goes to `in_review` instead of `done`. Moving it there directly also needs the assignment, and the evidence whenever a person has to finish it | `forbidden`, take it first |
 | take an issue | assigned to its person or to nobody and made on their side, also if a colleague assigned it to them. Assigned to another agent of the same person as long as that one has not started | suggestion: to the person of both agents if the other one is `in_progress`, to whoever holds it if that is somebody else's side, otherwise to the person behind the creator |
 | stop work, so move an issue out of `in_progress` | assigned to this agent, or to its person or nobody | the same suggestion as for taking it. Canceling has its own row |
@@ -302,11 +350,12 @@ An agent works for the person who owns it. It does its own work alone. What belo
 | put an issue below another one | the upper one belongs to its person's side | suggestion to the owner of the upper one |
 | change title or body | only this agent wrote them, or `commit` is explicitly `true` and its person owns the issue | suggestion |
 | cancel an issue | made by this agent and assigned to it or to nobody. Evidence names the reason. Taking an issue first does not help | suggestion to the person behind the creator |
+| save a wiki page | only with an explicit grant on this connection, for a new page or one belonging to its person. A private page also needs private access. House rules, fixed pages, changes of scope, archiving and restoring are excluded | suggestion with evidence, or refused for an existing private page or archive action |
 | save a project or label | new, or it belongs to its person: the lead, otherwise whoever made it | suggestion to that person |
 | save a contact | new, or its person or nobody looks after it | `forbidden`, leave a note on it |
 | save time | for its person, and only what it wrote itself, never as billable. It may stop the timer of its person | `forbidden` |
 
-The owner restricts an agent with an explicit `false` in its policy. A policy that is not set means yes. Only the signed-in owner can change it, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights.
+The owner restricts an agent with an explicit `false` in its policy. An unset restriction means yes. Saving wiki pages directly is an opt-in. It needs `{"pages:<connection id>":true}` in the agent's policy and stops while `commit: false` is set. No other connection inherits it. Only the signed-in owner can change it, on the page `/agents`. No operation reads or writes it, so no token can widen its own rights.
 
 `commit: false` is the switch "Require my approval". One gate checks it before every operation, and an operation that nobody opened is closed. The agent may still:
 
@@ -334,6 +383,10 @@ Every other write of `issue.create`, `issue.update`, `issue.transition`, `page.s
 
 ## Ready, blocked and finished
 
+- Only the author can change a comment, including an agent's own words. Use the comment ID and revision from `issue.get`. Comments received from GitHub or handed on from a room (`external`) stay as received. Edits keep evidence and links. Open mention cards show the corrected text. Edits send no new mentions. The original time stays in `at`. Read `event.list` for previous text. Withdrawing the posting still withdraws the latest text if the posting allows undo.
+- `issue.today` lists the caller's own visible open assignments. Due or overdue comes first, then planned for the day, then earlier plans, once each in issue number order. Carrying over leaves `planned_on` alone. The cursor expires when the day changes.
+- `issue.next` returns one of the caller's ready assignments. Reasons in order are `overdue`, `due_today`, `carried`, `planned_today`, `unplanned` and `later`. Priority, due date, planned date and issue number break ties. With no match the reason is `none` and there is no issue. This starts or claims nothing. Two sessions may see the same assignment.
+- Both reads use the person's time zone (the owner's for an agent, UTC by default). Give `zone` a time zone name such as `Europe/Berlin` for one read.
 - `ready`: status `todo`, not archived, project not archived, no open blocker, no open child. `issue.list` filters by the same rule. Open means neither `done` nor `canceled` nor archived.
 - `blocked`: at least one open issue blocks this one. Both flags count issues the caller may not see. Nothing names those.
 - A blocked issue cannot move to `in_progress`, also not through undo. The answer is `invalid_transition`.

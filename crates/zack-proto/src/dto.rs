@@ -91,6 +91,9 @@ macro_rules! record {
         record! { @ $head { $($done)* $(#[$at])* pub $name: $type, } $($rest)* }
     };
 }
+mod saved;
+pub use saved::*;
+
 /// Takes back the `null` that schemars adds to the schema of an `Option`.
 fn never_null(schema: &mut schemars::Schema) {
     use serde_json::Value;
@@ -471,6 +474,8 @@ record! {
         #[schemars(length(min = 1, max = 180))]
         pub name: String,
         pub slug: String,
+        #[schemars(regex(pattern = "^[A-Za-z][A-Za-z0-9]{1,9}$"))]
+        pub prefix: Option<String>,
         pub tier: Tier,
         pub side: Option<Side>,
         pub goal: Option<String>,
@@ -721,6 +726,8 @@ record! {
         #[schemars(length(min = 1, max = 180))]
         pub name: String,
         pub slug: String,
+        #[schemars(regex(pattern = "^[A-Za-z][A-Za-z0-9]{1,9}$"))]
+        pub prefix: Option<String>,
         pub tier: Tier,
         pub side: Option<Side>,
         pub health: Health,
@@ -950,6 +957,11 @@ macro_rules! issues {
                 pub files: Option<Vec<Attachment>>,
             }
         }
+        impl Issue {
+            pub fn display_key(&self) -> String {
+                crate::issue_key(self.number.into(), self.key.as_deref())
+            }
+        }
         impl IssueDetail {
             pub fn new(
                 issue: Issue,
@@ -992,6 +1004,10 @@ issues! {
     pub due_on: Option<Date>,
     pub planned_on: Option<Date>,
     pub number: u32,
+    /// Current project key, or the workspace number with Z- when absent.
+    pub key: Option<String>,
+    /// All reserved project keys, including those from earlier projects.
+    pub aliases: Option<Vec<String>>,
     pub status: Status,
     pub creator: Id,
     pub expires_at: Option<Time>,
@@ -1031,6 +1047,9 @@ record! {
         pub body: String,
         pub evidence: Option<Proof>,
         pub at: Time,
+        pub edited_at: Option<Time>,
+        /// Somebody else's words received from GitHub or handed on from a room.
+        pub external: Option<bool>,
     }
 }
 /// Whose word a proof is.
@@ -1206,7 +1225,63 @@ pub enum Purpose {
     Knowledge,
     Procedure,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAction {
+    Check,
+    Due,
+    Fix,
+    Unfix,
+}
 record! {
+    pub struct PageReview {
+        pub checked_at: Option<Time>,
+        pub checked_by: Option<Id>,
+        pub fixed: bool,
+        pub due: bool,
+    }
+    /// Visible wiki pages in ID order, without their text.
+    pub struct PageListInput {
+        /// Return direct children of this visible page ID.
+        pub parent: Option<Id>,
+        /// Only pages updated after this instant.
+        pub changed_since: Option<Time>,
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    pub struct PageSummary {
+        pub id: Id,
+        pub rev: Rev,
+        pub slug: String,
+        pub title: String,
+        pub parent: Option<Id>,
+        pub scope: Scope,
+        pub updated_at: Time,
+    }
+    pub struct PageDueInput {
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    pub struct DuePage {
+        pub id: Id,
+        pub rev: Rev,
+        pub slug: String,
+        pub title: String,
+        pub review: PageReview,
+    }
+    pub struct PageReviewInput {
+        pub id: Id,
+        pub expected: Rev,
+        /// Only a person may check a page, flag it for review, fix it or unfix it.
+        pub action: PageAction,
+    }
+    pub struct PageReviewOutput {
+        pub id: Id,
+        pub rev: Rev,
+        pub review: PageReview,
+    }
     pub struct Page {
         pub id: Id,
         pub rev: Rev,
@@ -1221,6 +1296,7 @@ record! {
         pub updated_at: Time,
         pub links: Vec<Ref>,
         pub backlinks: Vec<Ref>,
+        pub review: Option<PageReview>,
     }
     pub struct PageVersion {
         pub page: Id,
@@ -1232,6 +1308,7 @@ record! {
         pub author: Id,
         pub at: Time,
         pub evidence: Option<Proof>,
+        pub review: Option<PageReview>,
     }
 }
 #[derive(
@@ -1253,6 +1330,8 @@ record! {
         pub kind: FactKind,
         pub text: String,
         pub source_ref: Ref,
+        pub source: Option<String>,
+        pub quote: Option<String>,
         pub author: Id,
         pub valid_from: Time,
         pub valid_until: Option<Time>,
@@ -2111,6 +2190,9 @@ record! {
         #[serde(deserialize_with = "text::<_, 180>")]
         #[schemars(length(max = 180))]
         pub slug: String,
+        /// Left out it stays as it is, null restores workspace numbers.
+        #[schemars(regex(pattern = "^[A-Za-z][A-Za-z0-9]{1,9}$"))]
+        pub prefix: Option<Option<String>>,
         pub tier: Tier,
         pub side: Option<Side>,
         pub goal: Option<String>,
@@ -2455,6 +2537,27 @@ record! {
 }
 pub type IssueListOutput = List<Issue>;
 record! {
+    pub struct IssueTodayInput {
+        pub zone: Option<String>,
+        #[schemars(range(min = 1, max = 100))]
+        pub limit: Option<u32>,
+        pub cursor: Option<String>,
+    }
+    pub struct IssueNextInput {
+        pub zone: Option<String>,
+    }
+    pub struct IssueNextOutput {
+        pub issue: Option<Issue>,
+        pub reason: String,
+    }
+    pub struct IssueTodayOutput {
+        pub day: Date,
+        pub items: Vec<Issue>,
+        pub cursor: Option<String>,
+        pub total_count: u32,
+    }
+}
+record! {
     pub struct IssueGetInput {
         #[serde(alias = "id", deserialize_with = "issue_ref")]
         pub r#ref: Ref,
@@ -2514,6 +2617,15 @@ record! {
 }
 pub type IssueCommentOutput = Comment;
 record! {
+    pub struct CommentEditInput {
+        pub id: Id,
+        pub expected: Rev,
+        #[serde(deserialize_with = "text::<_, 4000>")]
+        #[schemars(length(max = 4000))]
+        pub body: String,
+    }
+}
+record! {
     pub struct ProposalListInput {
         pub subject: Option<Ref>,
         pub state: Option<ProposalState>,
@@ -2569,6 +2681,7 @@ record! {
         pub cursor: Option<String>,
     }
 }
+pub type PageDueOutput = List<DuePage>;
 pub type PageHistoryOutput = List<PageVersion>;
 /// Who or what a step of a session was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2636,7 +2749,14 @@ record! {
         #[serde(deserialize_with = "text::<_, 4000>")]
         #[schemars(length(max = 4000))]
         pub text: String,
+        /// Use saved:<id> to cite a private chat as its owner. Only you see the citation.
         pub source_ref: Ref,
+        /// A short label for an ordinary source. A saved chat supplies its own title.
+        #[schemars(length(min = 1, max = 400))]
+        pub source: Option<String>,
+        /// Words from the title or text, or a passage in a saved chat.
+        #[schemars(length(min = 1, max = 4000))]
+        pub quote: Option<String>,
         pub valid_from: Time,
         pub valid_until: Option<Time>,
         pub supersedes: Option<VersionedRef>,

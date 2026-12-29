@@ -1147,6 +1147,8 @@ struct Fake {
     checked: bool,
     /// A server from before this app: it says nothing of what it knows, and refuses the rest.
     older: bool,
+    /// The additions named by 1.0.1.
+    released: bool,
     seen: Vec<Seen>,
 }
 impl Fake {
@@ -1274,6 +1276,11 @@ impl Fake {
                 (asked.unwrap().data, &Value::Null)
             }
             "issue.comment" => (json!({"author":actor,"at":AT}), input),
+            "comment.edit" => {
+                let mut edited = previous().unwrap();
+                edited["edited_at"] = json!(AT);
+                (edited, input)
+            }
             "request.ask" => (json!({"url":"/request","kind":"ask","state":"pending","from":actor,"issue":input["issue"],
                 "card":{"id":id,"rev":"1","kind":"question","requester":actor,"subject":format!("request:{id}"),
                     "summary":"Question","changes":[],"url":"/request","recipient":input["to"]},
@@ -1597,6 +1604,20 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
             409,
             json!({"error": {"code": "stale_revision", "message": "stale","next_step": ErrorCode::StaleRevision.next_step(), "current_rev": f.rev.to_string()}}),
         )
+    } else if f.released && line.ends_with("/op/page.review") {
+        let error = json!({"code":"invalid_input","message":"page.review is not an operation.","next_step":"Read ops."});
+        (400, json!({"error":error}))
+    } else if f.released
+        && line.ends_with("/op/project.save")
+        && serde_json::from_slice::<Value>(&body)
+            .unwrap()
+            .get("prefix")
+            .is_some()
+    {
+        (
+            400,
+            json!({"error":{"code":"invalid_input","message":"project.save has no field prefix.","next_step":"Read ops."}}),
+        )
     } else if let Some(why) = f.older.then(|| too_new_for(&line, &body)).flatten() {
         let error = json!({"code": "invalid_input", "message": why, "next_step": "Read ops."});
         (400, json!({ "error": error }))
@@ -1631,6 +1652,7 @@ fn answer(mut c: TcpStream, fake: &Mutex<Fake>) {
     let ahead = f.ahead;
     let knows = match f.older {
         true => String::new(),
+        false if f.released => format!("{}: key-call,2026-12\r\n", zack_proto::KNOWS),
         false => format!("{}: {}\r\n", zack_proto::KNOWS, zack_proto::knows()),
     };
     drop(f);
@@ -2417,6 +2439,73 @@ fn a_bare_token_is_confirmed_by_the_server_too() {
         titled(n, "Verify webhooks")
     });
     assert_eq!(asked(&fake, "zk_live")[0], "GET /api/v1/whoami");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "scripts/test-keyring.sh"]
+fn locked_store_during_an_offline_edit_keeps_only_the_same_login() {
+    assert_eq!(std::env::var("ZACK_TEST_PRIVATE_KEYRING").unwrap(), "1");
+    assert!(!zack_credentials::file_requested());
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let path = device.0.join("profile.json");
+    let mut profile: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    profile["profile_id"] = "app".into();
+    profile["proof_public_key_b64"] = "public".into();
+    profile["refresh_token"] = "refresh".into();
+    profile["token_expires_at"] = "2099-01-01T00:00:00Z".into();
+    let write = |v: &Value| std::fs::write(&path, v.to_string()).unwrap();
+    let mut others = Vec::new();
+    for field in ["workspace_id", "actor_id", "connection_id", "origin"] {
+        let mut other = profile.clone();
+        other[field] = if field == "origin" {
+            "https://other.example".into()
+        } else {
+            json!(uuid::Uuid::new_v4())
+        };
+        others.push(zack_credentials::seal(other, false).unwrap());
+    }
+    let ours = zack_credentials::seal(profile.clone(), false).unwrap();
+    write(&ours);
+    let login = device.login();
+    zack_credentials::retire(&ours, &Value::Null).unwrap();
+    assert!(login.reload().is_none(), "a missing entry ends access");
+    zack_credentials::seal(profile, false).unwrap();
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    fake.lock().unwrap().gone = true;
+    let locked = std::process::Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.secrets",
+            "--object-path",
+            "/org/freedesktop/secrets",
+            "--method",
+            "org.freedesktop.Secret.Service.Lock",
+            "['/org/freedesktop/secrets/collection/login']",
+        ])
+        .output()
+        .unwrap();
+    assert!(locked.status.success());
+    assert!(Login::from_profile(&path).is_err());
+    ui.update(|s, tx| s.run(Act::Priority(vec!["Z-42".into()], 1), tx));
+    wait(&mut ui, "offline edit", |s| {
+        s.locked.is_some() || (s.offline && s.queued == 1)
+    });
+    assert_eq!(ui.state.locked, None);
+    assert!(ui.state.db.issue("Z-42").is_some());
+    assert!(login.reload().is_some());
+    let mut invalid = ours;
+    invalid["proof_public_key_b64"] = "changed".into();
+    write(&invalid);
+    assert!(login.reload().is_none());
+    for other in others {
+        write(&other);
+        assert!(login.reload().is_none());
+    }
 }
 
 #[test]
@@ -3951,6 +4040,29 @@ fn with_two_edits() -> (Arc<Mutex<Fake>>, Device, Window, [String; 2]) {
     (fake, device, ui, [queued, refused])
 }
 
+fn released_window() -> (Arc<Mutex<Fake>>, Device, Window) {
+    let (origin, fake) = serve();
+    fake.lock().unwrap().released = true;
+    let device = Device::new(&origin);
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    (fake, device, ui)
+}
+
+#[test]
+fn a_released_server_keeps_the_parts_it_knows() {
+    use zack_proto::parts::Part;
+    let (_fake, _device, mut ui) = released_window();
+    assert!(!ui.state.db.older);
+    for part in [Part::Time, Part::Services, Part::Contacts] {
+        assert!(!ui.state.off(part));
+    }
+    for screen in [Screen::Time, Screen::Access] {
+        ui.update(|s, _| s.apply(Act::Go(screen)));
+        assert_eq!(ui.state.screen, screen);
+    }
+}
+
 /// What an older server does not know waits for a newer one, and is no refusal.
 #[test]
 fn a_write_too_new_for_the_server_waits_until_it_is_newer() {
@@ -4238,6 +4350,95 @@ fn on_screen(ui: &mut Window, text: &str) -> bool {
         let texts = [&e.text, &e.label];
         texts.into_iter().flatten().any(|t| t.contains(text))
     })
+}
+
+fn comment_window(released: bool) -> (Arc<Mutex<Fake>>, Device, Window) {
+    let (origin, fake) = serve();
+    let comment = |id, author| {
+        row(
+            "comment",
+            id,
+            "3",
+            json!({"id":id,"author":author,"rev":"3","issue":I1,"body":"Original","at":AT,
+                "evidence":{"note":"See","source_ref":format!("page:{G1}"),"quote":"Only in the source"}}),
+        )
+    };
+    let device = Device::new(&origin);
+    let ids = [1, U1.parse::<uuid::Uuid>().unwrap().as_u128(), 3];
+    device.sign_in_as(&origin, "old-token", ids);
+    {
+        let mut f = fake.lock().unwrap();
+        f.released = released;
+        f.who.insert("old-token".into(), ids);
+        f.more = vec![comment(C1, U1), comment(I9, A1)];
+    }
+    let mut ui = window(&device);
+    wait(&mut ui, "rows", |s| s.db.issue("Z-42").is_some());
+    ui.update(|s, tx| s.run(Act::Open("Z-42".into()), tx));
+    (fake, device, ui)
+}
+
+#[test]
+fn a_released_server_does_not_offer_comment_edits() {
+    let (_fake, _device, mut ui) = comment_window(true);
+    ui.update(|s, tx| s.run(Act::Revise(C1.into()), tx));
+    assert!(ui.state.revisions.is_empty());
+}
+
+#[test]
+fn withdrawing_a_comment_elsewhere_warns_its_editor_and_keeps_the_draft() {
+    let (_fake, _device, mut ui) = comment_window(false);
+    ui.update(|s, tx| {
+        s.run(Act::Revise(C1.into()), tx);
+        s.revisions.get_mut(C1).unwrap().text = rune::TextEdit::new("My correction");
+        let mut db = s.db.clone();
+        db.issue_mut("Z-42")
+            .unwrap()
+            .act
+            .retain(|a| a.comment.is_none());
+        s.replace_db(db);
+        assert!(toasted(s, "This comment was withdrawn."));
+        assert_eq!(s.revisions[C1].text.text, "My correction");
+    });
+}
+
+#[test]
+fn a_late_keystroke_cannot_reopen_a_cancelled_correction() {
+    let (_fake, _device, mut ui) = comment_window(false);
+    ui.update(|s, tx| s.run(Act::Revise(C1.into()), tx));
+    ui.frame(0.0);
+    ui.update(|_, tx| tx.focus(format!("revision-{C1}"), false));
+    ui.frame(0.5);
+    assert!(ui.state.revisions[C1].text.focused);
+    // The old field can still receive input until the next frame.
+    ui.state.apply(Act::CancelComment(C1.into()));
+    ui.key(rune::Key::Text("x".into()).into());
+    ui.frame(0.0);
+    assert!(ui.state.revisions.is_empty());
+}
+
+#[test]
+fn editing_a_sent_comment_keeps_the_new_reply_and_the_revision_seen() {
+    let (fake, _device, mut ui) = comment_window(false);
+    ui.update(|s, tx| {
+        s.comment = rune::TextEdit::new("Another reply");
+        s.run(Act::Revise(I9.into()), tx);
+        assert!(s.revisions.is_empty());
+        s.run(Act::Revise(C1.into()), tx);
+        let edit = s.revisions.get_mut(C1).unwrap();
+        assert_eq!(edit.text.text, "Original");
+        edit.text = rune::TextEdit::new("Correction");
+        let base = s.live.as_ref().unwrap().seen("comment.edit", C1).written();
+        assert_eq!(base["row"]["data"], json!({"body":"Original"}));
+    });
+    assert!(on_screen(&mut ui, "Edit comment"));
+    ui.update(|s, tx| s.run(Act::SaveComment(C1.into()), tx));
+    wait(&mut ui, "edit", |_| {
+        !sent::<Value>(&fake, "comment.edit").is_empty()
+    });
+    let edits = sent::<Value>(&fake, "comment.edit");
+    assert_eq!(edits, [json!({"id":C1,"expected":"3","body":"Correction"})]);
+    assert_eq!(ui.state.comment.text, "Another reply");
 }
 
 /// A comment the disk refused keeps the window open wherever the person goes, until it is saved.
@@ -5296,6 +5497,11 @@ fn transport_fixtures_use_the_operation_contract_and_object_revisions() {
             Some("1"),
         ),
         (
+            "comment.edit",
+            json!({"id":R1,"expected":"1","body":"Revised"}),
+            Some("2"),
+        ),
+        (
             "issue.relate",
             json!({"id":I1,"expected":"6","to":I2,"relation":"blocks","remove":false}),
             None,
@@ -6294,4 +6500,187 @@ fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
     assert!(all("pending_release", true).handed.is_empty());
     // Delivered is done, even while the receiver goes on with something else there.
     assert!(all("delivered", true).handed.is_empty());
+}
+
+#[test]
+fn today_carries_my_open_work_and_shows_a_deadline_only_once() {
+    use crate::state::lists::Group;
+    let mut data = rows();
+    for r in data.iter_mut().filter(|r| r.kind == "issue") {
+        r.data["planned_on"] = json!("2026-12-26");
+    }
+    let mut s = State::mock();
+    s.db = project(data, today(), U1.parse().ok());
+    s.apply(Act::Go(Screen::Today));
+    assert_eq!(s.order(), ["Z-44"]);
+    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Carried);
+    let ids = || vec!["Z-44".into()];
+    s.apply(crate::state::props::Do::Planned(ids(), Some(today())).into());
+    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Planned);
+    s.apply(Act::Due(ids(), Some(today())));
+    assert_eq!(s.group_of(s.db.issue("Z-44").unwrap()), Group::Deadline);
+    assert_eq!(s.order(), ["Z-44"]);
+    s.apply(crate::state::props::Do::Planned(ids(), today().succ_opt()).into());
+    s.apply(Act::Due(ids(), None));
+    assert!(s.order().is_empty());
+    s.apply(crate::state::props::Do::Planned(ids(), Some(today())).into());
+    s.apply(Act::Cancel(ids()));
+    assert!(s.order().is_empty());
+}
+
+#[test]
+fn a_fact_links_to_its_source_and_keeps_the_author_separate() {
+    let row = |kind: &str, id: &str, data| Row {
+        kind: kind.into(),
+        id: id.into(),
+        rev: "1".into(),
+        data,
+    };
+    let rows = vec![
+        row("page", "one", json!({"slug":"notes","title":"Notes"})),
+        row("page", "two", json!({"slug":"plan","title":"Plan"})),
+        row("fact", "old", json!({"page":"one","source_ref":"page:two"})),
+        row(
+            "fact",
+            "three",
+            json!({"page":"one","source_ref":"page:two","source":"The plan",
+            "kind":"decision","quote":"Open in April","valid_from":"2026-03-01T00:00:00Z",
+                "valid_until":"2099-03-01T00:00:00Z"}),
+        ),
+    ];
+    let db = project(rows, NaiveDate::from_ymd_opt(2026, 3, 1).unwrap(), None);
+    let fact = &db.page("notes").unwrap().facts[0];
+    let old = &db.page("notes").unwrap().facts[1];
+    assert_eq!(old.source, "Plan");
+    assert_eq!(old.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.superseded, None);
+    assert_eq!(fact.source, "The plan");
+    assert_eq!(fact.link, Some(FactLink::Page("plan".into())));
+    assert_eq!(fact.quote.as_deref(), Some("Open in April"));
+    assert!(fact.byline.contains("Decision"));
+    assert!(fact.byline.contains("2026-03-01"));
+}
+
+#[test]
+fn a_queued_prefix_waits_without_hiding_released_features() {
+    let (fake, device, mut ui) = released_window();
+    let change = json!({"id": P1, "expected": "1", "prefix": "MAR"});
+    ui.update(|s, _| {
+        s.live
+            .as_mut()
+            .unwrap()
+            .send("project.save", "1".into(), change.clone());
+    });
+    wait(&mut ui, "the queued prefix", |s| {
+        toasted(s, t!("sync.server_older"))
+    });
+    assert_eq!(kept(&device), (1, 0));
+    assert!(!ui.state.db.older);
+    fake.lock().unwrap().released = false;
+    round_now(&mut ui);
+    wait(&mut ui, "the prefix sent after the update", |_| {
+        kept(&device) == (0, 0)
+    });
+}
+
+#[test]
+fn without_issue_keys_the_released_app_features_still_work() {
+    use zack_proto::parts::Part;
+    let (fake, _device, mut ui) = released_window();
+    assert!(ui.state.db.project(P1).unwrap().prefix.is_none());
+    for part in [Part::Time, Part::Services] {
+        assert!(!ui.state.off(part));
+    }
+    ui.update(|s, _| s.apply(Act::Go(Screen::Access)));
+    assert!(ui.state.screen == Screen::Access);
+    ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
+    ui.frame(0.0);
+    assert!(ui.find("plan-name-text").is_some());
+    assert!(ui.find("plan-prefix-text").is_none());
+    let view = json!({"id": Id::new_v4(), "expected": "0", "name": "Plain", "filter": {},
+        "layout": "list", "visibility": "private", "icon": null, "display": Shape::default().wire()});
+    ui.update(|s, _| {
+        s.live
+            .as_mut()
+            .unwrap()
+            .send("view.save", "0".into(), view.clone());
+    });
+    wait(&mut ui, "the full view reset", |_| {
+        fake.lock().unwrap().seen.iter().any(|s| s.body == view)
+    });
+}
+
+#[test]
+fn an_updated_app_reads_project_keys_again_without_an_edit() {
+    let (origin, fake) = serve();
+    let device = Device::new(&origin);
+    let path = device.0.join("replica.sqlite3");
+    let login = device.login();
+    let mut all = rows();
+    // A 1.0.1 app saved the same kinds, without any project numbers.
+    let mut store = Store::open(Some(&path)).unwrap();
+    assert!(store.bind(&login.identity()).unwrap());
+    store.replace(store::MAIN, &all, "7", "1").unwrap();
+    store.prove(&login.installation()).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(path).unwrap();
+    let update = "UPDATE checkpoint SET kinds=?1";
+    assert_eq!(db.execute(update, [zack_proto::REPLICA_KINDS]).unwrap(), 1);
+    all.iter_mut().find(|r| r.id == P1).unwrap().data["prefix"] = json!("MAR");
+    let issue = all.iter_mut().find(|r| r.id == I1).unwrap();
+    issue.data["key"] = json!("MAR-1");
+    issue.data["aliases"] = json!(["JAN-3", "MAR-1"]);
+    fake.lock().unwrap().pages = vec![(200, part(&all, None))];
+    let mut ui = window(&device);
+    wait(&mut ui, "the project number", |s| {
+        s.db.issue("MAR-1").is_some()
+    });
+    let pull = asked(&fake, "old-token")
+        .into_iter()
+        .find(|l| l.contains(SYNC))
+        .unwrap();
+    assert!(pull.contains("since=0&"), "{pull}");
+    assert_eq!(
+        ui.state.db.project(P1).unwrap().prefix.as_deref(),
+        Some("MAR")
+    );
+    assert_eq!(ui.state.db.issue("JAN-3").unwrap().id, "Z-42");
+    ui.update(|s, tx| s.run(Act::OpenProject("checkout".into()), tx));
+    ui.frame(0.0);
+    assert!(ui.find("plan-prefix-text").is_some());
+}
+
+#[test]
+fn project_keys_keep_links_and_the_workspace_id_in_the_replica() {
+    let mut rows = rows();
+    let project_row = rows.iter_mut().find(|r| r.id == P1).unwrap();
+    project_row.data["prefix"] = json!("MAR");
+    let mut save = Pending {
+        key: "change".into(),
+        op: "project.save".into(),
+        input: json!({"id":P1,"expected":project_row.rev,"prefix":null}),
+        base_rev: project_row.rev.clone(),
+    };
+    complete(&mut save, Some(project_row));
+    assert_eq!(save.request().get("prefix"), Some(&Value::Null));
+    let issue = rows.iter_mut().find(|r| r.id == I1).unwrap();
+    issue.data["key"] = json!("MAR-1");
+    issue.data["aliases"] = json!(["JAN-3", "MAR-1"]);
+    rows.push(row(
+        "fact",
+        "notice",
+        "1",
+        json!({
+            "page":G1,"source_ref":format!("issue:{I1}"),"source":"Report","valid_from":AT
+        }),
+    ));
+    let db = project(rows, today(), Some(U1.parse().unwrap()));
+    let fact = &db.page("payments").unwrap().facts[0];
+    assert_eq!(fact.source, "MAR-1 · Report");
+    assert_eq!(fact.link, Some(FactLink::Issue("Z-42".into())));
+    for key in [I1, "Z-42", "ZCK-42", "JAN-3", "MAR-1"] {
+        let i = db.issue(key).unwrap();
+        assert_eq!(i.number(), "MAR-1");
+        assert_eq!(i.id, "Z-42");
+    }
 }

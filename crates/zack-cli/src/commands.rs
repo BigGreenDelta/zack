@@ -30,7 +30,19 @@ pub fn print_line(text: &str) -> Result<()> {
 }
 /// A person may read this before they agree, so characters that nobody sees stand there as escapes.
 pub fn print_reply(reply: &Reply) -> Result<()> {
-    print_line(&spelled_json(&reply.body.to_string()))
+    let mut body = std::borrow::Cow::Borrowed(&reply.body);
+    if let Some(items) = reply.data()["items"].as_array() {
+        let marker = json!(zack_proto::NO_DEADLINE);
+        for (i, item) in items.iter().enumerate() {
+            if item["kind"] == "draft"
+                && item["expires_at"] == marker
+                && let Some(fields) = body.to_mut()["data"]["items"][i].as_object_mut()
+            {
+                fields.remove("expires_at");
+            }
+        }
+    }
+    print_line(&spelled_json(&body.to_string()))
 }
 
 /// The briefing cursor moves only after the text reached stdout. `next` stands at its end.
@@ -155,10 +167,20 @@ pub async fn attach(client: &Client, on: &str, files: &[std::path::PathBuf]) -> 
     print_line(&Value::from(kept).to_string())
 }
 /// `zack file <id> --to shot.png`
-pub async fn file(client: &Client, id: Id, to: Option<std::path::PathBuf>) -> Result<()> {
-    let bytes = match client.get(&format!("/attachments/{id}")).await {
+pub async fn file(
+    client: &Client,
+    file: crate::FileId,
+    to: Option<std::path::PathBuf>,
+) -> Result<()> {
+    let id = file.id;
+    let target = if file.original {
+        zack_proto::original::path(id)
+    } else {
+        format!("/attachments/{id}")
+    };
+    let bytes = match client.get(&target).await {
         // Pages and comments from version 1 name its files.
-        Err(e) if e.api_code() == Some(ErrorCode::NotFound) => {
+        Err(e) if !file.original && e.api_code() == Some(ErrorCode::NotFound) => {
             client.get(&zack_proto::original::old_path(id)).await?
         }
         got => got?,
@@ -720,6 +742,41 @@ mod tests {
         parse_words(callable(op).unwrap(), &args).map(|p| p.input)
     }
     #[test]
+    fn page_reviews_and_fact_sources_follow_the_schema() {
+        let id = "320ef76a-f682-42ec-b075-1f391ba74d90";
+        assert_eq!(
+            input("page.review", &[id, "--expected", "3", "--action", "check"]).unwrap(),
+            json!({"id":id,"expected":"3","action":"check"})
+        );
+        let fact = input(
+            "fact.record",
+            &[
+                "--page",
+                id,
+                "--kind",
+                "learning",
+                "--text",
+                "Ask first",
+                "--source-ref",
+                "wiki:plan",
+                "--source",
+                "Workshop",
+                "--quote",
+                "Ask",
+            ],
+        )
+        .unwrap();
+        assert_eq!(fact["source_ref"], "wiki:plan");
+        assert_eq!(fact["source"], "Workshop");
+        assert_eq!(fact["quote"], "Ask");
+        assert!(fact["valid_from"].is_string());
+        assert_eq!(
+            input("page.due", &["--limit", "7"]).unwrap(),
+            json!({"limit":7})
+        );
+    }
+
+    #[test]
     fn ops_of_a_part_that_is_off_are_refused_by_name() {
         let ask = |off: &[Part]| local_ops(Some("page.get"), None, false, WebAccess::None, off);
         let told = ask(&[Part::Wiki]).unwrap_err().to_string();
@@ -730,7 +787,26 @@ mod tests {
         assert!(ask(&[Part::Contacts]).is_ok());
     }
     #[test]
+    fn edit_a_comment_at_the_revision_read() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let args = ["--id", &id, "--expected", "2", "--body", "Corrected"];
+        assert_eq!(
+            input("comment.edit", &args).unwrap(),
+            json!({"id":id,"expected":"2","body":"Corrected"})
+        );
+    }
+    #[test]
     fn flags_follow_the_schema() {
+        assert_eq!(input("issue.next", &[]).unwrap(), json!({}));
+        assert_eq!(
+            input(
+                "issue.today",
+                &["--zone", "Pacific/Auckland", "--limit", "2"]
+            )
+            .unwrap(),
+            json!({"zone":"Pacific/Auckland","limit":2})
+        );
+        assert!(input("issue.next", &["--assignee", "someone"]).is_err());
         let id = "320ef76a-f682-42ec-b075-1f391ba74d90";
         assert_eq!(
             input(
@@ -766,6 +842,14 @@ mod tests {
         assert_eq!(
             input("issue.get", &["Z-12"]).unwrap(),
             json!({"ref":"Z-12"})
+        );
+        assert_eq!(
+            input("issue.get", &["ALPHA-1"]).unwrap(),
+            json!({"ref":"ALPHA-1"})
+        );
+        assert_eq!(
+            input("project.save", &["--prefix", "ALPHA"]).unwrap()["prefix"],
+            "ALPHA"
         );
         assert_eq!(
             input("page.save", &["--slug", "a"]).unwrap()["expected"],

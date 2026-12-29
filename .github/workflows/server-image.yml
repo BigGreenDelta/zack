@@ -4,6 +4,8 @@ name: Server image
 # ghcr.io/<owner>/zack:<version>. latest moves to it when it is the latest release on GitHub.
 # A pull request only builds both and tries them.
 on:
+  # CI also calls this after the checks on the fork. A commit never moves latest.
+  workflow_call:
   release:
     types: [published]
   pull_request:
@@ -12,17 +14,20 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: server-image-${{ github.event_name == 'pull_request' && github.ref || 'release' }}
+  group: server-image-${{ github.event_name == 'push' && github.sha || github.event_name == 'pull_request' && github.ref || 'release' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/zack
-  TAG: ${{ github.ref_name }}
+  IMAGE: ghcr.io/${{ github.event_name == 'push' && 'biggreendelta' || github.repository_owner }}/zack
+  TAG: ${{ github.event_name == 'push' && format('v2-sha-{0}', github.sha) || github.ref_name }}
   RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
   build:
-    if: github.event_name == 'pull_request' && !github.event.pull_request.draft || startsWith(github.ref, 'refs/tags/v2-desktop-')
+    if: >-
+      github.event_name == 'pull_request' && !github.event.pull_request.draft ||
+      github.event_name == 'push' && github.repository == 'BigGreenDelta/zack' ||
+      github.repository == 'duozokker/zack' && startsWith(github.ref, 'refs/tags/v2-desktop-')
     name: build-${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -41,13 +46,14 @@ jobs:
       - run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
           scripts/licenses.py
-      - name: Build it, with the address of this release and the key it is signed with
+      - name: Build it, including download links only for a release
         env:
-          KEY: ${{ github.event_name != 'pull_request' && secrets.ZACK_V2_RELEASE_PRIVATE_KEY || '' }}
+          KEY: ${{ startsWith(github.ref, 'refs/tags/v2-desktop-') && secrets.ZACK_V2_RELEASE_PRIVATE_KEY || '' }}
+          RELEASE: ${{ startsWith(github.ref, 'refs/tags/v2-desktop-') && format('https://github.com/{0}/releases/download/{1}', github.repository, github.ref_name) || '' }}
         run: |
           key=$([ -z "$KEY" ] || printf '%s\n' "$KEY" | openssl pkey -pubout)
           docker build --tag zack-built --build-arg "ZACK_GIT_SHA=$(git rev-parse HEAD)" \
-            --build-arg "ZACK_RELEASE_BASE_URL=https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            --build-arg "ZACK_RELEASE_BASE_URL=$RELEASE" \
             --build-arg "ZACK_RELEASE_PUBLIC_KEY=$key" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.description=Zack server: one inbox for all your coding agents" \
@@ -113,6 +119,7 @@ jobs:
           create-storage-record: false
       # An older server cannot read a newer database, so latest never goes back.
       - name: Move latest, if this is the latest release
+        if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           DIGEST: ${{ steps.push.outputs.digest }}
@@ -124,6 +131,7 @@ jobs:
             echo "::notice::latest stays, because the latest release is $latest."
           fi
       - name: Everybody can download it
+        if: github.event_name != 'push'
         run: |
           docker logout ghcr.io
           docker pull --quiet "$IMAGE@${{ steps.push.outputs.digest }}" ||

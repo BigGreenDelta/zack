@@ -98,6 +98,7 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/runner", Yes),
     ("POST", "/ssh-key", Yes),
     ("POST", "/wiki/{*slug}", Yes),
+    ("POST", "/saved/{id}/{action}", Yes),
     ("POST", "/keys", Yes),
     ("POST", "/keys/collections", Yes),
     ("POST", "/keys/use", Yes),
@@ -121,10 +122,14 @@ pub(crate) const DOORS: &[(&str, &str, Door)] = &[
     ("POST", "/help", Yes),
     ("POST", "/help/{id}", Yes),
     ("POST", "/now", Yes),
+    ("POST", "/today", Yes),
     ("POST", "/notifications", Yes),
     ("POST", "/find", Yes),
     ("POST", "/issues/new", Yes),
     ("POST", "/issues/{id}", Yes),
+    ("POST", "/issues/{id}/details", Yes),
+    ("POST", "/issues/{id}/edit", Yes),
+    ("POST", "/issues/{id}/comments/{comment}", Yes),
     ("POST", "/outside", Yes),
     ("POST", "/outside/issue/{id}", Yes),
     ("POST", "/outside/project/{id}", Yes),
@@ -232,12 +237,15 @@ pub(crate) fn weigh(input: &Input) -> Word {
         Input::RequestAnswer(_) => person(),
         // The house rules are orders to every agent, and a server is trusted by its key.
         Input::PageSave(_) | Input::KeySsh(_) => person(),
-        Input::KeyExtend(_)
+        Input::PageReview(_)
+        | Input::KeyExtend(_)
         | Input::KeyCollection(_)
         | Input::KeySet(_)
         // They hand over keys or a whole issue.
         | Input::RequestHandoff(_)
         | Input::RequestDeliver(_)
+        | Input::SavedDelete(_)
+        | Input::SavedRedact(_)
         | Input::ConnectorSave(_)
         // It acts at a service without the question that an agent has to ask.
         | Input::ToolCall(_)
@@ -281,6 +289,7 @@ pub(crate) fn weigh(input: &Input) -> Word {
         | Input::RequestStop(_)
         | Input::IssueRelate(_)
         | Input::IssueComment(_)
+        | Input::CommentEdit(_)
         | Input::RequestAsk(_)
         | Input::RequestClaim(_)
         | Input::KeyRequest(_)
@@ -294,6 +303,8 @@ pub(crate) fn weigh(input: &Input) -> Word {
         | Input::ContactSave(_)
         | Input::NoteSave(_)
         | Input::TimeSave(_)
+        | Input::SavedAdd(_)
+        | Input::SavedMark(_)
         | Input::FactRecord(_) => Word::No,
         Input::Prime(_)
         | Input::Ops(_)
@@ -305,10 +316,16 @@ pub(crate) fn weigh(input: &Input) -> Word {
         | Input::ContactList(_)
         | Input::TimeList(_)
         | Input::IssueList(_)
+        | Input::IssueToday(_)
+        | Input::IssueNext(_)
         | Input::IssueGet(_)
+        | Input::SavedList(_)
+        | Input::SavedGet(_)
         | Input::TalkRead(_)
         | Input::ProposalList(_)
         | Input::PageGet(_)
+        | Input::PageList(_)
+        | Input::PageDue(_)
         | Input::PageHistory(_)
         | Input::FactList(_)
         | Input::RequestList(_)

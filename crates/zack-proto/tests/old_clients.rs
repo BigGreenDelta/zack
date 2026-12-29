@@ -168,6 +168,54 @@ fn a_suggestion_holds_only_what_an_older_client_knows() {
     }
 }
 
+#[test]
+fn comment_edits_keep_the_shape_of_an_older_clients_answers() {
+    let known = "key-call,2026-12";
+    let comment = json!({"body":"Words","edited_at":"now","external":true});
+    let plain = json!({"body":"Words"});
+    for place in ["issue.comment", "row.comment"] {
+        let mut old = comment.clone();
+        leave_out(place, known, &mut old);
+        assert_eq!(old, plain);
+    }
+    let issue = json!({"comments":{"items":[comment]},"position":1});
+    let mut old = issue.clone();
+    leave_out("issue.get", known, &mut old);
+    assert_eq!(old, json!({"comments":{"items":[plain]},"position":1}));
+    let mut new = issue.clone();
+    leave_out("issue.get", &knows(), &mut new);
+    assert_eq!(new, issue);
+}
+
+#[test]
+fn either_citation_client_can_read_the_same_fact_fields() {
+    for place in ["fact.list", "fact.record", "row.fact"] {
+        let fact = json!({"source":"Report","quote":"April"});
+        for known in [PAGE_REVIEW, SAVED_CHATS] {
+            let mut answer = fact.clone();
+            leave_out(place, known, &mut answer);
+            assert_eq!(answer, fact);
+        }
+        let mut old = fact;
+        leave_out(place, DEC_2026, &mut old);
+        assert_eq!(old, json!({}));
+    }
+    let mut page = json!({"review":{"due":true}});
+    leave_out("page.get", SAVED_CHATS, &mut page);
+    assert_eq!(page, json!({}));
+}
+
+#[test]
+fn an_installation_without_project_numbers_keeps_workspace_numbers() {
+    let old = "key-call,2026-12";
+    let mut issue = json!({"key":"WEB-1", "aliases":["WEB-1"], "number":7, "position":2});
+    leave_out("issue.get", old, &mut issue);
+    assert_eq!(issue, json!({"number":7, "position":2}));
+    let mut project = json!({"prefix":"WEB", "color":"blue"});
+    leave_out("row.project", old, &mut project);
+    assert_eq!(project, json!({"color":"blue"}));
+}
+
 /// Every record of a sync page is stripped by its kind.
 #[test]
 fn a_sync_page_is_cut_for_an_older_client() {

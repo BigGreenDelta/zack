@@ -30,6 +30,8 @@ COPY LICENSE THIRD_PARTY_LICENSES.tx[t] ./
 # The release whose app /download offers, and the key it is signed with. Empty in a build by hand.
 ARG ZACK_RELEASE_BASE_URL ZACK_RELEASE_PUBLIC_KEY
 ENV ZACK_RELEASE_BASE_URL=$ZACK_RELEASE_BASE_URL ZACK_RELEASE_PUBLIC_KEY=$ZACK_RELEASE_PUBLIC_KEY
+# This headless image has no user keyring.
+ENV ZACK_CREDENTIAL_STORE=file
 USER 65532:65532
 EXPOSE 3000
 # The start period covers startup migrations.

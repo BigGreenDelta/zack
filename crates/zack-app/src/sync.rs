@@ -420,8 +420,15 @@ impl Handle {
     /// The row `op` would write.
     pub(crate) fn seen(&self, op: &str, id: &str) -> Seen {
         let row = store::replacement(op).and_then(|kind| self.frame.row(kind, id));
+        let mut row = row.cloned();
+        // Only the body is editable. Do not copy a quoted source into a draft.
+        if op == "comment.edit"
+            && let Some(comment) = &mut row
+        {
+            Arc::make_mut(comment).data = json!({"body":comment.data["body"]});
+        }
         Seen {
-            row: row.cloned(),
+            row,
             restores: self.frame.restores.clone(),
             waited: false,
         }
@@ -663,9 +670,43 @@ impl Login {
     /// A profile file: the person's own, which `signin` writes and renews, or one named by a flag,
     /// which belongs to the CLI and is only read here.
     pub fn from_profile(path: &std::path::Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let v: Value =
-            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::read_profile(path, None)
+    }
+
+    fn read_profile(path: &std::path::Path, previous: Option<&Self>) -> Result<Self, String> {
+        // An unreadable file can be temporary. A missing or invalid credential ends access.
+        let read = || {
+            let text =
+                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::from_str::<Value>(&text).map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let mut v = match read() {
+            Ok(v) => v,
+            Err(e) => return previous.cloned().ok_or(e),
+        };
+        if v["credential_store"]["keyring"].is_string()
+            && path.parent().and_then(std::path::Path::file_name) == Some("app".as_ref())
+            && v["profile_id"] != "app"
+        {
+            return Err(t!("credentials.desktop").into());
+        }
+        match zack_credentials::open(&mut v) {
+            Ok(()) => Self::from_fields(path, &v).or_else(|e| previous.cloned().ok_or(e)),
+            Err(e @ zack_credentials::Error::Unavailable) => previous
+                .filter(|login| {
+                    let id = login.identity();
+                    v["workspace_id"] == id.workspace_id
+                        && v["actor_id"] == id.actor_id
+                        && v["connection_id"] == id.connection_id
+                        && v["origin"] == id.origin
+                })
+                .cloned()
+                .ok_or_else(|| e.into()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn from_fields(path: &std::path::Path, v: &Value) -> Result<Self, String> {
         let field = |k: &str| {
             v[k].as_str()
                 .map(str::to_string)
@@ -726,11 +767,11 @@ impl Login {
     /// then the file may be the one of somebody else that is just being written. None when the file names another server, workspace, actor or
     /// connection, or its token was issued to another one than it says.
     fn renewed(&self, strict: bool) -> Res<Option<Self>> {
-        let file = self.profile.as_ref().map(|p| Self::from_profile(&p.path));
-        let new = match file {
-            Some(Ok(new)) => new,
-            Some(Err(e)) if strict => return Err(Fail::Later(e)),
-            _ => self.clone(),
+        let new = match &self.profile {
+            Some(p) => {
+                Self::read_profile(&p.path, (!strict).then_some(self)).map_err(Fail::Later)?
+            }
+            None => self.clone(),
         };
         Ok((new.identity() == self.identity() && new.token_fits()).then_some(new))
     }
@@ -1089,8 +1130,9 @@ struct Worker {
     uncertain: HashSet<String>,
     /// See [`Db::clock`].
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// Whether the server is older than this version. Nobody knows before its first answer.
+    /// Whether the server predates 1.0.0. Nobody knows before its first answer.
     older: Option<bool>,
+    additions: String,
     /// The window heard that something waits for a newer server.
     older_told: bool,
     // A second command can arrive while the first is already in flight.
@@ -1217,6 +1259,7 @@ impl Worker {
             uncertain: HashSet::new(),
             clock: None,
             older: None,
+            additions: String::new(),
             older_told: false,
             own_revs: HashMap::new(),
             leases: HashMap::new(),
@@ -1526,6 +1569,7 @@ impl Worker {
         let clock = Clock(self.clock);
         let mut db = project_rows(&rows, today, self.actor, &mut self.built, clock.now());
         (db.clock, db.leases_read) = (clock, self.leases_read);
+        db.additions.clone_from(&self.additions);
         if self.older == Some(true) {
             db.older = true;
             // It answers nothing about these, so they are not offered.
@@ -1935,6 +1979,8 @@ impl Worker {
         }
         // Moved to our newest revision, a change that waited would undo what we sent since then.
         if !seen.waited
+            && p.op != "comment.edit"
+            && p.op != "page.review"
             && let Some(id) = p.input["id"].as_str()
             && let Some(own) = self.own_revs.get(&(p.kind().into(), id.into()))
             && own.from.iter().any(|rev| p.input["expected"] == *rev)
@@ -2196,7 +2242,8 @@ impl Worker {
                     let rev = own_revision(&p, &v).filter(|_| !page);
                     let advance = rev.as_deref().map(|to| (id, p.base_rev.as_str(), to));
                     self.leases_dirty |= p.op.starts_with("key.");
-                    let undoable = !p.op.starts_with("key.") && p.op != "event.undo";
+                    let undoable = !p.op.starts_with("key.")
+                        && !matches!(p.op.as_str(), "event.undo" | "comment.edit");
                     if let (true, Some(e)) = (undoable, v["event_id"].as_str()) {
                         self.done.insert(
                             p.key.clone(),
@@ -2249,7 +2296,7 @@ impl Worker {
                 Err(Fail::No(e)) if too_new(p.wire().0, &e) => {
                     let (op, mut input) = p.wire();
                     let less = for_older(op, &mut input);
-                    if self.older.replace(true) != Some(true) && less {
+                    if e["older"] == true && self.older.replace(true) != Some(true) && less {
                         continue;
                     }
                     blocked.insert(p.subject().to_owned());
@@ -2797,6 +2844,10 @@ impl Worker {
                 (self.older, self.stale) = (Some(heard.older), true);
                 self.older_told &= heard.older;
             }
+            if v.is_ok() && self.additions != heard.additions {
+                self.additions = heard.additions;
+                self.stale = true;
+            }
             // The header has whole seconds, so only more than that is news.
             let news = heard.clock.filter(|(at, now)| {
                 let old = self.clock.map(|(at, then)| at + (*now - then));
@@ -2999,15 +3050,18 @@ async fn reply(r: reqwest::RequestBuilder) -> Res<Value> {
 #[derive(Default)]
 struct Stamp {
     clock: Option<(DateTime<Utc>, Instant)>,
-    /// It does not name what came with this version.
+    /// It does not name what came with 1.0.0.
     older: bool,
+    additions: String,
 }
 /// Whether an older server stopped at something that it does not know yet. This app checks each
 /// write against its own contract first, so the write itself is right. Those servers only have words
 /// for it.
 fn too_new(op: &str, refusal: &Value) -> bool {
     let said = refusal["message"].as_str().unwrap_or_default();
-    refusal["older"] == true
+    (refusal["older"] == true
+        || refusal["no_issue_keys"] == true
+            && said.starts_with("project.save has no field prefix."))
         && refusal["code"] == "invalid_input"
         && (said == format!("{op} is not an operation.")
             || said.starts_with(&format!("A field of {op} has the wrong type"))
@@ -3053,7 +3107,8 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     heard.clock = date.map(|d| (d.to_utc(), Instant::now()));
     let knows = res.headers().get(zack_proto::KNOWS);
     let knows = knows.and_then(|k| k.to_str().ok()).unwrap_or_default();
-    heard.older = !zack_proto::names(knows, zack_proto::NEWEST);
+    heard.older = !zack_proto::names(knows, zack_proto::DEC_2026);
+    heard.additions = knows.into();
     let status = res.status();
     // Busy, restarting or not ready yet: the write stays queued.
     if status.is_server_error() && op.is_some() {
@@ -3128,6 +3183,10 @@ async fn response(r: reqwest::RequestBuilder, op: Option<&str>, heard: &mut Stam
     let mut why = refused(status, body.ok());
     if heard.older && op.is_some() {
         why["older"] = json!(true);
+    } else if op == Some("project.save")
+        && !zack_proto::names(&heard.additions, zack_proto::ISSUE_KEYS)
+    {
+        why["no_issue_keys"] = json!(true);
     }
     Err(Fail::No(why))
 }
@@ -3714,6 +3773,7 @@ pub fn overlay(mut rows: Vec<Arc<Row>>, pending: &[Pending]) -> Vec<Arc<Row>> {
                 }
             }
             "issue.transition" => set(&mut rows, "status", p.input["status"].clone()),
+            "comment.edit" => set(&mut rows, "body", p.input["body"].clone()),
             "page.save" | "contact.save" if p.input["archived"] == true => {
                 rows.retain(|r| !r.is(kind, id))
             }
@@ -4230,6 +4290,7 @@ fn project_rows(
             })
             .partition(|m: &Milestone| !m.date.is_empty());
         db.projects.push(Project {
+            prefix: d["prefix"].as_str().map(str::to_owned),
             id,
             name: s(&d["name"]),
             bead: Bead::ALL
@@ -4409,6 +4470,7 @@ fn project_rows(
         for p in related.remove(r.id.as_str()).unwrap_or_default() {
             relates.push(number(&p.data["from"]));
         }
+        actor.hash(&mut of);
         zack_i18n::now().hash(&mut of);
         (std::ptr::from_ref(r), &subs, &blocks).hash(&mut of);
         (&parent, &duplicate, &relates).hash(&mut of);
@@ -4429,6 +4491,13 @@ fn project_rows(
                 .unwrap_or(Stored::Triage),
         );
         i.up = s(&d["updated_at"]);
+        i.key = d["key"].as_str().map(str::to_owned);
+        i.aliases = d["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(s)
+            .collect();
         i.held = d["blocked"] == true;
         fill(d, &mut i);
         i.remote = remote(r);
@@ -4439,7 +4508,13 @@ fn project_rows(
         said.sort_by_key(|c| c.data["at"].as_str());
         let said = said.into_iter().rev().map(|c| Activity {
             who: person(&c.data["author"]),
-            text: own(&s(&c.data["body"])).into_owned(),
+            text: s(&c.data["body"]),
+            comment: remote(c).filter(|r| {
+                r.rev != "0"
+                    && c.data["external"] != true
+                    && actor.is_some_and(|id| c.data["author"] == id.to_string())
+            }),
+            edited: clock(&c.data["edited_at"]),
             at: s(&c.data["at"]),
             say: true,
             ..Activity::default()
@@ -5246,6 +5321,20 @@ fn project_rows(
             part_of.entry(from).or_insert(to);
         }
     }
+    // Use the same unambiguous local names as the tree, even for two pages with one slug.
+    let fact_link = |source: &str| {
+        let (kind, id) = source.split_once(':')?;
+        let parent = |field: &str| all(kind).find(|r| r.id == id)?.data[field].as_str();
+        Some(match kind {
+            "page" => FactLink::Page(slugs.get(id)?.clone()),
+            "fact" => FactLink::Page(slugs.get(parent("page")?)?.clone()),
+            "issue" => FactLink::Issue(numbered(ids.get(id)?)),
+            "comment" => FactLink::Issue(numbered(ids.get(parent("issue")?)?)),
+            "project" => FactLink::Project(projects.get(id)?.clone()),
+            "contact" => FactLink::Contact(id.to_owned()),
+            _ => return None,
+        })
+    };
     for r in all("page") {
         let d = &r.data;
         let mut facts: Vec<(String, Fact)> = all("fact")
@@ -5253,11 +5342,46 @@ fn project_rows(
             .map(|f| {
                 let at = s(&f.data["valid_from"]);
                 let day = |v: &Value| v.as_str().and_then(date).map(short);
+                let reference = s(&f.data["source_ref"]);
+                let author = person(&f.data["author"]);
+                let source = f.data["source"]
+                    .as_str()
+                    .or_else(|| {
+                        let page = reference.strip_prefix("page:")?;
+                        all("page").find(|r| r.id == page)?.data["title"].as_str()
+                    })
+                    .or_else(|| db.person(&author).map(|p| p.name.as_str()));
+                let link = fact_link(&reference);
+                let label = source.unwrap_or(t!("inspector.source"));
+                let source = match &link {
+                    Some(FactLink::Issue(id)) if let Some(issue) = db.issue(id) => {
+                        format!("{} · {label}", issue.number())
+                    }
+                    _ => label.into(),
+                };
                 let fact = Fact {
                     date: day(&f.data["valid_from"]).unwrap_or_default(),
                     text: s(&f.data["text"]),
-                    source: person(&f.data["author"]),
-                    superseded: day(&f.data["valid_until"]),
+                    source,
+                    link,
+                    quote: f.data["quote"].as_str().map(String::from),
+                    byline: format!(
+                        "{} · {} · {}",
+                        match f.data["kind"].as_str() {
+                            Some("decision") => t!("inbox.decision"),
+                            Some("correction") => t!("wiki.correction"),
+                            Some("learning") => t!("wiki.learning"),
+                            Some("note") => t!("contacts.note"),
+                            _ => t!("wiki.fact"),
+                        },
+                        db.name(&author),
+                        at.get(..10).unwrap_or(&at)
+                    ),
+                    superseded: f.data["valid_until"]
+                        .as_str()
+                        .and_then(|end| end.parse::<zack_proto::Time>().ok())
+                        .filter(|end| *end <= Utc::now())
+                        .map(|end| short(end.date_naive())),
                 };
                 (at, fact)
             })
@@ -5293,10 +5417,11 @@ fn project_rows(
             private: d["scope"] == "private",
             editor: format!(
                 "{}, {}",
-                db.name(&person(&d["author"])),
+                db.page_author(&s(&d["author"])),
                 worded(&ago(d["updated_at"].as_str().unwrap_or_default()))
             ),
             md: s(&d["markdown"]),
+            review: serde_json::from_value(d["review"].clone()).ok(),
             facts: facts.into_iter().map(|f| f.1).collect(),
             back,
             remote: remote(r),

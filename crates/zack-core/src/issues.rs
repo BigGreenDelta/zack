@@ -34,6 +34,8 @@ fn issue(row: &PgRow) -> Result<Issue, ErrorCode> {
         stand: row.document("stand")?,
         due_on: row.get("due_on"),
         planned_on: row.get("planned_on"),
+        key: row.get("issue_key"),
+        aliases: row.get("aliases"),
         number: u32::try_from(row.get::<i64, _>("number")).map_err(|_| Unavailable)?,
         status: row.code("status")?,
         creator: row.get("creator_id"),
@@ -50,10 +52,15 @@ macro_rules! issue_columns {
         concat!("i.id,i.rev,i.title,i.body,i.project_id,i.side,i.priority,i.assignee_id,i.parent_id,i.milestone_id,i.cycle_id,i.scope,
          i.stand,i.due_on,i.planned_on,i.number,i.status,i.creator_id,i.expires_at,i.updated_at,i.archived_at IS NOT NULL AS archived,
          i.position::float8 AS place,
+         nullif(zack_issue_key(i),'Z-'||i.number) AS issue_key,
+         (SELECT array_agg(a.key ORDER BY a.key) FROM issue_aliases a
+          WHERE a.workspace_id=i.workspace_id AND a.issue_id=i.id) AS aliases,
          ARRAY(SELECT l.label_id FROM issue_labels l WHERE l.workspace_id=i.workspace_id AND l.issue_id=i.id ORDER BY l.label_id) AS labels,",
          issue_blocked!()," AS blocked,",issue_ready!()," AS ready")
     };
 }
+
+pub(crate) mod plan;
 
 /// A locked issue with the facts its guards need.
 pub(crate) struct Loaded {
@@ -70,7 +77,9 @@ impl Loaded {
         let mut value = json(&self.issue)?;
         // These follow from other records. Nobody changed them here, and an undo cannot set them.
         if let Some(fields) = value.as_object_mut() {
-            fields.retain(|name, _| !matches!(name.as_str(), "blocked" | "ready"));
+            fields.retain(|name, _| {
+                !matches!(name.as_str(), "blocked" | "ready" | "key" | "aliases")
+            });
         }
         if let Some(proof) = &self.evidence {
             value["evidence"] = proof.clone();
@@ -311,6 +320,12 @@ fn comment(row: &PgRow) -> Result<Comment, ErrorCode> {
         body: row.get("body"),
         evidence: row.document("evidence")?,
         at: row.get("created_at"),
+        edited_at: (row.get::<i64, _>("rev") > 1).then(|| row.get("updated_at")),
+        external: (row
+            .get::<Option<&str>, _>("github_origin")
+            .is_some_and(|key| key.starts_with("in:"))
+            || crate::rooms::handed_on(row.get("body")))
+        .then_some(true),
     })
 }
 pub(crate) async fn comments(
@@ -501,12 +516,12 @@ pub(crate) async fn review_card(
         subject,
         requester: by.or(i.assignee).unwrap_or(i.creator),
         recipient: viewer.actor,
+        url: format!("/issues/{}", i.display_key()),
         summary: i.title,
         changes,
         target: None,
         expires_at: None,
         waiting: None,
-        url: format!("/issues/{}", Ref::Issue(i.number)),
     }))
 }
 
@@ -560,10 +575,10 @@ const LIST: &str = concat!(
        -- A pending draft has fields but no number and no revision yet.
        SELECT p.target_id,0,f->>'title',f->>'body',(f->>'project')::uuid,f->>'side',COALESCE(f->>'priority','none'),
          (f->>'assignee')::uuid,(f->>'parent')::uuid,(f->>'milestone')::uuid,(f->>'cycle')::uuid,COALESCE(f->>'scope','workspace'),
-         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,0::float8,
+         f->'stand',(f->>'due_on')::date,(f->>'planned_on')::date,0,'triage',p.author_id,p.expires_at,p.updated_at,false,0::float8,NULL,NULL,
          ARRAY(SELECT x::uuid FROM jsonb_array_elements_text(COALESCE(f->'labels','[]')) x ORDER BY x),false,false
        FROM proposals p CROSS JOIN LATERAL (SELECT p.frozen_input->'fields' AS f) fields
-       WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND p.expires_at>clock_timestamp()
+       WHERE $7 AND p.workspace_id=$1 AND p.kind='draft' AND p.op='issue.create' AND p.state='pending' AND (p.expires_at IS NULL OR p.expires_at>clock_timestamp())
          AND ($2 IN (p.author_id,p.reviewer_id) OR ($4 AND $3 IN (p.reviewer_id,", human_of!("p.workspace_id", "p.author_id"), ")))
      ), found AS (
        SELECT *,COALESCE(NULLIF(place,0),number) AS seat,
@@ -1032,6 +1047,8 @@ async fn from_fields(
         due_on: f.due_on,
         planned_on: f.planned_on,
         number: 0,
+        key: None,
+        aliases: None,
         status: Status::Triage,
         creator,
         expires_at: None,
@@ -2224,13 +2241,71 @@ pub async fn issue_comment(
     Ok(saved)
 }
 
+/// Editing never replaces evidence or a pull request binding. Read through the same
+/// projection as issue.get so a source that went private stays out of the reply.
+pub async fn comment_edit(
+    tx: &mut Tx<'_>,
+    call: Call<'_>,
+    input: CommentEditInput,
+) -> Result<Comment, ErrorCode> {
+    let viewer = Viewer::load(tx, call.auth).await?;
+    let mut saved = comments(tx, &viewer, &[input.id])
+        .await?
+        .pop()
+        .ok_or(NotFound)?;
+    let on = lock(tx, &viewer, saved.issue).await?;
+    if saved.author != viewer.actor || saved.external == Some(true) {
+        return Err(Forbidden);
+    }
+    if input.expected != saved.rev {
+        return Err(StaleRevision);
+    }
+    if input.body.trim().is_empty() || input.body == saved.body {
+        return Err(wrong("body"));
+    }
+    let before = json(&saved)?;
+    let row = sqlx::query(
+        "UPDATE comments SET body=$5,rev=rev+1,updated_at=clock_timestamp()
+         WHERE workspace_id=$1 AND id=$2 AND author_id=$3 AND rev=$4 AND archived_at IS NULL
+         RETURNING rev,updated_at",
+    )
+    .bind(viewer.workspace)
+    .bind(saved.id)
+    .bind(viewer.actor)
+    .bind(input.expected.get())
+    .bind(&input.body)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or(StaleRevision)?;
+    saved.rev = row.rev_of("rev")?;
+    saved.edited_at = Some(row.get("updated_at"));
+    saved.body = input.body;
+    refresh(tx, call.auth.into(), EntityKind::Comment, saved.id).await?;
+
+    let subject = object("comment", saved.id);
+    let changes = diff(&subject, Some(&before), Some(&json(&saved)?));
+    let mut frame = Frame::default();
+    frame.upsert("comment", saved.id, saved.rev);
+    crate::requests::correct_mentions(tx, viewer.workspace, &mut frame, &saved).await?;
+    frame.event(
+        "comment.edit",
+        vec![subject, object("issue", saved.issue)],
+        changes,
+        false,
+        on.audience(),
+    );
+    frame.stage(tx, call.auth).await?;
+    Ok(saved)
+}
+
 // ---- Proposals ----
 
 fn proposal(row: &PgRow) -> Result<Proposal, ErrorCode> {
     let op: ProposalOp = row.code("op")?;
     let frozen: serde_json::Value = row.get("frozen_input");
     let mut state: ProposalState = row.code("state")?;
-    if state == ProposalState::Pending && row.get::<bool, _>("due") {
+    if state == ProposalState::Pending && row.get::<Option<bool>, _>("due") == Some(true) {
         state = ProposalState::Expired;
     }
     Ok(Proposal {
@@ -2251,7 +2326,9 @@ fn proposal(row: &PgRow) -> Result<Proposal, ErrorCode> {
             ProposalOp::LabelSave => TypedInput::LabelSave(unjson(frozen)?),
         }),
         evidence: row.document("evidence")?,
-        expires_at: row.get("expires_at"),
+        expires_at: row
+            .get::<Option<Time>, _>("expires_at")
+            .unwrap_or(NO_DEADLINE),
     })
 }
 /// The frozen input repeats the proof of its proposal.

@@ -34,6 +34,7 @@ pub mod receipt;
 pub mod report;
 pub mod road;
 pub mod runner;
+mod save;
 pub mod screen;
 pub mod seat;
 pub mod setup;
@@ -78,11 +79,22 @@ pub struct Cli {
     pub command: Command,
 }
 
-/// The id alone, or the link in which it stands.
-fn file_id(text: &str) -> std::result::Result<Id, String> {
-    let id = text.split(['?', '#']).next().unwrap_or_default();
-    let id = id.rsplit('/').next().unwrap_or_default();
-    id.parse().map_err(|_| "This is no id of a file.".into())
+#[derive(Clone)]
+pub struct FileId {
+    id: Id,
+    original: bool,
+}
+
+/// A link to an original names its page. Only the profile says which server to ask.
+fn file_id(text: &str) -> std::result::Result<FileId, String> {
+    let path = text.split(['?', '#']).next().unwrap_or_default();
+    let url = reqwest::Url::parse(path).ok();
+    let path = url.as_ref().map_or(path, reqwest::Url::path);
+    let id = path.rsplit('/').next().unwrap_or_default();
+    Ok(FileId {
+        id: id.parse().map_err(|_| "This is no id of a file.")?,
+        original: zack_proto::original::page(path).is_some(),
+    })
 }
 
 #[derive(Subcommand)]
@@ -92,6 +104,8 @@ pub enum Command {
         /// Server to use. Default: the one this computer is connected to.
         #[arg(long)]
         url: Option<String>,
+        #[arg(long, value_parser = ["file"], help = zack_i18n::t!("credentials.allow_file"))]
+        store: Option<String>,
         /// Sign in with another account.
         #[arg(long)]
         switch: bool,
@@ -209,6 +223,8 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["name", "days"])]
         stop: bool,
     },
+    #[command(about = zack_i18n::t!("saved.about"))]
+    Save(save::Args),
     /// Write everything you may see into a folder that reads without Zack.
     Export(export_workspace::Args),
     /// Take messages out of your own T3 Code threads into the wiki, as a suggestion only you see.
@@ -243,10 +259,10 @@ pub enum Command {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
-    /// Save a file that issue get or request list names, or that a page links to as /api/v1/files/<id>.
+    /// Save a file that issue get or request list names, or that a page links to.
     File {
         #[arg(value_parser = file_id)]
-        id: Id,
+        id: FileId,
         /// Where to. Default: its id, here.
         #[arg(long)]
         to: Option<PathBuf>,
@@ -283,9 +299,12 @@ pub enum Command {
         #[arg(long)]
         remote: bool,
     },
-    /// list, get, create, update, transition, relate, comment.
+    /// list, today, next, get, create, update, transition, relate, comment.
     #[command(override_help = commands::namespace_help("issue"))]
     Issue(OpArgs),
+    /// Edit a comment you wrote.
+    #[command(override_help = commands::namespace_help("comment"))]
+    Comment(OpArgs),
     /// list, save.
     #[command(override_help = commands::namespace_help("project"))]
     Project(OpArgs),
@@ -721,6 +740,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
     };
     match cli.command {
         Command::Connect {
+            store: storage,
             url,
             switch,
             json,
@@ -730,7 +750,8 @@ pub async fn run(cli: Cli) -> Result<u8> {
             no_t3,
         } => {
             let homes = adapters::Homes::from_env()?;
-            let store = Store::from_env_for_setup(&homes.home)?;
+            let mut store = Store::from_env_for_setup(&homes.home)?;
+            store.file_store |= storage.is_some();
             let options = connect::Options {
                 url,
                 mode: if switch {
@@ -757,6 +778,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
         Command::Doctor => {
             let homes = adapters::Homes::from_env()?;
             let store = Store::from_env_for_setup(&homes.home)?;
+            store.show_stores()?;
             let id = store.select(profile.as_deref())?;
             let home = homes.home.clone();
             let options = connect::Options {
@@ -927,6 +949,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 Some(folder) => share::add(&client, &folder, name.as_deref(), days).await?,
             })?;
         }
+        Command::Save(args) => save::run(args, open).await?,
         Command::Export(args) => export_workspace::run(&open()?, args).await?,
         Command::Keep { project } => {
             commands::print_line(&keep::run(&open()?, &project).await?)?;
@@ -986,6 +1009,7 @@ pub async fn run(cli: Cli) -> Result<u8> {
                 }
             }
         }
+        Command::Comment(op) => commands::words(open, &word_args("comment", op)).await?,
         Command::Issue(op) => commands::words(open, &word_args("issue", op)).await?,
         Command::Project(op) => commands::words(open, &word_args("project", op)).await?,
         Command::Page(op) => commands::words(open, &word_args("page", op)).await?,

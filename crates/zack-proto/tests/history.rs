@@ -379,6 +379,10 @@ fn examples() -> Vec<(Event, &'static str)> {
         ),
         (comment(Value::Null, json!("hi")), "Mira commented"),
         (comment(json!("a"), json!("b")), "Mira edited a comment"),
+        (
+            event("comment.edit", "comment", 60, json!([["body", "a", "b"]])),
+            "Mira edited a comment",
+        ),
         (comment(json!("a"), Value::Null), "Mira removed a comment"),
         (
             event(
@@ -901,6 +905,26 @@ fn examples() -> Vec<(Event, &'static str)> {
             "A request ran out of time",
         ),
         (
+            save("page.review", "page", json!([])),
+            "Mira updated the review of a wiki page",
+        ),
+        (
+            save("saved.add", "saved", json!([])),
+            "Mira saved a private chat",
+        ),
+        (
+            save("saved.mark", "saved", json!([])),
+            "Mira updated the filing of a private chat",
+        ),
+        (
+            save("saved.redact", "saved", json!([])),
+            "Mira removed text from a private chat",
+        ),
+        (
+            save("saved.delete", "saved", json!([])),
+            "Mira deleted a private chat",
+        ),
+        (
             save("time.save", "time_entry", json!([])),
             "Mira changed tracked time",
         ),
@@ -1001,8 +1025,9 @@ fn recorded() -> BTreeSet<String> {
     const FILES: [&str; 13] = [
         "rs", "sh", "css", "gz", "tags", "sql", "js", "svg", "ps1", "html", "txt", "png", "mp4",
     ];
-    // Columns as the report of the import names them.
-    const COLUMNS: [&str; 5] = [
+    // Columns as the report of the import names them, and an operation of version 1.
+    const COLUMNS: [&str; 6] = [
+        "doc.import",
         "event.after",
         "event.before",
         "removed_login.email",
@@ -1251,7 +1276,7 @@ fn the_parts_carry_what_a_screen_needs_to_draw_them() {
             Part::Text(" gave ".into()),
             Part::Issue {
                 id: id(Z12),
-                number: 12
+                key: "Z-12".into()
             },
             Part::Text(" to ".into()),
             Part::Person {

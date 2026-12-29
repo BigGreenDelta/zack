@@ -87,9 +87,9 @@ async fn fill(client: &Client, root: Dir) -> Result<String> {
     };
     let mut target = "/api/v1/sync?since=0&limit=200".to_owned();
     loop {
-        let page: Listing =
+        let mut page: Listing =
             serde_json::from_slice(&client.get(&target).await?).map_err(|_| unreadable())?;
-        for row in &page.objects {
+        for row in &mut page.objects {
             data.add(row)?;
         }
         if !page.more {
@@ -140,7 +140,7 @@ async fn proof(client: &Client, data: &mut Data, id: Id) -> Result<Closing> {
     if let Status::Triage | Status::Backlog | Status::Todo | Status::InProgress = issue.status {
         return Ok(None);
     }
-    let input = json!({ "ref": format!("Z-{}", issue.number), "limit": 1 });
+    let input = json!({ "ref": issue.display_key(), "limit": 1 });
     let now: IssueDetail = read(client, "issue.get", &input).await?;
     if now.rev != issue.rev {
         return Ok(Some(None));
@@ -181,7 +181,13 @@ impl Data {
             }),
         })
     }
-    fn add(&mut self, row: &Value) -> Result<()> {
+    fn add(&mut self, row: &mut Value) -> Result<()> {
+        if row["kind"] == "proposal"
+            && row["data"]["expires_at"] == json!(zack_proto::NO_DEADLINE)
+            && let Some(data) = row["data"].as_object_mut()
+        {
+            data.remove("expires_at");
+        }
         let id = row["id"].as_str().and_then(|id| id.parse().ok());
         let (Some(kind), Some(id)) = (row["kind"].as_str(), id) else {
             return Err(unreadable());
@@ -250,6 +256,8 @@ struct Book {
     names: HashMap<Id, String>,
     /// Every way a text writes a reference, to the name and the place of what it means.
     refs: HashMap<String, (String, String)>,
+    /// A citation can have a label of its own. Keep the current key beside it.
+    issue_keys: HashMap<String, String>,
     /// The lists in a project's, an issue's or, under `Id::nil()`, the first file, by heading.
     lists: HashMap<(Id, &'static str), String>,
     /// File names that are taken.
@@ -363,15 +371,18 @@ impl Book {
             let folder = folder.unwrap_or("issues/");
             // Numbers are unique, so these names are too.
             let number = issue.number;
-            let file = format!("Z-{number} {}", clean(&issue.title));
+            let key = issue.display_key();
+            self.issue_keys.insert(format!("issue:{id}"), key.clone());
+            let file = format!("{key} {}", clean(&issue.title));
             let place = format!("{folder}{}.md", file.trim_end());
-            let label = format!("Z-{number} {}", plain(&issue.title));
+            let label = format!("{key} {}", plain(&issue.title));
             let keys = [
                 format!("Z-{number}"),
                 format!("ZCK-{number}"),
                 format!("issue:{id}"),
             ];
-            self.refer(keys, &label, &place);
+            let aliases = issue.aliases.iter().flatten().cloned();
+            self.refer(keys.into_iter().chain(aliases), &label, &place);
             places.push((*id, place));
         }
         // Only now is every parent known by its place.
@@ -435,6 +446,9 @@ impl Book {
         for row in data.each::<Comment>("comment") {
             let (id, comment) = row?;
             let (_, place) = self.owner("issue", Some(comment.issue));
+            if let Some(key) = self.issue_keys.get(&format!("issue:{}", comment.issue)) {
+                self.issue_keys.insert(format!("comment:{id}"), key.clone());
+            }
             let label = format!("a comment by {}", self.person(comment.author));
             self.refer([format!("comment:{id}")], &label, &place);
             let list = self.comments.entry(comment.issue).or_default();
@@ -492,7 +506,7 @@ impl Book {
                 author: self.person(e.author),
                 agent: e.agent,
                 project: project.map(|p| p.name.clone()).unwrap_or_default(),
-                issue: issue.map(|i| format!("Z-{}", i.number)).unwrap_or_default(),
+                issue: issue.map(Issue::display_key).unwrap_or_default(),
                 title: issue.map(|i| i.title.clone()).unwrap_or_default(),
                 note: e.note.unwrap_or_default(),
                 start: e.start,
@@ -602,10 +616,11 @@ impl Book {
         let issue: Issue = data.get("issue", id)?;
         let name = |id| self.names.get(&id).cloned();
         let linked = |kind, id| self.to(from, &format!("{kind}:{id}"));
+        let key = issue.display_key();
         let labels = issue.labels.into_iter().flatten().filter_map(name);
         let mut labels: Vec<String> = labels.collect();
         labels.sort();
-        let mut text = format!("# Z-{} {}\n", issue.number, plain(&issue.title));
+        let mut text = format!("# {key} {}\n", plain(&issue.title));
         let status = word(&issue.status).replace("In progress", "Working");
         let priority = issue.priority.map(|p| word(&p)).filter(|p| p != "None");
         let private = issue.scope == Some(Scope::Private);
@@ -677,6 +692,7 @@ impl Book {
             Some(minute(&page.updated_at)),
             Some(self.person(page.author)),
             (page.scope == Scope::Private).then(|| "private".into()),
+            page.review.as_ref().map(|r| self.review(r)),
         ];
         let foot: Vec<String> = foot.into_iter().flatten().collect();
         let body = self.markdown(from, &page.markdown);
@@ -689,12 +705,31 @@ impl Book {
             }
             let (at, by) = (minute(&version.at), self.person(version.author));
             text.push_str(&format!("\n### {at} · {by} · {}\n", plain(&version.title)));
+            if version.rev != page.rev
+                && let Some(review) = &version.review
+            {
+                text.push_str(&format!("\n{}\n", self.review(review)));
+            }
             text.extend(version.evidence.as_ref().map(|p| self.evidence(from, p)));
             if version.rev != page.rev {
                 text.push_str(&format!("\n{}\n", self.markdown(from, &version.markdown)));
             }
         }
         Ok(text)
+    }
+
+    fn review(&self, review: &zack_proto::PageReview) -> String {
+        let mut state = match (review.checked_at, review.checked_by) {
+            (Some(at), Some(by)) => format!("Last checked {} by {}", minute(&at), self.person(by)),
+            _ => "Not checked".to_owned(),
+        };
+        if review.fixed {
+            state.push_str(" · Fixed");
+        }
+        if review.due {
+            state.push_str(" · Due for review");
+        }
+        state
     }
 
     fn project(&self, data: &Data, id: Id, from: &str) -> Result<String> {
@@ -742,8 +777,22 @@ impl Book {
                 for line in self.markdown(from, &fact.text).lines() {
                     text.push_str(&format!("\n  {line}"));
                 }
-                let source = self.source(from, &fact.source_ref);
+                let reference = fact.source_ref.to_string();
+                let source = match (&fact.source, self.refs.get(&reference)) {
+                    (Some(label), Some((_, place))) => {
+                        let mut label = plain(label);
+                        if let Some(key) = self.issue_keys.get(&reference) {
+                            label = format!("{key} · {label}");
+                        }
+                        link(&label, from, place)
+                    }
+                    (Some(label), None) => format!("{} ({})", plain(label), plain(&reference)),
+                    (None, _) => self.source(from, &reference),
+                };
                 text.push_str(&format!("\n  Source: {source}\n"));
+                if let Some(quote) = &fact.quote {
+                    text.push_str(&format!("  Quote: \"{}\"\n", plain(quote)));
+                }
             }
         }
         Ok(text)
@@ -856,7 +905,7 @@ fn reference(text: &str) -> Option<(&str, usize)> {
         return (!inner.contains(['[', '\n'])).then_some((inner, inner.len() + 4));
     }
     let (inner, _) = text.strip_prefix('{')?.split_once('}')?;
-    inner.starts_with("Z-").then_some((inner, inner.len() + 2))
+    zack_proto::Ref::is_issue_key(inner).then_some((inner, inner.len() + 2))
 }
 
 // ---- File names ----
@@ -954,6 +1003,7 @@ mod tests {
     fn links_change_outside_code_only() {
         let link = |inner: &str| (inner != "gone").then(|| format!("<{inner}>"));
         for (text, expected) in [
+            ("[[MAR-1]] and {B2-7}", "<MAR-1> and <B2-7>"),
             ("see [[a|b]] and {Z-12}.", "see <a|b> and <Z-12>."),
             ("`[[a]]` ``{Z-1} ` `` [[b]]", "`[[a]]` ``{Z-1} ` `` <b>"),
             ("\\[[a]] [[gone]] {x}", "\\[[a]] [[gone]] {x}"),

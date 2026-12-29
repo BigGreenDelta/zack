@@ -2089,7 +2089,30 @@ async fn import_once_and_share_only_by_choice() {
         body: piece,
         ..page
     };
-    let fields = ["csrf", "comment", "repo", "number", "rev"].map(|k| (k, share.field(k)));
+    let fields =
+        ["csrf", "comment", "comment_rev", "repo", "number", "rev"].map(|k| (k, share.field(k)));
+    let fields = fields.each_ref().map(|(key, value)| (*key, value.as_str()));
+    // Sharing a page opened before a correction must never publish the new text.
+    lab.op(
+        who,
+        "comment.edit",
+        json!({"id":id,"expected":"1","body":"Changed"}),
+    )
+    .await;
+    lab.submit("/github/share", &who.cookie, &fields)
+        .await
+        .is(403);
+    lab.op(
+        who,
+        "comment.edit",
+        json!({"id":id,"expected":"2","body":"All clear"}),
+    )
+    .await;
+    let page = lab.get(&path, &who.cookie).await.is(200);
+    let body = page.between("action=\"/github/share\"", "</form>");
+    let share = Res { body, ..page };
+    let fields =
+        ["csrf", "comment", "comment_rev", "repo", "number", "rev"].map(|k| (k, share.field(k)));
     let fields = fields.each_ref().map(|(key, value)| (*key, value.as_str()));
     assert!(lab.world().posted.is_empty());
     lab.world().refusal = Some(403);
@@ -2251,7 +2274,8 @@ async fn a_server_error_does_not_publish_a_pull_request_comment_twice() {
     let page = lab.get(&path, &who.cookie).await.is(200);
     let body = page.between("action=\"/github/share\"", "</form>");
     let share = Res { body, ..page };
-    let fields = ["csrf", "comment", "repo", "number", "rev"].map(|k| (k, share.field(k)));
+    let fields =
+        ["csrf", "comment", "comment_rev", "repo", "number", "rev"].map(|k| (k, share.field(k)));
     let fields = fields.each_ref().map(|(key, value)| (*key, value.as_str()));
     lab.world().refusal = Some(503);
     lab.submit("/github/share", &who.cookie, &fields)
@@ -2264,4 +2288,40 @@ async fn a_server_error_does_not_publish_a_pull_request_comment_twice() {
     assert!(lab.world().posted.is_empty());
     let after = lab.get(&path, &who.cookie).await.is(200);
     assert!(!after.body.contains("/github/share"));
+}
+
+#[tokio::test]
+async fn project_keys_in_branches_and_titles_follow_the_same_rules() {
+    let site = site().await;
+    let lab = &site.lab;
+    let other = lab.project(&site.mira, "Other").await;
+    let outside = lab.issue(&site.mira, other, json!({})).await;
+    let issue = site.issue().await;
+    let hidden = lab
+        .issue(&site.mira, site.project, json!({"scope":"private"}))
+        .await;
+    for (project, prefix) in [(site.project, "MAR"), (site.project, "APR"), (other, "EXT")] {
+        sqlx::query("UPDATE projects SET prefix=$2 WHERE id=$1")
+            .bind(project)
+            .bind(prefix)
+            .execute(&lab.pool)
+            .await
+            .unwrap();
+    }
+    let event = json!({"ref":"zack/mar-1","ref_type":"branch",
+        "installation":{"id":INSTALLATION},"repository":{"id":site.repo},"sender":{"login":"dev"}});
+    lab.hook("create", "branch", &event).await.is(200);
+    assert_eq!(lab.status(&issue).await, "in_progress");
+    let title = format!("Part of APR-1 and Z-{}, MAR-2, EXT-1", issue.number);
+    let pull = site.pull(45, "zack/mar-1", &title);
+    lab.deliver("mixed", &pull).await;
+    assert_eq!(lab.links(&issue).await, ["45:open"]);
+    assert!(lab.links(&outside).await.is_empty());
+    assert!(lab.links(&hidden).await.is_empty());
+    lab.deliver("part", &pull.merged()).await;
+    assert_ne!(lab.status(&issue).await, "done");
+    let pull = site.pull(46, "fix", "APR-1 Finish it");
+    lab.deliver("finish", &pull).await;
+    lab.deliver("merged", &pull.merged()).await;
+    assert_eq!(lab.status(&issue).await, "done");
 }

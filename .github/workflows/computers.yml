@@ -28,10 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { system: macos, os: macos-latest }
-          - { system: windows, os: windows-2025 }
-    runs-on: ${{ matrix.os }}
+        system: ${{ fromJSON(github.event_name == 'pull_request' && github.event.repository.fork && '["windows"]' || '["macos", "windows"]') }}
+    runs-on: ${{ matrix.system == 'macos' && 'macos-latest' || 'windows-2025' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

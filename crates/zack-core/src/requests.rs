@@ -954,10 +954,10 @@ pub(crate) async fn answered(
     tx: &mut Tx<'_>,
     viewer: &Viewer,
     limit: i64,
-) -> Result<Vec<(Id, String, String, Option<i64>)>, ErrorCode> {
+) -> Result<Vec<(Id, String, String, Option<String>)>, ErrorCode> {
     // What the deadline decided counts from the deadline, also before the sweep notes it.
-    let found: Vec<(Id, Option<i64>)> = sqlx::query_as(concat!(
-        "SELECT id,(SELECT i.number::bigint FROM issues i WHERE i.workspace_id=$1 AND i.id=issue_id)
+    let found: Vec<(Id, Option<String>)> = sqlx::query_as(concat!(
+        "SELECT id,(SELECT zack_issue_key(i) FROM issues i WHERE i.workspace_id=$1 AND i.id=issue_id)
          FROM (SELECT r.*,",
         effective!(),
         " AS effective,CASE WHEN r.state<>",
@@ -1027,7 +1027,7 @@ pub async fn inbox_list(
                  ELSE m.target_id=$2 AND m.effective='pending' END))
            UNION ALL
            SELECT 'proposal',p.id,p.created_at,p.target_id FROM proposals p WHERE p.workspace_id=$1 AND p.reviewer_id=$2
-             AND ($3 OR p.state='pending' AND p.expires_at>clock_timestamp())
+             AND ($3 OR p.state='pending' AND (p.expires_at IS NULL OR p.expires_at>clock_timestamp()))
            UNION ALL
            SELECT 'issue',i.id,i.expires_at-interval '48 hours',i.id FROM issues i
            WHERE i.workspace_id=$1 AND i.status='backlog' AND ",issue_live!(),"
@@ -1101,7 +1101,7 @@ pub async fn inbox_list(
                         target: None,
                         expires_at: i.expires_at,
                         waiting: None,
-                        url: format!("/issues/{}", Ref::Issue(i.number)),
+                        url: format!("/issues/{}", i.display_key()),
                     }),
             ),
         }
@@ -1162,7 +1162,7 @@ pub fn proposal_card(p: &Proposal) -> Result<Card, ErrorCode> {
             .collect(),
         subject,
         target: None,
-        expires_at: Some(p.expires_at),
+        expires_at: (p.expires_at != NO_DEADLINE).then_some(p.expires_at),
         waiting: None,
         url: format!("/requests/{}", p.id),
     })
@@ -1570,6 +1570,30 @@ pub(crate) async fn mention(
     };
     let r = insert(tx, &viewer, new, next.state).await?;
     announced(frame, "request.ask", &r, person)
+}
+/// Correct the cards that still wait to be read, without sending another notice.
+pub(crate) async fn correct_mentions(
+    tx: &mut Tx<'_>,
+    workspace: Id,
+    frame: &mut Frame,
+    comment: &Comment,
+) -> Result<(), ErrorCode> {
+    let cards: Vec<(Id, i64)> = sqlx::query_as(
+        "UPDATE requests SET body=jsonb_set(body,'{question}',to_jsonb($3::text)),
+           rev=rev+1,updated_at=clock_timestamp()
+         WHERE workspace_id=$1 AND kind='ask' AND state='pending' AND body->>'mention'=$2::text
+           AND archived_at IS NULL AND deadline>clock_timestamp() RETURNING id,rev",
+    )
+    .bind(workspace)
+    .bind(comment.id)
+    .bind(&comment.body)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    for (id, rev) in cards {
+        frame.upsert("request", id, Rev::new(rev)?);
+    }
+    Ok(())
 }
 /// The comment is taken back, so nobody has to read it any more.
 pub(crate) async fn unmention(

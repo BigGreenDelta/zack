@@ -93,6 +93,20 @@ impl Ui {
 const PAGE: &str = "# Title #\n\nFirst line\nsecond line  \nthird\n\n1. one\n   - [ ] deep\n   - [x] done\n2. two\n\n```rust\nfn main() {\n\n    ok();\n}\n```\n\n| a | b |\n|:--|--:|\n| 1 | 2 |\n\n> said\n> so\n\n***\n![pic](a.png)\n\nLast";
 
 #[test]
+fn words_that_look_like_missing_issues_stay_visible_and_editable() {
+    for line in ["AAA {UTF-8} BBB", "AAA [[ISO-27001]] BBB", "{UTF-8}"] {
+        let mut ui = Ui::of(line);
+        assert!(says(&ui, line), "{line}");
+        ui.enter(0);
+        ui.write("!");
+        assert!(says(&ui, &format!("{line}!")));
+        assert_eq!(ui.md(), format!("{line}!"));
+    }
+    let mixed = Ui::of("{Z-42}\n{UTF-8}");
+    assert!(says(&mixed, "{UTF-8}"));
+}
+
+#[test]
 fn editing_one_block_leaves_every_other_byte() {
     let mut ui = Ui::of(PAGE);
     ui.enter(1);
@@ -201,6 +215,16 @@ fn the_first_save_of_a_new_page_leaves_caret_and_menu_alone() {
         ui.write("x");
         assert_eq!(ui.md(), format!("Hello\n\n{mark}x"));
     }
+}
+
+#[test]
+fn the_link_menu_accepts_either_spelling() {
+    let mut ui = Ui::of("Start\n");
+    ui.0.state.db.page_mut("refunds").unwrap().name = "Отчёт".into();
+    ui.enter(0);
+    ui.write(" [[отчет");
+    assert_eq!(ui.0.state.wiki_choices()[0].0, "Отчёт");
+    assert_eq!(ui.0.state.wiki_choices().len(), 1);
 }
 
 #[test]
@@ -1385,4 +1409,53 @@ fn an_example_goes_where_the_caret_is() {
     ui.click("example-0");
     assert_eq!(ui.0.state.house.team.text.text, "Roll out without asking.");
     assert!(!ui.0.state.house.own.text.text.contains("Roll out"));
+}
+
+#[test]
+fn follow_a_fact_and_return_through_the_review_list() {
+    use zack_app::model::{Fact, FactLink};
+    let mut ui = Ui::live("Invoices");
+    ui.change(|db| {
+        let page = db.page_mut("payments").unwrap();
+        page.review = Some(zack_proto::PageReview {
+            checked_at: None,
+            checked_by: None,
+            fixed: true,
+            due: true,
+        });
+        page.facts = vec![Fact {
+            text: "Check signatures".into(),
+            source: "Callback guide".into(),
+            link: Some(FactLink::Page("webhooks".into())),
+            quote: Some("Verify the message".into()),
+            byline: "decision · Lee · 2026-03-02".into(),
+            ..Fact::default()
+        }];
+    });
+    let due = format!("due-{}", ui.0.state.db.page("payments").unwrap().key());
+    let all = ui.0.elements();
+    for text in [
+        "Due for review",
+        "Verify the message",
+        "2026-03-02",
+        "Fixed.",
+    ] {
+        assert!(
+            all.iter()
+                .any(|e| e.text.as_deref().is_some_and(|s| s.contains(text))),
+            "{text}"
+        );
+    }
+    let [x, y, w, h] = all
+        .iter()
+        .find(|e| e.label.as_deref() == Some("Callback guide"))
+        .unwrap()
+        .rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    ui.0.pointer_down(x, y);
+    ui.0.pointer_up(x, y);
+    ui.frames();
+    assert_eq!(ui.0.state.page, "webhooks");
+    ui.click(&due);
+    assert_eq!(ui.0.state.page, "payments");
 }

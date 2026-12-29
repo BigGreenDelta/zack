@@ -4,7 +4,7 @@ name: Desktop
 # The artifact `mac-desktop` holds the disk image and pictures of the glass.
 on:
   push:
-    branches: [main]
+    branches: [main, v2, v2-next]
   pull_request:
     # Machines are scarce at GitHub. A draft leaves this out, `ready_for_review` runs everything.
     types: [opened, synchronize, reopened, ready_for_review]
@@ -23,13 +23,14 @@ permissions:
   contents: read
 
 env:
+  ZACK_CREDENTIAL_STORE: file
   CARGO_TERM_COLOR: always
   RUSTUP_TOOLCHAIN: "1.100.1"
   RUNE: --locked --git https://github.com/anomalyco/rune --rev fe9b5cfd5409a32d66958d3ecad4645197ae2c75
 
 jobs:
   mac-desktop:
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && (github.event_name != 'pull_request' || !github.event.repository.fork) }}
     runs-on: macos-26-intel
     timeout-minutes: 60
     steps:
@@ -71,7 +72,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event.pull_request.draft && '["linux"]' || '["linux", "macos"]') }}
+        system: ${{ fromJSON(github.event_name == 'pull_request' && github.event.repository.fork && '["linux"]' || '["linux", "macos"]') }}
     runs-on: ${{ matrix.system == 'macos' && 'macos-26-intel' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:

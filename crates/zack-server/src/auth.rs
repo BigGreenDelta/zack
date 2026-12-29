@@ -117,7 +117,11 @@ pub fn needs(input: &Input) -> Needs {
             Reply::ReleaseWithKey { .. } | Reply::Allow { .. } => Needs::Browser,
             _ => Needs::Person,
         },
-        Input::KeyGrant(_) | Input::KeyRevoke(_) | Input::ProposalResolve(_) => Needs::Person,
+        Input::KeyGrant(_)
+        | Input::KeyRevoke(_)
+        | Input::ProposalResolve(_)
+        | Input::PageReview(_)
+        | Input::SavedDelete(_) => Needs::Person,
         // The house rules are orders to every agent.
         Input::PageSave(v) if House::reserved(&v.slug) => Needs::Person,
         // One names who approves, the other is the key.
@@ -188,7 +192,7 @@ impl Caller {
     }
     /// Core checks the person's rights. This checks that it is the person.
     pub fn may_send(&self, input: &Input) -> bool {
-        // An agent's save of a page only ever proposes, so it may suggest house rules.
+        // An agent can only suggest house rules, even with permission to save other pages.
         if let Input::PageSave(_) = input
             && !self.human
         {
@@ -749,7 +753,7 @@ pub(crate) async fn start_login(
     }
     let console = app.core.dev_mode && is_loopback(&app.core.public_origin);
     if !console && !mail::ready(app) {
-        tracing::error!("sign-in mail needs RESEND_API_KEY and RESEND_FROM");
+        tracing::error!("set up SMTP or Resend to send sign-in codes");
         return Err(ErrorCode::Unavailable);
     }
     let mut id = once.unwrap_or_else(Id::new_v4);
