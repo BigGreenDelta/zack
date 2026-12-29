@@ -115,7 +115,10 @@ pub(crate) async fn run(
         Input::Search(_) | Input::Ops(_) => hidden(app, caller).await?,
         _ => vec![],
     };
-    let nothing_left = matches!(&mut input, Input::Search(v) if !parts::narrow(v, &off));
+    let nothing_left = match &mut input {
+        Input::Search(v) => !parts::narrow(v, &off),
+        _ => false,
+    };
     let read = op.kind == Kind::Read;
     // Taken before a read, so the data is at least as new as its sequence.
     let before = if read {

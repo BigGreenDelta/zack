@@ -247,8 +247,13 @@ fn only_what_the_pointer_opened_comes_in() {
         (
             "the theme popover",
             |_| {},
-            |ui| ui.click("Theme"),
-            &["theme-popover", "nav-Theme"],
+            |ui| {
+                ui.0.update(|s, tx| {
+                    s.pointer = true;
+                    s.run(Act::ThemePicker, tx);
+                });
+            },
+            &["theme-popover"],
         ),
         (
             "the question after an answer",

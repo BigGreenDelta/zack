@@ -1,0 +1,396 @@
+//! What the Settings show and change. The look, the sounds, the icon and LeStack belong to this
+//! computer. The account, the morning mail and the parts are on the server, and the window shows its
+//! answer, never a guess.
+use super::{Act, State, ToastAct};
+use crate::platform::{command, icon};
+use crate::sync;
+use serde_json::{Value, json};
+use zack_proto::parts::Part;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    You,
+    Look,
+    Computer,
+    Team,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Do {
+    Show(Page),
+    /// The morning mail.
+    Digest(bool),
+    /// A part of Zack for the whole team.
+    Part(Part, bool),
+    LeStack(bool),
+    /// The question about it is answered with no.
+    NoLeStack,
+    /// The light icon.
+    Light(bool),
+    Report,
+    CopyReport,
+    HideReport,
+}
+
+/// The server's answer about the person who is signed in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known {
+    pub name: String,
+    pub email: String,
+    pub role: String,
+    pub digest: bool,
+    /// The server can send mail.
+    pub mail: bool,
+    pub slack: Slack,
+    pub server: String,
+    pub off: Vec<Part>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Slack {
+    /// The server has none.
+    #[default]
+    None,
+    /// It does not know who the person is there.
+    Unknown,
+    Muted,
+    On,
+}
+impl Known {
+    fn read(v: &Value) -> Self {
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+        Self {
+            name: text("name"),
+            email: text("email"),
+            role: text("role"),
+            digest: v["digest"] == true,
+            mail: v["mail"] == true,
+            slack: match v["slack"].as_str() {
+                Some("on") => Slack::On,
+                Some("muted") => Slack::Muted,
+                Some("unknown") => Slack::Unknown,
+                _ => Slack::None,
+            },
+            server: text("server"),
+            off: off(&v["off"]),
+        }
+    }
+    /// Who decides for the team.
+    pub fn admin(&self) -> bool {
+        matches!(&*self.role, "owner" | "admin")
+    }
+}
+/// The parts in a list of names. A name from a newer server is skipped.
+pub(crate) fn off(names: &Value) -> Vec<Part> {
+    let names = names.as_array().into_iter().flatten();
+    names
+        .filter_map(Value::as_str)
+        .filter_map(Part::parse)
+        .collect()
+}
+
+/// LeStack on this computer, as the command says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LeStack {
+    /// Nobody said yet, or no agent here reads skills.
+    #[default]
+    Unknown,
+    Off,
+    On,
+    /// It is being added or taken away.
+    Busy,
+}
+
+#[derive(Default)]
+pub struct Settings {
+    pub page: Page,
+    pub known: Option<Known>,
+    /// Why there is no answer.
+    pub failed: Option<String>,
+    pub lestack: LeStack,
+    /// The question about it had its answer on this computer.
+    pub asked: bool,
+    looked: bool,
+    pub light: bool,
+    pub report: Option<String>,
+}
+impl Settings {
+    /// What belongs to this computer and not to a workspace.
+    pub(super) fn stays(old: &mut Self) -> Self {
+        Self {
+            known: None,
+            failed: None,
+            page: Page::default(),
+            ..std::mem::take(old)
+        }
+    }
+}
+
+impl State {
+    /// Whether the team has turned this part off.
+    pub fn off(&self, part: Part) -> bool {
+        self.db.off.contains(&part)
+    }
+    /// The question that comes once: agents are here, and nobody answered yet.
+    pub fn asks_lestack(&self) -> bool {
+        let s = &self.settings;
+        !s.asked
+            && !self.demo
+            && s.lestack == LeStack::Off
+            && self.welcome.is_none()
+            && self.locked.is_none()
+    }
+
+    pub(super) fn settings_opened(&mut self) {
+        self.settings.failed = None;
+        self.look_for_lestack();
+        match &mut self.live {
+            Some(live) => live.settings(None),
+            None => {
+                let me = self.db.name(&self.db.me);
+                self.settings.known.get_or_insert_with(|| Known {
+                    name: me,
+                    email: "you@example.com".into(),
+                    role: "owner".into(),
+                    mail: true,
+                    slack: Slack::On,
+                    server: crate::platform::VERSION.into(),
+                    ..Known::default()
+                });
+            }
+        }
+    }
+    /// Asks the command once whether LeStack is here. Snapshots and tests have no command.
+    pub fn look_for_lestack(&mut self) {
+        if !std::mem::replace(&mut self.settings.looked, true) {
+            command::run(self, &["lestack", "status", "--json"], |s, said| {
+                let said = said.ok().and_then(|text| read(&text));
+                s.settings.lestack = match said {
+                    Some(v) if v["on"] == true => LeStack::On,
+                    Some(v) if v["possible"] == true => LeStack::Off,
+                    _ => LeStack::Unknown,
+                };
+            });
+        }
+    }
+    fn lestack(&mut self, on: bool) {
+        let before = self.settings.lestack;
+        if before == LeStack::Busy {
+            return;
+        }
+        self.settings.asked = true;
+        self.save_prefs();
+        self.settings.lestack = LeStack::Busy;
+        let words: &[&str] = if on {
+            &["lestack", "on", "--json"]
+        } else {
+            &["lestack", "off", "--json"]
+        };
+        let started = command::run(self, words, move |s, said| {
+            let done = said.and_then(|text| read(&text).ok_or(text));
+            match done {
+                Ok(v) => {
+                    s.settings.lestack = if on { LeStack::On } else { LeStack::Off };
+                    s.say(told(on, &v), ToastAct::None);
+                }
+                Err(why) => {
+                    s.settings.lestack = before;
+                    s.warn(why, ToastAct::None);
+                }
+            }
+        });
+        // The sample has no agents on this computer.
+        if !started {
+            self.settings.lestack = if on { LeStack::On } else { LeStack::Off };
+        }
+    }
+
+    pub(super) fn settings_act(&mut self, act: Do) {
+        match act {
+            Do::Show(page) => {
+                self.settings.page = page;
+                self.settings.report = None;
+            }
+            Do::LeStack(on) => self.lestack(on),
+            Do::NoLeStack => {
+                self.settings.asked = true;
+                self.save_prefs();
+                self.say("You find LeStack in Settings.", ToastAct::None);
+            }
+            Do::Light(on) => {
+                self.settings.light = on;
+                self.save_prefs();
+                icon::show(on);
+            }
+            Do::Report => {
+                let started = command::run(self, &["report"], |s, said| match said {
+                    Ok(text) => s.settings.report = Some(text.trim().into()),
+                    Err(why) => s.warn(why, ToastAct::None),
+                });
+                if !started {
+                    let zack = crate::platform::VERSION;
+                    self.settings.report =
+                        Some(format!("Zack       {zack}\nServer     sample data"));
+                }
+            }
+            // Copied where the clipboard is at hand.
+            Do::CopyReport => self.say(
+                "Report copied. Read it before you paste it.",
+                ToastAct::None,
+            ),
+            Do::HideReport => self.settings.report = None,
+            Do::Digest(on) => {
+                let zone = iana_time_zone::get_timezone().ok();
+                match &mut self.live {
+                    Some(live) => live.settings(Some(json!({"digest": on, "zone": zone}))),
+                    None => self.known(|k| k.digest = on),
+                }
+            }
+            Do::Part(part, on) => match &mut self.live {
+                Some(live) => live.settings(Some(json!({"part": part.name(), "on": on}))),
+                None => {
+                    self.known(|k| {
+                        k.off.retain(|p| *p != part);
+                        if !on {
+                            k.off.push(part);
+                        }
+                    });
+                    let mut db = self.db.clone();
+                    db.off = self
+                        .settings
+                        .known
+                        .as_ref()
+                        .map_or(vec![], |k| k.off.clone());
+                    self.replace_db(db);
+                }
+            },
+        }
+    }
+    fn known(&mut self, f: impl FnOnce(&mut Known)) {
+        if let Some(known) = &mut self.settings.known {
+            f(known);
+        }
+    }
+    /// The server answered a question or a change.
+    pub(super) fn settings_told(&mut self, said: Result<Value, String>) {
+        match said {
+            Ok(v) => {
+                self.settings.known = Some(Known::read(&v));
+                self.settings.failed = None;
+            }
+            // What stands there is still what the server said last.
+            Err(why) if self.settings.known.is_some() => self.warn(why, ToastAct::None),
+            Err(why) => self.settings.failed = Some(why),
+        }
+    }
+    /// After a new list from the server: nobody stays in a part that is gone.
+    pub(super) fn leave_what_is_off(&mut self, before: &[Part]) {
+        if self.db.off == before {
+            return;
+        }
+        let now = self.db.off.clone();
+        self.known(|k| k.off = now);
+        if self.off(Part::Wiki) && self.screen == super::Screen::Wiki {
+            self.apply(Act::Go(super::Screen::Inbox));
+        }
+        if self.off(Part::Contacts) {
+            self.contacts.leave();
+        }
+        if self.off(Part::Cycles) && self.ptab == super::PTab::Cycles {
+            self.ptab = super::PTab::Overview;
+        }
+    }
+}
+impl sync::Handle {
+    /// Asks for the settings, or changes one. Answered by [`sync::News::Settings`].
+    pub fn settings(&mut self, change: Option<Value>) {
+        self.submit(sync::Cmd::Settings(change));
+    }
+}
+
+/// The last line. Whatever a program says before it is for people.
+fn read(text: &str) -> Option<Value> {
+    serde_json::from_str(text.lines().last()?).ok()
+}
+fn told(on: bool, v: &Value) -> String {
+    let names = |key: &str| {
+        let all = v[key].as_array().into_iter().flatten();
+        all.filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+    };
+    match (on, &*names("agents")) {
+        (true, "") => "You already have every one of these skills.".into(),
+        (true, agents) => {
+            format!("LeStack is there for {agents}. It counts from their next start.")
+        }
+        (false, _) => "LeStack is gone from this computer.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{PTab, Screen};
+    use super::*;
+
+    fn open() -> State {
+        let mut s = State::mock();
+        s.apply(Act::Go(Screen::Settings));
+        s
+    }
+
+    #[test]
+    fn a_part_that_is_off_is_nowhere_and_comes_back_whole() {
+        let mut s = open();
+        let names = |s: &State| -> Vec<String> {
+            let rows = crate::actions::rows(s, &crate::actions::On::App);
+            rows.into_iter().map(|r| r.name).collect()
+        };
+        let before = names(&s);
+        assert!(before.iter().any(|n| n == "Go to Wiki & Memory"));
+        s.apply(Act::Settings(Do::Part(Part::Wiki, false)));
+        assert!(s.off(Part::Wiki));
+        assert!(!names(&s).iter().any(|n| n.contains("Wiki")));
+        // A link or an old habit does not lead there either.
+        s.apply(Act::Go(Screen::Wiki));
+        assert_eq!(s.screen, Screen::Settings);
+        s.apply(Act::Settings(Do::Part(Part::Wiki, true)));
+        assert_eq!(names(&s), before);
+        s.apply(Act::Go(Screen::Wiki));
+        assert_eq!(s.screen, Screen::Wiki);
+    }
+    #[test]
+    fn nobody_stays_in_a_part_that_somebody_turned_off() {
+        let mut s = State::mock();
+        s.apply(Act::Go(Screen::Wiki));
+        let mut db = s.db.clone();
+        db.off = vec![Part::Wiki, Part::Cycles];
+        s.ptab = PTab::Cycles;
+        s.replace_db(db);
+        assert_eq!((s.screen, s.ptab), (Screen::Inbox, PTab::Overview));
+    }
+    #[test]
+    fn the_question_about_lestack_comes_once() {
+        let file = std::env::temp_dir().join(format!("zack-lestack-{}", uuid::Uuid::new_v4()));
+        let mut s = State::mock().with_prefs(file.clone());
+        assert!(!s.asks_lestack(), "nothing is known yet");
+        s.settings.lestack = LeStack::Off;
+        assert!(s.asks_lestack());
+        s.apply(Act::Settings(Do::NoLeStack));
+        assert!(!s.asks_lestack());
+        let mut again = State::mock().with_prefs(file.clone());
+        again.settings.lestack = LeStack::Off;
+        assert!(!again.asks_lestack());
+        let _ = std::fs::remove_file(file);
+    }
+    #[test]
+    fn what_the_server_said_last_stays_when_a_change_fails() {
+        let mut s = open();
+        s.settings_told(Ok(
+            json!({"name": "Ada", "role": "member", "off": ["wiki", "later"]}),
+        ));
+        let known = s.settings.known.clone().unwrap();
+        assert!(!known.admin() && known.off == [Part::Wiki]);
+        s.settings_told(Err("No.".into()));
+        assert_eq!(s.settings.known, Some(known));
+        assert_eq!(s.toast.as_ref().map(|t| &*t.text), Some("No."));
+    }
+}

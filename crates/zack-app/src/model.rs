@@ -833,6 +833,8 @@ pub struct Db {
     /// Issues of the running cycle.
     pub in_cycle: HashSet<String>,
     pub clock: Clock,
+    /// Parts of Zack that the team has turned off.
+    pub off: Vec<zack_proto::parts::Part>,
 }
 /// What the server's clock said, and when. The one of this computer may be wrong. It is no part of
 /// what the workspace says, so two workspaces never differ in it.
@@ -919,6 +921,7 @@ impl Db {
             earlier: vec![],
             in_cycle: HashSet::new(),
             clock: Clock::default(),
+            off: vec![],
         }
     }
     /// Change rows and keep how they were. The timeline, the cycles and the label ids come from the

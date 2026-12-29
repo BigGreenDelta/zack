@@ -441,8 +441,9 @@ fn looks(s: &State) -> El {
         )
 }
 
-/// Theme and accent, beside the sidebar: above its button it would cut through a line there.
-fn theme(s: &State, height: f32) -> El {
+/// Theme, accent, glass and the app icon, in the popover and in the Settings. `wide`: without the
+/// digits, which only the popover takes.
+pub fn look(s: &State, wide: bool) -> Vec<El> {
     let t = &s.t;
     let tile = |n: usize, th: Theme| {
         let on_ = t.file.is_none() && t.theme == th;
@@ -455,7 +456,7 @@ fn theme(s: &State, height: f32) -> El {
             .radius(8.0)
             .child(preview(t, &Tokens::new(th, t.family)))
             .child(cut(th.name(), META_M, if on_ { t.ink } else { t.ink2 }).grow(1.0))
-            .child(cap(t, [Cap::T(&(n + 1).to_string())], false));
+            .children((!wide).then(|| cap(t, [Cap::T(&(n + 1).to_string())], false)));
         choice(t, e, on_, th.name(), Act::Theme(th))
     };
     let swatch = |a: Accent| {
@@ -498,35 +499,35 @@ fn theme(s: &State, height: f32) -> El {
         stop(t, e.on_press(on(Act::Accent(a))))
     };
     let named = s.accent_over.unwrap_or(t.accent_name);
+    let themes = col().gap(2.0).role("radiogroup").label("Theme").children(
+        Theme::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(n, th)| tile(n, th)),
+    );
+    let accent = row()
+        .px(6.0)
+        .mb(4.0)
+        .child(txt("Accent", META, t.ink3))
+        .child(gap())
+        .child(txt(named.name(), META_M, t.ink));
+    let swatches = row()
+        .role("radiogroup")
+        .label("Accent")
+        .children(Accent::ALL.map(swatch));
+    let line = || hair(t.line).my(7.0);
+    let mut all = vec![themes, line(), looks(s), line(), accent, swatches];
+    all.extend(s.can_glass().then(|| glass(t, t.glass)));
+    all.extend([line(), super::settings::icon(s)]);
+    all
+}
+/// Beside the sidebar: above its button it would cut through a line there.
+fn theme(s: &State, height: f32) -> El {
+    let t = &s.t;
     // It stands 90 above the lower edge, and a small or zoomed window has less room than it wants.
     let held = pane("looks")
         .max_h(height - 112.0)
-        .child(
-            col().gap(2.0).role("radiogroup").label("Theme").children(
-                Theme::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(n, th)| tile(n, th)),
-            ),
-        )
-        .child(hair(t.line).my(7.0))
-        .child(looks(s))
-        .child(hair(t.line).my(7.0))
-        .child(
-            row()
-                .px(6.0)
-                .mb(4.0)
-                .child(txt("Accent", META, t.ink3))
-                .child(gap())
-                .child(txt(named.name(), META_M, t.ink)),
-        )
-        .child(
-            row()
-                .role("radiogroup")
-                .label("Accent")
-                .children(Accent::ALL.map(swatch)),
-        )
-        .children(s.can_glass().then(|| glass(t, t.glass)))
+        .children(look(s, false))
         .child(hair(t.line).my(7.0))
         .child(stop(
             t,
@@ -558,7 +559,7 @@ fn theme(s: &State, height: f32) -> El {
     sheen(t, overlay(t, e))
         .raise()
         .modal_tx(true, close)
-        .anchored_fit("nav-Theme", Edge::Right, Align::End, BESIDE)
+        .anchored_fit("nav-Settings", Edge::Right, Align::End, BESIDE)
 }
 
 /// How much of the desktop shines through.

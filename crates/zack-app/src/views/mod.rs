@@ -7,6 +7,7 @@ pub mod issues;
 pub mod motion;
 pub mod overlays;
 pub mod projects;
+pub mod settings;
 pub mod welcome;
 pub mod widgets;
 pub mod wiki;
@@ -20,6 +21,7 @@ use crate::store::Legacy;
 use crate::theme::{Theme, Tokens};
 use rune::{Cx, El, HelpLook, Icon, Shape, Side, col, el, row};
 use widgets::*;
+use zack_proto::parts::Part;
 
 /// The mirrored dotted wordmark, read from the brand file so its geometry can never drift.
 const WORDMARK: &str = include_str!("../../../../docs/brand/wordmark.svg");
@@ -184,6 +186,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Screen::Views => projects::saved_views(s),
         Screen::Wiki => wiki::view(s, cx, room.width),
         Screen::Agents => agents::view(s),
+        Screen::Settings => settings::view(s),
     };
     let mut panel = col()
         .key("panel")
@@ -206,6 +209,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             .mb(8.0)
             .children(s.agents_open.as_deref().map(|text| agents_open(t, text)))
             .children(s.legacy.iter().enumerate().map(|(n, l)| legacy(t, n, l)))
+            .children(s.asks_lestack().then(|| lestack(t)))
             .child(panel),
     );
     root = root.child(sidebar(s, f, size)).child(
@@ -255,10 +259,25 @@ fn notices_height(s: &State, width: f32) -> f32 {
         let button = rune::text::measure(AGAIN, &[], MEDIUM, None).0 + 20.0;
         notice_height(text, ONCE_MORE, button, width)
     });
-    old.chain(agents).sum()
+    let lestack = s.asks_lestack().then(|| {
+        let word = |w| rune::text::measure(w, &[], MEDIUM, None).0 + 20.0;
+        notice_height(TAKE, settings::LESTACK, word(YES) + 6.0 + word(NO), width)
+    });
+    old.chain(agents).chain(lestack).sum()
 }
 /// A line above the panel that stays until the person did something about it.
 fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
+    told(t, key, (&icons::WARN, t.needs.glyph), text, more, action)
+}
+/// The same with a sign and an edge of its own.
+fn told(
+    t: &Tokens,
+    key: String,
+    (sign, edge): (&'static Icon, rune::Color),
+    text: &str,
+    more: String,
+    action: El,
+) -> El {
     row()
         .key(key)
         .mb(8.0)
@@ -269,10 +288,10 @@ fn notice(t: &Tokens, key: String, text: &str, more: String, action: El) -> El {
         .items_center()
         .radius(10.0)
         .fill(t.panel)
-        .border(1.0, t.needs.glyph)
+        .border(1.0, edge)
         .role("status")
         .label(text)
-        .child(ic(&icons::WARN, NOTICE_ICON, t.needs.glyph))
+        .child(ic(sign, NOTICE_ICON, edge))
         .child(
             col()
                 .grow(1.0)
@@ -308,6 +327,29 @@ const ONCE_MORE: &str = "You approve once more in your browser.";
 fn agents_open(t: &Tokens, text: &str) -> El {
     let again = button(t, Kind::Secondary, None, AGAIN, "", Act::SignIn);
     notice(t, "agents-open".into(), text, ONCE_MORE.into(), again)
+}
+
+const TAKE: &str = "Take LeStack along?";
+const YES: &str = "Take it along";
+const NO: &str = "No";
+/// The one question of the first start. Its answer is a switch in the Settings from then on.
+fn lestack(t: &Tokens) -> El {
+    use crate::state::settings::Do;
+    let act = |to| Act::Settings(to);
+    let both = row()
+        .gap(6.0)
+        .child(button(t, Kind::Quiet, None, NO, "", act(Do::NoLeStack)))
+        .child(button(
+            t,
+            Kind::Primary,
+            None,
+            YES,
+            "",
+            act(Do::LeStack(true)),
+        ));
+    let sign = (&icons::PLUS, t.accent.mark);
+    let more = settings::LESTACK.into();
+    told(t, "lestack".into(), sign, TAKE, more, both)
 }
 
 fn nav(
@@ -531,23 +573,14 @@ fn sidebar(s: &State, f: Frame, (width, height): (f32, f32)) -> El {
     }
     places = places
         .child(el().h(12.0))
-        .child(go(&icons::VIEWS, "Views", "G V", Screen::Views))
-        .child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki));
+        .child(go(&icons::VIEWS, "Views", "G V", Screen::Views));
+    if !s.off(Part::Wiki) {
+        places = places.child(go(&icons::WIKI, "Wiki & Memory", "G W", Screen::Wiki));
+    }
     // Dock. In a low window only what cannot wait stays there, the rest follows the places.
     let agents = go(&icons::KEY, "Agents & Vault", "G K", Screen::Agents);
-    let mut theme = nav(
-        s,
-        mini,
-        &icons::PALETTE,
-        "Theme",
-        "Shift V",
-        false,
-        Act::ThemePicker,
-    );
-    if !mini {
-        theme = theme.children(caps(t, "Shift V", false));
-    }
-    let more = [agents, theme, presence(s, mini)];
+    let set = go(&icons::SETTINGS, "Settings", "G S", Screen::Settings);
+    let more = [agents, set, presence(s, mini)];
     let low = height < 520.0;
     let mut dock = vec![];
     if low {
@@ -754,6 +787,7 @@ mod tests {
                         });
                         let text = "The agents on this computer may still belong to somebody else.";
                         s.agents_open = Some(text.into());
+                        s.settings.lestack = crate::state::settings::LeStack::Off;
                     }
                     let mut rt = Runtime::new(s, view, size, Env::new(true, 1.0));
                     rt.set_chrome_insets(frame::pretend(platform).unwrap());

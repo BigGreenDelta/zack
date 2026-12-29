@@ -5,10 +5,12 @@
 mod alone;
 pub mod anywhere;
 mod bench;
+pub mod command;
 pub mod context;
 mod desk;
 pub mod frame;
 pub mod glass;
+pub mod icon;
 mod install;
 pub mod leave;
 pub mod links;
@@ -45,6 +47,8 @@ pub struct Shell {
     /// The context menu Rune asks us to draw where the system has none.
     pub menu: Option<context::Open>,
     pub(crate) window: Option<WindowHandle>,
+    /// How another thread brings something back to the window.
+    pub(crate) hand: Option<rune::AppHandle<State>>,
     /// The window has the keyboard, so the person is looking at it.
     pub focused: bool,
     /// Zack has the key of [`anywhere`], so it may be shown.
@@ -176,6 +180,8 @@ pub fn attach(app: App<State>, dir: Option<PathBuf>) -> App<State> {
             s.shell.place = place;
             s.shell.window = Some(w);
             moving::look(s);
+            s.shell.hand = Some(updates.clone());
+            icon::start(s.settings.light);
             s.shell.update.start(updates);
             s.shell.anywhere = has;
             anywhere::refused(s, &refused, tx);

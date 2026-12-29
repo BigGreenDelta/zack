@@ -80,6 +80,8 @@ pub enum News {
     Warn(String),
     /// What stands behind the issue with this id. None if it could not be asked for.
     Proof(String, Option<Option<Proof>>),
+    /// Who is signed in and what the team has turned off, or why the server did not change it.
+    Settings(Result<Value, String>),
     /// The disk did not take an undo, a retry or a choice. Unlike text, nothing of it comes back.
     Refused(String),
     /// Text the last window of this login left behind, right after the first list.
@@ -87,7 +89,7 @@ pub enum News {
     /// The credentials are not those of this workspace identity. Nothing of it may stay on screen.
     Locked(String),
 }
-enum Cmd {
+pub(crate) enum Cmd {
     Vault(bool),
     Write(Pending, Option<String>, Seen),
     Retry(String, String, Option<Value>),
@@ -95,6 +97,8 @@ enum Cmd {
     Undo(Vec<String>),
     /// The proof of an issue is not part of the replica.
     Look(String),
+    /// What the Settings show, after this change if there is one.
+    Settings(Option<Value>),
     Page(PageCmd),
     /// Typed text no queue has. Takes the place of what was there.
     Drafts(Option<Value>),
@@ -111,6 +115,7 @@ impl Cmd {
 
 /// How often a window without work looks for what another one wrote.
 const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+const UNANSWERED: &str = "The server did not answer. Try again.";
 const UNSAVED: &str = "Not saved. Check disk space and try again.";
 /// How long a window may wait for its own disk before it says so.
 const SETTLE: std::time::Duration = std::time::Duration::from_secs(4);
@@ -232,7 +237,7 @@ impl Handle {
         self.frame.confirmed
     }
 
-    fn submit(&mut self, cmd: Cmd) {
+    pub(crate) fn submit(&mut self, cmd: Cmd) {
         let urgent = matches!(
             &cmd,
             Cmd::Write(..) | Cmd::Retry(..) | Cmd::Keep(..) | Cmd::Undo(..) | Cmd::Page(..)
@@ -615,6 +620,20 @@ impl Login {
         }
         response(r.body(body), Some(op), &mut None).await
     }
+    async fn settings(&self, http: &reqwest::Client, change: Option<Value>) -> Res<Value> {
+        const TARGET: &str = "/api/v1/settings";
+        let url = self.url(TARGET).map_err(Fail::Later)?;
+        let r = match change {
+            None => self.sign(http.get(url), "GET", TARGET, b""),
+            Some(change) => {
+                let body = change.to_string().into_bytes();
+                let r = self.sign(http.post(url), "POST", TARGET, &body);
+                r.header("Content-Type", "application/json").body(body)
+            }
+        };
+        let r = r.timeout(std::time::Duration::from_secs(30));
+        response(r, None, &mut None).await
+    }
     /// The only way to an address for a request, so none leaves for an origin we may not use.
     fn url(&self, target: &str) -> Result<String, String> {
         Ok(format!("{}{target}", canonical_origin(&self.origin)?))
@@ -732,6 +751,8 @@ struct Worker {
     hurry: Arc<Notify>,
     /// Issues whose proof the window waits for. A round asks for them at its end.
     looks: Vec<String>,
+    /// Questions about the settings and changes of them, in their order.
+    settings: Vec<Option<Value>>,
     rejected: Vec<News>,
     /// Edits the disk did not take. They stay on screen, and every round tries again.
     unstored: Vec<Unstored>,
@@ -848,6 +869,7 @@ impl Worker {
             seen: 0,
             cmds,
             looks: Vec::new(),
+            settings: Vec::new(),
             rejected: Vec::new(),
             unsent: HashSet::new(),
             asks: Vec::new(),
@@ -1247,6 +1269,14 @@ impl Worker {
                 let found = if ok { self.proof(&issue).await } else { None };
                 self.tell(News::Proof(issue, found));
             }
+            for change in std::mem::take(&mut self.settings) {
+                let said = if ok {
+                    self.settled(change).await
+                } else {
+                    Err(UNANSWERED.into())
+                };
+                self.tell(News::Settings(said));
+            }
             // What was asked during a round that went well is answered in the next one, right below.
             if !ok {
                 self.answer(false).await;
@@ -1512,6 +1542,7 @@ impl Worker {
             }
             // That asks the server, and the end of the round does.
             Cmd::Look(issue) => self.looks.push(issue),
+            Cmd::Settings(change) => self.settings.push(change),
             Cmd::Settle(answer) => {
                 let stored = self.store_rest();
                 let why = self.unsaved.take();
@@ -1846,6 +1877,24 @@ impl Worker {
         }
         let rows = self.store.rows().ok()?;
         Some(suggestion::proof(&rows, &reply.ok()?["data"]["proof"]))
+    }
+
+    /// The settings, after the change if there is one. A change is sent once. Whoever sees no answer
+    /// sees the switch where it was and can press it again, which does no harm.
+    async fn settled(&mut self, change: Option<Value>) -> Result<Value, String> {
+        let (login, http) = (self.login.clone(), self.http.clone());
+        let reply = self.receiving(login.settings(&http, change)).await;
+        if !self.shown {
+            return Err(UNANSWERED.into());
+        }
+        reply.map_err(|e| match e {
+            Fail::No(v) => {
+                let why = v["message"].as_str().filter(|m| !m.is_empty());
+                why.unwrap_or("The server did not allow this.").into()
+            }
+            Fail::Lost(why) => why.into(),
+            _ => UNANSWERED.into(),
+        })
     }
 
     async fn live_leases(&mut self) -> Res<HashMap<String, Value>> {
@@ -3720,6 +3769,9 @@ fn project_rows(rows: &[Arc<Row>], today: NaiveDate, actor: Option<Id>, built: &
     for id in shut.iter().filter_map(|id| projects.get(*id)) {
         db.archive_project(id);
     }
+    // What the team does not use is not shown. It stays in the replica and on the server.
+    let off = all("workspace_parts").next();
+    db.off = off.map_or(vec![], |r| crate::state::settings::off(&r.data["off"]));
     db.derive();
     let away = db.archived.iter().flat_map(|a| &a.issues);
     let done = db.issues.iter().chain(away).filter(|i| !i.draft);

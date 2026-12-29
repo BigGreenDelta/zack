@@ -2,11 +2,13 @@
 use crate::model::{Ask, AskKind, Db, Suggested};
 use crate::signin::{Agent, Step};
 use crate::state::contacts::ContactAct;
+use crate::state::settings::{Do, LeStack, Page};
 use crate::state::*;
 use crate::theme::{Accent, Theme};
 use rune::TextEdit;
 use serde_json::json;
 use zack_proto::card::{Base, suggestion};
+use zack_proto::parts::Part;
 
 fn at(s: &mut State, acts: impl IntoIterator<Item = Act>) {
     for a in acts {
@@ -35,6 +37,18 @@ fn theme_popover(s: &mut State, t: Theme) {
 fn look(s: &mut State, id: &str) {
     theme_popover(s, Theme::Dark);
     at(s, [Act::Look(id.into())]);
+}
+fn settings(s: &mut State, page: Page) {
+    s.settings.lestack = LeStack::Off;
+    s.settings.asked = true;
+    at(
+        s,
+        [Act::Go(Screen::Settings), Act::Settings(Do::Show(page))],
+    );
+}
+fn lestack(s: &mut State, t: Theme) {
+    theme(s, t);
+    s.settings.lestack = LeStack::Off;
 }
 fn accent(s: &mut State, a: Accent) {
     at(s, [Act::Go(Screen::Inbox), Act::Accent(a)]);
@@ -238,6 +252,26 @@ pub static SCENES: &[Scene] = &[
         at(s, [Act::OpenPage("payments".into())]);
         s.scene_scroll = Some("facts");
     }),
+    ("settings-you", |s| settings(s, Page::You)),
+    ("settings-look", |s| settings(s, Page::Look)),
+    ("settings-computer", |s| {
+        settings(s, Page::Computer);
+        at(s, [Act::Settings(Do::Report)]);
+    }),
+    ("settings-team", |s| {
+        settings(s, Page::Team);
+        at(s, [Act::Settings(Do::Part(Part::Cycles, false))]);
+    }),
+    ("settings-light", |s| {
+        theme(s, Theme::Light);
+        settings(s, Page::You);
+    }),
+    ("settings-team-light", |s| {
+        theme(s, Theme::Light);
+        settings(s, Page::Team);
+    }),
+    ("lestack-question", |s| lestack(s, Theme::Dark)),
+    ("lestack-question-light", |s| lestack(s, Theme::Light)),
     ("agents-connect", |s| at(s, [Act::Go(Screen::Agents)])),
     ("agents-connected", |s| {
         at(s, [Act::Go(Screen::Agents), Act::CopyPrompt]);

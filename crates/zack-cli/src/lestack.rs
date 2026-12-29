@@ -246,7 +246,8 @@ pub async fn run(store: &Store, homes: &Homes, act: Act) -> Result<(Value, Strin
                 true => "LeStack is on. Take it away: zack lestack off",
                 false => "LeStack is off. Take it along: zack lestack on",
             };
-            (json!({"on":on}), text.into())
+            let possible = !roots(homes).is_empty();
+            (json!({"on":on,"possible":possible}), text.into())
         }
     })
 }

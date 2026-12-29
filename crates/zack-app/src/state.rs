@@ -12,11 +12,13 @@ use rune::{Icon, TextEdit, Tx};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use zack_proto::card::Card;
+use zack_proto::parts::Part;
 
 pub(crate) mod caret;
 pub mod contacts;
 mod drafts;
 pub mod lists;
+pub mod settings;
 mod shown;
 mod target;
 pub mod wiki;
@@ -35,6 +37,7 @@ pub enum Screen {
     Views,
     Wiki,
     Agents,
+    Settings,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PTab {
@@ -387,6 +390,7 @@ pub enum Act {
     Retry(String),
     OpenUrl(String),
     Contact(ContactAct),
+    Settings(settings::Do),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -671,6 +675,7 @@ pub struct State {
     prefs: Option<std::path::PathBuf>,
     /// The switch in the theme popover.
     pub sounds: bool,
+    pub settings: settings::Settings,
     /// Where a sound goes. Nowhere, unless this is the app itself.
     pub play: fn(Sound),
     /// When the workspace came up, and when a waiting agent was last heard.
@@ -838,6 +843,7 @@ impl State {
             chord: None,
             prefs: None,
             sounds: true,
+            settings: settings::Settings::default(),
             play: |_| {},
             loaded: None,
             rang: None,
@@ -900,6 +906,8 @@ impl State {
             for w in text.split_whitespace().skip(1) {
                 match w.split_once(':').unwrap_or((w, "")) {
                     ("silent", _) => self.sounds = false,
+                    ("light-icon", _) => self.settings.light = true,
+                    ("lestack", _) => self.settings.asked = true,
                     ("board", _) => self.board = true,
                     ("group", name) => self.group = by(name).unwrap_or(self.group),
                     ("sort", name) => self.sort = by(name).unwrap_or(self.sort),
@@ -2126,6 +2134,7 @@ impl State {
         self.tidy(place);
         self.repair();
         self.wiki_sync();
+        self.leave_what_is_off(&old.off);
     }
 
     /// Close the workspace. Content, undo steps, open dialogs and typed text all belong to it.
@@ -2148,6 +2157,7 @@ impl State {
         self.shell = std::mem::take(&mut old.shell);
         (self.sounds, self.play, self.mini) = (old.sounds, old.play, old.mini);
         (self.group, self.sort, self.board) = (old.group, old.sort, old.board);
+        self.settings = settings::Settings::stays(&mut old.settings);
         // Nobody signs in there, so the address is for the copy in Applications.
         if self.shell.away.is_some() {
             self.server = std::mem::take(&mut old.server);
@@ -2188,6 +2198,8 @@ impl State {
             }
         };
         word(!self.sounds, "silent".into());
+        word(self.settings.light, "light-icon".into());
+        word(self.settings.asked, "lestack".into());
         word(self.board, "board".into());
         word(self.group != By::Status, format!("group:{:?}", self.group));
         word(self.sort != By::Priority, format!("sort:{:?}", self.sort));
@@ -2263,6 +2275,11 @@ impl State {
             }
             Act::PasteLook => tx.read_clipboard(|s: &mut Self, c, _| s.paste_look(c.text())),
             Act::LookFolder => self.open_looks(tx),
+            Act::Settings(settings::Do::CopyReport) => {
+                if let Some(text) = &self.settings.report {
+                    tx.copy(text.clone());
+                }
+            }
             _ => {}
         }
         // These pages need a session that no agent on this computer finds in a file.
@@ -2538,6 +2555,7 @@ impl State {
                 sync::News::Db(db) => {
                     (self.locked, self.closing) = (None, None);
                     self.replace_db(*db);
+                    self.look_for_lestack();
                     self.wiki_told();
                 }
                 sync::News::VaultUnavailable(v) => self.vault_unavailable = v,
@@ -2684,6 +2702,7 @@ impl State {
                         *p = found.map_or(Looked::Failed, Looked::At);
                     }
                 }
+                sync::News::Settings(said) => self.settings_told(said),
                 sync::News::Kept(k) => self.wiki_kept(k),
                 sync::News::Settled(page) => self.wiki_done_with(&page),
                 sync::News::Archive { page, seen } => self.wiki_changed_page(page, seen),
@@ -3062,6 +3081,10 @@ impl State {
     fn act(&mut self, act: Act) {
         let was_vault = self.screen == Screen::Agents && self.vault_tab;
         match act {
+            Act::Go(Screen::Wiki) if self.off(Part::Wiki) => {
+                self.ov = None;
+                self.say("Your team has turned the wiki off.", ToastAct::None);
+            }
             Act::Go(v) => {
                 self.commit_inspector();
                 self.wiki.lost = None;
@@ -3072,7 +3095,11 @@ impl State {
                 self.ov = None;
                 self.team = false;
                 self.cur = self.first();
+                if v == Screen::Settings {
+                    self.settings_opened();
+                }
             }
+            Act::Settings(act) => self.settings_act(act),
             Act::OpenProject(p) => {
                 self.commit_inspector();
                 self.screen = Screen::Projects;
@@ -3868,6 +3895,13 @@ impl State {
                 }
             }
             Act::CheckUpdates => self.shell.update.wanted = true,
+            // The Settings have the same choices on a page of their own.
+            Act::ThemePicker if self.screen == Screen::Settings => {
+                self.settings.page = settings::Page::Look;
+                if let Some(dir) = self.look_dir() {
+                    self.set_look(self.t.read(&dir));
+                }
+            }
             Act::ThemePicker => {
                 self.team = false;
                 self.ov = Some(Overlay::Theme);

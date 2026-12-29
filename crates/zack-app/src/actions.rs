@@ -7,6 +7,7 @@ use crate::state::lists::By;
 use crate::state::wiki::Do;
 use crate::state::{Act, Glyph, PTab, Prop, Screen, State};
 use rune::{El, Icon};
+use zack_proto::parts::Part;
 
 /// What an action is about.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,10 +196,17 @@ fn app(s: &State) -> Vec<Row> {
         go(&icons::VIEWS, "Views", "G V", Views),
         go(&icons::WIKI, "Wiki & Memory", "G W", Wiki),
         go(&icons::KEY, "Agents & Vault", "G K", Agents),
+        Row {
+            also: "account language notifications slack parts version lestack report preferences",
+            ..go(&icons::SETTINGS, "Settings", "G S", Settings)
+        },
         c(&icons::CAL2, "Open roadmap", "", roadmap),
         c(&icons::PROJECT, "New project", "", Act::NewProject),
     ];
-    if s.proj.is_some() {
+    if s.off(Part::Wiki) {
+        v.retain(|r| r.act != Act::Go(Wiki));
+    }
+    if s.proj.is_some() && !s.off(Part::Contacts) {
         let keys = if s.on_contacts() { "N" } else { "" };
         let act = Act::Contact(ContactAct::Start);
         v.push(c(&icons::USERS, "Add contact", keys, act));

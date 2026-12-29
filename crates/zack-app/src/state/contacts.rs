@@ -1036,7 +1036,11 @@ impl State {
         };
         match act {
             ProjectMenu => {
-                let mut items = vec![row(Glyph::Icon(&icons::USERS), "Add contact", false, Start)];
+                let add = row(Glyph::Icon(&icons::USERS), "Add contact", false, Start);
+                let mut items = vec![add];
+                if self.off(zack_proto::parts::Part::Contacts) {
+                    items.clear();
+                }
                 if let Some(id) = &self.proj {
                     items.push(MenuItem {
                         glyph: Glyph::Icon(&icons::ARCHIVE),
