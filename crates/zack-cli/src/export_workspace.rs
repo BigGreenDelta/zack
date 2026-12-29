@@ -494,7 +494,7 @@ impl Book {
                 author: self.person(e.author),
                 agent: e.agent,
                 project: project.map(|p| p.name.clone()).unwrap_or_default(),
-                issue: issue.map(|i| format!("Z-{}", i.number)).unwrap_or_default(),
+                issue: issue.map(Issue::display_key).unwrap_or_default(),
                 title: issue.map(|i| i.title.clone()).unwrap_or_default(),
                 note: e.note.unwrap_or_default(),
                 start: e.start,

@@ -60,7 +60,8 @@ async fn stop(client: &Client) -> Result<()> {
 
 async fn save(client: &Client, text: &str, add: bool) -> Result<()> {
     let now = Local::now();
-    let said = phrase::read(text, now.date_naive()).map_err(|why| Error::invalid(why.text()))?;
+    let mut said =
+        phrase::read(text, now.date_naive()).map_err(|why| Error::invalid(why.text()))?;
     if add && !said.timed() {
         return Err(Error::invalid(phrase::Unclear::HowLong.text()));
     }
@@ -80,10 +81,24 @@ async fn save(client: &Client, text: &str, add: bool) -> Result<()> {
     if let Some(end) = end {
         entry["end"] = json!(end);
     }
+    let on = match place(client, &said, &mut entry).await {
+        Err(e)
+            if e.api_code() == Some(zack_proto::ErrorCode::NotFound)
+                && said
+                    .issue
+                    .as_deref()
+                    .is_some_and(|key| matches!(key.parse(), Ok(zack_proto::Ref::IssueKey(_)))) =>
+        {
+            // A word like ISO-9001 was just part of the note.
+            said = phrase::read_with(text, now.date_naive(), "", |_| false)
+                .map_err(|why| Error::invalid(why.text()))?;
+            place(client, &said, &mut entry).await?
+        }
+        other => other?,
+    };
     if !said.note.is_empty() {
         entry["note"] = json!(said.note);
     }
-    let on = place(client, &said, &mut entry).await?;
     client
         .call_op("time.save", &json!({"entry": entry}), None)
         .await?;

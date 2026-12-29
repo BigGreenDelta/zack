@@ -230,7 +230,7 @@ fn ends(shown: &Shown, pass: &Given) -> String {
     }
 }
 /// How long the pressed button gives access. What changes things ends by itself if nobody says more.
-fn lasts(form: &Form) -> Result<Ends, ErrorCode> {
+fn lasts(form: &Form) -> Result<Ends<'_>, ErrorCode> {
     let action = form.action.as_str();
     Ok(match (action, form.ticks.get(action).map(String::as_str)) {
         ("give" | "work", Some("8h")) => Ends::After(TimeDelta::hours(8)),

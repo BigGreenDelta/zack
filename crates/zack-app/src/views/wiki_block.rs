@@ -120,7 +120,7 @@ pub(super) fn dress(
                 };
                 spans.push(Span::new(m.all.start, m.all.end).weight(500.0).color(ink));
                 if hide && let Some(i) = issue.filter(|_| m.all != m.inner) {
-                    swapped.push((m.all.clone(), format!("{id} {}", i.title)));
+                    swapped.push((m.all.clone(), format!("{} {}", i.number(), i.title)));
                     hide = false;
                 }
             }

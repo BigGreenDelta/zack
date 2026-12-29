@@ -300,6 +300,15 @@ pub fn read(text: &str, today: Date) -> Result<Said, Unclear> {
 /// The same for an entry that is there and was written out with [`write`]. The words of its note are
 /// words, also where one of them is a day or a number: only what stands before them was a time.
 pub fn reread(text: &str, today: Date, note: &str) -> Result<Said, Unclear> {
+    read_with(text, today, note, |_| true)
+}
+/// Only a known project number is an issue. Words like "ISO-9001" can also be part of a note.
+pub fn read_with(
+    text: &str,
+    today: Date,
+    note: &str,
+    known_key: impl Fn(&str) -> bool,
+) -> Result<Said, Unclear> {
     let known: Vec<&str> = note.split_whitespace().collect();
     let typed: Vec<&str> = text.split_whitespace().collect();
     let low: Vec<String> = typed
@@ -317,7 +326,7 @@ pub fn reread(text: &str, today: Date, note: &str) -> Result<Said, Unclear> {
             continue;
         }
         let rest = &low[at..];
-        let used = take(&mut said, rest, today)?;
+        let used = take(&mut said, rest, today, &known_key)?;
         if used == 0 {
             note.push(typed[at]);
         }
@@ -339,11 +348,17 @@ pub fn reread(text: &str, today: Date, note: &str) -> Result<Said, Unclear> {
     Ok(said)
 }
 /// Takes the words at the start that mean something here, and says how many.
-fn take(said: &mut Said, words: &[&str], today: Date) -> Result<usize, Unclear> {
+fn take(
+    said: &mut Said,
+    words: &[&str],
+    today: Date,
+    known_key: &impl Fn(&str) -> bool,
+) -> Result<usize, Unclear> {
     let first = words[0];
     let wrong = |n: usize| Unclear::Word(words[..n].join(" "));
     if said.issue.is_none()
         && let Some(n) = crate::Ref::typed_key(first)
+        && !matches!(&n, crate::Ref::IssueKey(key) if !known_key(key))
     {
         said.issue = Some(n.to_string());
         return Ok(1);
@@ -548,6 +563,13 @@ mod tests {
     fn a_phrase_says_how_long_when_and_on_what() {
         let said = |text: &str| read(text, today()).unwrap();
         let one = said("1:30 yesterday Z-12 call with the customer");
+        let note = read_with("1h ISO-9001 MAR-1 review", today(), "", |key| {
+            key == "MAR-1"
+        })
+        .unwrap();
+        assert_eq!(note.note, "ISO-9001 review");
+        assert_eq!(note.issue.as_deref(), Some("MAR-1"));
+        assert_eq!(said("1h MAR-1 call").issue.as_deref(), Some("MAR-1"));
         assert_eq!(
             (one.minutes, one.day, one.issue, &*one.note),
             (

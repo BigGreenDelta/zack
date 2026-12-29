@@ -38,7 +38,7 @@ pub trait Names {
     /// The number of an issue.
     fn issue(&self, id: Id) -> Option<u32>;
     fn issue_key(&self, id: Id) -> Option<String> {
-        self.issue(id).map(|n| format!("Z-{n}"))
+        self.issue(id).map(|number| format!("Z-{number}"))
     }
     /// Whether the server said this issue is private. An issue that is only unknown is not.
     fn private(&self, _issue: Id) -> bool {

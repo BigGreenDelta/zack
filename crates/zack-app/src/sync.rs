@@ -4230,6 +4230,7 @@ fn project_rows(
             })
             .partition(|m: &Milestone| !m.date.is_empty());
         db.projects.push(Project {
+            prefix: d["prefix"].as_str().map(str::to_owned),
             id,
             name: s(&d["name"]),
             bead: Bead::ALL
@@ -4429,6 +4430,13 @@ fn project_rows(
                 .unwrap_or(Stored::Triage),
         );
         i.up = s(&d["updated_at"]);
+        i.key = d["key"].as_str().map(str::to_owned);
+        i.aliases = d["aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(s)
+            .collect();
         i.held = d["blocked"] == true;
         fill(d, &mut i);
         i.remote = remote(r);

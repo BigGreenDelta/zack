@@ -6295,3 +6295,27 @@ fn the_map_reads_keys_and_handovers_as_the_server_says_them() {
     // Delivered is done, even while the receiver goes on with something else there.
     assert!(all("delivered", true).handed.is_empty());
 }
+
+#[test]
+fn project_keys_keep_links_and_the_workspace_id_in_the_replica() {
+    let mut rows = rows();
+    let project_row = rows.iter_mut().find(|r| r.id == P1).unwrap();
+    project_row.data["prefix"] = json!("MAR");
+    let mut save = Pending {
+        key: "change".into(),
+        op: "project.save".into(),
+        input: json!({"id":P1,"expected":project_row.rev,"prefix":null}),
+        base_rev: project_row.rev.clone(),
+    };
+    complete(&mut save, Some(project_row));
+    assert_eq!(save.request().get("prefix"), Some(&Value::Null));
+    let issue = rows.iter_mut().find(|r| r.id == I1).unwrap();
+    issue.data["key"] = json!("MAR-1");
+    issue.data["aliases"] = json!(["JAN-3", "MAR-1"]);
+    let db = project(rows, today(), Some(U1.parse().unwrap()));
+    for key in [I1, "Z-42", "ZCK-42", "JAN-3", "MAR-1"] {
+        let i = db.issue(key).unwrap();
+        assert_eq!(i.number(), "MAR-1");
+        assert_eq!(i.id, "Z-42");
+    }
+}
